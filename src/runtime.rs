@@ -1,32 +1,10 @@
 //! GPU runtime — the public machine root.
 //!
-//! [`Runtime`] is the cloneable, device-scoped agent: it owns retained parcels,
-//! warehouse policy, shader and pipeline creation, capabilities, and diagnostics.
-//! [`crate::Context`] is a per-submission timeline with transient/deposit pools.
+//! [`Runtime`] is the cloneable, device-scoped agent. The public recording and
+//! submission surface lives in [`crate::api`].
 //!
-//! # Thread Safety
-//!
-//! Ngpu uses a single-threaded command submission model with lock-free command recording:
-//!
-//! - **Scheme Recording**: [`crate::Scheme`] records commands without touching the GPU backend.
-//!   You can build schemes on any thread.
-//!
-//! - **Resource Creation**: Creating resources ([`crate::Buffer`],
-//!   [`RenderPipeline`](crate::RenderPipeline), etc.) acquires the backend lock.
-//!   These operations are safe from any thread but serialize internally.
-//!
-//! - **Command Submission**: Submitting via [`crate::Scheme::submit`] or
-//!   presenting a surface frame acquires the backend lock.
-//!
-//! ## Best Practices
-//!
-//! For optimal performance:
-//! 1. Create resources during initialization, not per-frame
-//! 2. Record schemes on any thread; declare buffer/parcel dependencies on each node
-//! 3. Submit from a single thread (typically the main/render thread)
-//!
-//! This model is sufficient for most applications. Future versions may add
-//! multi-queue support for parallel command submission if needed.
+//! - Recording with [`crate::api::CommandEncoder`] does not lock the backend.
+//! - Resource creation and [`crate::api::Queue::submit`] lock the backend.
 
 use crate::backend::{self, GpuBackend};
 use crate::error::NgpuError;
@@ -344,9 +322,6 @@ impl Adapter {
                 handle,
                 adapter: self.clone(),
                 library_registry: Arc::new(Mutex::new(registry)),
-                vram_allocator: Arc::new(crate::vram_allocator::DefaultVramAllocator::new()),
-                bookkeeping: Arc::new(crate::parcel::PoolBookkeeping::new()),
-                owns_backend_device: true,
                 slang: Arc::new(OnceLock::new()),
                 validation,
                 compute_partition_split,
@@ -487,7 +462,7 @@ pub struct RuntimeCapabilities {
     /// Whether `hint_unused_above` on backing buffer allocations can return physical memory to the system.
     pub buffer_decommit_supported: bool,
 
-    /// Whether [`crate::Scheme::defer_host_write`] / host-observed waits are applied before
+    /// Whether Deferred host writes / host-observed waits are applied before
     /// GPU execute (DX12, Vulkan, and Metal submission workers; WebGPU at enqueue on the
     /// caller thread via queue-ordered `Queue::write_buffer`).
     ///
@@ -524,13 +499,13 @@ pub struct RuntimeCapabilities {
     /// Adapter exposes ray-tracing pipelines (Vulkan `VK_KHR_ray_tracing_pipeline`,
     /// DXR tier 1.0+). Metal reports this as `false` (use [`Self::ray_query`] instead).
     ///
-    /// When `true`, [`crate::RayTracingPipeline`] and [`crate::Scheme::trace_rays`] are available.
+    /// When `true`, [`crate::RayTracingPipeline`] and [`crate::api::RayTracingPass::trace_rays`] are available.
     pub ray_tracing_pipelines: bool,
 
     /// Adapter exposes mesh shaders (Vulkan `VK_EXT_mesh_shader`, DX12 mesh-shader
     /// tier 1, Metal Apple7 / Mac2 / Metal3).
     ///
-    /// When `true`, [`crate::MeshPipeline`] and [`crate::SchemeRenderPassBuilder::dispatch_mesh`]
+    /// When `true`, [`crate::MeshPipeline`] and mesh dispatch
     /// are available on Vulkan, DX12, and Metal.
     pub mesh_shaders: bool,
 
@@ -594,8 +569,8 @@ impl Default for RuntimeCapabilities {
 ///
 /// Internally, `Runtime` uses a `Mutex` to serialize backend operations. This means:
 /// - Resource creation is thread-safe but serializes internally
-/// - Scheme recording via [`crate::Scheme`] is lock-free on the CPU side
-/// - Scheme submission acquires the lock
+/// - Command recording does not acquire the backend lock
+/// - Submission acquires the lock
 ///
 /// See the [module documentation](self) for best practices.
 ///
@@ -623,12 +598,6 @@ pub(crate) struct DeviceInner {
     pub(crate) handle: DeviceHandle,
     adapter: Adapter,
     library_registry: Arc<Mutex<ShaderLibraryRegistry>>,
-    vram_allocator: Arc<dyn crate::vram_allocator::VramAllocatorAlloc>,
-    /// Byte ledger for parcels acquired through [`Runtime::acquire_buffer`] / `acquire_texture`.
-    pub(crate) bookkeeping: Arc<crate::parcel::PoolBookkeeping>,
-    /// When `false`, this [`Runtime`] is a logical alias (e.g. [`Runtime::with_vram_allocator`]);
-    /// dropping it must not call [`GpuBackend::destroy_device`] on the shared handle.
-    pub(crate) owns_backend_device: bool,
     /// Frontend Slang session for compile-outside-mutex. Shared across device aliases.
     pub(crate) slang: Arc<OnceLock<Arc<SlangCompiler>>>,
     /// The backend's [`Validation`], read once so hot paths need not lock the backend.
@@ -741,188 +710,6 @@ impl Drop for ShaderLibraryRegistry {
 }
 
 impl Runtime {
-    /// Returns the currently installed [`VramAllocator`].
-    ///
-    /// The default is [`DefaultVramAllocator`] which delegates directly to the
-    /// backend with no overhead.
-    ///
-    /// [`VramAllocator`]: crate::vram_allocator::VramAllocator
-    /// [`DefaultVramAllocator`]: crate::vram_allocator::DefaultVramAllocator
-    pub(crate) fn vram_allocator(&self) -> &dyn crate::vram_allocator::VramAllocator {
-        self.inner.vram_allocator.as_ref()
-    }
-
-    /// Returns a clone of the [`Arc`] holding the current buffer allocator.
-    ///
-    /// [`VramAllocatorAlloc`]: crate::vram_allocator::VramAllocatorAlloc
-    #[allow(dead_code)]
-    pub(crate) fn vram_allocator_arc(&self) -> Arc<dyn crate::vram_allocator::VramAllocatorAlloc> {
-        Arc::clone(&self.inner.vram_allocator)
-    }
-
-    /// Create a new `Runtime` handle sharing the same GPU device but using
-    /// a different [`VramAllocator`].
-    ///
-    /// All resources created through the returned handle will go through the
-    /// new allocator. Resources created through the original handle are
-    /// unaffected.
-    ///
-    /// [`VramAllocator`]: crate::vram_allocator::VramAllocator
-    #[allow(dead_code)]
-    pub(crate) fn with_vram_allocator(&self, allocator: Arc<dyn crate::vram_allocator::VramAllocatorAlloc>) -> Self {
-        Self {
-            inner: Arc::new(DeviceInner {
-                backend: Arc::clone(&self.inner.backend),
-                handle: self.inner.handle,
-                adapter: self.inner.adapter.clone(),
-                library_registry: Arc::clone(&self.inner.library_registry),
-                vram_allocator: allocator,
-                bookkeeping: Arc::new(crate::parcel::PoolBookkeeping::new()),
-                owns_backend_device: false,
-                slang: Arc::clone(&self.inner.slang),
-                validation: self.inner.validation,
-                compute_partition_split: self.inner.compute_partition_split,
-                storage_binding_range: self.inner.storage_binding_range,
-            }),
-        }
-    }
-
-    /// Install an [`AllocationPolicy`](crate::allocation_policy::AllocationPolicy) on the
-    /// device's [`DefaultVramAllocator`](crate::vram_allocator::DefaultVramAllocator).
-    ///
-    /// Fails if a policy is already installed.
-    #[cfg(test)]
-    pub(crate) fn set_allocation_policy(
-        &self,
-        policy: Arc<dyn crate::allocation_policy::AllocationPolicy>,
-    ) -> anyhow::Result<()> {
-        self.inner.vram_allocator.set_allocation_policy(policy)
-    }
-
-    /// Install an allocation policy if the device still has the default no-op policy.
-    ///
-    /// Pass a [`BudgetPolicy`](crate::BudgetPolicy) for live-byte tracking (and optional budget).
-    pub fn ensure_allocation_policy(&self, policy: Arc<crate::allocation_policy::BudgetPolicy>) -> anyhow::Result<()> {
-        self.inner.vram_allocator.ensure_allocation_policy(policy)
-    }
-
-    fn parcel_deed(&self) -> crate::vram_allocator::ParcelDeed {
-        crate::vram_allocator::ParcelDeed::new(Arc::downgrade(&self.inner.vram_allocator))
-    }
-
-    fn finish_buffer_alloc(&self, mut buf: crate::buffer::Allocation) -> anyhow::Result<crate::buffer::Allocation> {
-        buf.set_deed(self.parcel_deed());
-        Ok(buf)
-    }
-
-    fn finish_texture_alloc(
-        &self,
-        mut tex: crate::texture::TextureBacking,
-    ) -> anyhow::Result<crate::texture::TextureBacking> {
-        tex.set_deed(self.parcel_deed());
-        Ok(tex)
-    }
-
-    /// Allocate a GPU buffer through the device's [`VramAllocator`].
-    ///
-    /// Crate-internal entry point for runtime allocators and pools. Application code should
-    /// use [`Runtime::acquire_buffer`](crate::Runtime::acquire_buffer) instead.
-    /// Allocations receive an accounting deed and honor the installed allocator's budget
-    /// and telemetry.
-    ///
-    /// [`VramAllocator`]: crate::vram_allocator::VramAllocator
-    /// [`VramAllocator::alloc_buffer`]: crate::vram_allocator::VramAllocator::alloc_buffer
-    pub(crate) fn alloc_buffer(
-        &self,
-        size: u64,
-        access: BufferKind,
-        element_stride: Option<u32>,
-        flags: BufferFlags,
-    ) -> anyhow::Result<crate::buffer::Allocation> {
-        let buf = self
-            .inner
-            .vram_allocator
-            .alloc_buffer(self, size, access, element_stride, flags)?;
-        self.finish_buffer_alloc(buf)
-    }
-
-    /// Allocate a GPU buffer with a capacity hint through the device's [`VramAllocator`].
-    ///
-    /// [`VramAllocator`]: crate::vram_allocator::VramAllocator
-    #[cfg(test)]
-    pub(crate) fn alloc_buffer_with_capacity(
-        &self,
-        initial_size: u64,
-        expected_max: u64,
-        access: BufferKind,
-        flags: BufferFlags,
-    ) -> anyhow::Result<crate::buffer::Allocation> {
-        let buf =
-            self.inner
-                .vram_allocator
-                .alloc_buffer_with_capacity(self, initial_size, expected_max, access, flags)?;
-        self.finish_buffer_alloc(buf)
-    }
-
-    /// Allocate a buffer initialized with typed data (element stride from `T`).
-    #[cfg(test)]
-    pub(crate) fn alloc_buffer_with_data<T: crate::buffer::StructuredBufferElement>(
-        &self,
-        data: &[T],
-        access: BufferKind,
-    ) -> anyhow::Result<crate::buffer::Allocation> {
-        let encoded = T::gpu_encode_slice(data);
-        let bytes = encoded.as_ref();
-        let stride = T::gpu_element_stride() as u32;
-        self.alloc_buffer_with_bytes_stride(bytes, access, stride)
-    }
-
-    /// Allocate a buffer initialized with raw bytes and a custom element stride.
-    #[cfg(test)]
-    pub(crate) fn alloc_buffer_with_bytes_stride(
-        &self,
-        data: &[u8],
-        access: BufferKind,
-        element_stride: u32,
-    ) -> anyhow::Result<crate::buffer::Allocation> {
-        self.alloc_buffer_with_bytes_stride_and_flags(data, access, element_stride, BufferFlags::empty())
-    }
-
-    /// Like [`Self::alloc_buffer_with_bytes_stride`], with explicit [`BufferFlags`].
-    pub(crate) fn alloc_buffer_with_bytes_stride_and_flags(
-        &self,
-        data: &[u8],
-        access: BufferKind,
-        element_stride: u32,
-        flags: BufferFlags,
-    ) -> anyhow::Result<crate::buffer::Allocation> {
-        let buf = self.alloc_buffer(data.len() as u64, access, Some(element_stride), flags)?;
-        buf.write(0, data)?;
-        Ok(buf)
-    }
-
-    /// Allocate a GPU texture through the device's [`VramAllocator`].
-    ///
-    /// All public texture creation goes through this method. Allocations receive an
-    /// accounting deed and honor the installed allocator's budget and telemetry.
-    ///
-    /// [`VramAllocator`]: crate::vram_allocator::VramAllocator
-    /// [`VramAllocatorAlloc::alloc_texture`]: crate::vram_allocator::VramAllocatorAlloc::alloc_texture
-    pub(crate) fn alloc_texture(
-        &self,
-        width: u32,
-        height: u32,
-        format: TextureFormat,
-        access: TextureKind,
-        flags: TextureFlags,
-    ) -> anyhow::Result<crate::texture::TextureBacking> {
-        let tex = self
-            .inner
-            .vram_allocator
-            .alloc_texture(self, width, height, format, access, flags)?;
-        self.finish_texture_alloc(tex)
-    }
-
     /// Physical adapter this device was created from.
     pub fn adapter(&self) -> &Adapter {
         &self.inner.adapter
@@ -966,18 +753,6 @@ impl Runtime {
         crate::context::Context::new(self.clone())
     }
 
-    /// Latest device-global submission sequence retired on the GPU.
-    ///
-    /// Epochs from any [`crate::Scheme::submit`] on this device share one value space; use this
-    /// when reclaiming deferred frees keyed by timeline value (e.g. heap transient allocator).
-    pub(crate) fn timeline_retired(&self) -> crate::timeline::TimelineValue {
-        self.inner
-            .backend
-            .lock()
-            .unwrap()
-            .device_timeline_retired(self.inner.handle)
-    }
-
     /// GPU progress for a live context on this device (for ledger / parcel queries).
     pub(crate) fn context_gpu_progress(
         &self,
@@ -986,39 +761,12 @@ impl Runtime {
         Some(self.inner.backend.lock().unwrap().gpu_progress(ctx))
     }
 
-    /// Block until the device-global timeline has retired at least `value`.
-    ///
-    /// Unlike [`Context::wait_until`], this does not require the caller to hold the same
-    /// [`Context`] that submitted `value`. The backend searches across all live contexts
-    /// on this device for the one that produced `value` and waits on its native primitive
-    /// (Metal `MTLSharedEvent`, Vulkan timeline semaphore, DX12 fence).
-    ///
-    /// Use this from allocators and other device-scoped objects that receive epoch values
-    /// from external contexts they do not own.
-    ///
-    /// [`Context::wait_until`]: crate::Context::wait_until
-    pub(crate) fn wait_until_retired(&self, value: crate::timeline::TimelineValue) -> Result<(), NgpuError> {
-        let mut backend = self.inner.backend.lock().unwrap();
-        backend.device_wait_until(self.inner.handle, value).map_err(|e| {
-            drop(backend);
-            NgpuError::Backend(e)
-        })
-    }
-
     /// Returns `true` if the device has been permanently lost.
     ///
     /// After this returns `true`, all further submit / wait calls will fail with
     /// [`NgpuError::DeviceLost`]. The device should be dropped and re-created.
     pub fn is_device_lost(&self) -> bool {
         self.inner.backend.lock().unwrap().is_device_lost(self.inner.handle)
-    }
-
-    /// Live VRAM bytes tracked by the device's allocation policy (allocations − frees).
-    ///
-    /// Requires an installed [`BudgetPolicy`](crate::BudgetPolicy) (or equivalent). Returns 0
-    /// when no tracking policy is installed.
-    pub fn tracked_vram_bytes(&self) -> u64 {
-        self.inner.vram_allocator.allocated_bytes()
     }
 
     /// OS/driver video-memory usage for this device, when the backend can query it.
@@ -1246,7 +994,7 @@ impl Runtime {
     /// (`width × bpp`).  Use the returned [`crate::TextureCopyFootprint`] to allocate
     /// a `CPU_WRITABLE` buffer of `staging_bytes` capacity and write each row at `row_pitch`
     /// stride starting from byte `footprint_offset` — then pass `row_pitch` as the
-    /// `src_row_pitch` argument to [`crate::Scheme::copy_buffer_to_texture_parcel`] so the
+    /// `src_row_pitch` argument to a buffer-to-texture copy so the
     /// backend can skip the intermediate repack step.
     pub fn texture_copy_footprint(
         &self,
@@ -1323,9 +1071,6 @@ impl Runtime {
                 handle,
                 adapter,
                 library_registry: Arc::new(Mutex::new(registry)),
-                vram_allocator: Arc::new(crate::vram_allocator::DefaultVramAllocator::new()),
-                bookkeeping: Arc::new(crate::parcel::PoolBookkeeping::new()),
-                owns_backend_device: true,
                 slang: Arc::new(OnceLock::new()),
                 validation,
                 compute_partition_split,
@@ -1361,7 +1106,6 @@ impl Drop for DeviceInner {
             %self.handle,
             adapter_id = self.adapter.id(),
             device_type = ?self.adapter.device_type(),
-            owns_backend = self.owns_backend_device,
             "Dropping GPU device handle"
         );
         if let Ok(mut backend) = self.backend.lock() {
@@ -1369,14 +1113,11 @@ impl Drop for DeviceInner {
                 let _ = backend.device_wait_idle(self.handle);
             }
         }
-        self.vram_allocator.drain();
         if let Some(slang) = self.slang.get() {
             slang.flush_disk_cache();
         }
-        if self.owns_backend_device {
-            if let Ok(mut backend) = self.backend.lock() {
-                backend.destroy_device(self.handle);
-            }
+        if let Ok(mut backend) = self.backend.lock() {
+            backend.destroy_device(self.handle);
         }
     }
 }
@@ -1423,20 +1164,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn with_vram_allocator_alias_does_not_destroy_backend_device() {
-        use std::sync::Arc;
-
-        let device = test_device();
-        let alias = device.with_vram_allocator(Arc::new(crate::vram_allocator::DefaultVramAllocator::new()));
-        assert!(device.is_valid());
-        drop(alias);
-        assert!(
-            device.is_valid(),
-            "dropping a with_vram_allocator alias must not destroy the backend device"
-        );
-    }
-
     /// A panic while the backend lock is held must not turn later teardown into a
     /// second panic, which aborts the process when it happens during unwinding.
     #[test]
@@ -1445,8 +1172,15 @@ mod tests {
 
         let device = test_device();
         let ctx = device.create_context().unwrap();
-        let buffer = device
-            .acquire_buffer_with_data(&[0u32; 4], crate::BufferKind::Scattered)
+        let (api, _queue) = crate::api::Device::new(device.clone()).unwrap();
+        let buffer = api
+            .create_buffer_init(&crate::api::BufferInitDesc {
+                label: None,
+                contents: &[0; 16],
+                kind: crate::BufferKind::Scattered,
+                element_stride: Some(4),
+                flags: crate::types::BufferFlags::empty(),
+            })
             .unwrap();
         let backend = Arc::clone(&device.inner.backend);
         let _ = std::thread::spawn(move || {
@@ -1457,6 +1191,8 @@ mod tests {
         assert!(device.inner.backend.is_poisoned());
 
         drop(buffer);
+        drop(api);
+        drop(_queue);
         drop(ctx);
         drop(device);
     }

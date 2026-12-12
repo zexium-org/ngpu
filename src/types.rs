@@ -13,11 +13,11 @@ pub struct Color {
     pub a: f32,
 }
 
-/// Color-target load declared on [`crate::Scheme::render_pass`], not in the command list.
+/// Color-target load declared on [`crate::api::RenderPassDesc`].
 ///
-/// - [`Self::Load`] — preserve prior contents (`NodeAccess::Write` on the RT).
-/// - [`Self::Clear`] — clear to a color, then draw (private-inaugural / `Overwrite`).
-/// - [`Self::Discard`] — prior contents irrelevant; fully overwritten by draws (`Overwrite`).
+/// - [`Self::Load`] — preserve prior contents.
+/// - [`Self::Clear`] — clear to a color, then draw.
+/// - [`Self::Discard`] — prior contents irrelevant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TargetLoad {
     /// Depend on prior color contents.
@@ -170,12 +170,9 @@ impl From<(u32, u32, u32)> for DispatchShape {
 
 /// Use-time access direction for a resource descriptor slot.
 ///
-/// Passed to [`crate::Parcel::handle`], [`crate::Texture::handle`], and related
+/// Passed to [`crate::api::Buffer::bindless_id`], [`crate::api::Texture::bindless_id`], and related
 /// accessors to select the correct descriptor pool entry for how the resource
 /// will be used in the current dispatch — read-only, write-only, or read-write.
-///
-/// This is distinct from [`crate::task_graph::NodeAccess`], which describes
-/// scheduling / SWMR hazards between graph nodes rather than shader binding slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ResourceAccess {
     /// Read-only access (SRV, CBV, sampled texture, etc.).
@@ -222,16 +219,16 @@ impl BindlessSlotKind {
 /// - `Broadcast`: All threads read the same address. Hardware can broadcast
 ///   a single fetch to the entire wave (32-64 threads).
 ///
-/// When creating buffers with [`crate::Runtime::acquire_buffer_with_data`], the inferred
+/// When creating buffers with [`crate::api::Device::create_buffer_init`], the inferred
 /// element stride must match what the shader expects. Passing `&[u8]` (e.g. from
 /// `bytemuck::bytes_of`) sets stride to 1 byte; for structured data use a typed slice or
-/// [`crate::Runtime::acquire_buffer`] with an explicit element stride.
+/// [`crate::api::Device::create_buffer`] with an explicit element stride.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BufferKind {
     /// Any thread, any address, read/write. No coherence assumptions.
     ///
     /// Structured-buffer views use the buffer's recorded **element stride** (from
-    /// [`crate::Runtime::acquire_buffer_with_data`], [`crate::Runtime::acquire_buffer`], etc.).
+    /// [`crate::api::Device::create_buffer`]).
     ///
     /// Maps to storage buffers (StructuredBuffer, RWStructuredBuffer in shaders).
     #[default]

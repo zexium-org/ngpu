@@ -1,13 +1,12 @@
 //! Ray-tracing acceleration structures (BLAS / TLAS) for inline `RayQuery`.
 //!
 //! Create with [`AccelerationStructure::blas_triangles`] or [`AccelerationStructure::tlas`],
-//! record [`crate::Scheme::build_blas`] / [`crate::Scheme::build_tlas`], then bind with
-//! [`crate::scheme::SchemeNodeBuilder::with_parcel`] as an `Accel` shader parameter.
+//! record [`crate::api::CommandEncoder::build_acceleration_structure`], then bind
+//! [`AccelerationStructure::bindless_id`].
 
 use crate::backend::{GpuAccelCreate, GpuBackend};
 use crate::handles::AccelerationStructureHandle;
 use crate::runtime::Runtime;
-use crate::task_graph::ResourceId;
 use crate::types::{ResourceAccess, ResourceCategory, ResourceHandle};
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +19,7 @@ struct AccelerationStructureInner {
     bindless: Option<u32>,
     /// BLASes this TLAS still needs on the GPU. Empty for BLAS objects.
     held_blases: Mutex<Vec<AccelerationStructure>>,
-    /// Set when [`crate::Scheme::build_blas`] / [`crate::Scheme::build_tlas`] records a GPU build.
+    /// Set when [`crate::api::CommandEncoder::build_acceleration_structure`] records a GPU build.
     gpu_built: AtomicBool,
 }
 
@@ -36,7 +35,7 @@ impl Drop for AccelerationStructureInner {
 ///
 /// Cloning is cheap (`Arc`). GPU teardown runs on the last drop and is deferred
 /// until in-flight command buffers retire (same model as buffers/textures).
-/// A TLAS keeps clones of every BLAS passed to [`crate::Scheme::build_tlas`],
+/// A TLAS keeps clones of every BLAS passed to [`crate::api::CommandEncoder::build_acceleration_structure`],
 /// so dropping the caller's BLAS handle cannot invalidate a live TLAS.
 #[derive(Clone)]
 pub struct AccelerationStructure {
@@ -54,7 +53,7 @@ pub enum AccelKind {
     Tlas,
 }
 
-/// One TLAS instance recorded by [`crate::Scheme::build_tlas`].
+/// One TLAS instance recorded by [`crate::api::CommandEncoder::build_acceleration_structure`].
 #[derive(Clone, Copy)]
 pub struct AccelInstance<'a> {
     /// BLAS referenced by this instance.
@@ -150,10 +149,6 @@ impl AccelerationStructure {
 
     pub(crate) fn resource_index(&self, access: ResourceAccess) -> Option<u32> {
         self.handle(access).map(|h| h.index())
-    }
-
-    pub(crate) fn resource_id(&self) -> ResourceId {
-        ResourceId::Accel(self.handle)
     }
 
     pub(crate) fn mark_gpu_built(&self) {

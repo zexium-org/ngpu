@@ -9,6 +9,7 @@ use super::staging::TextureStagingEntry;
 use super::types::MetalSlotKey;
 use super::types::RESOURCE_SLOT_BUFFER;
 use super::types::{ComputePipelineState, MetalState, PushLayout};
+use crate::backend::BarrierResource;
 use crate::slang::SlangStage;
 use crate::slang::parse_numthreads;
 use crate::tracy_zone;
@@ -31,7 +32,7 @@ fn submission_has_gpu_encoder_work<C: Borrow<GpuCommand>>(commands: &[C]) -> boo
     commands.iter().any(|c| {
         !matches!(
             c.borrow(),
-            GpuCommand::WriteBuffer { .. } | GpuCommand::FrameTableStaging { .. } | GpuCommand::ResourceBarrier { .. }
+            GpuCommand::WriteBuffer { .. } | GpuCommand::FrameTableStaging { .. } | GpuCommand::ResourceBarrier(_)
         )
     })
 }
@@ -1278,30 +1279,39 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
             GpuCommand::SetRayTracingPipeline(_) | GpuCommand::TraceRays { .. } => {
                 anyhow::bail!("Metal backend does not support ray tracing pipelines");
             }
-            GpuCommand::ResourceBarrier {
-                buffers: buf_entries,
-                textures: tex_entries,
-                ..
-            } => {
+            GpuCommand::ResourceBarrier(barriers) => {
                 if let Some(enc) = guard.compute {
                     let mut resources: Vec<&mtl::ResourceRef> = Vec::new();
-                    for (handle, _) in buf_entries {
-                        if let Some(buf_state) = state.buffers.get(handle) {
-                            let buf_ref: &mtl::BufferRef = &buf_state.buffer;
-                            resources
-                                .push(unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref) });
-                        }
-                    }
-                    for (handle, _) in tex_entries {
-                        if let Some(tex_state) = state.textures.get(handle) {
-                            let tex_ref: &mtl::TextureRef = &tex_state.texture;
-                            resources
-                                .push(unsafe { std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref) });
+                    for barrier in barriers {
+                        match barrier.resource {
+                            BarrierResource::Buffer(handle) => {
+                                if let Some(buf_state) = state.buffers.get(&handle) {
+                                    let buf_ref: &mtl::BufferRef = &buf_state.buffer;
+                                    // SAFETY: `MTLBuffer` conforms to `MTLResource`; the reference
+                                    // keeps the lifetime of `state`, which outlives `resources`.
+                                    resources.push(unsafe {
+                                        std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref)
+                                    });
+                                }
+                            }
+                            BarrierResource::Texture(handle) => {
+                                if let Some(tex_state) = state.textures.get(&handle) {
+                                    let tex_ref: &mtl::TextureRef = &tex_state.texture;
+                                    // SAFETY: `MTLTexture` conforms to `MTLResource`; same lifetime as above.
+                                    resources.push(unsafe {
+                                        std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref)
+                                    });
+                                }
+                            }
                         }
                     }
                     if !resources.is_empty() {
                         if super::api_log::enabled() {
-                            super::api_log::log_resource_barrier(buf_entries.len(), tex_entries.len());
+                            let buffer_count = barriers
+                                .iter()
+                                .filter(|b| matches!(b.resource, BarrierResource::Buffer(_)))
+                                .count();
+                            super::api_log::log_resource_barrier(buffer_count, barriers.len() - buffer_count);
                         }
                         let count: mtl::NSUInteger = resources.len() as mtl::NSUInteger;
                         let ptr = resources.as_ptr();
@@ -1496,7 +1506,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                 would_have_gpu_work = true;
             }
             GpuCommand::FrameTableStaging { .. } => {}
-            GpuCommand::ResourceBarrier { .. } => {}
+            GpuCommand::ResourceBarrier(_) => {}
             GpuCommand::BuildAccelerationStructure(_) => {
                 would_have_gpu_work = true;
             }
@@ -2166,36 +2176,43 @@ fn try_compile_compute_tape(
                     threads_per_group,
                 });
             }
-            GpuCommand::ResourceBarrier {
-                buffers: buf_entries,
-                textures: tex_entries,
-                ..
-            } => {
+            GpuCommand::ResourceBarrier(barriers) => {
                 if in_compute {
                     let start = u32::try_from(barrier_resources.len()).ok()?;
-                    for (handle, _) in buf_entries {
-                        if let Some((buf_idx, _)) = intern_tape_buf(state, &mut buffers, &mut buffer_map, *handle) {
-                            let buf_ref: &mtl::BufferRef = &buffers[buf_idx as usize];
-                            let res_ref = unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref) };
-                            barrier_resources.push(std::ptr::from_ref(res_ref) as usize);
-                        }
-                    }
-                    for (handle, _) in tex_entries {
-                        let tex_idx = if let Some(&idx) = texture_map.get(handle) {
-                            Some(idx)
-                        } else if let Some(tex_state) = state.textures.get(handle) {
-                            let idx = u32::try_from(textures.len()).ok()?;
-                            textures.push(tex_state.texture.clone());
-                            texture_map.insert(*handle, idx);
-                            Some(idx)
-                        } else {
-                            None
-                        };
-                        if let Some(idx) = tex_idx {
-                            let tex_ref: &mtl::TextureRef = &textures[idx as usize];
-                            let res_ref =
-                                unsafe { std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref) };
-                            barrier_resources.push(std::ptr::from_ref(res_ref) as usize);
+                    for barrier in barriers {
+                        match barrier.resource {
+                            BarrierResource::Buffer(handle) => {
+                                if let Some((buf_idx, _)) =
+                                    intern_tape_buf(state, &mut buffers, &mut buffer_map, handle)
+                                {
+                                    let buf_ref: &mtl::BufferRef = &buffers[buf_idx as usize];
+                                    // SAFETY: `MTLBuffer` conforms to `MTLResource`. The retained
+                                    // handle in `buffers` is owned by the tape, so the address stays valid.
+                                    let res_ref =
+                                        unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref) };
+                                    barrier_resources.push(std::ptr::from_ref(res_ref) as usize);
+                                }
+                            }
+                            BarrierResource::Texture(handle) => {
+                                let tex_idx = if let Some(&idx) = texture_map.get(&handle) {
+                                    Some(idx)
+                                } else if let Some(tex_state) = state.textures.get(&handle) {
+                                    let idx = u32::try_from(textures.len()).ok()?;
+                                    textures.push(tex_state.texture.clone());
+                                    texture_map.insert(handle, idx);
+                                    Some(idx)
+                                } else {
+                                    None
+                                };
+                                if let Some(idx) = tex_idx {
+                                    let tex_ref: &mtl::TextureRef = &textures[idx as usize];
+                                    // SAFETY: `MTLTexture` conforms to `MTLResource`; `textures` owns
+                                    // a retained handle for the lifetime of the tape.
+                                    let res_ref =
+                                        unsafe { std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref) };
+                                    barrier_resources.push(std::ptr::from_ref(res_ref) as usize);
+                                }
+                            }
                         }
                     }
                     let count = u32::try_from(barrier_resources.len()).ok()?.saturating_sub(start);

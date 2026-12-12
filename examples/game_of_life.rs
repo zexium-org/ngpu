@@ -144,11 +144,6 @@ struct App {
     state: Option<RenderState>,
 }
 
-#[derive(Default)]
-struct App {
-    state: Option<RenderState>,
-}
-
 struct RenderState {
     window: Option<Arc<Window>>,
     device: Device,

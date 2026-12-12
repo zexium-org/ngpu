@@ -1,23 +1,17 @@
-//! Render to a render target via [`crate::Scheme::render_pass`] and
-//! [`crate::Scheme::submit`], or blit to the swapchain with
-//! [`crate::Scheme::copy_to_present`].
+//! Offscreen render target backing [`crate::api::RenderTarget`].
 
 use crate::backend::RenderTargetHandle;
-use crate::parcel::ParcelStamp;
 use crate::runtime::Runtime;
 use crate::types::*;
 use anyhow::Result;
-use std::sync::Arc;
 
-/// GPU render target backing a [`crate::Lease<crate::LeaseRenderTarget>`].
+/// GPU render target.
 pub(crate) struct RenderTarget {
     _device: Runtime,
     handle: RenderTargetHandle,
     width: u32,
     height: u32,
     format: TextureFormat,
-    /// Scheme submit / present-easement stamp (WAR against copy-to-present readers).
-    stamp: Arc<ParcelStamp>,
 }
 
 impl RenderTarget {
@@ -46,7 +40,6 @@ impl RenderTarget {
             width,
             height,
             format: color_format,
-            stamp: Arc::new(ParcelStamp::new(Arc::downgrade(&device.inner))),
         })
     }
 
@@ -54,12 +47,6 @@ impl RenderTarget {
     #[inline]
     pub(crate) fn backend_handle(&self) -> RenderTargetHandle {
         self.handle
-    }
-
-    /// Stamp cell for present-easement / cross-submit WAR tracking.
-    #[inline]
-    pub(crate) fn stamp_handle(&self) -> Arc<ParcelStamp> {
-        Arc::clone(&self.stamp)
     }
 
     pub(crate) fn width(&self) -> u32 {
@@ -77,7 +64,6 @@ impl RenderTarget {
 
 impl Drop for RenderTarget {
     fn drop(&mut self) {
-        self.stamp.mark_dead();
         if let Ok(mut backend) = self._device.inner.backend.lock() {
             backend.destroy_render_target(self.handle);
         }

@@ -17,6 +17,7 @@ extern crate self as ngpu;
 pub mod accel;
 pub mod api;
 pub(crate) mod backend;
+pub(crate) mod barrier;
 pub mod buffer;
 pub mod compute;
 pub mod context;
@@ -30,19 +31,12 @@ pub mod readback;
 #[cfg(feature = "graphics")]
 pub(crate) mod render_target;
 pub mod runtime;
-pub mod sampler;
 pub mod shader;
 pub mod shader_library;
 pub mod shaders;
-#[cfg(feature = "graphics")]
-pub(crate) mod surface;
-pub mod task_graph;
 pub mod texture;
 pub mod types;
 
-pub(crate) mod deposit_pool;
-pub(crate) mod host_claim;
-pub(crate) mod host_read_pool;
 pub mod shader_cache;
 pub(crate) mod shader_timing;
 pub mod slang;
@@ -56,46 +50,12 @@ pub mod tracy;
 #[cfg(feature = "tracy")]
 #[doc(hidden)]
 pub use tracy_client as _tracy_client;
-pub(crate) mod allocation_policy;
-#[cfg(test)]
-mod buffer_alloc_tests;
-pub mod exchange;
-#[cfg(test)]
-mod heap_tests;
-pub mod parcel;
-pub(crate) mod retained_pool;
 pub mod rt_pipeline;
-pub mod scheme;
-pub mod scheme_label;
 pub mod signal;
-#[cfg(feature = "graphics")]
-pub mod swapchain_pool;
-pub(crate) mod temporary;
 pub(crate) mod timeline;
-pub mod transient_pool;
-pub(crate) mod vram_allocator;
-pub use allocation_policy::BudgetPolicy;
 pub use context::ContextGpuTiming;
 pub use error::NgpuError;
-#[cfg(feature = "graphics")]
-pub use exchange::{Claim, PendingClaim, SurfaceExchange};
-pub use exchange::{DepositTarget, DepositTransaction, HostSink, MemoryExchange};
-pub use host_claim::{HostView, PendingHostRead, PendingHostSinkRead};
-pub use parcel::{Buffer, Init, Parcel, RecordField, Texture, field, ordinal};
-pub use scheme::{
-    GroupBuilder, GroupId, Lease, LeaseBuffer, LeaseTexture, NodeId, ReplayStats, Scheme, SchemeNodeBuilder, Submission,
-};
-#[cfg(feature = "graphics")]
-pub use scheme::{LeaseRenderTarget, SchemeRenderPassBuilder, ShaderBinding, Transaction};
-pub use scheme_label::SchemeLabel;
 pub use shader_timing::{dump_totals, reset_totals};
-#[cfg(feature = "graphics")]
-pub use swapchain_pool::{AcquiredPresent, PresentLease};
-#[cfg(feature = "graphics")]
-pub use task_graph::PRESENT_LEASE_SLOT_PLACEHOLDER;
-pub use task_graph::ShaderResourceSlot;
-pub use temporary::Temporary;
-pub use vram_allocator::DeferredPayload;
 
 pub use accel::{AccelInstance, AccelKind, AccelerationStructure};
 pub use buffer::StructuredBufferElement;
@@ -115,7 +75,6 @@ pub use pipeline::{
     MeshPipeline, MeshPipelineBuilder, MeshPipelineDesc, RenderPipeline, RenderPipelineBuilder, RenderPipelineDesc,
 };
 pub use rt_pipeline::{MAX_RAY_PAYLOAD_BYTES, RayTracingPipeline, RayTracingPipelineDesc};
-pub use sampler::Sampler;
 pub use shader::{ShaderModule, builtins};
 pub use shader_library::ShaderLibrary;
 pub use signal::{OversubscribedReason, Signal};
@@ -124,7 +83,6 @@ pub use slang::{
     PackedGpuField, PackedGpuLayout, PipelineResource, PipelineResourceContract, StageInterface, StageIoField,
     StructFieldLayout, StructLayout,
 };
-pub use task_graph::NodeAccess;
 pub use texture::TextureCopyFootprint;
 pub use validation_env::Validation;
 
@@ -151,308 +109,14 @@ pub fn dx12_debug_mode() -> bool {
     false
 }
 
-/// Test helpers for `--lib` and integration tests.
-///
-/// - [`test_support::mock_runtime`] / [`test_support::with_mock`]: pure software; safe to run in parallel.
-/// - [`test_support::SerialGpuRuntime`]: real GPU device for unit tests.
-///   - DX12 WARP: process-wide mutex for the device lifetime (WARP is not parallel-safe).
-#[doc(hidden)]
-pub mod test_support {
+/// Mock-backed runtime for unit tests.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::Runtime;
     use crate::backend::mock::MockBackend;
-    use crate::runtime::{Adapter, Instance, RequestAdapterOptions, RuntimeDescriptor};
-    use crate::{BackendType, DeviceType, Runtime};
-    use std::ops::Deref;
-    use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+    use std::sync::Arc;
 
-    pub fn mock_runtime() -> Arc<Runtime> {
+    pub(crate) fn mock_runtime() -> Arc<Runtime> {
         Arc::new(Runtime::from_backend(Box::new(MockBackend::new())).expect("mock device"))
-    }
-
-    /// Realize a host claim as `u32` elements (test helper replacing withdraw consume).
-    pub fn take_u32(submission: &mut crate::Submission, parcel: &crate::Parcel) -> Vec<u32> {
-        (submission >> parcel).take::<u32>().expect("host take u32").to_vec()
-    }
-
-    /// Realize a host claim as raw bytes (test helper replacing withdraw consume).
-    pub fn take_bytes(submission: &mut crate::Submission, parcel: &crate::Parcel) -> Vec<u8> {
-        (submission >> parcel).take::<u8>().expect("host take bytes").into_vec()
-    }
-
-    #[allow(private_bounds)]
-    pub fn with_mock<R>(device: &Runtime, f: impl FnOnce(&mut MockBackend) -> R) -> R {
-        device.with_mock_backend(f)
-    }
-
-    pub fn mock_reset_tracking(device: &Runtime) {
-        with_mock(device, |m| m.reset_tracking());
-    }
-
-    pub fn mock_recorded_waits(device: &Runtime) -> Vec<Vec<(u64, u64)>> {
-        with_mock(device, |m| {
-            m.recorded_waits
-                .iter()
-                .map(|batch| batch.iter().map(|e| (e.context, e.value)).collect())
-                .collect()
-        })
-    }
-
-    pub fn mock_retained_resubmit_count(device: &Runtime) -> usize {
-        with_mock(device, |m| m.retained_resubmit_count)
-    }
-
-    pub fn mock_compute_dispatch_count(device: &Runtime) -> usize {
-        with_mock(device, |m| m.compute_dispatch_count)
-    }
-
-    pub fn mock_all_graph_syncs_some(device: &Runtime) -> bool {
-        with_mock(device, |m| m.recorded_graph_syncs.iter().all(|&s| s))
-    }
-
-    pub fn mock_recorded_graph_syncs(device: &Runtime) -> Vec<bool> {
-        with_mock(device, |m| m.recorded_graph_syncs.clone())
-    }
-
-    pub fn mock_has_nonempty_host_observed_waits(device: &Runtime) -> bool {
-        with_mock(device, |m| {
-            m.recorded_host_observed_waits.iter().any(|batch| !batch.is_empty())
-        })
-    }
-
-    pub fn mock_has_nonempty_deferred_host_writes(device: &Runtime) -> bool {
-        with_mock(device, |m| {
-            m.recorded_deferred_host_writes.iter().any(|batch| !batch.is_empty())
-        })
-    }
-
-    /// Count buffer entries in the first recorded `ResourceBarrier` on the mock backend.
-    pub fn mock_barrier_buffer_count(device: &Runtime) -> usize {
-        use crate::backend::GpuCommand;
-        with_mock(device, |m| {
-            m.recorded_compute_commands
-                .iter()
-                .flat_map(|batch| batch.iter())
-                .find_map(|cmd| match cmd {
-                    GpuCommand::ResourceBarrier { buffers, .. } => Some(buffers.len()),
-                    _ => None,
-                })
-                .unwrap_or(0)
-        })
-    }
-
-    /// Headless surface exchange backed by mock window handles (mock backend only).
-    #[cfg(feature = "graphics")]
-    pub fn mock_surface_exchange(device: &Arc<Runtime>) -> (crate::Context, crate::SurfaceExchange) {
-        struct MockWindow;
-
-        impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-                Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
-                })
-            }
-        }
-
-        impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
-                Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
-                })
-            }
-        }
-
-        let ctx = device.create_context().expect("mock context");
-        let surface =
-            crate::SurfaceExchange::new_with_depth(&ctx, &MockWindow, 2, crate::types::SurfaceConfig::default())
-                .expect("mock surface exchange");
-        (ctx, surface)
-    }
-
-    /// Advance `ctx`'s timeline with a minimal scheme submit (one clear-parcel node).
-    ///
-    /// Drops the temporary [`crate::Scheme`] before returning, which waits the
-    /// high-water timeline. Do not use this when you need to observe in-flight
-    /// command buffers immediately after submit.
-    ///
-    /// Returns the crate-internal clearing epoch as `u64` for characterization tests.
-    pub fn scheme_advance_timeline(ctx: &crate::Context) -> u64 {
-        use crate::{BufferFlags, BufferKind, Scheme};
-        let device = Arc::new(ctx.runtime().clone());
-        let pool = device;
-        let buf = pool
-            .acquire_buffer(256, BufferKind::Scattered, None, BufferFlags::empty(), None)
-            .expect("buf");
-        let mut scheme = Scheme::new(ctx);
-        scheme.clear_parcel(&buf, 0, 256).expect("clear");
-        scheme.submit().expect("submit").timeline_value()
-    }
-
-    /// Crate-internal clearing epoch for a submission (tests only).
-    pub fn submission_epoch(submission: &crate::Submission) -> u64 {
-        submission.timeline_value()
-    }
-
-    /// Latest GPU progress on `ctx` (tests only).
-    pub fn gpu_progress(ctx: &crate::Context) -> u64 {
-        ctx.gpu_progress()
-    }
-
-    /// Block until `ctx` reaches `epoch` (tests only).
-    pub fn wait_until(ctx: &crate::Context, epoch: u64) -> Result<(), crate::NgpuError> {
-        ctx.wait_until(epoch)
-    }
-
-    /// Last-referenced epoch for `parcel` on `ctx` (tests only).
-    pub fn parcel_last_epoch_on(parcel: &crate::Parcel, ctx: &crate::Context) -> Option<u64> {
-        parcel.last_referenced_on(ctx.backend_handle())
-    }
-
-    /// Process-wide gate for DX12 WARP lib tests (device-per-test, exclusive).
-    static WARP_LIB_TEST_SERIAL: OnceLock<Mutex<()>> = OnceLock::new();
-
-    fn warp_lib_test_serial() -> &'static Mutex<()> {
-        WARP_LIB_TEST_SERIAL.get_or_init(|| Mutex::new(()))
-    }
-
-    fn env_force_warp() -> bool {
-        #[cfg(all(feature = "dx12", target_os = "windows"))]
-        {
-            crate::backend::dx12::env_force_warp()
-        }
-        #[cfg(not(all(feature = "dx12", target_os = "windows")))]
-        {
-            false
-        }
-    }
-
-    fn is_dx12_warp_adapter(instance: &Instance, adapter: &Adapter) -> bool {
-        #[cfg(all(feature = "dx12", target_os = "windows"))]
-        {
-            instance.backend_type() == BackendType::Dx12 && adapter.id() == crate::WARP_ADAPTER_ID
-        }
-        #[cfg(not(all(feature = "dx12", target_os = "windows")))]
-        {
-            let _ = (instance, adapter);
-            false
-        }
-    }
-
-    #[allow(dead_code)]
-    enum SerialGuard {
-        None,
-        Warp(MutexGuard<'static, ()>),
-    }
-
-    /// Real GPU [`Runtime`] for `--lib` tests.
-    ///
-    /// Drop order releases the device borrow before optional guards so the next
-    /// fixture can proceed safely.
-    pub struct SerialGpuRuntime {
-        device: Runtime,
-        _guard: SerialGuard,
-    }
-
-    impl Default for SerialGpuRuntime {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl SerialGpuRuntime {
-        /// Default adapter (`RequestAdapterOptions::default`, honors `NGPU_DX12_FORCE_WARP`).
-        pub fn new() -> Self {
-            Self::from_adapter_factory(|instance| {
-                instance
-                    .request_adapter(&RequestAdapterOptions::default())
-                    .expect("adapter")
-            })
-        }
-
-        /// Prefer an adapter of `preferred` type, unless `NGPU_DX12_FORCE_WARP=1` (then WARP).
-        pub fn preferring(preferred: DeviceType) -> Self {
-            Self::from_adapter_factory(|instance| {
-                if env_force_warp() && instance.backend_type() == BackendType::Dx12 {
-                    return instance
-                        .request_adapter(&RequestAdapterOptions {
-                            force_fallback_adapter: true,
-                            ..RequestAdapterOptions::default()
-                        })
-                        .expect("WARP adapter");
-                }
-                let adapters = instance.enumerate_adapters();
-                adapters
-                    .iter()
-                    .find(|a| a.device_type() == preferred)
-                    .or(adapters.first())
-                    .cloned()
-                    .expect("no adapter")
-            })
-        }
-
-        /// Private device for tests that assert on device-global state.
-        pub fn exclusive() -> Self {
-            Self::new()
-        }
-
-        fn from_adapter_factory(select: impl FnOnce(&Instance) -> Adapter) -> Self {
-            let instance = Instance::new().expect("Instance::new");
-            let adapter = select(&instance);
-
-            let _guard = if is_dx12_warp_adapter(&instance, &adapter) {
-                SerialGuard::Warp(warp_lib_test_serial().lock().unwrap_or_else(|e| e.into_inner()))
-            } else {
-                SerialGuard::None
-            };
-
-            let device = adapter.request_runtime(&RuntimeDescriptor::default()).expect("device");
-            drop(instance);
-
-            Self { device, _guard }
-        }
-    }
-
-    impl Deref for SerialGpuRuntime {
-        type Target = Runtime;
-
-        fn deref(&self) -> &Runtime {
-            &self.device
-        }
-    }
-
-    /// Thread-local pin for retained command-buffer reuse (see `validation_env`).
-    ///
-    /// Retention-asserting tests must call [`Self::force_enabled`] so a developer
-    /// shell with `NGPU_DISABLE_CB_REUSE=1` cannot flip the suite. Disable-path
-    /// tests call [`Self::force_disabled`]. Cleared on drop.
-    pub struct CbReuseOverride {
-        _private: (),
-    }
-
-    impl CbReuseOverride {
-        /// Force CB retention on for this thread (ignores env / profiler).
-        pub fn force_enabled() -> Self {
-            crate::validation_env::set_cb_reuse_override(false);
-            Self { _private: () }
-        }
-
-        /// Force CB retention off for this thread (ignores env / profiler).
-        pub fn force_disabled() -> Self {
-            crate::validation_env::set_cb_reuse_override(true);
-            Self { _private: () }
-        }
-    }
-
-    impl Drop for CbReuseOverride {
-        fn drop(&mut self) {
-            crate::validation_env::clear_cb_reuse_override();
-        }
-    }
-
-    /// Whether a node `scheme` executes binds `buffer`.
-    pub fn executed_binds(scheme: &crate::Scheme, buffer: &crate::Buffer) -> bool {
-        scheme.executed_binds(buffer)
     }
 }

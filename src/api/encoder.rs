@@ -6,10 +6,10 @@
 use super::Result;
 use super::pipeline::{ComputePipeline, RayTracingPipeline};
 use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout};
-use crate::backend::{GpuCommand, GraphCommand};
+use crate::backend::{BarrierResource, GpuCommand, GraphCommand};
+pub use crate::barrier::{Access, Stage, Usage};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
-use crate::task_graph::{BarrierUsage, NodeAccessUnion, SlotUsageSet, UsageKindFlags};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -23,51 +23,6 @@ pub use render_pass::{RenderPass, RenderPassDesc};
 
 /// 記録済みコマンドが参照する資源を提出まで生存させる所有権。
 pub(super) type Keepalive = Arc<dyn Any + Send + Sync>;
-
-/// バリア側のアクセス方向。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Access {
-    /// 読み取りのみ。
-    Read,
-    /// 書き込みを含む。
-    Write,
-}
-
-/// バリア側のパイプライン種別。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    /// コンピュート。
-    Compute,
-    /// コピー。
-    Transfer,
-    /// レンダー。
-    Render,
-}
-
-/// バリアの片側の使用状況。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Usage {
-    /// アクセス方向。
-    pub access: Access,
-    /// パイプライン種別。
-    pub stage: Stage,
-}
-
-impl Usage {
-    fn lower(self) -> SlotUsageSet {
-        SlotUsageSet {
-            access: match self.access {
-                Access::Read => NodeAccessUnion::ReadOnly,
-                Access::Write => NodeAccessUnion::Write,
-            },
-            kinds: match self.stage {
-                Stage::Compute => UsageKindFlags::COMPUTE,
-                Stage::Transfer => UsageKindFlags::TRANSFER,
-                Stage::Render => UsageKindFlags::RENDER,
-            },
-        }
-    }
-}
 
 /// 明示的リソースバリア。
 pub enum ResourceBarrier<'a> {
@@ -192,34 +147,30 @@ impl CommandEncoder {
 
     /// 明示的バリアを挿入する。
     pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_>]) {
-        let mut buffers = Vec::new();
-        let mut textures = Vec::new();
-        for barrier in barriers {
-            match barrier {
-                ResourceBarrier::Buffer { buffer, before, after } => {
-                    buffers.push((
-                        buffer.raw(),
-                        BarrierUsage {
-                            src: before.lower(),
-                            dst: after.lower(),
-                        },
-                    ));
-                    self.hold(buffer.keepalive());
-                }
-                ResourceBarrier::Texture { texture, before, after } => {
-                    textures.push((
-                        texture.raw(),
-                        BarrierUsage {
-                            src: before.lower(),
-                            dst: after.lower(),
-                        },
-                    ));
-                    self.hold(texture.keepalive());
-                }
-            }
+        if barriers.is_empty() {
+            return;
         }
-        if !buffers.is_empty() || !textures.is_empty() {
-            self.push(GpuCommand::ResourceBarrier { buffers, textures });
+        let lowered = barriers.iter().map(|barrier| self.lower_barrier(barrier)).collect();
+        self.push(GpuCommand::ResourceBarrier(lowered));
+    }
+
+    fn lower_barrier(&mut self, barrier: &ResourceBarrier<'_>) -> crate::backend::ResourceBarrier {
+        let (resource, keepalive, before, after) = match *barrier {
+            ResourceBarrier::Buffer { buffer, before, after } => {
+                (BarrierResource::Buffer(buffer.raw()), buffer.keepalive(), before, after)
+            }
+            ResourceBarrier::Texture { texture, before, after } => (
+                BarrierResource::Texture(texture.raw()),
+                texture.keepalive(),
+                before,
+                after,
+            ),
+        };
+        self.hold(keepalive);
+        crate::backend::ResourceBarrier {
+            resource,
+            before,
+            after,
         }
     }
 
@@ -534,7 +485,7 @@ mod tests {
             recorded.commands.as_slice(),
             [
                 GraphCommand::Compute(GpuCommand::CopyBuffer { size: 64, .. }),
-                GraphCommand::Compute(GpuCommand::ResourceBarrier { .. })
+                GraphCommand::Compute(GpuCommand::ResourceBarrier(_))
             ]
         ));
 

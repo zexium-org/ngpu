@@ -23,6 +23,7 @@ use winit::{
 };
 mod common;
 use common::Output;
+use ngpu::StructuredBufferElement;
 
 ngpu::gpu_struct! {
     struct DepthVertex {
@@ -37,12 +38,17 @@ const COOL: [f32; 3] = [0.1, 0.6, 0.95];
 const DEPTH_FORMAT: DepthFormat = DepthFormat::Depth32Float;
 
 /// Fullscreen quad at depth `z` as two triangles.
-const fn fullscreen_quad(z: f32, [r, g, b]: [f32; 3]) -> [DepthVertex; 6] {
+fn fullscreen_quad(z: f32, [r, g, b]: [f32; 3]) -> [DepthVertex; 6] {
     let vertex = |x: f32, y: f32| DepthVertex {
         position: [x, y, z],
         color: [r, g, b, 1.0],
     };
-    let (tl, bl, br, tr) = (vertex(-1.0, 1.0), vertex(-1.0, -1.0), vertex(1.0, -1.0), vertex(1.0, 1.0));
+    let (tl, bl, br, tr) = (
+        vertex(-1.0, 1.0),
+        vertex(-1.0, -1.0),
+        vertex(1.0, -1.0),
+        vertex(1.0, 1.0),
+    );
     [tl, bl, br, tl, br, tr]
 }
 
@@ -77,9 +83,9 @@ impl App {
     fn quad_buffer(device: &Device, label: &str, z: f32, color: [f32; 3]) -> anyhow::Result<Buffer> {
         Ok(device.create_buffer_init(&BufferInitDesc {
             label: Some(label),
-            contents: bytemuck::cast_slice(&fullscreen_quad(z, color)),
+            contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(size_of::<DepthVertex>()).ok(),
+            element_stride: u32::try_from(DepthVertex::gpu_element_stride()).ok(),
             flags: BufferFlags::empty(),
         })?)
     }
@@ -148,10 +154,16 @@ impl App {
             ));
         }
 
-        gpu.queue
-            .write_buffer(&gpu.warm, 0, bytemuck::cast_slice(&fullscreen_quad(warm_z, WARM)))?;
-        gpu.queue
-            .write_buffer(&gpu.cool, 0, bytemuck::cast_slice(&fullscreen_quad(cool_z, COOL)))?;
+        gpu.queue.write_buffer(
+            &gpu.warm,
+            0,
+            &DepthVertex::gpu_encode_slice(&fullscreen_quad(warm_z, WARM)),
+        )?;
+        gpu.queue.write_buffer(
+            &gpu.cool,
+            0,
+            &DepthVertex::gpu_encode_slice(&fullscreen_quad(cool_z, COOL)),
+        )?;
 
         let mut encoder = gpu.device.create_command_encoder(Some("depth_quads"));
         {

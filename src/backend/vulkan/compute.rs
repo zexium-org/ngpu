@@ -9,9 +9,10 @@ use super::types::{
 };
 use super::{BufferHandle, ComputePipelineHandle, DeviceHandle};
 use crate::backend::submission_worker::allocate_timeline_value;
+use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
+use crate::barrier::{Access, Stage, Usage};
 use crate::gpu_profiler::{self, DispatchGpuNs};
-use crate::task_graph::{NodeAccessUnion, SlotUsageSet, UsageKindFlags};
 use crate::timeline::TimelineValue;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
@@ -182,31 +183,23 @@ fn collect_slot_keys_from_graph_commands(
     slots
 }
 
-/// Map a Koubaa producer/consumer usage set to Vulkan pipeline stage flags.
+/// Pipeline stages of one barrier side.
 ///
 /// When `on_graphics_queue` is false (dedicated async-compute family), graphics
 /// stages must not appear — VUID-vkCmdPipelineBarrier2-*-09673/09674.
-fn slot_usage_to_vk_stage(usage: &SlotUsageSet, on_graphics_queue: bool) -> vk::PipelineStageFlags2 {
-    if usage.kinds.is_empty() {
-        return vk::PipelineStageFlags2::ALL_COMMANDS;
-    }
-    let mut flags = vk::PipelineStageFlags2::empty();
-    if usage.kinds.contains(UsageKindFlags::COMPUTE) {
-        flags |= vk::PipelineStageFlags2::COMPUTE_SHADER
-            | vk::PipelineStageFlags2::DRAW_INDIRECT
-            | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR;
-    }
-    if usage.kinds.contains(UsageKindFlags::TRANSFER) {
-        flags |= vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR;
-    }
-    if usage.kinds.contains(UsageKindFlags::RENDER) {
-        if on_graphics_queue {
-            flags |= vk::PipelineStageFlags2::ALL_GRAPHICS;
-        } else {
-            flags |= vk::PipelineStageFlags2::COMPUTE_SHADER;
+fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> vk::PipelineStageFlags2 {
+    match usage.stage {
+        Stage::Compute => {
+            vk::PipelineStageFlags2::COMPUTE_SHADER
+                | vk::PipelineStageFlags2::DRAW_INDIRECT
+                | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
         }
+        Stage::Transfer => {
+            vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+        }
+        Stage::Render if on_graphics_queue => vk::PipelineStageFlags2::ALL_GRAPHICS,
+        Stage::Render => vk::PipelineStageFlags2::COMPUTE_SHADER,
     }
-    flags
 }
 
 fn record_legacy_acquire_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_graphics_queue: bool) {
@@ -280,46 +273,89 @@ fn record_legacy_release_barrier(device: &ash::Device, cmd: vk::CommandBuffer, o
     }
 }
 
-/// Map a Koubaa producer/consumer usage set to Vulkan access flags.
+/// Access mask of one barrier side.
 ///
-/// When `for_buffer` is true, color-attachment and depth-stencil access flags
-/// are omitted: those access types are only valid on image memory barriers, not
-/// `VkBufferMemoryBarrier2`.
-///
-/// When `on_graphics_queue` is false (dedicated async-compute family), render
-/// attachment access must not appear — VUID-VkImageMemoryBarrier2-srcAccessMask-03911/03913.
-fn slot_usage_to_vk_access(usage: &SlotUsageSet, for_buffer: bool, on_graphics_queue: bool) -> vk::AccessFlags2 {
-    if usage.kinds.is_empty() {
-        return vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
-    }
-    let mut flags = vk::AccessFlags2::empty();
-    if usage.kinds.contains(UsageKindFlags::COMPUTE) {
-        if usage.access == NodeAccessUnion::Write {
-            flags |= vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ;
-        } else {
-            flags |= vk::AccessFlags2::SHADER_READ;
+/// Color and depth-stencil access is valid only on image barriers
+/// (`for_buffer == false`) recorded on a graphics queue
+/// (VUID-VkImageMemoryBarrier2-srcAccessMask-03911/03913).
+fn usage_to_vk_access(usage: Usage, for_buffer: bool, on_graphics_queue: bool) -> vk::AccessFlags2 {
+    let writes = usage.access == Access::Write;
+    let shader = if writes {
+        vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ
+    } else {
+        vk::AccessFlags2::SHADER_READ
+    };
+    match usage.stage {
+        Stage::Compute => shader | vk::AccessFlags2::INDIRECT_COMMAND_READ,
+        Stage::Transfer if writes => {
+            vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR
         }
-        flags |= vk::AccessFlags2::INDIRECT_COMMAND_READ;
+        Stage::Transfer => vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR,
+        Stage::Render if for_buffer || !on_graphics_queue => shader,
+        Stage::Render => vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
     }
-    if usage.kinds.contains(UsageKindFlags::TRANSFER) {
-        if usage.access == NodeAccessUnion::Write {
-            flags |= vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR;
-        } else {
-            flags |= vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR;
-        }
-    }
-    if usage.kinds.contains(UsageKindFlags::RENDER) {
-        if for_buffer || !on_graphics_queue {
-            if usage.access == NodeAccessUnion::Write {
-                flags |= vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ;
-            } else {
-                flags |= vk::AccessFlags2::SHADER_READ;
+}
+
+/// Record explicit barriers as one `vkCmdPipelineBarrier2`.
+fn record_resource_barriers(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    view: &VulkanSubmitView<'_>,
+    barriers: &[ResourceBarrier],
+    on_graphics_queue: bool,
+) {
+    let buffers = view.buffers.read().unwrap();
+    let textures = view.textures.read().unwrap();
+    let mut buffer_barriers = Vec::new();
+    let mut image_barriers = Vec::new();
+    for barrier in barriers {
+        let src_stage = usage_to_vk_stage(barrier.before, on_graphics_queue);
+        let dst_stage = usage_to_vk_stage(barrier.after, on_graphics_queue);
+        match barrier.resource {
+            BarrierResource::Buffer(handle) => {
+                buffer_barriers.extend(buffers.entries.get(&handle).map(|state| {
+                    vk::BufferMemoryBarrier2::default()
+                        .src_stage_mask(src_stage)
+                        .src_access_mask(usage_to_vk_access(barrier.before, true, on_graphics_queue))
+                        .dst_stage_mask(dst_stage)
+                        .dst_access_mask(usage_to_vk_access(barrier.after, true, on_graphics_queue))
+                        .buffer(state.buffer)
+                        .offset(0)
+                        .size(vk::WHOLE_SIZE)
+                }));
             }
-        } else {
-            flags |= vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE;
+            BarrierResource::Texture(handle) => {
+                image_barriers.extend(textures.entries.get(&handle).map(|state| {
+                    let old_layout = state.image_layout();
+                    state.set_image_layout(vk::ImageLayout::GENERAL);
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(src_stage)
+                        .src_access_mask(usage_to_vk_access(barrier.before, false, on_graphics_queue))
+                        .dst_stage_mask(dst_stage)
+                        .dst_access_mask(usage_to_vk_access(barrier.after, false, on_graphics_queue))
+                        .old_layout(old_layout)
+                        .new_layout(vk::ImageLayout::GENERAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(state.image)
+                        .subresource_range(vk::ImageSubresourceRange {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            base_mip_level: 0,
+                            level_count: 1,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        })
+                }));
+            }
         }
     }
-    flags
+    let dependency = vk::DependencyInfo::default()
+        .buffer_memory_barriers(&buffer_barriers)
+        .image_memory_barriers(&image_barriers);
+    // SAFETY: `cmd` is in the recording state on the calling thread. The handles
+    // in the barrier arrays stay alive because `buffers` / `textures` read guards
+    // are held until this call returns, and the arrays outlive the call.
+    unsafe { device.cmd_pipeline_barrier2(cmd, &dependency) };
 }
 
 /// Acquire a command buffer: recycle from the free-list or allocate a fresh one.
@@ -405,18 +441,18 @@ fn register_submit_timeline(ld: &LogicalDevice, value: u64, route_device: bool, 
 pub(super) struct VulkanGpuProfilePool {
     pool: vk::QueryPool,
     query_count: u32,
-    dispatch_labels: Vec<Option<crate::SchemeLabel>>,
+    dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
     period_ns: f32,
     valid_bits: u32,
 }
 
-fn push_profile_slots(labels: &mut Vec<Option<crate::SchemeLabel>>, label: &Option<crate::SchemeLabel>, n: u32) {
+fn push_profile_slots(labels: &mut Vec<Option<std::sync::Arc<str>>>, label: &Option<std::sync::Arc<str>>, n: u32) {
     for _ in 0..n {
         labels.push(label.clone());
     }
 }
 
-fn collect_dispatch_labels_compute(commands: &[GpuCommand]) -> (usize, Vec<Option<crate::SchemeLabel>>) {
+fn collect_dispatch_labels_compute(commands: &[GpuCommand]) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
     let mut labels = Vec::new();
     for c in commands {
         match c {
@@ -433,7 +469,7 @@ fn collect_dispatch_labels_compute(commands: &[GpuCommand]) -> (usize, Vec<Optio
     (n, labels)
 }
 
-fn collect_dispatch_labels_graph(commands: &[GraphCommand]) -> (usize, Vec<Option<crate::SchemeLabel>>) {
+fn collect_dispatch_labels_graph(commands: &[GraphCommand]) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
     let mut labels = Vec::new();
     for gc in commands {
         if let GraphCommand::Compute(cmd) = gc {
@@ -456,7 +492,7 @@ unsafe fn create_vulkan_gpu_profile_pool(
     ld: &LogicalDevice,
     defer_present: bool,
     dispatch_count: usize,
-    dispatch_labels: Vec<Option<crate::SchemeLabel>>,
+    dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
 ) -> Result<Option<VulkanGpuProfilePool>> {
     if defer_present || !gpu_profiler::gpu_profile_enabled() || !ld.vk_timestamp_compute_and_graphics {
         return Ok(None);
@@ -526,7 +562,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             let ns = vulkan_decode_duration_ns(raw[si], raw[si + 1], profile.valid_bits, profile.period_ns);
             let label = profile.dispatch_labels[i]
                 .clone()
-                .unwrap_or_else(|| crate::SchemeLabel::from("dispatch"));
+                .unwrap_or_else(|| std::sync::Arc::from("dispatch"));
             dispatches.push(DispatchGpuNs { label, gpu_ns: ns });
         }
         gpu_profiler::log_dispatch_timings("vulkan", signal_value, &dispatches);
@@ -1222,63 +1258,9 @@ pub(super) fn submit_with_scope(
                         }
                     }
                 }
-                GpuCommand::ResourceBarrier {
-                    buffers: buf_entries,
-                    textures: tex_entries,
-                } => {
+                GpuCommand::ResourceBarrier(barriers) => {
                     let _tz = tracy_zone!("vk.resource_barrier");
-                    unsafe {
-                        let buffers_guard = buffers.read().unwrap();
-                        let buf_barriers: Vec<vk::BufferMemoryBarrier2> = buf_entries
-                            .iter()
-                            .filter_map(|(h, usage)| {
-                                buffers_guard.entries.get(h).map(|bs| {
-                                    vk::BufferMemoryBarrier2::default()
-                                        .src_stage_mask(slot_usage_to_vk_stage(&usage.src, false))
-                                        .src_access_mask(slot_usage_to_vk_access(&usage.src, true, false))
-                                        .dst_stage_mask(slot_usage_to_vk_stage(&usage.dst, false))
-                                        .dst_access_mask(slot_usage_to_vk_access(&usage.dst, true, false))
-                                        .buffer(bs.buffer)
-                                        .offset(0)
-                                        .size(vk::WHOLE_SIZE)
-                                })
-                            })
-                            .collect();
-                        let tex_img: Vec<vk::ImageMemoryBarrier2> = tex_entries
-                            .iter()
-                            .filter_map(|(h, usage)| {
-                                view.textures.read().unwrap().entries.get(h).map(|ts| {
-                                    let old_layout = ts.image_layout();
-                                    ts.set_image_layout(vk::ImageLayout::GENERAL);
-                                    vk::ImageMemoryBarrier2::default()
-                                        .src_stage_mask(slot_usage_to_vk_stage(&usage.src, false))
-                                        .src_access_mask(slot_usage_to_vk_access(&usage.src, false, false))
-                                        .dst_stage_mask(slot_usage_to_vk_stage(&usage.dst, false))
-                                        .dst_access_mask(slot_usage_to_vk_access(&usage.dst, false, false))
-                                        .old_layout(old_layout)
-                                        .new_layout(vk::ImageLayout::GENERAL)
-                                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                        .image(ts.image)
-                                        .subresource_range(vk::ImageSubresourceRange {
-                                            aspect_mask: vk::ImageAspectFlags::COLOR,
-                                            base_mip_level: 0,
-                                            level_count: 1,
-                                            base_array_layer: 0,
-                                            layer_count: 1,
-                                        })
-                                })
-                            })
-                            .collect();
-                        let dep_info = if tex_img.is_empty() {
-                            vk::DependencyInfo::default().buffer_memory_barriers(&buf_barriers)
-                        } else {
-                            vk::DependencyInfo::default()
-                                .buffer_memory_barriers(&buf_barriers)
-                                .image_memory_barriers(&tex_img)
-                        };
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                    }
+                    record_resource_barriers(&logical_device.device, cmd, view, barriers, false);
                 }
                 GpuCommand::ClearBuffer { buffer, offset, size } => {
                     let _tz = tracy_zone!("vk.clear_buffer");
@@ -2284,63 +2266,9 @@ pub(super) fn submit_graph_with_scope(
                         }
                     }
                 }
-                GpuCommand::ResourceBarrier {
-                    buffers: buf_entries,
-                    textures: tex_entries,
-                } => {
+                GpuCommand::ResourceBarrier(barriers) => {
                     let _tz = tracy_zone!("vk.resource_barrier");
-                    unsafe {
-                        let buffers_guard = buffers.read().unwrap();
-                        let buf_barriers: Vec<vk::BufferMemoryBarrier2> = buf_entries
-                            .iter()
-                            .filter_map(|(h, usage)| {
-                                buffers_guard.entries.get(h).map(|bs| {
-                                    vk::BufferMemoryBarrier2::default()
-                                        .src_stage_mask(slot_usage_to_vk_stage(&usage.src, route_device))
-                                        .src_access_mask(slot_usage_to_vk_access(&usage.src, true, route_device))
-                                        .dst_stage_mask(slot_usage_to_vk_stage(&usage.dst, route_device))
-                                        .dst_access_mask(slot_usage_to_vk_access(&usage.dst, true, route_device))
-                                        .buffer(bs.buffer)
-                                        .offset(0)
-                                        .size(vk::WHOLE_SIZE)
-                                })
-                            })
-                            .collect();
-                        let tex_img: Vec<vk::ImageMemoryBarrier2> = tex_entries
-                            .iter()
-                            .filter_map(|(h, usage)| {
-                                view.textures.read().unwrap().entries.get(h).map(|ts| {
-                                    let old_layout = ts.image_layout();
-                                    ts.set_image_layout(vk::ImageLayout::GENERAL);
-                                    vk::ImageMemoryBarrier2::default()
-                                        .src_stage_mask(slot_usage_to_vk_stage(&usage.src, route_device))
-                                        .src_access_mask(slot_usage_to_vk_access(&usage.src, false, route_device))
-                                        .dst_stage_mask(slot_usage_to_vk_stage(&usage.dst, route_device))
-                                        .dst_access_mask(slot_usage_to_vk_access(&usage.dst, false, route_device))
-                                        .old_layout(old_layout)
-                                        .new_layout(vk::ImageLayout::GENERAL)
-                                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                        .image(ts.image)
-                                        .subresource_range(vk::ImageSubresourceRange {
-                                            aspect_mask: vk::ImageAspectFlags::COLOR,
-                                            base_mip_level: 0,
-                                            level_count: 1,
-                                            base_array_layer: 0,
-                                            layer_count: 1,
-                                        })
-                                })
-                            })
-                            .collect();
-                        let dep_info = if tex_img.is_empty() {
-                            vk::DependencyInfo::default().buffer_memory_barriers(&buf_barriers)
-                        } else {
-                            vk::DependencyInfo::default()
-                                .buffer_memory_barriers(&buf_barriers)
-                                .image_memory_barriers(&tex_img)
-                        };
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                    }
+                    record_resource_barriers(&logical_device.device, cmd, view, barriers, route_device);
                 }
                 GpuCommand::ClearBuffer { buffer, offset, size } => {
                     let _tz = tracy_zone!("vk.clear_buffer");
@@ -3235,14 +3163,13 @@ pub(super) fn reap_timeline_cmd_buffers_up_to(
 #[cfg(test)]
 mod profile_query_tests {
     use super::{collect_dispatch_labels_compute, collect_dispatch_labels_graph};
-    use crate::SchemeLabel;
     use crate::backend::{GpuCommand, GraphCommand};
     use std::sync::Arc;
 
     #[test]
     fn a_dispatch_batch_reserves_one_query_pair_per_dispatch() {
         let batch = GpuCommand::DispatchBatch {
-            label: Some(SchemeLabel::from("gemv")),
+            label: Some(std::sync::Arc::from("gemv")),
             arg_data: Arc::from(&[][..]),
             count: 3,
         };

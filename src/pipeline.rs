@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 /// **Important**: `target_format` must match the format of the render target
 /// you will render to. Mismatched formats cause undefined behavior or errors.
 ///
-/// - For scheme-leased render targets: use the format passed to [`crate::Context::lease_render_target`]
+/// - For offscreen targets: use [`crate::api::RenderTargetDesc::format`]
 ///
 /// # Example
 ///
@@ -40,8 +40,8 @@ pub struct RenderPipelineDesc {
     pub topology: PrimitiveTopology,
     /// Target texture format.
     ///
-    /// **Must match** the format of the swapchain or scheme-leased render target you render to.
-    /// Use the format passed to [`crate::Context::lease_render_target`].
+    /// **Must match** the format of the swapchain or offscreen render target you render to.
+    /// Use [`crate::api::RenderTargetDesc::format`] for offscreen targets.
     pub target_format: TextureFormat,
     /// Depth/stencil state (optional, None = no depth testing).
     pub depth_stencil: Option<DepthStencilState>,
@@ -252,8 +252,7 @@ impl Drop for RenderPipeline {
 /// Mesh (+ optional amplification) graphics pipeline.
 ///
 /// Replaces the vertex stage with a mesh shader. Record draws with
-/// [`crate::SchemeRenderPassBuilder::set_mesh_pipeline`] and
-/// [`crate::SchemeRenderPassBuilder::dispatch_mesh`].
+/// the backend mesh-draw command.
 pub struct MeshPipeline {
     _device: Runtime,
     backend: Arc<Mutex<Box<dyn GpuBackend>>>,

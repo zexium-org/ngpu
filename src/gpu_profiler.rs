@@ -76,7 +76,7 @@ pub fn gpu_profile_enabled() -> bool {
 /// GPU duration for one dispatch (nanoseconds).
 #[derive(Clone, Debug)]
 pub struct DispatchGpuNs {
-    pub label: crate::SchemeLabel,
+    pub label: std::sync::Arc<str>,
     pub gpu_ns: u64,
 }
 
@@ -98,9 +98,9 @@ pub fn log_dispatch_timings(backend: &str, timeline: u64, dispatches: &[Dispatch
         total_ns = total_ns.saturating_add(d.gpu_ns);
         tracing::info!(
             "[GPU] backend={backend} timeline={timeline} dispatch={:?} gpu={ms:.3}ms",
-            d.label.as_str()
+            &d.label
         );
-        chrome_record_complete(backend, timeline, Some(d.label.as_str()), ms * 1_000_000.0);
+        chrome_record_complete(backend, timeline, Some(&d.label), ms * 1_000_000.0);
     }
     let total_ms = total_ns as f64 / 1_000_000.0;
     tracing::info!("[GPU] backend={backend} timeline={timeline} total_dispatch_gpu={total_ms:.3}ms");

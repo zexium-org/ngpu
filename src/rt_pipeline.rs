@@ -16,7 +16,7 @@ pub const MAX_RAY_PAYLOAD_BYTES: u32 = 128;
 /// Triangle-hit ray-tracing pipeline (one raygen, one miss, one closest-hit).
 ///
 /// The shader-binding table is allocated and filled by the backend. Bind resources
-/// on [`crate::Scheme::trace_rays`] the same way as a compute node (bindless slots
+/// on [`crate::api::RayTracingPass::trace_rays`] the same way as a compute node (bindless slots
 /// from the **raygen** signature).
 ///
 /// Recursion depth is 1 (`TraceRay` from a hit shader is not supported). DX12

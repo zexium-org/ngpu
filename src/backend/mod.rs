@@ -54,7 +54,6 @@ pub(crate) mod shared;
 pub(crate) mod submission_worker;
 
 /// Helpers for relocating reuse waits and deferred host writes to the submission worker.
-pub(crate) mod host_sidecar;
 
 /// Fence/timeline polling threads for async [`crate::signal::Signal`] delivery (Vulkan, DX12).
 #[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
@@ -441,8 +440,6 @@ pub(crate) struct DeferredHostWrite {
 /// Cross-submission synchronization derived from the runtime's ledger (spec §5).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SubmitSync {
-    /// Same-context scoped memory barrier prepended before command execution.
-    pub prologue: crate::task_graph::BarrierSet,
     /// Cross-context GPU queue-waits on producer timeline values.
     pub waits: Vec<crate::timeline::Epoch>,
     /// Cross-context WAR hazards resolved on the CPU before enqueueing GPU work.
@@ -458,29 +455,10 @@ pub(crate) struct SubmitSync {
 }
 
 impl SubmitSync {
-    pub fn is_empty(&self) -> bool {
-        self.prologue.is_empty()
-            && self.waits.is_empty()
-            && self.cpu_waits.is_empty()
-            && self.host_observed_waits.is_empty()
-            && self.deferred_host_writes.is_empty()
-    }
-
-    /// Merge `extra` queue-order epochs into `self.waits` (max per context).
-    pub fn merge_queue_waits(&mut self, extra: &[crate::timeline::Epoch]) {
-        crate::backend::host_sidecar::merge_epochs(&mut self.waits, extra);
-    }
-
-    /// Merge host-observed epochs into `self.host_observed_waits` (max per context).
-    pub fn merge_host_observed_waits(&mut self, extra: &[crate::timeline::Epoch]) {
-        crate::backend::host_sidecar::merge_epochs(&mut self.host_observed_waits, extra);
-    }
-
     /// True when this submit should use the legacy blanket cross-submission acquire
     /// instead of epoch-driven scoped barriers.
     ///
-    /// Epoch-driven scheme/task-graph submits pass `Some(SubmitSync)` with a scoped
-    /// prologue and/or cross-context waits; they must not also emit the blanket acquire.
+    /// Submits that pass `Some(SubmitSync)` must not also emit the blanket acquire.
     #[cfg_attr(not(any(test, feature = "vulkan")), allow(dead_code))]
     pub fn use_legacy_acquire(&self) -> bool {
         false
@@ -511,16 +489,6 @@ mod submit_sync_tests {
     }
 }
 
-/// Prepend cross-submit prologue commands when executing a submit with sync info.
-pub(crate) fn commands_with_sync_prologue(commands: &[GpuCommand], sync: Option<&SubmitSync>) -> Vec<GpuCommand> {
-    if let Some(s) = sync {
-        if !s.prologue.is_empty() {
-            return crate::task_graph::cross_submit::prepend_prologue(commands, &s.prologue);
-        }
-    }
-    commands.to_vec()
-}
-
 /// Persistent host mapping of a GPU buffer for a host-read claim.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HostMapping {
@@ -530,6 +498,21 @@ pub(crate) struct HostMapping {
 
 unsafe impl Send for HostMapping {}
 unsafe impl Sync for HostMapping {}
+
+/// Resource targeted by a [`ResourceBarrier`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarrierResource {
+    Buffer(BufferHandle),
+    Texture(TextureHandle),
+}
+
+/// One explicit barrier: `before` completes and is made visible to `after`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResourceBarrier {
+    pub resource: BarrierResource,
+    pub before: crate::barrier::Usage,
+    pub after: crate::barrier::Usage,
+}
 
 /// GPU command recorded into a command buffer / task-graph submission.
 ///
@@ -552,14 +535,14 @@ pub(crate) enum GpuCommand {
     /// Dispatch compute workgroups.
     Dispatch {
         /// Debug label from [`crate::Scheme::node`] when emitted by the analyzer.
-        label: Option<crate::SchemeLabel>,
+        label: Option<Arc<str>>,
         workgroups_x: u32,
         workgroups_y: u32,
         workgroups_z: u32,
     },
     /// Indirect dispatch: workgroup counts read from buffer at offset (3× u32: x, y, z).
     DispatchIndirect {
-        label: Option<crate::SchemeLabel>,
+        label: Option<Arc<str>>,
         buffer: BufferHandle,
         offset: u64,
     },
@@ -672,7 +655,7 @@ pub(crate) enum GpuCommand {
     /// are detected within a wave.  Falls back to individual `Dispatch` commands
     /// if no grouping is possible.
     DispatchBatch {
-        label: Option<crate::SchemeLabel>,
+        label: Option<Arc<str>>,
         /// Pre-filled argument data: `count` entries of `DISPATCH_BATCH_STRIDE` bytes each.
         arg_data: Arc<[u8]>,
         count: u32,
@@ -680,24 +663,15 @@ pub(crate) enum GpuCommand {
     /// Frame-table staging payload — written to the upload staging buffer and copied
     /// to the device-local table by the prologue at the start of each submission.
     FrameTableStaging { data: std::sync::Arc<[u32]> },
-    /// Per-resource memory barrier with full access semantics.
-    ///
-    /// Emitted by the compute graph scheduler at dependency edges.
-    /// Each `(handle, BarrierUsage)` pair describes what kind of GPU work produced
-    /// and will consume that specific resource.  Each backend lowers them to its
-    /// native synchronization primitives without needing to infer access from
-    /// surrounding commands.
-    ResourceBarrier {
-        buffers: Vec<(BufferHandle, crate::task_graph::BarrierUsage)>,
-        textures: Vec<(TextureHandle, crate::task_graph::BarrierUsage)>,
-    },
+    /// Explicit per-resource barriers recorded by [`crate::api::CommandEncoder::barrier`].
+    ResourceBarrier(Vec<ResourceBarrier>),
     /// GPU build of a BLAS or TLAS. The backend inserts an AS-build → shader-read barrier.
     BuildAccelerationStructure(AccelBuildCommand),
     /// Bind a ray-tracing pipeline (SBT is owned by the pipeline).
     SetRayTracingPipeline(RayTracingPipelineHandle),
     /// `vkCmdTraceRaysKHR` / `DispatchRays` with dimensions in rays (not workgroups).
     TraceRays {
-        label: Option<crate::SchemeLabel>,
+        label: Option<Arc<str>>,
         width: u32,
         height: u32,
         depth: u32,

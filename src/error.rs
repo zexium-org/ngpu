@@ -1,7 +1,6 @@
 /// Typed error variants for the ngpu public API.
 ///
-/// Returned by [`crate::Scheme::submit`], [`crate::Submission::wait_until_settled`],
-/// and related wait APIs so callers can distinguish recoverable conditions (timeout)
+/// Returned by [`crate::api`] submit and wait calls so callers can distinguish recoverable conditions (timeout)
 /// from permanent ones (device loss) without string-matching.
 #[derive(Debug, thiserror::Error)]
 pub enum NgpuError {
@@ -23,23 +22,13 @@ pub enum NgpuError {
     /// A fence or timeline wait exceeded the requested timeout.
     ///
     /// The GPU has not reached the target timeline value within the specified
-    /// `timeout_ms`. The device itself is still healthy. Public helpers such as
-    /// [`crate::Submission::wait_until_settled_timeout`] map this to `Ok(false)`.
+    /// `timeout_ms`. The device itself is still healthy.
     #[error("GPU submit timed out")]
     SubmitTimeout,
 
-    /// A [`Scheme`](crate::Scheme) still references a resource whose deed has ended.
+    /// Record-time or submit-time misuse with a diagnosis and a suggested fix.
     ///
-    /// Retained-pool drop and transient-pool return both end a deed: the resource's stamp
-    /// is marked dead so every scheme that bound it fails submit. Re-record without the
-    /// dead resource, or drop the scheme. Re-acquiring from a pool mints a fresh stamp
-    /// (new deed) even when the same GPU allocation is reused.
-    #[error("scheme references a dropped retained resource")]
-    StaleResource,
-
-    /// Graph or record-time misuse with a diagnosis and a suggested fix.
-    ///
-    /// Raised on [`crate::Scheme::submit`] (and some record helpers) when Ngpu can
+    /// Raised on record and submit calls when Ngpu can
     /// explain the problem without waiting for a GPU validation layer.
     #[error("{0}")]
     Validation(String),

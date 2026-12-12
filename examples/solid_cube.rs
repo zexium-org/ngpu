@@ -4,9 +4,7 @@
 //!
 //! Run with: cargo run --example solid_cube --features examples
 
-use ngpu::api::{
-    Buffer, BufferDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
-};
+use ngpu::api::{Buffer, BufferDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc};
 use ngpu::{
     BufferFlags, BufferKind, Color, IndexFormat, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor,
     TargetLoad, Vertex2D, shader::builtins,
@@ -51,12 +49,27 @@ const FACE_COLORS: [Color; FACE_COUNT] = [
 ];
 
 const FACES: [[[f32; 3]; VERTICES_PER_FACE]; FACE_COUNT] = [
-    [[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0]],
+    [
+        [-1.0, -1.0, -1.0],
+        [1.0, -1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+    ],
     [[1.0, -1.0, 1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
-    [[-1.0, -1.0, 1.0], [-1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, 1.0, 1.0]],
+    [
+        [-1.0, -1.0, 1.0],
+        [-1.0, -1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, 1.0, 1.0],
+    ],
     [[1.0, -1.0, -1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, -1.0]],
     [[-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]],
-    [[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [1.0, -1.0, -1.0], [-1.0, -1.0, -1.0]],
+    [
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, -1.0, -1.0],
+        [-1.0, -1.0, -1.0],
+    ],
 ];
 
 #[derive(Clone, Copy)]

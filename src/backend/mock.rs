@@ -1681,11 +1681,11 @@ impl GpuBackend for MockBackend {
 
         self.record_submit_sync(sync)?;
 
-        let effective = super::commands_with_sync_prologue(commands, sync);
-        self.recorded_compute_commands.push(effective.clone());
+        let effective = commands;
+        self.recorded_compute_commands.push(effective.to_vec());
         self.compute_dispatch_count += 1;
 
-        for cmd in &effective {
+        for cmd in effective {
             match cmd {
                 GpuCommand::CopyBuffer {
                     src,

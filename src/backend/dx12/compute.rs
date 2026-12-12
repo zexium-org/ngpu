@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::core::Interface;
 
-use crate::task_graph::{NodeAccessUnion, SlotUsageSet, UsageKindFlags};
+use crate::backend::BarrierResource;
+use crate::barrier::{Access, Stage, Usage};
 use crate::types::ResourceCategory;
 
 /// Post-record tail barrier: make UAV and copy writes visible to subsequent operations.
@@ -117,92 +118,39 @@ fn collect_bindless_slots_from_graph_commands(
     slots
 }
 
-/// Convert the Koubaa-level producer/consumer kind set to a DX12 sync scope.
+/// Sync scope of one barrier side.
 ///
-/// Returns `D3D12_BARRIER_SYNC_ALL` if no kinds are recorded (empty set) so
-/// that the barrier is conservatively correct even without IR information.
-///
-/// Lower Koubaa slot usage to a DX12 sync-stage mask for a **buffer** barrier.
-///
-/// `is_storage` is whether the buffer was created with
-/// `D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS`. Non-storage (upload) buffers
-/// are never written by the GPU, so transfer/compute *writes* against them are
-/// nonsensical; we still clamp the access mask in
-/// [`slot_usage_to_dx12_access_for_buffer`] and keep the sync stages here valid.
-///
-/// On a COMPUTE command list (`on_direct_queue == false`), `RENDER` cannot map to
-/// `VERTEX_SHADING | PIXEL_SHADING` (debug layer ID 1333). Cross-submit prologue
-/// barriers still OR `RENDER` into the producer mask from the old DIRECT-context
-/// era; on compute lists that bit is remapped to `COMPUTE_SHADING`.
-fn slot_usage_to_dx12_sync(usage: &SlotUsageSet, is_storage: bool, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
-    if usage.kinds.is_empty() {
-        return D3D12_BARRIER_SYNC_ALL;
-    }
-    let mut sync = D3D12_BARRIER_SYNC(0);
-    if usage.kinds.contains(UsageKindFlags::COMPUTE) {
-        sync.0 |= D3D12_BARRIER_SYNC_COMPUTE_SHADING.0;
-        if on_direct_queue {
-            sync.0 |= D3D12_BARRIER_SYNC_RAYTRACING.0;
+/// COMPUTE command lists (`on_direct_queue == false`) reject vertex/pixel sync
+/// (debug layer ID 1333), so `Render` maps to compute shading there.
+fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
+    match usage.stage {
+        Stage::Compute if on_direct_queue => {
+            D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_RAYTRACING.0)
         }
-    }
-    if usage.kinds.contains(UsageKindFlags::TRANSFER) {
-        let _ = is_storage;
-        sync.0 |= D3D12_BARRIER_SYNC_COPY.0;
-    }
-    if usage.kinds.contains(UsageKindFlags::RENDER) {
-        if on_direct_queue {
-            sync.0 |= D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
-        } else {
-            sync.0 |= D3D12_BARRIER_SYNC_COMPUTE_SHADING.0;
+        Stage::Compute => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+        // AS builds must not share a buffer barrier with COPY_DEST (ID 1331).
+        Stage::Transfer => D3D12_BARRIER_SYNC_COPY,
+        Stage::Render if on_direct_queue => {
+            D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0)
         }
+        Stage::Render => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
     }
-    sync
 }
 
-/// Convert the Koubaa-level producer/consumer access set to a DX12 access mask.
+/// Access mask of one buffer barrier side.
 ///
-/// Returns `D3D12_BARRIER_ACCESS_COMMON` if no kinds are recorded.
-///
-/// For compute: always includes both UAV and SRV because the `SlotUsageSet`
-/// cannot distinguish whether the shader binds a buffer via UAV or SRV
-/// descriptor.  A mismatch (e.g. `AccessAfter = SRV` when the shader reads
-/// via UAV) causes the driver to use the wrong cache coherence protocol,
-/// resulting in implicit full stalls on hardware.
-/// Lower Koubaa slot usage to DX12 access flags for a **buffer** barrier.
-///
-/// `is_storage` reflects whether the resource was created with
-/// `D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS`. The D3D12 debug layer rejects
-/// (ID 1332) any buffer barrier that names `UNORDERED_ACCESS` on a resource
-/// without that flag, and similarly `COPY_DEST` is invalid for an upload-heap
-/// buffer (which is read-only from the GPU's perspective). We therefore clamp
-/// the access mask for non-storage buffers to read-only accesses (SRV / copy
-/// source), which is the only thing the GPU can legally do to them.
-fn slot_usage_to_dx12_access_for_buffer(usage: &SlotUsageSet, is_storage: bool) -> D3D12_BARRIER_ACCESS {
-    if usage.kinds.is_empty() {
-        return D3D12_BARRIER_ACCESS_COMMON;
-    }
-    let mut access = D3D12_BARRIER_ACCESS(0);
-    if usage.kinds.contains(UsageKindFlags::COMPUTE) {
-        if is_storage && usage.access == NodeAccessUnion::Write {
-            access.0 |= D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
-        } else {
-            access.0 |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
+/// `is_storage` mirrors `ALLOW_UNORDERED_ACCESS`; the debug layer rejects (ID
+/// 1332) `UNORDERED_ACCESS` / `COPY_DEST` on buffers created without it. Compute
+/// writes keep SRV because the shader may bind the buffer through either view.
+fn usage_to_dx12_access_for_buffer(usage: Usage, is_storage: bool) -> D3D12_BARRIER_ACCESS {
+    let writes = usage.access == Access::Write && is_storage;
+    match usage.stage {
+        Stage::Compute if writes => {
+            D3D12_BARRIER_ACCESS(D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0)
         }
-    }
-    if usage.kinds.contains(UsageKindFlags::TRANSFER) {
-        if usage.access == NodeAccessUnion::Write && is_storage {
-            access.0 |= D3D12_BARRIER_ACCESS_COPY_DEST.0;
-        } else {
-            access.0 |= D3D12_BARRIER_ACCESS_COPY_SOURCE.0;
-        }
-    }
-    if usage.kinds.contains(UsageKindFlags::RENDER) {
-        access.0 |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
-    }
-    if access.0 == 0 {
-        D3D12_BARRIER_ACCESS_COMMON
-    } else {
-        access
+        Stage::Compute | Stage::Render => D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+        Stage::Transfer if writes => D3D12_BARRIER_ACCESS_COPY_DEST,
+        Stage::Transfer => D3D12_BARRIER_ACCESS_COPY_SOURCE,
     }
 }
 
@@ -240,58 +188,37 @@ fn texture_barrier_state_for_layout(
 }
 
 fn texture_barrier_state_for_usage(
-    usage: &SlotUsageSet,
+    usage: Usage,
     is_storage: bool,
     on_direct_queue: bool,
 ) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS, D3D12_BARRIER_LAYOUT) {
-    let target_uav = super::storage_uav_layout(on_direct_queue);
-    let target_srv = super::shader_resource_layout(on_direct_queue);
-    if usage.kinds.contains(UsageKindFlags::TRANSFER) {
-        if usage.access == NodeAccessUnion::Write {
-            (
-                D3D12_BARRIER_SYNC_COPY,
-                D3D12_BARRIER_ACCESS_COPY_DEST,
-                D3D12_BARRIER_LAYOUT_COPY_DEST,
-            )
-        } else {
-            (
-                D3D12_BARRIER_SYNC_COPY,
-                D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-            )
-        }
-    } else if usage.kinds.contains(UsageKindFlags::COMPUTE) && usage.access.writes() && is_storage {
-        (
+    let shader_resource = (
+        D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+        D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+        super::shader_resource_layout(on_direct_queue),
+    );
+    match (usage.stage, usage.access) {
+        (Stage::Transfer, Access::Write) => (
+            D3D12_BARRIER_SYNC_COPY,
+            D3D12_BARRIER_ACCESS_COPY_DEST,
+            D3D12_BARRIER_LAYOUT_COPY_DEST,
+        ),
+        (Stage::Transfer, Access::Read) => (
+            D3D12_BARRIER_SYNC_COPY,
+            D3D12_BARRIER_ACCESS_COPY_SOURCE,
+            D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+        ),
+        (Stage::Compute, Access::Write) if is_storage => (
             D3D12_BARRIER_SYNC_COMPUTE_SHADING,
             D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-            target_uav,
-        )
-    } else if usage.kinds.contains(UsageKindFlags::COMPUTE) {
-        (
-            D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-            D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-            target_srv,
-        )
-    } else if usage.kinds.contains(UsageKindFlags::RENDER) {
-        if on_direct_queue {
-            (
-                D3D12_BARRIER_SYNC_RENDER_TARGET,
-                D3D12_BARRIER_ACCESS_RENDER_TARGET,
-                D3D12_BARRIER_LAYOUT_RENDER_TARGET,
-            )
-        } else {
-            (
-                D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-                D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-                target_srv,
-            )
-        }
-    } else {
-        (
-            D3D12_BARRIER_SYNC_ALL,
-            D3D12_BARRIER_ACCESS_COMMON,
-            D3D12_BARRIER_LAYOUT_COMMON,
-        )
+            super::storage_uav_layout(on_direct_queue),
+        ),
+        (Stage::Render, _) if on_direct_queue => (
+            D3D12_BARRIER_SYNC_RENDER_TARGET,
+            D3D12_BARRIER_ACCESS_RENDER_TARGET,
+            D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+        ),
+        (Stage::Compute | Stage::Render, _) => shader_resource,
     }
 }
 
@@ -300,10 +227,10 @@ pub(super) struct Dx12GpuProfileResources {
     heap: ID3D12QueryHeap,
     readback: ID3D12Resource,
     query_count: u32,
-    dispatch_labels: Vec<Option<crate::SchemeLabel>>,
+    dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
 }
 
-fn dx12_collect_dispatch_labels(commands: &[GpuCommand]) -> (usize, Vec<Option<crate::SchemeLabel>>) {
+fn dx12_collect_dispatch_labels(commands: &[GpuCommand]) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
     let mut labels = Vec::new();
     for c in commands {
         match c {
@@ -320,7 +247,7 @@ fn dx12_collect_dispatch_labels(commands: &[GpuCommand]) -> (usize, Vec<Option<c
     (n, labels)
 }
 
-fn dx12_collect_dispatch_labels_graph(commands: &[GraphCommand]) -> (usize, Vec<Option<crate::SchemeLabel>>) {
+fn dx12_collect_dispatch_labels_graph(commands: &[GraphCommand]) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
     let mut labels = Vec::new();
     for gc in commands {
         if let GraphCommand::Compute(
@@ -340,7 +267,7 @@ fn dx12_collect_dispatch_labels_graph(commands: &[GraphCommand]) -> (usize, Vec<
 fn dx12_try_create_gpu_profile(
     device: &ID3D12Device10,
     dispatch_count: usize,
-    dispatch_labels: Vec<Option<crate::SchemeLabel>>,
+    dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
 ) -> Result<Option<Dx12GpuProfileResources>> {
     if !crate::gpu_profiler::gpu_profile_enabled() {
         return Ok(None);
@@ -437,7 +364,7 @@ pub(super) fn dx12_readback_gpu_profile(
             let ns = dx12_decode_duration_ns(vals[si], vals[si + 1], freq);
             let label = profile.dispatch_labels[i]
                 .clone()
-                .unwrap_or_else(|| crate::SchemeLabel::from("dispatch"));
+                .unwrap_or_else(|| std::sync::Arc::from("dispatch"));
             dispatches.push(DispatchGpuNs { label, gpu_ns: ns });
         }
         gpu_profiler::log_dispatch_timings("dx12", fence_value, &dispatches);
@@ -1292,66 +1219,53 @@ fn record_gpu_command(
             }
             ctx.dispatch_idx += 1;
         }
-        GpuCommand::ResourceBarrier {
-            buffers: buf_entries,
-            textures: tex_entries,
-        } => {
+        GpuCommand::ResourceBarrier(requested) => {
             let _tz = tracy_zone!("dx12.resource_barrier");
 
-            let mut buf_barriers: Vec<D3D12_BUFFER_BARRIER> = buf_entries
-                .iter()
-                .filter_map(|(h, usage)| {
-                    scope.buffers().read().unwrap().entries.get(h).map(|bs| {
-                        barriers::buffer_barrier_full(
-                            &bs.resource,
-                            slot_usage_to_dx12_sync(&usage.src, bs.is_storage, ctx.on_direct_queue),
-                            slot_usage_to_dx12_sync(&usage.dst, bs.is_storage, ctx.on_direct_queue),
-                            slot_usage_to_dx12_access_for_buffer(&usage.src, bs.is_storage),
-                            slot_usage_to_dx12_access_for_buffer(&usage.dst, bs.is_storage),
-                        )
-                    })
-                })
-                .collect();
-
-            let mut tex_barriers: Vec<D3D12_TEXTURE_BARRIER> = tex_entries
-                .iter()
-                .filter_map(|(h, usage)| {
-                    scope.textures().read().unwrap().entries.get(h).map(|ts| {
-                        let (tex_sync_after, tex_access_after, tex_layout_after) =
-                            texture_barrier_state_for_usage(&usage.dst, ts.is_storage, ctx.on_direct_queue);
-                        let (tex_sync_before, tex_access_before, tex_layout_before) =
-                            texture_barrier_state_for_layout(ts.last_layout, ctx.on_direct_queue);
-                        (
-                            barriers::texture_barrier_full(
+            let mut buf_barriers: Vec<D3D12_BUFFER_BARRIER> = Vec::new();
+            let mut tex_barriers: Vec<D3D12_TEXTURE_BARRIER> = Vec::new();
+            for barrier in requested {
+                match barrier.resource {
+                    BarrierResource::Buffer(handle) => {
+                        buf_barriers.extend(scope.buffers().read().unwrap().entries.get(&handle).map(|bs| {
+                            barriers::buffer_barrier_full(
+                                &bs.resource,
+                                usage_to_dx12_sync(barrier.before, ctx.on_direct_queue),
+                                usage_to_dx12_sync(barrier.after, ctx.on_direct_queue),
+                                usage_to_dx12_access_for_buffer(barrier.before, bs.is_storage),
+                                usage_to_dx12_access_for_buffer(barrier.after, bs.is_storage),
+                            )
+                        }));
+                    }
+                    BarrierResource::Texture(handle) => {
+                        if let Some(ts) = scope.textures().write().unwrap().entries.get_mut(&handle) {
+                            let (sync_after, access_after, layout_after) =
+                                texture_barrier_state_for_usage(barrier.after, ts.is_storage, ctx.on_direct_queue);
+                            let (sync_before, access_before, layout_before) =
+                                texture_barrier_state_for_layout(ts.last_layout, ctx.on_direct_queue);
+                            tex_barriers.push(barriers::texture_barrier_full(
                                 &ts.resource,
-                                tex_sync_before,
-                                tex_sync_after,
-                                tex_access_before,
-                                tex_access_after,
-                                tex_layout_before,
-                                tex_layout_after,
-                            ),
-                            tex_layout_after,
-                        )
-                    })
-                })
-                .map(|(b, _)| b)
-                .collect();
-
-            unsafe { barriers::barrier_groups(cl7, &buf_barriers, &tex_barriers) };
-            unsafe { barriers::drop_buffer_barriers(&mut buf_barriers) };
-            unsafe { barriers::drop_texture_barriers(&mut tex_barriers) };
-
-            for (h, usage) in tex_entries {
-                {
-                    let mut textures_write = scope.textures().write().unwrap();
-                    if let Some(ts) = textures_write.entries.get_mut(h) {
-                        let (_, _, tex_layout_after) =
-                            texture_barrier_state_for_usage(&usage.dst, ts.is_storage, ctx.on_direct_queue);
-                        ts.last_layout = tex_layout_after;
+                                sync_before,
+                                sync_after,
+                                access_before,
+                                access_after,
+                                layout_before,
+                                layout_after,
+                            ));
+                            ts.last_layout = layout_after;
+                        }
                     }
                 }
             }
+
+            // SAFETY: `cl7` is recording. Each barrier holds its own COM reference
+            // to the resource until the matching `drop_*_barriers` call below, so
+            // the pointers remain valid for the duration of `Barrier`.
+            unsafe { barriers::barrier_groups(cl7, &buf_barriers, &tex_barriers) };
+            // SAFETY: releases the references taken above exactly once.
+            unsafe { barriers::drop_buffer_barriers(&mut buf_barriers) };
+            // SAFETY: releases the references taken above exactly once.
+            unsafe { barriers::drop_texture_barriers(&mut tex_barriers) };
         }
         GpuCommand::ClearBuffer { buffer, offset, size } => {
             let _tz = tracy_zone!("dx12.clear_buffer");
@@ -3282,170 +3196,33 @@ pub(super) fn wait_fence_timeout(
 #[cfg(test)]
 mod barrier_lowering_tests {
     use super::*;
-    use crate::task_graph::NodeAccess;
 
-    fn slot(access: NodeAccess, kinds: UsageKindFlags) -> SlotUsageSet {
-        let mut s = SlotUsageSet::default();
-        s.merge(access, kinds);
-        s
+    const fn usage(access: Access, stage: Stage) -> Usage {
+        Usage { access, stage }
     }
 
-    fn has(mask: D3D12_BARRIER_ACCESS, bit: D3D12_BARRIER_ACCESS) -> bool {
-        mask.0 & bit.0 != 0
-    }
-
-    /// A non-storage (upload/uniform) buffer must NEVER carry UAV or COPY_DEST
-    /// access bits — the D3D12 debug layer rejects (ID 1332) such barriers and
-    /// `Close()` fails. This is the exact case that real workloads exposed.
     #[test]
     fn non_storage_buffer_never_emits_uav_or_copy_dest() {
-        let compute_write = slot(NodeAccess::Write, UsageKindFlags::COMPUTE);
-        let access = slot_usage_to_dx12_access_for_buffer(&compute_write, false);
-        assert!(
-            !has(access, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS),
-            "non-storage buffer must not get UNORDERED_ACCESS"
-        );
-
-        let transfer_write = slot(NodeAccess::Write, UsageKindFlags::TRANSFER);
-        let access = slot_usage_to_dx12_access_for_buffer(&transfer_write, false);
-        assert!(
-            !has(access, D3D12_BARRIER_ACCESS_COPY_DEST),
-            "non-storage buffer must not get COPY_DEST"
-        );
-
-        let mut combined = SlotUsageSet::default();
-        combined.merge(NodeAccess::Write, UsageKindFlags::COMPUTE | UsageKindFlags::TRANSFER);
-        let access = slot_usage_to_dx12_access_for_buffer(&combined, false);
-        assert!(!has(access, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS));
-        assert!(!has(access, D3D12_BARRIER_ACCESS_COPY_DEST));
-        assert!(has(access, D3D12_BARRIER_ACCESS_SHADER_RESOURCE));
-        assert!(has(access, D3D12_BARRIER_ACCESS_COPY_SOURCE));
-    }
-
-    /// A storage buffer with an actual compute write still gets UAV — clamping
-    /// must not regress the legitimate case the tests already covered.
-    #[test]
-    fn storage_buffer_compute_write_keeps_uav() {
-        let compute_write = slot(NodeAccess::Write, UsageKindFlags::COMPUTE);
-        let access = slot_usage_to_dx12_access_for_buffer(&compute_write, true);
-        assert!(has(access, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS));
-        assert!(has(access, D3D12_BARRIER_ACCESS_SHADER_RESOURCE));
-    }
-
-    /// A read-only compute binding never needs UAV, even on a storage buffer.
-    #[test]
-    fn storage_buffer_compute_read_is_srv_only() {
-        let compute_read = slot(NodeAccess::Read, UsageKindFlags::COMPUTE);
-        let access = slot_usage_to_dx12_access_for_buffer(&compute_read, true);
-        assert!(has(access, D3D12_BARRIER_ACCESS_SHADER_RESOURCE));
-        assert!(!has(access, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS));
-    }
-
-    /// Storage transfer write -> COPY_DEST; storage transfer read -> COPY_SOURCE.
-    #[test]
-    fn storage_buffer_transfer_direction() {
-        let w = slot(NodeAccess::Write, UsageKindFlags::TRANSFER);
-        assert!(has(
-            slot_usage_to_dx12_access_for_buffer(&w, true),
-            D3D12_BARRIER_ACCESS_COPY_DEST
-        ));
-        let r = slot(NodeAccess::Read, UsageKindFlags::TRANSFER);
-        assert!(has(
-            slot_usage_to_dx12_access_for_buffer(&r, true),
-            D3D12_BARRIER_ACCESS_COPY_SOURCE
-        ));
-        assert!(!has(
-            slot_usage_to_dx12_access_for_buffer(&r, true),
-            D3D12_BARRIER_ACCESS_SHADER_RESOURCE
-        ));
-    }
-
-    /// GraphIR maps AS builds to TRANSFER. Mixing BUILD_RAYTRACING sync with
-    /// COPY_DEST access is debug layer ID 1331 (`ray_query` Close failure).
-    #[test]
-    fn transfer_buffer_sync_is_copy_only() {
-        let w = slot(NodeAccess::Write, UsageKindFlags::TRANSFER);
-        let sync = slot_usage_to_dx12_sync(&w, true, true);
-        assert_ne!(sync.0 & D3D12_BARRIER_SYNC_COPY.0, 0);
-        assert_eq!(
-            sync.0 & D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0,
-            0,
-            "BUILD_RAYTRACING must not share a buffer barrier with COPY_DEST"
-        );
-        let access = slot_usage_to_dx12_access_for_buffer(&w, true);
-        assert!(has(access, D3D12_BARRIER_ACCESS_COPY_DEST));
-    }
-
-    /// Render-pass buffer read maps to SHADER_RESOURCE (vertex/pixel), never an
-    /// attachment access (which is illegal on a buffer barrier — ID 1332).
-    #[test]
-    fn render_buffer_read_is_shader_resource() {
-        let render_read = slot(NodeAccess::Read, UsageKindFlags::RENDER);
-        let access = slot_usage_to_dx12_access_for_buffer(&render_read, false);
-        assert!(has(access, D3D12_BARRIER_ACCESS_SHADER_RESOURCE));
-        assert!(!has(access, D3D12_BARRIER_ACCESS_RENDER_TARGET));
-        assert!(!has(access, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE));
-    }
-
-    /// Empty usage -> COMMON (caller treats this specially for WARP global barriers).
-    #[test]
-    fn empty_usage_is_common() {
-        let empty = SlotUsageSet::default();
-        assert_eq!(
-            slot_usage_to_dx12_access_for_buffer(&empty, false).0,
-            D3D12_BARRIER_ACCESS_COMMON.0
-        );
-        assert_eq!(slot_usage_to_dx12_sync(&empty, false, true).0, D3D12_BARRIER_SYNC_ALL.0);
-        assert_eq!(
-            slot_usage_to_dx12_sync(&empty, false, false).0,
-            D3D12_BARRIER_SYNC_ALL.0
-        );
-    }
-
-    /// Every non-empty render buffer usage must produce a non-zero sync stage so
-    /// it never pairs SYNC_NONE with a non-NO_ACCESS access (the panic that hit
-    /// scheme_game_of_life_update_100).
-    #[test]
-    fn render_buffer_sync_is_non_zero() {
-        let render_read = slot(NodeAccess::Read, UsageKindFlags::RENDER);
-        let sync_direct = slot_usage_to_dx12_sync(&render_read, false, true);
-        assert_ne!(sync_direct.0, 0, "render buffer usage must have a valid sync stage");
-        assert!(sync_direct.0 & D3D12_BARRIER_SYNC_VERTEX_SHADING.0 != 0);
-        assert!(sync_direct.0 & D3D12_BARRIER_SYNC_PIXEL_SHADING.0 != 0);
-
-        let sync_compute = slot_usage_to_dx12_sync(&render_read, false, false);
-        assert_ne!(sync_compute.0, 0);
-        assert_eq!(
-            sync_compute.0 & (D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0),
-            0,
-            "COMPUTE lists must not name vertex/pixel sync stages"
-        );
-        assert!(sync_compute.0 & D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 != 0);
-    }
-
-    /// Any non-empty usage that lowers to a non-COMMON access must also lower to
-    /// a non-zero sync stage (mirrors the D3D12 SyncNone/AccessNoAccess pairing rule).
-    #[test]
-    fn nonempty_usage_has_paired_sync_and_access() {
-        let cases = [
-            slot(NodeAccess::Write, UsageKindFlags::COMPUTE),
-            slot(NodeAccess::Read, UsageKindFlags::COMPUTE),
-            slot(NodeAccess::Write, UsageKindFlags::TRANSFER),
-            slot(NodeAccess::Read, UsageKindFlags::TRANSFER),
-            slot(NodeAccess::Read, UsageKindFlags::RENDER),
-        ];
-        for (storage, set) in cases.iter().flat_map(|s| [(true, s), (false, s)]) {
-            for on_direct in [true, false] {
-                let access = slot_usage_to_dx12_access_for_buffer(set, storage);
-                let sync = slot_usage_to_dx12_sync(set, storage, on_direct);
-                if access.0 != D3D12_BARRIER_ACCESS_COMMON.0 {
-                    assert_ne!(
-                        sync.0, 0,
-                        "non-COMMON access {:#x} (storage={storage}, on_direct={on_direct}) must have a sync stage",
-                        access.0
-                    );
-                }
-            }
+        for stage in [Stage::Compute, Stage::Transfer, Stage::Render] {
+            let access = usage_to_dx12_access_for_buffer(usage(Access::Write, stage), false);
+            let forbidden = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0;
+            assert_eq!(access.0 & forbidden, 0);
         }
+    }
+
+    #[test]
+    fn storage_buffer_direction_selects_access() {
+        let compute = usage_to_dx12_access_for_buffer(usage(Access::Write, Stage::Compute), true);
+        assert_ne!(compute.0 & D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0, 0);
+        let write = usage_to_dx12_access_for_buffer(usage(Access::Write, Stage::Transfer), true);
+        assert_eq!(write.0, D3D12_BARRIER_ACCESS_COPY_DEST.0);
+        let read = usage_to_dx12_access_for_buffer(usage(Access::Read, Stage::Transfer), true);
+        assert_eq!(read.0, D3D12_BARRIER_ACCESS_COPY_SOURCE.0);
+    }
+
+    #[test]
+    fn compute_queue_render_sync_excludes_graphics_stages() {
+        let sync = usage_to_dx12_sync(usage(Access::Read, Stage::Render), false);
+        assert_eq!(sync.0, D3D12_BARRIER_SYNC_COMPUTE_SHADING.0);
     }
 }

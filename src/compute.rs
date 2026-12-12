@@ -30,38 +30,39 @@ impl Drop for ComputePipelineGpu {
 /// # Example
 ///
 /// ```rust,no_run
-/// use ngpu::{ComputePipeline, Context, RuntimeDescriptor, Instance, RequestAdapterOptions, Scheme, ShaderModule};
+/// use ngpu::api::{ComputePipelineDesc, Device, ShaderDesc};
+/// use ngpu::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 ///
-/// let instance = Instance::new()?;
-/// let device = instance
-///     .request_adapter(&RequestAdapterOptions::default())?
-///     .request_runtime(&RuntimeDescriptor::default())?;
-/// let ctx = device.create_context()?;
-///
-/// let shader = ShaderModule::from_slang(&device, r#"
-///     import ngpu_std;
-///
-///     [ngpu_compute]
-///     [numthreads(64, 1, 1)]
-///     void cs_main(Scattered<float> data, ThreadId id) {
-///         data[id.x] = data[id.x] * 2.0;
-///     }
-/// "#)?;
-///
-/// let pipeline = ComputePipeline::new(&device, &shader)?;
-/// let mut scheme = Scheme::new(&ctx);
-/// scheme.node("main", &pipeline).dispatch(1, 1, 1);
-/// scheme.submit()?;
-/// # Ok::<(), anyhow::Error>(())
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let adapter = Instance::new()?.request_adapter(&RequestAdapterOptions::default())?;
+/// let (device, queue) = Device::new(adapter.request_runtime(&RuntimeDescriptor::default())?)?;
+/// let shader = device.create_shader(&ShaderDesc {
+///     label: None,
+///     source: "import ngpu_std; [ngpu_compute] [numthreads(1, 1, 1)] void cs_main(ThreadId id) {}",
+///     gpu_types: &[],
+/// })?;
+/// let pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
+///     label: None,
+///     shader: &shader,
+/// })?;
+/// let mut encoder = device.create_command_encoder(None);
+/// {
+///     let mut pass = encoder.begin_compute_pass(None);
+///     pass.set_pipeline(&pipeline);
+///     pass.dispatch_workgroups(1, 1, 1);
+/// }
+/// queue.submit([encoder.finish()?])?;
+/// # Ok(())
+/// # }
 /// ```
 ///
-/// Recording a dispatch interns this object's GPU lifetime on the [`crate::Scheme`], so the
+/// Recording a dispatch interns this object's GPU lifetime on the [`crate::api::CommandEncoder`], so the
 /// scheme can be submitted after the caller's [`ComputePipeline`] is dropped.
 pub struct ComputePipeline {
     _device: Runtime,
     pub(crate) handle: ComputePipelineHandle,
     /// Per push-constant resource slot (shader-signature order), the descriptor
-    /// access the shader signature requires. Used by [`crate::Scheme`] recording to
+    /// access the shader signature requires. Used by [`crate::api::CommandEncoder`] recording to
     /// pick the correct SRV/UAV descriptor independent of the graph access (which
     /// only drives barriers). Empty when the backend reports no reflection.
     pub(crate) slot_access: Vec<Option<crate::types::ResourceAccess>>,
