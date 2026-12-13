@@ -28,9 +28,9 @@ use crate::{ngpu_event, ngpu_span};
 /// Kind of resource in a parameter block field
 #[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum ResourceKind {
-    /// A buffer (StructuredBuffer, `RWStructuredBuffer`, etc.)
+    /// A buffer (`StructuredBuffer`, `RWStructuredBuffer`, etc.)
     Buffer,
-    /// A mutable buffer (RWStructuredBuffer, `RWByteAddressBuffer`)
+    /// A mutable buffer (`RWStructuredBuffer`, `RWByteAddressBuffer`)
     MutableBuffer,
     /// A texture (`Texture2D`, etc.)
     Texture,
@@ -144,6 +144,9 @@ impl StructLayout {
     /// - Extra Rust fields that have no counterpart in the shader are allowed (they are padding or
     ///   bookkeeping). A warning is emitted for non-`_`-prefixed extras so genuine "forgot to add
     ///   this field to the shader" mistakes are visible. Prefix with `_` to silence the warning.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn validate(&self, rust_size: usize, rust_fields: &[(&str, usize, usize)]) -> Result<()> {
         let mut errors: Vec<String> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
@@ -348,7 +351,7 @@ fn entry_point_code_blob(
     target_index: i32,
 ) -> Result<Vec<u8>> {
     let mut blob: *mut ISlangBlob = ptr::null_mut();
-    let result = unsafe { (library.get_entry_point_code_blob)(request, entry_index, target_index, &mut blob) };
+    let result = unsafe { (library.get_entry_point_code_blob)(request, entry_index, target_index, &raw mut blob) };
     if !slang_succeeded(result) || blob.is_null() {
         anyhow::bail!("Failed to get compiled shader code for entry point {entry_index}");
     }
@@ -427,6 +430,9 @@ unsafe impl Sync for SlangCompiler {}
 
 impl SlangCompiler {
     /// Create a new Slang compiler instance.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new() -> Result<Self> {
         let _span = ngpu_span!("slang.compiler.init").entered();
 
@@ -441,7 +447,7 @@ impl SlangCompiler {
             "Creating global session with desc size: {}",
             std::mem::size_of::<SlangGlobalSessionDesc>()
         );
-        let result = unsafe { (library.create_global_session)(&global_desc, &mut global_session) };
+        let result = unsafe { (library.create_global_session)(&global_desc, &raw mut global_session) };
 
         if !slang_succeeded(result) || global_session.is_null() {
             anyhow::bail!(
@@ -466,7 +472,7 @@ impl SlangCompiler {
     pub(crate) fn flush_disk_cache(&self) {
         self.shader_disk_cache
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .flush_to_disk_best_effort();
     }
 
@@ -478,6 +484,9 @@ impl SlangCompiler {
     /// Target-specific preprocessor defines (`__SPIRV__`, `__DX12__`, `__METAL__`) are applied
     /// automatically (same as [`Self::compile_bindless_with_reflection_and_defines`] with no
     /// extra defines).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn compile_bindless_with_reflection(
         &self,
         source: &str,
@@ -500,6 +509,9 @@ impl SlangCompiler {
     ///
     /// Extra defines are merged with target-specific defines (e.g. `__SPIRV__`, `__DX12__`).
     /// Use for shader variants like `msaa`, `msaa8`, `msaa16`.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     #[expect(clippy::too_many_arguments)] // layout_checks + defines + paths are all required at call sites
     pub fn compile_bindless_with_reflection_and_defines(
         &self,
@@ -583,7 +595,7 @@ impl SlangCompiler {
             std::mem::size_of::<SessionDesc>()
         );
         let mut session: *mut ISession = ptr::null_mut();
-        let result = unsafe { global_session_create_session(self.global_session, &session_desc, &mut session) };
+        let result = unsafe { global_session_create_session(self.global_session, &session_desc, &raw mut session) };
         if !slang_succeeded(result) || session.is_null() {
             anyhow::bail!(
                 "Failed to create Slang session with preprocessor defines (result={}, ptr={:?})",
@@ -598,7 +610,7 @@ impl SlangCompiler {
         });
 
         let mut request: *mut SlangCompileRequest = ptr::null_mut();
-        let result = unsafe { session_create_compile_request(session, &mut request) };
+        let result = unsafe { session_create_compile_request(session, &raw mut request) };
         if !slang_succeeded(result) || request.is_null() {
             anyhow::bail!(
                 "Failed to create Slang compile request (result={}, ptr={:?})",
@@ -693,6 +705,9 @@ impl SlangCompiler {
     ///
     /// When `layout_checks` is non-empty, each struct is reflected from the same compile request
     /// and validated before returning (see [`OwnedLayoutCheck`]).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     #[expect(clippy::too_many_arguments)] // Slang compile inputs are naturally wide
     pub fn compile_with_reflection(
         &self,
@@ -721,6 +736,9 @@ impl SlangCompiler {
 
     /// Like [`Self::compile_bindless_with_reflection_and_defines`], but uses a pre-transformed
     /// translation unit so virtual-main rewrite can be cached on the frontend module.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     #[expect(clippy::too_many_arguments)]
     pub fn compile_bindless_with_reflection_effective(
         &self,
@@ -749,6 +767,9 @@ impl SlangCompiler {
 
     /// Compile already-rewritten Slang. `original_source` is used for `[ngpu_*]` binding
     /// analysis; `effective_source` is hashed and passed to Slang.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     #[expect(clippy::too_many_arguments)]
     pub fn compile_with_reflection_effective(
         &self,
@@ -775,7 +796,10 @@ impl SlangCompiler {
 
         {
             let t2 = std::time::Instant::now();
-            let mut disk = self.shader_disk_cache.lock().unwrap_or_else(|p| p.into_inner());
+            let mut disk = self
+                .shader_disk_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(hit) = disk.get(cache_key) {
                 crate::shader_timing::record("slang.disk_hit", "", t2.elapsed());
                 drop(disk);
@@ -832,7 +856,10 @@ impl SlangCompiler {
         crate::shader_timing::record("slang.compile_miss", "", t_compile.elapsed());
 
         {
-            let mut disk = self.shader_disk_cache.lock().unwrap_or_else(|p| p.into_inner());
+            let mut disk = self
+                .shader_disk_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Err(e) = disk.insert(cache_key, &out) {
                 tracing::warn!(?e, "failed to serialize shader disk cache entry");
             }
@@ -858,6 +885,9 @@ impl SlangCompiler {
     /// Compile `shader_source` with bindless target defines and return the uniform layout of struct `type_name`.
     ///
     /// `shader_source` must declare a vertex entry point named **`vs_main`** (same convention as typical ngpu shaders).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn reflect_struct_layout(
         &self,
         shader_source: &str,
@@ -1255,10 +1285,10 @@ impl SlangCompiler {
                 if !name_ptr.is_null() {
                     unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 } else {
-                    format!("param_{}", i)
+                    format!("param_{i}")
                 }
             } else {
-                format!("param_{}", i)
+                format!("param_{i}")
             };
 
             // Get type layout
@@ -1547,7 +1577,7 @@ fn is_graphics_payload_field(field: &crate::slang::graphics_link::StageIoField) 
         || sem == "PSIZE"
 }
 
-fn slang_stage_name(stage: i32) -> &'static str {
+const fn slang_stage_name(stage: i32) -> &'static str {
     // Matches SlangStage in ffi.rs / slang.h
     match stage {
         1 => "vertex",
@@ -1616,7 +1646,7 @@ fn scalar_type_name(scalar: i32) -> String {
 }
 
 impl SlangCompiler {
-    /// Extract layout information for a ParameterBlock.
+    /// Extract layout information for a `ParameterBlock`.
     fn extract_parameter_block_layout(
         &self,
         param: *mut SlangReflectionParameter,
@@ -1686,7 +1716,7 @@ impl SlangCompiler {
         })
     }
 
-    /// Extract field layouts from a struct type (used for ParameterBlock element types).
+    /// Extract field layouts from a struct type (used for `ParameterBlock` element types).
     fn extract_struct_fields(&self, type_layout: *mut SlangReflectionTypeLayout) -> Result<Vec<FieldLayout>> {
         let mut fields = Vec::new();
 
@@ -1705,10 +1735,10 @@ impl SlangCompiler {
                 if !name_ptr.is_null() {
                     unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 } else {
-                    format!("field_{}", i)
+                    format!("field_{i}")
                 }
             } else {
-                format!("field_{}", i)
+                format!("field_{i}")
             };
 
             // Get field type layout
@@ -2344,7 +2374,7 @@ mod struct_layout_validate_tests {
 
     /// Nested `Interlocked<T>` cells are 4 bytes in storage. Slang Default layout
     /// pads each wrapper as a uniform struct (~16B), which must not become the
-    /// structured-buffer element stride (ekrano PathBbox 24 / BumpAllocators 32).
+    /// structured-buffer element stride (ekrano PathBbox 24 / `BumpAllocators` 32).
     #[test]
     fn stride_extraction_interlocked_struct_uses_four_byte_cells() {
         use super::{ShaderTarget, SlangCompiler, SlangStage};
@@ -2413,11 +2443,11 @@ mod struct_layout_validate_tests {
     }
 
     /// Regression: Broadcast params (plain struct without Scattered<>) must use
-    /// struct_storage_stride (natural field extent) — NOT the std140-padded
+    /// `struct_storage_stride` (natural field extent) — NOT the std140-padded
     /// cbuffer size.  Before the fix, `reflect_type_size_with_category(Uniform)`
     /// returned 16 for a single-float struct (cbuffer alignment), causing
-    /// validate_binding_strides to reject a correctly-created buffer with
-    /// element_stride = 4.
+    /// `validate_binding_strides` to reject a correctly-created buffer with
+    /// `element_stride` = 4.
     #[test]
     fn broadcast_param_stride_matches_natural_struct_size_not_cbuffer_padded() {
         use super::{ShaderTarget, SlangCompiler, SlangStage};
@@ -2756,7 +2786,7 @@ mod uniform_entry_point_param_binding_tests {
     }
 
     /// Regression: compiled Metal output must not contain gNgpuDynamic or
-    /// NgpuDynamicSlots — both were removed in the gNgpuDynamic migration.
+    /// `NgpuDynamicSlots` — both were removed in the gNgpuDynamic migration.
     #[test]
     fn no_gngpudynamic_in_compiled_output() {
         let compiler = SlangCompiler::new().expect("Slang unavailable");

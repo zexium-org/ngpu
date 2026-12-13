@@ -1368,7 +1368,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                                 }
                                 let wrapped_ty = "DirectSpatial<float4, uint8_t4>";
                                 signature.push(format!("uniform RWTexture2D<uint8_t4> {global}"));
-                                let _ = write!(body, "    {wrapped_ty} {} = {wrapped_ty}({});\n", param.name, global);
+                                let _ = writeln!(body, "    {wrapped_ty} {} = {wrapped_ty}({});", param.name, global);
                                 call_args.push(param.name.clone());
                                 user_param_rewrites.push((user_fn.clone(), param.name.clone(), wrapped_ty.to_string()));
                             }
@@ -2738,7 +2738,7 @@ impl WrapperBuilder {
 
         // --- Conditional body block ---
         if !then_b.body.is_empty() || !else_b.body.is_empty() {
-            self.body.push_str(&format!("#ifdef {cond}\n"));
+            let _ = writeln!(self.body, "#ifdef {cond}");
             self.body.push_str(&then_b.body);
             if !else_b.body.is_empty() {
                 self.body.push_str("#else\n");
@@ -2780,7 +2780,7 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
 
     // Transfer [numthreads] for compute / mesh / amplification.
     if let Some((x, y, z)) = entry.numthreads {
-        out.push_str(&format!("[numthreads({x}, {y}, {z})]\n"));
+        let _ = writeln!(out, "[numthreads({x}, {y}, {z})]");
     }
     if let Some(ref topo) = entry.outputtopology {
         let _ = writeln!(out, "[outputtopology(\"{topo}\")]");

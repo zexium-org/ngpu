@@ -1400,7 +1400,7 @@ pub(super) fn create_view(
     Ok(handle)
 }
 
-/// Lazily create the HOST_VISIBLE staging buffer for a `DEVICE_LOCAL` storage buffer.
+/// Lazily create the `HOST_VISIBLE` staging buffer for a `DEVICE_LOCAL` storage buffer.
 pub(super) fn ensure_staging(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,

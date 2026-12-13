@@ -451,8 +451,7 @@ pub fn parse_struct_fields(source: &str, struct_name: &str) -> Option<Vec<StageI
 fn is_in_line_comment(source: &str, pos: usize) -> bool {
     source[..pos]
         .rfind('\n')
-        .map(|n| source[n + 1..pos].contains("//"))
-        .unwrap_or(source[..pos].contains("//"))
+        .map_or(source[..pos].contains("//"), |n| source[n + 1..pos].contains("//"))
 }
 
 fn find_matching_brace(source: &str, open: usize) -> Option<usize> {
@@ -617,6 +616,8 @@ fn fields_for_type(sources: &[&str], type_name: &str) -> Vec<StageIoField> {
 // Structural payload linking
 // ---------------------------------------------------------------------------
 
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn link_payload_fields(
     producer_stage: &str,
     consumer_stage: &str,
@@ -698,6 +699,8 @@ fn vertex_format_compatible(format: VertexFormat, field: &StageIoField) -> bool 
     }
 }
 
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn validate_vertex_layout(layout: &VertexBufferLayout, vertex_inputs: &[StageIoField]) -> Result<()> {
     let required: Vec<&StageIoField> = vertex_inputs.iter().filter(|f| !is_ia_system_value(f)).collect();
     if required.is_empty() {
@@ -760,24 +763,18 @@ fn payload_outputs_for(entry: &EntryDef, sources: &[&str]) -> Vec<StageIoField> 
             let ty = entry.return_type.trim();
             fields_for_type(sources, ty)
         }
-        Stage::Mesh => mesh_vertices_type(entry)
-            .map(|ty| fields_for_type(sources, &ty))
-            .unwrap_or_default(),
-        Stage::Amplification => mesh_payload_type(entry, true)
-            .map(|ty| fields_for_type(sources, &ty))
-            .unwrap_or_default(),
+        Stage::Mesh => mesh_vertices_type(entry).map_or_default(|ty| fields_for_type(sources, &ty)),
+        Stage::Amplification => mesh_payload_type(entry, true).map_or_default(|ty| fields_for_type(sources, &ty)),
         _ => Vec::new(),
     }
 }
 
 fn payload_inputs_for(entry: &EntryDef, sources: &[&str]) -> Vec<StageIoField> {
     match entry.stage {
-        Stage::Fragment | Stage::Vertex => stage_input_payload_type(entry)
-            .map(|ty| fields_for_type(sources, &ty))
-            .unwrap_or_default(),
-        Stage::Mesh => mesh_payload_type(entry, false)
-            .map(|ty| fields_for_type(sources, &ty))
-            .unwrap_or_default(),
+        Stage::Fragment | Stage::Vertex => {
+            stage_input_payload_type(entry).map_or_default(|ty| fields_for_type(sources, &ty))
+        }
+        Stage::Mesh => mesh_payload_type(entry, false).map_or_default(|ty| fields_for_type(sources, &ty)),
         _ => Vec::new(),
     }
 }
@@ -838,6 +835,9 @@ fn link_or_same_type(
 }
 
 /// Link a vertex + fragment pipeline from authored Slang sources.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn link_raster_pipeline(
     vs_source: &str,
     fs_source: &str,
@@ -884,6 +884,9 @@ pub fn link_raster_pipeline(
 }
 
 /// Link a mesh (+ optional amplification) + fragment pipeline from authored sources.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn link_mesh_pipeline(
     mesh_source: &str,
     fs_source: &str,
@@ -956,6 +959,9 @@ pub fn link_mesh_pipeline(
 }
 
 /// Refine a source-parsed payload link with compiled Slang reflection.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn refine_payload_link(
     producer_stage: &str,
     consumer_stage: &str,

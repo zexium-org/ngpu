@@ -465,7 +465,7 @@ impl SubmitSync {
 
     /// Whether `sync` selects the legacy blanket acquire path.
     #[cfg_attr(not(any(test, feature = "vulkan")), allow(dead_code))]
-    pub fn use_legacy_acquire_from(sync: Option<&Self>) -> bool {
+    pub const fn use_legacy_acquire_from(sync: Option<&Self>) -> bool {
         match sync {
             None => true,
             Some(s) => s.use_legacy_acquire(),
@@ -1389,7 +1389,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     }
 
     /// Create a surface for presenting to a window.
-    /// The window handle is platform-specific (HWND on Windows, wl_surface on Wayland, `NSView` on macOS).
+    /// The window handle is platform-specific (HWND on Windows, `wl_surface` on Wayland, `NSView` on macOS).
     /// When `depth_format` is `Some`, a depth buffer is created for depth testing (e.g. 3D rendering).
     #[cfg(feature = "graphics")]
     fn create_surface(

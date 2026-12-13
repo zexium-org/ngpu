@@ -424,7 +424,7 @@ impl<'a> DestroyDeviceRef<'a> {
     fn get_ld(&self, device_handle: DeviceHandle) -> Option<&types::LogicalDevice> {
         match self {
             Self::Owned(ld) => Some(ld),
-            Self::Map(map) => map.get(&device_handle).map(|arc| arc.as_ref()),
+            Self::Map(map) => map.get(&device_handle).map(std::convert::AsRef::as_ref),
         }
     }
 }
@@ -526,7 +526,7 @@ fn destroy_impl(
     if let Some(s) = surfaces.get_mut(&surface_handle) {
         s.current_texture_handle = None;
     }
-    let device_handle = surfaces.get(&surface_handle).map(|s| s.device_handle).unwrap_or(0);
+    let device_handle = surfaces.get(&surface_handle).map_or(0, |s| s.device_handle);
     if let Some(handles) = surfaces
         .get_mut(&surface_handle)
         .map(|s| std::mem::take(&mut s.swapchain_texture_handles))
@@ -539,8 +539,7 @@ fn destroy_impl(
     }
     let scratch_image_resources: Vec<(vk::Image, vk::DeviceMemory)> = surfaces
         .get_mut(&surface_handle)
-        .map(|s| std::mem::take(&mut s.scratch_texture_slots))
-        .unwrap_or_default()
+        .map_or_default(|s| std::mem::take(&mut s.scratch_texture_slots))
         .into_iter()
         .flatten()
         .map(|slot| {
@@ -639,8 +638,7 @@ pub(super) fn acquire(
         state
             .devices
             .get(&device_handle)
-            .map(|d| d.deletion_queue.lock_unpoisoned().pending_len())
-            .unwrap_or(0)
+            .map_or(0, |d| d.deletion_queue.lock_unpoisoned().pending_len())
     };
 
     {
@@ -823,7 +821,7 @@ pub(super) fn acquire(
                 result = ?e,
                 "acquire_next_image failed"
             );
-            anyhow::bail!("Failed to acquire swapchain image: {:?}", e)
+            anyhow::bail!("Failed to acquire swapchain image: {e:?}")
         }
     }
 }
@@ -947,8 +945,7 @@ pub(super) fn resize(
 
     let scratch_resources: Vec<(vk::Image, vk::DeviceMemory)> = surfaces
         .get_mut(&surface_handle)
-        .map(|s| std::mem::take(&mut s.scratch_texture_slots))
-        .unwrap_or_default()
+        .map_or_default(|s| std::mem::take(&mut s.scratch_texture_slots))
         .into_iter()
         .flatten()
         .map(|slot| {
@@ -1226,10 +1223,7 @@ fn pick_vk_present_mode(
 
 /// Get the current size of the surface.
 pub(super) fn size(surfaces: &HashMap<SurfaceHandle, SurfaceState>, surface_handle: SurfaceHandle) -> (u32, u32) {
-    surfaces
-        .get(&surface_handle)
-        .map(|s| (s.width, s.height))
-        .unwrap_or((0, 0))
+    surfaces.get(&surface_handle).map_or((0, 0), |s| (s.width, s.height))
 }
 
 /// Get the format of the surface.
@@ -1272,7 +1266,7 @@ fn ensure_scratch_texture_slot(
         .surfaces
         .get_mut(&surface_handle)
         .and_then(|s| s.scratch_texture_slots.get_mut(frame_slot))
-        .and_then(|slot| slot.take())
+        .and_then(std::option::Option::take)
     {
         unregister_surface_texture(&state.devices, &state.textures, old.texture_handle);
         let ld = state.devices.get(&device_handle).context("Runtime invalid")?;
@@ -1402,8 +1396,8 @@ fn ensure_scratch_texture_slot(
 
 /// Register a swapchain image as a transient storage texture.
 ///
-/// Creates a VkImageView with GENERAL layout intent and writes a storage-image
-/// descriptor into the bindless set. Returns a TextureHandle that the caller
+/// Creates a `VkImageView` with GENERAL layout intent and writes a storage-image
+/// descriptor into the bindless set. Returns a `TextureHandle` that the caller
 /// stores in `SurfaceState::current_texture_handle`.
 #[expect(clippy::too_many_arguments)]
 fn register_surface_texture(
@@ -1500,7 +1494,7 @@ fn register_surface_texture(
 }
 
 /// Unregister a swapchain image texture (destroy view + bindless slot).
-/// Does NOT destroy the VkImage — it is owned by the swapchain.
+/// Does NOT destroy the `VkImage` — it is owned by the swapchain.
 fn unregister_swapchain_texture_with_device(
     logical_device: &types::LogicalDevice,
     textures: &SharedTextureTable,
@@ -1519,7 +1513,7 @@ fn unregister_swapchain_texture_with_device(
 }
 
 /// Unregister a swapchain image texture (destroy view + bindless slot).
-/// Does NOT destroy the VkImage — it is owned by the swapchain.
+/// Does NOT destroy the `VkImage` — it is owned by the swapchain.
 fn unregister_swapchain_texture(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,

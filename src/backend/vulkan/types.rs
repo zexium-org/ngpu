@@ -289,9 +289,9 @@ pub struct ResourceRegistry {
     storage_image: SlotAllocator,
     sampler: SlotAllocator,
     accel: SlotAllocator,
-    /// Map BufferHandle -> (`bindless_index`, `is_storage`)
+    /// Map `BufferHandle` -> (`bindless_index`, `is_storage`)
     pub buffer_indices: HashMap<BufferHandle, (u32, bool)>,
-    /// Map TextureHandle -> (`bindless_index`, `is_storage_image`)
+    /// Map `TextureHandle` -> (`bindless_index`, `is_storage_image`)
     pub texture_indices: HashMap<TextureHandle, (u32, bool)>,
     pub sampler_indices: HashMap<SamplerHandle, u32>,
     pub accel_indices: HashMap<AccelerationStructureHandle, u32>,
@@ -901,7 +901,8 @@ impl LogicalDevice {
         unsafe {
             let info = vk::MemoryMapInfoKHR::default().memory(memory).offset(offset).size(size);
             let mut ptr = core::ptr::null_mut();
-            (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &info, &raw mut ptr).result_with_success(ptr)
+            (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &raw const info, &raw mut ptr)
+                .result_with_success(ptr)
         }
     }
 
