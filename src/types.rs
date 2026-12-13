@@ -1,5 +1,6 @@
 //! Common types used throughout Ngpu.
 
+use crate::checked::{sat_u32, unorm8};
 use bitflags::bitflags;
 use bytemuck::{Pod, Zeroable};
 
@@ -99,12 +100,7 @@ impl Color {
     /// Convert to RGBA u8 array.
     #[must_use]
     pub fn to_rgba8(&self) -> [u8; 4] {
-        [
-            (self.r * 255.0) as u8,
-            (self.g * 255.0) as u8,
-            (self.b * 255.0) as u8,
-            (self.a * 255.0) as u8,
-        ]
+        [unorm8(self.r), unorm8(self.g), unorm8(self.b), unorm8(self.a)]
     }
 }
 
@@ -566,7 +562,7 @@ impl VertexBufferLayout {
             .enumerate()
             .map(|(i, fmt)| {
                 let attr = VertexAttribute {
-                    location: i as u32,
+                    location: sat_u32(i),
                     offset,
                     format: *fmt,
                 };
@@ -574,7 +570,7 @@ impl VertexBufferLayout {
                 attr
             })
             .collect();
-        let expected_stride = std::mem::size_of::<T>() as u32;
+        let expected_stride = sat_u32(std::mem::size_of::<T>());
         assert_eq!(
             offset,
             expected_stride,

@@ -2,6 +2,7 @@
 //!
 //! Provides a safe, ergonomic interface for compiling Slang shaders.
 
+use crate::checked::sat_u32;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::ffi::{CStr, CString};
@@ -823,7 +824,12 @@ impl SlangCompiler {
                 let ep_count = entry_points.len().max(1);
                 let mut blobs = Vec::with_capacity(ep_count);
                 for i in 0..ep_count {
-                    blobs.push(entry_point_code_blob(&slf.library, request, i as i32, target_index)?);
+                    blobs.push(entry_point_code_blob(
+                        &slf.library,
+                        request,
+                        i32::try_from(i)?,
+                        target_index,
+                    )?);
                 }
                 let data = blobs.remove(0);
                 let extra_entry_points = blobs.into_iter().map(|data| CompiledShader { data, target }).collect();
@@ -1120,7 +1126,7 @@ impl SlangCompiler {
         layout_cat: SlangParameterCategory,
     ) -> Option<u32> {
         let layout_ptr = self.reflect_type_layout_ptr(request, type_name)?;
-        let size = unsafe { (self.library.reflection_type_layout_get_size)(layout_ptr, layout_cat as i32) } as u32;
+        let size = sat_u32(unsafe { (self.library.reflection_type_layout_get_size)(layout_ptr, layout_cat as i32) });
         if size > 0 { Some(size) } else { None }
     }
 
@@ -1152,9 +1158,9 @@ impl SlangCompiler {
             if field_type_layout.is_null() {
                 continue;
             }
-            let offset = unsafe { (self.library.reflection_variable_layout_get_offset)(field_var, field_cat) } as u32;
+            let offset = sat_u32(unsafe { (self.library.reflection_variable_layout_get_offset)(field_var, field_cat) });
             let field_size =
-                unsafe { (self.library.reflection_type_layout_get_size)(field_type_layout, field_cat) } as u32;
+                sat_u32(unsafe { (self.library.reflection_type_layout_get_size)(field_type_layout, field_cat) });
             let field_extent = offset.saturating_add(field_size.max(1));
             extent = extent.max(field_extent);
         }
@@ -1518,7 +1524,8 @@ impl SlangCompiler {
         if semantic_raw.is_empty() && kind == SlangTypeKind::Struct as i32 {
             return;
         }
-        let semantic_index = unsafe { (self.library.reflection_variable_layout_get_semantic_index)(var_layout) } as u32;
+        let semantic_index =
+            sat_u32(unsafe { (self.library.reflection_variable_layout_get_semantic_index)(var_layout) });
         let (semantic, parsed_index) = if semantic_raw.is_empty() {
             (field_name.to_ascii_uppercase(), 0)
         } else {

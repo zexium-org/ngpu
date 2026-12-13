@@ -8,13 +8,14 @@
 //! resource contract. Each stage may declare only the resources it uses; wrappers
 //! remap local names onto the shared push-constant slot order.
 
+use crate::checked::sat_u32;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 
 use super::virtual_main::{
-    EntryDef, Param, ParamKind, Stage, find_all_entries, flatten_bindless_params, mesh_payload_type,
-    mesh_vertices_type, stage_input_payload_type,
+    EntryDef, Param, ParamKind, Stage, find_all_entries, flatten_bindless_params, is_in_line_comment,
+    mesh_payload_type, mesh_vertices_type, stage_input_payload_type,
 };
 use crate::backend::shared::MAX_DISPATCH_RESOURCES;
 use crate::types::{ResourceAccess, ResourceCategory, VertexBufferLayout, VertexFormat};
@@ -237,7 +238,7 @@ pub fn remap_is_identity(local_names: &[String], remap: &SlotRemap) -> bool {
     local_names
         .iter()
         .enumerate()
-        .all(|(i, name)| remap.get(name).copied() == Some(i as u32))
+        .all(|(i, name)| remap.get(name).copied() == Some(sat_u32(i)))
         && remap.len() == local_names.len()
 }
 
@@ -403,10 +404,12 @@ fn merge_named_resources(
     for (stage, _, stage_res) in stages {
         let mut map = SlotRemap::new();
         for res in stage_res {
-            let slot = resources
-                .iter()
-                .position(|r| r.name == res.name)
-                .expect("merged resource present") as u32;
+            let slot = sat_u32(
+                resources
+                    .iter()
+                    .position(|r| r.name == res.name)
+                    .expect("merged resource present"),
+            );
             map.insert(res.name.clone(), slot);
         }
         remaps.insert(*stage, map);
@@ -448,12 +451,6 @@ pub fn parse_struct_fields(source: &str, struct_name: &str) -> Option<Vec<StageI
     Some(parse_field_list(body, struct_name))
 }
 
-fn is_in_line_comment(source: &str, pos: usize) -> bool {
-    source[..pos]
-        .rfind('\n')
-        .map_or(source[..pos].contains("//"), |n| source[n + 1..pos].contains("//"))
-}
-
 fn find_matching_brace(source: &str, open: usize) -> Option<usize> {
     let mut depth = 0i32;
     for (i, c) in source.get(open..)?.char_indices() {
@@ -488,11 +485,7 @@ fn parse_field_list(body: &str, struct_name: &str) -> Vec<StageIoField> {
 fn strip_comments(s: &str) -> String {
     let mut out = String::new();
     for line in s.lines() {
-        if let Some(pos) = line.find("//") {
-            out.push_str(&line[..pos]);
-        } else {
-            out.push_str(line);
-        }
+        out.push_str(line.split_once("//").map_or(line, |(code, _)| code));
         out.push(' ');
     }
     out
@@ -560,17 +553,12 @@ fn split_ident(s: &str) -> Option<(&str, &str)> {
 pub fn parse_semantic(raw: &str) -> (String, u32) {
     let token = raw.split_whitespace().next().unwrap_or(raw);
     let token = token.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-    let bytes = token.as_bytes();
-    let mut split = bytes.len();
-    while split > 0 && bytes[split - 1].is_ascii_digit() {
-        split -= 1;
-    }
-    if split == 0 || split == bytes.len() {
+    let name = token.trim_end_matches(|c: char| c.is_ascii_digit());
+    if name.is_empty() || name.len() == token.len() {
         return (token.to_ascii_uppercase(), 0);
     }
-    let name = token[..split].to_ascii_uppercase();
-    let index = token[split..].parse().unwrap_or(0);
-    (name, index)
+    let index = token.get(name.len()..).and_then(|digits| digits.parse().ok());
+    (name.to_ascii_uppercase(), index.unwrap_or(0))
 }
 
 pub fn parse_value_shape(ty: &str) -> (String, u32) {
@@ -580,14 +568,8 @@ pub fn parse_value_shape(ty: &str) -> (String, u32) {
         if ty == prefix {
             return (prefix.to_string(), 1);
         }
-        if let Some(rest) = ty.strip_prefix(prefix)
-            && rest.len() == 1
-            && rest.as_bytes()[0].is_ascii_digit()
-        {
-            let n = u32::from(rest.as_bytes()[0] - b'0');
-            if (1..=4).contains(&n) {
-                return (prefix.to_string(), n);
-            }
+        if let Some(&[digit @ b'1'..=b'4']) = ty.strip_prefix(prefix).map(str::as_bytes) {
+            return (prefix.to_string(), u32::from(digit - b'0'));
         }
     }
     (ty.to_string(), 1)

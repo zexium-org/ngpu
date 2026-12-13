@@ -290,8 +290,8 @@ impl TextureStagingPool {
     pub fn reclaim(&mut self, completed_timeline: u64) {
         let _tz = crate::tracy_zone!("vk.texture_staging.reclaim");
         let mut i = 0;
-        while i < self.in_flight.len() {
-            if self.in_flight[i].0 <= completed_timeline {
+        while let Some(&(timeline, _)) = self.in_flight.get(i) {
+            if timeline <= completed_timeline {
                 let (_, entries) = self.in_flight.swap_remove(i);
                 self.free.extend(entries);
             } else {

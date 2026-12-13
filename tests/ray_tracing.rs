@@ -7,9 +7,7 @@ mod common;
 
 use anyhow::{Result, anyhow};
 use common::Gpu;
-use ngpu::api::{
-    AccelBuild, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipelineDesc, Device, Maintain, ShaderDesc,
-};
+use ngpu::api::{AccelBuild, BindlessId, Buffer, BufferInitDesc, ComputePipelineDesc, Device, Maintain, ShaderDesc};
 use ngpu::types::{BufferFlags, ResourceAccess};
 use ngpu::{AccelInstance, AccelerationStructure, BufferKind, RayTracingPipelineDesc};
 
@@ -51,6 +49,7 @@ void rgen_main(Accel scene, Scattered<uint> hits, DispatchRaysIndex idx) {
     ray.Direction = float3(0.0, 0.0, 1.0);
     ray.TMax = 100.0;
 
+    hits[idx.x] = 7;
     HitPayload payload;
     payload.hit = 2;
     TraceRay(scene, RAY_FLAG_FORCE_OPAQUE, 0xFF, 0, 0, 0, ray, payload);
@@ -119,9 +118,9 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
 }
 
 fn hit_buffer(device: &Device) -> Result<Buffer> {
-    Ok(device.create_buffer(&BufferDesc {
+    Ok(device.create_buffer_init(&BufferInitDesc {
         label: Some("hits"),
-        size: u64::from(RAY_COUNT) * 4,
+        contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
         kind: BufferKind::Scattered,
         element_stride: Some(4),
         flags: BufferFlags::COPY_SRC,

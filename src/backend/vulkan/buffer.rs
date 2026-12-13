@@ -439,7 +439,8 @@ pub(super) fn hint_unused_above(
         let device_handle = buf.device_handle;
         let vkbuf = buf.buffer;
         let alloc = buf.allocation_size;
-        let first_page = ((offset.saturating_add(block.saturating_sub(1))) / block) as usize;
+        let first_page =
+            usize::try_from((offset.saturating_add(block.saturating_sub(1))) / block).unwrap_or(usize::MAX);
         let total_pages = sparse::num_sparse_pages(alloc, block) as usize;
         if first_page >= total_pages {
             return;
@@ -912,7 +913,7 @@ fn submit_resize_transfer(
                 .map_memory2(zm, 0, CHUNK)
                 .context("resize: map zero staging")?
                 .cast::<u8>();
-            std::ptr::write_bytes(ptr, 0, CHUNK as usize);
+            std::ptr::write_bytes(ptr, 0, usize::try_from(CHUNK)?);
             device.unmap_memory2(zm)?;
         }
         (Some(zb), Some(zm))
@@ -1487,7 +1488,7 @@ pub(super) fn cpu_writable_flat_slice(
         )
     };
     let _ = (size, flags);
-    Ok(unsafe { std::slice::from_raw_parts((host_mapped as *const u8).add(offset as usize), len) })
+    Ok(unsafe { std::slice::from_raw_parts((host_mapped as *const u8).add(usize::try_from(offset)?), len) })
 }
 
 /// Write data to a buffer at the specified offset.
@@ -1526,7 +1527,7 @@ pub(super) fn write(
         if let Some(base) = buffer.host_mapped {
             let p = base as *mut u8;
             unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(offset as usize), data.len());
+                std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(usize::try_from(offset)?), data.len());
             }
             return Ok(());
         }
@@ -1770,7 +1771,7 @@ pub(super) fn read_texture_readback_staging(
     let pitch = layout.row_pitch as usize;
     let p = base as *const u8;
     for row in 0..layout.height as usize {
-        let src_offset = layout.footprint_offset as usize + row * pitch;
+        let src_offset = usize::try_from(layout.footprint_offset)? + row * pitch;
         let dst_offset = row * row_bytes;
         unsafe {
             std::ptr::copy_nonoverlapping(p.add(src_offset), output.as_mut_ptr().add(dst_offset), row_bytes);

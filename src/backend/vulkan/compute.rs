@@ -12,7 +12,7 @@ use crate::backend::submission_worker::allocate_timeline_value;
 use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
 use crate::barrier::{Access, Stage, Usage};
-use crate::checked::{CheckedAt, CheckedSpan};
+use crate::checked::{CheckedAt, CheckedSpan, sat_u32, sat_u64_from_f64};
 use crate::gpu_profiler::{self, DispatchGpuNs};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
@@ -205,11 +205,6 @@ fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> vk::PipelineStage
 }
 
 fn record_legacy_acquire_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_graphics_queue: bool) {
-    let src_graphics = if on_graphics_queue {
-        vk::PipelineStageFlags2::ALL_GRAPHICS
-    } else {
-        vk::PipelineStageFlags2::empty()
-    };
     let dst_graphics = if on_graphics_queue {
         vk::PipelineStageFlags2::VERTEX_SHADER
             | vk::PipelineStageFlags2::FRAGMENT_SHADER
@@ -226,7 +221,7 @@ fn record_legacy_acquire_barrier(device: &ash::Device, cmd: vk::CommandBuffer, o
         vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::INDIRECT_COMMAND_READ
     };
     let acquire = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER | src_graphics)
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
         .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
         .dst_stage_mask(
             vk::PipelineStageFlags2::COMPUTE_SHADER
@@ -260,7 +255,7 @@ fn record_legacy_release_barrier(device: &ash::Device, cmd: vk::CommandBuffer, o
             | vk::AccessFlags2::INDIRECT_COMMAND_READ
     };
     let release = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
         .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
         .dst_stage_mask(
             vk::PipelineStageFlags2::COMPUTE_SHADER
@@ -495,7 +490,7 @@ unsafe fn create_vulkan_gpu_profile_pool(
             return Ok(None);
         }
         debug_assert_eq!(dispatch_labels.len(), dispatch_count);
-        let query_count = 2u32.saturating_add((dispatch_count as u32).saturating_mul(2));
+        let query_count = 2u32.saturating_add((sat_u32(dispatch_count)).saturating_mul(2));
         let pool = ld.device.create_query_pool(
             &vk::QueryPoolCreateInfo::default()
                 .query_type(vk::QueryType::TIMESTAMP)
@@ -521,14 +516,7 @@ fn vulkan_decode_duration_ns(start: u64, end: u64, valid_bits: u32, period_ns: f
     let a = start & mask;
     let b = end & mask;
     let delta = b.wrapping_sub(a);
-    let ns_f = (delta as f64) * f64::from(period_ns);
-    if ns_f <= 0.0 {
-        0
-    } else if ns_f >= u64::MAX as f64 {
-        u64::MAX
-    } else {
-        ns_f as u64
-    }
+    sat_u64_from_f64((delta as f64) * f64::from(period_ns))
 }
 
 pub(super) unsafe fn vulkan_readback_gpu_profile(
@@ -810,7 +798,7 @@ pub(super) fn submit_with_scope(
                 if let Some(base) = host_mapped {
                     let p = base as *mut u8;
                     unsafe {
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(*offset as usize), data.len());
+                        std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(usize::try_from(*offset)?), data.len());
                     }
                 } else if !is_storage {
                     let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
@@ -1121,7 +1109,7 @@ pub(super) fn submit_with_scope(
                     let _tz = tracy_zone!("vk.dispatch");
                     unsafe {
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::TOP_OF_PIPE,
@@ -1133,7 +1121,7 @@ pub(super) fn submit_with_scope(
                             .device
                             .cmd_dispatch(cmd, *workgroups_x, *workgroups_y, *workgroups_z);
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
@@ -1181,7 +1169,7 @@ pub(super) fn submit_with_scope(
                                 );
                             }
                             if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + (vk_dispatch_idx as u32) * 2;
+                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                                 logical_device.device.cmd_write_timestamp2(
                                     cmd,
                                     vk::PipelineStageFlags2::TOP_OF_PIPE,
@@ -1191,7 +1179,7 @@ pub(super) fn submit_with_scope(
                             }
                             logical_device.device.cmd_dispatch(cmd, wg_x, wg_y, wg_z);
                             if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + (vk_dispatch_idx as u32) * 2;
+                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                                 logical_device.device.cmd_write_timestamp2(
                                     cmd,
                                     vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
@@ -1217,7 +1205,7 @@ pub(super) fn submit_with_scope(
                         .buffer;
                     unsafe {
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::TOP_OF_PIPE,
@@ -1228,7 +1216,7 @@ pub(super) fn submit_with_scope(
                         logical_device.device.cmd_dispatch_indirect(cmd, vk_buf, *offset);
 
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
@@ -1258,6 +1246,8 @@ pub(super) fn submit_with_scope(
                         && let Some(ps) = rt_read.entries.get(&h)
                     {
                         super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
+                    } else {
+                        eprintln!("DIAG TraceRays skipped: current_rt={current_rt:?}");
                     }
                 }
                 GpuCommand::ResourceBarrier(barriers) => {
@@ -1364,7 +1354,7 @@ pub(super) fn submit_with_scope(
 
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                             .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
                             .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
                             .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
@@ -1441,7 +1431,7 @@ pub(super) fn submit_with_scope(
 
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                             .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
                             .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
                             .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
@@ -1520,7 +1510,7 @@ pub(super) fn submit_with_scope(
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                             .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
                             .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
                             .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
@@ -1835,7 +1825,11 @@ pub(super) fn submit_graph_with_scope(
                         if let Some(base) = host_mapped {
                             let p = base as *mut u8;
                             unsafe {
-                                std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(*offset as usize), data.len());
+                                std::ptr::copy_nonoverlapping(
+                                    data.as_ptr(),
+                                    p.add(usize::try_from(*offset)?),
+                                    data.len(),
+                                );
                             }
                         } else if !is_storage {
                             let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
@@ -2111,7 +2105,7 @@ pub(super) fn submit_graph_with_scope(
                     let _tz = tracy_zone!("vk.dispatch");
                     unsafe {
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::TOP_OF_PIPE,
@@ -2123,7 +2117,7 @@ pub(super) fn submit_graph_with_scope(
                             .device
                             .cmd_dispatch(cmd, *workgroups_x, *workgroups_y, *workgroups_z);
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
@@ -2171,7 +2165,7 @@ pub(super) fn submit_graph_with_scope(
                                 );
                             }
                             if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + (vk_dispatch_idx as u32) * 2;
+                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                                 logical_device.device.cmd_write_timestamp2(
                                     cmd,
                                     vk::PipelineStageFlags2::TOP_OF_PIPE,
@@ -2181,7 +2175,7 @@ pub(super) fn submit_graph_with_scope(
                             }
                             logical_device.device.cmd_dispatch(cmd, wg_x, wg_y, wg_z);
                             if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + (vk_dispatch_idx as u32) * 2;
+                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                                 logical_device.device.cmd_write_timestamp2(
                                     cmd,
                                     vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
@@ -2207,7 +2201,7 @@ pub(super) fn submit_graph_with_scope(
                         .buffer;
                     unsafe {
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::TOP_OF_PIPE,
@@ -2218,7 +2212,7 @@ pub(super) fn submit_graph_with_scope(
                         logical_device.device.cmd_dispatch_indirect(cmd, vk_buf, *offset);
 
                         if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + (vk_dispatch_idx as u32) * 2;
+                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
                             logical_device.device.cmd_write_timestamp2(
                                 cmd,
                                 vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
@@ -2248,6 +2242,8 @@ pub(super) fn submit_graph_with_scope(
                         && let Some(ps) = rt_read.entries.get(&h)
                     {
                         super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
+                    } else {
+                        eprintln!("DIAG TraceRays skipped: current_rt={current_rt:?}");
                     }
                 }
                 GpuCommand::ResourceBarrier(barriers) => {
@@ -2351,7 +2347,7 @@ pub(super) fn submit_graph_with_scope(
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                             .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
                             .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
                             .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
@@ -2425,7 +2421,7 @@ pub(super) fn submit_graph_with_scope(
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                             .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
                             .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
                             .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
@@ -2502,7 +2498,7 @@ pub(super) fn submit_graph_with_scope(
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                             .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
                             .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
                             .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
@@ -2617,7 +2613,7 @@ pub(super) fn submit_graph_with_scope(
                 let _tz = tracy_zone!("vk.render_pass");
                 unsafe {
                     let barrier = vk::MemoryBarrier2::default()
-                        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
+                        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                         .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
                         .dst_stage_mask(
                             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT

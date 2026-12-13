@@ -7,7 +7,7 @@ use super::types::{
 };
 use super::utils::{find_memory_type, with_buffer_sharing};
 use crate::backend::GpuCommand;
-use crate::checked::CheckedAt;
+use crate::checked::{CheckedAt, sat_u32};
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
     FRAME_TABLE_USER_SLOT_BASE,
@@ -81,7 +81,7 @@ pub fn init_context(
 ) -> Result<SharedContextFrameTable> {
     let (selector, selector_slot) = create_scattered_u32_buffer_registered(state, instance, device_handle, ld, 1)?;
     let (device_table, table_slot) =
-        create_scattered_u32_buffer_registered(state, instance, device_handle, ld, FRAME_TABLE_TABLE_U32S as u32)
+        create_scattered_u32_buffer_registered(state, instance, device_handle, ld, sat_u32(FRAME_TABLE_TABLE_U32S))
             .inspect_err(|_| {
                 release_registered_buffers(state, ld, &[selector]);
             })?;
@@ -360,6 +360,7 @@ fn create_scattered_u32_buffer_registered(
     Ok((handle, bindless_slot))
 }
 
+/// `ALL_COMMANDS` covers ray-tracing shader stages without naming stages whose device features may be disabled.
 fn prologue_pre_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_graphics_queue: bool) {
     let src_graphics = if on_graphics_queue {
         vk::PipelineStageFlags2::ALL_GRAPHICS
@@ -367,7 +368,7 @@ fn prologue_pre_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_gr
         vk::PipelineStageFlags2::empty()
     };
     let mem_barrier = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | src_graphics)
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | src_graphics)
         .src_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
         .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
         .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
@@ -386,7 +387,7 @@ fn prologue_post_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_g
     let mem_barrier = vk::MemoryBarrier2::default()
         .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
         .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | dst_graphics)
+        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | dst_graphics)
         .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
     let dep_info = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
     unsafe {
@@ -457,7 +458,11 @@ pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
         token != ROW_IN_USE,
         "frame table row token must not be the in-use sentinel"
     );
-    ft.last_token_for_row[row as usize].store(token, Ordering::Release);
+    if let Some(last) = ft.last_token_for_row.get(row as usize) {
+        last.store(token, Ordering::Release);
+    } else {
+        tracing::error!("frame table row {row} out of range");
+    }
 }
 
 /// Clears [`ROW_IN_USE`] on drop unless [`Self::take`] / [`Self::commit`] runs first.
@@ -755,7 +760,7 @@ pub fn prepare_render_commands(
                             .with_context(|| format!("BindResources: buffer handle {h:?} has no bindless index"))
                     })
                     .collect::<Result<_>>()?;
-                let frame_table_base = staging.alloc_dispatch(indices.len() as u32);
+                let frame_table_base = staging.alloc_dispatch(sat_u32(indices.len()));
                 staging.write_dispatch_indices(frame_table_base, &indices);
                 Ok(RenderCommand::BindResourcesRaw {
                     indices: Vec::new(),
@@ -781,8 +786,8 @@ pub fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> 
     let mut merged = vec![0u32; len];
     for (i, slot) in merged.iter_mut().enumerate().take(len) {
         *slot = graph.get(i).copied().unwrap_or(0);
-        if render.get(i).is_some_and(|&v| v != 0) {
-            *slot = render[i];
+        if let Some(&value) = render.get(i).filter(|&&v| v != 0) {
+            *slot = value;
         }
     }
     merged

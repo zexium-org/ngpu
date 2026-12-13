@@ -3,7 +3,7 @@
 use super::types::{self, PipelineState, SharedPipelineTable};
 use super::utils::{compare_to_vk, depth_format_to_vk, format_to_vk, topology_to_vk, vertex_format_to_vk};
 use super::{DeviceHandle, PipelineHandle};
-use crate::checked::CheckedAt;
+use crate::checked::{CheckedAt, sat_u32};
 use crate::sync::RwLockExt;
 use crate::types::CompareFunction;
 use anyhow::{Context, Result};
@@ -275,7 +275,7 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
     let slot_range = vk::PushConstantRange {
         stage_flags: vk::ShaderStageFlags::ALL,
         offset: 0,
-        size: types::TOTAL_PUSH_BYTES as u32,
+        size: sat_u32(types::TOTAL_PUSH_BYTES),
     };
 
     let layout_info = vk::PipelineLayoutCreateInfo::default()

@@ -87,7 +87,11 @@ fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[De
         }
         if let Some(base) = buffer.host_mapped {
             unsafe {
-                std::ptr::copy_nonoverlapping(w.data.as_ptr(), (base as *mut u8).add(w.offset as usize), w.data.len());
+                std::ptr::copy_nonoverlapping(
+                    w.data.as_ptr(),
+                    (base as *mut u8).add(usize::try_from(w.offset)?),
+                    w.data.len(),
+                );
             }
         } else {
             anyhow::bail!(

@@ -14,6 +14,7 @@ use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
+use crate::checked::sat_u32;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::{SmallContextMap, TimelineValue};
 use crate::types::{DepthFormat, TextureFormat};
@@ -150,8 +151,8 @@ impl DescriptorRegistry {
     /// A missing entry means the context has been destroyed and is considered fully retired.
     pub(crate) fn drain_ready_slot_reclamations(&mut self, completed_values: &HashMap<super::ContextHandle, u64>) {
         let mut i = 0;
-        while i < self.pending_slot_reclamations.len() {
-            let gpu_ready = self.pending_slot_reclamations[i]
+        while let Some(pending) = self.pending_slot_reclamations.get(i) {
+            let gpu_ready = pending
                 .requirements
                 .iter()
                 .all(|(ctx_id, required_seq)| completed_values.get(ctx_id).is_none_or(|&v| v >= *required_seq));
@@ -435,7 +436,7 @@ impl ResourceRegistry {
     }
 
     /// Number of available (allocatable) slots in the given category.
-    pub const fn available_slots(&self, category: crate::types::ResourceCategory) -> u32 {
+    pub fn available_slots(&self, category: crate::types::ResourceCategory) -> u32 {
         let allocator = match category {
             crate::types::ResourceCategory::Scattered => &self.storage_buffer,
             crate::types::ResourceCategory::Broadcast => &self.uniform_buffer,
@@ -548,7 +549,7 @@ mod registry_tests {
         indices.dedup();
         assert_eq!(
             indices.len(),
-            N as usize,
+            usize::try_from(N).unwrap(),
             "duplicate indices assigned to live resources"
         );
     }
@@ -569,7 +570,7 @@ mod registry_tests {
             reg.register_buffer(i as BufferHandle, true);
         }
         assert!(
-            reg.storage_buffer.next_fresh() <= LIVE as u32,
+            reg.storage_buffer.next_fresh() <= u32::try_from(LIVE).unwrap(),
             "counter ({}) exceeded live count ({LIVE}); slot recycling broken",
             reg.storage_buffer.next_fresh()
         );
@@ -1026,7 +1027,7 @@ impl LogicalDevice {
             let alloc_info = vk::CommandBufferAllocateInfo::default()
                 .command_pool(self.command_pool)
                 .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(need as u32);
+                .command_buffer_count(sat_u32(need));
             let cbs = unsafe { self.device.allocate_command_buffers(&alloc_info) }
                 .map_err(|e| anyhow::anyhow!("Failed to allocate device command buffers: {e:?}"))?;
             out.extend(cbs);

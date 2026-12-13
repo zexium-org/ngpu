@@ -38,6 +38,7 @@ mod texture;
 mod types;
 mod utils;
 
+use crate::checked::sat_u32;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use types::*;
@@ -1410,11 +1411,20 @@ impl GpuBackend for VulkanBackend {
         let rchit = self.ensure_shader_stage_compiled(desc.closest_hit, crate::slang::SlangStage::ClosestHit)?;
         let (cats, strides) = {
             let shaders = self.state.shaders.read_unpoisoned();
-            shaders
-                .entries
-                .get(&desc.raygen)
-                .and_then(|s| s.reflection.as_ref())
-                .map_or_default(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
+            shaders.entries.get(&desc.raygen).map_or_default(|s| {
+                let (cats, strides) = s
+                    .reflection
+                    .as_ref()
+                    .map_or_default(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()));
+                if cats.is_empty() {
+                    (
+                        crate::slang::virtual_main::extract_push_constant_categories(&s.slang_source),
+                        strides,
+                    )
+                } else {
+                    (cats, strides)
+                }
+            })
         };
         let shader_debug_name = debug_name
             .map(str::to_owned)
@@ -1590,7 +1600,7 @@ impl GpuBackend for VulkanBackend {
         self.state
             .devices
             .get(&device_handle)
-            .map_or(0, |ld| ld.compute_queues.len() as u32)
+            .map_or(0, |ld| sat_u32(ld.compute_queues.len()))
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {

@@ -4,7 +4,7 @@
 //! enabling unit tests to run in CI environments.
 
 use super::*;
-use crate::checked::{CheckedAt, CheckedSpan};
+use crate::checked::{CheckedAt, CheckedSpan, unorm8};
 use crate::handle_map::HandleMapExt;
 use crate::sync::MutexExt;
 use crate::types::*;
@@ -443,7 +443,7 @@ impl MockBackend {
         dst_offset: u64,
         size: u64,
     ) -> Result<()> {
-        let copy_len = size as usize;
+        let copy_len = usize::try_from(size)?;
         let src_data = {
             let src_buf = self
                 .buffers
@@ -452,7 +452,7 @@ impl MockBackend {
             if src_offset.saturating_add(copy_len as u64) > src_buf.size {
                 anyhow::bail!("CopyBuffer: size exceeds src bounds");
             }
-            let start = src_offset as usize;
+            let start = usize::try_from(src_offset)?;
             src_buf.data.span(start..start + copy_len)?.to_vec()
         };
         let dst_buf = self
@@ -462,7 +462,7 @@ impl MockBackend {
         if dst_offset.saturating_add(copy_len as u64) > dst_buf.size {
             anyhow::bail!("CopyBuffer: size exceeds dst bounds");
         }
-        let dst_start = dst_offset as usize;
+        let dst_start = usize::try_from(dst_offset)?;
         dst_buf
             .data
             .span_mut(dst_start..dst_start + copy_len)?
@@ -491,7 +491,7 @@ impl MockBackend {
         }
         for row in 0..layout.height as usize {
             let src_off = row * row_bytes;
-            let dst_off = layout.footprint_offset as usize + row * pitch;
+            let dst_off = usize::try_from(layout.footprint_offset)? + row * pitch;
             dst_buf
                 .data
                 .span_mut(dst_off..dst_off + row_bytes)?
@@ -585,7 +585,7 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
             .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?
             .device_handle;
         self.surface_present_count += 1;
-        let image_index = finish.frame.image as u32;
+        let image_index = u32::try_from(finish.frame.image)?;
         self.push_context_signal(
             finish.frame.context,
             crate::signal::Signal::SwapchainReturned { image_index },
@@ -807,7 +807,7 @@ impl GpuBackend for MockBackend {
                 device_handle: device,
                 size,
                 alloc_size: size,
-                data: vec![0u8; size as usize],
+                data: vec![0u8; usize::try_from(size)?],
                 bindless_index,
                 flags,
                 is_withdraw_staging: false,
@@ -844,7 +844,7 @@ impl GpuBackend for MockBackend {
                 device_handle: device,
                 size: initial_size,
                 alloc_size: cap,
-                data: vec![0u8; cap as usize],
+                data: vec![0u8; usize::try_from(cap)?],
                 bindless_index,
                 flags,
                 is_withdraw_staging: false,
@@ -865,9 +865,9 @@ impl GpuBackend for MockBackend {
             .get_mut(&buffer)
             .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
 
-        let start = offset as usize;
+        let start = usize::try_from(offset)?;
         let end = start + data.len();
-        if end > buf.size as usize {
+        if end > usize::try_from(buf.size)? {
             anyhow::bail!("Write exceeds buffer size");
         }
 
@@ -936,7 +936,7 @@ impl GpuBackend for MockBackend {
                 device_handle,
                 size,
                 alloc_size: size,
-                data: vec![0; size as usize],
+                data: vec![0; usize::try_from(size)?],
                 bindless_index: index,
                 flags: BufferFlags::empty(),
                 is_withdraw_staging: false,
@@ -961,7 +961,7 @@ impl GpuBackend for MockBackend {
         if buf.device_handle != device {
             anyhow::bail!("Buffer belongs to a different device");
         }
-        let new_len = new_size as usize;
+        let new_len = usize::try_from(new_size)?;
         if preserve_contents {
             buf.data.resize(new_len, 0);
         } else {
@@ -985,7 +985,7 @@ impl GpuBackend for MockBackend {
                 device_handle: device,
                 size,
                 alloc_size: size,
-                data: vec![0u8; size as usize],
+                data: vec![0u8; usize::try_from(size)?],
                 bindless_index: 0,
                 flags: BufferFlags::empty(),
                 is_withdraw_staging: true,
@@ -1043,7 +1043,7 @@ impl GpuBackend for MockBackend {
                 device_handle: device,
                 size: layout.staging_bytes,
                 alloc_size: layout.staging_bytes,
-                data: vec![0u8; layout.staging_bytes as usize],
+                data: vec![0u8; usize::try_from(layout.staging_bytes)?],
                 bindless_index: 0,
                 flags: BufferFlags::empty(),
                 is_withdraw_staging: true,
@@ -1126,13 +1126,13 @@ impl GpuBackend for MockBackend {
             .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
 
         let clear_size = if size == 0 {
-            buf.size.saturating_sub(offset) as usize
+            usize::try_from(buf.size.saturating_sub(offset))?
         } else {
-            size as usize
+            usize::try_from(size)?
         };
 
-        let start = offset as usize;
-        let end = (start + clear_size).min(buf.size as usize);
+        let start = usize::try_from(offset)?;
+        let end = (start + clear_size).min(usize::try_from(buf.size)?);
         buf.data.span_mut(start..end)?.fill(0);
         Ok(())
     }
@@ -1300,10 +1300,10 @@ impl GpuBackend for MockBackend {
 
         match color_load {
             crate::types::TargetLoad::Clear(clear_color) => {
-                let r = (clear_color.r * 255.0) as u8;
-                let g = (clear_color.g * 255.0) as u8;
-                let b = (clear_color.b * 255.0) as u8;
-                let a = (clear_color.a * 255.0) as u8;
+                let r = unorm8(clear_color.r);
+                let g = unorm8(clear_color.g);
+                let b = unorm8(clear_color.b);
+                let a = unorm8(clear_color.a);
 
                 for i in (0..render_target.data.len()).step_by(4) {
                     if i + 3 < render_target.data.len() {
@@ -1365,7 +1365,7 @@ impl GpuBackend for MockBackend {
             .get_mut(&surface)
             .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
 
-        let frame_slot = surf.next_image as u32;
+        let frame_slot = u32::try_from(surf.next_image)?;
         surf.next_image = ((frame_slot + 1) % MOCK_SWAPCHAIN_IMAGES) as SwapchainImageHandle;
         surf.pending_frame_compute.clear();
 

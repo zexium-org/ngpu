@@ -512,7 +512,10 @@ pub(super) fn write_region(
     let find_mem_type = |type_filter: u32, properties: vk::MemoryPropertyFlags| -> Option<u32> {
         (0..mem_props.memory_type_count).find(|&i| {
             (type_filter & (1 << i)) != 0
-                && (mem_props.memory_types[i as usize].property_flags & properties) == properties
+                && mem_props
+                    .memory_types
+                    .get(i as usize)
+                    .is_some_and(|t| t.property_flags.contains(properties))
         })
     };
 

@@ -38,7 +38,7 @@
 //! }
 //! ```
 
-use crate::checked::{CheckedAt, CheckedSpan};
+use crate::checked::{CheckedAt, CheckedSpan, sat_u32};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -1655,7 +1655,7 @@ pub(crate) fn match_brace(source: &str, open_brace: usize) -> Option<usize> {
 
 fn fn_param_list_contains_offset(source: &str, fn_start: usize, offset: usize) -> bool {
     let bytes = source.as_bytes();
-    let Some(paren_rel) = source[fn_start..].find('(') else {
+    let Some(paren_rel) = source.get(fn_start..).and_then(|tail| tail.find('(')) else {
         return false;
     };
     let paren = fn_start + paren_rel;
@@ -1663,9 +1663,8 @@ fn fn_param_list_contains_offset(source: &str, fn_start: usize, offset: usize) -
         return false;
     }
     let mut depth = 0i32;
-    let mut i = paren;
-    while i < bytes.len() && i <= offset {
-        match bytes[i] {
+    for (i, &byte) in bytes.iter().enumerate().take(offset + 1).skip(paren) {
+        match byte {
             b'(' => depth += 1,
             b')' => {
                 depth -= 1;
@@ -1676,7 +1675,6 @@ fn fn_param_list_contains_offset(source: &str, fn_start: usize, offset: usize) -
             b'{' if depth == 1 => return false,
             _ => {}
         }
-        i += 1;
     }
     depth > 0
 }
@@ -2100,13 +2098,7 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
 /// multi-line parameter lists stay structurally intact for `#ifdef` handling.
 fn strip_line_comments(s: &str) -> String {
     s.lines()
-        .map(|line| {
-            if let Some(idx) = line.find("//") {
-                &line[..idx]
-            } else {
-                line
-            }
-        })
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -2307,11 +2299,8 @@ fn parse_single_param(s: &str) -> Option<Param> {
 }
 
 fn split_array_suffix(name: &str) -> (String, String) {
-    if let Some(i) = name.find('[') {
-        (name[..i].to_string(), name[i..].to_string())
-    } else {
-        (name.to_string(), String::new())
-    }
+    let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
+    (base.to_string(), suffix.to_string())
 }
 
 /// Build the RHS initialiser expression for a resource parameter.
@@ -2379,8 +2368,9 @@ fn reclassify_passthrough(params: &mut [ParamItem], stage: Stage) {
                 .iter()
                 .rposition(|item| matches!(item, ParamItem::Single(p) if p.kind == ParamKind::PassThrough));
             if let Some(idx) = last_pt {
-                let has_sv_after = params[idx + 1..]
+                let has_sv_after = params
                     .iter()
+                    .skip(idx + 1)
                     .any(|item| matches!(item, ParamItem::Single(p) if matches!(p.kind, ParamKind::SystemValue(_))));
                 if has_sv_after { None } else { Some(idx) }
             } else {
@@ -2801,12 +2791,25 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     // (_rs0 = PushLayout._reserved[0]), and the
     // per-context frame-table slots (_rs1/_rs2 = _reserved[1]/_reserved[2]) so
     // that push constant offsets are fixed regardless of how many params are used.
-    for i in 0..8u32 {
-        wb.push_sig(&format!("uniform uint _uw{i}"));
+    // Slang places ray-tracing entry `uniform` parameters in the SBT shader record, not in
+    // push constants. On SPIR-V those stages read the same words from `ngpu_rt_push` instead.
+    let rt_entry = entry.stage == Stage::RayGeneration || entry.stage.payload_inout();
+    let word_names: Vec<String> = (0..8u32)
+        .map(|i| format!("_uw{i}"))
+        .chain(["_rs0", "_rs1", "_rs2"].map(str::to_owned))
+        .collect();
+    if rt_entry {
+        let mut locals = String::from("#ifdef __SPIRV__\n");
+        for name in &word_names {
+            let _ = writeln!(locals, "    uint {name} = ngpu_rt_push.{name};");
+        }
+        locals.push_str("#endif");
+        wb.push_body_stmt(&locals);
+    } else {
+        for name in &word_names {
+            wb.push_sig(&format!("uniform uint {name}"));
+        }
     }
-    wb.push_sig("uniform uint _rs0");
-    wb.push_sig("uniform uint _rs1");
-    wb.push_sig("uniform uint _rs2");
     let launch_words = has_tensor_meta(entry);
     if launch_words {
         for k in 0..TENSOR_LAUNCH_WORDS {
@@ -2848,7 +2851,18 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
         String::new()
     };
 
-    let _ = write!(out, "{} {}({}){}", entry.return_type, entry.fn_name, wb.sig, ret_sem);
+    let sig = if rt_entry {
+        let words = word_names
+            .iter()
+            .map(|n| format!("uniform uint {n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sep = if wb.sig.is_empty() { "" } else { "," };
+        format!("\n#ifndef __SPIRV__\n{words}{sep}\n#endif\n{}", wb.sig)
+    } else {
+        wb.sig.clone()
+    };
+    let _ = write!(out, "{} {}({}){}", entry.return_type, entry.fn_name, sig, ret_sem);
     out.push_str(" {\n");
 
     // --- Body init statements ---
@@ -2875,9 +2889,23 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     if launch_words {
         prelude.push_str(&launch_word_prelude());
     }
+    if rt_entry {
+        prelude.push_str(&rt_push_prelude(&word_names));
+    }
     out.insert_str(0, &prelude);
 
     out
+}
+
+/// Declares the SPIR-V push-constant block that ray-tracing entries read their words from.
+///
+/// Guarded so several entries of one source share the declaration. Field order matches the
+/// leading words of `PushLayout`: user words, then the frame-table routing words.
+fn rt_push_prelude(word_names: &[String]) -> String {
+    let fields: String = word_names.iter().map(|n| format!(" uint {n};")).collect();
+    format!(
+        "#ifdef __SPIRV__\n#ifndef _NGPU_RT_PUSH\n#define _NGPU_RT_PUSH\nstruct NgpuRtPush {{{fields} }};\n[[vk::push_constant]] ConstantBuffer<NgpuRtPush> ngpu_rt_push;\n#endif\n#endif\n"
+    )
 }
 
 /// Whether `entry` binds packed tensor layouts, whose offsets the host also sends as launch words.
@@ -2903,7 +2931,7 @@ fn launch_word_prelude() -> String {
     for k in 0..TENSOR_LAUNCH_WORDS {
         let name = launch_word_static(k);
         let _ = writeln!(out, "static uint {name};");
-        let _ = writeln!(out, "#define {} {name}", tensor_offset_macro(k as u32));
+        let _ = writeln!(out, "#define {} {name}", tensor_offset_macro(sat_u32(k)));
     }
     out.push_str("#endif\n");
     out
@@ -2973,7 +3001,7 @@ fn apply_entry_transforms(source: &mut String, entry: &EntryDef) {
     // Removed spans keep their newlines so that, after the `#line 1` directive, user-source
     // line numbers in Slang diagnostics (and Ngpu's bounds analysis) stay accurate.
     let removal = |start: usize, end: usize, keep: &str| -> &'static str {
-        let newlines = source[start..end].matches('\n').count();
+        let newlines = source.get(start..end).map_or(0, |span| span.matches('\n').count());
         let text = match (keep.is_empty(), newlines) {
             (true, _) => "\n".repeat(newlines),
             (false, 0) => format!("{keep} "),
@@ -3042,13 +3070,13 @@ fn rewrite_graphics_scattered_as_bufro(source: &mut String, entries: &[&EntryDef
 }
 
 /// Advance `pos` past any whitespace in `source`, stopping before non-whitespace.
-pub(crate) const fn skip_whitespace_in_source(source: &str, pos: usize) -> usize {
-    let bytes = source.as_bytes();
-    let mut p = pos;
-    while p < bytes.len() && (bytes[p] == b' ' || bytes[p] == b'\t' || bytes[p] == b'\n' || bytes[p] == b'\r') {
-        p += 1;
-    }
-    p
+pub(crate) fn skip_whitespace_in_source(source: &str, pos: usize) -> usize {
+    let tail = source.as_bytes().iter().skip(pos);
+    pos + tail.take_while(|&&b| is_blank(b)).count()
+}
+
+const fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 // ---------------------------------------------------------------------------
@@ -3064,44 +3092,27 @@ pub(crate) fn find_substr(source: &str, from: usize, needle: &str) -> Option<usi
 /// Return true if position `pos` in `source` is inside a `//` line comment.
 pub(crate) fn is_in_line_comment(source: &str, pos: usize) -> bool {
     // Find the start of the line.
-    let line_start = source[..pos].rfind('\n').map_or(0, |i| i + 1);
-    let line = &source[line_start..pos];
-    // Check if `//` appears before pos on the same line, outside strings.
-    line.contains("//")
+    source
+        .get(..pos)
+        .and_then(|head| head.rsplit('\n').next())
+        .is_some_and(|line| line.contains("//"))
 }
 
 /// Skip whitespace and `//` line comments in `source` starting at `pos`.
-pub(crate) const fn skip_whitespace_and_comments(source: &str, mut pos: usize) -> usize {
-    let bytes = source.as_bytes();
+pub(crate) fn skip_whitespace_and_comments(source: &str, mut pos: usize) -> usize {
     loop {
-        // Skip whitespace.
-        while pos < bytes.len()
-            && (bytes[pos] == b' ' || bytes[pos] == b'\t' || bytes[pos] == b'\n' || bytes[pos] == b'\r')
-        {
-            pos += 1;
+        pos = skip_whitespace_in_source(source, pos);
+        let rest = source.as_bytes().get(pos..).unwrap_or_default();
+        if rest.starts_with(b"//") {
+            pos += rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+        } else if let Some(body) = rest.strip_prefix(b"/*") {
+            // An unterminated comment stops at the last byte.
+            let end = body.windows(2).position(|pair| pair == b"*/");
+            pos += 2 + end.map_or_else(|| body.len().saturating_sub(1), |i| i + 2);
+        } else {
+            return pos;
         }
-        // Skip // line comments.
-        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
-            while pos < bytes.len() && bytes[pos] != b'\n' {
-                pos += 1;
-            }
-            continue;
-        }
-        // Skip /* block comments */.
-        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
-            pos += 2;
-            while pos + 1 < bytes.len() {
-                if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
-                    pos += 2;
-                    break;
-                }
-                pos += 1;
-            }
-            continue;
-        }
-        break;
     }
-    pos
 }
 
 /// Scan an identifier (letters, digits, underscores) at `pos` in `source`.
@@ -3177,18 +3188,10 @@ pub(crate) fn find_attr_group_start(source: &str, attr_start: usize) -> usize {
 }
 
 /// Walk backward from `pos` past whitespace. Returns new position.
-const fn skip_backward_whitespace(source: &str, pos: usize) -> usize {
-    let bytes = source.as_bytes();
-    let mut p = pos;
-    while p > 0 {
-        let c = bytes[p - 1];
-        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
-            p -= 1;
-        } else {
-            break;
-        }
-    }
-    p
+fn skip_backward_whitespace(source: &str, pos: usize) -> usize {
+    source.as_bytes().get(..pos).map_or(pos, |head| {
+        head.iter().rposition(|&b| !is_blank(b)).map_or(0, |i| i + 1)
+    })
 }
 
 /// Find the matching open bracket for the close bracket at `close_pos`.
@@ -3429,6 +3432,7 @@ void rchit_main(inout HitPayload p) { p.hit = 1; }
         assert!(out.contains("inout HitPayload"), "{out}");
         assert!(out.contains("BuiltInTriangleIntersectionAttributes"), "{out}");
         assert!(!out.contains("[ngpu_raygen]"), "{out}");
+        assert!(out.contains("ngpu_rt_push._rs0"), "{out}");
     }
 
     #[test]
@@ -3812,7 +3816,7 @@ float4 fs_main(Broadcast<MyUniforms> uniforms, VaryingInput input) : SV_Target {
         assert!(result.contains(": SV_Target"), "Wrapper must keep SV_Target");
         // The user function body should no longer have : SV_Target.
         let user_fn_idx = result.find("_ngpu_user_fs_main(").unwrap();
-        let after_wrapper = &result[user_fn_idx..];
+        let (_, after_wrapper) = result.split_at(user_fn_idx);
         // user fn declaration should not have : SV_Target.
         let decl_line = after_wrapper.lines().next().unwrap_or("");
         assert!(!decl_line.contains(": SV_Target"), "User fn should not have SV_Target");
@@ -4948,7 +4952,7 @@ void cs_main(DirectSpatial<float4> output,
         )
         .unwrap();
         let user_sig_start = result.find("void _ngpu_user_cs_main(").expect("renamed user fn");
-        let user_sig = &result[user_sig_start..];
+        let (_, user_sig) = result.split_at(user_sig_start);
         assert_eq!(
             user_sig.matches("DirectSpatial<float4, uint8_t4> filter_tex0").count(),
             2,
@@ -5007,11 +5011,8 @@ void cs_main(DirectSpatial<float4> output,
         );
 
         let user_sig_start = result.find("void _ngpu_user_cs_main(").expect("renamed user fn");
-        let user_sig_end = result[user_sig_start..]
-            .find(')')
-            .map(|i| user_sig_start + i)
-            .expect("sig end");
-        let user_sig = &result[user_sig_start..=user_sig_end];
+        let (_, tail) = result.split_at(user_sig_start);
+        let (user_sig, _) = tail.split_at(tail.find(')').expect("sig end") + 1);
         assert!(
             user_sig.contains("DirectSpatial<float4> output"),
             "identity entry param unchanged: {user_sig}"

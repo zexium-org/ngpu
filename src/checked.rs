@@ -1,4 +1,5 @@
-//! Bounds-checked element and range access reporting failures as errors.
+//! Bounds-checked element and range access reporting failures as errors,
+//! and saturating numeric narrowing for values bounded far below the target range.
 
 use std::slice::SliceIndex;
 
@@ -68,4 +69,33 @@ impl CheckedSpan<Self> for str {
         self.get_mut(range)
             .ok_or_else(|| anyhow!("range out of bounds or not on a character boundary"))
     }
+}
+
+/// `usize → u32`, saturating at `u32::MAX`. For counts and indices bounded far below `u32::MAX`.
+pub(crate) fn sat_u32(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// `f64 → u64`, truncating toward zero; NaN and values `<= 0` map to 0, values `>= 2^64` to `u64::MAX`.
+pub(crate) fn sat_u64_from_f64(value: f64) -> u64 {
+    const LIMIT: f64 = 18_446_744_073_709_551_616.0;
+    if value.is_nan() || value <= 0.0 {
+        return 0;
+    }
+    if value >= LIMIT {
+        return u64::MAX;
+    }
+    unsafe { value.to_int_unchecked() }
+}
+
+/// Normalized `f32` channel to `u8` (`c * 255` truncated); NaN and `c <= 0` map to 0, `c >= 1` to 255.
+pub(crate) fn unorm8(channel: f32) -> u8 {
+    let scaled = channel * 255.0;
+    if scaled.is_nan() || scaled <= 0.0 {
+        return 0;
+    }
+    if scaled >= 255.0 {
+        return u8::MAX;
+    }
+    unsafe { scaled.to_int_unchecked() }
 }

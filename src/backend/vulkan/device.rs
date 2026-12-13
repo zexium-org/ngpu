@@ -3,7 +3,7 @@
 use super::types::{self, PhysicalDeviceInfo};
 use super::{DeviceHandle, VulkanState};
 use crate::backend::{AdapterInfo, BackendType};
-use crate::checked::CheckedAt;
+use crate::checked::{CheckedAt, sat_u32};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::DeviceType;
 use anyhow::{Context, Result};
@@ -175,7 +175,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         .iter()
         .enumerate()
         .find(|(_, props)| props.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-        .map(|(idx, _)| idx as u32)
+        .map(|(idx, _)| sat_u32(idx))
         .context("No graphics queue family found")?;
 
     let pdev_features = unsafe { state.instance.get_physical_device_features(physical_device_handle) };
@@ -259,7 +259,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             .iter()
             .enumerate()
             .find(|(_, props)| props.queue_flags.contains(vk::QueueFlags::SPARSE_BINDING))
-            .map(|(idx, _)| idx as u32)
+            .map(|(idx, _)| sat_u32(idx))
             .context("sparse features enabled but no queue family reports SPARSE_BINDING")?
     } else {
         queue_family_index
@@ -369,7 +369,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let dedicated_compute_family = queue_families.iter().enumerate().find_map(|(idx, props)| {
         let has_compute = props.queue_flags.contains(vk::QueueFlags::COMPUTE);
         let has_graphics = props.queue_flags.contains(vk::QueueFlags::GRAPHICS);
-        (has_compute && !has_graphics).then_some(idx as u32)
+        (has_compute && !has_graphics).then_some(sat_u32(idx))
     });
 
     let (compute_queue_family, compute_pool_size, graphics_family_queue_count, compute_queues_alias_graphics) =
@@ -411,11 +411,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     }
     let queue_create_infos: Vec<vk::DeviceQueueCreateInfo> = queue_family_counts
         .iter()
-        .enumerate()
-        .map(|(idx, (family, _))| {
+        .zip(&queue_priority_storage)
+        .map(|((family, _), priorities)| {
             vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(*family)
-                .queue_priorities(&queue_priority_storage[idx])
+                .queue_priorities(priorities)
         })
         .collect();
     let mut device_extensions = Vec::new();
@@ -646,7 +646,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         let slot_range = vk::PushConstantRange {
             stage_flags: vk::ShaderStageFlags::ALL,
             offset: 0,
-            size: types::TOTAL_PUSH_BYTES as u32,
+            size: sat_u32(types::TOTAL_PUSH_BYTES),
         };
 
         let pipeline_layout_info = vk::PipelineLayoutCreateInfo::default()

@@ -442,16 +442,15 @@ impl_gpu_field_kind!(
 #[must_use]
 pub const fn has_reserved_field_prefix(name: &str) -> bool {
     const PREFIX: &[u8] = b"__ngpu_pad";
-    let bytes = name.as_bytes();
-    if bytes.len() < PREFIX.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < PREFIX.len() {
-        if bytes[i] != PREFIX[i] {
-            return false;
+    let (mut bytes, mut prefix) = (name.as_bytes(), PREFIX);
+    while let [expected, prefix_tail @ ..] = prefix {
+        match bytes {
+            [byte, bytes_tail @ ..] if *byte == *expected => {
+                bytes = bytes_tail;
+                prefix = prefix_tail;
+            }
+            _ => return false,
         }
-        i += 1;
     }
     true
 }

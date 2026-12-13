@@ -14,7 +14,7 @@ pub(super) fn prepare_present_work(
     frame_compute_timeline_value: u64,
 ) -> Result<Box<dyn crate::backend::PresentGpuWork>> {
     let surface_handle = frame.surface;
-    let image_index = frame.image as u32;
+    let image_index = u32::try_from(frame.image)?;
     let present_slot = frame.present_slot as usize;
 
     let s = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
@@ -85,7 +85,7 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
     let surface_handle = finish.frame.surface;
     let present_slot = finish.frame.present_slot as usize;
     let ctx = finish.frame.context;
-    let image_index = finish.frame.image as u32;
+    let image_index = u32::try_from(finish.frame.image)?;
 
     if let Some(signal_timeline) = finish.signal_timeline {
         let device_handle = state

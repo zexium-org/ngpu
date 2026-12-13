@@ -15,6 +15,7 @@
     allow(dead_code)
 )]
 
+use crate::checked::sat_u32;
 use crate::slang::OwnedLayoutCheck;
 use crate::types::{DepthStencilState, OptimizationLevel, PrimitiveTopology, TextureFormat, VertexBufferLayout};
 use anyhow::Result;
@@ -90,9 +91,9 @@ pub fn pack_bind_words(user: &[u32], launch: &[u32]) -> Vec<u32> {
     if launch.is_empty() {
         return user.to_vec();
     }
-    let mut words = vec![0u32; MAX_USER_SLOTS + launch.len()];
-    words[..user.len()].copy_from_slice(user);
-    words[MAX_USER_SLOTS..].copy_from_slice(launch);
+    let mut words = user.to_vec();
+    words.resize(MAX_USER_SLOTS, 0);
+    words.extend_from_slice(launch);
     words
 }
 
@@ -113,13 +114,19 @@ pub const fn split_bind_words(words: &[u32]) -> (&[u32], &[u32]) {
 /// `user` is a [`pack_bind_words`] encoding; its launch words land after routing.
 #[inline]
 pub fn fill_frame_table_dispatch(layout: &mut PushLayout, dispatch_base: u32, user: &[u32]) {
-    layout._reserved[crate::frame_table::dispatch_table_base_word_index()] = dispatch_base;
-    let (scalars, launch) = split_bind_words(user);
-    for (i, &val) in scalars.iter().enumerate() {
-        layout.user[i] = val;
+    if let Some(word) = layout
+        ._reserved
+        .get_mut(crate::frame_table::dispatch_table_base_word_index())
+    {
+        *word = dispatch_base;
     }
-    for (i, &val) in launch.iter().enumerate().take(MAX_LAUNCH_WORDS) {
-        layout._reserved[LAUNCH_WORD_BASE + i] = val;
+    let (scalars, launch) = split_bind_words(user);
+    for (slot, &val) in layout.user.iter_mut().zip(scalars) {
+        *slot = val;
+    }
+    let launch_words = layout._reserved.iter_mut().skip(LAUNCH_WORD_BASE);
+    for (word, &val) in launch_words.zip(launch.iter().take(MAX_LAUNCH_WORDS)) {
+        *word = val;
     }
 }
 
@@ -151,13 +158,15 @@ pub const fn set_frame_table_slots(layout: &mut PushLayout, selector_slot: u32, 
 pub fn patch_dispatch_batch_frame_table_slots(arg_data: &mut [u8], count: usize, selector_slot: u32, table_slot: u32) {
     let sel_off = (MAX_USER_SLOTS + FRAME_TABLE_SELECTOR_SLOT_WORD) * 4;
     let tab_off = (MAX_USER_SLOTS + FRAME_TABLE_TABLE_SLOT_WORD) * 4;
-    for i in 0..count {
-        let base = i * DISPATCH_BATCH_STRIDE;
-        if base + TOTAL_PUSH_BYTES > arg_data.len() {
+    for entry in arg_data.chunks_mut(DISPATCH_BATCH_STRIDE).take(count) {
+        if entry.len() < TOTAL_PUSH_BYTES {
             break;
         }
-        arg_data[base + sel_off..base + sel_off + 4].copy_from_slice(&selector_slot.to_ne_bytes());
-        arg_data[base + tab_off..base + tab_off + 4].copy_from_slice(&table_slot.to_ne_bytes());
+        for (offset, slot) in [(sel_off, selector_slot), (tab_off, table_slot)] {
+            if let Some(bytes) = entry.get_mut(offset..offset + 4) {
+                bytes.copy_from_slice(&slot.to_ne_bytes());
+            }
+        }
     }
 }
 
@@ -209,8 +218,8 @@ impl SlotAllocator {
 
     /// Number of slots currently live (allocated and not yet freed).
     #[inline]
-    pub const fn live_count(&self) -> u32 {
-        self.next - self.free.len() as u32
+    pub fn live_count(&self) -> u32 {
+        self.next - sat_u32(self.free.len())
     }
 
     /// Number of slots currently on the free list.
@@ -293,8 +302,8 @@ impl<K: PartialOrd + Copy, V> DeferredQueue<K, V> {
         }
         let mut i = 0;
         let mut eligible: Vec<V> = Vec::new();
-        while i < self.pending.len() {
-            if self.pending[i].0 <= threshold && can_take(&self.pending[i].1) {
+        while let Some((key, value)) = self.pending.get(i) {
+            if *key <= threshold && can_take(value) {
                 let (_, v) = self.pending.swap_remove(i);
                 eligible.push(v);
             } else {
@@ -328,8 +337,8 @@ impl<K, V> DeferredQueue<K, V> {
         }
         let mut i = 0;
         let mut eligible: Vec<(K, V)> = Vec::new();
-        while i < self.pending.len() {
-            if ready(&self.pending[i].0) {
+        while let Some((key, _)) = self.pending.get(i) {
+            if ready(key) {
                 let (k, v) = self.pending.swap_remove(i);
                 eligible.push((k, v));
             } else {
@@ -408,7 +417,11 @@ impl<C: BeltChunk> StagingBeltCore<C> {
             let start = align_up(ch.offset(), STAGING_COPY_ALIGN);
             if start + len <= ch.capacity() {
                 unsafe {
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), ch.mapped_ptr().add(start as usize), data.len());
+                    std::ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        ch.mapped_ptr().add(usize::try_from(start)?),
+                        data.len(),
+                    );
                 }
                 *ch.offset_mut() = start + len;
                 return Ok((self.active.len() - 1, start));
@@ -428,7 +441,11 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         debug_assert_eq!(chunk.offset(), 0);
         let start = 0u64;
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), chunk.mapped_ptr().add(start as usize), data.len());
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                chunk.mapped_ptr().add(usize::try_from(start)?),
+                data.len(),
+            );
         }
         *chunk.offset_mut() = start + len;
         self.active.push(chunk);
@@ -450,8 +467,8 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     pub fn trim_free(&mut self, mut destroy: impl FnMut(C)) {
         let limit = self.chunk_size;
         let mut i = 0;
-        while i < self.free.len() {
-            if self.free[i].capacity() > limit {
+        while let Some(chunk) = self.free.get(i) {
+            if chunk.capacity() > limit {
                 destroy(self.free.swap_remove(i));
             } else {
                 i += 1;
@@ -528,7 +545,7 @@ mod tests {
 
     impl MockChunk {
         fn new(capacity: u64) -> Self {
-            let mut backing = vec![0u8; capacity as usize];
+            let mut backing = vec![0u8; usize::try_from(capacity).unwrap()];
             Self {
                 ptr: backing.as_mut_ptr(),
                 backing,
@@ -568,7 +585,7 @@ mod tests {
         assert_eq!(core.active.len(), 1, "one active chunk after first write");
         assert_eq!(core.in_flight.len(), 0);
         assert_eq!(
-            &core.active[idx_a].backing[start_a as usize..start_a as usize + payload_a.len()],
+            &core.active[idx_a].backing[usize::try_from(start_a).unwrap()..][..payload_a.len()],
             payload_a
         );
 
@@ -586,7 +603,7 @@ mod tests {
 
         let inflight_chunk = &core.in_flight[0].1[0];
         assert_eq!(
-            &inflight_chunk.backing[start_a as usize..start_a as usize + payload_a.len()],
+            &inflight_chunk.backing[usize::try_from(start_a).unwrap()..][..payload_a.len()],
             payload_a
         );
     }

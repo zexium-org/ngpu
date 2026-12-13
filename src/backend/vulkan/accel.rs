@@ -3,6 +3,7 @@
 use super::types::{self, AccelState, LogicalDevice, VulkanState};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, GpuAccelCreate};
+use crate::checked::sat_u32;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use ash::vk;
@@ -322,7 +323,7 @@ pub(super) fn record_build(
                 let blas = accels.entries.get(&inst.blas).context("invalid instance BLAS")?;
                 let mut transform = vk::TransformMatrixKHR { matrix: [0.0; 12] };
                 transform.matrix.copy_from_slice(&inst.transform);
-                let cull_disable = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw() as u8;
+                let cull_disable = u8::try_from(vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw())?;
                 vk_instances.push(vk::AccelerationStructureInstanceKHR {
                     transform,
                     instance_custom_index_and_mask: vk::Packed24_8::new(inst.custom_index, inst.mask),
@@ -355,7 +356,7 @@ pub(super) fn record_build(
                 dest_as,
                 vk::AccelerationStructureTypeKHR::TOP_LEVEL,
                 geom,
-                instances.len() as u32,
+                sat_u32(instances.len()),
             )?;
             uploads.push((inst_buf, inst_mem));
         }

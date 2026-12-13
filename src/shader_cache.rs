@@ -266,12 +266,13 @@ impl ShaderBytecodeDiskCache {
             return empty_shader_cache_shell(Some(path));
         };
 
-        let Some(nl_pos) = body.iter().position(|&b| b == b'\n') else {
+        let mut parts = body.splitn(2, |&b| b == b'\n');
+        let (Some(header), Some(rest)) = (parts.next(), parts.next()) else {
             tracing::warn!("shader cache malformed (no version nl) — ignoring");
             return empty_shader_cache_shell(Some(path));
         };
 
-        let ver = match std::str::from_utf8(&body[..nl_pos]) {
+        let ver = match std::str::from_utf8(header) {
             Ok(v) => v.to_string(),
             Err(_) => {
                 tracing::warn!("shader cache version not utf-8 — ignoring");
@@ -279,7 +280,6 @@ impl ShaderBytecodeDiskCache {
             }
         };
 
-        let rest = &body[nl_pos + 1..];
         if ver != NGPU_CACHE_VERSION {
             tracing::debug!(
                 disk = %ver,

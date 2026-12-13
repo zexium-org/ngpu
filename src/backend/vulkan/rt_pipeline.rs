@@ -141,16 +141,16 @@ pub(super) fn create(
             .device
             .map_memory(sbt_memory, 0, sbt_size, vk::MemoryMapFlags::empty())
             .context("map RT SBT")?;
-        let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), sbt_size as usize);
+        let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), usize::try_from(sbt_size)?);
         bytes.fill(0);
         bytes
             .span_mut(..handle_size)?
             .copy_from_slice(handles.span(..handle_size)?);
-        let miss_off = region as usize;
+        let miss_off = usize::try_from(region)?;
         bytes
             .span_mut(miss_off..miss_off + handle_size)?
             .copy_from_slice(handles.span(handle_size..handle_size * 2)?);
-        let hit_off = (region * 2) as usize;
+        let hit_off = usize::try_from(region * 2)?;
         bytes
             .span_mut(hit_off..hit_off + handle_size)?
             .copy_from_slice(handles.span(handle_size * 2..)?);
@@ -228,6 +228,18 @@ pub(super) fn cmd_trace_rays(
     depth: u32,
 ) -> Result<()> {
     let rtp = ld.rtp_khr.as_ref().context("no ray tracing pipeline loader")?;
+    eprintln!(
+        "DIAG cmd_trace_rays {width}x{height}x{depth} raygen={:#x}/{}/{} miss={:#x}/{}/{} hit={:#x}/{}/{}",
+        ps.raygen.device_address,
+        ps.raygen.stride,
+        ps.raygen.size,
+        ps.miss.device_address,
+        ps.miss.stride,
+        ps.miss.size,
+        ps.hit.device_address,
+        ps.hit.stride,
+        ps.hit.size,
+    );
     unsafe {
         rtp.cmd_trace_rays(
             cmd,

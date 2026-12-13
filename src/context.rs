@@ -58,8 +58,8 @@ impl GpuTimingAccumulator {
             return;
         }
         let base_s = *st.base_time_s.get_or_insert_with(|| (start_s - 3600.0).max(0.0));
-        let rel_start_ns = ((start_s - base_s).max(0.0) * 1e9).round() as u64;
-        let rel_end_ns = ((end_s - base_s).max(0.0) * 1e9).round() as u64;
+        let rel_start_ns = crate::checked::sat_u64_from_f64(((start_s - base_s).max(0.0) * 1e9).round());
+        let rel_end_ns = crate::checked::sat_u64_from_f64(((end_s - base_s).max(0.0) * 1e9).round());
         if rel_end_ns <= rel_start_ns {
             return;
         }
@@ -68,9 +68,12 @@ impl GpuTimingAccumulator {
         let mut merged_end = rel_end_ns;
         let first = st.window.partition_point(|&(_, end)| end < merged_start);
         let mut last = first;
-        while last < st.window.len() && st.window[last].0 <= merged_end {
-            merged_start = merged_start.min(st.window[last].0);
-            merged_end = merged_end.max(st.window[last].1);
+        while let Some(&(start, end)) = st.window.get(last) {
+            if start > merged_end {
+                break;
+            }
+            merged_start = merged_start.min(start);
+            merged_end = merged_end.max(end);
             last += 1;
         }
         st.window

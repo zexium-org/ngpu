@@ -3,6 +3,7 @@
 //! Bindless indices are staged on the CPU and copied into a device-local table
 //! before each submission; shader preambles resolve `index = table[selector][base + k]`
 //! instead of reading baked push-constant words.
+use crate::checked::sat_u32;
 
 /// Metal argument-buffer slot for the (unused) selector cell.
 ///
@@ -167,8 +168,8 @@ impl FrameTableStaging {
         let base = dispatch_base as usize;
         for (i, &idx) in indices.iter().enumerate() {
             let pos = base + i;
-            if pos < self.data.len() {
-                self.data[pos] = idx;
+            if let Some(word) = self.data.get_mut(pos) {
+                *word = idx;
             } else {
                 self.overflowed = true;
             }
@@ -177,8 +178,8 @@ impl FrameTableStaging {
 
     /// The indices this submission wrote, and nothing after them.
     pub fn as_arc(&self) -> std::sync::Arc<[u32]> {
-        let used = (self.used_words() as usize).min(self.data.len());
-        std::sync::Arc::from(&self.data[..used])
+        let used = self.used_words() as usize;
+        self.data.iter().take(used).copied().collect()
     }
 }
 
@@ -192,7 +193,7 @@ pub fn lower_render_pass_commands(
         .map(|cmd| match cmd {
             crate::backend::RenderCommand::BindResourcesTyped { handles } => {
                 let indices: Vec<u32> = handles.iter().map(|h| h.index()).collect();
-                let frame_table_base = staging.alloc_dispatch(indices.len() as u32);
+                let frame_table_base = staging.alloc_dispatch(sat_u32(indices.len()));
                 staging.write_dispatch_indices(frame_table_base, &indices);
                 crate::backend::RenderCommand::BindResourcesRaw {
                     indices: Vec::new(),
@@ -210,7 +211,7 @@ pub fn lower_render_pass_commands(
                 user,
                 frame_table_base: _,
             } => {
-                let frame_table_base = staging.alloc_dispatch(indices.len() as u32);
+                let frame_table_base = staging.alloc_dispatch(sat_u32(indices.len()));
                 staging.write_dispatch_indices(frame_table_base, indices);
                 crate::backend::RenderCommand::BindResourcesRaw {
                     indices: Vec::new(),

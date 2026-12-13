@@ -3,6 +3,7 @@
 //! These are manual bindings to the Slang C API (sp* functions) and COM interfaces.
 //! We use dynamic loading via libloading to avoid build-time dependencies.
 
+use crate::checked::sat_u32;
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_int};
 
@@ -16,7 +17,7 @@ pub type IGlobalSession = c_void;
 pub type ISession = c_void;
 
 /// Slang API version
-pub const SLANG_API_VERSION: i64 = 0;
+pub const SLANG_API_VERSION: u32 = 0;
 
 // ============================================================================
 // Session Description Structures (for COM API)
@@ -171,8 +172,8 @@ pub struct SlangGlobalSessionDesc {
 impl Default for SlangGlobalSessionDesc {
     fn default() -> Self {
         Self {
-            structure_size: std::mem::size_of::<Self>() as u32,
-            api_version: SLANG_API_VERSION as u32,
+            structure_size: sat_u32(std::mem::size_of::<Self>()),
+            api_version: SLANG_API_VERSION,
             min_language_version: 2025, // SLANG_LANGUAGE_VERSION_2025
             enable_glsl: false,
             _padding: [0; 3],

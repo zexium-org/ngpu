@@ -52,7 +52,7 @@ use super::types::{
 };
 use super::utils::{depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
 use super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle, TextureHandle};
-use crate::checked::CheckedAt;
+use crate::checked::{CheckedAt, sat_u32};
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{DepthFormat, TextureFormat};
@@ -198,7 +198,7 @@ pub(super) fn create(
     };
 
     let image_count = (capabilities.min_image_count + 1)
-        .max(MAX_FRAMES_IN_FLIGHT as u32 + 1)
+        .max(sat_u32(MAX_FRAMES_IN_FLIGHT) + 1)
         .min(if capabilities.max_image_count > 0 {
             capabilities.max_image_count
         } else {
@@ -692,7 +692,8 @@ pub(super) fn acquire(
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?
-            .frame_sync[current_frame]
+            .frame_sync
+            .at(current_frame)?
             .fence_pending;
         if fence_pending {
             let _fz = crate::tracy_zone!("vk.surface.acquire.fence_wait");
@@ -704,7 +705,8 @@ pub(super) fn acquire(
                 .surfaces
                 .get(&surface_handle)
                 .context("Invalid surface handle")?
-                .frame_sync[current_frame]
+                .frame_sync
+                .at(current_frame)?
                 .in_flight_fence;
             unsafe {
                 logical_device
@@ -803,7 +805,7 @@ pub(super) fn acquire(
                 surface_state.current_frame = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
             }
 
-            Ok((image_index as SwapchainImageHandle, current_frame as u32))
+            Ok((image_index as SwapchainImageHandle, sat_u32(current_frame)))
         }
         Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
             tracing::info!("Swapchain out of date - resize required");
@@ -975,7 +977,7 @@ pub(super) fn resize(
     }
 
     let image_count = (capabilities.min_image_count + 1)
-        .max(MAX_FRAMES_IN_FLIGHT as u32 + 1)
+        .max(sat_u32(MAX_FRAMES_IN_FLIGHT) + 1)
         .min(if capabilities.max_image_count > 0 {
             capabilities.max_image_count
         } else {
@@ -1615,7 +1617,7 @@ fn alloc_and_record_present_cbs(
     dst_access: vk::AccessFlags2,
     new_layout: vk::ImageLayout,
 ) -> Result<Vec<vk::CommandBuffer>> {
-    let count = swapchain_images.len() as u32;
+    let count = sat_u32(swapchain_images.len());
     let cbs = logical_device
         .allocate_device_cmd_buffers(count)
         .context("Failed to allocate barrier command buffers")?;
