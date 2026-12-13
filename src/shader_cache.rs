@@ -168,7 +168,6 @@ fn hash_search_path_slang_sources(mut h: u64, search_paths: &[&str]) -> u64 {
     h
 }
 
-#[expect(clippy::too_many_arguments)]
 /// Stable disk-cache key for a Slang compile.
 ///
 /// `source` must be the exact translation-unit text Slang compiles (after

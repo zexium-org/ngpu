@@ -515,7 +515,6 @@ pub(super) fn destroy_with_logical_device(
     );
 }
 
-#[expect(clippy::too_many_arguments)]
 fn destroy_impl(
     entry: &Entry,
     instance: &Instance,

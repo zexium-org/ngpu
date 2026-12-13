@@ -262,5 +262,4 @@ pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: vk::CommandBuffer)
 }
 
 /// Used only to keep `VulkanState` in the module graph for destroy-on-idle helpers.
-#[expect(dead_code)]
 pub(super) fn _mark_state(_: &VulkanState) {}

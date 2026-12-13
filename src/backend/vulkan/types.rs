@@ -768,7 +768,6 @@ pub enum TimelineWaitTarget {
 pub struct LogicalDevice {
     pub device: ash::Device,
     pub physical_device: vk::PhysicalDevice,
-    #[expect(dead_code)]
     pub adapter_id: u32,
     pub queue: vk::Queue,
     pub queue_family: u32,
@@ -1075,10 +1074,8 @@ pub struct BufferState {
     /// Index in the global bindless descriptor set (if bindless enabled)
     pub bindless_index: Option<u32>,
     /// Whether this is a storage buffer (vs uniform buffer)
-    #[expect(dead_code)]
     pub is_storage: bool,
     /// Structured-buffer / uniform element stride from buffer creation (retained for future validation).
-    #[expect(dead_code)]
     pub element_stride: Option<u32>,
     /// HOST_VISIBLE staging buffer for `DEVICE_LOCAL` storage buffers (CPU upload/readback)
     pub staging_buffer: Option<vk::Buffer>,
@@ -1211,7 +1208,6 @@ pub struct TextureState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
-    #[expect(dead_code)]
     pub format: TextureFormat,
     pub image: vk::Image,
     pub memory: vk::DeviceMemory,
@@ -1497,7 +1493,6 @@ impl DeletionQueue {
     }
 
     /// Queue a resource for deferred deletion once the device timeline reaches `barrier`.
-    #[expect(dead_code, reason = "per-context deferred deletion API; device queue used today")]
     pub fn queue(&mut self, barrier: TimelineValue, resource: PendingDeletion) {
         self.inner.push(barrier, resource);
     }

@@ -234,7 +234,6 @@ impl ShaderModule {
     ///
     /// Generated types are always reflection-validated. Authored `layout_checks` retain their
     /// existing opt-in validation behavior.
-    #[expect(clippy::too_many_arguments)]
     /// Compile `source` and always validate `gpu_types` without injecting their declarations.
     ///
     /// Use this when the types already exist in `source` or an imported shader library

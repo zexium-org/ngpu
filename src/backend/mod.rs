@@ -364,7 +364,6 @@ pub struct FrameToken {
 }
 
 /// Render command for command buffer recording.
-#[expect(dead_code)]
 #[derive(Debug, Clone)]
 pub enum RenderCommand {
     /// Clear the depth buffer.
@@ -679,7 +678,6 @@ pub enum GpuCommand {
 }
 
 /// Create-time sizing for [`GpuBackend::create_acceleration_structure`].
-#[expect(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub enum GpuAccelCreate {
     BlasTriangles {
@@ -721,7 +719,6 @@ pub enum AccelBuildCommand {
 }
 
 /// Shader modules for a triangle-hit RT pipeline (one raygen, one miss, one closest-hit).
-#[expect(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct GpuRayTracingPipelineDesc {
     pub raygen: ShaderHandle,
@@ -730,7 +727,6 @@ pub struct GpuRayTracingPipelineDesc {
 }
 
 /// Mesh (+ optional amplification) graphics pipeline.
-#[expect(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct GpuMeshPipelineDesc {
     pub mesh: ShaderHandle,
@@ -1340,7 +1336,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     fn write_texture(&mut self, texture: TextureHandle, data: &[u8], width: u32, height: u32) -> Result<()>;
     /// Write pixel data to a subregion of the texture.
     /// The data must match width*height*bpp for the texture's format.
-    #[expect(dead_code)]
     fn write_texture_region(
         &mut self,
         texture: TextureHandle,

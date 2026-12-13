@@ -171,12 +171,10 @@ struct MockShader {
 }
 
 #[cfg(feature = "graphics")]
-#[expect(dead_code)]
 struct MockPipeline {
     device_handle: DeviceHandle,
 }
 
-#[expect(dead_code)]
 struct MockComputePipeline {
     device_handle: DeviceHandle,
 }
@@ -193,7 +191,6 @@ struct MockRenderTarget {
     data: Vec<u8>,
 }
 
-#[expect(dead_code)]
 struct MockTexture {
     device_handle: DeviceHandle,
     width: u32,
@@ -206,7 +203,6 @@ struct MockTexture {
     sampled_bindless_index: Option<u32>,
 }
 
-#[expect(dead_code)]
 struct MockSampler {
     device_handle: DeviceHandle,
     #[expect(dead_code)]
@@ -222,7 +218,6 @@ struct MockSampler {
 const MOCK_SWAPCHAIN_IMAGES: u32 = 2;
 
 #[cfg(feature = "graphics")]
-#[expect(dead_code)]
 struct MockSurface {
     device_handle: DeviceHandle,
     width: u32,

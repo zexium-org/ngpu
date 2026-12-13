@@ -251,7 +251,6 @@ pub(super) fn create(
 }
 
 /// Write data to a texture, uploading via a staging buffer.
-#[expect(clippy::too_many_arguments)]
 pub(super) fn write(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -460,7 +459,6 @@ pub(super) fn write(
 
 /// Write data to a subregion of a texture.
 #[expect(clippy::too_many_arguments)]
-#[expect(dead_code)]
 pub(super) fn write_region(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -995,7 +993,6 @@ pub(super) fn allocate_compute_texture_staging(
 /// Copy flat texel bytes from a CPU-writable source buffer for [`GpuCommand::CopyBufferToTexture`].
 ///
 /// Does not touch the context staging pool — safe to call before locking `SubmissionContext`.
-#[expect(clippy::too_many_arguments)]
 pub(super) fn copy_buffer_to_texture_flat_bytes(
     textures: &SharedTextureTable,
     buffers: &super::types::SharedBufferTable,

@@ -39,7 +39,6 @@ impl Subscription {
     ///
     /// Intended for `connect_weak` registrations where the slot automatically prunes
     /// itself once the weak target `Arc` is dropped.
-    #[expect(dead_code)]
     pub(crate) fn detach(mut self) {
         self.alive = None;
     }
@@ -88,7 +87,6 @@ impl<E: ?Sized> Signal<E> {
     }
 
     /// Connect a stateful closure slot. Disconnected when the returned [`Subscription`] drops.
-    #[expect(dead_code)]
     pub(crate) fn connect(&self, mut slot: impl FnMut(&E) + Send + 'static) -> Subscription {
         let alive = Arc::new(AtomicBool::new(true));
         let entry = SlotEntry {
@@ -361,7 +359,6 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     }
 
     /// Subscribe to mutations for a single scope `S` (e.g. a `DeviceHandle`).
-    #[expect(dead_code)]
     pub(crate) fn connect_scoped<F>(&self, scope: S, slot: F) -> Subscription
     where
         F: for<'a> FnMut(TableEvent<'a, K, V>) + Send + 'static,
@@ -543,7 +540,6 @@ impl<T: Eq + Hash + Copy> RefCountedSet<T> {
     }
 
     /// Replace one reference to `old` with `new`. Returns `true` iff `as_slice()` changed.
-    #[expect(dead_code)]
     pub(crate) fn replace(&mut self, old: Option<T>, new: Option<T>) -> bool {
         if old == new {
             return false;
