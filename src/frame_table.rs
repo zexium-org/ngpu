@@ -1,4 +1,4 @@
-//! Frame-table protocol — record/execute index routing (retained-scheme spike).
+//! Frame-table protocol — record/execute index routing.
 //!
 //! Bindless indices are staged on the CPU and copied into a device-local table
 //! before each submission; shader preambles resolve `index = table[selector][base + k]`
@@ -130,7 +130,7 @@ pub fn dispatch_table_base_word_index() -> usize {
 /// Accumulates the bindless indices one submission actually uses.
 ///
 /// The device row is [`FRAME_TABLE_ROW_STRIDE`] words apart. This buffer is only
-/// the prefix that was written, so a small scheme does not allocate or copy a
+/// the prefix that was written, so a small submission does not allocate or copy a
 /// whole row.
 #[derive(Debug, Default, Clone)]
 pub struct FrameTableStaging {

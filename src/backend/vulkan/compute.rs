@@ -352,9 +352,6 @@ fn record_resource_barriers(
     let dependency = vk::DependencyInfo::default()
         .buffer_memory_barriers(&buffer_barriers)
         .image_memory_barriers(&image_barriers);
-    // SAFETY: `cmd` is in the recording state on the calling thread. The handles
-    // in the barrier arrays stay alive because `buffers` / `textures` read guards
-    // are held until this call returns, and the arrays outlive the call.
     unsafe { device.cmd_pipeline_barrier2(cmd, &dependency) };
 }
 

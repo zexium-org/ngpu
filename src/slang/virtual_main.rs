@@ -416,7 +416,7 @@ pub enum WgpuComputeResourceKind {
 }
 
 impl WgpuComputeResourceKind {
-    /// Default scheme slot access for this binding kind.
+    /// Default slot access for this binding kind.
     pub fn default_access(self) -> crate::types::ResourceAccess {
         match self {
             Self::StorageReadWrite | Self::StorageTexture => crate::types::ResourceAccess::ReadWrite,
@@ -3683,11 +3683,11 @@ void copy(BufRW<float> dst, ThreadId id, uint n, BufRO<NgpuTensorLayout> _ngpu_t
         assert!(result.contains(&format!("uniform uint _rs{last}")));
         assert!(!result.contains(&format!("_rs{}", last + 1)));
         assert!(result.contains(&format!("_ngpu_lw0 = _rs{first};")));
-        // The launch-word define has to precede the canonical source's parcel default.
+        // The launch-word define has to precede the canonical source's default.
         let define = result
             .find("#define _NGPU_TENSOR_OFF0 _ngpu_lw0")
             .expect("launch-word define");
-        let default = result.find("#ifndef _NGPU_TENSOR_OFF0").expect("parcel default");
+        let default = result.find("#ifndef _NGPU_TENSOR_OFF0").expect("canonical default");
         assert!(define < default);
         // Kernels without tensors keep routing words 3.. free.
         let plain = transform_virtual_main(
@@ -3720,7 +3720,7 @@ void copy(BufRW<float> dst, ThreadId id, uint n, BufRO<NgpuTensorLayout> _ngpu_t
         let define = cuda
             .find("#define _NGPU_TENSOR_OFF0 _ngpu_lw0")
             .expect("launch-word define");
-        let default = cuda.find("#ifndef _NGPU_TENSOR_OFF0").expect("parcel default");
+        let default = cuda.find("#ifndef _NGPU_TENSOR_OFF0").expect("canonical default");
         assert!(define < default);
     }
 

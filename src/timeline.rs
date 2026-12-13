@@ -19,7 +19,7 @@ const SMALL_CONTEXT_INLINE_CAP: usize = 4;
 
 /// Inline storage for per-context maps keyed by opaque context handle.
 ///
-/// Retained parcels and cross-submit sync typically touch 1–3 contexts; this avoids
+/// Cross-submit sync typically touches 1–3 contexts; this avoids
 /// heap allocation and SipHash overhead of `HashMap` at that scale. Spills to a `Vec`
 /// when more than [`SmallContextMap::INLINE_CAP`] distinct contexts are recorded.
 #[derive(Clone, PartialEq, Eq)]

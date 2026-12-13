@@ -34,8 +34,7 @@ rustc-hash = "2"
 bytemuck = { version = "1.25.0", features = ["derive"] }
 dirs = "7"
 scopeguard = "1.2"
-bincode = { version = "2", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
+rkyv = "0.8"
 zstd = "0.14"
 
 raw-window-handle = { version = "0.6", optional = true }

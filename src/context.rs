@@ -287,7 +287,7 @@ impl Context {
         self.wait_until(hw)
     }
 
-    /// The largest [`TimelineValue`] ever returned by a scheme submit on this context.
+    /// The largest [`TimelineValue`] ever returned by a submit on this context.
     pub(crate) fn high_water_timeline(&self) -> TimelineValue {
         self.inner.high_water_timeline.load(Ordering::Relaxed)
     }

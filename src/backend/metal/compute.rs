@@ -1287,8 +1287,6 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                             BarrierResource::Buffer(handle) => {
                                 if let Some(buf_state) = state.buffers.get(&handle) {
                                     let buf_ref: &mtl::BufferRef = &buf_state.buffer;
-                                    // SAFETY: `MTLBuffer` conforms to `MTLResource`; the reference
-                                    // keeps the lifetime of `state`, which outlives `resources`.
                                     resources.push(unsafe {
                                         std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref)
                                     });
@@ -1297,7 +1295,6 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                             BarrierResource::Texture(handle) => {
                                 if let Some(tex_state) = state.textures.get(&handle) {
                                     let tex_ref: &mtl::TextureRef = &tex_state.texture;
-                                    // SAFETY: `MTLTexture` conforms to `MTLResource`; same lifetime as above.
                                     resources.push(unsafe {
                                         std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref)
                                     });
@@ -2186,8 +2183,6 @@ fn try_compile_compute_tape(
                                     intern_tape_buf(state, &mut buffers, &mut buffer_map, handle)
                                 {
                                     let buf_ref: &mtl::BufferRef = &buffers[buf_idx as usize];
-                                    // SAFETY: `MTLBuffer` conforms to `MTLResource`. The retained
-                                    // handle in `buffers` is owned by the tape, so the address stays valid.
                                     let res_ref =
                                         unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref) };
                                     barrier_resources.push(std::ptr::from_ref(res_ref) as usize);
@@ -2206,8 +2201,6 @@ fn try_compile_compute_tape(
                                 };
                                 if let Some(idx) = tex_idx {
                                     let tex_ref: &mtl::TextureRef = &textures[idx as usize];
-                                    // SAFETY: `MTLTexture` conforms to `MTLResource`; `textures` owns
-                                    // a retained handle for the lifetime of the tape.
                                     let res_ref =
                                         unsafe { std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref) };
                                     barrier_resources.push(std::ptr::from_ref(res_ref) as usize);

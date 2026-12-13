@@ -18,19 +18,10 @@
 //!     shader/PSO create and bind groups). For loader-only Vulkan layers, set
 //!     `VK_INSTANCE_LAYERS` / `VK_LAYER_PATH` yourself.
 //!   - `timeline` — WSI timeline invariants (Vulkan surface `acquire()` post-wait checks)
-//!   - `scheme` / `readback` / `graph` — retained-scheme host-read staging invariants
-//!     plus graph-level lifetime checks (Accel built in this scheme before TraceRay /
-//!     RayQuery). Cycle detection, mesh/draw mix-ups, and BLAS/TLAS misuse always run.
-//!   - `all` — layout, GPU API, timeline, and scheme
+//!   - `all` — layout, GPU API, and timeline
 //! - `NGPU_VALIDATION=1|true|yes` (no list) — **GPU API only** (does not turn on layout checks,
 //!   so hot-path layout validation stays opt-in). For everything, use **`NGPU_VALIDATION=all`**
 //!   or **`NGPU_VALIDATION=layout,api`**.
-//! - `NGPU_DISABLE_CB_REUSE=1|true|yes` — disable the CB-retention facility entirely:
-//!   no retention fingerprints, no backend CB store/resubmit, no retained-allocator
-//!   retire waits, no topology-dirty registration for replay. Each submit re-records
-//!   via ordinary `submit_graph` / `submit_standalone`. Also implied when
-//!   `NGPU_GPU_PROFILE` is set, because timestamp queries reference a per-submit
-//!   query heap that must not outlive a retained list.
 
 /// Which of Ngpu's validation checks run.
 ///
@@ -48,8 +39,6 @@ pub struct Validation {
     pub gpu_api: bool,
     /// WSI timeline invariants (`timeline`).
     pub timeline: bool,
-    /// Retained-scheme host-read and graph lifetime checks (`scheme`).
-    pub scheme: bool,
     /// GPU API validation errors fail Ngpu calls and panic on backend drop
     /// (`NGPU_VALIDATION_FATAL`; `all` does not imply it).
     pub fatal: bool,
@@ -61,7 +50,6 @@ impl Validation {
         layout: false,
         gpu_api: false,
         timeline: false,
-        scheme: false,
         fatal: false,
     };
 
@@ -70,7 +58,6 @@ impl Validation {
         layout: true,
         gpu_api: true,
         timeline: true,
-        scheme: true,
         fatal: false,
     };
 
@@ -129,50 +116,11 @@ fn parse_validation_list(raw: &str) -> Validation {
                 "layout" | "layouts" => out.layout = true,
                 "api" => out.gpu_api = true,
                 "timeline" => out.timeline = true,
-                "scheme" | "readback" | "graph" => out.scheme = true,
                 _ => {}
             }
         }
     }
     out
-}
-
-use std::cell::Cell;
-
-thread_local! {
-    static TEST_CB_REUSE_DISABLED_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
-/// Install a thread-local override for CB reuse (see [`retained_cb_reuse_disabled`]).
-///
-/// Prefer [`crate::test_support::CbReuseOverride`] — it clears on drop.
-#[doc(hidden)]
-pub fn set_cb_reuse_override(disabled: bool) {
-    TEST_CB_REUSE_DISABLED_OVERRIDE.with(|c| c.set(Some(disabled)));
-}
-
-/// Clear the override installed by [`set_cb_reuse_override`].
-#[doc(hidden)]
-pub fn clear_cb_reuse_override() {
-    TEST_CB_REUSE_DISABLED_OVERRIDE.with(|c| c.set(None));
-}
-
-/// When true, disable the CB-retention facility entirely (not merely skip resubmit hits).
-///
-/// Set `NGPU_DISABLE_CB_REUSE=1` (or `true` / `yes`), or enable `NGPU_GPU_PROFILE`.
-/// Ngpu tears down any live replay ledger and routes retainable partitions through ordinary
-/// `submit_graph` — no fingerprints, backend CB storage, allocator retire waits, or replay
-/// topology registration.
-///
-/// Tests that assert retention behavior must pin the mode with
-/// [`crate::test_support::CbReuseOverride`] so a developer shell exporting
-/// `NGPU_DISABLE_CB_REUSE=1` cannot flip the suite.
-#[must_use]
-pub(crate) fn retained_cb_reuse_disabled() -> bool {
-    if let Some(disabled) = TEST_CB_REUSE_DISABLED_OVERRIDE.with(|c| c.get()) {
-        return disabled;
-    }
-    env_truthy("NGPU_DISABLE_CB_REUSE") || crate::gpu_profiler::gpu_profile_enabled()
 }
 
 #[cfg(test)]
@@ -193,7 +141,6 @@ mod tests {
         assert!(p.layout);
         assert!(p.gpu_api);
         assert!(p.timeline);
-        assert!(p.scheme);
 
         let p = parse_validation_list("api,fatal");
         assert!(p.gpu_api);
@@ -202,11 +149,6 @@ mod tests {
         assert!(!p.layout);
         assert!(!p.gpu_api);
         assert!(p.timeline);
-        assert!(!p.scheme);
-
-        let p = parse_validation_list("graph");
-        assert!(p.scheme);
-        assert!(!p.gpu_api);
 
         let p = parse_validation_list("api; api");
         assert!(!p.layout);

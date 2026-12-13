@@ -140,7 +140,7 @@ impl AccelerationStructure {
         })
     }
 
-    /// Bindless identity for scheme slot binding.
+    /// Bindless identity for slot binding.
     pub fn handle(&self, _access: ResourceAccess) -> Option<ResourceHandle> {
         self.inner
             .bindless

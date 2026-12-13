@@ -1,6 +1,10 @@
 //! Persistent Slang compilation cache (`~/.cache/ngpu/shader_cache.bin.zst`).
 //!
-//! Invalidated when [`NGPU_CACHE_VERSION`] changes (defined in crate [`build.rs`](../build.rs)).
+//! Entries are `rkyv` archives of [`CompiledShaderWithReflection`]. Decoding validates every
+//! archive with `bytecheck` before reading it, so a corrupt entry yields an error, never UB.
+//!
+//! Invalidated when [`NGPU_CACHE_VERSION`] or [`NGPU_SHADER_CACHE_MAGIC`] changes
+//! (version defined in crate [`build.rs`](../build.rs)).
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -8,12 +12,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
+use rkyv::rancor::Error as ArchiveError;
+use rkyv::util::AlignedVec;
 
 use crate::slang::{CompiledShaderWithReflection, OwnedLayoutCheck, ShaderTarget, ffi::SlangStage};
 use crate::types::OptimizationLevel;
 
 /// Leading bytes of the decompressed shader cache payload.
-pub const NGPU_SHADER_CACHE_MAGIC: &[u8; 8] = b"GZ_SHBIN";
+pub const NGPU_SHADER_CACHE_MAGIC: &[u8; 8] = b"NG_RKYV1";
 
 /// Bump when [`ShaderReflection::binding_element_strides`] extraction rules change.
 ///
@@ -35,8 +41,8 @@ const REFLECTION_STRIDE_SCHEMA: &str = "bind-stride-v9";
 /// bytecode cached before the edit is never served from the disk cache.
 const NGPU_STD_HASH: &str = env!("NGPU_STD_HASH");
 
-/// Seed mixed into [`hash_ngpu_std_sources`].  Keep in sync with `build.rs`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Seed mixed into `hash_ngpu_std_sources`.  Keep in sync with `build.rs`.
+#[cfg(test)]
 pub(crate) const NGPU_STD_HASH_SEED: &str = "ngpu_std_v1";
 
 /// Compute the FNV-1a content hash for a sorted list of `(filename, file_bytes)`.
@@ -44,7 +50,7 @@ pub(crate) const NGPU_STD_HASH_SEED: &str = "ngpu_std_v1";
 /// Algorithm is duplicated in `build.rs`; the unit test
 /// `ngpu_std_hash_matches_built_constant` asserts the runtime hash matches
 /// `NGPU_STD_HASH`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn hash_ngpu_std_sources(files: &[(&str, &[u8])]) -> u64 {
     let mut h = hash_string(FNV_OFFSET, NGPU_STD_HASH_SEED);
     for (name, contents) in files {
@@ -57,7 +63,9 @@ pub(crate) fn hash_ngpu_std_sources(files: &[(&str, &[u8])]) -> u64 {
 /// Build-time fingerprint: package version + git short hash + bundled Slang version.
 pub const NGPU_CACHE_VERSION: &str = env!("NGPU_CACHE_VERSION");
 
-const BINCODE_CFG: bincode::config::Configuration = bincode::config::standard();
+/// One archived [`CompiledShaderWithReflection`]. `rkyv` validation requires the archive root to be
+/// aligned, which [`AlignedVec`] guarantees independent of where the blob sits in the file buffer.
+type ArchiveBlob = AlignedVec;
 
 const FNV_OFFSET: u64 = 14695981039346656037;
 const FNV_PRIME: u64 = 1099511628211;
@@ -208,12 +216,12 @@ pub(crate) fn compile_cache_key(
     h
 }
 
-fn encode_cached(value: &CompiledShaderWithReflection) -> Result<Vec<u8>> {
-    bincode::serde::encode_to_vec(value, BINCODE_CFG).map_err(Into::into)
+fn encode_cached(value: &CompiledShaderWithReflection) -> Result<ArchiveBlob> {
+    rkyv::to_bytes::<ArchiveError>(value).map_err(anyhow::Error::from)
 }
 
-fn decode_cached(bytes: &[u8]) -> Result<CompiledShaderWithReflection> {
-    Ok(bincode::serde::decode_from_slice(bytes, BINCODE_CFG)?.0)
+fn decode_cached(blob: &ArchiveBlob) -> Result<CompiledShaderWithReflection> {
+    rkyv::from_bytes::<CompiledShaderWithReflection, ArchiveError>(blob).map_err(anyhow::Error::from)
 }
 
 #[inline]
@@ -227,7 +235,7 @@ fn empty_shader_cache_shell(disk_path: Option<PathBuf>) -> ShaderBytecodeDiskCac
 }
 
 pub struct ShaderBytecodeDiskCache {
-    map: HashMap<u64, Vec<u8>>,
+    map: HashMap<u64, ArchiveBlob>,
     dirty: bool,
     disk_path: Option<PathBuf>,
     /// `true` iff the disk file envelope matches [`NGPU_CACHE_VERSION`].
@@ -309,14 +317,13 @@ impl ShaderBytecodeDiskCache {
 
     #[must_use]
     pub(crate) fn get(&mut self, key: u64) -> Option<Result<CompiledShaderWithReflection>> {
-        let blob = self.map.get(&key)?.clone();
-        Some(decode_cached(&blob))
+        self.map.get(&key).map(decode_cached)
     }
 
     pub(crate) fn insert(&mut self, key: u64, value: &CompiledShaderWithReflection) -> Result<()> {
         let blob = encode_cached(value)?;
         match self.map.get(&key) {
-            Some(prev) if *prev == blob => return Ok(()),
+            Some(prev) if prev.as_slice() == blob.as_slice() => return Ok(()),
             _ => {
                 self.map.insert(key, blob);
                 self.dirty = true;
@@ -387,7 +394,7 @@ impl ShaderBytecodeDiskCache {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn should_skip_save_on_drop(&self) -> bool {
         !self.dirty
@@ -416,7 +423,7 @@ impl Drop for ShaderBytecodeDiskCache {
     }
 }
 
-fn parse_flat_map(body: &[u8]) -> Result<HashMap<u64, Vec<u8>>> {
+fn parse_flat_map(body: &[u8]) -> Result<HashMap<u64, ArchiveBlob>> {
     let mut cursor = 0usize;
     if cursor + 8 > body.len() {
         anyhow::bail!("shader cache truncate (count)");
@@ -435,13 +442,15 @@ fn parse_flat_map(body: &[u8]) -> Result<HashMap<u64, Vec<u8>>> {
         if cursor + len > body.len() {
             anyhow::bail!("shader cache truncate (blob)");
         }
-        out.insert(key, body[cursor..cursor + len].to_vec());
+        let mut blob = ArchiveBlob::with_capacity(len);
+        blob.extend_from_slice(&body[cursor..cursor + len]);
+        out.insert(key, blob);
         cursor += len;
     }
     Ok(out)
 }
 
-fn flatten_map_to_disk(dest: &mut Vec<u8>, map: &HashMap<u64, Vec<u8>>) -> Result<()> {
+fn flatten_map_to_disk(dest: &mut Vec<u8>, map: &HashMap<u64, ArchiveBlob>) -> Result<()> {
     let n_u64 = u64::try_from(map.len())?;
     dest.write_all(&n_u64.to_le_bytes())?;
     let mut keys: Vec<u64> = map.keys().copied().collect();
@@ -451,7 +460,7 @@ fn flatten_map_to_disk(dest: &mut Vec<u8>, map: &HashMap<u64, Vec<u8>>) -> Resul
         dest.write_all(&k.to_le_bytes())?;
         let len_u32 = u32::try_from(blob.len()).map_err(|_| anyhow::anyhow!("shader cache blob too large"))?;
         dest.write_all(&len_u32.to_le_bytes())?;
-        dest.write_all(blob)?;
+        dest.write_all(blob.as_slice())?;
     }
     Ok(())
 }
@@ -771,6 +780,94 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         let got = c2.get(42).unwrap().unwrap();
         assert_eq!(got.shader.data, v.shader.data);
         assert_eq!(got.shader.target, v.shader.target);
+    }
+
+    fn rich_compiled() -> CompiledShaderWithReflection {
+        use crate::slang::compiler::{FieldLayout, ParameterBlockLayout, ResourceKind};
+        use crate::slang::graphics_link::{InterpolationMode, StageInterface, StageIoField};
+        use crate::types::ResourceCategory;
+
+        let io_field = StageIoField {
+            field_name: "color".to_owned(),
+            struct_name: "VsOut".to_owned(),
+            semantic: "COLOR".to_owned(),
+            semantic_index: 1,
+            scalar_type: "float".to_owned(),
+            vector_size: 4,
+            interpolation: InterpolationMode::NoPerspective,
+        };
+        CompiledShaderWithReflection {
+            shader: CompiledShader {
+                data: (0..=255).collect(),
+                target: ShaderTarget::Dxil,
+            },
+            reflection: ShaderReflection {
+                parameter_blocks: vec![ParameterBlockLayout {
+                    name: "params".to_owned(),
+                    binding_slot: 2,
+                    binding_space: 1,
+                    size: 64,
+                    alignment: 16,
+                    fields: vec![FieldLayout {
+                        name: "scene".to_owned(),
+                        offset: 8,
+                        size: 4,
+                        resource_kind: ResourceKind::AccelerationStructure,
+                        type_name: "RaytracingAccelerationStructure".to_owned(),
+                    }],
+                }],
+                push_constant_categories: vec![Some(ResourceCategory::Accel), None],
+                binding_element_strides: vec![Some(16), None],
+                stage_interfaces: vec![StageInterface {
+                    stage: "fragment".to_owned(),
+                    entry_name: "fs_main".to_owned(),
+                    fragment_outputs: vec![io_field],
+                    ..StageInterface::default()
+                }],
+                ..ShaderReflection::default()
+            },
+            extra_entry_points: vec![CompiledShader {
+                data: vec![1, 2, 3],
+                target: ShaderTarget::Metal,
+            }],
+        }
+    }
+
+    #[test]
+    fn nested_reflection_round_trips() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("shader_cache.bin.zst");
+        let value = rich_compiled();
+        {
+            let mut c = ShaderBytecodeDiskCache::new_at_path(path.clone());
+            c.insert(9, &value).unwrap();
+            c.flush_to_disk_best_effort();
+        }
+        let mut reloaded = ShaderBytecodeDiskCache::new_at_path(path);
+        let got = reloaded.get(9).unwrap().unwrap();
+        assert_eq!(format!("{got:?}"), format!("{value:?}"));
+    }
+
+    #[test]
+    fn corrupt_entry_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        let mut c = ShaderBytecodeDiskCache::new_at_path(dir.path().join("shader_cache.bin.zst"));
+        let mut blob = ArchiveBlob::with_capacity(64);
+        blob.extend_from_slice(&[0xFF; 64]);
+        c.map.insert(7, blob);
+        assert!(c.get(7).unwrap().is_err(), "garbage archive must fail validation");
+        assert!(c.get(8).is_none());
+    }
+
+    #[test]
+    fn identical_insert_does_not_dirty() {
+        let dir = TempDir::new().unwrap();
+        let mut c = ShaderBytecodeDiskCache::new_at_path(dir.path().join("shader_cache.bin.zst"));
+        let v = dummy_compiled();
+        c.insert(1, &v).unwrap();
+        c.dirty = false;
+        c.insert(1, &v).unwrap();
+        assert!(c.should_skip_save_on_drop());
     }
 
     fn write_compressed_shader_blob(buf: &[u8]) -> Vec<u8> {

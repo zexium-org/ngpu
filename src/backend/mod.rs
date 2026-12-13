@@ -437,7 +437,7 @@ pub(crate) struct DeferredHostWrite {
     pub data: Arc<[u8]>,
 }
 
-/// Cross-submission synchronization derived from the runtime's ledger (spec §5).
+/// Cross-submission synchronization derived from per-context timeline epochs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SubmitSync {
     /// Cross-context GPU queue-waits on producer timeline values.
@@ -489,7 +489,7 @@ mod submit_sync_tests {
     }
 }
 
-/// Persistent host mapping of a GPU buffer for a host-read claim.
+/// Persistent host mapping of a GPU buffer for a host read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HostMapping {
     pub ptr: *const u8,
@@ -534,7 +534,7 @@ pub(crate) enum GpuCommand {
     },
     /// Dispatch compute workgroups.
     Dispatch {
-        /// Debug label from [`crate::Scheme::node`] when emitted by the analyzer.
+        /// Debug label.
         label: Option<Arc<str>>,
         workgroups_x: u32,
         workgroups_y: u32,
@@ -701,7 +701,7 @@ pub(crate) struct AccelInstanceRecord {
     pub custom_index: u32,
 }
 
-/// GPU build recorded from [`crate::Scheme::build_blas`] / [`crate::Scheme::build_tlas`].
+/// GPU BLAS/TLAS build recorded by [`crate::api::CommandEncoder`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum AccelBuildCommand {
     BlasTriangles {
@@ -738,7 +738,7 @@ pub(crate) struct GpuMeshPipelineDesc {
     pub amplification: Option<ShaderHandle>,
 }
 
-/// Mixed compute + offscreen render commands from [`crate::Scheme`].
+/// Mixed compute + offscreen render commands from [`crate::api::CommandEncoder`].
 #[derive(Debug, Clone)]
 pub(crate) enum GraphCommand {
     /// Compute / upload / barrier from [`GpuCommand`].
@@ -871,7 +871,7 @@ pub(crate) trait PresentGpuWork: Send {
 
 /// Lock-free submit surface cloned at [`crate::Context::new`].
 ///
-/// Holds `Arc` handles to per-context submission state, device ledger, and resource
+/// Holds `Arc` handles to per-context submission state, device descriptor registry, and resource
 /// tables so IR lowering + command recording + queue submit can run without the global
 /// backend mutex. Resource create/destroy still takes the global lock (write access).
 pub(crate) trait ContextSubmitSession: Send + Sync {
@@ -926,8 +926,7 @@ pub(crate) trait ContextSubmitSession: Send + Sync {
 
     /// Retained command buffers this context has dropped to reuse a frame-table row.
     ///
-    /// Scheme stats do not read this. A scheme counts only the keys its own
-    /// ledger drops; this counter is the context total for diagnostics.
+    /// Context total for diagnostics.
     #[allow(dead_code)]
     fn retained_evictions(&self, _ctx: ContextHandle) -> u64 {
         0
@@ -1203,7 +1202,7 @@ pub(crate) trait GpuBackend:
 
     fn destroy_buffer(&mut self, buffer: BufferHandle);
     fn write_buffer(&mut self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()>;
-    /// Allocate a persistently mapped READBACK staging buffer for host-claim staging (no bindless slot).
+    /// Allocate a persistently mapped READBACK staging buffer for host-read staging (no bindless slot).
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle>;
     /// Read bytes from a buffer created by [`Self::alloc_readback_buffer`].
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()>;
@@ -1214,7 +1213,7 @@ pub(crate) trait GpuBackend:
         let _ = buffer;
         None
     }
-    /// Persistent host mapping of a parcel buffer, if the medium is host-coherent.
+    /// Persistent host mapping of a buffer, if the medium is host-coherent.
     fn host_read_mapping(&self, buffer: BufferHandle) -> Option<HostMapping> {
         let _ = buffer;
         None
@@ -1688,7 +1687,7 @@ pub(crate) trait GpuBackend:
 
     /// Whether a compute pipeline's binding layout is fixed by its shader signature.
     ///
-    /// The retained-scheme specialization predictor swaps a dispatch's pipeline for a
+    /// A specialization pass may swap a dispatch's pipeline for a
     /// variant with scalar params baked in. That is only transparent when the variant
     /// binds exactly like the original, which holds when the layout follows the
     /// signature (Vulkan/DX12/Metal/CUDA pipeline layouts, mock). WebGPU derives bind

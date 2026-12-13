@@ -86,7 +86,7 @@ pub(crate) struct MockBackend {
     #[cfg(feature = "graphics")]
     pub default_surface_format: TextureFormat,
     /// When true, fresh/replay planners fuse upload partitions with the following compute
-    /// partition (Metal Scheme path tests).
+    /// partition (Metal submit path tests).
     pub fuse_upload_with_compute_partitions: bool,
     /// Reported as [`crate::RuntimeCapabilities::subgroup_width`].
     pub subgroup_width: Option<u32>,

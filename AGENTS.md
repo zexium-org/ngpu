@@ -87,7 +87,7 @@ cargo clippy --all-targets --all-features --workspace -- \
 
 既存の `backend::GpuBackend`（`GpuCommand` / `GraphCommand` / `RenderCommand`）を直接駆動する薄いフロントエンド層を `src/api/`（または `src/device.rs`, `src/encoder.rs`, `src/queue.rs`）に新規実装する。
 
-#### 2-1. コアハンドルとリソース型（`Parcel` の代替）
+#### 2-1. コアハンドルとリソース型
 - **`Device`**（`Arc<RuntimeInner>` のラッパー）:
   - `create_buffer(&self, desc: &BufferDesc) -> Result<Buffer>`
   - `create_buffer_init(&self, desc: &BufferInitDesc) -> Result<Buffer>`
@@ -101,7 +101,7 @@ cargo clippy --all-targets --all-features --workspace -- \
   - `Arc` ベースの所有権管理。`Drop` 時にバックエンドの `destroy_*` を呼び出す。
   - `.bindless_id() -> BindlessId`（読み取り用 SRV / 書き込み用 UAV の取得メソッドを提供）
 
-#### 2-2. 明示的コマンド記録（`Scheme` の代替）
+#### 2-2. 明示的コマンド記録
 - **`CommandEncoder`**:
   - 内部に `Vec<GraphCommand>` を蓄積し、DAG 解析やハッシュ計算を一切行わず順番通りに記録する。
   - `begin_compute_pass(&mut self, label: Option<&str>) -> ComputePass<'_>`

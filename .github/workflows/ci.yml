@@ -55,6 +55,16 @@ jobs:
             exit 1
           fi
 
+      - name: No abolished vocabulary
+        run: |
+          set -euo pipefail
+          if git grep -n -I -E -w \
+            -e 'Scheme' -e 'Parcel' -e 'Ledger' -e 'Fondaco' \
+            -- src tests examples; then
+            echo "abolished vocabulary is not allowed in ngpu"
+            exit 1
+          fi
+
       - name: Clippy (no features)
         run: cargo clippy --no-default-features -- -D warnings
 

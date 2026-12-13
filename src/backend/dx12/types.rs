@@ -624,7 +624,7 @@ pub(crate) struct Dx12SubmissionContext {
 /// DX12 allows re-executing a closed command list via `ExecuteCommandLists`
 /// without calling `Reset`, as long as the backing allocator is not reset first.
 /// This enables zero-recording-cost re-submission for static scenes — the DX12
-/// realization of a clean [`crate::Scheme`] resubmit.
+/// realization of a clean retained-list resubmit.
 ///
 /// # Not DX12 Work Graphs
 ///

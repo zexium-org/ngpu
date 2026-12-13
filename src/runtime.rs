@@ -355,8 +355,8 @@ impl Adapter {
 ///
 /// Present, render-pass, CPU-dispatch, and retainability boundaries always split a
 /// schedule; this policy only refines the pure-compute partitions between them.
-/// Every choice is a function of the schedule's shape alone, so a retained scheme
-/// splits identically on every submit.
+/// Every choice is a function of the schedule's shape alone, so identical command
+/// streams split identically on every submit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComputePartitionSplit {
     /// One submission per partition.
@@ -466,7 +466,7 @@ pub struct RuntimeCapabilities {
     /// GPU execute (DX12, Vulkan, and Metal submission workers; WebGPU at enqueue on the
     /// caller thread via queue-ordered `Queue::write_buffer`).
     ///
-    /// When `true`, Ekrano uses nonblocking resource reuse (ledger epochs) instead of a
+    /// When `true`, callers may use nonblocking resource reuse (timeline epochs) instead of a
     /// coarse `begin_frame` GPU wait. When `false`, callers must keep synchronous host
     /// writes and render-thread reuse gates.
     pub host_sidecar_on_submit_worker: bool,
@@ -480,7 +480,7 @@ pub struct RuntimeCapabilities {
     /// when the variable parses.
     pub compute_partition_split: ComputePartitionSplit,
 
-    /// Whether the fresh Scheme submit path may fuse an upload-only partition with
+    /// Whether the submit path may fuse an upload-only partition with
     /// the immediately following compute partition into one command buffer.
     ///
     /// Enabled on Metal so blit uploads and compute dispatches share one
@@ -753,7 +753,7 @@ impl Runtime {
         crate::context::Context::new(self.clone())
     }
 
-    /// GPU progress for a live context on this device (for ledger / parcel queries).
+    /// GPU progress for a live context on this device.
     pub(crate) fn context_gpu_progress(
         &self,
         ctx: crate::backend::ContextHandle,

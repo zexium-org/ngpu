@@ -128,7 +128,6 @@ fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC
             D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_RAYTRACING.0)
         }
         Stage::Compute => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-        // AS builds must not share a buffer barrier with COPY_DEST (ID 1331).
         Stage::Transfer => D3D12_BARRIER_SYNC_COPY,
         Stage::Render if on_direct_queue => {
             D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0)
@@ -1258,13 +1257,8 @@ fn record_gpu_command(
                 }
             }
 
-            // SAFETY: `cl7` is recording. Each barrier holds its own COM reference
-            // to the resource until the matching `drop_*_barriers` call below, so
-            // the pointers remain valid for the duration of `Barrier`.
             unsafe { barriers::barrier_groups(cl7, &buf_barriers, &tex_barriers) };
-            // SAFETY: releases the references taken above exactly once.
             unsafe { barriers::drop_buffer_barriers(&mut buf_barriers) };
-            // SAFETY: releases the references taken above exactly once.
             unsafe { barriers::drop_texture_barriers(&mut tex_barriers) };
         }
         GpuCommand::ClearBuffer { buffer, offset, size } => {

@@ -25,7 +25,7 @@ use crate::{ngpu_event, ngpu_span};
 // ============================================================================
 
 /// Kind of resource in a parameter block field
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum ResourceKind {
     /// A buffer (StructuredBuffer, RWStructuredBuffer, etc.)
     Buffer,
@@ -48,7 +48,7 @@ pub enum ResourceKind {
 }
 
 /// Layout information for a single field within a ParameterBlock
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct FieldLayout {
     /// Name of the field
     pub name: String,
@@ -63,7 +63,7 @@ pub struct FieldLayout {
 }
 
 /// Layout information for a ParameterBlock
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct ParameterBlockLayout {
     /// Name of the parameter (from shader)
     pub name: String,
@@ -80,7 +80,7 @@ pub struct ParameterBlockLayout {
 }
 
 /// Complete reflection information for a compiled shader
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct ShaderReflection {
     /// All parameter blocks found in the shader
     pub parameter_blocks: Vec<ParameterBlockLayout>,
@@ -91,19 +91,17 @@ pub struct ShaderReflection {
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
     /// Per push-constant slot, the DX12 bindless view kind the shader expects
     /// (`Scattered<T>` → UAV, `BufRO<T>` → SRV). Empty when source has no
-    /// `[ngpu_*]` annotations. Re-derived from source at compile time (not serialized).
+    /// `[ngpu_*]` annotations. Re-derived from source at compile time (not archived).
     #[cfg(all(feature = "dx12", target_os = "windows"))]
-    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
     pub(crate) push_constant_slot_kinds: Vec<Option<crate::types::BindlessSlotKind>>,
     /// Per push-constant slot, the expected element stride (bytes) of the bound
     /// buffer. Populated from `[ngpu_*]` source analysis + Slang reflection at
     /// compile time.  At dispatch time, backends compare each bound buffer's
     /// `element_stride` against this value when layout validation is enabled
     /// (`NGPU_VALIDATE_LAYOUTS`, `NGPU_VALIDATION=layout`).
-    #[serde(default)]
     pub binding_element_strides: Vec<Option<u32>>,
     /// Per-entry graphics stage I/O (vertex attributes, interpolants, fragment outputs).
-    #[serde(default)]
     pub stage_interfaces: Vec<crate::slang::graphics_link::StageInterface>,
 }
 
@@ -219,7 +217,7 @@ pub struct LayoutCheck<'a> {
 }
 
 /// Stored on backend shader state for deferred per-stage compilation.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct OwnedLayoutCheck {
     pub type_name: String,
     pub rust_size: usize,
@@ -241,14 +239,13 @@ impl OwnedLayoutCheck {
 }
 
 /// Compiled shader output with optional reflection data.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct CompiledShaderWithReflection {
     /// Code for `entry_points[0]` of the compile request.
     pub shader: CompiledShader,
     /// Reflection data (if requested)
     pub reflection: ShaderReflection,
     /// Code for `entry_points[1..]` in request order. Empty for a single-entry compile.
-    #[serde(default)]
     pub extra_entry_points: Vec<CompiledShader>,
 }
 
@@ -264,7 +261,7 @@ impl CompiledShaderWithReflection {
 
 /// Shader compilation target.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum ShaderTarget {
     /// SPIR-V bytecode for Vulkan
     Spirv,
@@ -299,7 +296,7 @@ impl ShaderTarget {
 }
 
 /// Compiled shader output.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct CompiledShader {
     /// The compiled bytecode or source code
     pub data: Vec<u8>,

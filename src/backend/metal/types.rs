@@ -669,7 +669,7 @@ pub(crate) struct MetalSubmissionContext {
     /// thread are routed here so they reclaim without blocking on any other context.
     /// See issue #190.
     pub deletion_queue: DeletionQueue,
-    /// Retained graph commands keyed by fingerprint, one entry per live [`Scheme`].
+    /// Retained graph commands keyed by fingerprint, one entry per retained submission.
     ///
     /// Metal cannot re-execute a committed command buffer, so each entry stores the
     /// original `GraphCommand` slice; resubmit re-records from it. The `Arc` makes

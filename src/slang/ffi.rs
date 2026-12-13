@@ -395,7 +395,7 @@ pub enum SlangCompileTarget {
 
 /// Shader stage enum
 #[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlangStage {
     None = 0,
     Vertex = 1,

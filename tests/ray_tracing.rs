@@ -1,0 +1,250 @@
+//! レイトレーシング統合テスト（`ngpu::api`）。BLAS/TLAS ビルド、ray query、RT パイプライン、結果の読み戻し。
+//!
+//! シーン: z = 0 平面上の三角形 1 枚。8 本の平行レイが `x = (i - 3.5) * 0.2`、`y = 0` から
+//! +z 方向へ飛ぶ。y = 0 での三角形の幅は |x| < 0.35。命中は i = 2..=5。
+
+mod common;
+
+use anyhow::{Result, anyhow};
+use common::Gpu;
+use ngpu::api::{
+    AccelBuild, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipelineDesc, Device, Maintain, ShaderDesc,
+};
+use ngpu::types::{BufferFlags, ResourceAccess};
+use ngpu::{AccelInstance, AccelerationStructure, BufferKind, RayTracingPipelineDesc};
+
+const RAY_COUNT: u32 = 8;
+const OPEN_MASK: u8 = 0xFF;
+const EXPECTED_HITS: [u32; 8] = [0, 0, 1, 1, 1, 1, 0, 0];
+const NO_HITS: [u32; 8] = [0; 8];
+
+/// `RAY_MASK` は [`ray_query_source`] が置換する。
+const RAY_QUERY_TEMPLATE: &str = r"
+import ngpu_std;
+
+[ngpu_compute]
+[numthreads(8, 1, 1)]
+void cs_main(Accel scene, Scattered<uint> hits, ThreadId tid) {
+    RayDesc ray;
+    ray.Origin = float3((float(tid.x) - 3.5) * 0.2, 0.0, -2.0);
+    ray.TMin = 0.001;
+    ray.Direction = float3(0.0, 0.0, 1.0);
+    ray.TMax = 100.0;
+
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(scene, RAY_FLAG_FORCE_OPAQUE, RAY_MASK, ray);
+    q.Proceed();
+    hits[tid.x] = (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 1u : 0u;
+}
+";
+
+const RAY_TRACING_PIPELINE_SOURCE: &str = r"
+import ngpu_std;
+
+struct HitPayload { uint hit; }
+
+[ngpu_raygen]
+void rgen_main(Accel scene, Scattered<uint> hits, DispatchRaysIndex idx) {
+    RayDesc ray;
+    ray.Origin = float3((float(idx.x) - 3.5) * 0.2, 0.0, -2.0);
+    ray.TMin = 0.001;
+    ray.Direction = float3(0.0, 0.0, 1.0);
+    ray.TMax = 100.0;
+
+    HitPayload payload;
+    payload.hit = 2;
+    TraceRay(scene, RAY_FLAG_FORCE_OPAQUE, 0xFF, 0, 0, 0, ray, payload);
+    hits[idx.x] = payload.hit;
+}
+
+[ngpu_miss]
+void rmiss_main(inout HitPayload payload) { payload.hit = 0; }
+
+[ngpu_closesthit]
+void rchit_main(inout HitPayload payload) { payload.hit = 1; }
+";
+
+fn ray_query_source(ray_mask: u32) -> String {
+    RAY_QUERY_TEMPLATE.replace("RAY_MASK", &format!("{ray_mask:#04x}"))
+}
+
+/// 三角形 1 枚の BLAS と、それを 1 インスタンス参照する TLAS。
+struct Scene {
+    _blas: AccelerationStructure,
+    tlas: AccelerationStructure,
+}
+
+impl Scene {
+    fn tlas_binding(&self) -> Result<BindlessId> {
+        self.tlas.bindless_id().ok_or_else(|| anyhow!("TLAS has no binding"))
+    }
+}
+
+fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
+    let device = &gpu.device;
+    let positions: [[f32; 3]; 3] = [[0.0, 0.5, 0.0], [-0.7, -0.5, 0.0], [0.7, -0.5, 0.0]];
+    let vertices = device.create_buffer_init(&BufferInitDesc {
+        label: Some("triangle_positions"),
+        contents: bytemuck::cast_slice(&positions),
+        kind: BufferKind::Scattered,
+        element_stride: Some(12),
+        flags: BufferFlags::ACCEL_INPUT,
+    })?;
+    let blas = device.create_blas(1, 3, 12)?;
+    let tlas = device.create_tlas(1)?;
+
+    let mut encoder = device.create_command_encoder(Some("build_scene"));
+    encoder.build_acceleration_structure(&AccelBuild::Blas {
+        dest: &blas,
+        vertex_buffer: &vertices,
+        vertex_offset: 0,
+        vertex_count: 3,
+        vertex_stride: 12,
+        index_buffer: None,
+        index_offset: 0,
+        index_count: 0,
+    });
+    encoder.build_acceleration_structure(&AccelBuild::Tlas {
+        dest: &tlas,
+        instances: &[AccelInstance {
+            blas: &blas,
+            transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            mask: instance_mask,
+            custom_index: 0,
+        }],
+    });
+    let built = gpu.queue.submit([encoder.finish()?])?;
+    gpu.queue.poll(Maintain::WaitForSubmission(built))?;
+    Ok(Scene { _blas: blas, tlas })
+}
+
+fn hit_buffer(device: &Device) -> Result<Buffer> {
+    Ok(device.create_buffer(&BufferDesc {
+        label: Some("hits"),
+        size: u64::from(RAY_COUNT) * 4,
+        kind: BufferKind::Scattered,
+        element_stride: Some(4),
+        flags: BufferFlags::COPY_SRC,
+    })?)
+}
+
+fn hit_binding(hits: &Buffer) -> Result<BindlessId> {
+    hits.bindless_id(ResourceAccess::ReadWrite)
+        .ok_or_else(|| anyhow!("hit buffer has no UAV binding"))
+}
+
+fn read_hits(gpu: &Gpu, hits: &Buffer) -> Result<Vec<u32>> {
+    let mut words = vec![u32::MAX; RAY_COUNT as usize];
+    gpu.queue.read_buffer(hits, 0, bytemuck::cast_slice_mut(&mut words))?;
+    Ok(words)
+}
+
+/// ray query カーネルを 1 回走らせ、レイごとの命中フラグを返す。`None` はアダプター非対応。
+fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<Option<Vec<u32>>> {
+    if !gpu.device.runtime().capabilities().ray_query {
+        return Ok(None);
+    }
+    let scene = build_scene(gpu, instance_mask)?;
+    let shader = gpu.device.create_shader(&ShaderDesc {
+        label: Some("ray_query_hits"),
+        source: &ray_query_source(ray_mask),
+        gpu_types: &[],
+    })?;
+    let pipeline = gpu.device.create_compute_pipeline(&ComputePipelineDesc {
+        label: Some("ray_query_hits"),
+        shader: &shader,
+    })?;
+    let hits = hit_buffer(&gpu.device)?;
+
+    let mut encoder = gpu.device.create_command_encoder(Some("ray_query"));
+    {
+        let mut pass = encoder.begin_compute_pass(Some("rays"));
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[scene.tlas_binding()?, hit_binding(&hits)?], &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+    read_hits(gpu, &hits).map(Some)
+}
+
+#[test]
+fn ray_query_hits_triangle_only_inside_its_extent() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    if let Some(hits) = trace_with_ray_query(&gpu, OPEN_MASK, 0xFF)? {
+        assert_eq!(hits, EXPECTED_HITS);
+    }
+    Ok(())
+}
+
+#[test]
+fn ray_query_honors_matching_instance_mask() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    if let Some(hits) = trace_with_ray_query(&gpu, 0x02, 0x02)? {
+        assert_eq!(hits, EXPECTED_HITS);
+    }
+    Ok(())
+}
+
+#[test]
+fn ray_query_skips_instance_excluded_by_mask() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    if let Some(hits) = trace_with_ray_query(&gpu, 0x02, 0x01)? {
+        assert_eq!(hits, NO_HITS);
+    }
+    Ok(())
+}
+
+#[test]
+fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    if !gpu.device.runtime().capabilities().ray_tracing_pipelines {
+        return Ok(());
+    }
+    let scene = build_scene(&gpu, OPEN_MASK)?;
+    let shader = gpu.device.create_shader(&ShaderDesc {
+        label: Some("rt_hits"),
+        source: RAY_TRACING_PIPELINE_SOURCE,
+        gpu_types: &[],
+    })?;
+    let pipeline = gpu.device.create_ray_tracing_pipeline(&RayTracingPipelineDesc {
+        raygen: &shader,
+        miss: &shader,
+        closest_hit: &shader,
+    })?;
+    let hits = hit_buffer(&gpu.device)?;
+
+    let mut encoder = gpu.device.create_command_encoder(Some("trace_rays"));
+    {
+        let mut pass = encoder.begin_ray_tracing_pass(Some("rays"));
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[scene.tlas_binding()?, hit_binding(&hits)?], &[]);
+        pass.trace_rays(RAY_COUNT, 1, 1);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+
+    assert_eq!(read_hits(&gpu, &hits)?, EXPECTED_HITS);
+    Ok(())
+}
+
+#[test]
+fn ray_tracing_pass_without_pipeline_fails_at_finish() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let mut encoder = gpu.device.create_command_encoder(Some("invalid"));
+    {
+        let mut pass = encoder.begin_ray_tracing_pass(None);
+        pass.trace_rays(1, 1, 1);
+    }
+
+    assert!(encoder.finish().is_err());
+    Ok(())
+}

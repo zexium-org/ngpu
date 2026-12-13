@@ -145,7 +145,7 @@ impl TextureFormat {
 /// Workgroup-count triple for compute dispatch (direct or indirect).
 ///
 /// Matches `ngpu_std.types.DispatchShape` in shaders. When held in a device
-/// parcel, the first 12 bytes at the parcel's byte offset are consumed by
+/// buffer, the first 12 bytes at the dispatch offset are consumed by
 /// indirect dispatch commands (`vkCmdDispatchIndirect` / DX12 `ExecuteIndirect`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Pod, Zeroable)]
@@ -265,7 +265,7 @@ pub enum BufferResizeCost {
 /// Capturing the category alongside the index lets the CPU API and the
 /// shader-side `ngpu_std` access functions be type-checked against each
 /// other — see [`ResourceHandle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum ResourceCategory {
     /// Storage-buffer slot. Used with `ngpu_scattered<T>` / `ngpu_buf_ro<T>`
     /// (both shader functions index the same pool).
@@ -328,8 +328,7 @@ impl From<TextureKind> for ResourceCategory {
 ///
 /// Ngpu's resources (`Buffer`, `Texture`, `Sampler`) expose `handle(access)`
 /// which returns one of these. Equality and hashing are stable for a live
-/// descriptor identity, so callers may compare handles (for example retained-
-/// scheme staleness checks) without observing the underlying heap slot.
+/// descriptor identity, so callers may compare handles without observing the underlying heap slot.
 ///
 /// The raw descriptor index is crate-private (`index`) so backends may
 /// reinterpret slots without a public heap-index contract.
@@ -422,10 +421,9 @@ bitflags! {
         const COPY_SRC = 1 << 0;
         /// Can be used as a copy destination.
         const COPY_DST = 1 << 1;
-        /// Placement hint: expect host claims (`(&mut submission >> &parcel).take()`) on this
-        /// parcel. Backends that can may keep the medium host-coherent so `take()` is a
-        /// timeline wait plus a mapped pointer. Semantics are identical without the flag
-        /// (a staged copy). This is not a public readback API by itself.
+        /// Placement hint: expect host reads of this buffer. Backends that can may keep the
+        /// medium host-coherent so a read is a timeline wait plus a mapped pointer. Semantics are
+        /// identical without the flag (a staged copy). This is not a public readback API by itself.
         ///
         /// Query [`crate::runtime::RuntimeCapabilities::has_zero_copy_storage_readback`] to
         /// see whether this backend honors the hint with a mapped `take()`.
@@ -437,21 +435,19 @@ bitflags! {
         ///
         /// **Backends**: implemented on Metal. Other backends treat this flag as unused for now.
         const GPU_ONLY = 1 << 3;
-        /// Host-visible storage buffer for per-frame CPU writes (deposit / staging uploads).
+        /// Host-visible storage buffer for per-frame CPU writes (staging uploads).
         ///
-        /// On Vulkan/Metal the buffer is persistently mapped for [`crate::Buffer::write`].
+        /// On Vulkan/Metal the buffer is persistently mapped for [`crate::api::Queue::write_buffer`].
         /// On Direct3D 12, storage buffers use a paired UPLOAD heap for CPU writes and
-        /// a DEFAULT heap UAV for GPU access; scheme [`CopyBuffer`](crate::task_graph::NodeKind::CopyBuffer)
-        /// nodes (including deposits) copy staging → device each submission.
+        /// a DEFAULT heap UAV for GPU access; a staging → device copy runs each submission.
         ///
-        /// **Write contract:** [`crate::Buffer::write`] on a `CPU_WRITABLE` buffer does
+        /// **Write contract:** [`crate::api::Queue::write_buffer`] on a `CPU_WRITABLE` buffer does
         /// **not** queue-order the host write behind in-flight GPU readers. Callers must
         /// only write when the buffer is **settled** (host-observed GPU progress past its
-        /// last use) or **fresh** (never GPU-referenced). [`crate::MemoryExchange`] deposits
-        /// and [`crate::Parcel::is_settled`] enforce this; arbitrary reuse with live GPU
+        /// last use) or **fresh** (never GPU-referenced). Arbitrary reuse with live GPU
         /// readers is a race (Vulkan/Metal host-visible semantics; DX12 applies at copy time).
         ///
-        /// Prefer deposits for application uploads. Only valid for [`BufferKind::Scattered`].
+        /// Only valid for [`BufferKind::Scattered`].
         /// Cannot be combined with [`Self::CPU_READABLE`] or [`Self::GPU_ONLY`].
         const CPU_WRITABLE = 1 << 4;
         /// Geometry buffer used as BLAS build input (vertex or index data).
@@ -631,7 +627,7 @@ pub enum DeviceType {
 /// Use `None` to work around driver bugs in software renderers (e.g. lavapipe SSA corruption
 /// across barriers).
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum OptimizationLevel {
     /// No optimization — preserves all loads and barriers exactly as written.
     None,

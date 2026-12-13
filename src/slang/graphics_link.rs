@@ -20,7 +20,7 @@ use crate::backend::shared::MAX_DISPATCH_RESOURCES;
 use crate::types::{ResourceAccess, ResourceCategory, VertexBufferLayout, VertexFormat};
 
 /// Interpolation mode on a stage I/O field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum InterpolationMode {
     /// Default perspective-correct interpolation (float types).
     Perspective,
@@ -57,7 +57,7 @@ impl InterpolationMode {
 ///
 /// Structural identity is `(semantic, semantic_index, scalar_type, vector_size, interpolation)`.
 /// `field_name` and `struct_name` are diagnostic labels only.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct StageIoField {
     pub field_name: String,
     pub struct_name: String,
@@ -99,7 +99,7 @@ impl StageIoField {
 }
 
 /// Reflected I/O for one compiled (or source-parsed) graphics stage.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct StageInterface {
     pub stage: String,
     pub entry_name: String,

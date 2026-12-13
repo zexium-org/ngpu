@@ -1,0 +1,222 @@
+//! コンピュート実行とホスト読み戻しの統合テスト（`ngpu::api`）。
+
+mod common;
+
+use anyhow::{Result, anyhow};
+use common::Gpu;
+use ngpu::BufferKind;
+use ngpu::api::{
+    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline, ComputePipelineDesc, Device, Queue,
+    ResourceBarrier, ShaderDesc, Stage, Usage,
+};
+use ngpu::types::{BufferFlags, ResourceAccess};
+
+const GROUP_SIZE: u32 = 64;
+const WORD_BYTES: u64 = 4;
+
+const DOUBLE_SHADER: &str = r"
+import ngpu_std;
+
+[ngpu_compute]
+[numthreads(64, 1, 1)]
+void cs_main(Scattered<uint> data, ThreadId id) {
+    data[id.x] = data[id.x] * 2;
+}
+";
+
+fn storage_buffer(device: &Device, values: &[u32]) -> Result<Buffer> {
+    Ok(device.create_buffer_init(&BufferInitDesc {
+        label: Some("data"),
+        contents: bytemuck::cast_slice(values),
+        kind: BufferKind::Scattered,
+        element_stride: Some(4),
+        flags: BufferFlags::COPY_SRC,
+    })?)
+}
+
+fn read_words(queue: &Queue, buffer: &Buffer, first_word: u64, count: usize) -> Result<Vec<u32>> {
+    let mut words = vec![0u32; count];
+    queue.read_buffer(buffer, first_word * WORD_BYTES, bytemuck::cast_slice_mut(&mut words))?;
+    Ok(words)
+}
+
+fn read_write_binding(buffer: &Buffer) -> Result<BindlessId> {
+    buffer
+        .bindless_id(ResourceAccess::ReadWrite)
+        .ok_or_else(|| anyhow!("storage buffer has no UAV binding"))
+}
+
+fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
+    let shader = device.create_shader(&ShaderDesc {
+        label: Some("double"),
+        source: DOUBLE_SHADER,
+        gpu_types: &[],
+    })?;
+    Ok(device.create_compute_pipeline(&ComputePipelineDesc {
+        label: Some("double"),
+        shader: &shader,
+    })?)
+}
+
+const fn compute_usage(access: Access) -> Usage {
+    Usage {
+        access,
+        stage: Stage::Compute,
+    }
+}
+
+fn sequence(count: u32) -> Vec<u32> {
+    (0..count).collect()
+}
+
+fn scaled(values: &[u32], factor: u32) -> Vec<u32> {
+    values.iter().map(|value| value * factor).collect()
+}
+
+#[test]
+fn dispatch_doubles_every_element() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let input = sequence(4 * GROUP_SIZE);
+    let buffer = storage_buffer(&gpu.device, &input)?;
+    let pipeline = doubling_pipeline(&gpu.device)?;
+
+    let mut encoder = gpu.device.create_command_encoder(Some("double"));
+    {
+        let mut pass = encoder.begin_compute_pass(Some("double"));
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
+        pass.dispatch_workgroups(4, 1, 1);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+
+    assert_eq!(read_words(&gpu.queue, &buffer, 0, input.len())?, scaled(&input, 2));
+    Ok(())
+}
+
+#[test]
+fn read_buffer_honors_offset() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let input = sequence(2 * GROUP_SIZE);
+    let buffer = storage_buffer(&gpu.device, &input)?;
+    let pipeline = doubling_pipeline(&gpu.device)?;
+
+    let mut encoder = gpu.device.create_command_encoder(Some("double"));
+    {
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
+        pass.dispatch_workgroups(2, 1, 1);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+
+    let window: Vec<u32> = (GROUP_SIZE..GROUP_SIZE + 16).collect();
+    assert_eq!(
+        read_words(&gpu.queue, &buffer, u64::from(GROUP_SIZE), window.len())?,
+        scaled(&window, 2)
+    );
+    Ok(())
+}
+
+#[test]
+fn barrier_orders_dependent_dispatches() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let input = sequence(GROUP_SIZE);
+    let buffer = storage_buffer(&gpu.device, &input)?;
+    let pipeline = doubling_pipeline(&gpu.device)?;
+    let binding = read_write_binding(&buffer)?;
+
+    let mut encoder = gpu.device.create_command_encoder(Some("chain"));
+    for round in 0..2 {
+        if round > 0 {
+            encoder.barrier(&[ResourceBarrier::Buffer {
+                buffer: &buffer,
+                before: compute_usage(Access::Write),
+                after: compute_usage(Access::Write),
+            }]);
+        }
+        let mut pass = encoder.begin_compute_pass(Some("double"));
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[binding], &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+
+    assert_eq!(read_words(&gpu.queue, &buffer, 0, input.len())?, scaled(&input, 4));
+    Ok(())
+}
+
+#[test]
+fn indirect_dispatch_reads_group_counts_from_buffer() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let input = sequence(3 * GROUP_SIZE);
+    let buffer = storage_buffer(&gpu.device, &input)?;
+    let arguments = storage_buffer(&gpu.device, &[3, 1, 1])?;
+    let pipeline = doubling_pipeline(&gpu.device)?;
+
+    let mut encoder = gpu.device.create_command_encoder(Some("indirect"));
+    {
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
+        pass.dispatch_workgroups_indirect(&arguments, 0);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+
+    assert_eq!(read_words(&gpu.queue, &buffer, 0, input.len())?, scaled(&input, 2));
+    Ok(())
+}
+
+#[test]
+fn write_buffer_then_read_buffer_round_trips() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let buffer = gpu.device.create_buffer(&BufferDesc {
+        label: Some("round_trip"),
+        size: 32 * WORD_BYTES,
+        kind: BufferKind::Scattered,
+        element_stride: Some(4),
+        flags: BufferFlags::COPY_SRC,
+    })?;
+    let payload: Vec<u32> = (0..8).map(|word| 0xA5A5_0000 + word).collect();
+    gpu.queue
+        .write_buffer(&buffer, 8 * WORD_BYTES, bytemuck::cast_slice(&payload))?;
+
+    assert_eq!(read_words(&gpu.queue, &buffer, 8, payload.len())?, payload);
+    Ok(())
+}
+
+#[test]
+fn read_buffer_rejects_out_of_range() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let buffer = storage_buffer(&gpu.device, &sequence(4))?;
+    let mut out = [0u8; 16];
+
+    assert!(gpu.queue.read_buffer(&buffer, 8, &mut out).is_err());
+    Ok(())
+}
+
+#[test]
+fn compute_pass_without_pipeline_fails_at_finish() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let mut encoder = gpu.device.create_command_encoder(Some("invalid"));
+    {
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+
+    assert!(encoder.finish().is_err());
+    Ok(())
+}

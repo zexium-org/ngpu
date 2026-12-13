@@ -4,11 +4,6 @@
 //! - `chrome`, `chrome:`, `chrome=<path>`, or `chrome:<path>` additionally writes a
 //!   Perfetto-compatible Chrome trace JSON array to disk, appending each timing as it is read back.
 //!
-//! While profiling is enabled, the CB-retention facility is disabled entirely (see
-//! `validation_env::retained_cb_reuse_disabled`): each submit re-records via ordinary
-//! `submit_graph` with a fresh timestamp query heap, and Ngpu skips retention
-//! fingerprints / backend CB storage.
-//!
 //! Callers live in backend modules, so much of this module is unused under
 //! `--no-default-features`.
 #![allow(dead_code)]

@@ -6,8 +6,8 @@ use crate::shader::ShaderModule;
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
 
-/// Native compute PSO lifetime. [`ComputePipeline`] and interned scheme nodes share this
-/// so dropping the caller's pipeline does not destroy a handle still recorded in GraphIR.
+/// Native compute PSO lifetime. [`ComputePipeline`] and recorded commands share this
+/// so dropping the caller's pipeline does not destroy a handle a command buffer still references.
 pub(crate) struct ComputePipelineGpu {
     backend: Arc<Mutex<Box<dyn GpuBackend>>>,
     handle: ComputePipelineHandle,
@@ -56,8 +56,8 @@ impl Drop for ComputePipelineGpu {
 /// # }
 /// ```
 ///
-/// Recording a dispatch interns this object's GPU lifetime on the [`crate::api::CommandEncoder`], so the
-/// scheme can be submitted after the caller's [`ComputePipeline`] is dropped.
+/// Recording a dispatch keeps this object's GPU lifetime alive on the [`crate::api::CommandEncoder`], so the
+/// command buffer can be submitted after the caller's [`ComputePipeline`] is dropped.
 pub struct ComputePipeline {
     _device: Runtime,
     pub(crate) handle: ComputePipelineHandle,
