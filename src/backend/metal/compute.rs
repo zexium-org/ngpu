@@ -1,5 +1,6 @@
 //! Compute pipeline and dispatch logic.
 
+use crate::sync::MutexExt;
 use super::super::shared;
 use super::super::{
     ComputePipelineHandle, ContextHandle, DeviceHandle, GpuCommand, GraphCommand, RenderCommand, ShaderHandle,
@@ -304,7 +305,7 @@ fn maybe_log_mem_diag(ld: &super::types::LogicalDevice) {
         let n = MEM_DIAG_COUNTER.fetch_add(1, Ordering::Relaxed);
         if n.is_multiple_of(mem_diag_cadence()) {
             let mib = ld.device.current_allocated_size() / (1024 * 1024);
-            let ha = ld.heap_allocator.lock().unwrap();
+            let ha = ld.heap_allocator.lock_unpoisoned();
             let heap_primary_mib = ha.primary_size() / (1024 * 1024);
             let heap_overflow = ha.overflow_count();
             let heap_hwm_mib = ha.high_water_mark() / (1024 * 1024);
@@ -453,7 +454,7 @@ fn resolve_context_residency(
     logical_device: &super::types::LogicalDevice,
 ) -> Arc<super::residency::ResidencyLists> {
     if let Some(sc_arc) = state.contexts.get(&ctx) {
-        sc_arc.lock().unwrap().residency.resolve(&logical_device.residency)
+        sc_arc.lock_unpoisoned().residency.resolve(&logical_device.residency)
     } else {
         logical_device.residency.snapshot()
     }
@@ -489,7 +490,7 @@ pub(super) fn begin_compute_encoder<'a>(
 
     const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
     {
-        let ft = logical_device.frame_table.lock().unwrap();
+        let ft = logical_device.frame_table.lock_unpoisoned();
         let tbl_ref: &mtl::BufferRef = ft.table_buffer();
         let tbl_res = unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(tbl_ref) };
         encoder.use_resources(&[tbl_res], mtl::MTLResourceUsage::Read);
@@ -1310,7 +1311,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
         .contexts
         .get(&ctx)
         .map(|sc_arc| {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             sc.last_committed_timeline
                 .map(|last| sc.timeline_event.as_ref().signaled_value() >= last)
                 .unwrap_or(true)
@@ -1323,7 +1324,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
 
     {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
+            let mut sc = sc_arc.lock_unpoisoned();
             let completed = sc.timeline_event.as_ref().signaled_value();
             sc.staging_belt.reclaim(completed);
             sc.texture_staging_pool.reclaim(completed);
@@ -1376,7 +1377,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                         .contexts
                         .get(&ctx)
                         .context("stage_uploads: invalid context handle")?;
-                    let (buf, off) = sc_arc.lock().unwrap().staging_belt.write(&device_mtl, data)?;
+                    let (buf, off) = sc_arc.lock_unpoisoned().staging_belt.write(&device_mtl, data)?;
                     belt_slices.push((buf, off));
                     would_have_gpu_work = true;
                 }
@@ -1503,7 +1504,7 @@ fn submit_inner(
     let completed = state
         .contexts
         .get(&ctx)
-        .map(|sc_arc| sc_arc.lock().unwrap().timeline_event.as_ref().signaled_value())
+        .map(|sc_arc| sc_arc.lock_unpoisoned().timeline_event.as_ref().signaled_value())
         .unwrap_or(0);
 
     let prologue_row = if let Some(data) = super::frame_table::extract_staging_from_commands(commands) {
@@ -1562,8 +1563,8 @@ fn submit_inner(
         .context("Invalid device handle")?
         .clone();
     let sc_arc = state.contexts.get(&ctx).context("Invalid context handle")?.clone();
-    let waiter = sc_arc.lock().unwrap().timeline_waiter.clone();
-    let timeline_event = sc_arc.lock().unwrap().timeline_event.clone();
+    let waiter = sc_arc.lock_unpoisoned().timeline_waiter.clone();
+    let timeline_event = sc_arc.lock_unpoisoned().timeline_event.clone();
 
     let compute_commit_instant = std::time::Instant::now();
     let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
@@ -1587,7 +1588,7 @@ fn submit_inner(
     )?;
 
     if let Some(sc_arc) = state.contexts.get(&ctx) {
-        let mut sc = sc_arc.lock().unwrap();
+        let mut sc = sc_arc.lock_unpoisoned();
         sc.staging_belt.finish(signal_value);
         sc.texture_staging_pool.release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
@@ -1604,7 +1605,7 @@ fn submit_inner(
     }
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
+            let mut sc = sc_arc.lock_unpoisoned();
             let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
             super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
         }
@@ -1672,7 +1673,7 @@ fn submit_graph_inner(
     let completed = state
         .contexts
         .get(&ctx)
-        .map(|sc_arc| sc_arc.lock().unwrap().timeline_event.as_ref().signaled_value())
+        .map(|sc_arc| sc_arc.lock_unpoisoned().timeline_event.as_ref().signaled_value())
         .unwrap_or(0);
 
     let mut prologue_row = if let Some(data) = super::frame_table::extract_staging_from_graph(commands) {
@@ -1815,8 +1816,8 @@ fn submit_graph_inner(
         .context("Invalid device handle")?
         .clone();
     let sc_arc = state.contexts.get(&ctx).context("Invalid context handle")?.clone();
-    let waiter = sc_arc.lock().unwrap().timeline_waiter.clone();
-    let timeline_event = sc_arc.lock().unwrap().timeline_event.clone();
+    let waiter = sc_arc.lock_unpoisoned().timeline_waiter.clone();
+    let timeline_event = sc_arc.lock_unpoisoned().timeline_event.clone();
 
     let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
     let used_slots = graph_slot_set(state, commands);
@@ -1839,7 +1840,7 @@ fn submit_graph_inner(
     )?;
 
     if let Some(sc_arc) = state.contexts.get(&ctx) {
-        let mut sc = sc_arc.lock().unwrap();
+        let mut sc = sc_arc.lock_unpoisoned();
         sc.staging_belt.finish(signal_value);
         sc.texture_staging_pool.release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
@@ -1856,7 +1857,7 @@ fn submit_graph_inner(
     }
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
+            let mut sc = sc_arc.lock_unpoisoned();
             let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
             super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
         }

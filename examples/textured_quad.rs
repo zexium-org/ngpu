@@ -246,10 +246,10 @@ impl App {
         if new_size.width == 0 || new_size.height == 0 {
             return;
         }
-        if let Some(gpu) = self.gpu.as_mut() {
-            if let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height) {
-                tracing::error!("Failed to resize output: {e}");
-            }
+        if let Some(gpu) = self.gpu.as_mut()
+            && let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height)
+        {
+            tracing::error!("Failed to resize output: {e}");
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Async GPU submission work enqueued on the per-device submission worker.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::types::{self, SharedBufferTable, SharedContextMap, SharedLogicalDevice, SharedSubmissionContext};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::submission_worker::PendingSubmit;
@@ -74,7 +75,7 @@ pub(super) fn resolve_host_waits(contexts: &SharedContextMap, sync: Option<&Subm
 
 fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[DeferredHostWrite]) -> Result<()> {
     for w in deferred_writes {
-        let buffers_read = buffers.read().unwrap();
+        let buffers_read = buffers.read_unpoisoned();
         let buffer = buffers_read
             .entries
             .get(&w.buffer)
@@ -125,16 +126,16 @@ pub(super) fn vulkan_post_signal_cleanup(
     sc: &SharedSubmissionContext,
     completed_hint: u64,
 ) {
-    let ctx_batch = sc.lock().unwrap().deletion_queue.drain_up_to(completed_hint);
+    let ctx_batch = sc.lock_unpoisoned().deletion_queue.drain_up_to(completed_hint);
     if ctx_batch.is_empty() {
         let descriptors_arc = Arc::clone(&ld.descriptors);
-        let mut registry = descriptors_arc.lock().unwrap();
+        let mut registry = descriptors_arc.lock_unpoisoned();
         let completed_values = types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
         registry.drain_ready_slot_reclamations(&completed_values);
         return;
     }
     let descriptors_arc = Arc::clone(&ld.descriptors);
-    let mut registry = descriptors_arc.lock().unwrap();
+    let mut registry = descriptors_arc.lock_unpoisoned();
     for r in ctx_batch {
         types::destroy_pending_deletion(ld, &mut registry, r);
     }
@@ -184,7 +185,7 @@ pub(super) fn vulkan_finish_staging_after_enqueue(
         return;
     }
     let _tz = crate::tracy_zone!("ngpu.submit.vk.staging_finish");
-    let mut sc_guard = sc.lock().unwrap();
+    let mut sc_guard = sc.lock_unpoisoned();
     if staging_belt_finish {
         sc_guard.staging_belt.finish(signal_value);
     }
@@ -228,7 +229,7 @@ impl PendingSubmit for VulkanQueueSubmitPending {
             })
             .collect();
         let queue_submit_result = {
-            let _queue_guard = self.queue_lock.lock().unwrap();
+            let _queue_guard = self.queue_lock.lock_unpoisoned();
             let _submit = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit2");
             match (self.cmd, wait_infos.is_empty()) {
                 (Some(cmd), true) => {
@@ -329,7 +330,7 @@ struct VulkanPresentCopyPendingSubmit {
 impl PendingSubmit for VulkanPresentCopyPendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.vk.present_copy");
-        let _queue_guard = self.queue_lock.lock().unwrap();
+        let _queue_guard = self.queue_lock.lock_unpoisoned();
         let cmd_info = vk::CommandBufferSubmitInfo::default().command_buffer(self.copy_cb);
         let wait_compute_done = vk::SemaphoreSubmitInfo::default()
             .semaphore(self.timeline_sem)

@@ -2,6 +2,7 @@
 //!
 //! Provides a safe, ergonomic interface for compiling Slang shaders.
 
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -423,7 +424,7 @@ impl SlangCompiler {
     pub fn new() -> Result<Self> {
         let _span = ngpu_span!("slang.compiler.init").entered();
 
-        let _guard = SLANG_PROCESS_LOCK.lock().unwrap();
+        let _guard = SLANG_PROCESS_LOCK.lock_unpoisoned();
 
         let library = Arc::new(SlangLibrary::load()?);
 
@@ -544,7 +545,7 @@ impl SlangCompiler {
         optimization_level: OptimizationLevel,
         f: impl FnOnce(&Self, *mut SlangCompileRequest, i32) -> Result<R>,
     ) -> Result<R> {
-        let _guard = SLANG_PROCESS_LOCK.lock().unwrap();
+        let _guard = SLANG_PROCESS_LOCK.lock_unpoisoned();
 
         // Create session with session-level preprocessor macros.
         let define_names: Vec<CString> = defines.iter().map(|(k, _)| CString::new(*k).unwrap()).collect();
@@ -934,13 +935,11 @@ impl SlangCompiler {
         if matches!(
             category,
             Some(ResourceCategory::Scattered) | Some(ResourceCategory::StorageImage) | None
-        ) {
-            if let Some(ty) = self.reflect_type_ptr(request, type_name) {
-                if let Some((size, true)) = self.type_natural_storage_stride(ty) {
+        )
+            && let Some(ty) = self.reflect_type_ptr(request, type_name)
+                && let Some((size, true)) = self.type_natural_storage_stride(ty) {
                     return Some(size);
                 }
-            }
-        }
 
         self.reflect_type_size_with_category(request, type_name, layout_cat)
             .or_else(|| {
@@ -2536,7 +2535,7 @@ mod struct_layout_validate_tests {
 
 impl Drop for SlangCompiler {
     fn drop(&mut self) {
-        let _guard = SLANG_PROCESS_LOCK.lock().unwrap();
+        let _guard = SLANG_PROCESS_LOCK.lock_unpoisoned();
         if !self.global_session.is_null() {
             unsafe { global_session_release(self.global_session) };
             self.global_session = std::ptr::null_mut();

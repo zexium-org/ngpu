@@ -47,6 +47,7 @@
 //! `swapchain_render_present_command_buffers`).  The scratch texture is not
 //! touched in that path.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::types::{
     self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState, TextureState,
 };
@@ -549,8 +550,8 @@ fn destroy_impl(
         })
         .collect();
 
-    if let Some(mut surface_state) = surfaces.remove(&surface_handle) {
-        if let Some(logical_device) = device_ref.get_ld(surface_state.device_handle) {
+    if let Some(mut surface_state) = surfaces.remove(&surface_handle)
+        && let Some(logical_device) = device_ref.get_ld(surface_state.device_handle) {
             unsafe {
                 for frame in &mut surface_state.frame_sync {
                     frame.frame_timeline_value = None;
@@ -603,7 +604,6 @@ fn destroy_impl(
                 surface_loader.destroy_surface(surface_state.surface, None);
             }
         }
-    }
 }
 
 /// Acquire the next swapchain image for rendering.
@@ -637,7 +637,7 @@ pub(super) fn acquire(
         state
             .devices
             .get(&device_handle)
-            .map(|d| d.deletion_queue.lock().unwrap().pending_len())
+            .map(|d| d.deletion_queue.lock_unpoisoned().pending_len())
             .unwrap_or(0)
     };
 
@@ -781,7 +781,7 @@ pub(super) fn acquire(
                 surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_add(1);
             }
 
-            if let Some(sc_arc) = state.contexts.read().unwrap().get(&ctx) {
+            if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
                 sc_arc
                     .lock()
                     .unwrap()
@@ -1250,13 +1250,10 @@ fn ensure_scratch_texture_slot(
         .surfaces
         .get(&surface_handle)
         .and_then(|s| s.scratch_texture_slots.get(frame_slot))
-    {
-        if let Some(ts) = state.textures.read().unwrap().entries.get(&slot.texture_handle) {
-            if ts.width == width && ts.height == height {
+        && let Some(ts) = state.textures.read_unpoisoned().entries.get(&slot.texture_handle)
+            && ts.width == width && ts.height == height {
                 return Ok(slot.texture_handle);
             }
-        }
-    }
 
     if let Some(old) = state
         .surfaces
@@ -1406,7 +1403,7 @@ fn register_surface_texture(
     width: u32,
     height: u32,
 ) -> Result<TextureHandle> {
-    let handle = textures.write().unwrap().alloc_handle();
+    let handle = textures.write_unpoisoned().alloc_handle();
 
     let logical_device = devices.get(&device_handle).context("Runtime no longer valid")?;
 
@@ -1458,7 +1455,7 @@ fn register_surface_texture(
         );
     }
 
-    textures.write().unwrap().entries.insert(
+    textures.write_unpoisoned().entries.insert(
         handle,
         TextureState {
             device_handle,
@@ -1497,7 +1494,7 @@ fn unregister_swapchain_texture_with_device(
     textures: &SharedTextureTable,
     tex_handle: TextureHandle,
 ) {
-    if let Some(tex_state) = textures.write().unwrap().entries.remove(&tex_handle) {
+    if let Some(tex_state) = textures.write_unpoisoned().entries.remove(&tex_handle) {
         logical_device
             .descriptors
             .lock()
@@ -1517,9 +1514,9 @@ fn unregister_swapchain_texture(
     textures: &SharedTextureTable,
     tex_handle: TextureHandle,
 ) {
-    if let Some(tex_state) = textures.write().unwrap().entries.remove(&tex_handle) {
+    if let Some(tex_state) = textures.write_unpoisoned().entries.remove(&tex_handle) {
         if let Some(device) = devices.get(&tex_state.device_handle) {
-            device.descriptors.lock().unwrap().reclaim_texture_slots(tex_handle);
+            device.descriptors.lock_unpoisoned().reclaim_texture_slots(tex_handle);
             unsafe {
                 device.device.destroy_image_view(tex_state.view, None);
             }

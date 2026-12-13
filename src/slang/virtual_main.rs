@@ -1893,11 +1893,10 @@ pub(crate) fn find_all_entries(source: &str) -> Vec<EntryDef> {
         let mut found: Option<(usize, usize, Stage)> = None;
         for &(token, stage) in NGPU_STAGES {
             let needle = format!("[{}]", token);
-            if let Some(pos) = find_substr(source, search_from, &needle) {
-                if found.is_none() || pos < found.unwrap().0 {
+            if let Some(pos) = find_substr(source, search_from, &needle)
+                && (found.is_none() || pos < found.unwrap().0) {
                     found = Some((pos, pos + needle.len(), stage));
                 }
-            }
         }
 
         let (attr_start, attr_end, stage) = match found {
@@ -1952,18 +1951,16 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
             let trimmed = attr_content.trim();
 
             // Is it [numthreads(...)]?
-            if trimmed.starts_with("numthreads") {
-                if let Some(nt) = parse_numthreads(trimmed) {
+            if trimmed.starts_with("numthreads")
+                && let Some(nt) = parse_numthreads(trimmed) {
                     numthreads = Some(nt);
                     numthreads_attr_range = Some(pos..bracket_end);
                 }
-            }
-            if trimmed.starts_with("outputtopology") {
-                if let Some(topo) = parse_outputtopology(trimmed) {
+            if trimmed.starts_with("outputtopology")
+                && let Some(topo) = parse_outputtopology(trimmed) {
                     outputtopology = Some(topo);
                     outputtopology_attr_range = Some(pos..bracket_end);
                 }
-            }
             // Skip [shader("...")] — it will be replaced by our generated one.
             pos = bracket_end;
         } else {
@@ -1972,18 +1969,16 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
     }
 
     // Also check the backward group for [numthreads] if not found forward.
-    if numthreads.is_none() {
-        if let Some((nt, nt_range)) = find_numthreads_in_range(source, group_start, attr_start) {
+    if numthreads.is_none()
+        && let Some((nt, nt_range)) = find_numthreads_in_range(source, group_start, attr_start) {
             numthreads = Some(nt);
             numthreads_attr_range = Some(nt_range);
         }
-    }
-    if outputtopology.is_none() {
-        if let Some((topo, range)) = find_outputtopology_in_range(source, group_start, attr_start) {
+    if outputtopology.is_none()
+        && let Some((topo, range)) = find_outputtopology_in_range(source, group_start, attr_start) {
             outputtopology = Some(topo);
             outputtopology_attr_range = Some(range);
         }
-    }
 
     // -----------------------------------------------------------------------
     // 3. Parse the function signature starting at `pos`.
@@ -2087,11 +2082,10 @@ pub(crate) fn parse_params(params_str: &str) -> Vec<Param> {
             }
             ',' if depth == 0 => {
                 let trimmed = current.trim();
-                if !trimmed.is_empty() {
-                    if let Some(p) = parse_single_param(trimmed) {
+                if !trimmed.is_empty()
+                    && let Some(p) = parse_single_param(trimmed) {
                         params.push(p);
                     }
-                }
                 current.clear();
             }
             _ => current.push(ch),
@@ -2099,11 +2093,10 @@ pub(crate) fn parse_params(params_str: &str) -> Vec<Param> {
     }
 
     let trimmed = current.trim();
-    if !trimmed.is_empty() {
-        if let Some(p) = parse_single_param(trimmed) {
+    if !trimmed.is_empty()
+        && let Some(p) = parse_single_param(trimmed) {
             params.push(p);
         }
-    }
 
     params
 }

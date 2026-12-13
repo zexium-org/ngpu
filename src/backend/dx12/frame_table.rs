@@ -1,5 +1,6 @@
 //! DX12 frame-table buffers and prologue (staging upload + device-local copy).
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::BufferHandle;
 use super::types::{BufferState, Dx12State, LogicalDevice, SharedContextFrameTable};
 use crate::frame_table::{
@@ -103,7 +104,7 @@ pub(crate) fn init_context(
     });
 
     let bind_result = {
-        let buffers = state.buffers.read().unwrap();
+        let buffers = state.buffers.read_unpoisoned();
         bind_to_bindless_heap(ld, &ft, &buffers.entries)
     };
     if let Err(e) = bind_result {
@@ -127,7 +128,7 @@ pub(crate) fn ensure_legacy_frame_table(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
-    let mut guard = ld.legacy_frame_table.lock().unwrap();
+    let mut guard = ld.legacy_frame_table.lock_unpoisoned();
     if let Some(ft) = guard.as_ref() {
         return Ok(std::sync::Arc::clone(ft));
     }
@@ -199,23 +200,23 @@ pub(crate) fn destroy_context_resources(
     unsafe {
         ft.staging.Unmap(0, None);
     }
-    let mut buffers_write = buffers.write().unwrap();
+    let mut buffers_write = buffers.write_unpoisoned();
     buffers_write.entries.remove(&ft.selector);
     buffers_write.entries.remove(&ft.device_table);
     drop(buffers_write);
-    let mut registry = ld.descriptors.lock().unwrap();
+    let mut registry = ld.descriptors.lock_unpoisoned();
     registry.reclaim_buffer_slots(ft.selector);
     registry.reclaim_buffer_slots(ft.device_table);
 }
 
 /// Roll back buffer registry entries when [`init_context`] fails mid-flight.
 fn release_registered_buffers(state: &Dx12State, ld: &LogicalDevice, handles: &[BufferHandle]) {
-    let mut buffers = state.buffers.write().unwrap();
+    let mut buffers = state.buffers.write_unpoisoned();
     for &handle in handles {
         buffers.entries.remove(&handle);
     }
     drop(buffers);
-    let mut registry = ld.descriptors.lock().unwrap();
+    let mut registry = ld.descriptors.lock_unpoisoned();
     for &handle in handles {
         registry.reclaim_buffer_slots(handle);
     }
@@ -310,14 +311,14 @@ fn create_scattered_u32_buffer_registered(
         let _ = unsafe { resource.SetName(&name) };
     }
 
-    let handle = state.buffers.write().unwrap().alloc_handle();
+    let handle = state.buffers.write_unpoisoned().alloc_handle();
     let bindless_slot = ld
         .descriptors
         .lock()
         .unwrap()
         .resource_registry
         .register_buffer_uav(handle);
-    state.buffers.write().unwrap().entries.insert(
+    state.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -487,13 +488,13 @@ pub(crate) fn write_staging_for_submission(
     let sub = frame_table.submission_counter.fetch_add(1, Ordering::Relaxed);
     let row = sub % FRAME_TABLE_ROWS;
     let fence = {
-        let contexts_read = contexts.read().unwrap();
+        let contexts_read = contexts.read_unpoisoned();
         let sc_arc = contexts_read
             .get(&ctx)
             .with_context(|| format!("frame table staging: invalid context {ctx}"))?
             .clone();
         drop(contexts_read);
-        let fence = sc_arc.lock().unwrap().fence.clone();
+        let fence = sc_arc.lock_unpoisoned().fence.clone();
         fence
     };
     reserve_row_with_backpressure(frame_table, row, &fence)?;
@@ -510,7 +511,7 @@ pub(crate) fn sync_table_row_to_device(
     row: u32,
 ) -> Result<()> {
     let ft = &record.frame_table;
-    let buffers_read = record.buffers.read().unwrap();
+    let buffers_read = record.buffers.read_unpoisoned();
     let device_table = buffers_read.entries.get(&ft.device_table).context("device table")?;
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);

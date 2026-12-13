@@ -1,5 +1,6 @@
 //! Texture management logic.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{format_to_vk, with_buffer_sharing, with_image_sharing};
 use super::{DeviceHandle, TextureHandle};
@@ -122,7 +123,7 @@ pub(super) fn create(
 
     let bindless_descriptor_set = logical_device.bindless_descriptor_set;
 
-    let handle = textures.write().unwrap().alloc_handle();
+    let handle = textures.write_unpoisoned().alloc_handle();
 
     let is_storage_image = matches!(access, TextureKind::Direct | TextureKind::DirectInterpolated);
     let is_dual_access = matches!(access, TextureKind::DirectInterpolated);
@@ -227,7 +228,7 @@ pub(super) fn create(
     } else {
         vk::ImageLayout::UNDEFINED
     };
-    textures.write().unwrap().entries.insert(
+    textures.write_unpoisoned().entries.insert(
         handle,
         TextureState {
             device_handle,
@@ -264,7 +265,7 @@ pub(super) fn write(
     width: u32,
     height: u32,
 ) -> Result<()> {
-    let textures_guard = textures.read().unwrap();
+    let textures_guard = textures.read_unpoisoned();
     let texture = textures_guard
         .entries
         .get(&texture_handle)
@@ -454,7 +455,7 @@ pub(super) fn write(
         logical_device.device.free_memory(staging_memory, None);
     }
 
-    if let Some(tex) = textures.read().unwrap().entries.get(&texture_handle) {
+    if let Some(tex) = textures.read_unpoisoned().entries.get(&texture_handle) {
         tex.set_image_layout(settled_layout);
     }
 
@@ -476,7 +477,7 @@ pub(super) fn write_region(
     height: u32,
     data: &[u8],
 ) -> Result<()> {
-    let textures_guard = textures.read().unwrap();
+    let textures_guard = textures.read_unpoisoned();
     let texture = textures_guard
         .entries
         .get(&texture_handle)
@@ -670,7 +671,7 @@ pub(super) fn write_region(
         logical_device.device.free_memory(staging_memory, None);
     }
 
-    if let Some(tex) = textures.read().unwrap().entries.get(&texture_handle) {
+    if let Some(tex) = textures.read_unpoisoned().entries.get(&texture_handle) {
         tex.set_image_layout(settled_layout);
     }
 
@@ -695,7 +696,7 @@ pub(super) fn record_copy_texture_to_readback(
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<()> {
     let (image, old_layout) = {
-        let textures_guard = textures.read().unwrap();
+        let textures_guard = textures.read_unpoisoned();
         let texture = textures_guard
             .entries
             .get(&src)
@@ -779,7 +780,7 @@ pub(super) fn record_copy_texture_to_readback(
         logical_device.device.cmd_pipeline_barrier2(cmd, &restore_dep);
     }
 
-    if let Some(tex) = textures.read().unwrap().entries.get(&src) {
+    if let Some(tex) = textures.read_unpoisoned().entries.get(&src) {
         tex.set_image_layout(old_layout);
     }
     Ok(())
@@ -793,11 +794,11 @@ pub(super) fn destroy(
     texture_handle: TextureHandle,
 ) {
     let texture = {
-        let mut textures = textures.write().unwrap();
+        let mut textures = textures.write_unpoisoned();
         textures.entries.remove(&texture_handle)
     };
-    if let Some(texture) = texture {
-        if let Some(logical_device) = devices.get(&texture.device_handle) {
+    if let Some(texture) = texture
+        && let Some(logical_device) = devices.get(&texture.device_handle) {
             if texture.transient_heap_suballoc {
                 logical_device
                     .descriptors
@@ -814,10 +815,10 @@ pub(super) fn destroy(
             let ctx_h = super::context::destroy_attribution_context(state, texture.device_handle);
             let base = super::context::reclamation_requirements(state, texture.device_handle, ctx_h);
             let requirements = {
-                let registry = logical_device.descriptors.lock().unwrap();
+                let registry = logical_device.descriptors.lock_unpoisoned();
                 registry.bindless_retirement_requirements_for_texture(texture_handle, base)
             };
-            logical_device.deletion_queue.lock().unwrap().queue(
+            logical_device.deletion_queue.lock_unpoisoned().queue(
                 requirements,
                 types::PendingDeletion::Texture {
                     texture_handle,
@@ -829,7 +830,6 @@ pub(super) fn destroy(
                 },
             );
         }
-    }
 }
 
 /// Transition an image between layouts using a one-shot command buffer.
@@ -949,7 +949,7 @@ pub(super) fn allocate_compute_texture_staging(
     width: u32,
     height: u32,
 ) -> Result<ComputeTextureScratch> {
-    let textures_guard = textures.read().unwrap();
+    let textures_guard = textures.read_unpoisoned();
     let texture = textures_guard
         .entries
         .get(&texture_handle)
@@ -1011,7 +1011,7 @@ pub(super) fn copy_buffer_to_texture_flat_bytes(
     height: u32,
 ) -> Result<Vec<u8>> {
     let bpp = {
-        let textures_guard = textures.read().unwrap();
+        let textures_guard = textures.read_unpoisoned();
         let texture = textures_guard
             .entries
             .get(&texture_handle)
@@ -1034,7 +1034,7 @@ pub(super) fn record_compute_texture_upload(
     scratch: &ComputeTextureScratch,
 ) -> Result<()> {
     let (device_handle, width, height, format, image, old_layout, settled_layout) = {
-        let textures_guard = textures.read().unwrap();
+        let textures_guard = textures.read_unpoisoned();
         let texture = textures_guard
             .entries
             .get(&scratch.texture_handle)
@@ -1138,7 +1138,7 @@ pub(super) fn record_compute_texture_upload(
     let dep_info2 = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier_to_shader));
     unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2) };
 
-    if let Some(tex) = textures.read().unwrap().entries.get(&scratch.texture_handle) {
+    if let Some(tex) = textures.read_unpoisoned().entries.get(&scratch.texture_handle) {
         tex.set_image_layout(settled_layout);
     }
 
@@ -1177,11 +1177,11 @@ pub(super) fn set_debug_name(
     name: &str,
 ) {
     let (device_handle, image) = {
-        let textures_read = textures.read().unwrap();
+        let textures_read = textures.read_unpoisoned();
         let Some(ts) = textures_read.entries.get(&handle) else {
             return;
         };
-        *ts.debug_name.lock().unwrap() = Some(name.to_owned());
+        *ts.debug_name.lock_unpoisoned() = Some(name.to_owned());
         (ts.device_handle, ts.image)
     };
     let Some(ld) = devices.get(&device_handle) else {

@@ -3,6 +3,7 @@
 //! This backend validates command sequences without requiring GPU hardware,
 //! enabling unit tests to run in CI environments.
 
+use crate::sync::MutexExt;
 use super::*;
 use crate::types::*;
 use anyhow::{Context, Result};
@@ -109,7 +110,7 @@ struct MockPendingSubmit {
 impl crate::backend::submission_worker::PendingSubmit for MockPendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.mock");
-        let mut state = self.context_state.lock().unwrap();
+        let mut state = self.context_state.lock_unpoisoned();
         state.completed = self.tv;
         state.signal_queue.push_boundary_crossed(self.tv);
         Ok(())
@@ -132,7 +133,7 @@ struct MockContextGpuProgress {
 
 impl crate::backend::ContextGpuProgress for MockContextGpuProgress {
     fn gpu_progress(&self) -> crate::timeline::TimelineValue {
-        self.state.lock().unwrap().completed
+        self.state.lock_unpoisoned().completed
     }
 }
 
@@ -298,7 +299,7 @@ impl MockBackend {
     }
 
     fn context_state(&self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
-        self.contexts.get(&ctx).expect("invalid context handle").lock().unwrap()
+        self.contexts.get(&ctx).expect("invalid context handle").lock_unpoisoned()
     }
 
     fn context_state_mut(&mut self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
@@ -320,8 +321,8 @@ impl MockBackend {
         let max_ctx = self
             .contexts
             .values()
-            .filter(|c| c.lock().unwrap().device == device)
-            .map(|c| c.lock().unwrap().completed)
+            .filter(|c| c.lock_unpoisoned().device == device)
+            .map(|c| c.lock_unpoisoned().completed)
             .max()
             .unwrap_or(0);
         floor.max(max_ctx)
@@ -330,7 +331,7 @@ impl MockBackend {
     /// Runtime-scoped idle: advance every context on `device` to the scheduled horizon.
     fn complete_device_seq_on_all_contexts(&mut self, device: DeviceHandle, seq: u64) {
         for ctx in self.contexts.values() {
-            let mut state = ctx.lock().unwrap();
+            let mut state = ctx.lock_unpoisoned();
             if state.device == device {
                 state.completed = seq;
                 state.last_submitted_seq = seq;
@@ -692,7 +693,7 @@ impl GpuBackend for MockBackend {
         if let Some(dev) = self.devices.remove(&device) {
             let _ = dev.submission_worker.flush();
         }
-        self.contexts.retain(|_, c| c.lock().unwrap().device != device);
+        self.contexts.retain(|_, c| c.lock_unpoisoned().device != device);
         self.device_retired_floor.remove(&device);
 
         self.buffers.retain(|_, b| b.device_handle != device);
@@ -748,7 +749,7 @@ impl GpuBackend for MockBackend {
         ctx: ContextHandle,
     ) -> Option<Box<dyn crate::backend::ContextDestroyHandle>> {
         if let Some(state) = self.contexts.remove(&ctx) {
-            let state = state.lock().unwrap();
+            let state = state.lock_unpoisoned();
             let retired_horizon = state.completed.max(state.last_submitted_seq);
             if let Some(floor) = self.device_retired_floor.get(&state.device) {
                 floor.fetch_max(retired_horizon, std::sync::atomic::Ordering::Relaxed);
@@ -1635,12 +1636,12 @@ impl GpuBackend for MockBackend {
         let ctx_ids: Vec<_> = self
             .contexts
             .iter()
-            .filter(|(_, c)| c.lock().unwrap().device == device)
+            .filter(|(_, c)| c.lock_unpoisoned().device == device)
             .map(|(id, _)| *id)
             .collect();
         for id in ctx_ids {
             let ctx = self.contexts.get(&id).unwrap();
-            let mut state = ctx.lock().unwrap();
+            let mut state = ctx.lock_unpoisoned();
             if state.completed < value {
                 state.completed = value;
             }

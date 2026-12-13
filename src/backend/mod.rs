@@ -59,6 +59,7 @@ pub(crate) mod submission_worker;
 #[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub(crate) mod signal_fence;
 
+use crate::sync::MutexExt;
 use crate::types::{
     BackendType, BufferFlags, BufferKind, IndexFormat, ResourceAccess, ResourceHandle, SamplerDesc, TextureFlags,
     TextureFormat, TextureKind,
@@ -319,15 +320,14 @@ where
         match cmd {
             RenderCommand::SetPipeline(h) | RenderCommand::SetMeshPipeline(h) => current_pipeline = Some(*h),
             RenderCommand::BindResources { buffers } => {
-                if let Some(ph) = current_pipeline {
-                    if let Some((expected, name)) = pipeline_strides(ph) {
+                if let Some(ph) = current_pipeline
+                    && let Some((expected, name)) = pipeline_strides(ph) {
                         if expected.is_empty() {
                             continue;
                         }
                         let actual: Vec<Option<u32>> = buffers.iter().map(|h| buffer_stride(*h)).collect();
                         validate_binding_strides(&actual, &expected, &name)?;
                     }
-                }
             }
             _ => {}
         }
@@ -934,7 +934,7 @@ impl ContextSubmitSession for LockedSubmitSession {
     ) -> Result<crate::timeline::TimelineValue> {
         let mut guard = {
             let _tz = crate::tracy_zone!("ngpu.submit_session.lock");
-            self.backend.lock().unwrap()
+            self.backend.lock_unpoisoned()
         };
         let _tz = crate::tracy_zone!("ngpu.submit_session.submit_standalone");
         let tv = guard.submit_standalone(ctx, commands, sync)?;
@@ -950,7 +950,7 @@ impl ContextSubmitSession for LockedSubmitSession {
     ) -> Result<crate::timeline::TimelineValue> {
         let mut guard = {
             let _tz = crate::tracy_zone!("ngpu.submit_session.lock");
-            self.backend.lock().unwrap()
+            self.backend.lock_unpoisoned()
         };
         let _tz = crate::tracy_zone!("ngpu.submit_session.submit_graph");
         guard.submit_graph(ctx, commands, sync)

@@ -147,11 +147,10 @@ impl SurfaceFrame {
 
 impl Drop for SurfaceFrame {
     fn drop(&mut self) {
-        if !self.presented {
-            if let Err(error) = self.present_inner(None) {
+        if !self.presented
+            && let Err(error) = self.present_inner(None) {
                 tracing::warn!(?error, "implicit present of an abandoned frame failed");
             }
-        }
     }
 }
 

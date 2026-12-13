@@ -41,7 +41,7 @@ const fn usage(access: Access, stage: Stage) -> Usage {
     Usage { access, stage }
 }
 
-fn write_to_read(buffer: &Buffer, stage: Stage) -> ResourceBarrier<'_> {
+const fn write_to_read(buffer: &Buffer, stage: Stage) -> ResourceBarrier<'_> {
     ResourceBarrier::Buffer {
         buffer,
         before: usage(Access::Write, Stage::Compute),
@@ -346,23 +346,25 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(state) = &mut self.state {
-                    if size.width > 0 && size.height > 0 && !state.output.is_capture() {
-                        if let Err(e) = state.output.resize(&state.device, size.width, size.height) {
-                            tracing::error!("Failed to resize output: {e}");
-                            return;
-                        }
-                        state.last_update = std::time::Instant::now()
-                            .checked_sub(std::time::Duration::from_millis(34))
-                            .unwrap_or(state.last_update);
+                if let Some(state) = &mut self.state
+                    && size.width > 0
+                    && size.height > 0
+                    && !state.output.is_capture()
+                {
+                    if let Err(e) = state.output.resize(&state.device, size.width, size.height) {
+                        tracing::error!("Failed to resize output: {e}");
+                        return;
                     }
+                    state.last_update = std::time::Instant::now()
+                        .checked_sub(std::time::Duration::from_millis(34))
+                        .unwrap_or(state.last_update);
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(state) = &mut self.state {
-                    if let Err(e) = state.render() {
-                        tracing::error!("Render error: {:#}", e);
-                    }
+                if let Some(state) = &mut self.state
+                    && let Err(e) = state.render()
+                {
+                    tracing::error!("Render error: {:#}", e);
                 }
             }
             _ => {}

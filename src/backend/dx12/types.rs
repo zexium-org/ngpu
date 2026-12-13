@@ -10,6 +10,7 @@
 //! - Resources are registered at creation time and assigned heap offsets
 //! - Shaders access resources by indexing into the descriptor heaps
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle, PipelineHandle,
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
@@ -1005,20 +1006,20 @@ pub(crate) type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTa
 impl LogicalDevice {
     pub(crate) fn process_deletion_queue_up_to(&self, context_fences: &SharedContextFences) {
         let batch = {
-            let fences = context_fences.read().unwrap();
-            self.deletion_queue.lock().unwrap().drain_ready(&fences)
+            let fences = context_fences.read_unpoisoned();
+            self.deletion_queue.lock_unpoisoned().drain_ready(&fences)
         };
 
         if !batch.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
-            let mut registry = descriptors_arc.lock().unwrap();
+            let mut registry = descriptors_arc.lock_unpoisoned();
             for (requirements, resource) in batch {
                 destroy_pending_deletion(self, &mut registry, resource, requirements);
             }
         }
 
         let ready = {
-            let fences = context_fences.read().unwrap();
+            let fences = context_fences.read_unpoisoned();
             self.take_ready_buffer_gpu_releases(&fences)
         };
         for entry in ready {
@@ -1033,7 +1034,7 @@ impl LogicalDevice {
         &self,
         context_fences: &HashMap<super::ContextHandle, ContextFenceEntry>,
     ) -> Vec<PendingBufferGpuRelease> {
-        let mut pending = self.pending_buffer_gpu_releases.lock().unwrap();
+        let mut pending = self.pending_buffer_gpu_releases.lock_unpoisoned();
         let mut ready = Vec::new();
         let mut i = 0;
         while i < pending.len() {
@@ -1058,10 +1059,10 @@ impl LogicalDevice {
     }
 
     pub(crate) fn flush_deletion_queue(&self, context_fences: &HashMap<super::ContextHandle, ContextFenceEntry>) {
-        let batch = self.deletion_queue.lock().unwrap().drain_everything();
+        let batch = self.deletion_queue.lock_unpoisoned().drain_everything();
         if !batch.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
-            let mut registry = descriptors_arc.lock().unwrap();
+            let mut registry = descriptors_arc.lock_unpoisoned();
             for (requirements, resource) in batch {
                 destroy_pending_deletion(self, &mut registry, resource, requirements);
             }
@@ -1084,7 +1085,7 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
     } = entry;
     if let Some(tiles) = reserved_tiles {
         {
-            let mut pool = ld.tile_heap_pool.lock().unwrap();
+            let mut pool = ld.tile_heap_pool.lock_unpoisoned();
             super::tiles::teardown_reserved_mappings(&ld.command_queue, &mut pool, &resource, &tiles);
         }
         let fv = ld.timeline_next.fetch_add(1, Ordering::Relaxed);
@@ -1130,7 +1131,7 @@ pub(crate) fn destroy_pending_deletion(
                 coherent_readback,
                 reserved_tiles,
             };
-            ld.pending_buffer_gpu_releases.lock().unwrap().push(release);
+            ld.pending_buffer_gpu_releases.lock_unpoisoned().push(release);
         }
         PendingDeletion::BufferView { buffer_handle } => {
             registry.reclaim_buffer_slots(buffer_handle);
@@ -1153,7 +1154,7 @@ pub(crate) fn destroy_pending_deletion(
         } => {
             let _ = queue_requirements;
             {
-                let mut pool = ld.tile_heap_pool.lock().unwrap();
+                let mut pool = ld.tile_heap_pool.lock_unpoisoned();
                 super::tiles::teardown_reserved_mappings(&ld.command_queue, &mut pool, &resource, &tiles);
             }
             let fv = ld.timeline_next.fetch_add(1, Ordering::Relaxed);

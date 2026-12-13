@@ -1,5 +1,6 @@
 //! Async GPU submission work enqueued on the per-device submission worker.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::ContextHandle;
 use super::host_wait::HostWait;
 use super::types::{ContextFenceEntry, LogicalDevice, SharedBufferTable, SharedLogicalDevice, SharedSubmissionContext};
@@ -22,7 +23,7 @@ pub(super) fn resolve_queue_waits(
     };
     let mut waits = Vec::with_capacity(s.waits.len());
     for epoch in &s.waits {
-        let fences = context_fences.read().unwrap();
+        let fences = context_fences.read_unpoisoned();
         let (_, producer_fence, _) = fences
             .get(&epoch.context)
             .with_context(|| format!("cross-submit wait: unknown producer context {:?}", epoch.context))?;
@@ -40,7 +41,7 @@ fn resolve_epoch_host_waits(
         return Ok(Vec::new());
     }
     let mut waits = Vec::with_capacity(epochs.len());
-    let fences = context_fences.read().unwrap();
+    let fences = context_fences.read_unpoisoned();
     for epoch in epochs {
         let (_, producer_fence, _) = fences
             .get(&epoch.context)
@@ -66,7 +67,7 @@ pub(super) fn resolve_host_observed_waits(
 
 fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[DeferredHostWrite]) -> Result<()> {
     for w in deferred_writes {
-        let buffers_read = buffers.read().unwrap();
+        let buffers_read = buffers.read_unpoisoned();
         let buffer = buffers_read
             .entries
             .get(&w.buffer)
@@ -119,7 +120,7 @@ impl PendingSubmit for Dx12ComputePendingSubmit {
         apply_host_sidecar_before_gpu(&self.host_waits, &self.buffers, &self.deferred_host_writes)?;
         {
             let _tz = crate::tracy_zone!("dx12.submit_worker.pre_reset_slots.before");
-            let mut sc = self.sc.lock().unwrap();
+            let mut sc = self.sc.lock_unpoisoned();
             super::compute::pre_reset_retired_compute_slots(&self.logical_device, &mut sc, &self.ctx_fence)?;
         }
         super::utils::execute_preallocated_context_submit(
@@ -133,7 +134,7 @@ impl PendingSubmit for Dx12ComputePendingSubmit {
         )?;
         {
             let _tz = crate::tracy_zone!("dx12.submit_worker.pre_reset_slots.after");
-            let mut sc = self.sc.lock().unwrap();
+            let mut sc = self.sc.lock_unpoisoned();
             super::compute::finish_compute_slot_submit(&self.logical_device, &mut sc, &self.ctx_fence, self.slot_idx)?;
         }
         Ok(())

@@ -2,6 +2,7 @@
 //!
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
+use crate::sync::RwLockExt;
 use super::barriers;
 use super::types::RenderTargetState;
 use super::utils::{depth_format_to_dxgi, execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence};
@@ -166,9 +167,9 @@ pub(super) fn create_with_depth(
 
     unsafe { command_list.Close() }.ok();
 
-    let handle = state.render_targets.write().unwrap().alloc_handle();
+    let handle = state.render_targets.write_unpoisoned().alloc_handle();
 
-    state.render_targets.write().unwrap().entries.insert(
+    state.render_targets.write_unpoisoned().entries.insert(
         handle,
         RenderTargetState {
             device_handle,
@@ -195,7 +196,7 @@ pub(super) fn create_with_depth(
 
 /// Destroy an offscreen render target and recycle its RTV/DSV descriptor slots.
 pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
-    let Some(rt) = state.render_targets.write().unwrap().entries.remove(&target) else {
+    let Some(rt) = state.render_targets.write_unpoisoned().entries.remove(&target) else {
         return;
     };
     state.free_rtv_offsets.push(rt.rtv_offset);
@@ -222,7 +223,7 @@ pub(super) fn record_render_pass_to_list_with_record(
 ) -> Result<(bool, Option<u32>)> {
     let logical_device = record.devices.get(&device_handle).context("Invalid device handle")?;
 
-    let render_targets_read = record.render_targets.read().unwrap();
+    let render_targets_read = record.render_targets.read_unpoisoned();
     let render_target = render_targets_read
         .entries
         .get(&target)
@@ -348,7 +349,7 @@ pub(super) fn record_render_pass_to_list_with_record(
                 logical_device,
                 ctx,
                 &record.frame_table,
-                &record.buffers.read().unwrap().entries,
+                &record.buffers.read_unpoisoned().entries,
                 cmd_list,
                 &staging_data,
             )?);
@@ -356,7 +357,7 @@ pub(super) fn record_render_pass_to_list_with_record(
             prologue_row = Some(super::frame_table::record_prologue_legacy(
                 &record.frame_table,
                 &logical_device.fence,
-                &record.buffers.read().unwrap().entries,
+                &record.buffers.read_unpoisoned().entries,
                 cmd_list,
                 &staging_data,
             )?);
@@ -418,7 +419,7 @@ pub(super) fn render(
     unsafe { logical_device.command_allocator.Reset() }.context("Failed to reset command allocator")?;
 
     let cmd = {
-        let render_targets_read = state.render_targets.read().unwrap();
+        let render_targets_read = state.render_targets.read_unpoisoned();
         let render_target = render_targets_read
             .entries
             .get(&target)

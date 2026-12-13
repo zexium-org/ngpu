@@ -4,6 +4,7 @@
 //! objc2 migration note.
 #![allow(deprecated)]
 
+use crate::sync::MutexExt;
 use super::super::SurfaceHandle;
 use super::objc_id::id;
 use super::types::{SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWaiter};
@@ -90,7 +91,7 @@ fn track_in_flight_cb(
     signal_value: TimelineValue,
     command_buffer: &mtl::CommandBuffer,
 ) -> Arc<crate::context::GpuTimingAccumulator> {
-    let mut sc = sc_arc.lock().unwrap();
+    let mut sc = sc_arc.lock_unpoisoned();
     sc.in_flight_command_buffers
         .push_back((signal_value, command_buffer.to_owned()));
     super::drain_completed_cbs(&mut sc);
@@ -98,7 +99,7 @@ fn track_in_flight_cb(
 }
 
 fn untrack_in_flight_cb(sc_arc: &SharedMetalSubmissionContext, signal_value: TimelineValue) {
-    let mut sc = sc_arc.lock().unwrap();
+    let mut sc = sc_arc.lock_unpoisoned();
     if sc
         .in_flight_command_buffers
         .back()
@@ -127,7 +128,7 @@ impl PendingSubmit for MetalCommitPendingSubmit {
             let _tz = crate::tracy_zone!("ngpu.submit_worker.mtl.commit", self.log_kind);
             apply_host_sidecar_before_gpu(&self.host_sidecar)?;
             let command_buffer_ref = self.command_buffer.as_ref();
-            let _queue_guard = self.logical_device.queue_lock.lock().unwrap();
+            let _queue_guard = self.logical_device.queue_lock.lock_unpoisoned();
             if self.api_log_commit && super::api_log::enabled() {
                 super::api_log::log_commit(self.signal_value);
             }
@@ -254,7 +255,7 @@ impl PendingSubmit for MetalPresentPendingSubmit {
             let _tz = crate::tracy_zone!("ngpu.submit_worker.mtl.present");
 
             let command_buffer = self.command_buffer.as_ref();
-            let _queue_guard = self.logical_device.queue_lock.lock().unwrap();
+            let _queue_guard = self.logical_device.queue_lock.lock_unpoisoned();
             let signal_value = self.signal_value;
             let drawable_ptr = self.drawable_ptr as id;
             let drawable_ref: &mtl::DrawableRef = unsafe { &*(drawable_ptr as *const mtl::DrawableRef) };

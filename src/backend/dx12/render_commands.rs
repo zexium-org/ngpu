@@ -3,6 +3,7 @@
 //! This module contains `record` which is used by both
 //! `render_to_target` and `surface_render` to avoid code duplication.
 
+use crate::sync::RwLockExt;
 use super::super::shared;
 use super::submit_session::Dx12RecordState;
 use super::types;
@@ -35,7 +36,7 @@ fn record_with_tables(
         match command {
             RenderCommand::ClearDepth(_) => {}
             RenderCommand::SetPipeline(pipeline_handle) | RenderCommand::SetMeshPipeline(pipeline_handle) => {
-                let pipelines_read = record.pipelines.read().unwrap();
+                let pipelines_read = record.pipelines.read_unpoisoned();
                 if let Some(pipeline) = pipelines_read.entries.get(pipeline_handle) {
                     current_vertex_stride = pipeline.vertex_stride;
                     current_pipeline_handle = Some(*pipeline_handle);
@@ -49,7 +50,7 @@ fn record_with_tables(
                 }
             }
             RenderCommand::SetVertexBuffer { slot, buffer, offset } => {
-                let buffers_read = record.buffers.read().unwrap();
+                let buffers_read = record.buffers.read_unpoisoned();
                 if let Some(buf_state) = buffers_read.entries.get(buffer) {
                     let view = D3D12_VERTEX_BUFFER_VIEW {
                         BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() } + offset,
@@ -60,7 +61,7 @@ fn record_with_tables(
                 }
             }
             RenderCommand::SetIndexBuffer { buffer, offset, format } => {
-                let buffers_read = record.buffers.read().unwrap();
+                let buffers_read = record.buffers.read_unpoisoned();
                 if let Some(buf_state) = buffers_read.entries.get(buffer) {
                     let view = D3D12_INDEX_BUFFER_VIEW {
                         BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() } + offset,
@@ -81,7 +82,7 @@ fn record_with_tables(
                 user: raw_user,
                 frame_table_base,
             } => {
-                let pipelines_read = record.pipelines.read().unwrap();
+                let pipelines_read = record.pipelines.read_unpoisoned();
                 if let Some(h) = current_pipeline_handle {
                     if let Some(pipeline) = pipelines_read.entries.get(&h) {
                         crate::backend::with_layout_validation(record.validation, || {
@@ -90,7 +91,7 @@ fn record_with_tables(
                                 &pipeline.push_constant_slot_kinds,
                                 |idx| {
                                     super::buffer::bindless_slot_kind_for_index(
-                                        &record.buffers.read().unwrap().entries,
+                                        &record.buffers.read_unpoisoned().entries,
                                         device_handle,
                                         idx,
                                     )
@@ -117,7 +118,7 @@ fn record_with_tables(
                 }
             }
             RenderCommand::BindResourcesTyped { handles: typed_handles } => {
-                let pipelines_read = record.pipelines.read().unwrap();
+                let pipelines_read = record.pipelines.read_unpoisoned();
                 if let Some(h) = current_pipeline_handle {
                     if let Some(pipeline) = pipelines_read.entries.get(&h) {
                         crate::backend::validate_typed_push_constants(
@@ -132,7 +133,7 @@ fn record_with_tables(
                                 &pipeline.push_constant_slot_kinds,
                                 |idx| {
                                     super::buffer::bindless_slot_kind_for_index(
-                                        &record.buffers.read().unwrap().entries,
+                                        &record.buffers.read_unpoisoned().entries,
                                         device_handle,
                                         idx,
                                     )

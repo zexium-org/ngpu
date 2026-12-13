@@ -2,6 +2,7 @@
 //!
 //! [`vkQueueBindSparse`]: https://registry.khronos.org/vulkan/specs/latest/man/html/vkQueueBindSparse.html
 
+use crate::sync::MutexExt;
 use super::utils::find_memory_type;
 use anyhow::{Context, Result};
 use ash::vk;
@@ -171,7 +172,7 @@ pub(crate) fn queue_bind_sparse_sync(
     let fence = unsafe { device.create_fence(&fence_info, None).context("sparse fence")? };
 
     let queue_lock = Arc::clone(queue_lock);
-    let _queue_guard = queue_lock.lock().unwrap();
+    let _queue_guard = queue_lock.lock_unpoisoned();
     unsafe {
         device
             .queue_bind_sparse(bind_queue, std::slice::from_ref(&bind_info), fence)

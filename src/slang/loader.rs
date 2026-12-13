@@ -451,14 +451,13 @@ impl SlangLibrary {
     /// This is the happy path for distribution - Slang libraries should be
     /// copied alongside the executable.
     fn find_vendored_library() -> Option<PathBuf> {
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_dir) = exe_path.parent() {
+        if let Ok(exe_path) = std::env::current_exe()
+            && let Some(exe_dir) = exe_path.parent() {
                 let path = exe_dir.join(SLANG_PRIMARY);
                 if path.exists() {
                     return Some(path);
                 }
             }
-        }
         None
     }
 

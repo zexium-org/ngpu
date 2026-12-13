@@ -4,6 +4,7 @@
 //! record [`crate::api::CommandEncoder::build_acceleration_structure`], then bind
 //! [`AccelerationStructure::bindless_id`].
 
+use crate::sync::MutexExt;
 use crate::backend::{GpuAccelCreate, GpuBackend};
 use crate::handles::AccelerationStructureHandle;
 use crate::runtime::Runtime;
@@ -82,7 +83,7 @@ impl AccelerationStructure {
             "invalid BLAS sizing"
         );
         let (handle, bindless) = {
-            let mut backend = device.inner.backend.lock().unwrap();
+            let mut backend = device.inner.backend.lock_unpoisoned();
             let handle = backend.create_acceleration_structure(
                 device.inner.handle,
                 &GpuAccelCreate::BlasTriangles {
@@ -120,7 +121,7 @@ impl AccelerationStructure {
         );
         anyhow::ensure!(max_instances > 0, "TLAS max_instances must be > 0");
         let (handle, bindless) = {
-            let mut backend = device.inner.backend.lock().unwrap();
+            let mut backend = device.inner.backend.lock_unpoisoned();
             let handle =
                 backend.create_acceleration_structure(device.inner.handle, &GpuAccelCreate::Tlas { max_instances })?;
             let bindless = backend.accel_bindless_index(handle);
@@ -164,7 +165,7 @@ impl AccelerationStructure {
         if self.kind != AccelKind::Tlas {
             return;
         }
-        let mut held = self.inner.held_blases.lock().unwrap();
+        let mut held = self.inner.held_blases.lock_unpoisoned();
         held.clear();
         held.extend(instances.iter().map(|inst| inst.blas.clone()));
     }

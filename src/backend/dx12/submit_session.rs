@@ -3,6 +3,7 @@
 //! Cloned at [`crate::Context::new`] under a brief global lock; recording + queue
 //! submit never touch the global backend mutex.
 
+use crate::sync::MutexExt;
 use super::compute;
 use super::frame_table::ContextFrameTable;
 use super::types::{
@@ -211,7 +212,7 @@ impl Dx12SubmitSession {
                 .with_context(|| format!("Invalid context handle {ctx}"))?,
         );
         let (device_handle, frame_table) = {
-            let sc_guard = sc.lock().unwrap();
+            let sc_guard = sc.lock_unpoisoned();
             (sc_guard.device, Arc::clone(&sc_guard.frame_table))
         };
         let ld = Arc::clone(

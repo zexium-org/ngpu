@@ -1,5 +1,6 @@
 //! Per-context submission stream lifecycle (DX12).
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::types::{Dx12State, Dx12SubmissionContext};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
@@ -13,7 +14,7 @@ pub(super) fn device_retired(state: &Dx12State, device: DeviceHandle) -> u64 {
         .get(&device)
         .map(|d| d.retired_floor.load(std::sync::atomic::Ordering::Relaxed))
         .unwrap_or(0);
-    let fences = state.context_fences.read().unwrap();
+    let fences = state.context_fences.read_unpoisoned();
     let max_ctx = fences
         .values()
         .filter(|(dev, _, _)| *dev == device)
@@ -94,7 +95,7 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
         .write()
         .unwrap()
         .insert(id, (device, fence.clone(), std::sync::Arc::clone(&last_submitted_seq)));
-    state.contexts.write().unwrap().insert(
+    state.contexts.write_unpoisoned().insert(
         id,
         std::sync::Arc::new(std::sync::Mutex::new(Dx12SubmissionContext {
             device,
@@ -199,10 +200,10 @@ pub(super) fn reclamation_requirements(
 #[allow(dead_code, reason = "reserved for thread-pinned reclamation scope (Metal parity)")]
 pub(super) fn context_handle_for_thread(state: &Dx12State, device: DeviceHandle) -> Option<ContextHandle> {
     let thread = std::thread::current().id();
-    let contexts = state.contexts.read().unwrap();
+    let contexts = state.contexts.read_unpoisoned();
     contexts_on_device(state, device).into_iter().find_map(|h| {
         let sc_arc = contexts.get(&h)?;
-        let sc = sc_arc.lock().expect("context Mutex poisoned");
+        let sc = sc_arc.lock_unpoisoned();
         if let Some((t, _)) = sc.reclamation_context {
             if t == thread {
                 return Some(h);
@@ -221,7 +222,7 @@ pub(super) fn context_handle_for_thread(state: &Dx12State, device: DeviceHandle)
 /// device has retired" barrier (device-wide idle wait, device teardown) must drain every
 /// context's own fence explicitly first.
 pub(super) fn wait_for_all_contexts_on_device(state: &Dx12State, device: DeviceHandle) {
-    let fences = state.context_fences.read().unwrap();
+    let fences = state.context_fences.read_unpoisoned();
     for ctx in contexts_on_device(state, device) {
         let Some((_, fence, seq)) = fences.get(&ctx) else {
             continue;
@@ -246,7 +247,7 @@ pub(super) struct Dx12ContextDestroyWork {
 impl ContextDestroyHandle for Dx12ContextDestroyWork {
     fn wait(&self) -> Result<()> {
         let (last_submitted, fence) = {
-            let sc = self.sc.lock().unwrap();
+            let sc = self.sc.lock_unpoisoned();
             (
                 sc.last_submitted_seq.load(std::sync::atomic::Ordering::Relaxed),
                 sc.fence.clone(),
@@ -268,9 +269,9 @@ impl ContextDestroyHandle for Dx12ContextDestroyWork {
 
 /// Remove `ctx` from live lookup tables.
 pub(super) fn detach_for_destroy(state: &Dx12State, ctx: ContextHandle) -> Option<Dx12ContextDestroyWork> {
-    let sc = state.contexts.write().unwrap().remove(&ctx)?;
+    let sc = state.contexts.write_unpoisoned().remove(&ctx)?;
 
-    let device = sc.lock().unwrap().device;
+    let device = sc.lock_unpoisoned().device;
     let ld = state.devices.get(&device)?.clone();
 
     Some(Dx12ContextDestroyWork {
@@ -284,7 +285,7 @@ pub(super) fn detach_for_destroy(state: &Dx12State, ctx: ContextHandle) -> Optio
 }
 
 fn finish_destroy(work: Dx12ContextDestroyWork) {
-    let _lifetime = super::DEVICE_LIFETIME_LOCK.lock().unwrap();
+    let _lifetime = super::DEVICE_LIFETIME_LOCK.lock_unpoisoned();
     let Dx12ContextDestroyWork {
         ctx,
         sc,
@@ -322,7 +323,7 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
 
     let batch = sc.deletion_queue.drain_everything();
     if !batch.is_empty() {
-        let mut registry = ld.descriptors.lock().unwrap();
+        let mut registry = ld.descriptors.lock_unpoisoned();
         for resource in batch {
             super::types::destroy_pending_deletion(&ld, &mut registry, resource, Vec::new());
         }
@@ -332,7 +333,7 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
 
     super::frame_table::destroy_context_resources(&buffers, &ld, &sc.frame_table);
 
-    context_fences.write().unwrap().remove(&ctx);
+    context_fences.write_unpoisoned().remove(&ctx);
 
     if super::api_log::enabled() {
         super::api_log::log_context_destroy(device, ctx);
@@ -349,7 +350,7 @@ pub(super) fn drain_context_deletion_queue_up_to(
     if batch.is_empty() {
         return;
     }
-    let mut registry = ld.descriptors.lock().unwrap();
+    let mut registry = ld.descriptors.lock_unpoisoned();
     for resource in batch {
         super::types::destroy_pending_deletion(ld, &mut registry, resource, Vec::new());
     }

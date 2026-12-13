@@ -1,5 +1,6 @@
 //! Per-context submission stream lifecycle (Metal).
 
+use crate::sync::MutexExt;
 use super::staging::{DEFAULT_STAGING_CHUNK_SIZE, StagingBelt, TextureStagingPool};
 use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter};
 use super::{ContextHandle, DeviceHandle};
@@ -44,7 +45,7 @@ pub(super) fn device_retired(state: &MetalState, device: DeviceHandle) -> u64 {
         .contexts
         .values()
         .filter_map(|sc_arc| {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             if sc.device == device {
                 Some(context_gpu_progress(&sc))
             } else {
@@ -64,7 +65,7 @@ pub(super) fn device_retired(state: &MetalState, device: DeviceHandle) -> u64 {
 pub(super) fn context_handle_for_thread(state: &MetalState, device: DeviceHandle) -> Option<super::ContextHandle> {
     let thread = std::thread::current().id();
     state.contexts.iter().find_map(|(h, sc_arc)| {
-        let sc = sc_arc.lock().unwrap();
+        let sc = sc_arc.lock_unpoisoned();
         if sc.device == device {
             if let Some((t, _)) = sc.reclamation_context {
                 if t == thread {
@@ -191,7 +192,7 @@ pub(super) fn wait_until_device_seq_at_least(
         if let Some(cb) = oldest_in_flight_cb(state, device) {
             cb.wait_until_completed();
             for sc_arc in state.contexts.values() {
-                let mut sc = sc_arc.lock().unwrap();
+                let mut sc = sc_arc.lock_unpoisoned();
                 if sc.device == device {
                     super::drain_completed_cbs(&mut sc);
                 }
@@ -199,7 +200,7 @@ pub(super) fn wait_until_device_seq_at_least(
             continue;
         }
         let found_waiter = state.contexts.values().find_map(|sc_arc| {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             if sc.device == device && sc.timeline_event.as_ref().signaled_value() < seq {
                 Some(sc.timeline_waiter.clone())
             } else {
@@ -227,7 +228,7 @@ pub(super) fn oldest_in_flight_cb(state: &MetalState, device: DeviceHandle) -> O
         .contexts
         .values()
         .filter_map(|sc_arc| {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             if sc.device != device {
                 return None;
             }
@@ -251,7 +252,7 @@ pub(super) fn snapshot_context_completed_values(
         .contexts
         .iter()
         .filter_map(|(&id, sc_arc)| {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             if sc.device != device {
                 return None;
             }
@@ -267,7 +268,7 @@ pub(super) fn reclamation_barrier(state: &MetalState, device: DeviceHandle, gpu_
     }
     let thread = std::thread::current().id();
     for sc_arc in state.contexts.values() {
-        let sc = sc_arc.lock().unwrap();
+        let sc = sc_arc.lock_unpoisoned();
         if sc.device == device {
             if let Some((t, epoch)) = sc.reclamation_context {
                 if t == thread {

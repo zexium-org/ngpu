@@ -4,6 +4,7 @@
 //! init. Each submission CPU-memwrites the active row payload and selector cell;
 //! the N-frame ring guard prevents overwriting a row still read by in-flight GPU work.
 
+use crate::sync::MutexExt;
 use super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
 use crate::backend::GpuCommand;
 use crate::frame_table::{
@@ -248,7 +249,7 @@ pub(super) fn run_prologue_for_device(
     staging_data: &[u32],
     completed: TimelineValue,
 ) -> Result<u32> {
-    let mut ft = ld.frame_table.lock().unwrap();
+    let mut ft = ld.frame_table.lock_unpoisoned();
     ft.run_prologue(staging_data, completed, |tok| {
         const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
         if !super::context::wait_until_device_seq_at_least(state, device_handle, tok, TIMEOUT) {
@@ -259,7 +260,7 @@ pub(super) fn run_prologue_for_device(
 }
 
 pub(super) fn record_submission_for_device(ld: &LogicalDevice, row: u32, token: TimelineValue) {
-    ld.frame_table.lock().unwrap().record_submission(row, token);
+    ld.frame_table.lock_unpoisoned().record_submission(row, token);
 }
 
 /// Merge graph-level staging with render-local staging (render non-zero wins).
@@ -282,7 +283,7 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
     let Some(arg_gpu) = ld.argument_device.as_ref() else {
         return;
     };
-    let ft = ld.frame_table.lock().unwrap();
+    let ft = ld.frame_table.lock_unpoisoned();
     let table_cpu = ft.staging.clone();
     let table_gpu = ft.table.clone();
     drop(ft);
@@ -301,7 +302,7 @@ pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u3
     let src = &data[0..copy_u32s];
 
     let dest_ptr = {
-        let ft = ld.frame_table.lock().unwrap();
+        let ft = ld.frame_table.lock_unpoisoned();
         let writable = ft.staging.as_ref().unwrap_or(&ft.table);
         let table_ptr = writable.contents() as *mut u32;
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");

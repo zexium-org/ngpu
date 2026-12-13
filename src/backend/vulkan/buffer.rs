@@ -1,5 +1,6 @@
 //! Buffer management logic.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::sparse;
 use super::types::{self, BufferState, SharedBufferTable};
 use super::utils::{find_memory_type, with_buffer_sharing};
@@ -196,7 +197,7 @@ pub(super) fn create(
         None
     };
 
-    let handle = buffers.write().unwrap().alloc_handle();
+    let handle = buffers.write_unpoisoned().alloc_handle();
 
     let bindless_index = {
         let logical_device = devices.get(&device_handle).unwrap();
@@ -249,7 +250,7 @@ pub(super) fn create(
         Some(index)
     };
 
-    buffers.write().unwrap().entries.insert(
+    buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -338,7 +339,7 @@ pub(super) fn create_sparse_with_capacity(
     let bind_queue = ld.sparse_binding_queue;
     let dev = &ld.device;
 
-    let mut pool_guard = ld.sparse_page_pool.lock().unwrap();
+    let mut pool_guard = ld.sparse_page_pool.lock_unpoisoned();
     let pool = pool_guard.as_mut().context("internal: sparse page pool missing")?;
 
     for (i, sparse_page) in sparse_pages.iter_mut().enumerate().take(initial_pages) {
@@ -359,7 +360,7 @@ pub(super) fn create_sparse_with_capacity(
     drop(pool_guard);
 
     let bindless_descriptor_set = ld.bindless_descriptor_set;
-    let handle = buffers.write().unwrap().alloc_handle();
+    let handle = buffers.write_unpoisoned().alloc_handle();
 
     let bindless_index = {
         let index = ld
@@ -387,7 +388,7 @@ pub(super) fn create_sparse_with_capacity(
         Some(index)
     };
 
-    buffers.write().unwrap().entries.insert(
+    buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -424,7 +425,7 @@ pub(super) fn hint_unused_above(
     offset: u64,
 ) {
     let (device_handle, vkbuf, _alloc, block, first_page, total_pages) = {
-        let buffers_read = buffers.read().unwrap();
+        let buffers_read = buffers.read_unpoisoned();
         let Some(buf) = buffers_read.entries.get(&buffer_handle) else {
             return;
         };
@@ -452,7 +453,7 @@ pub(super) fn hint_unused_above(
         };
         let bind_queue = ld.sparse_binding_queue;
         let dev: &ash::Device = &ld.device;
-        let mut buffers_write = buffers.write().unwrap();
+        let mut buffers_write = buffers.write_unpoisoned();
         let sparse_pages = &mut buffers_write
             .entries
             .get_mut(&buffer_handle)
@@ -482,7 +483,7 @@ pub(super) fn hint_unused_above(
             tracing::warn!(?e, "hint_unused_above sparse unbind failed");
             return;
         }
-        let mut pool_guard = ld.sparse_page_pool.lock().unwrap();
+        let mut pool_guard = ld.sparse_page_pool.lock_unpoisoned();
         if let Some(pool) = pool_guard.as_mut() {
             for (mem, off) in to_free {
                 pool.free_page(mem, off);
@@ -511,7 +512,7 @@ pub(super) fn set_logical_size(
     new_logical_size: u64,
 ) -> Result<()> {
     let is_sparse = {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         buffers_guard
             .entries
             .get(&buffer_handle)
@@ -523,7 +524,7 @@ pub(super) fn set_logical_size(
     }
 
     let (bindless_index, is_storage, vkbuf, old_logical) = {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         let buf = buffers_guard
             .entries
             .get(&buffer_handle)
@@ -546,7 +547,7 @@ pub(super) fn set_logical_size(
         (buf.bindless_index, buf.is_storage, buf.buffer, buf.size)
     };
 
-    buffers.write().unwrap().entries.get_mut(&buffer_handle).unwrap().size = new_logical_size;
+    buffers.write_unpoisoned().entries.get_mut(&buffer_handle).unwrap().size = new_logical_size;
 
     if old_logical == new_logical_size {
         return Ok(());
@@ -554,7 +555,7 @@ pub(super) fn set_logical_size(
 
     if new_logical_size > old_logical {
         let (old_stg_buf, old_stg_mem) = {
-            let mut buffers_write = buffers.write().unwrap();
+            let mut buffers_write = buffers.write_unpoisoned();
             let buf = buffers_write.entries.get_mut(&buffer_handle).unwrap();
             (buf.staging_buffer.take(), buf.staging_memory.take())
         };
@@ -565,7 +566,7 @@ pub(super) fn set_logical_size(
                 device_handle,
                 super::context::destroy_attribution_context(state, device_handle),
             );
-            ld.deletion_queue.lock().unwrap().queue(
+            ld.deletion_queue.lock_unpoisoned().queue(
                 requirements,
                 types::PendingDeletion::ReplacedBufferGpu {
                     buffer: stg_buf,
@@ -624,7 +625,7 @@ fn set_logical_size_sparse(
     new_logical_size: u64,
 ) -> Result<()> {
     let (bindless_index, is_storage, vkbuf, old_logical, block) = {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         let buf = buffers_guard
             .entries
             .get(&buffer_handle)
@@ -665,14 +666,14 @@ fn set_logical_size_sparse(
         let bind_queue = ld.sparse_binding_queue;
         let dev: &ash::Device = &ld.device;
 
-        let mut buffers_write = buffers.write().unwrap();
+        let mut buffers_write = buffers.write_unpoisoned();
         let sparse_pages = &mut buffers_write
             .entries
             .get_mut(&buffer_handle)
             .context("buffer disappeared")?
             .sparse_pages;
 
-        let mut pool_guard = ld.sparse_page_pool.lock().unwrap();
+        let mut pool_guard = ld.sparse_page_pool.lock_unpoisoned();
         let pool = pool_guard.as_mut().context("internal: sparse pool missing")?;
 
         if new_pages > old_pages {
@@ -720,11 +721,11 @@ fn set_logical_size_sparse(
         }
     }
 
-    buffers.write().unwrap().entries.get_mut(&buffer_handle).unwrap().size = new_logical_size;
+    buffers.write_unpoisoned().entries.get_mut(&buffer_handle).unwrap().size = new_logical_size;
 
     if new_logical_size > old_logical {
         let (old_stg_buf, old_stg_mem) = {
-            let mut buffers_write = buffers.write().unwrap();
+            let mut buffers_write = buffers.write_unpoisoned();
             let buf = buffers_write.entries.get_mut(&buffer_handle).unwrap();
             (buf.staging_buffer.take(), buf.staging_memory.take())
         };
@@ -735,7 +736,7 @@ fn set_logical_size_sparse(
                 device_handle,
                 super::context::destroy_attribution_context(state, device_handle),
             );
-            ld.deletion_queue.lock().unwrap().queue(
+            ld.deletion_queue.lock_unpoisoned().queue(
                 requirements,
                 types::PendingDeletion::ReplacedBufferGpu {
                     buffer: stg_buf,
@@ -998,7 +999,7 @@ pub(super) fn resize(
     preserve_contents: bool,
 ) -> Result<()> {
     let old_state = {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         buffers_guard
             .entries
             .get(&buffer_handle)
@@ -1102,7 +1103,7 @@ pub(super) fn resize(
     let base = super::context::reclamation_requirements(state, device_handle, ctx_h);
     let requirements = {
         let ld = devices.get(&device_handle).context("resize: queue deletion")?;
-        let registry = ld.descriptors.lock().unwrap();
+        let registry = ld.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_buffer(buffer_handle, base)
     };
     let pending = if old_state.is_sparse {
@@ -1133,7 +1134,7 @@ pub(super) fn resize(
 
     let old_parent_vk = old_state.buffer;
 
-    *buffers.write().unwrap().entries.get_mut(&buffer_handle).unwrap() = BufferState {
+    *buffers.write_unpoisoned().entries.get_mut(&buffer_handle).unwrap() = BufferState {
         device_handle,
         buffer: new_buffer,
         memory: new_memory,
@@ -1168,7 +1169,7 @@ pub(super) fn resize(
     if let Some(descriptor_set) = bindless_descriptor_set {
         for vh in view_handles {
             let (off, view_size, idx) = {
-                let buffers_guard = buffers.read().unwrap();
+                let buffers_guard = buffers.read_unpoisoned();
                 let st = buffers_guard.entries.get(&vh).context("view missing")?;
                 (
                     st.view_byte_offset.context("internal: view byte offset")?,
@@ -1192,11 +1193,11 @@ pub(super) fn resize(
                     .device
                     .update_descriptor_sets(std::slice::from_ref(&write), &[]);
             }
-            buffers.write().unwrap().entries.get_mut(&vh).unwrap().buffer = new_buffer;
+            buffers.write_unpoisoned().entries.get_mut(&vh).unwrap().buffer = new_buffer;
         }
     } else {
         for vh in view_handles {
-            buffers.write().unwrap().entries.get_mut(&vh).unwrap().buffer = new_buffer;
+            buffers.write_unpoisoned().entries.get_mut(&vh).unwrap().buffer = new_buffer;
         }
     }
 
@@ -1209,7 +1210,7 @@ pub(super) fn resize(
 /// belongs to the parent and is not freed.
 pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHandle) {
     let buffer = {
-        let mut buffers = state.buffers.write().unwrap();
+        let mut buffers = state.buffers.write_unpoisoned();
         buffers.entries.remove(&buffer_handle)
     };
     let Some(buffer) = buffer else {
@@ -1219,7 +1220,7 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
         let ctx_h = super::context::destroy_attribution_context(state, buffer.device_handle);
         let base = super::context::reclamation_requirements(state, buffer.device_handle, ctx_h);
         let requirements = {
-            let registry = device.descriptors.lock().unwrap();
+            let registry = device.descriptors.lock_unpoisoned();
             registry.bindless_retirement_requirements_for_buffer(buffer_handle, base)
         };
 
@@ -1230,17 +1231,16 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
         }
 
         if buffer.transient_heap_suballoc {
-            device.descriptors.lock().unwrap().reclaim_buffer_slots(buffer_handle);
+            device.descriptors.lock_unpoisoned().reclaim_buffer_slots(buffer_handle);
             unsafe {
                 device.device.destroy_buffer(buffer.buffer, None);
             }
             return;
         }
-        if buffer.host_mapped.is_some() && !buffer.is_sparse {
-            if let Err(e) = unsafe { device.unmap_memory2(buffer.memory) } {
+        if buffer.host_mapped.is_some() && !buffer.is_sparse
+            && let Err(e) = unsafe { device.unmap_memory2(buffer.memory) } {
                 tracing::warn!(?e, "unmap_memory2 failed for CPU_READABLE buffer on destroy");
             }
-        }
         let sparse_teardown = if buffer.is_sparse {
             Some(types::SparseBufferTeardown {
                 allocation_size: buffer.allocation_size,
@@ -1272,7 +1272,7 @@ fn queue_pending_deletion(
     requirements: Vec<(super::ContextHandle, u64)>,
     deletion: types::PendingDeletion,
 ) {
-    device.deletion_queue.lock().unwrap().queue(requirements, deletion);
+    device.deletion_queue.lock_unpoisoned().queue(requirements, deletion);
 }
 
 /// The range of a descriptor over `bytes` of a buffer. A storage descriptor stops at
@@ -1299,7 +1299,7 @@ pub(super) fn create_view(
     element_stride: Option<u32>,
 ) -> Result<BufferHandle> {
     let (device_handle, vk_buffer, is_storage, parent_flags, parent_allocation_size) = {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         let parent = buffers_guard
             .entries
             .get(&parent_handle)
@@ -1331,7 +1331,7 @@ pub(super) fn create_view(
 
     let bindless_descriptor_set = logical_device.bindless_descriptor_set;
 
-    let handle = buffers.write().unwrap().alloc_handle();
+    let handle = buffers.write_unpoisoned().alloc_handle();
 
     let bindless_index = if size == 0 {
         None
@@ -1376,7 +1376,7 @@ pub(super) fn create_view(
         Some(index)
     };
 
-    buffers.write().unwrap().entries.insert(
+    buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -1413,7 +1413,7 @@ pub(super) fn ensure_staging(
     buffer_handle: BufferHandle,
 ) -> Result<()> {
     let (size, device_handle, needs_staging) = {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         let buffer = buffers_guard
             .entries
             .get(&buffer_handle)
@@ -1457,7 +1457,7 @@ pub(super) fn ensure_staging(
 
     unsafe { device.device.bind_buffer_memory(stg_buf, stg_mem, 0) }.context("Failed to bind staging buffer memory")?;
 
-    let mut buffers_write = buffers.write().unwrap();
+    let mut buffers_write = buffers.write_unpoisoned();
     let buf = buffers_write.entries.get_mut(&buffer_handle).unwrap();
     buf.staging_buffer = Some(stg_buf);
     buf.staging_memory = Some(stg_mem);
@@ -1472,7 +1472,7 @@ pub(super) fn cpu_writable_flat_slice(
     len: usize,
 ) -> Result<&[u8]> {
     let (host_mapped, size, flags) = {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         let buffer = buffers_guard
             .entries
             .get(&buffer_handle)
@@ -1512,7 +1512,7 @@ pub(super) fn write(
     }
 
     {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         let buffer = buffers_guard
             .entries
             .get(&buffer_handle)
@@ -1523,7 +1523,7 @@ pub(super) fn write(
     }
 
     {
-        let buffers_guard = buffers.read().unwrap();
+        let buffers_guard = buffers.read_unpoisoned();
         let buffer = buffers_guard
             .entries
             .get(&buffer_handle)
@@ -1538,7 +1538,7 @@ pub(super) fn write(
     }
     ensure_staging(instance, devices, buffers, buffer_handle)?;
 
-    let buffers_guard = buffers.read().unwrap();
+    let buffers_guard = buffers.read_unpoisoned();
     let buffer = buffers_guard
         .entries
         .get(&buffer_handle)
@@ -1605,7 +1605,7 @@ pub(super) fn clear(
     offset: u64,
     size: u64,
 ) -> Result<()> {
-    let buffers_guard = buffers.read().unwrap();
+    let buffers_guard = buffers.read_unpoisoned();
     let buffer = buffers_guard
         .entries
         .get(&buffer_handle)
@@ -1693,8 +1693,8 @@ pub(super) fn alloc_readback_buffer(
         unsafe { logical_device.map_memory2(memory, 0, size) }.context("Failed to map withdraw staging buffer")?;
     let host_mapped = Some(ptr as usize);
 
-    let handle = buffers.write().unwrap().alloc_handle();
-    buffers.write().unwrap().entries.insert(
+    let handle = buffers.write_unpoisoned().alloc_handle();
+    buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -1748,7 +1748,7 @@ pub(super) fn alloc_texture_readback_staging(
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<BufferHandle> {
     let handle = alloc_readback_buffer(instance, devices, buffers, device_handle, layout.staging_bytes)?;
-    if let Some(buf) = buffers.write().unwrap().entries.get_mut(&handle) {
+    if let Some(buf) = buffers.write_unpoisoned().entries.get_mut(&handle) {
         buf.texture_copy_footprint = Some(layout);
     }
     Ok(handle)
@@ -1763,7 +1763,7 @@ pub(super) fn read_texture_readback_staging(
     if output.len() as u64 != layout.logical_bytes {
         anyhow::bail!("read_texture_readback_staging size mismatch");
     }
-    let buffers_guard = buffers.read().unwrap();
+    let buffers_guard = buffers.read_unpoisoned();
     let buffer = buffers_guard
         .entries
         .get(&buffer_handle)
@@ -1793,7 +1793,7 @@ pub(super) fn read_readback_buffer(
     buffer_handle: BufferHandle,
     output: &mut [u8],
 ) -> Result<()> {
-    let buffers_guard = buffers.read().unwrap();
+    let buffers_guard = buffers.read_unpoisoned();
     let buffer = buffers_guard
         .entries
         .get(&buffer_handle)
@@ -1816,7 +1816,7 @@ pub(super) fn readback_mapping(
     buffers: &SharedBufferTable,
     buffer_handle: BufferHandle,
 ) -> Option<crate::backend::HostMapping> {
-    let buffers_guard = buffers.read().unwrap();
+    let buffers_guard = buffers.read_unpoisoned();
     let buffer = buffers_guard.entries.get(&buffer_handle)?;
     if !buffer.is_withdraw_staging {
         return None;

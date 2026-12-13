@@ -2,6 +2,7 @@
 //!
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
+use crate::sync::RwLockExt;
 use super::types::{LogicalDevice, RenderTargetState, SharedRenderTargetTable};
 use super::utils::{depth_aspect_mask, depth_format_to_vk, format_to_vk, with_image_sharing};
 use super::{DeviceHandle, PipelineHandle, RenderTargetHandle};
@@ -167,9 +168,9 @@ pub(super) fn create_with_depth(
 
     let command_buffer = logical_device.acquire_device_cmd_buffer()?;
 
-    let handle = render_targets.write().unwrap().alloc_handle();
+    let handle = render_targets.write_unpoisoned().alloc_handle();
 
-    render_targets.write().unwrap().entries.insert(
+    render_targets.write_unpoisoned().entries.insert(
         handle,
         RenderTargetState {
             device_handle,
@@ -202,7 +203,7 @@ pub(super) fn destroy(
     render_targets: &SharedRenderTargetTable,
     target: RenderTargetHandle,
 ) {
-    let Some(rt) = render_targets.write().unwrap().entries.remove(&target) else {
+    let Some(rt) = render_targets.write_unpoisoned().entries.remove(&target) else {
         return;
     };
     let Some(logical_device) = devices.get(&rt.device_handle) else {
@@ -243,7 +244,7 @@ where
 {
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
-    let render_targets_guard = render_targets.read().unwrap();
+    let render_targets_guard = render_targets.read_unpoisoned();
     let render_target = render_targets_guard
         .entries
         .get(&target)

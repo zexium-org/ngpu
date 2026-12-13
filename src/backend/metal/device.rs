@@ -1,5 +1,6 @@
 //! Runtime management logic.
 
+use crate::sync::MutexExt;
 use super::super::DeviceHandle;
 use super::types::{
     ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice, MetalAdapterInfo,
@@ -398,7 +399,7 @@ fn require_encoder_stride(name: &str, encoded_length: u64) -> Result<()> {
 pub(super) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
     if let Some(ld) = state.devices.remove(&device_handle) {
         let _ = ld.submission_worker.flush();
-        ld.deletion_queue.lock().unwrap().flush_all();
+        ld.deletion_queue.lock_unpoisoned().flush_all();
         state.buffers.retain(|_, b| b.device_handle != device_handle);
         state.shaders.retain(|_, s| s.device_handle != device_handle);
         state.pipelines.retain(|_, p| p.device_handle != device_handle);

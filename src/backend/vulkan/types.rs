@@ -10,6 +10,7 @@
 //! - Shaders access resources by index using nonuniformEXT qualifier
 //! - Update-after-bind allows descriptor updates without pipeline barriers
 
+use crate::sync::MutexExt;
 use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
@@ -220,7 +221,7 @@ pub(super) fn snapshot_context_completed_values(
         .unwrap()
         .iter()
         .filter_map(|(&id, sc_arc)| {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             if sc.device != for_device {
                 return None;
             }
@@ -888,11 +889,11 @@ impl LogicalDevice {
     }
 
     pub(crate) fn register_active_compute_queue_lock(&self, lock: Arc<Mutex<()>>) {
-        self.active_context_queue_locks.lock().unwrap().push(lock);
+        self.active_context_queue_locks.lock_unpoisoned().push(lock);
     }
 
     pub(crate) fn unregister_active_compute_queue_lock(&self, lock: &Arc<Mutex<()>>) {
-        let mut locks = self.active_context_queue_locks.lock().unwrap();
+        let mut locks = self.active_context_queue_locks.lock_unpoisoned();
         if let Some(i) = locks.iter().position(|l| Arc::ptr_eq(l, lock)) {
             locks.swap_remove(i);
         }
@@ -904,30 +905,30 @@ impl LogicalDevice {
         memory: vk::DeviceMemory,
         offset: vk::DeviceSize,
         size: vk::DeviceSize,
-    ) -> ash::prelude::VkResult<*mut core::ffi::c_void> {
+    ) -> ash::prelude::VkResult<*mut core::ffi::c_void> { unsafe {
         let info = vk::MemoryMapInfoKHR::default().memory(memory).offset(offset).size(size);
         let mut ptr = core::ptr::null_mut();
         (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &info, &mut ptr).result_with_success(ptr)
-    }
+    }}
 
     /// `vkUnmapMemory2KHR` — core in Vulkan 1.4. Returns `VkResult` (unlike legacy `vkUnmapMemory`).
-    pub unsafe fn unmap_memory2(&self, memory: vk::DeviceMemory) -> ash::prelude::VkResult<()> {
+    pub unsafe fn unmap_memory2(&self, memory: vk::DeviceMemory) -> ash::prelude::VkResult<()> { unsafe {
         let info = vk::MemoryUnmapInfoKHR::default().memory(memory);
         (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &info).result()
-    }
+    }}
 
     /// `vkDeviceWaitIdle` under all queue submit locks: externally synchronized like queue submits.
     pub(crate) fn device_wait_idle_locked(&self) -> ash::prelude::VkResult<()> {
-        let _graphics_guard = self.queue_lock.lock().unwrap();
+        let _graphics_guard = self.queue_lock.lock_unpoisoned();
         let arcs = {
-            let mut locks = self.active_context_queue_locks.lock().unwrap().clone();
+            let mut locks = self.active_context_queue_locks.lock_unpoisoned().clone();
             locks.sort_by_key(|l| Arc::as_ptr(l) as usize);
             locks
         };
         let mut compute_guards = Vec::with_capacity(arcs.len());
         for arc in &arcs {
             if !Arc::ptr_eq(arc, &self.queue_lock) {
-                compute_guards.push(arc.lock().unwrap());
+                compute_guards.push(arc.lock_unpoisoned());
             }
         }
         unsafe { self.device.device_wait_idle() }
@@ -938,16 +939,16 @@ impl LogicalDevice {
     /// Prefer this over graphics-only `queue_wait_idle` when tearing down surfaces or
     /// other resources that may still be referenced from per-context compute work.
     pub(crate) fn queues_wait_idle_locked(&self) -> ash::prelude::VkResult<()> {
-        let _graphics_guard = self.queue_lock.lock().unwrap();
+        let _graphics_guard = self.queue_lock.lock_unpoisoned();
         let arcs = {
-            let mut locks = self.active_context_queue_locks.lock().unwrap().clone();
+            let mut locks = self.active_context_queue_locks.lock_unpoisoned().clone();
             locks.sort_by_key(|l| Arc::as_ptr(l) as usize);
             locks
         };
         let mut compute_guards = Vec::with_capacity(arcs.len());
         for arc in &arcs {
             if !Arc::ptr_eq(arc, &self.queue_lock) {
-                compute_guards.push(arc.lock().unwrap());
+                compute_guards.push(arc.lock_unpoisoned());
             }
         }
         unsafe {
@@ -970,7 +971,7 @@ impl LogicalDevice {
     pub(crate) fn synchronized_queue_wait_idle(&self) -> ash::prelude::VkResult<()> {
         let _ = self.submission_worker.flush();
         let _ = self.submission_worker.check_error();
-        let _guard = self.queue_lock.lock().unwrap();
+        let _guard = self.queue_lock.lock_unpoisoned();
         unsafe { self.device.queue_wait_idle(self.queue) }
     }
 
@@ -982,7 +983,7 @@ impl LogicalDevice {
     ) -> ash::prelude::VkResult<()> {
         let _ = self.submission_worker.flush();
         let _ = self.submission_worker.check_error();
-        let _guard = self.queue_lock.lock().unwrap();
+        let _guard = self.queue_lock.lock_unpoisoned();
         unsafe { self.device.queue_submit(self.queue, submit_infos, fence) }
     }
 
@@ -994,7 +995,7 @@ impl LogicalDevice {
     ) -> ash::prelude::VkResult<()> {
         let _ = self.submission_worker.flush();
         let _ = self.submission_worker.check_error();
-        let _guard = self.queue_lock.lock().unwrap();
+        let _guard = self.queue_lock.lock_unpoisoned();
         unsafe { self.device.queue_submit2(self.queue, submit_infos, fence) }
     }
 
@@ -1014,7 +1015,7 @@ impl LogicalDevice {
         if count == 0 {
             return Ok(Vec::new());
         }
-        let mut free = self.free_device_cmd_buffers.lock().unwrap();
+        let mut free = self.free_device_cmd_buffers.lock_unpoisoned();
         let mut out = Vec::with_capacity(count as usize);
         while out.len() < count as usize {
             if let Some(cb) = free.pop() {
@@ -1038,12 +1039,12 @@ impl LogicalDevice {
 
     /// Return a device-pool command buffer for reuse (pool has `RESET_COMMAND_BUFFER`).
     pub(crate) fn recycle_device_cmd_buffer(&self, cb: vk::CommandBuffer) {
-        self.free_device_cmd_buffers.lock().unwrap().push(cb);
+        self.free_device_cmd_buffers.lock_unpoisoned().push(cb);
     }
 
     /// Return several device-pool command buffers for reuse.
     pub(crate) fn recycle_device_cmd_buffers(&self, cbs: &[vk::CommandBuffer]) {
-        self.free_device_cmd_buffers.lock().unwrap().extend_from_slice(cbs);
+        self.free_device_cmd_buffers.lock_unpoisoned().extend_from_slice(cbs);
     }
 
     /// Free device-pool command buffers under the same lock as allocate/recycle.
@@ -1051,7 +1052,7 @@ impl LogicalDevice {
         if cbs.is_empty() {
             return;
         }
-        let _guard = self.free_device_cmd_buffers.lock().unwrap();
+        let _guard = self.free_device_cmd_buffers.lock_unpoisoned();
         unsafe {
             self.device.free_command_buffers(self.command_pool, cbs);
         }
@@ -1595,7 +1596,7 @@ pub(crate) fn destroy_pending_deletion(
 fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
     let device = &ld.device;
     let bind_queue = ld.sparse_binding_queue;
-    let mut pool_guard = ld.sparse_page_pool.lock().unwrap();
+    let mut pool_guard = ld.sparse_page_pool.lock_unpoisoned();
 
     unsafe {
         match resource {
@@ -1705,7 +1706,7 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
     } = entry;
     let device = &ld.device;
     let bind_queue = ld.sparse_binding_queue;
-    let mut pool_guard = ld.sparse_page_pool.lock().unwrap();
+    let mut pool_guard = ld.sparse_page_pool.lock_unpoisoned();
 
     unsafe {
         if let Some(td) = sparse_teardown {
@@ -1752,7 +1753,7 @@ impl LogicalDevice {
         &self,
         completed_values: &HashMap<super::ContextHandle, u64>,
     ) -> Vec<PendingDeletion> {
-        self.deletion_queue.lock().unwrap().drain_ready(completed_values)
+        self.deletion_queue.lock_unpoisoned().drain_ready(completed_values)
     }
 
     /// Drop deferred resources once every listed context requirement has retired.
@@ -1763,12 +1764,12 @@ impl LogicalDevice {
         let drained = self.drain_deletion_queue_ready(completed_values);
         if !drained.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
-            let mut registry = descriptors_arc.lock().unwrap();
+            let mut registry = descriptors_arc.lock_unpoisoned();
             for r in drained {
                 destroy_pending_deletion(self, &mut registry, r);
             }
         }
-        let pending = std::mem::take(&mut *self.pending_buffer_gpu_releases.lock().unwrap());
+        let pending = std::mem::take(&mut *self.pending_buffer_gpu_releases.lock_unpoisoned());
         for entry in pending {
             release_buffer_gpu_resources(self, entry);
         }
@@ -1786,15 +1787,15 @@ impl LogicalDevice {
 
     /// Drain all pending deletions (device teardown).
     pub(crate) fn flush_deletion_queue(&self) {
-        let batch = self.deletion_queue.lock().unwrap().drain_everything();
+        let batch = self.deletion_queue.lock_unpoisoned().drain_everything();
         if !batch.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
-            let mut registry = descriptors_arc.lock().unwrap();
+            let mut registry = descriptors_arc.lock_unpoisoned();
             for r in batch {
                 destroy_pending_deletion(self, &mut registry, r);
             }
         }
-        let all = std::mem::take(&mut *self.pending_buffer_gpu_releases.lock().unwrap());
+        let all = std::mem::take(&mut *self.pending_buffer_gpu_releases.lock_unpoisoned());
         for entry in all {
             release_buffer_gpu_resources(self, entry);
         }

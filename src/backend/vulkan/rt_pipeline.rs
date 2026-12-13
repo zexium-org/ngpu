@@ -1,5 +1,6 @@
 //! Vulkan ray-tracing pipelines and shader-binding tables.
 
+use crate::sync::RwLockExt;
 use super::types::{
     LogicalDevice, RayTracingPipelineState, SharedLogicalDevice, SharedRayTracingPipelineTable, VulkanState,
 };
@@ -166,8 +167,8 @@ pub(super) fn create(
     };
     let callable = vk::StridedDeviceAddressRegionKHR::default();
 
-    let handle = rt_pipelines.write().unwrap().alloc_handle();
-    rt_pipelines.write().unwrap().entries.insert(
+    let handle = rt_pipelines.write_unpoisoned().alloc_handle();
+    rt_pipelines.write_unpoisoned().entries.insert(
         handle,
         RayTracingPipelineState {
             device_handle,
@@ -192,8 +193,8 @@ pub(super) fn destroy(
     rt_pipelines: &SharedRayTracingPipelineTable,
     pipeline_handle: RayTracingPipelineHandle,
 ) {
-    if let Some(ps) = rt_pipelines.write().unwrap().entries.remove(&pipeline_handle) {
-        if let Some(ld) = devices.get(&ps.device_handle) {
+    if let Some(ps) = rt_pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
+        && let Some(ld) = devices.get(&ps.device_handle) {
             unsafe {
                 let _ = ld.synchronized_device_wait_idle();
                 ld.device.destroy_pipeline(ps.pipeline, None);
@@ -201,7 +202,6 @@ pub(super) fn destroy(
                 ld.device.free_memory(ps.sbt_memory, None);
             }
         }
-    }
 }
 
 pub(super) fn bind_pipeline(ld: &LogicalDevice, cmd: vk::CommandBuffer, ps: &RayTracingPipelineState) {

@@ -2,6 +2,7 @@
 //!
 //! Format conversions and helpers.
 
+use crate::sync::MutexExt;
 use super::types::LogicalDevice;
 use anyhow::{Context, Result};
 use std::sync::atomic::Ordering;
@@ -197,7 +198,7 @@ pub(super) fn execute_with_waits_and_signal_device(
     command_lists: &[Option<ID3D12CommandList>],
 ) -> Result<u64> {
     let queue_lock = Arc::clone(&logical_device.queue_lock);
-    let _guard = queue_lock.lock().unwrap();
+    let _guard = queue_lock.lock_unpoisoned();
     let api_log_on = super::api_log::enabled();
     let queue_id = if api_log_on {
         super::api_log::com_identity(&logical_device.command_queue)
@@ -244,7 +245,7 @@ pub(super) fn execute_preallocated_context_submit(
     queue_waits: &[(ID3D12Fence, u64)],
     tv: u64,
 ) -> Result<()> {
-    let _guard = queue_lock.lock().unwrap();
+    let _guard = queue_lock.lock_unpoisoned();
     if !queue_waits.is_empty() {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.dx12.queue_wait");
         for (fence, value) in queue_waits {
@@ -264,7 +265,7 @@ pub(super) fn execute_preallocated_context_submit(
 /// Run `f` while holding [`LogicalDevice::queue_lock`] (the queue is externally synchronized).
 pub(super) fn with_queue_lock<R>(logical_device: &LogicalDevice, f: impl FnOnce() -> R) -> R {
     let queue_lock = Arc::clone(&logical_device.queue_lock);
-    let _guard = queue_lock.lock().unwrap();
+    let _guard = queue_lock.lock_unpoisoned();
     f()
 }
 

@@ -1,5 +1,6 @@
 //! Compute pipeline and dispatch logic.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::super::shared;
 use super::staging;
 use super::submit_session::{VulkanSubmitScope, VulkanSubmitView};
@@ -59,11 +60,10 @@ fn buffer_stride_for_bindless_index(
 fn collect_slots_from_raw_bind(indices: &[u32], categories: &[Option<crate::types::ResourceCategory>]) -> Vec<SlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
-        if let Some(Some(cat)) = categories.get(i) {
-            if let Some(key) = slot_key_from_category(*cat, idx) {
+        if let Some(Some(cat)) = categories.get(i)
+            && let Some(key) = slot_key_from_category(*cat, idx) {
                 slots.push(key);
             }
-        }
     }
     slots
 }
@@ -77,8 +77,8 @@ fn collect_slot_keys_from_gpu_commands(
     let mut current_pipeline = None;
     let mut current_rt = None;
     let mut slots = Vec::new();
-    let compute_read = compute_pipelines.read().unwrap();
-    let rt_read = rt_pipelines.read().unwrap();
+    let compute_read = compute_pipelines.read_unpoisoned();
+    let rt_read = rt_pipelines.read_unpoisoned();
     for cmd in commands {
         match cmd {
             GpuCommand::SetPipeline(p) => {
@@ -94,11 +94,10 @@ fn collect_slot_keys_from_gpu_commands(
                     if let Some(p) = compute_read.entries.get(&h) {
                         slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
                     }
-                } else if let Some(h) = current_rt {
-                    if let Some(p) = rt_read.entries.get(&h) {
+                } else if let Some(h) = current_rt
+                    && let Some(p) = rt_read.entries.get(&h) {
                         slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
                     }
-                }
             }
             _ => {}
         }
@@ -117,10 +116,10 @@ fn collect_slot_keys_from_graph_commands(
     let mut current_compute_pipeline = None;
     let mut current_rt_pipeline = None;
     let mut current_render_pipeline = None;
-    let compute_read = compute_pipelines.read().unwrap();
-    let rt_read = rt_pipelines.read().unwrap();
-    let pipelines_read = pipelines.read().unwrap();
-    let buffers_read = buffers.read().unwrap();
+    let compute_read = compute_pipelines.read_unpoisoned();
+    let rt_read = rt_pipelines.read_unpoisoned();
+    let pipelines_read = pipelines.read_unpoisoned();
+    let buffers_read = buffers.read_unpoisoned();
     for gc in commands {
         match gc {
             GraphCommand::Compute(cmd) => match cmd {
@@ -137,11 +136,10 @@ fn collect_slot_keys_from_graph_commands(
                         if let Some(p) = compute_read.entries.get(&h) {
                             slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
                         }
-                    } else if let Some(h) = current_rt_pipeline {
-                        if let Some(p) = rt_read.entries.get(&h) {
+                    } else if let Some(h) = current_rt_pipeline
+                        && let Some(p) = rt_read.entries.get(&h) {
                             slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
                         }
-                    }
                 }
                 _ => {}
             },
@@ -161,11 +159,10 @@ fn collect_slot_keys_from_graph_commands(
                             }
                         }
                         RenderCommand::BindResourcesRaw { indices, .. } => {
-                            if let Some(h) = current_render_pipeline {
-                                if let Some(p) = pipelines_read.entries.get(&h) {
+                            if let Some(h) = current_render_pipeline
+                                && let Some(p) = pipelines_read.entries.get(&h) {
                                     slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
                                 }
-                            }
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
                             for h in handles {
@@ -304,8 +301,8 @@ fn record_resource_barriers(
     barriers: &[ResourceBarrier],
     on_graphics_queue: bool,
 ) {
-    let buffers = view.buffers.read().unwrap();
-    let textures = view.textures.read().unwrap();
+    let buffers = view.buffers.read_unpoisoned();
+    let textures = view.textures.read_unpoisoned();
     let mut buffer_barriers = Vec::new();
     let mut image_barriers = Vec::new();
     for barrier in barriers {
@@ -370,7 +367,7 @@ fn acquire_cmd_buffer(ld: &LogicalDevice, sc: &mut super::types::SubmissionConte
 }
 
 fn context_queue_target(scope: &VulkanSubmitScope<'_>) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
-    let sc = scope.sc.lock().unwrap();
+    let sc = scope.sc.lock_unpoisoned();
     (sc.queue, std::sync::Arc::clone(&sc.queue_lock))
 }
 
@@ -379,14 +376,12 @@ fn device_graphics_queue_target(ld: &LogicalDevice) -> (vk::Queue, std::sync::Ar
 }
 
 fn record_last_submitted(scope: &VulkanSubmitScope<'_>, route_device: bool, signal_value: u64) {
-    scope.sc.lock().unwrap().last_submitted_seq = signal_value;
-    if route_device {
-        if let Some(owner) = scope.device_owner {
-            if let Some(owner_arc) = scope.view.contexts.read().unwrap().get(&owner) {
-                owner_arc.lock().unwrap().last_submitted_seq = signal_value;
+    scope.sc.lock_unpoisoned().last_submitted_seq = signal_value;
+    if route_device
+        && let Some(owner) = scope.device_owner
+            && let Some(owner_arc) = scope.view.contexts.read_unpoisoned().get(&owner) {
+                owner_arc.lock_unpoisoned().last_submitted_seq = signal_value;
             }
-        }
-    }
 }
 
 fn build_submit_signal_infos(
@@ -394,7 +389,7 @@ fn build_submit_signal_infos(
     route_device: bool,
     signal_value: u64,
 ) -> Result<Vec<vk::SemaphoreSubmitInfo<'static>>> {
-    let submit_sem = scope.sc.lock().unwrap().timeline_semaphore;
+    let submit_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
     let mut infos = vec![
         vk::SemaphoreSubmitInfo::default()
             .semaphore(submit_sem)
@@ -490,7 +485,7 @@ unsafe fn create_vulkan_gpu_profile_pool(
     defer_present: bool,
     dispatch_count: usize,
     dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
-) -> Result<Option<VulkanGpuProfilePool>> {
+) -> Result<Option<VulkanGpuProfilePool>> { unsafe {
     if defer_present || !gpu_profiler::gpu_profile_enabled() || !ld.vk_timestamp_compute_and_graphics {
         return Ok(None);
     }
@@ -509,7 +504,7 @@ unsafe fn create_vulkan_gpu_profile_pool(
         period_ns: ld.vk_timestamp_period_ns,
         valid_bits: 64,
     }))
-}
+}}
 
 fn vulkan_decode_duration_ns(start: u64, end: u64, valid_bits: u32, period_ns: f32) -> u64 {
     let mask = if valid_bits >= 64 {
@@ -534,7 +529,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
     device: &ash::Device,
     signal_value: TimelineValue,
     profile: VulkanGpuProfilePool,
-) -> Result<()> {
+) -> Result<()> { unsafe {
     let mut raw = vec![0u64; profile.query_count as usize];
     if let Err(e) = device.get_query_pool_results(
         profile.pool,
@@ -567,7 +562,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
 
     device.destroy_query_pool(profile.pool, None);
     Ok(())
-}
+}}
 
 #[allow(clippy::too_many_arguments)]
 fn enqueue_vulkan_compute_with_housekeeping(
@@ -589,7 +584,7 @@ fn enqueue_vulkan_compute_with_housekeeping(
     let completed = scope.completed_timeline_value();
     super::pending_submit::vulkan_drain_context_deletion_up_to(ld, view.contexts, device_handle, &scope.sc, completed);
     {
-        let mut sc_guard = scope.sc.lock().unwrap();
+        let mut sc_guard = scope.sc.lock_unpoisoned();
         super::pending_submit::vulkan_drain_pending_gpu_profiles_up_to(ld, &mut sc_guard, completed);
     }
     super::pending_submit::enqueue_vulkan_submit(
@@ -605,7 +600,7 @@ fn enqueue_vulkan_compute_with_housekeeping(
         sync,
     )?;
     if let Some(prof) = gpu_profile {
-        scope.sc.lock().unwrap().pending_gpu_profiles.push((signal_value, prof));
+        scope.sc.lock_unpoisoned().pending_gpu_profiles.push((signal_value, prof));
     }
     super::pending_submit::vulkan_finish_staging_after_enqueue(
         &scope.sc,
@@ -628,7 +623,7 @@ fn enqueue_vulkan_compute_with_housekeeping(
 /// shutdown.
 fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
     let signaled: Vec<u64> = {
-        let pool = view.compute_fence_pool.lock().unwrap();
+        let pool = view.compute_fence_pool.lock_unpoisoned();
         pool.iter()
             .filter_map(|(token, (device_handle, fence, _))| {
                 let logical_device = view.devices.get(device_handle)?;
@@ -638,10 +633,10 @@ fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
             .collect()
     };
 
-    let mut pool = view.compute_fence_pool.lock().unwrap();
+    let mut pool = view.compute_fence_pool.lock_unpoisoned();
     for token in signaled {
-        if let Some((device_handle, fence, cmd_buf)) = pool.remove(&token) {
-            if let Some(logical_device) = view.devices.get(&device_handle) {
+        if let Some((device_handle, fence, cmd_buf)) = pool.remove(&token)
+            && let Some(logical_device) = view.devices.get(&device_handle) {
                 if let Some(cb) = cmd_buf {
                     logical_device.free_device_cmd_buffers_now(&[cb]);
                 }
@@ -649,7 +644,6 @@ fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
                     logical_device.device.destroy_fence(fence, None);
                 }
             }
-        }
     }
 }
 
@@ -691,9 +685,9 @@ pub(super) fn create(
     }
     .map_err(|(_, e)| anyhow::anyhow!("Failed to create compute pipeline: {:?}", e))?;
 
-    let handle = compute_pipelines.write().unwrap().alloc_handle();
+    let handle = compute_pipelines.write_unpoisoned().alloc_handle();
 
-    compute_pipelines.write().unwrap().entries.insert(
+    compute_pipelines.write_unpoisoned().entries.insert(
         handle,
         ComputePipelineState {
             device_handle,
@@ -717,8 +711,8 @@ pub(super) fn destroy(
     compute_pipelines: &SharedComputePipelineTable,
     pipeline_handle: ComputePipelineHandle,
 ) {
-    if let Some(pipeline) = compute_pipelines.write().unwrap().entries.remove(&pipeline_handle) {
-        if let Some(logical_device) = devices.get(&pipeline.device_handle) {
+    if let Some(pipeline) = compute_pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
+        && let Some(logical_device) = devices.get(&pipeline.device_handle) {
             unsafe {
                 let _ = logical_device.synchronized_device_wait_idle();
                 logical_device.device.destroy_pipeline(pipeline.pipeline, None);
@@ -727,7 +721,6 @@ pub(super) fn destroy(
                 }
             }
         }
-    }
 }
 
 /// Submit compute commands without blocking. Returns a fence token for polling/waiting.
@@ -761,7 +754,7 @@ pub(super) fn submit_with_scope(
 
         if has_write_buffer {
             {
-                scope.sc.lock().unwrap().staging_belt.reclaim(
+                scope.sc.lock_unpoisoned().staging_belt.reclaim(
                     view.compute_fence_pool,
                     view.devices,
                     completed_timeline,
@@ -793,7 +786,7 @@ pub(super) fn submit_with_scope(
             } = command
             {
                 let (host_mapped, is_storage, buf_device, buf_memory) = {
-                    let buffers_read = view.buffers.read().unwrap();
+                    let buffers_read = view.buffers.read_unpoisoned();
                     let buf = buffers_read
                         .entries
                         .get(buf_handle)
@@ -816,7 +809,7 @@ pub(super) fn submit_with_scope(
                     }
                 } else {
                     let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
-                    let mut sc = scope.sc.lock().unwrap();
+                    let mut sc = scope.sc.lock_unpoisoned();
                     let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
                     belt_slices.push((stg_buf, stg_off));
                 }
@@ -830,7 +823,7 @@ pub(super) fn submit_with_scope(
         register_submit_timeline(ld, signal_value, false, ctx);
         let (queue, queue_lock) = context_queue_target(scope);
         let signal_infos = build_submit_signal_infos(scope, false, signal_value)?;
-        let timeline_sem = scope.sc.lock().unwrap().timeline_semaphore;
+        let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
         record_last_submitted(scope, false, signal_value);
         enqueue_vulkan_compute_with_housekeeping(
             scope,
@@ -861,7 +854,7 @@ pub(super) fn submit_with_scope(
                 width,
                 height,
             } => {
-                let mut sc_guard = scope.sc.lock().unwrap();
+                let mut sc_guard = scope.sc.lock_unpoisoned();
                 let pool = &mut sc_guard.texture_staging_pool;
                 texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
                     view.instance,
@@ -884,7 +877,7 @@ pub(super) fn submit_with_scope(
                 height,
                 data,
             } => {
-                let mut sc_guard = scope.sc.lock().unwrap();
+                let mut sc_guard = scope.sc.lock_unpoisoned();
                 let pool = &mut sc_guard.texture_staging_pool;
                 texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
                     view.instance,
@@ -918,7 +911,7 @@ pub(super) fn submit_with_scope(
                     *width,
                     *height,
                 )?;
-                let mut sc_guard = scope.sc.lock().unwrap();
+                let mut sc_guard = scope.sc.lock_unpoisoned();
                 texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
                     view.instance,
                     view.devices,
@@ -944,7 +937,7 @@ pub(super) fn submit_with_scope(
 
     let cmd = {
         let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
-        let mut sc = scope.sc.lock().unwrap();
+        let mut sc = scope.sc.lock_unpoisoned();
         let cb = acquire_cmd_buffer(ld, &mut sc)?;
         let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
@@ -1016,7 +1009,7 @@ pub(super) fn submit_with_scope(
                 }
                 GpuCommand::SetPipeline(handle) => {
                     let _tz = tracy_zone!("vk.set_pipeline");
-                    if let Some(pipeline_state) = compute_pipelines.read().unwrap().entries.get(handle) {
+                    if let Some(pipeline_state) = compute_pipelines.read_unpoisoned().entries.get(handle) {
                         unsafe {
                             logical_device.device.cmd_bind_pipeline(
                                 cmd,
@@ -1033,7 +1026,7 @@ pub(super) fn submit_with_scope(
                     user: raw_user,
                     frame_table_base,
                 } => {
-                    let pipelines_read = compute_pipelines.read().unwrap();
+                    let pipelines_read = compute_pipelines.read_unpoisoned();
                     if let Some(pipeline) = current_pipeline.and_then(|h| pipelines_read.entries.get(&h)) {
                         crate::backend::with_layout_validation(view.validation, || {
                             crate::backend::validate_raw_binding_strides(
@@ -1042,7 +1035,7 @@ pub(super) fn submit_with_scope(
                                 &pipeline.binding_element_strides,
                                 |idx, cat| {
                                     buffer_stride_for_bindless_index(
-                                        &buffers.read().unwrap().entries,
+                                        &buffers.read_unpoisoned().entries,
                                         device_handle,
                                         idx,
                                         cat,
@@ -1068,7 +1061,7 @@ pub(super) fn submit_with_scope(
                             );
                         }
                     } else if let Some(h) = current_rt {
-                        let rt_read = view.rt_pipelines.read().unwrap();
+                        let rt_read = view.rt_pipelines.read_unpoisoned();
                         if let Some(pipeline) = rt_read.entries.get(&h) {
                             crate::backend::with_layout_validation(view.validation, || {
                                 crate::backend::validate_raw_binding_strides(
@@ -1077,7 +1070,7 @@ pub(super) fn submit_with_scope(
                                     &pipeline.binding_element_strides,
                                     |idx, cat| {
                                         buffer_stride_for_bindless_index(
-                                            &buffers.read().unwrap().entries,
+                                            &buffers.read_unpoisoned().entries,
                                             device_handle,
                                             idx,
                                             cat,
@@ -1145,7 +1138,7 @@ pub(super) fn submit_with_scope(
                     let _tz = tracy_zone!("vk.dispatch_batch");
                     let push_size = std::mem::size_of::<crate::backend::shared::PushLayout>();
                     let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
-                    let pipelines_read = compute_pipelines.read().unwrap();
+                    let pipelines_read = compute_pipelines.read_unpoisoned();
                     let pipeline_layout = current_pipeline
                         .and_then(|h| pipelines_read.entries.get(&h))
                         .map(|p| p.layout);
@@ -1239,7 +1232,7 @@ pub(super) fn submit_with_scope(
                 GpuCommand::SetRayTracingPipeline(handle) => {
                     current_pipeline = None;
                     current_rt = Some(*handle);
-                    let rt_read = view.rt_pipelines.read().unwrap();
+                    let rt_read = view.rt_pipelines.read_unpoisoned();
                     if let Some(ps) = rt_read.entries.get(handle) {
                         super::rt_pipeline::bind_pipeline(logical_device, cmd, ps);
                     }
@@ -1247,12 +1240,11 @@ pub(super) fn submit_with_scope(
                 GpuCommand::TraceRays {
                     width, height, depth, ..
                 } => {
-                    let rt_read = view.rt_pipelines.read().unwrap();
-                    if let Some(h) = current_rt {
-                        if let Some(ps) = rt_read.entries.get(&h) {
+                    let rt_read = view.rt_pipelines.read_unpoisoned();
+                    if let Some(h) = current_rt
+                        && let Some(ps) = rt_read.entries.get(&h) {
                             super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
                         }
-                    }
                 }
                 GpuCommand::ResourceBarrier(barriers) => {
                     let _tz = tracy_zone!("vk.resource_barrier");
@@ -1261,7 +1253,7 @@ pub(super) fn submit_with_scope(
                 GpuCommand::ClearBuffer { buffer, offset, size } => {
                     let _tz = tracy_zone!("vk.clear_buffer");
                     let (vk_buf, buf_size) = {
-                        let buffers_guard = buffers.read().unwrap();
+                        let buffers_guard = buffers.read_unpoisoned();
                         let bs = buffers_guard
                             .entries
                             .get(buffer)
@@ -1297,7 +1289,7 @@ pub(super) fn submit_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.write_buffer");
                     let (is_storage, host_mapped, vk_buf) = {
-                        let buffers_guard = buffers.read().unwrap();
+                        let buffers_guard = buffers.read_unpoisoned();
                         let bs = buffers_guard
                             .entries
                             .get(buf_handle)
@@ -1343,7 +1335,7 @@ pub(super) fn submit_with_scope(
                 GpuCommand::CopyTexture { src, dst } => {
                     let _tz = tracy_zone!("vk.copy_texture");
                     let (src_image, width, height, dst_image) = {
-                        let textures_read = view.textures.read().unwrap();
+                        let textures_read = view.textures.read_unpoisoned();
                         let ts = textures_read
                             .entries
                             .get(src)
@@ -1420,7 +1412,7 @@ pub(super) fn submit_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.copy_texture_region");
                     let (src_image, dst_image) = {
-                        let textures_read = view.textures.read().unwrap();
+                        let textures_read = view.textures.read_unpoisoned();
                         let ts = textures_read
                             .entries
                             .get(src)
@@ -1502,7 +1494,7 @@ pub(super) fn submit_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.copy_buffer");
                     let (src_buf, dst_buf) = {
-                        let buffers_read = view.buffers.read().unwrap();
+                        let buffers_read = view.buffers.read_unpoisoned();
                         let src_state = buffers_read.entries.get(src).context("CopyBuffer: invalid src")?;
                         let dst_state = buffers_read.entries.get(dst).context("CopyBuffer: invalid dst")?;
                         if src_offset.saturating_add(*size) > src_state.size
@@ -1537,7 +1529,7 @@ pub(super) fn submit_with_scope(
                 GpuCommand::CopyTextureToReadback { src, dst, layout } => {
                     let _tz = tracy_zone!("vk.copy_texture_to_readback");
                     let staging_buffer = {
-                        let buffers_read = view.buffers.read().unwrap();
+                        let buffers_read = view.buffers.read_unpoisoned();
                         buffers_read
                             .entries
                             .get(dst)
@@ -1556,12 +1548,12 @@ pub(super) fn submit_with_scope(
                 GpuCommand::CopyRenderTarget { src, dst } => {
                     let _tz = tracy_zone!("vk.copy_render_target");
                     let (src_image, width, height, dst_image) = {
-                        let render_targets_read = view.render_targets.read().unwrap();
+                        let render_targets_read = view.render_targets.read_unpoisoned();
                         let rt = render_targets_read
                             .entries
                             .get(src)
                             .context("CopyRenderTarget: src render target not found")?;
-                        let textures_read = view.textures.read().unwrap();
+                        let textures_read = view.textures.read_unpoisoned();
                         let dst_image = textures_read
                             .entries
                             .get(dst)
@@ -1646,7 +1638,7 @@ pub(super) fn submit_with_scope(
         }
 
         if let Err(e) = unsafe { logical_device.device.end_command_buffer(cmd) } {
-            let mut sc = scope.sc.lock().unwrap();
+            let mut sc = scope.sc.lock_unpoisoned();
             sc.free_cmd_buffers.push(cmd);
             return Err(anyhow::anyhow!("Failed to end command buffer: {:?}", e));
         }
@@ -1672,13 +1664,13 @@ pub(super) fn submit_with_scope(
 
     let (queue, queue_lock) = context_queue_target(scope);
     let signal_infos = build_submit_signal_infos(scope, false, signal_value)?;
-    let timeline_sem = scope.sc.lock().unwrap().timeline_semaphore;
+    let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
 
     row_guard.commit(signal_value);
     record_last_submitted(scope, false, signal_value);
     super::accel::queue_uploads(scope, signal_value, accel_uploads);
     {
-        let mut sc = scope.sc.lock().unwrap();
+        let mut sc = scope.sc.lock_unpoisoned();
         sc.timeline_cmd_buffers.entry(signal_value).or_default().push(cmd);
     }
 
@@ -1787,7 +1779,7 @@ pub(super) fn submit_graph_with_scope(
 
         {
             {
-                scope.sc.lock().unwrap().staging_belt.reclaim(
+                scope.sc.lock_unpoisoned().staging_belt.reclaim(
                     view.compute_fence_pool,
                     view.devices,
                     completed_timeline,
@@ -1821,7 +1813,7 @@ pub(super) fn submit_graph_with_scope(
                         data,
                     } => {
                         let (host_mapped, is_storage, buf_device, buf_memory) = {
-                            let buffers_read = view.buffers.read().unwrap();
+                            let buffers_read = view.buffers.read_unpoisoned();
                             let buf = buffers_read
                                 .entries
                                 .get(buf_handle)
@@ -1844,7 +1836,7 @@ pub(super) fn submit_graph_with_scope(
                             }
                         } else {
                             let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
-                            let mut sc = scope.sc.lock().unwrap();
+                            let mut sc = scope.sc.lock_unpoisoned();
                             let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
                             belt_slices.push((stg_buf, stg_off));
                         }
@@ -1855,7 +1847,7 @@ pub(super) fn submit_graph_with_scope(
                         width,
                         height,
                     } => {
-                        let mut sc_guard = scope.sc.lock().unwrap();
+                        let mut sc_guard = scope.sc.lock_unpoisoned();
                         let pool = &mut sc_guard.texture_staging_pool;
                         texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
                             view.instance,
@@ -1878,7 +1870,7 @@ pub(super) fn submit_graph_with_scope(
                         height,
                         data,
                     } => {
-                        let mut sc_guard = scope.sc.lock().unwrap();
+                        let mut sc_guard = scope.sc.lock_unpoisoned();
                         let pool = &mut sc_guard.texture_staging_pool;
                         texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
                             view.instance,
@@ -1912,7 +1904,7 @@ pub(super) fn submit_graph_with_scope(
                             *width,
                             *height,
                         )?;
-                        let mut sc_guard = scope.sc.lock().unwrap();
+                        let mut sc_guard = scope.sc.lock_unpoisoned();
                         texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
                             view.instance,
                             view.devices,
@@ -1943,7 +1935,7 @@ pub(super) fn submit_graph_with_scope(
             }
             cb
         } else {
-            let mut sc = scope.sc.lock().unwrap();
+            let mut sc = scope.sc.lock_unpoisoned();
             let cb = acquire_cmd_buffer(ld, &mut sc)?;
             if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
                 sc.free_cmd_buffers.push(cb);
@@ -2025,7 +2017,7 @@ pub(super) fn submit_graph_with_scope(
                 }
                 GpuCommand::SetPipeline(handle) => {
                     let _tz = tracy_zone!("vk.set_pipeline");
-                    if let Some(pipeline_state) = compute_pipelines.read().unwrap().entries.get(handle) {
+                    if let Some(pipeline_state) = compute_pipelines.read_unpoisoned().entries.get(handle) {
                         unsafe {
                             logical_device.device.cmd_bind_pipeline(
                                 cmd,
@@ -2042,7 +2034,7 @@ pub(super) fn submit_graph_with_scope(
                     user: raw_user,
                     frame_table_base,
                 } => {
-                    let pipelines_read = compute_pipelines.read().unwrap();
+                    let pipelines_read = compute_pipelines.read_unpoisoned();
                     if let Some(pipeline) = current_compute_pipeline.and_then(|p| pipelines_read.entries.get(&p)) {
                         crate::backend::with_layout_validation(view.validation, || {
                             crate::backend::validate_raw_binding_strides(
@@ -2051,7 +2043,7 @@ pub(super) fn submit_graph_with_scope(
                                 &pipeline.binding_element_strides,
                                 |idx, cat| {
                                     buffer_stride_for_bindless_index(
-                                        &buffers.read().unwrap().entries,
+                                        &buffers.read_unpoisoned().entries,
                                         device_handle,
                                         idx,
                                         cat,
@@ -2077,7 +2069,7 @@ pub(super) fn submit_graph_with_scope(
                             );
                         }
                     } else if let Some(h) = current_rt {
-                        let rt_read = view.rt_pipelines.read().unwrap();
+                        let rt_read = view.rt_pipelines.read_unpoisoned();
                         if let Some(pipeline) = rt_read.entries.get(&h) {
                             let mut layout = PushLayout::default();
                             shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
@@ -2138,7 +2130,7 @@ pub(super) fn submit_graph_with_scope(
                     let _tz = tracy_zone!("vk.dispatch_batch");
                     let push_size = std::mem::size_of::<crate::backend::shared::PushLayout>();
                     let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
-                    let pipelines_read = compute_pipelines.read().unwrap();
+                    let pipelines_read = compute_pipelines.read_unpoisoned();
                     let pipeline_layout = current_compute_pipeline
                         .and_then(|h| pipelines_read.entries.get(&h))
                         .map(|p| p.layout);
@@ -2232,7 +2224,7 @@ pub(super) fn submit_graph_with_scope(
                 GpuCommand::SetRayTracingPipeline(handle) => {
                     current_compute_pipeline = None;
                     current_rt = Some(*handle);
-                    let rt_read = view.rt_pipelines.read().unwrap();
+                    let rt_read = view.rt_pipelines.read_unpoisoned();
                     if let Some(ps) = rt_read.entries.get(handle) {
                         super::rt_pipeline::bind_pipeline(logical_device, cmd, ps);
                     }
@@ -2240,12 +2232,11 @@ pub(super) fn submit_graph_with_scope(
                 GpuCommand::TraceRays {
                     width, height, depth, ..
                 } => {
-                    let rt_read = view.rt_pipelines.read().unwrap();
-                    if let Some(h) = current_rt {
-                        if let Some(ps) = rt_read.entries.get(&h) {
+                    let rt_read = view.rt_pipelines.read_unpoisoned();
+                    if let Some(h) = current_rt
+                        && let Some(ps) = rt_read.entries.get(&h) {
                             super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
                         }
-                    }
                 }
                 GpuCommand::ResourceBarrier(barriers) => {
                     let _tz = tracy_zone!("vk.resource_barrier");
@@ -2254,7 +2245,7 @@ pub(super) fn submit_graph_with_scope(
                 GpuCommand::ClearBuffer { buffer, offset, size } => {
                     let _tz = tracy_zone!("vk.clear_buffer");
                     let (vk_buf, buf_size) = {
-                        let buffers_guard = buffers.read().unwrap();
+                        let buffers_guard = buffers.read_unpoisoned();
                         let bs = buffers_guard
                             .entries
                             .get(buffer)
@@ -2289,7 +2280,7 @@ pub(super) fn submit_graph_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.write_buffer");
                     let (is_storage, host_mapped, vk_buf) = {
-                        let buffers_guard = buffers.read().unwrap();
+                        let buffers_guard = buffers.read_unpoisoned();
                         let bs = buffers_guard
                             .entries
                             .get(buf_handle)
@@ -2334,7 +2325,7 @@ pub(super) fn submit_graph_with_scope(
                 GpuCommand::CopyTexture { src, dst } => {
                     let _tz = tracy_zone!("vk.copy_texture");
                     let (src_image, width, height, dst_image) = {
-                        let textures_read = view.textures.read().unwrap();
+                        let textures_read = view.textures.read_unpoisoned();
                         let ts = textures_read
                             .entries
                             .get(src)
@@ -2408,7 +2399,7 @@ pub(super) fn submit_graph_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.copy_texture_region");
                     let (src_image, dst_image) = {
-                        let textures_read = view.textures.read().unwrap();
+                        let textures_read = view.textures.read_unpoisoned();
                         let ts = textures_read
                             .entries
                             .get(src)
@@ -2487,7 +2478,7 @@ pub(super) fn submit_graph_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.copy_buffer");
                     let (src_buf, dst_buf) = {
-                        let buffers_read = view.buffers.read().unwrap();
+                        let buffers_read = view.buffers.read_unpoisoned();
                         let src_state = buffers_read.entries.get(src).context("CopyBuffer: invalid src")?;
                         let dst_state = buffers_read.entries.get(dst).context("CopyBuffer: invalid dst")?;
                         if src_offset.saturating_add(*size) > src_state.size
@@ -2522,7 +2513,7 @@ pub(super) fn submit_graph_with_scope(
                 GpuCommand::CopyTextureToReadback { src, dst, layout } => {
                     let _tz = tracy_zone!("vk.copy_texture_to_readback");
                     let staging_buffer = {
-                        let buffers_read = view.buffers.read().unwrap();
+                        let buffers_read = view.buffers.read_unpoisoned();
                         buffers_read
                             .entries
                             .get(dst)
@@ -2541,12 +2532,12 @@ pub(super) fn submit_graph_with_scope(
                 GpuCommand::CopyRenderTarget { src, dst } => {
                     let _tz = tracy_zone!("vk.copy_render_target");
                     let (src_image, width, height, dst_image) = {
-                        let render_targets_read = view.render_targets.read().unwrap();
+                        let render_targets_read = view.render_targets.read_unpoisoned();
                         let rt = render_targets_read
                             .entries
                             .get(src)
                             .context("CopyRenderTarget: src render target not found")?;
-                        let textures_read = view.textures.read().unwrap();
+                        let textures_read = view.textures.read_unpoisoned();
                         let dst_image = textures_read
                             .entries
                             .get(dst)
@@ -2678,8 +2669,8 @@ pub(super) fn submit_graph_with_scope(
                     &lowered,
                     cmd,
                     |cb, cmds, ld, cur_pipe| {
-                        let pipelines_read = view.pipelines.read().unwrap();
-                        let buffers_read = view.buffers.read().unwrap();
+                        let pipelines_read = view.pipelines.read_unpoisoned();
+                        let buffers_read = view.buffers.read_unpoisoned();
                         super::render_commands::record(
                             cb,
                             cmds,
@@ -2734,7 +2725,7 @@ pub(super) fn submit_graph_with_scope(
         if route_device {
             logical_device.recycle_device_cmd_buffer(cmd);
         } else {
-            let mut sc = scope.sc.lock().unwrap();
+            let mut sc = scope.sc.lock_unpoisoned();
             sc.free_cmd_buffers.push(cmd);
         }
         return Err(anyhow::anyhow!("Failed to end command buffer: {:?}", e));
@@ -2756,7 +2747,7 @@ pub(super) fn submit_graph_with_scope(
     };
 
     let signal_value = {
-        let _queue_guard = queue_lock.lock().unwrap();
+        let _queue_guard = queue_lock.lock_unpoisoned();
         if route_device {
             super::context::reserve_device_owner_timeline_locked(submit_device)
         } else {
@@ -2771,13 +2762,13 @@ pub(super) fn submit_graph_with_scope(
         .unwrap()
         .record_slot_usage(ctx, signal_value, used_slots.iter().copied());
     let signal_infos = build_submit_signal_infos(scope, route_device, signal_value)?;
-    let timeline_sem = scope.sc.lock().unwrap().timeline_semaphore;
+    let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
 
     row_guard.commit(signal_value);
     record_last_submitted(scope, route_device, signal_value);
     super::accel::queue_uploads(scope, signal_value, accel_uploads);
     {
-        let mut sc = scope.sc.lock().unwrap();
+        let mut sc = scope.sc.lock_unpoisoned();
         if route_device {
             sc.graphics_timeline_cmd_buffers
                 .entry(signal_value)
@@ -2816,12 +2807,12 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
     max_completed_value: u64,
 ) {
     let (device, _ctx_pool, ctx_keys, gfx_keys): (DeviceHandle, vk::CommandPool, Vec<u64>, Vec<u64>) = {
-        let contexts = view.contexts.read().unwrap();
+        let contexts = view.contexts.read_unpoisoned();
         let sc_arc = match contexts.get(&ctx) {
             Some(s) => s,
             None => return,
         };
-        let sc = sc_arc.lock().unwrap();
+        let sc = sc_arc.lock_unpoisoned();
         if sc.timeline_cmd_buffers.is_empty() && sc.graphics_timeline_cmd_buffers.is_empty() {
             return;
         }
@@ -2840,9 +2831,9 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
         (sc.device, sc.command_pool, ctx_keys, gfx_keys)
     };
     let (ctx_cbs, gfx_cbs): (Vec<vk::CommandBuffer>, Vec<vk::CommandBuffer>) = {
-        let contexts = view.contexts.read().unwrap();
+        let contexts = view.contexts.read_unpoisoned();
         let sc_arc = contexts.get(&ctx).expect("context");
-        let mut sc = sc_arc.lock().unwrap();
+        let mut sc = sc_arc.lock_unpoisoned();
         let mut ctx_cbs = Vec::new();
         let mut gfx_cbs = Vec::new();
         for k in &ctx_keys {
@@ -2858,11 +2849,10 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
         (ctx_cbs, gfx_cbs)
     };
     if let Some(ld) = view.devices.get(&device) {
-        if !ctx_cbs.is_empty() {
-            if let Some(sc_arc) = view.contexts.read().unwrap().get(&ctx) {
-                sc_arc.lock().unwrap().free_cmd_buffers.extend(ctx_cbs);
+        if !ctx_cbs.is_empty()
+            && let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx) {
+                sc_arc.lock_unpoisoned().free_cmd_buffers.extend(ctx_cbs);
             }
-        }
         if !gfx_cbs.is_empty() {
             ld.recycle_device_cmd_buffers(&gfx_cbs);
         }

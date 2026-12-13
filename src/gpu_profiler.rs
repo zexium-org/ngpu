@@ -8,6 +8,7 @@
 //! `--no-default-features`.
 #![allow(dead_code)]
 
+use crate::sync::MutexExt;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -143,7 +144,7 @@ fn chrome_record_complete(backend: &str, timeline: u64, dispatch_label: Option<&
         escape_json_str(&tid),
         timeline
     );
-    let mut trace = CHROME_TRACE.lock().unwrap();
+    let mut trace = CHROME_TRACE.lock_unpoisoned();
     if let Err(e) = append_chrome_event(&mut trace, &path, &event) {
         tracing::warn!("NGPU_GPU_PROFILE chrome export failed: {e}");
     }

@@ -1,5 +1,6 @@
 //! Compute pipeline management.
 
+use crate::sync::MutexExt;
 use crate::backend::{ComputePipelineHandle, GpuBackend};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
@@ -102,7 +103,7 @@ impl ComputePipeline {
             }
         };
 
-        let mut backend = device.inner.backend.lock().unwrap();
+        let mut backend = device.inner.backend.lock_unpoisoned();
         if let Some((bytecode, reflection)) = seeded {
             backend.seed_compute_stage(compute_shader.handle, &bytecode, reflection)?;
         }
@@ -146,7 +147,7 @@ fn compile_compute_stage_unlocked(
     shader: &ShaderModule,
 ) -> Result<Option<(Vec<u8>, crate::slang::ShaderReflection)>> {
     let target = {
-        let backend = device.inner.backend.lock().unwrap();
+        let backend = device.inner.backend.lock_unpoisoned();
         backend.compute_shader_target()
     };
     let Some(target) = target else {

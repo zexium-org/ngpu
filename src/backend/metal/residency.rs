@@ -15,6 +15,7 @@
 //!   immutable `Arc<ResidencyLists>` locally so steady-state submissions across multiple
 //!   contexts never contend on a shared lock or shared atomic counter.
 
+use crate::sync::MutexExt;
 use super::super::{AccelerationStructureHandle, BufferHandle, DeviceHandle, TextureHandle};
 use super::types::{AccelState, BufferState, TextureState};
 use crate::observer::{ObservableTable, RefCountedSet, Signal, Subscription, TableEvent};
@@ -150,7 +151,7 @@ impl DeviceResidencyCore {
     }
 
     fn on_buffer_event(&self, event: TableEvent<'_, BufferHandle, BufferState>) {
-        let mut guard = self.sets.lock().unwrap();
+        let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
             TableEvent::Inserted { value, .. } => buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.insert(ptr)),
             TableEvent::Removed { value, .. } => buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.remove(ptr)),
@@ -162,7 +163,7 @@ impl DeviceResidencyCore {
     }
 
     fn on_texture_event(&self, event: TableEvent<'_, TextureHandle, TextureState>) {
-        let mut guard = self.sets.lock().unwrap();
+        let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
             TableEvent::Inserted { value, .. } => {
                 let (tier, ptr) = texture_tier_and_ptr(value);
@@ -188,7 +189,7 @@ impl DeviceResidencyCore {
     }
 
     fn on_accel_event(&self, event: TableEvent<'_, AccelerationStructureHandle, AccelState>) {
-        let mut guard = self.sets.lock().unwrap();
+        let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
             TableEvent::Inserted { value, .. } => guard.accel.insert(accel_resource_ptr(value)),
             TableEvent::Removed { value, .. } => guard.accel.remove(accel_resource_ptr(value)),
@@ -229,7 +230,7 @@ impl DeviceResidency {
     /// Return the current immutable residency lists for this device, materializing at most once
     /// after a batch of mutations.
     pub(super) fn snapshot(&self) -> Arc<ResidencyLists> {
-        self.core.sets.lock().unwrap().snapshot()
+        self.core.sets.lock_unpoisoned().snapshot()
     }
 
     fn changed(&self) -> &Signal<()> {

@@ -1,5 +1,6 @@
 //! Vulkan frame-table buffers and prologue (staging upload + device-local copy).
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::BufferHandle;
 use super::types::{
     self, BufferState, LogicalDevice, SharedBufferTable, SharedContextFrameTable, SharedContextMap,
@@ -118,7 +119,7 @@ pub(crate) fn init_context(
         last_token_for_row: std::array::from_fn(|_| AtomicU64::new(0)),
     });
 
-    let buffers = state.buffers.read().unwrap();
+    let buffers = state.buffers.read_unpoisoned();
     if let Err(e) = bind_to_bindless_heap(ld, &ft, &buffers.entries) {
         destroy_context(state, ld, &ft);
         return Err(e);
@@ -138,7 +139,7 @@ pub(crate) fn ensure_legacy_frame_table(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
-    let mut guard = ld.legacy_frame_table.lock().unwrap();
+    let mut guard = ld.legacy_frame_table.lock_unpoisoned();
     if let Some(ft) = guard.as_ref() {
         return Ok(std::sync::Arc::clone(ft));
     }
@@ -213,7 +214,7 @@ pub(crate) fn destroy_context_resources(
         ld.device.destroy_buffer(ft.staging, None);
         ld.device.free_memory(ft.staging_memory, None);
     }
-    let mut buffers_write = buffers.write().unwrap();
+    let mut buffers_write = buffers.write_unpoisoned();
     for handle in [ft.selector, ft.device_table] {
         if let Some(entry) = buffers_write.entries.remove(&handle) {
             unsafe {
@@ -223,14 +224,14 @@ pub(crate) fn destroy_context_resources(
         }
     }
     drop(buffers_write);
-    let mut registry = ld.descriptors.lock().unwrap();
+    let mut registry = ld.descriptors.lock_unpoisoned();
     registry.reclaim_buffer_slots(ft.selector);
     registry.reclaim_buffer_slots(ft.device_table);
 }
 
 /// Roll back buffer registry entries when [`init_context`] fails mid-flight.
 fn release_registered_buffers(state: &VulkanState, ld: &LogicalDevice, handles: &[BufferHandle]) {
-    let mut buffers = state.buffers.write().unwrap();
+    let mut buffers = state.buffers.write_unpoisoned();
     for &handle in handles {
         if let Some(entry) = buffers.entries.remove(&handle) {
             unsafe {
@@ -240,7 +241,7 @@ fn release_registered_buffers(state: &VulkanState, ld: &LogicalDevice, handles: 
         }
     }
     drop(buffers);
-    let mut registry = ld.descriptors.lock().unwrap();
+    let mut registry = ld.descriptors.lock_unpoisoned();
     for &handle in handles {
         registry.reclaim_buffer_slots(handle);
     }
@@ -327,14 +328,14 @@ fn create_scattered_u32_buffer_registered(
 
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("frame table buffer bind_buffer_memory")?;
 
-    let handle = state.buffers.write().unwrap().alloc_handle();
+    let handle = state.buffers.write_unpoisoned().alloc_handle();
     let bindless_slot = ld
         .descriptors
         .lock()
         .unwrap()
         .resource_registry
         .register_buffer(handle, true);
-    state.buffers.write().unwrap().entries.insert(
+    state.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -416,7 +417,7 @@ fn record_table_copies(
         copy_selector,
         on_graphics_queue,
     } = params;
-    let buffers_read = buffers.read().unwrap();
+    let buffers_read = buffers.read_unpoisoned();
     let device_table = buffers_read.entries.get(&ft.device_table).context("device table")?;
     let selector_state = buffers_read.entries.get(&ft.selector).context("selector")?;
     let row_bytes = (FRAME_TABLE_ROW_STRIDE as u64) * 4;
@@ -548,7 +549,7 @@ fn reserve_row_legacy(ft: &ContextFrameTable, row: u32, ld: &LogicalDevice) -> R
             continue;
         }
         if prev > 0 {
-            let _guard = ld.queue_lock.lock().unwrap();
+            let _guard = ld.queue_lock.lock_unpoisoned();
             unsafe { ld.device.queue_wait_idle(ld.queue) }.context("frame table legacy row wait")?;
         }
         match ft.last_token_for_row[row as usize].compare_exchange(
@@ -589,11 +590,11 @@ fn write_staging_for_submission(
     let sub = ft.submission_counter.fetch_add(1, Ordering::Relaxed);
     let row = sub % FRAME_TABLE_ROWS;
     let (device, semaphore) = {
-        let contexts_read = contexts.read().unwrap();
+        let contexts_read = contexts.read_unpoisoned();
         let sc_arc = contexts_read
             .get(&ctx)
             .with_context(|| format!("frame table staging: invalid context {ctx}"))?;
-        let sc = sc_arc.lock().unwrap();
+        let sc = sc_arc.lock_unpoisoned();
         (ld.device.clone(), sc.timeline_semaphore)
     };
     reserve_row_with_backpressure(ft, row, &device, semaphore)?;
@@ -738,7 +739,7 @@ pub(crate) fn prepare_render_commands(
                     .get(&h)
                     .map(|p| (p.binding_element_strides.clone(), p.shader_debug_name.clone()))
             },
-            |h| buffers.read().unwrap().entries.get(&h).and_then(|b| b.element_stride),
+            |h| buffers.read_unpoisoned().entries.get(&h).and_then(|b| b.element_stride),
         )
     })?;
 

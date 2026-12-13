@@ -1,5 +1,6 @@
 //! Buffer management logic.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::tiles;
 use super::types::{BufferState, Dx12State};
@@ -255,7 +256,7 @@ fn rewrite_root_buffer_descriptors(
 
 fn patch_buffer_views_after_parent_resize(state: &mut Dx12State, parent_handle: BufferHandle) -> Result<()> {
     let new_resource = {
-        let buffers_read = state.buffers.read().unwrap();
+        let buffers_read = state.buffers.read_unpoisoned();
         buffers_read
             .entries
             .get(&parent_handle)
@@ -276,7 +277,7 @@ fn patch_buffer_views_after_parent_resize(state: &mut Dx12State, parent_handle: 
 
     for vh in view_handles {
         let (device_handle, stride, byte_off, view_size, uav_off, srv_off) = {
-            let buffers_read = state.buffers.read().unwrap();
+            let buffers_read = state.buffers.read_unpoisoned();
             let v = buffers_read.entries.get(&vh).context("patch_buffer_views: view")?;
             (
                 v.device_handle,
@@ -377,7 +378,7 @@ pub(super) fn resize(
     preserve_contents: bool,
 ) -> Result<()> {
     let old = {
-        let buffers_read = state.buffers.read().unwrap();
+        let buffers_read = state.buffers.read_unpoisoned();
         buffers_read
             .entries
             .get(&buffer_handle)
@@ -581,7 +582,7 @@ pub(super) fn resize(
         (None, None)
     };
 
-    state.buffers.write().unwrap().entries.insert(
+    state.buffers.write_unpoisoned().entries.insert(
         buffer_handle,
         BufferState {
             device_handle,
@@ -618,7 +619,7 @@ pub(super) fn resize(
             .devices
             .get(&device_handle)
             .context("resize_buffer: queue deletion")?;
-        let registry = dev.descriptors.lock().unwrap();
+        let registry = dev.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_buffer(buffer_handle, base)
     };
 
@@ -627,7 +628,7 @@ pub(super) fn resize(
         .get(&device_handle)
         .context("resize_buffer: queue deletion")?;
     if old.is_reserved {
-        dev.deletion_queue.lock().unwrap().queue(
+        dev.deletion_queue.lock_unpoisoned().queue(
             requirements,
             super::types::PendingDeletion::ReplacedReservedBufferGpu {
                 resource: old_resource,
@@ -637,7 +638,7 @@ pub(super) fn resize(
             },
         );
     } else {
-        dev.deletion_queue.lock().unwrap().queue(
+        dev.deletion_queue.lock_unpoisoned().queue(
             requirements,
             super::types::PendingDeletion::ReplacedBufferGpu {
                 resource: old_resource,
@@ -839,7 +840,7 @@ pub(super) fn create(
             cpu_writable_upload_mapped,
         )
     };
-    let handle = state.buffers.write().unwrap().alloc_handle();
+    let handle = state.buffers.write_unpoisoned().alloc_handle();
 
     let is_uniform = access == BufferKind::Broadcast;
     let (bindless_offset, bindless_srv_offset) = if is_storage || is_uniform {
@@ -966,7 +967,7 @@ pub(super) fn create(
         (None, None)
     };
 
-    state.buffers.write().unwrap().entries.insert(
+    state.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -1024,7 +1025,7 @@ pub(super) fn create_reserved_with_capacity(
 
     let (resource, reserved_tiles) = {
         let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
-        let mut pool_guard = ld.tile_heap_pool.lock().unwrap();
+        let mut pool_guard = ld.tile_heap_pool.lock_unpoisoned();
         let pool = pool_guard.as_mut().context("internal: tile heap pool missing")?;
         let queue = ld.command_queue.clone();
 
@@ -1048,7 +1049,7 @@ pub(super) fn create_reserved_with_capacity(
         (resource, slots)
     };
 
-    let handle = state.buffers.write().unwrap().alloc_handle();
+    let handle = state.buffers.write_unpoisoned().alloc_handle();
 
     let stride = element_stride.unwrap_or(4);
     debug_assert!(
@@ -1119,7 +1120,7 @@ pub(super) fn create_reserved_with_capacity(
         (Some(uav_offset), Some(srv_offset))
     };
 
-    state.buffers.write().unwrap().entries.insert(
+    state.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -1163,7 +1164,7 @@ pub(super) fn create_with_capacity(
     let use_reserved = !super::env_disable_reserved_buffers()
         && state.devices.get(&device_handle).is_some_and(|d| {
             d.supports_reserved_buffers
-                && d.tile_heap_pool.lock().unwrap().is_some()
+                && d.tile_heap_pool.lock_unpoisoned().is_some()
                 && cap > initial_size
                 && access == BufferKind::Scattered
                 && !flags.contains(BufferFlags::CPU_READABLE)
@@ -1194,7 +1195,7 @@ pub(super) fn set_logical_size(
     new_logical_size: u64,
 ) -> Result<()> {
     let old = {
-        let buffers_read = state.buffers.read().unwrap();
+        let buffers_read = state.buffers.read_unpoisoned();
         buffers_read
             .entries
             .get(&buffer_handle)
@@ -1233,10 +1234,10 @@ pub(super) fn set_logical_size(
         let new_pages = tiles::tiles_needed_for_logical_size(new_logical_size);
         {
             let ld = state.devices.get(&device_handle).context("set_logical_size: device")?;
-            let mut pool_guard = ld.tile_heap_pool.lock().unwrap();
+            let mut pool_guard = ld.tile_heap_pool.lock_unpoisoned();
             let pool = pool_guard.as_mut().context("set_logical_size: tile heap pool")?;
             let queue = ld.command_queue.clone();
-            let mut buffers_write = state.buffers.write().unwrap();
+            let mut buffers_write = state.buffers.write_unpoisoned();
             let buf = buffers_write
                 .entries
                 .get_mut(&buffer_handle)
@@ -1261,7 +1262,7 @@ pub(super) fn set_logical_size(
         }
         let logical_device = state.devices.get(&device_handle).context("set_logical_size: device")?;
         {
-            let buffers_read = state.buffers.read().unwrap();
+            let buffers_read = state.buffers.read_unpoisoned();
             let buf = buffers_read.entries.get(&buffer_handle).unwrap();
             rewrite_root_buffer_descriptors(logical_device, &buf.resource, new_logical_size, buf)?;
         }
@@ -1294,7 +1295,7 @@ pub(super) fn set_logical_size(
 /// For views, only the descriptor slots are deferred.
 pub(super) fn destroy(state: &mut Dx12State, buffer_handle: BufferHandle) {
     let Some(buffer) = ({
-        let mut buffers = state.buffers.write().unwrap();
+        let mut buffers = state.buffers.write_unpoisoned();
         buffers.entries.remove(&buffer_handle)
     }) else {
         return;
@@ -1305,7 +1306,7 @@ pub(super) fn destroy(state: &mut Dx12State, buffer_handle: BufferHandle) {
     let ctx_h = super::context::destroy_attribution_context(state, buffer.device_handle);
     let base = super::context::reclamation_requirements(state, buffer.device_handle, ctx_h);
     let requirements = {
-        let registry = device.descriptors.lock().unwrap();
+        let registry = device.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_buffer(buffer_handle, base)
     };
     if buffer.is_view {
@@ -1315,7 +1316,7 @@ pub(super) fn destroy(state: &mut Dx12State, buffer_handle: BufferHandle) {
     }
 
     if buffer.transient_placed {
-        device.descriptors.lock().unwrap().reclaim_buffer_slots(buffer_handle);
+        device.descriptors.lock_unpoisoned().reclaim_buffer_slots(buffer_handle);
         return;
     }
     if buffer.coherent_readback_mapped.is_some() {
@@ -1349,13 +1350,13 @@ fn queue_pending_deletion(
     requirements: Vec<(super::ContextHandle, u64)>,
     deletion: super::types::PendingDeletion,
 ) {
-    device.deletion_queue.lock().unwrap().queue(requirements, deletion);
+    device.deletion_queue.lock_unpoisoned().queue(requirements, deletion);
 }
 
 /// Hint unused reserved tiles at/above `offset` (bytes).
 pub(super) fn hint_unused_above(state: &mut Dx12State, buffer_handle: BufferHandle, offset: u64) {
     let (device_handle, first_tile) = {
-        let buffers_read = state.buffers.read().unwrap();
+        let buffers_read = state.buffers.read_unpoisoned();
         let Some(buf) = buffers_read.entries.get(&buffer_handle) else {
             return;
         };
@@ -1375,12 +1376,12 @@ pub(super) fn hint_unused_above(state: &mut Dx12State, buffer_handle: BufferHand
     let Some(ld) = state.devices.get(&device_handle) else {
         return;
     };
-    let mut pool_guard = ld.tile_heap_pool.lock().unwrap();
+    let mut pool_guard = ld.tile_heap_pool.lock_unpoisoned();
     let Some(pool) = pool_guard.as_mut() else {
         return;
     };
     let queue = &ld.command_queue;
-    let mut buffers_write = state.buffers.write().unwrap();
+    let mut buffers_write = state.buffers.write_unpoisoned();
     let Some(buf_mut) = buffers_write.entries.get_mut(&buffer_handle) else {
         return;
     };
@@ -1418,7 +1419,7 @@ pub(super) fn create_view(
     element_stride: Option<u32>,
 ) -> Result<BufferHandle> {
     let (device_handle, resource, parent_flags, parent_allocation_size) = {
-        let buffers_read = state.buffers.read().unwrap();
+        let buffers_read = state.buffers.read_unpoisoned();
         let parent = buffers_read
             .entries
             .get(&parent_handle)
@@ -1459,7 +1460,7 @@ pub(super) fn create_view(
     let first_element = (offset / stride as u64) as u32;
     let num_elements = (size as u32) / stride;
 
-    let handle = state.buffers.write().unwrap().alloc_handle();
+    let handle = state.buffers.write_unpoisoned().alloc_handle();
 
     let (bindless_offset, bindless_srv_offset) = {
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
@@ -1547,7 +1548,7 @@ pub(super) fn create_view(
         }
     };
 
-    state.buffers.write().unwrap().entries.insert(
+    state.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -1593,7 +1594,7 @@ pub(super) const ZERO_BUFFER_SIZE: u64 = UPLOAD_CHUNK_SIZE;
 pub(super) fn ensure_upload_buffer(state: &mut Dx12State, buffer_handle: BufferHandle, min_size: u64) -> Result<()> {
     let needed = min_size.clamp(1, UPLOAD_CHUNK_SIZE);
     let device_handle = {
-        let buffers_read = state.buffers.read().unwrap();
+        let buffers_read = state.buffers.read_unpoisoned();
         let buffer = buffers_read
             .entries
             .get(&buffer_handle)
@@ -1685,7 +1686,7 @@ pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: 
         return Ok(());
     }
 
-    let buffers_read = state.buffers.read().unwrap();
+    let buffers_read = state.buffers.read_unpoisoned();
     let buffer = buffers_read
         .entries
         .get(&buffer_handle)
@@ -1891,7 +1892,7 @@ pub(super) fn clear(
     offset: u64,
     size: u64,
 ) -> Result<()> {
-    let buffers_read = state.buffers.read().unwrap();
+    let buffers_read = state.buffers.read_unpoisoned();
     let buffer = buffers_read
         .entries
         .get(&buffer_handle)
@@ -2030,8 +2031,8 @@ pub(super) fn alloc_readback_buffer(
     unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }.context("Failed to map withdraw staging buffer")?;
     let mapped_addr = mapped as usize;
 
-    let handle = state.buffers.write().unwrap().alloc_handle();
-    state.buffers.write().unwrap().entries.insert(
+    let handle = state.buffers.write_unpoisoned().alloc_handle();
+    state.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -2108,8 +2109,8 @@ pub(super) fn alloc_texture_readback_staging(
         .context("Failed to map texture withdraw staging buffer")?;
     let mapped_addr = mapped as usize;
 
-    let handle = state.buffers.write().unwrap().alloc_handle();
-    state.buffers.write().unwrap().entries.insert(
+    let handle = state.buffers.write_unpoisoned().alloc_handle();
+    state.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,

@@ -1,5 +1,6 @@
 //! Texture management operations.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::types::{Dx12State, PendingDeletion, TextureState};
 use super::utils::{execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence};
@@ -197,7 +198,7 @@ pub(super) fn create(
     hr.context("Failed to create texture")?;
     let resource = resource.context("CreateCommittedResource returned null")?;
 
-    let handle = state.textures.write().unwrap().alloc_handle();
+    let handle = state.textures.write_unpoisoned().alloc_handle();
 
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
     let srv_offset = logical_device
@@ -306,7 +307,7 @@ pub(super) fn create(
         D3D12_BARRIER_LAYOUT_COMMON
     };
 
-    state.textures.write().unwrap().entries.insert(
+    state.textures.write_unpoisoned().entries.insert(
         handle,
         TextureState {
             device_handle,
@@ -657,7 +658,7 @@ pub(super) fn write(
         let mut pool = super::staging::TextureStagingPool::new();
         stage_texture_upload_full(
             &state.devices,
-            &state.textures.read().unwrap().entries,
+            &state.textures.read_unpoisoned().entries,
             &mut pool,
             texture_handle,
             data,
@@ -685,7 +686,7 @@ pub(super) fn write_region(
         let mut pool = super::staging::TextureStagingPool::new();
         stage_texture_upload_region(
             &state.devices,
-            &state.textures.read().unwrap().entries,
+            &state.textures.read_unpoisoned().entries,
             &mut pool,
             TextureUploadRegion {
                 texture_handle,
@@ -718,7 +719,7 @@ pub(super) fn execute_staged_uploads_sync(state: &mut Dx12State, uploads: Vec<St
     let count = copies.len();
 
     let device_handle = {
-        let textures_read = state.textures.read().unwrap();
+        let textures_read = state.textures.read_unpoisoned();
         textures_read
             .entries
             .get(&copies[0].texture_handle)
@@ -764,7 +765,7 @@ pub(super) fn execute_staged_uploads_sync(state: &mut Dx12State, uploads: Vec<St
         let layout_before = copies[indices[0]].layout_before;
         let layout_before_barrier = super::texture_layout_for_command_list(layout_before, true);
         let resource = {
-            let textures_read = state.textures.read().unwrap();
+            let textures_read = state.textures.read_unpoisoned();
             textures_read
                 .entries
                 .get(tex_handle)
@@ -823,7 +824,7 @@ pub(super) fn execute_staged_uploads_sync(state: &mut Dx12State, uploads: Vec<St
         unsafe { barriers::drop_texture_barriers(&mut b_to_shader) };
 
         {
-            let mut textures_write = state.textures.write().unwrap();
+            let mut textures_write = state.textures.write_unpoisoned();
             if let Some(tex) = textures_write.entries.get_mut(tex_handle) {
                 tex.last_layout = after_layout;
             }
@@ -986,19 +987,19 @@ pub(super) fn record_copy_texture_to_readback(
 /// Destroy a texture, queueing the D3D12 resource and bindless descriptor slots
 /// for deferred deletion after in-flight GPU work completes.
 pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
-    if let Some(tex) = state.textures.write().unwrap().entries.remove(&texture_handle) {
+    if let Some(tex) = state.textures.write_unpoisoned().entries.remove(&texture_handle) {
         if let Some(dev) = state.devices.get(&tex.device_handle) {
             if tex.transient_placed {
-                dev.descriptors.lock().unwrap().reclaim_texture_slots(texture_handle);
+                dev.descriptors.lock_unpoisoned().reclaim_texture_slots(texture_handle);
                 return;
             }
             let ctx_h = super::context::destroy_attribution_context(state, tex.device_handle);
             let base = super::context::reclamation_requirements(state, tex.device_handle, ctx_h);
             let requirements = {
-                let registry = dev.descriptors.lock().unwrap();
+                let registry = dev.descriptors.lock_unpoisoned();
                 registry.bindless_retirement_requirements_for_texture(texture_handle, base)
             };
-            dev.deletion_queue.lock().unwrap().queue(
+            dev.deletion_queue.lock_unpoisoned().queue(
                 requirements,
                 PendingDeletion::Texture {
                     texture_handle,

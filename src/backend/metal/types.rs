@@ -14,6 +14,7 @@
 //! - At render time, useHeap() declares residency for all resources
 //! - Shaders access resources by index into the argument buffer
 
+use crate::sync::MutexExt;
 use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle, RenderTargetHandle,
     SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
@@ -591,7 +592,7 @@ impl TimelineWaiter {
             }
         }
         let (lock, cvar) = &*self.inner;
-        let mut signaled = lock.lock().unwrap();
+        let mut signaled = lock.lock_unpoisoned();
         if value > *signaled {
             *signaled = value;
         }
@@ -600,14 +601,14 @@ impl TimelineWaiter {
 
     /// Highest timeline value confirmed complete by completion handlers on this context.
     pub fn completed_value(&self) -> u64 {
-        *self.inner.0.lock().unwrap()
+        *self.inner.0.lock_unpoisoned()
     }
 
     /// Block until the signaled value reaches at least `target`, or timeout.
     /// Returns `Ok(true)` if reached, `Ok(false)` on timeout.
     pub fn wait_until(&self, target: u64, timeout: std::time::Duration) -> bool {
         let (lock, cvar) = &*self.inner;
-        let mut signaled = lock.lock().unwrap();
+        let mut signaled = lock.lock_unpoisoned();
         if *signaled >= target {
             return true;
         }
@@ -774,9 +775,9 @@ impl LogicalDevice {
         completed: u64,
         completed_by_context: Option<&HashMap<super::ContextHandle, u64>>,
     ) {
-        self.deletion_queue.lock().unwrap().process_up_to(completed);
+        self.deletion_queue.lock_unpoisoned().process_up_to(completed);
         if let Some(map) = completed_by_context {
-            self.descriptors.lock().unwrap().drain_ready_slot_reclamations(map);
+            self.descriptors.lock_unpoisoned().drain_ready_slot_reclamations(map);
         }
     }
 }

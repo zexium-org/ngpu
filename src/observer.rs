@@ -11,6 +11,7 @@
     allow(dead_code)
 )]
 
+use crate::sync::MutexExt;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Deref;
@@ -97,7 +98,7 @@ impl<E: ?Sized> Signal<E> {
                 true
             }),
         };
-        self.slots.lock().unwrap().push(entry);
+        self.slots.lock_unpoisoned().push(entry);
         Subscription::new(alive)
     }
 
@@ -122,19 +123,19 @@ impl<E: ?Sized> Signal<E> {
                 true
             }),
         };
-        self.slots.lock().unwrap().push(entry);
+        self.slots.lock_unpoisoned().push(entry);
         Subscription::new(alive)
     }
 
     /// Deliver `event` to every live slot, pruning disconnected or expired entries in-place.
     pub(crate) fn emit(&self, event: &E) {
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = self.slots.lock_unpoisoned();
         retain_and_emit(&mut slots, event);
     }
 
     #[cfg(test)]
     pub(crate) fn slot_count(&self) -> usize {
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = self.slots.lock_unpoisoned();
         slots.retain(|entry| entry.alive.load(Ordering::Acquire));
         slots.len()
     }
@@ -173,7 +174,7 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
                 true
             }),
         };
-        self.buckets.lock().unwrap().entry(scope).or_default().push(entry);
+        self.buckets.lock_unpoisoned().entry(scope).or_default().push(entry);
         Subscription::new(alive)
     }
 
@@ -195,13 +196,13 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
                 true
             }),
         };
-        self.buckets.lock().unwrap().entry(scope).or_default().push(entry);
+        self.buckets.lock_unpoisoned().entry(scope).or_default().push(entry);
         Subscription::new(alive)
     }
 
     /// Deliver `event` only to slots subscribed to `scope`.
     pub(crate) fn emit(&self, scope: &S, event: &E) {
-        let mut buckets = self.buckets.lock().unwrap();
+        let mut buckets = self.buckets.lock_unpoisoned();
         let empty = if let Some(slots) = buckets.get_mut(scope) {
             retain_and_emit(slots, event);
             slots.is_empty()
@@ -215,7 +216,7 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
 
     /// Drop all slot registrations under `scope`.
     pub(crate) fn remove_scope(&self, scope: &S) {
-        self.buckets.lock().unwrap().remove(scope);
+        self.buckets.lock_unpoisoned().remove(scope);
     }
 }
 
@@ -352,7 +353,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
         F: for<'a> FnMut(TableEvent<'a, K, V>) + Send + 'static,
     {
         let alive = Arc::new(AtomicBool::new(true));
-        self.unscoped_slots.lock().unwrap().push(TableSlotEntry {
+        self.unscoped_slots.lock_unpoisoned().push(TableSlotEntry {
             alive: Arc::clone(&alive),
             observer: Box::new(ClosureTableObserver(slot)),
         });
@@ -402,17 +403,17 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
 
     /// Remove all scoped slot registrations for `scope`.
     pub(crate) fn remove_scope(&self, scope: &S) {
-        self.scoped_slots.lock().unwrap().remove(scope);
+        self.scoped_slots.lock_unpoisoned().remove(scope);
     }
 
     fn emit_for_scope(&self, scope: &S, event: &FnEmit<'_, K, V>) {
         {
-            let mut unscoped = self.unscoped_slots.lock().unwrap();
+            let mut unscoped = self.unscoped_slots.lock_unpoisoned();
             if !unscoped.is_empty() {
                 retain_and_emit_table(&mut unscoped, event);
             }
         }
-        let mut scoped = self.scoped_slots.lock().unwrap();
+        let mut scoped = self.scoped_slots.lock_unpoisoned();
         let empty = if let Some(slots) = scoped.get_mut(scope) {
             retain_and_emit_table(slots, event);
             slots.is_empty()
@@ -535,11 +536,10 @@ impl<T: Eq + Hash + Copy> RefCountedSet<T> {
         let removed_idx = *dense_idx;
         self.index.remove(&item);
         self.dense.swap_remove(removed_idx);
-        if let Some(&moved) = self.dense.get(removed_idx) {
-            if let Some((_, moved_idx)) = self.index.get_mut(&moved) {
+        if let Some(&moved) = self.dense.get(removed_idx)
+            && let Some((_, moved_idx)) = self.index.get_mut(&moved) {
                 *moved_idx = removed_idx;
             }
-        }
         true
     }
 
@@ -606,9 +606,9 @@ mod tests {
 
         let sub = sig.connect(move |_| {
             hits_slot.fetch_add(1, Ordering::SeqCst);
-            let _ = holder_slot.lock().unwrap().take();
+            let _ = holder_slot.lock_unpoisoned().take();
         });
-        *holder.lock().unwrap() = Some(sub);
+        *holder.lock_unpoisoned() = Some(sub);
 
         sig.emit(&1);
         sig.emit(&2);
@@ -752,7 +752,7 @@ mod tests {
         let _table_sub = buffers.connect_scoped_weak(1, &dev1_cache, |cache, ev| {
             let ptr_of = |b: &Buf| (!b.staging_only).then_some(b.ptr);
             let changed = {
-                let mut set = cache.ptrs.lock().unwrap();
+                let mut set = cache.ptrs.lock_unpoisoned();
                 match ev {
                     TableEvent::Inserted { value, .. } => ptr_of(value).is_some_and(|p| set.insert(p)),
                     TableEvent::Removed { value, .. } => ptr_of(value).is_some_and(|p| set.remove(p)),

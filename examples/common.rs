@@ -131,10 +131,10 @@ impl CaptureDump {
     pub fn from_env() -> anyhow::Result<Self> {
         let path = std::env::var("NGPU_EXAMPLE_CAPTURE").expect("NGPU_EXAMPLE_CAPTURE");
         let path = PathBuf::from(path);
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let (width, height, frames, fps) = Self::capture_size();
         let file = File::create(&path)?;
@@ -195,17 +195,17 @@ impl CaptureDump {
         }
         self.last = Some(pixels.to_vec());
         self.written += 1;
-        if let Some(file) = &mut self.writer {
-            if self.written >= self.frames {
-                file.flush()?;
-                println!(
-                    "NGPU_CAPTURE: wrote {} frames ({}x{} rgba) to {}",
-                    self.written,
-                    self.width,
-                    self.height,
-                    self.path.display()
-                );
-            }
+        if let Some(file) = &mut self.writer
+            && self.written >= self.frames
+        {
+            file.flush()?;
+            println!(
+                "NGPU_CAPTURE: wrote {} frames ({}x{} rgba) to {}",
+                self.written,
+                self.width,
+                self.height,
+                self.path.display()
+            );
         }
         Ok(())
     }
@@ -419,12 +419,11 @@ impl Output {
 /// Run limit in seconds from `NGPU_EXAMPLE_TIMEOUT` or `EXAMPLE_TIMEOUT`.
 pub fn run_limit_secs() -> Option<f64> {
     for key in ["NGPU_EXAMPLE_TIMEOUT", "EXAMPLE_TIMEOUT"] {
-        if let Ok(raw) = std::env::var(key) {
-            if let Ok(secs) = raw.parse::<f64>() {
-                if secs > 0.0 {
-                    return Some(secs);
-                }
-            }
+        if let Ok(raw) = std::env::var(key)
+            && let Ok(secs) = raw.parse::<f64>()
+            && secs > 0.0
+        {
+            return Some(secs);
         }
     }
     None
@@ -432,9 +431,9 @@ pub fn run_limit_secs() -> Option<f64> {
 
 /// Exit the event loop once the run limit elapses so `Drop` can print `NGPU_PERF`.
 pub fn exit_if_timed_out(event_loop: &ActiveEventLoop, start: Instant) {
-    if let Some(limit) = run_limit_secs() {
-        if start.elapsed() >= Duration::from_secs_f64(limit) {
-            event_loop.exit();
-        }
+    if let Some(limit) = run_limit_secs()
+        && start.elapsed() >= Duration::from_secs_f64(limit)
+    {
+        event_loop.exit();
     }
 }

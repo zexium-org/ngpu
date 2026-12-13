@@ -1,5 +1,6 @@
 //! Texture management logic.
 
+use crate::sync::MutexExt;
 use super::super::{DeviceHandle, GpuCommand, TextureHandle};
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry, TextureState};
 use super::utils::format_to_mtl;
@@ -41,7 +42,7 @@ fn allocate_mtl_texture(
 ) -> Result<(mtl::Texture, bool)> {
     {
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
-        if let Some(tex) = logical_device.texture_heap.lock().unwrap().allocate(descriptor) {
+        if let Some(tex) = logical_device.texture_heap.lock_unpoisoned().allocate(descriptor) {
             return Ok((tex, true));
         }
     }
@@ -52,11 +53,11 @@ fn allocate_mtl_texture(
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
         logical_device.process_deletion_queue_up_to(retired, Some(&completed));
-        logical_device.texture_heap.lock().unwrap().compact_overflow();
+        logical_device.texture_heap.lock_unpoisoned().compact_overflow();
     }
     {
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
-        if let Some(tex) = logical_device.texture_heap.lock().unwrap().allocate(descriptor) {
+        if let Some(tex) = logical_device.texture_heap.lock_unpoisoned().allocate(descriptor) {
             return Ok((tex, true));
         }
     }
@@ -74,7 +75,7 @@ fn allocate_mtl_texture(
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
         logical_device.process_deletion_queue_up_to(retired, Some(&completed));
-        let mut th = logical_device.texture_heap.lock().unwrap();
+        let mut th = logical_device.texture_heap.lock_unpoisoned();
         th.compact_overflow();
         if let Some(tex) = th.allocate(descriptor) {
             return Ok((tex, true));
@@ -357,7 +358,7 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
             super::types::MetalSlotKey::Texture(texture.arg_buffer_index)
         };
         let barrier = if let Some(device) = state.devices.get(&device_handle) {
-            let mut registry = device.descriptors.lock().unwrap();
+            let mut registry = device.descriptors.lock_unpoisoned();
             registry.unregister_texture(texture_handle);
             let mut barrier = base_barrier;
             if !texture.slot_owned_externally {
@@ -375,12 +376,12 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
         };
         if let Some(h) = ctx_h {
             if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc.lock().unwrap().deletion_queue.queue(barrier, deletion);
+                sc_arc.lock_unpoisoned().deletion_queue.queue(barrier, deletion);
                 return;
             }
         }
         if let Some(device) = state.devices.get(&device_handle) {
-            device.deletion_queue.lock().unwrap().queue(barrier, deletion);
+            device.deletion_queue.lock_unpoisoned().queue(barrier, deletion);
         }
     }
 }

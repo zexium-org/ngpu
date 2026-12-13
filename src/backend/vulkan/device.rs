@@ -1,5 +1,6 @@
 //! Runtime management logic.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::types::{self, PhysicalDeviceInfo};
 use super::{DeviceHandle, VulkanState};
 use crate::backend::{AdapterInfo, BackendType};
@@ -806,7 +807,7 @@ fn create_device_owner_context(
     let owner_id = state.next_context_id;
     state.next_context_id = state.next_context_id.saturating_add(1);
 
-    state.contexts.write().unwrap().insert(
+    state.contexts.write_unpoisoned().insert(
         owner_id,
         Arc::new(Mutex::new(types::SubmissionContext {
             device: device_handle,
@@ -842,27 +843,26 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
     tracing::info!(
         %device_handle,
         global_devices = state.devices.len(),
-        buffers = state.buffers.read().unwrap().entries.len(),
-        shaders = state.shaders.read().unwrap().entries.len(),
-        graphics_pipelines = state.pipelines.read().unwrap().entries.len(),
-        compute_pipelines = state.compute_pipelines.read().unwrap().entries.len(),
-        render_targets = state.render_targets.read().unwrap().entries.len(),
-        textures = state.textures.read().unwrap().entries.len(),
-        samplers = state.samplers.read().unwrap().entries.len(),
+        buffers = state.buffers.read_unpoisoned().entries.len(),
+        shaders = state.shaders.read_unpoisoned().entries.len(),
+        graphics_pipelines = state.pipelines.read_unpoisoned().entries.len(),
+        compute_pipelines = state.compute_pipelines.read_unpoisoned().entries.len(),
+        render_targets = state.render_targets.read_unpoisoned().entries.len(),
+        textures = state.textures.read_unpoisoned().entries.len(),
+        samplers = state.samplers.read_unpoisoned().entries.len(),
         "destroying Vulkan device"
     );
     if let Some(logical_device) = state.devices.remove(&device_handle) {
         let wait_result = logical_device.synchronized_device_wait_idle();
 
-        if !matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST)) {
-            if let Some(ft) = logical_device.legacy_frame_table.lock().unwrap().take() {
+        if !matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST))
+            && let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take() {
                 super::frame_table::destroy_context(state, &logical_device, &ft);
             }
-        }
 
         unsafe {
             if matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST)) {
-                let pending = logical_device.deletion_queue.lock().unwrap().pending_len();
+                let pending = logical_device.deletion_queue.lock_unpoisoned().pending_len();
                 tracing::warn!(
                     %device_handle,
                     pending_deferred = pending,
@@ -919,7 +919,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     .contexts
                     .write()
                     .unwrap()
-                    .retain(|_, sc| sc.lock().unwrap().device != device_handle);
+                    .retain(|_, sc| sc.lock_unpoisoned().device != device_handle);
                 logical_device.device.destroy_device(None);
                 return;
             }
@@ -935,12 +935,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .read()
                 .unwrap()
                 .iter()
-                .filter(|(_, sc)| sc.lock().unwrap().device == device_handle)
+                .filter(|(_, sc)| sc.lock_unpoisoned().device == device_handle)
                 .map(|(k, _)| *k)
                 .collect();
             for key in ctx_keys {
-                if let Some(sc_arc) = state.contexts.write().unwrap().remove(&key) {
-                    let mut sc = sc_arc.lock().unwrap();
+                if let Some(sc_arc) = state.contexts.write_unpoisoned().remove(&key) {
+                    let mut sc = sc_arc.lock_unpoisoned();
                     sc.staging_belt.destroy_all(&logical_device);
                     sc.texture_staging_pool.destroy_all(&logical_device);
                 }
@@ -957,8 +957,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .collect();
 
             for handle in buffer_handles {
-                if let Some(buffer) = state.buffers.write().unwrap().entries.remove(&handle) {
-                    if !buffer.is_view {
+                if let Some(buffer) = state.buffers.write_unpoisoned().entries.remove(&handle)
+                    && !buffer.is_view {
                         logical_device.device.destroy_buffer(buffer.buffer, None);
                         logical_device.device.free_memory(buffer.memory, None);
                         if let Some(staging) = buffer.staging_buffer {
@@ -968,7 +968,6 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                             logical_device.device.free_memory(staging_mem, None);
                         }
                     }
-                }
             }
 
             let shader_handles: Vec<_> = state
@@ -981,7 +980,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in shader_handles {
-                if let Some(shader) = state.shaders.write().unwrap().entries.remove(&handle) {
+                if let Some(shader) = state.shaders.write_unpoisoned().entries.remove(&handle) {
                     if let Some(module) = shader.vertex_module {
                         logical_device.device.destroy_shader_module(module, None);
                     }
@@ -1004,7 +1003,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in pipeline_handles {
-                if let Some(pipeline) = state.pipelines.write().unwrap().entries.remove(&handle) {
+                if let Some(pipeline) = state.pipelines.write_unpoisoned().entries.remove(&handle) {
                     if pipeline.pipeline != vk::Pipeline::null() {
                         logical_device.device.destroy_pipeline(pipeline.pipeline, None);
                     }
@@ -1024,7 +1023,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in compute_pipeline_handles {
-                if let Some(pipeline) = state.compute_pipelines.write().unwrap().entries.remove(&handle) {
+                if let Some(pipeline) = state.compute_pipelines.write_unpoisoned().entries.remove(&handle) {
                     if pipeline.pipeline != vk::Pipeline::null() {
                         logical_device.device.destroy_pipeline(pipeline.pipeline, None);
                     }
@@ -1070,7 +1069,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in target_handles {
-                if let Some(target) = state.render_targets.write().unwrap().entries.remove(&handle) {
+                if let Some(target) = state.render_targets.write_unpoisoned().entries.remove(&handle) {
                     logical_device.device.destroy_image_view(target.image_view, None);
                     logical_device.device.destroy_image(target.image, None);
                     logical_device.device.free_memory(target.image_memory, None);
@@ -1115,7 +1114,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in texture_handles {
-                if let Some(texture) = state.textures.write().unwrap().entries.remove(&handle) {
+                if let Some(texture) = state.textures.write_unpoisoned().entries.remove(&handle) {
                     logical_device.device.destroy_image_view(texture.view, None);
                     logical_device.device.destroy_image(texture.image, None);
                     logical_device.device.free_memory(texture.memory, None);
@@ -1138,7 +1137,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in accel_handles {
-                if let Some(accel) = state.accels.write().unwrap().entries.remove(&handle) {
+                if let Some(accel) = state.accels.write_unpoisoned().entries.remove(&handle) {
                     if let Some(khr) = logical_device.accel_khr.as_ref() {
                         khr.destroy_acceleration_structure(accel.as_handle, None);
                     }
@@ -1159,7 +1158,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in sampler_handles {
-                if let Some(sampler) = state.samplers.write().unwrap().entries.remove(&handle) {
+                if let Some(sampler) = state.samplers.write_unpoisoned().entries.remove(&handle) {
                     logical_device.device.destroy_sampler(sampler.sampler, None);
                 }
             }
@@ -1172,7 +1171,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .filter(|(_, (dh, _, _))| *dh == device_handle)
                 .map(|(tok, _)| *tok)
                 .collect();
-            let mut fence_pool = state.compute_fence_pool.lock().unwrap();
+            let mut fence_pool = state.compute_fence_pool.lock_unpoisoned();
             for tok in fence_tokens {
                 if let Some((_, fence, cmd_buf)) = fence_pool.remove(&tok) {
                     if let Some(cb) = cmd_buf {
@@ -1192,12 +1191,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 logical_device.device.destroy_descriptor_set_layout(layout, None);
             }
 
-            logical_device.free_device_cmd_buffers.lock().unwrap().clear();
+            logical_device.free_device_cmd_buffers.lock_unpoisoned().clear();
             logical_device
                 .device
                 .destroy_command_pool(logical_device.command_pool, None);
 
-            if let Some(pool) = logical_device.sparse_page_pool.lock().unwrap().take() {
+            if let Some(pool) = logical_device.sparse_page_pool.lock_unpoisoned().take() {
                 pool.destroy(&logical_device.device);
             }
 

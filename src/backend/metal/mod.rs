@@ -35,6 +35,7 @@ mod texture;
 mod types;
 mod utils;
 
+use crate::sync::MutexExt;
 use super::*;
 use crate::{ngpu_event, ngpu_span};
 use ::metal as mtl;
@@ -78,7 +79,7 @@ pub(in crate::backend::metal) fn process_device_deletions_up_to(
 /// must use [`LogicalDevice::process_deletion_queue_up_to`] instead.
 pub(in crate::backend::metal) fn drain_all_pending_slots(state: &mut MetalState) {
     for device in state.devices.values() {
-        device.descriptors.lock().unwrap().drain_pending_slots();
+        device.descriptors.lock_unpoisoned().drain_pending_slots();
     }
 }
 
@@ -277,7 +278,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         }
 
         let cb_to_wait = self.state.contexts.get(&ctx).and_then(|sc_arc| {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             sc.in_flight_command_buffers
                 .iter()
                 .find(|(tv, _)| *tv >= value)
@@ -321,7 +322,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         let retired = context::device_retired(&self.state, device);
         if self.state.devices.contains_key(&device) {
             if let Some(sc_arc) = self.state.contexts.get(&ctx) {
-                let mut sc = sc_arc.lock().unwrap();
+                let mut sc = sc_arc.lock_unpoisoned();
                 drain_completed_cbs(&mut sc);
                 drain_context_deletion_queue_up_to(&mut sc, value);
             }
@@ -382,7 +383,7 @@ impl GpuBackend for MetalBackend {
             .state
             .contexts
             .iter()
-            .filter(|(_, sc_arc)| sc_arc.lock().unwrap().device == device)
+            .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device)
             .map(|(id, _)| *id)
             .collect();
         for ctx in ctxs {
@@ -416,7 +417,7 @@ impl GpuBackend for MetalBackend {
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextDeferredDeletionFlush>> {
         let sc = std::sync::Arc::clone(self.state.contexts.get(&ctx)?);
         let device_handle = {
-            let sc_guard = sc.lock().unwrap();
+            let sc_guard = sc.lock_unpoisoned();
             sc_guard.device
         };
         Some(std::sync::Arc::new(MetalContextDeferredDeletionFlush {
@@ -437,7 +438,7 @@ impl GpuBackend for MetalBackend {
         self.state
             .contexts
             .get(&ctx)
-            .map(|sc| std::sync::Arc::clone(&sc.lock().unwrap().gpu_timing))
+            .map(|sc| std::sync::Arc::clone(&sc.lock_unpoisoned().gpu_timing))
             .unwrap_or_default()
     }
 
@@ -908,7 +909,7 @@ impl GpuBackend for MetalBackend {
         self.state
             .contexts
             .get(&ctx)
-            .map(|sc_arc| context::context_gpu_progress(&sc_arc.lock().unwrap()))
+            .map(|sc_arc| context::context_gpu_progress(&sc_arc.lock_unpoisoned()))
             .unwrap_or(0)
     }
 
@@ -943,8 +944,8 @@ impl GpuBackend for MetalBackend {
             Some(sc) => sc.clone(),
             None => return Vec::new(),
         };
-        let sc = sc_arc.lock().unwrap();
-        let returns: Vec<(SurfaceHandle, u32)> = std::mem::take(&mut *sc.pending_swapchain_returns.lock().unwrap());
+        let sc = sc_arc.lock_unpoisoned();
+        let returns: Vec<(SurfaceHandle, u32)> = std::mem::take(&mut *sc.pending_swapchain_returns.lock_unpoisoned());
         drop(sc);
         for (surface_handle, _image_index) in returns {
             if let Some(surf) = self.state.surfaces.get_mut(&surface_handle) {
@@ -953,7 +954,7 @@ impl GpuBackend for MetalBackend {
                 }
             }
         }
-        let sc2 = sc_arc.lock().unwrap();
+        let sc2 = sc_arc.lock_unpoisoned();
         crate::signal::drain_all_queued_signals(&sc2.signal_queue)
     }
 
@@ -1008,7 +1009,7 @@ impl GpuBackend for MetalBackend {
         }
         drain_all_pending_slots(&mut self.state);
         if let Some(logical_device) = self.state.devices.get(&device) {
-            logical_device.heap_allocator.lock().unwrap().reset_for_frame();
+            logical_device.heap_allocator.lock_unpoisoned().reset_for_frame();
         }
     }
 
@@ -1024,8 +1025,8 @@ impl GpuBackend for MetalBackend {
 
     fn compact_overflow_heaps(&mut self, device: DeviceHandle) {
         if let Some(logical_device) = self.state.devices.get(&device) {
-            logical_device.heap_allocator.lock().unwrap().compact_overflow();
-            logical_device.texture_heap.lock().unwrap().compact_overflow();
+            logical_device.heap_allocator.lock_unpoisoned().compact_overflow();
+            logical_device.texture_heap.lock_unpoisoned().compact_overflow();
         }
     }
 
@@ -1038,7 +1039,7 @@ impl GpuBackend for MetalBackend {
         self.state
             .contexts
             .get(&ctx)
-            .map(|sc_arc| sc_arc.lock().unwrap().deletion_queue.pending_len())
+            .map(|sc_arc| sc_arc.lock_unpoisoned().deletion_queue.pending_len())
             .unwrap_or(0)
     }
 
@@ -1046,13 +1047,13 @@ impl GpuBackend for MetalBackend {
         self.state
             .devices
             .get(&device)
-            .map(|d| d.deletion_queue.lock().unwrap().pending_len())
+            .map(|d| d.deletion_queue.lock_unpoisoned().pending_len())
             .unwrap_or(0)
     }
 
     fn buffer_heap_stats(&self, device: DeviceHandle) -> Option<super::BufferHeapStats> {
         self.state.devices.get(&device).map(|ld| {
-            let ha = ld.heap_allocator.lock().unwrap();
+            let ha = ld.heap_allocator.lock_unpoisoned();
             super::BufferHeapStats {
                 buffer_count: ha.buffer_count(),
                 overflow_count: ha.overflow_count(),
@@ -1064,7 +1065,7 @@ impl GpuBackend for MetalBackend {
 
     fn texture_heap_stats(&self, device: DeviceHandle) -> Option<super::TextureHeapStats> {
         self.state.devices.get(&device).map(|ld| {
-            let th = ld.texture_heap.lock().unwrap();
+            let th = ld.texture_heap.lock_unpoisoned();
             super::TextureHeapStats {
                 texture_count: th.texture_count(),
                 overflow_count: th.overflow_count(),
@@ -1076,7 +1077,7 @@ impl GpuBackend for MetalBackend {
         self.state
             .contexts
             .get(&ctx)
-            .map(|sc_arc| sc_arc.lock().unwrap().in_flight_command_buffers.len())
+            .map(|sc_arc| sc_arc.lock_unpoisoned().in_flight_command_buffers.len())
             .unwrap_or(0)
     }
 }
@@ -1228,7 +1229,7 @@ struct MetalContextGpuProgress {
 
 impl crate::backend::ContextGpuProgress for MetalContextGpuProgress {
     fn gpu_progress(&self) -> crate::timeline::TimelineValue {
-        context::context_gpu_progress(&self.sc.lock().unwrap())
+        context::context_gpu_progress(&self.sc.lock_unpoisoned())
     }
 }
 
@@ -1317,8 +1318,8 @@ mod tests {
                 ld.device.supports_family(::metal::MTLGPUFamily::Apple1),
                 ld.device.supports_family(::metal::MTLGPUFamily::Mac2),
                 ld.memory,
-                ld.heap_allocator.lock().unwrap().heap_storage_mode(),
-                ld.texture_heap.lock().unwrap().heap_storage_mode(),
+                ld.heap_allocator.lock_unpoisoned().heap_storage_mode(),
+                ld.texture_heap.lock_unpoisoned().heap_storage_mode(),
             )
         };
         let features = crate::backend::metal_storage::MetalMemoryFeatures {

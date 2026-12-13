@@ -41,6 +41,7 @@
 //! // Now your shaders can use: import myutils;
 //! ```
 
+use crate::sync::MutexExt;
 use crate::backend::{GpuBackend, ShaderHandle};
 use crate::runtime::Runtime;
 use crate::slang::{GpuType, LayoutCheck, OwnedLayoutCheck};
@@ -257,7 +258,7 @@ impl ShaderModule {
         let all_paths: Vec<String> = library_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
         let path_refs: Vec<&str> = all_paths.iter().map(|s| s.as_str()).collect();
 
-        let mut backend = device.inner.backend.lock().unwrap();
+        let mut backend = device.inner.backend.lock_unpoisoned();
         let handle = backend.create_shader_with_checks(
             device.inner.handle,
             source,
@@ -383,7 +384,7 @@ impl ShaderModule {
         let path_refs: Vec<&str> = search_paths.iter().map(|s| s.as_str()).collect();
         let define_refs: Vec<(&str, &str)> = defines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
-        let mut backend = device.inner.backend.lock().unwrap();
+        let mut backend = device.inner.backend.lock_unpoisoned();
         let handle = if layout_checks.is_empty() {
             backend.create_shader_with_paths(
                 device.inner.handle,
@@ -628,7 +629,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[0] = 1; }
         let device = mock_runtime();
         let shader = ShaderModule::from_slang(&device, "void main() {}").expect("shader");
         {
-            let backend = device.inner.backend.lock().unwrap();
+            let backend = device.inner.backend.lock_unpoisoned();
             assert!(backend.compute_shader_target().is_none());
         }
         ComputePipeline::new(&device, &shader).expect("mock compute pipeline");

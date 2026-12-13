@@ -41,6 +41,7 @@
 //! each slot records the present timeline that last used it and `acquire()`
 //! waits for that value to retire before re-encoding the slot.
 
+use crate::sync::MutexExt;
 use super::super::{DeviceHandle, FrameToken, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::compute;
 #[cfg(target_os = "macos")]
@@ -245,7 +246,7 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
 
     if let (Some(dev), Some(slot_arr)) = (device_handle, slots) {
         if let Some(logical_device) = state.devices.get(&dev) {
-            let mut registry = logical_device.descriptors.lock().unwrap();
+            let mut registry = logical_device.descriptors.lock_unpoisoned();
             for &local in &slot_arr {
                 registry.release_storage_image_slot(local);
             }
@@ -293,7 +294,7 @@ pub(super) fn acquire(
         let mut tv = ss.bindless_slot_last_use[frame_slot];
         if ss.drawable_slots[frame_slot].is_some() {
             if let Some(sc_arc) = state.contexts.get(&ctx) {
-                tv = tv.max(sc_arc.lock().unwrap().last_committed_timeline.unwrap_or(0));
+                tv = tv.max(sc_arc.lock_unpoisoned().last_committed_timeline.unwrap_or(0));
             }
         }
         tv
@@ -371,7 +372,7 @@ pub(super) fn acquire(
 
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
+            let mut sc = sc_arc.lock_unpoisoned();
             let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
             super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
         }
@@ -413,7 +414,7 @@ pub(super) fn prepare_present_work(
     let Some(drawable_ptr) = drawable_ptr else {
         let present_timeline = if state.devices.contains_key(&device_handle) {
             if let Some(sc_arc) = state.contexts.get(&ctx) {
-                let mut sc = sc_arc.lock().unwrap();
+                let mut sc = sc_arc.lock_unpoisoned();
                 let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
                 super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
                 ctx_signaled
@@ -443,7 +444,7 @@ pub(super) fn prepare_present_work(
         .clone();
     let sc_arc = state.contexts.get(&ctx).context("Invalid context handle")?.clone();
     let (timeline_event, waiter, signal_queue_present, return_pending) = {
-        let sc = sc_arc.lock().unwrap();
+        let sc = sc_arc.lock_unpoisoned();
         (
             sc.timeline_event.clone(),
             sc.timeline_waiter.clone(),
@@ -496,7 +497,7 @@ pub(super) fn finish_present(
 
     if let Some(signal_timeline) = finish.signal_timeline {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
+            let mut sc = sc_arc.lock_unpoisoned();
             sc.last_submitted_seq = signal_timeline;
             super::drain_completed_cbs(&mut sc);
         }
@@ -504,7 +505,7 @@ pub(super) fn finish_present(
 
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
+            let mut sc = sc_arc.lock_unpoisoned();
             let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
             super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
         }
@@ -532,7 +533,7 @@ pub(super) fn submit_frame(state: &mut MetalState, frame: &FrameToken) -> Result
     }
 
     let sc_arc = state.contexts.get(&frame.context).context("Invalid context handle")?;
-    let sc = sc_arc.lock().unwrap();
+    let sc = sc_arc.lock_unpoisoned();
     Ok(sc
         .timeline_event
         .as_ref()
@@ -675,9 +676,9 @@ pub(super) fn resize(state: &mut MetalState, surface: SurfaceHandle, width: u32,
     surface_state.pending_acquire_count = 0;
     if let Some(device_handle) = state.surfaces.get(&surface).map(|s| s.device_handle) {
         for sc_arc in state.contexts.values() {
-            let sc = sc_arc.lock().unwrap();
+            let sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
-                sc.pending_swapchain_returns.lock().unwrap().clear();
+                sc.pending_swapchain_returns.lock_unpoisoned().clear();
             }
         }
     }

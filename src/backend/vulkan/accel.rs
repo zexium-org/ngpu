@@ -1,5 +1,6 @@
 //! Vulkan acceleration structures and `vkCmdBuildAccelerationStructuresKHR`.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::types::{self, AccelState, LogicalDevice, VulkanState};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, GpuAccelCreate};
@@ -150,11 +151,11 @@ pub(super) fn create(
         .context("vkCreateAccelerationStructureKHR")?;
 
     let handle = {
-        let mut table = state.accels.write().unwrap();
+        let mut table = state.accels.write_unpoisoned();
         table.alloc_handle()
     };
     let bindless_index = if ty == vk::AccelerationStructureTypeKHR::TOP_LEVEL {
-        let index = ld.descriptors.lock().unwrap().resource_registry.register_accel(handle);
+        let index = ld.descriptors.lock_unpoisoned().resource_registry.register_accel(handle);
         write_accel_descriptor(&ld, as_handle, index);
         Some(index)
     } else {
@@ -166,7 +167,7 @@ pub(super) fn create(
         unsafe { accel_khr.get_acceleration_structure_device_address(&info) }
     };
 
-    state.accels.write().unwrap().entries.insert(
+    state.accels.write_unpoisoned().entries.insert(
         handle,
         AccelState {
             device_handle,
@@ -185,7 +186,7 @@ pub(super) fn create(
 }
 
 pub(super) fn destroy(state: &VulkanState, handle: AccelerationStructureHandle) {
-    let Some(accel) = state.accels.write().unwrap().entries.remove(&handle) else {
+    let Some(accel) = state.accels.write_unpoisoned().entries.remove(&handle) else {
         return;
     };
     let Some(ld) = state.devices.get(&accel.device_handle) else {
@@ -194,10 +195,10 @@ pub(super) fn destroy(state: &VulkanState, handle: AccelerationStructureHandle) 
     let ctx_h = super::context::destroy_attribution_context(state, accel.device_handle);
     let base = super::context::reclamation_requirements(state, accel.device_handle, ctx_h);
     let requirements = {
-        let registry = ld.descriptors.lock().unwrap();
+        let registry = ld.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_accel(handle, base)
     };
-    ld.deletion_queue.lock().unwrap().queue(
+    ld.deletion_queue.lock_unpoisoned().queue(
         requirements,
         types::PendingDeletion::Accel {
             accel_handle: handle,
@@ -230,7 +231,7 @@ pub(super) fn queue_uploads(
     if uploads.is_empty() {
         return;
     }
-    let mut sc = scope.sc.lock().unwrap();
+    let mut sc = scope.sc.lock_unpoisoned();
     for (buffer, memory) in uploads {
         sc.deletion_queue.queue(
             signal_value,
@@ -253,8 +254,8 @@ pub(super) fn record_build(
 ) -> Result<()> {
     let ld = view.devices.get(&device_handle).context("Invalid device")?;
     let accel_khr = ld.accel_khr.as_ref().context("no acceleration_structure loader")?;
-    let buffers = view.buffers.read().unwrap();
-    let accels = view.accels.read().unwrap();
+    let buffers = view.buffers.read_unpoisoned();
+    let accels = view.accels.read_unpoisoned();
 
     match build {
         AccelBuildCommand::BlasTriangles {

@@ -312,10 +312,10 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
-        if let Some(state) = &mut self.state {
-            if let Err(e) = state.render_frame() {
-                tracing::error!("First frame error: {e}");
-            }
+        if let Some(state) = &mut self.state
+            && let Err(e) = state.render_frame()
+        {
+            tracing::error!("First frame error: {e}");
         }
         common::reveal_window(&window);
         window.request_redraw();

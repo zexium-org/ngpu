@@ -155,11 +155,10 @@ impl ReadbackRing {
 impl Drop for ReadbackRing {
     fn drop(&mut self) {
         for slot in &self.slots {
-            if let SlotState::InFlight(index) = slot.state {
-                if let Err(error) = self.queue.poll(Maintain::WaitForSubmission(index)) {
+            if let SlotState::InFlight(index) = slot.state
+                && let Err(error) = self.queue.poll(Maintain::WaitForSubmission(index)) {
                     tracing::warn!(?error, "readback ring dropped while a copy could not be awaited");
                 }
-            }
         }
         if let Ok(mut backend) = self.queue.context().runtime().inner.backend.lock() {
             for slot in &self.slots {

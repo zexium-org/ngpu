@@ -1,5 +1,6 @@
 //! Sampler management logic.
 
+use crate::sync::MutexExt;
 use super::super::{DeviceHandle, SamplerHandle};
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry};
 use super::utils::{address_mode_to_mtl, compare_to_mtl, filter_to_mtl, mipmap_mode_to_mtl};
@@ -104,12 +105,12 @@ pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
         let ctx_h = super::context::context_handle_for_thread(state, device_handle);
         if let Some(h) = ctx_h {
             if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc.lock().unwrap().deletion_queue.queue(barrier, deletion);
+                sc_arc.lock_unpoisoned().deletion_queue.queue(barrier, deletion);
                 return;
             }
         }
         if let Some(device) = state.devices.get(&device_handle) {
-            device.deletion_queue.lock().unwrap().queue(barrier, deletion);
+            device.deletion_queue.lock_unpoisoned().queue(barrier, deletion);
         }
     }
 }

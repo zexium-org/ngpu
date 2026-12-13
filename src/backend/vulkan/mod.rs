@@ -38,6 +38,7 @@ mod texture;
 mod types;
 mod utils;
 
+use crate::sync::{MutexExt, RwLockExt};
 use types::*;
 
 use super::*;
@@ -112,9 +113,9 @@ fn api_version_older(a: u32, b: u32) -> bool {
 /// spec version when that layer is enabled (VUID loader warning otherwise).
 fn instance_api_version(entry: &ash::Entry, enable_validation: bool) -> u32 {
     let mut api = VULKAN_TARGET_API;
-    if enable_validation {
-        if let Some(layer_ver) = layer_spec_version(entry, b"VK_LAYER_KHRONOS_validation") {
-            if api_version_older(layer_ver, api) {
+    if enable_validation
+        && let Some(layer_ver) = layer_spec_version(entry, b"VK_LAYER_KHRONOS_validation")
+            && api_version_older(layer_ver, api) {
                 tracing::info!(
                     "Vulkan instance apiVersion {}.{} to match Khronos validation (devices still require 1.4+)",
                     vk::api_version_major(layer_ver),
@@ -122,8 +123,6 @@ fn instance_api_version(entry: &ash::Entry, enable_validation: bool) -> u32 {
                 );
                 api = vk::make_api_version(0, vk::api_version_major(layer_ver), vk::api_version_minor(layer_ver), 0);
             }
-        }
-    }
     api
 }
 
@@ -137,7 +136,7 @@ impl Drop for VulkanBackend {
         tracing::info!(
             devices = self.state.devices.len(),
             surfaces = self.state.surfaces.len(),
-            compute_fences = self.state.compute_fence_pool.lock().unwrap().len(),
+            compute_fences = self.state.compute_fence_pool.lock_unpoisoned().len(),
             "VulkanBackend drop"
         );
 
@@ -146,7 +145,7 @@ impl Drop for VulkanBackend {
         self.state.debug_utils = None;
 
         if self.state.devices.is_empty() && self.state.surfaces.is_empty() {
-            let _guard = VK_INSTANCE_LOCK.lock().unwrap();
+            let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
             unsafe {
                 self.state.instance.destroy_instance(None);
             }
@@ -159,11 +158,10 @@ impl Drop for VulkanBackend {
             );
         }
 
-        if !std::thread::panicking() {
-            if let Err(e) = debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref()) {
+        if !std::thread::panicking()
+            && let Err(e) = debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref()) {
                 panic!("{e:#}");
             }
-        }
     }
 }
 
@@ -275,7 +273,7 @@ impl VulkanBackend {
         }
 
         let instance = {
-            let _guard = VK_INSTANCE_LOCK.lock().unwrap();
+            let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
             unsafe { entry.create_instance(&create_info, None) }.context("Failed to create Vulkan instance")?
         };
 
@@ -287,7 +285,7 @@ impl VulkanBackend {
                     (Some(loader), messenger)
                 }
                 Err(e) => {
-                    let _guard = VK_INSTANCE_LOCK.lock().unwrap();
+                    let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
                     unsafe {
                         instance.destroy_instance(None);
                     }
@@ -482,7 +480,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
             compute::reap_timeline_cmd_buffers_up_to(&self.state, ctx, value);
         }
         if let Some(ld) = self.state.devices.get(&device_handle) {
-            if let Some(sc_arc) = self.state.contexts.read().unwrap().get(&ctx) {
+            if let Some(sc_arc) = self.state.contexts.read_unpoisoned().get(&ctx) {
                 pending_submit::vulkan_drain_context_deletion_up_to(
                     ld,
                     &self.state.contexts,
@@ -490,7 +488,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
                     sc_arc,
                     value,
                 );
-                pending_submit::vulkan_drain_pending_gpu_profiles_up_to(ld, &mut sc_arc.lock().unwrap(), value);
+                pending_submit::vulkan_drain_pending_gpu_profiles_up_to(ld, &mut sc_arc.lock_unpoisoned(), value);
             }
             {
                 let _destroy = crate::tracy_zone!("vk.wait_until.deletion_queue.destroy");
@@ -498,7 +496,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
                     types::snapshot_context_completed_values(&ld.device, &self.state.contexts, device_handle);
                 let device_batch = ld.drain_deletion_queue_ready(&completed_values);
                 let descriptors_arc = std::sync::Arc::clone(&ld.descriptors);
-                let mut registry = descriptors_arc.lock().unwrap();
+                let mut registry = descriptors_arc.lock_unpoisoned();
                 for r in device_batch {
                     types::destroy_pending_deletion(ld, &mut registry, r);
                 }
@@ -575,7 +573,7 @@ impl GpuBackend for VulkanBackend {
             .unwrap()
             .iter()
             .filter(|(_, sc)| {
-                let sc = sc.lock().unwrap();
+                let sc = sc.lock_unpoisoned();
                 sc.device == device_handle && !sc.is_device_owner
             })
             .map(|(k, _)| *k)
@@ -615,9 +613,9 @@ impl GpuBackend for VulkanBackend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextDeferredDeletionFlush>> {
-        let sc = std::sync::Arc::clone(self.state.contexts.read().unwrap().get(&ctx)?);
+        let sc = std::sync::Arc::clone(self.state.contexts.read_unpoisoned().get(&ctx)?);
         let device_handle = {
-            let sc_guard = sc.lock().unwrap();
+            let sc_guard = sc.lock_unpoisoned();
             sc_guard.device
         };
         let ld = std::sync::Arc::clone(self.state.devices.get(&device_handle)?);
@@ -634,9 +632,9 @@ impl GpuBackend for VulkanBackend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextGpuProgress>> {
-        let sc = std::sync::Arc::clone(self.state.contexts.read().unwrap().get(&ctx)?);
+        let sc = std::sync::Arc::clone(self.state.contexts.read_unpoisoned().get(&ctx)?);
         let device_handle = {
-            let sc_guard = sc.lock().unwrap();
+            let sc_guard = sc.lock_unpoisoned();
             sc_guard.device
         };
         let ld = std::sync::Arc::clone(self.state.devices.get(&device_handle)?);
@@ -818,7 +816,7 @@ impl GpuBackend for VulkanBackend {
     }
 
     fn host_read_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        let buffers = self.state.buffers.read().unwrap();
+        let buffers = self.state.buffers.read_unpoisoned();
         let buf = buffers.entries.get(&buffer)?;
         if !buf.flags.contains(crate::types::BufferFlags::CPU_READABLE) {
             return None;
@@ -950,7 +948,7 @@ impl GpuBackend for VulkanBackend {
         let fs_module = self.ensure_shader_stage_compiled(fragment_shader, crate::slang::SlangStage::Fragment)?;
 
         let (cats, strides) = render_reflection_data(
-            &self.state.shaders.read().unwrap().entries,
+            &self.state.shaders.read_unpoisoned().entries,
             vertex_shader,
             fragment_shader,
         );
@@ -967,7 +965,7 @@ impl GpuBackend for VulkanBackend {
             shader_debug_name,
         })?;
 
-        if let Some(ps) = self.state.pipelines.write().unwrap().entries.get_mut(&handle) {
+        if let Some(ps) = self.state.pipelines.write_unpoisoned().entries.get_mut(&handle) {
             ps.push_constant_categories = cats;
             ps.binding_element_strides = strides;
         }
@@ -984,7 +982,7 @@ impl GpuBackend for VulkanBackend {
         stage: crate::slang::SlangStage,
         remap: std::collections::HashMap<String, u32>,
     ) {
-        if let Some(s) = self.state.shaders.write().unwrap().entries.get_mut(&shader) {
+        if let Some(s) = self.state.shaders.write_unpoisoned().entries.get_mut(&shader) {
             s.stage_slot_remaps.insert(stage, remap);
         }
     }
@@ -999,7 +997,7 @@ impl GpuBackend for VulkanBackend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Option<crate::slang::graphics_link::StageInterface> {
-        let shaders = self.state.shaders.read().unwrap();
+        let shaders = self.state.shaders.read_unpoisoned();
         let reflection = shaders.entries.get(&shader)?.reflection.as_ref()?;
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
@@ -1016,7 +1014,7 @@ impl GpuBackend for VulkanBackend {
         pipeline: PipelineHandle,
         contract: &crate::slang::graphics_link::PipelineResourceContract,
     ) {
-        if let Some(ps) = self.state.pipelines.write().unwrap().entries.get_mut(&pipeline) {
+        if let Some(ps) = self.state.pipelines.write_unpoisoned().entries.get_mut(&pipeline) {
             ps.push_constant_categories = contract.categories();
             if ps.binding_element_strides.len() != contract.resources.len() {
                 ps.binding_element_strides = vec![None; contract.resources.len()];
@@ -1048,8 +1046,8 @@ impl GpuBackend for VulkanBackend {
             color_load,
             commands,
             |cmd, cmds, logical_device, current_pipeline| {
-                let pipelines_read = self.state.pipelines.read().unwrap();
-                let buffers_read = self.state.buffers.read().unwrap();
+                let pipelines_read = self.state.pipelines.read_unpoisoned();
+                let buffers_read = self.state.buffers.read_unpoisoned();
                 render_commands::record(
                     cmd,
                     cmds,
@@ -1164,7 +1162,7 @@ impl GpuBackend for VulkanBackend {
         let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
         let (cats, strides) = render_reflection_data(
-            &self.state.shaders.read().unwrap().entries,
+            &self.state.shaders.read_unpoisoned().entries,
             vertex_shader,
             fragment_shader,
         );
@@ -1181,7 +1179,7 @@ impl GpuBackend for VulkanBackend {
             shader_debug_name,
         })?;
 
-        if let Some(ps) = self.state.pipelines.write().unwrap().entries.get_mut(&handle) {
+        if let Some(ps) = self.state.pipelines.write_unpoisoned().entries.get_mut(&handle) {
             ps.push_constant_categories = cats;
             ps.binding_element_strides = strides;
         }
@@ -1203,7 +1201,7 @@ impl GpuBackend for VulkanBackend {
             None => None,
         };
         let (cats, strides) =
-            render_reflection_data(&self.state.shaders.read().unwrap().entries, desc.mesh, desc.fragment);
+            render_reflection_data(&self.state.shaders.read_unpoisoned().entries, desc.mesh, desc.fragment);
         let shader_debug_name = debug_name
             .map(str::to_owned)
             .unwrap_or_else(|| format!("mesh_pipeline#{}", desc.mesh));
@@ -1218,7 +1216,7 @@ impl GpuBackend for VulkanBackend {
             depth_stencil,
             shader_debug_name,
         )?;
-        if let Some(ps) = self.state.pipelines.write().unwrap().entries.get_mut(&handle) {
+        if let Some(ps) = self.state.pipelines.write_unpoisoned().entries.get_mut(&handle) {
             ps.push_constant_categories = cats;
             ps.binding_element_strides = strides;
         }
@@ -1374,7 +1372,7 @@ impl GpuBackend for VulkanBackend {
         };
 
         let (cats, strides) = {
-            let shaders = self.state.shaders.read().unwrap();
+            let shaders = self.state.shaders.read_unpoisoned();
             shaders
                 .entries
                 .get(&compute_shader)
@@ -1395,7 +1393,7 @@ impl GpuBackend for VulkanBackend {
             shader_debug_name,
         )?;
 
-        if let Some(ps) = self.state.compute_pipelines.write().unwrap().entries.get_mut(&handle) {
+        if let Some(ps) = self.state.compute_pipelines.write_unpoisoned().entries.get_mut(&handle) {
             ps.push_constant_categories = cats;
             ps.binding_element_strides = strides;
         }
@@ -1416,7 +1414,7 @@ impl GpuBackend for VulkanBackend {
         let rmiss = self.ensure_shader_stage_compiled(desc.miss, crate::slang::SlangStage::Miss)?;
         let rchit = self.ensure_shader_stage_compiled(desc.closest_hit, crate::slang::SlangStage::ClosestHit)?;
         let (cats, strides) = {
-            let shaders = self.state.shaders.read().unwrap();
+            let shaders = self.state.shaders.read_unpoisoned();
             shaders
                 .entries
                 .get(&desc.raygen)
@@ -1437,7 +1435,7 @@ impl GpuBackend for VulkanBackend {
             rchit,
             shader_debug_name,
         )?;
-        if let Some(ps) = self.state.rt_pipelines.write().unwrap().entries.get_mut(&handle) {
+        if let Some(ps) = self.state.rt_pipelines.write_unpoisoned().entries.get_mut(&handle) {
             ps.push_constant_categories = cats;
             ps.binding_element_strides = strides;
         }
@@ -1452,7 +1450,7 @@ impl GpuBackend for VulkanBackend {
         &self,
         pipeline: RayTracingPipelineHandle,
     ) -> Vec<Option<crate::types::ResourceAccess>> {
-        let read = self.state.rt_pipelines.read().unwrap();
+        let read = self.state.rt_pipelines.read_unpoisoned();
         let Some(ps) = read.entries.get(&pipeline) else {
             return Vec::new();
         };
@@ -1471,11 +1469,11 @@ impl GpuBackend for VulkanBackend {
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
         let _tz = crate::tracy_zone!("vk.gpu_progress");
-        let contexts = self.state.contexts.read().unwrap();
+        let contexts = self.state.contexts.read_unpoisoned();
         let Some(sc_arc) = contexts.get(&ctx).cloned() else {
             return 0;
         };
-        let sc = sc_arc.lock().unwrap();
+        let sc = sc_arc.lock_unpoisoned();
         let Some(ld) = self.state.devices.get(&sc.device) else {
             return 0;
         };
@@ -1510,7 +1508,7 @@ impl GpuBackend for VulkanBackend {
             .read()
             .unwrap()
             .get(&ctx)
-            .map(|sc| std::sync::Arc::clone(&sc.lock().unwrap().signal_queue));
+            .map(|sc| std::sync::Arc::clone(&sc.lock_unpoisoned().signal_queue));
         let Some(signal_queue) = signal_queue else {
             return Vec::new();
         };
@@ -1558,8 +1556,8 @@ impl GpuBackend for VulkanBackend {
         let Some(logical_device) = self.state.devices.get(&device_handle) else {
             return;
         };
-        for sc_arc in self.state.contexts.read().unwrap().values() {
-            let mut sc = sc_arc.lock().unwrap();
+        for sc_arc in self.state.contexts.read_unpoisoned().values() {
+            let mut sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
                 unsafe { sc.staging_belt.trim(logical_device) };
             }
@@ -1610,7 +1608,7 @@ impl GpuBackend for VulkanBackend {
             .read()
             .unwrap()
             .get(&ctx)
-            .map(|sc| sc.lock().unwrap().deletion_queue.len())
+            .map(|sc| sc.lock_unpoisoned().deletion_queue.len())
             .unwrap_or(0)
     }
 
@@ -1618,7 +1616,7 @@ impl GpuBackend for VulkanBackend {
         self.state
             .devices
             .get(&device)
-            .map(|ld| ld.deletion_queue.lock().unwrap().pending_len())
+            .map(|ld| ld.deletion_queue.lock_unpoisoned().pending_len())
             .unwrap_or(0)
     }
 }
@@ -1671,7 +1669,7 @@ struct VulkanContextGpuProgress {
 
 impl crate::backend::ContextGpuProgress for VulkanContextGpuProgress {
     fn gpu_progress(&self) -> crate::timeline::TimelineValue {
-        let sc = self.sc.lock().unwrap();
+        let sc = self.sc.lock_unpoisoned();
         unsafe { self.ld.device.get_semaphore_counter_value(sc.timeline_semaphore) }.unwrap_or(0)
     }
 }
@@ -1689,10 +1687,10 @@ impl crate::backend::ContextDeferredDeletionFlush for VulkanContextDeferredDelet
         let completed_values =
             types::snapshot_context_completed_values(&self.ld.device, &self.contexts, self.device_handle);
         let completed = completed_values.get(&self.ctx).copied().unwrap_or(0);
-        let ctx_batch: Vec<_> = self.sc.lock().unwrap().deletion_queue.drain_up_to(completed);
+        let ctx_batch: Vec<_> = self.sc.lock_unpoisoned().deletion_queue.drain_up_to(completed);
         let descriptors_arc = std::sync::Arc::clone(&self.ld.descriptors);
         {
-            let mut registry = descriptors_arc.lock().unwrap();
+            let mut registry = descriptors_arc.lock_unpoisoned();
             for r in ctx_batch {
                 types::destroy_pending_deletion(&self.ld, &mut registry, r);
             }

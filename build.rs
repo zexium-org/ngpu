@@ -373,10 +373,10 @@ fn extract_platform_info(json: &str, platform: &str) -> Option<PlatformInfo> {
 /// Slang zip/platform folder for the **cargo target**, not the machine running build.rs.
 /// Cross-compiling linux-aarch64 on an `x86_64` runner must embed linux-aarch64 libraries.
 fn get_platform_dir() -> io::Result<String> {
-    if let Ok(explicit) = env::var("NGPU_SLANG_PLATFORM") {
-        if !explicit.is_empty() {
-            return Ok(explicit);
-        }
+    if let Ok(explicit) = env::var("NGPU_SLANG_PLATFORM")
+        && !explicit.is_empty()
+    {
+        return Ok(explicit);
     }
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_else(|_| env::consts::OS.to_owned());
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| env::consts::ARCH.to_owned());
@@ -536,15 +536,15 @@ fn find_file_recursive(dir: &Path, name: &str) -> Option<PathBuf> {
         for entry in entries.filter_map(std::result::Result::ok) {
             let path = entry.path();
             if path.is_file() {
-                if let Some(file_name) = path.file_name() {
-                    if file_name.to_string_lossy() == name {
-                        return Some(path);
-                    }
+                if let Some(file_name) = path.file_name()
+                    && file_name.to_string_lossy() == name
+                {
+                    return Some(path);
                 }
-            } else if path.is_dir() {
-                if let Some(found) = find_file_recursive(&path, name) {
-                    return Some(found);
-                }
+            } else if path.is_dir()
+                && let Some(found) = find_file_recursive(&path, name)
+            {
+                return Some(found);
             }
         }
     }

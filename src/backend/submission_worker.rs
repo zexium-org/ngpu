@@ -1,5 +1,6 @@
 //! Per-device FIFO submission worker.
 
+use crate::sync::MutexExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -94,7 +95,7 @@ impl SubmissionWorker {
     }
 
     pub fn check_error(&self) -> Result<()> {
-        if let Some(err) = self.latched_error.lock().unwrap().take() {
+        if let Some(err) = self.latched_error.lock_unpoisoned().take() {
             return Err(err);
         }
         Ok(())
@@ -131,7 +132,7 @@ impl SubmissionWorker {
             }
             Err(e) => {
                 advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
-                *self.latched_error.lock().unwrap() = Some(e);
+                *self.latched_error.lock_unpoisoned() = Some(e);
                 notify_waiters(&self.wait_notify);
                 self.check_error()
             }
@@ -187,7 +188,7 @@ impl SubmissionWorker {
         if self.sender.try_send(WorkerMessage::Shutdown).is_err() {
             let _ = self.sender.send(WorkerMessage::Shutdown);
         }
-        if let Some(handle) = self.thread.lock().unwrap().take() {
+        if let Some(handle) = self.thread.lock_unpoisoned().take() {
             let _ = handle.join();
         }
     }
@@ -205,7 +206,7 @@ fn advance_submitted_epoch(submitted_epoch: &AtomicU64, wait_notify: &Arc<(Mutex
 }
 
 fn notify_waiters(wait_notify: &Arc<(Mutex<()>, Condvar)>) {
-    let guard = wait_notify.0.lock().unwrap();
+    let guard = wait_notify.0.lock_unpoisoned();
     wait_notify.1.notify_all();
     drop(guard);
 }
@@ -218,31 +219,28 @@ fn wait_for_submitted_epoch(
     deadline: Option<Instant>,
 ) -> Result<bool> {
     'wait: while submitted_epoch.load(Ordering::Acquire) < tv {
-        if latched_error.lock().unwrap().is_some() {
-            if let Some(err) = latched_error.lock().unwrap().take() {
+        if latched_error.lock_unpoisoned().is_some()
+            && let Some(err) = latched_error.lock_unpoisoned().take() {
                 return Err(err);
             }
-        }
-        if let Some(d) = deadline {
-            if Instant::now() >= d {
+        if let Some(d) = deadline
+            && Instant::now() >= d {
                 return Ok(false);
             }
-        }
-        let mut guard = wait_notify.0.lock().unwrap();
+        let mut guard = wait_notify.0.lock_unpoisoned();
         while submitted_epoch.load(Ordering::Acquire) < tv {
-            if latched_error.lock().unwrap().is_some() {
+            if latched_error.lock_unpoisoned().is_some() {
                 drop(guard);
-                if let Some(err) = latched_error.lock().unwrap().take() {
+                if let Some(err) = latched_error.lock_unpoisoned().take() {
                     return Err(err);
                 }
                 continue 'wait;
             }
-            if let Some(d) = deadline {
-                if Instant::now() >= d {
+            if let Some(d) = deadline
+                && Instant::now() >= d {
                     drop(guard);
                     return Ok(false);
                 }
-            }
             match deadline {
                 None => {
                     guard = wait_notify.1.wait(guard).unwrap();
@@ -290,7 +288,7 @@ fn worker_loop(
                     }
                     Err(e) => {
                         advance_submitted_epoch(&submitted_epoch, &wait_notify, tv);
-                        let mut slot = latched_error.lock().unwrap();
+                        let mut slot = latched_error.lock_unpoisoned();
                         if slot.is_none() {
                             if tracing::enabled!(target: "ngpu::submit", tracing::Level::WARN) {
                                 tracing::warn!(
@@ -309,7 +307,7 @@ fn worker_loop(
             }
             WorkerMessage::Flush { done } => {
                 let _flush = crate::tracy_zone!("ngpu.submit_worker.flush");
-                let res = if let Some(e) = latched_error.lock().unwrap().take() {
+                let res = if let Some(e) = latched_error.lock_unpoisoned().take() {
                     Err(e)
                 } else {
                     Ok(())

@@ -328,19 +328,20 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(state) = &mut self.state {
-                    if size.width > 0 && size.height > 0 && !state.output.is_capture() {
-                        if let Err(e) = state.output.resize(&state.device, size.width, size.height) {
-                            tracing::error!("Failed to resize output: {e}");
-                        }
-                    }
+                if let Some(state) = &mut self.state
+                    && size.width > 0
+                    && size.height > 0
+                    && !state.output.is_capture()
+                    && let Err(e) = state.output.resize(&state.device, size.width, size.height)
+                {
+                    tracing::error!("Failed to resize output: {e}");
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(state) = &mut self.state {
-                    if let Err(e) = state.render() {
-                        tracing::error!("Render error: {e}");
-                    }
+                if let Some(state) = &mut self.state
+                    && let Err(e) = state.render()
+                {
+                    tracing::error!("Render error: {e}");
                 }
             }
             _ => {}

@@ -59,6 +59,7 @@ mod texture;
 mod types;
 mod utils;
 
+use crate::sync::{MutexExt, RwLockExt};
 use types::{Dx12State, LogicalDevice};
 
 use super::*;
@@ -276,7 +277,7 @@ pub(super) static DEVICE_LIFETIME_LOCK: std::sync::Mutex<()> = std::sync::Mutex:
 
 impl Dx12Backend {
     fn destroy_device_inner(&mut self, device_handle: DeviceHandle) {
-        let _lifetime = DEVICE_LIFETIME_LOCK.lock().unwrap();
+        let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
         self.destroy_device_inner_locked(device_handle);
     }
 
@@ -286,21 +287,21 @@ impl Dx12Backend {
         }
         if let Some(logical_device) = self.state.devices.remove(&device_handle) {
             if let Some(owner) = self.state.device_owner_handles.remove(&device_handle) {
-                self.state.context_fences.write().unwrap().remove(&owner);
+                self.state.context_fences.write_unpoisoned().remove(&owner);
             }
             let _ = logical_device.submission_worker.flush();
             let _ = self.wait_for_gpu(device_handle, &logical_device);
             logical_device
                 .timeline_next
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let fences = self.state.context_fences.read().unwrap();
+            let fences = self.state.context_fences.read_unpoisoned();
             logical_device.flush_deletion_queue(&fences);
 
-            if let Some(ft) = logical_device.legacy_frame_table.lock().unwrap().take() {
+            if let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take() {
                 frame_table::destroy_context(&self.state, device_handle, &ft);
             }
 
-            let pso_cache = logical_device.pso_cache.read().unwrap();
+            let pso_cache = logical_device.pso_cache.read_unpoisoned();
             if pso_cache.dirty {
                 if let Some(cache_root) = dirs::cache_dir() {
                     let path = cache_root
@@ -334,7 +335,7 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in buffer_handles {
-                self.state.buffers.write().unwrap().entries.remove(&handle);
+                self.state.buffers.write_unpoisoned().entries.remove(&handle);
             }
 
             let shader_handles: Vec<_> = self
@@ -348,7 +349,7 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in shader_handles {
-                self.state.shaders.write().unwrap().entries.remove(&handle);
+                self.state.shaders.write_unpoisoned().entries.remove(&handle);
             }
 
             let pipeline_handles: Vec<_> = self
@@ -362,7 +363,7 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in pipeline_handles {
-                self.state.pipelines.write().unwrap().entries.remove(&handle);
+                self.state.pipelines.write_unpoisoned().entries.remove(&handle);
             }
 
             let target_handles: Vec<_> = self
@@ -376,7 +377,7 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in target_handles {
-                self.state.render_targets.write().unwrap().entries.remove(&handle);
+                self.state.render_targets.write_unpoisoned().entries.remove(&handle);
             }
 
             let surface_handles: Vec<_> = self
@@ -401,7 +402,7 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in texture_handles {
-                self.state.textures.write().unwrap().entries.remove(&handle);
+                self.state.textures.write_unpoisoned().entries.remove(&handle);
             }
 
             let sampler_handles: Vec<_> = self
@@ -415,7 +416,7 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in sampler_handles {
-                self.state.samplers.write().unwrap().entries.remove(&handle);
+                self.state.samplers.write_unpoisoned().entries.remove(&handle);
             }
 
             tracing::info!("Destroyed DX12 device {}", device_handle);
@@ -427,7 +428,7 @@ impl Drop for Dx12Backend {
     fn drop(&mut self) {
         tracing::info!("Shutting down DX12 backend");
 
-        let _lifetime = DEVICE_LIFETIME_LOCK.lock().unwrap();
+        let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
         let device_handles: Vec<_> = self.state.devices.keys().copied().collect();
         for handle in device_handles {
             self.destroy_device_inner_locked(handle);
@@ -525,15 +526,15 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         }
         let drain_to = value.min(completed);
         if let Some(ld) = self.state.devices.get(&device_handle) {
-            if let Some(sc_arc) = self.state.contexts.read().unwrap().get(&ctx).cloned() {
-                let mut sc = sc_arc.lock().unwrap();
+            if let Some(sc_arc) = self.state.contexts.read_unpoisoned().get(&ctx).cloned() {
+                let mut sc = sc_arc.lock_unpoisoned();
                 context::drain_context_deletion_queue_up_to(ld, &mut sc, drain_to);
                 context::drain_pending_gpu_profiles_up_to(ld, &mut sc, completed);
             }
             ld.process_deletion_queue_up_to(&self.state.context_fences);
             let descriptors_arc = std::sync::Arc::clone(&ld.descriptors);
-            let fences = self.state.context_fences.read().unwrap();
-            descriptors_arc.lock().unwrap().drain_ready_slot_reclamations(&fences);
+            let fences = self.state.context_fences.read_unpoisoned();
+            descriptors_arc.lock_unpoisoned().drain_ready_slot_reclamations(&fences);
         }
         Ok(())
     }
@@ -592,7 +593,7 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle> {
-        let _lifetime = DEVICE_LIFETIME_LOCK.lock().unwrap();
+        let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
         device::create(&mut self.state, adapter_id)
     }
 
@@ -603,7 +604,7 @@ impl GpuBackend for Dx12Backend {
             .read()
             .unwrap()
             .iter()
-            .filter(|(_, sc_arc)| sc_arc.lock().unwrap().device == device_handle)
+            .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device_handle)
             .map(|(k, _)| *k)
             .collect();
         for ctx in ctxs {
@@ -642,7 +643,7 @@ impl GpuBackend for Dx12Backend {
         let device_handle = self.context_device(ctx);
         Some(std::sync::Arc::new(Dx12ContextDeferredDeletionFlush {
             ctx,
-            sc: std::sync::Arc::clone(self.state.contexts.read().unwrap().get(&ctx)?),
+            sc: std::sync::Arc::clone(self.state.contexts.read_unpoisoned().get(&ctx)?),
             ld: std::sync::Arc::clone(self.state.devices.get(&device_handle)?),
             context_fences: std::sync::Arc::clone(&self.state.context_fences),
         }))
@@ -652,7 +653,7 @@ impl GpuBackend for Dx12Backend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextGpuProgress>> {
-        self.state.contexts.read().unwrap().get(&ctx)?;
+        self.state.contexts.read_unpoisoned().get(&ctx)?;
         Some(std::sync::Arc::new(Dx12ContextGpuProgress {
             ctx,
             context_fences: std::sync::Arc::clone(&self.state.context_fences),
@@ -663,7 +664,7 @@ impl GpuBackend for Dx12Backend {
         &self,
         ctx: ContextHandle,
     ) -> std::sync::Arc<dyn crate::backend::ContextReclamationScope> {
-        if let Some(sc) = self.state.contexts.read().unwrap().get(&ctx) {
+        if let Some(sc) = self.state.contexts.read_unpoisoned().get(&ctx) {
             return std::sync::Arc::new(Dx12ContextReclamationScope {
                 sc: std::sync::Arc::clone(sc),
             });
@@ -821,7 +822,7 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn host_read_twin_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        let buffers = self.state.buffers.read().unwrap();
+        let buffers = self.state.buffers.read_unpoisoned();
         let buf = buffers.entries.get(&buffer)?;
         let ptr = buf.coherent_readback_mapped?;
         Some(crate::backend::HostMapping {
@@ -831,7 +832,7 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
-        buffer::read_readback_buffer(&self.state.buffers.read().unwrap().entries, buffer, output)
+        buffer::read_readback_buffer(&self.state.buffers.read_unpoisoned().entries, buffer, output)
     }
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
@@ -839,7 +840,7 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn readback_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        buffer::readback_mapping(&self.state.buffers.read().unwrap().entries, buffer)
+        buffer::readback_mapping(&self.state.buffers.read_unpoisoned().entries, buffer)
     }
 
     fn query_texture_copy_footprint(
@@ -866,7 +867,7 @@ impl GpuBackend for Dx12Backend {
         layout: crate::backend::TextureCopyFootprint,
         output: &mut [u8],
     ) -> Result<()> {
-        buffer::read_texture_readback_staging(&self.state.buffers.read().unwrap().entries, buffer, layout, output)
+        buffer::read_texture_readback_staging(&self.state.buffers.read_unpoisoned().entries, buffer, layout, output)
     }
 
     fn clear_buffer(&mut self, device: DeviceHandle, buffer: BufferHandle, offset: u64, size: u64) -> Result<()> {
@@ -1046,7 +1047,7 @@ impl GpuBackend for Dx12Backend {
             }
         }
         let fence = {
-            let fences = self.state.context_fences.read().unwrap();
+            let fences = self.state.context_fences.read_unpoisoned();
             fences.iter().find_map(|(_, (dev, fence, seq))| {
                 if *dev == device && seq.load(std::sync::atomic::Ordering::Relaxed) >= value {
                     Some(fence.clone())
@@ -1077,7 +1078,7 @@ impl GpuBackend for Dx12Backend {
             .read()
             .unwrap()
             .get(&ctx)
-            .map(|sc_arc| std::sync::Arc::clone(&sc_arc.lock().unwrap().signal_queue));
+            .map(|sc_arc| std::sync::Arc::clone(&sc_arc.lock_unpoisoned().signal_queue));
         let Some(signal_queue) = signal_queue else {
             return Vec::new();
         };
@@ -1261,7 +1262,7 @@ impl GpuBackend for Dx12Backend {
             .unwrap_or_default();
 
         {
-            let mut compute_pipelines_write = self.state.compute_pipelines.write().unwrap();
+            let mut compute_pipelines_write = self.state.compute_pipelines.write_unpoisoned();
             if let Some(ps) = compute_pipelines_write.entries.get_mut(&handle) {
                 ps.push_constant_categories = cats;
                 ps.push_constant_slot_kinds = slot_kinds;
@@ -1306,7 +1307,7 @@ impl GpuBackend for Dx12Backend {
             })
             .unwrap_or_default();
         {
-            let mut rt_write = self.state.rt_pipelines.write().unwrap();
+            let mut rt_write = self.state.rt_pipelines.write_unpoisoned();
             if let Some(ps) = rt_write.entries.get_mut(&handle) {
                 ps.push_constant_categories = cats;
                 ps.push_constant_slot_kinds = slot_kinds;
@@ -1324,7 +1325,7 @@ impl GpuBackend for Dx12Backend {
         &self,
         pipeline: RayTracingPipelineHandle,
     ) -> Vec<Option<crate::types::ResourceAccess>> {
-        let read = self.state.rt_pipelines.read().unwrap();
+        let read = self.state.rt_pipelines.read_unpoisoned();
         let Some(ps) = read.entries.get(&pipeline) else {
             return Vec::new();
         };
@@ -1335,7 +1336,7 @@ impl GpuBackend for Dx12Backend {
         &self,
         pipeline: ComputePipelineHandle,
     ) -> Vec<Option<crate::types::ResourceAccess>> {
-        let compute_pipelines_read = self.state.compute_pipelines.read().unwrap();
+        let compute_pipelines_read = self.state.compute_pipelines.read_unpoisoned();
         let Some(ps) = compute_pipelines_read.entries.get(&pipeline) else {
             return Vec::new();
         };
@@ -1343,7 +1344,7 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn render_pipeline_slot_access(&self, pipeline: PipelineHandle) -> Vec<Option<crate::types::ResourceAccess>> {
-        let pipelines_read = self.state.pipelines.read().unwrap();
+        let pipelines_read = self.state.pipelines.read_unpoisoned();
         let Some(ps) = pipelines_read.entries.get(&pipeline) else {
             return Vec::new();
         };
@@ -1356,7 +1357,7 @@ impl GpuBackend for Dx12Backend {
         stage: crate::slang::SlangStage,
         remap: std::collections::HashMap<String, u32>,
     ) {
-        if let Some(s) = self.state.shaders.write().unwrap().entries.get_mut(&shader) {
+        if let Some(s) = self.state.shaders.write_unpoisoned().entries.get_mut(&shader) {
             s.stage_slot_remaps.insert(stage, remap);
         }
     }
@@ -1371,7 +1372,7 @@ impl GpuBackend for Dx12Backend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Option<crate::slang::graphics_link::StageInterface> {
-        let shaders = self.state.shaders.read().unwrap();
+        let shaders = self.state.shaders.read_unpoisoned();
         let reflection = shaders.entries.get(&shader)?.reflection.as_ref()?;
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
@@ -1388,7 +1389,7 @@ impl GpuBackend for Dx12Backend {
         pipeline: PipelineHandle,
         contract: &crate::slang::graphics_link::PipelineResourceContract,
     ) {
-        if let Some(ps) = self.state.pipelines.write().unwrap().entries.get_mut(&pipeline) {
+        if let Some(ps) = self.state.pipelines.write_unpoisoned().entries.get_mut(&pipeline) {
             ps.push_constant_categories = contract.categories();
             ps.push_constant_slot_kinds = contract.resources.iter().map(|r| r.slot_kind()).collect();
             if ps.binding_element_strides.len() != contract.resources.len() {
@@ -1398,8 +1399,8 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn reset_buffer_heaps(&mut self, device_handle: DeviceHandle) {
-        for sc_arc in self.state.contexts.read().unwrap().values() {
-            let mut sc = sc_arc.lock().unwrap();
+        for sc_arc in self.state.contexts.read_unpoisoned().values() {
+            let mut sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
                 sc.staging_belt.trim();
             }
@@ -1435,7 +1436,7 @@ impl GpuBackend for Dx12Backend {
             .read()
             .unwrap()
             .get(&ctx)
-            .map(|sc| sc.lock().unwrap().deletion_queue.pending_len())
+            .map(|sc| sc.lock_unpoisoned().deletion_queue.pending_len())
             .unwrap_or(0);
         ctx_pending
     }
@@ -1444,7 +1445,7 @@ impl GpuBackend for Dx12Backend {
         self.state
             .devices
             .get(&device)
-            .map(|ld| ld.deletion_queue.lock().unwrap().pending_len())
+            .map(|ld| ld.deletion_queue.lock_unpoisoned().pending_len())
             .unwrap_or(0)
     }
 }
@@ -1521,16 +1522,16 @@ impl crate::backend::ContextDeferredDeletionFlush for Dx12ContextDeferredDeletio
             .get(&self.ctx)
             .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
             .unwrap_or(0);
-        let ctx_batch: Vec<_> = self.sc.lock().unwrap().deletion_queue.drain_up_to_completed(completed);
+        let ctx_batch: Vec<_> = self.sc.lock_unpoisoned().deletion_queue.drain_up_to_completed(completed);
         let descriptors_arc = std::sync::Arc::clone(&self.ld.descriptors);
         if !ctx_batch.is_empty() {
-            let mut registry = descriptors_arc.lock().unwrap();
+            let mut registry = descriptors_arc.lock_unpoisoned();
             for r in ctx_batch {
                 types::destroy_pending_deletion(&self.ld, &mut registry, r, Vec::new());
             }
         }
         self.ld.process_deletion_queue_up_to(&self.context_fences);
-        let fences = self.context_fences.read().unwrap();
-        descriptors_arc.lock().unwrap().drain_ready_slot_reclamations(&fences);
+        let fences = self.context_fences.read_unpoisoned();
+        descriptors_arc.lock_unpoisoned().drain_ready_slot_reclamations(&fences);
     }
 }

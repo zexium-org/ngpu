@@ -1,5 +1,6 @@
 //! DXR 1.1 acceleration structures and `BuildRaytracingAccelerationStructure`.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::submit_session::Dx12SubmitScope;
 use super::types::{AccelState, Dx12State};
@@ -210,14 +211,14 @@ pub(super) fn create(
     )?;
     let gpu_va = unsafe { as_res.GetGPUVirtualAddress() };
 
-    let handle = state.accels.write().unwrap().alloc_handle();
+    let handle = state.accels.write_unpoisoned().alloc_handle();
     let bindless_offset = {
-        let offset = ld.descriptors.lock().unwrap().resource_registry.register_accel(handle);
+        let offset = ld.descriptors.lock_unpoisoned().resource_registry.register_accel(handle);
         write_as_srv(&ld, gpu_va, offset);
         Some(offset)
     };
 
-    state.accels.write().unwrap().entries.insert(
+    state.accels.write_unpoisoned().entries.insert(
         handle,
         AccelState {
             device_handle,
@@ -236,7 +237,7 @@ pub(super) fn create(
 }
 
 pub(super) fn destroy(state: &Dx12State, handle: AccelerationStructureHandle) {
-    let Some(accel) = state.accels.write().unwrap().entries.remove(&handle) else {
+    let Some(accel) = state.accels.write_unpoisoned().entries.remove(&handle) else {
         return;
     };
     let Some(ld) = state.devices.get(&accel.device_handle) else {
@@ -245,10 +246,10 @@ pub(super) fn destroy(state: &Dx12State, handle: AccelerationStructureHandle) {
     let ctx_h = super::context::destroy_attribution_context(state, accel.device_handle);
     let base = super::context::reclamation_requirements(state, accel.device_handle, ctx_h);
     let requirements = {
-        let registry = ld.descriptors.lock().unwrap();
+        let registry = ld.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_accel(handle, base)
     };
-    ld.deletion_queue.lock().unwrap().queue(
+    ld.deletion_queue.lock_unpoisoned().queue(
         requirements,
         super::types::PendingDeletion::Accel {
             accel_handle: handle,
@@ -281,8 +282,8 @@ pub(super) fn record_build_list(
     pending_deletions: &mut Vec<super::types::PendingDeletion>,
 ) -> Result<()> {
     let cl4: ID3D12GraphicsCommandList4 = cl.cast().context("BuildRaytracingAccelerationStructure needs CL4")?;
-    let buffers = scope.buffers().read().unwrap();
-    let accels = scope.accels().read().unwrap();
+    let buffers = scope.buffers().read_unpoisoned();
+    let accels = scope.accels().read_unpoisoned();
     match build {
         AccelBuildCommand::BlasTriangles {
             dest,

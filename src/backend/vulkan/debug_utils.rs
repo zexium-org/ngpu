@@ -6,6 +6,7 @@
 //! treat ERROR-severity messages as `Err` on subsequent backend `Result` calls
 //! and panic on backend drop (so `cargo test` fails).
 
+use crate::sync::MutexExt;
 use anyhow::Result;
 use ash::vk;
 use std::ffi::{CStr, c_void};
@@ -27,7 +28,7 @@ impl ValidationSink {
     }
 
     fn push_error(&self, message: String) {
-        let mut errors = self.errors.lock().unwrap();
+        let mut errors = self.errors.lock_unpoisoned();
         if errors.len() >= MAX_RECORDED_ERRORS {
             return;
         }
@@ -35,7 +36,7 @@ impl ValidationSink {
     }
 
     fn take_errors(&self) -> Vec<String> {
-        std::mem::take(&mut *self.errors.lock().unwrap())
+        std::mem::take(&mut *self.errors.lock_unpoisoned())
     }
 }
 

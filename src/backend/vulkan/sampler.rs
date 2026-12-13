@@ -1,5 +1,6 @@
 //! Sampler management logic.
 
+use crate::sync::RwLockExt;
 use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
@@ -39,7 +40,7 @@ pub(super) fn create(
 
     let bindless_descriptor_set = logical_device.bindless_descriptor_set;
 
-    let handle = samplers.write().unwrap().alloc_handle();
+    let handle = samplers.write_unpoisoned().alloc_handle();
 
     let bindless_index = {
         let logical_device = devices.get(&device_handle).unwrap();
@@ -72,7 +73,7 @@ pub(super) fn create(
         Some(index)
     };
 
-    samplers.write().unwrap().entries.insert(
+    samplers.write_unpoisoned().entries.insert(
         handle,
         SamplerState {
             device_handle,
@@ -91,8 +92,8 @@ pub(super) fn destroy(
     samplers: &SharedSamplerTable,
     sampler_handle: SamplerHandle,
 ) {
-    if let Some(sampler) = samplers.write().unwrap().entries.remove(&sampler_handle) {
-        if let Some(logical_device) = devices.get(&sampler.device_handle) {
+    if let Some(sampler) = samplers.write_unpoisoned().entries.remove(&sampler_handle)
+        && let Some(logical_device) = devices.get(&sampler.device_handle) {
             logical_device
                 .descriptors
                 .lock()
@@ -104,7 +105,6 @@ pub(super) fn destroy(
                 logical_device.device.destroy_sampler(sampler.sampler, None);
             }
         }
-    }
 }
 
 /// Get the bindless descriptor index for a sampler, if any.

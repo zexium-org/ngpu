@@ -1,5 +1,6 @@
 //! Compute pipeline and dispatch logic.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::super::shared;
 use super::super::shared::{DISPATCH_BATCH_STRIDE, PushLayout};
 use super::barriers;
@@ -444,7 +445,7 @@ pub(super) fn create(
     tracing::debug!("Using shared bindless root signature for compute pipeline");
 
     let pso_cache_arc = std::sync::Arc::clone(&logical_device.pso_cache);
-    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read().unwrap().compute_blobs.get(&key).cloned();
+    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read_unpoisoned().compute_blobs.get(&key).cloned();
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
@@ -469,7 +470,7 @@ pub(super) fn create(
             match unsafe { logical_device.device.CreateComputePipelineState(&pso_desc) } {
                 Ok(p) => break p,
                 Err(e) if try_drop_stale_cached_blob => {
-                    let mut cache = pso_cache_arc.write().unwrap();
+                    let mut cache = pso_cache_arc.write_unpoisoned();
                     cache.compute_blobs.remove(&key);
                     let also_dropped = if pso_cache::is_driver_cache_mismatch(&e) {
                         pso_cache::drop_matching_driver_stamp(
@@ -499,7 +500,7 @@ pub(super) fn create(
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
 
     {
-        let mut cache = pso_cache_arc.write().unwrap();
+        let mut cache = pso_cache_arc.write_unpoisoned();
         match cache.compute_blobs.get(&key) {
             Some(prev) if *prev == new_blob => {}
             _ => {
@@ -510,7 +511,7 @@ pub(super) fn create(
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
     }
 
-    let handle = state.compute_pipelines.write().unwrap().alloc_handle();
+    let handle = state.compute_pipelines.write_unpoisoned().alloc_handle();
 
     let (cats, slot_kinds, strides) = state
         .shaders
@@ -528,7 +529,7 @@ pub(super) fn create(
         })
         .unwrap_or_default();
 
-    state.compute_pipelines.write().unwrap().entries.insert(
+    state.compute_pipelines.write_unpoisoned().entries.insert(
         handle,
         ComputePipelineState {
             device_handle,
@@ -570,7 +571,7 @@ fn apply_cpu_epoch_waits(scope: &Dx12SubmitScope<'_>, sync: Option<&SubmitSync>)
         return Ok(());
     }
     let pending: Vec<(ID3D12Fence, u64, ContextHandle)> = {
-        let fences = scope.context_fences.read().unwrap();
+        let fences = scope.context_fences.read_unpoisoned();
         let mut out = Vec::with_capacity(s.cpu_waits.len());
         for epoch in &s.cpu_waits {
             let (_, producer_fence, _) = fences
@@ -595,7 +596,7 @@ fn resolve_gpu_epoch_waits(scope: &Dx12SubmitScope<'_>, sync: Option<&SubmitSync
     if s.waits.is_empty() {
         return Ok(Vec::new());
     }
-    let fences = scope.context_fences.read().unwrap();
+    let fences = scope.context_fences.read_unpoisoned();
     let mut resolved = Vec::with_capacity(s.waits.len());
     for epoch in &s.waits {
         let (_, producer_fence, _) = fences
@@ -615,7 +616,7 @@ fn resolve_epoch_waits(scope: &Dx12SubmitScope<'_>, sync: Option<&SubmitSync>) -
 fn device_retired_for_scope(scope: &Dx12SubmitScope<'_>) -> u64 {
     let device = scope.device_handle;
     let floor = scope.ld().retired_floor.load(std::sync::atomic::Ordering::Relaxed);
-    let fences = scope.context_fences.read().unwrap();
+    let fences = scope.context_fences.read_unpoisoned();
     let max_ctx = fences
         .values()
         .filter(|(dev, _, _)| *dev == device)
@@ -636,7 +637,7 @@ pub(super) fn scope_from_state(state: &Dx12State, ctx: ContextHandle) -> Result<
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?,
     );
-    let device_handle = sc.lock().unwrap().device;
+    let device_handle = sc.lock_unpoisoned().device;
     let record = record_state_from_backend(state, ctx, device_handle)?;
     let device_owner = state.device_owner_handles.get(&device_handle).copied();
     let ctx_fence = state
@@ -746,7 +747,7 @@ fn acquire_allocator_slot(scope: &Dx12SubmitScope<'_>) -> Result<(ID3D12Graphics
     let list_type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
     let mut sc = {
         let _tz = tracy_zone!("dx12.submit.acquire_allocator.lock");
-        scope.sc.lock().unwrap()
+        scope.sc.lock_unpoisoned()
     };
     let start = {
         let _tz = tracy_zone!("dx12.submit.acquire_allocator.hint");
@@ -833,7 +834,7 @@ fn acquire_device_direct_slot(scope: &Dx12SubmitScope<'_>) -> Result<(ID3D12Grap
     let logical_device = scope.ld();
     let completed = unsafe { logical_device.fence.GetCompletedValue() };
     let list_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    let mut pool = logical_device.device_direct_pool.lock().unwrap();
+    let mut pool = logical_device.device_direct_pool.lock_unpoisoned();
     let slot_idx = pool.iter().position(|s| completed >= s.fence_value);
     let (cmd_list, slot_idx) = if let Some(idx) = slot_idx {
         let slot = &mut pool[idx];
@@ -905,7 +906,7 @@ fn record_gpu_command(
                 scope.ld(),
                 _ctx_handle,
                 scope.frame_table(),
-                &scope.buffers().read().unwrap().entries,
+                &scope.buffers().read_unpoisoned().entries,
                 cl7,
                 data,
             )?;
@@ -918,7 +919,7 @@ fn record_gpu_command(
             ctx.current_rt = None;
 
             {
-                let compute_pipelines_read = scope.compute_pipelines().read().unwrap();
+                let compute_pipelines_read = scope.compute_pipelines().read_unpoisoned();
                 if let Some(pipeline_state) = compute_pipelines_read.entries.get(handle) {
                     unsafe {
                         cl.SetComputeRootSignature(&pipeline_state.root_signature);
@@ -932,8 +933,8 @@ fn record_gpu_command(
             user: raw_user,
             frame_table_base,
         } => {
-            let pipelines_read = scope.compute_pipelines().read().unwrap();
-            let rt_read = scope.rt_pipelines().read().unwrap();
+            let pipelines_read = scope.compute_pipelines().read_unpoisoned();
+            let rt_read = scope.rt_pipelines().read_unpoisoned();
             if let Some(pipeline) = ctx
                 .current_compute_pipeline
                 .and_then(|h| pipelines_read.entries.get(&h))
@@ -945,7 +946,7 @@ fn record_gpu_command(
                         &pipeline.binding_element_strides,
                         |idx, cat| {
                             buffer_stride_for_bindless_index(
-                                &scope.buffers().read().unwrap().entries,
+                                &scope.buffers().read_unpoisoned().entries,
                                 device_handle,
                                 idx,
                                 cat,
@@ -958,7 +959,7 @@ fn record_gpu_command(
                         &pipeline.push_constant_slot_kinds,
                         |idx| {
                             super::buffer::bindless_slot_kind_for_index(
-                                &scope.buffers().read().unwrap().entries,
+                                &scope.buffers().read_unpoisoned().entries,
                                 device_handle,
                                 idx,
                             )
@@ -974,7 +975,7 @@ fn record_gpu_command(
                         &pipeline.binding_element_strides,
                         |idx, cat| {
                             buffer_stride_for_bindless_index(
-                                &scope.buffers().read().unwrap().entries,
+                                &scope.buffers().read_unpoisoned().entries,
                                 device_handle,
                                 idx,
                                 cat,
@@ -987,7 +988,7 @@ fn record_gpu_command(
                         &pipeline.push_constant_slot_kinds,
                         |idx| {
                             super::buffer::bindless_slot_kind_for_index(
-                                &scope.buffers().read().unwrap().entries,
+                                &scope.buffers().read_unpoisoned().entries,
                                 device_handle,
                                 idx,
                             )
@@ -1039,7 +1040,7 @@ fn record_gpu_command(
                 .devices()
                 .get(&device_handle)
                 .context("DispatchIndirect: invalid device")?;
-            let buffers_read = scope.buffers().read().unwrap();
+            let buffers_read = scope.buffers().read_unpoisoned();
             let buf_state = buffers_read
                 .entries
                 .get(buffer)
@@ -1198,7 +1199,7 @@ fn record_gpu_command(
             for barrier in requested {
                 match barrier.resource {
                     BarrierResource::Buffer(handle) => {
-                        buf_barriers.extend(scope.buffers().read().unwrap().entries.get(&handle).map(|bs| {
+                        buf_barriers.extend(scope.buffers().read_unpoisoned().entries.get(&handle).map(|bs| {
                             barriers::buffer_barrier_full(
                                 &bs.resource,
                                 usage_to_dx12_sync(barrier.before, ctx.on_direct_queue),
@@ -1209,7 +1210,7 @@ fn record_gpu_command(
                         }));
                     }
                     BarrierResource::Texture(handle) => {
-                        if let Some(ts) = scope.textures().write().unwrap().entries.get_mut(&handle) {
+                        if let Some(ts) = scope.textures().write_unpoisoned().entries.get_mut(&handle) {
                             let (sync_after, access_after, layout_after) =
                                 texture_barrier_state_for_usage(barrier.after, ts.is_storage, ctx.on_direct_queue);
                             let (sync_before, access_before, layout_before) =
@@ -1235,7 +1236,7 @@ fn record_gpu_command(
         }
         GpuCommand::ClearBuffer { buffer, offset, size } => {
             let _tz = tracy_zone!("dx12.clear_buffer");
-            let buffers_read = scope.buffers().read().unwrap();
+            let buffers_read = scope.buffers().read_unpoisoned();
             let buf_state = buffers_read
                 .entries
                 .get(buffer)
@@ -1295,7 +1296,7 @@ fn record_gpu_command(
         } => {
             let _tz = tracy_zone!("dx12.write_buffer");
             let (is_storage, resource) = {
-                let buffers_read = scope.buffers().read().unwrap();
+                let buffers_read = scope.buffers().read_unpoisoned();
                 let buf_state = buffers_read
                     .entries
                     .get(buf_handle)
@@ -1349,7 +1350,7 @@ fn record_gpu_command(
             super::texture::record_staged_texture_upload(
                 cl,
                 cl7,
-                &mut scope.textures().write().unwrap().entries,
+                &mut scope.textures().write_unpoisoned().entries,
                 upload,
                 ctx.on_direct_queue,
             )?;
@@ -1357,7 +1358,7 @@ fn record_gpu_command(
         GpuCommand::CopyTexture { src, dst } => {
             let _tz = tracy_zone!("dx12.copy_texture");
             let (src_res, src_layout, src_is_storage) = {
-                let textures_read = scope.textures().read().unwrap();
+                let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
                     .entries
                     .get(src)
@@ -1365,7 +1366,7 @@ fn record_gpu_command(
                 (ts.resource.clone(), ts.last_layout, ts.is_storage)
             };
             let (dst_res, dst_layout, dst_is_storage) = {
-                let textures_read = scope.textures().read().unwrap();
+                let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
                     .entries
                     .get(dst)
@@ -1449,7 +1450,7 @@ fn record_gpu_command(
             unsafe { barriers::drop_texture_barriers(&mut post_barriers) };
 
             {
-                let mut textures_write = scope.textures().write().unwrap();
+                let mut textures_write = scope.textures().write_unpoisoned();
                 if let Some(ts) = textures_write.entries.get_mut(src) {
                     ts.last_layout = src_post_state.1;
                 }
@@ -1470,7 +1471,7 @@ fn record_gpu_command(
         } => {
             let _tz = tracy_zone!("dx12.copy_texture_region");
             let (src_res, src_layout, src_is_storage) = {
-                let textures_read = scope.textures().read().unwrap();
+                let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
                     .entries
                     .get(src)
@@ -1478,7 +1479,7 @@ fn record_gpu_command(
                 (ts.resource.clone(), ts.last_layout, ts.is_storage)
             };
             let (dst_res, dst_layout, dst_is_storage) = {
-                let textures_read = scope.textures().read().unwrap();
+                let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
                     .entries
                     .get(dst)
@@ -1582,7 +1583,7 @@ fn record_gpu_command(
             unsafe { barriers::drop_texture_barriers(&mut post_barriers) };
 
             {
-                let mut textures_write = scope.textures().write().unwrap();
+                let mut textures_write = scope.textures().write_unpoisoned();
                 if let Some(ts) = textures_write.entries.get_mut(src) {
                     ts.last_layout = src_post_state.1;
                 }
@@ -1600,7 +1601,7 @@ fn record_gpu_command(
         } => {
             let _tz = tracy_zone!("dx12.copy_buffer");
             let (src_resource, dst_resource, src_off, dst_off, src_is_upload) = {
-                let buffers_read = scope.buffers().read().unwrap();
+                let buffers_read = scope.buffers().read_unpoisoned();
                 let src_buf = buffers_read.entries.get(src).context("CopyBuffer: invalid src")?;
                 let dst_buf = buffers_read.entries.get(dst).context("CopyBuffer: invalid dst")?;
                 if src_offset.saturating_add(*size) > src_buf.size || dst_offset.saturating_add(*size) > dst_buf.size {
@@ -1644,7 +1645,7 @@ fn record_gpu_command(
         GpuCommand::CopyToCpuReadableTwin { src, src_offset, size } => {
             let _tz = tracy_zone!("dx12.copy_to_cpu_readable_twin");
             let (src_resource, dst_resource, src_off) = {
-                let buffers_read = scope.buffers().read().unwrap();
+                let buffers_read = scope.buffers().read_unpoisoned();
                 let src_buf = buffers_read
                     .entries
                     .get(src)
@@ -1676,8 +1677,8 @@ fn record_gpu_command(
             super::texture::record_copy_texture_to_readback(
                 cl,
                 cl7,
-                &mut scope.textures().write().unwrap().entries,
-                &scope.buffers().read().unwrap().entries,
+                &mut scope.textures().write_unpoisoned().entries,
+                &scope.buffers().read_unpoisoned().entries,
                 *src,
                 *dst,
                 *layout,
@@ -1687,7 +1688,7 @@ fn record_gpu_command(
         GpuCommand::CopyRenderTarget { src, dst } => {
             let _tz = tracy_zone!("dx12.copy_render_target");
             let src_res = {
-                let render_targets_read = scope.render_targets().read().unwrap();
+                let render_targets_read = scope.render_targets().read_unpoisoned();
                 let rt = render_targets_read
                     .entries
                     .get(src)
@@ -1695,7 +1696,7 @@ fn record_gpu_command(
                 rt.texture.clone()
             };
             let (dst_res, dst_layout, dst_is_storage) = {
-                let textures_read = scope.textures().read().unwrap();
+                let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
                     .entries
                     .get(dst)
@@ -1767,7 +1768,7 @@ fn record_gpu_command(
             unsafe { barriers::drop_texture_barriers(&mut post_barriers) };
 
             {
-                let mut textures_write = scope.textures().write().unwrap();
+                let mut textures_write = scope.textures().write_unpoisoned();
                 if let Some(ts) = textures_write.entries.get_mut(dst) {
                     ts.last_layout = dst_post_state.1;
                 }
@@ -1786,7 +1787,7 @@ fn record_gpu_command(
         GpuCommand::SetRayTracingPipeline(handle) => {
             ctx.current_compute_pipeline = None;
             ctx.current_rt = Some(*handle);
-            let rt_read = scope.rt_pipelines().read().unwrap();
+            let rt_read = scope.rt_pipelines().read_unpoisoned();
             if let Some(pipeline_state) = rt_read.entries.get(handle) {
                 unsafe {
                     cl.SetComputeRootSignature(&pipeline_state.root_signature);
@@ -1796,7 +1797,7 @@ fn record_gpu_command(
         GpuCommand::TraceRays {
             width, height, depth, ..
         } => {
-            let rt_read = scope.rt_pipelines().read().unwrap();
+            let rt_read = scope.rt_pipelines().read_unpoisoned();
             if let Some(h) = ctx.current_rt {
                 if let Some(ps) = rt_read.entries.get(&h) {
                     let cl4: ID3D12GraphicsCommandList4 =
@@ -1853,7 +1854,7 @@ fn execute_signal_and_finish(
     );
 
     if let Err(e) = unsafe { command_list.Close() } {
-        if let Some(slot) = scope.sc.lock().unwrap().compute_allocator_pool.get_mut(slot_idx) {
+        if let Some(slot) = scope.sc.lock_unpoisoned().compute_allocator_pool.get_mut(slot_idx) {
             slot.in_recording = false;
             slot.command_list = None;
             slot.pre_reset = false;
@@ -1876,7 +1877,7 @@ fn execute_signal_and_finish(
     let logical_device = scope.ld();
     let ctx_fence = scope.ctx_fence.clone();
     let (queue, queue_lock) = {
-        let sc = scope.sc.lock().unwrap();
+        let sc = scope.sc.lock_unpoisoned();
         (sc.command_queue.clone(), std::sync::Arc::clone(&sc.queue_lock))
     };
     let fence_value = allocate_timeline_value(&logical_device.timeline_next);
@@ -1892,20 +1893,20 @@ fn execute_signal_and_finish(
         .record_slot_usage(ctx, fence_value, used_slots.iter().copied());
 
     if !pending_deletions.is_empty() {
-        let mut sc = scope.sc.lock().unwrap();
+        let mut sc = scope.sc.lock_unpoisoned();
         for resource in pending_deletions {
             sc.deletion_queue.queue(fence_value, resource);
         }
     }
 
-    if let Some(slot) = scope.sc.lock().unwrap().compute_allocator_pool.get_mut(slot_idx) {
+    if let Some(slot) = scope.sc.lock_unpoisoned().compute_allocator_pool.get_mut(slot_idx) {
         slot.fence_value = fence_value;
     }
 
     {
         let _tz = crate::tracy_zone!("ngpu.submit.dx12.deletion_drain");
         let ctx_completed = unsafe { ctx_fence.GetCompletedValue() };
-        let mut sc_guard = scope.sc.lock().unwrap();
+        let mut sc_guard = scope.sc.lock_unpoisoned();
         super::context::drain_context_deletion_queue_up_to(logical_device, &mut sc_guard, ctx_completed);
         super::context::drain_pending_gpu_profiles_up_to(logical_device, &mut sc_guard, ctx_completed);
     }
@@ -1934,7 +1935,7 @@ fn execute_signal_and_finish(
         sync,
         fence_value,
     ) {
-        if let Some(slot) = scope.sc.lock().unwrap().compute_allocator_pool.get_mut(slot_idx) {
+        if let Some(slot) = scope.sc.lock_unpoisoned().compute_allocator_pool.get_mut(slot_idx) {
             slot.in_recording = false;
         }
         return Err(err);
@@ -1947,12 +1948,12 @@ fn execute_signal_and_finish(
         .store(fence_value, std::sync::atomic::Ordering::Relaxed);
 
     if let Some(prof) = gpu_profile {
-        scope.sc.lock().unwrap().pending_gpu_profiles.push((fence_value, prof));
+        scope.sc.lock_unpoisoned().pending_gpu_profiles.push((fence_value, prof));
     }
 
     {
         let _tz = crate::tracy_zone!("ngpu.submit.dx12.staging_finish");
-        let mut sc = scope.sc.lock().unwrap();
+        let mut sc = scope.sc.lock_unpoisoned();
         sc.staging_belt.finish(fence_value);
         if !staged_texture_entries.is_empty() {
             sc.texture_staging_pool.release(fence_value, staged_texture_entries);
@@ -2017,7 +2018,7 @@ fn execute_signal_and_finish_device(
         })?;
     }
 
-    if let Some(slot) = logical_device.device_direct_pool.lock().unwrap().get_mut(slot_idx) {
+    if let Some(slot) = logical_device.device_direct_pool.lock_unpoisoned().get_mut(slot_idx) {
         slot.fence_value = fence_value;
     }
     scope
@@ -2035,10 +2036,10 @@ fn execute_signal_and_finish_device(
         .record_slot_usage(stamp_ctx, fence_value, used_slots.iter().copied());
 
     {
-        let fences = scope.context_fences.read().unwrap();
+        let fences = scope.context_fences.read_unpoisoned();
         let dev = scope.ld();
         let descriptors_arc = std::sync::Arc::clone(&dev.descriptors);
-        let mut registry = descriptors_arc.lock().unwrap();
+        let mut registry = descriptors_arc.lock_unpoisoned();
         registry.drain_ready_slot_reclamations(&fences);
     }
 
@@ -2093,7 +2094,7 @@ pub(super) fn submit_with_scope(
     if has_upload {
         let _tz_reclaim = tracy_zone!("dx12.submit.staging_reclaim");
         let completed = device_retired_for_scope(scope);
-        let mut sc = scope.sc.lock().unwrap();
+        let mut sc = scope.sc.lock_unpoisoned();
         sc.staging_belt.reclaim(ctx_fence)?;
         sc.texture_staging_pool.reclaim(completed);
     }
@@ -2105,7 +2106,7 @@ pub(super) fn submit_with_scope(
     let mut staged_texture_uploads: Vec<super::texture::StagedTextureUpload> = Vec::new();
     if has_upload {
         let mut pool = {
-            let mut sc = scope.sc.lock().unwrap();
+            let mut sc = scope.sc.lock_unpoisoned();
             std::mem::replace(&mut sc.texture_staging_pool, super::staging::TextureStagingPool::new())
         };
 
@@ -2118,7 +2119,7 @@ pub(super) fn submit_with_scope(
                     ..
                 } => {
                     let (is_storage, buf_dev) = {
-                        let buffers_read = scope.buffers().read().unwrap();
+                        let buffers_read = scope.buffers().read_unpoisoned();
                         let buf = buffers_read
                             .entries
                             .get(buf_handle)
@@ -2130,7 +2131,7 @@ pub(super) fn submit_with_scope(
                             .devices()
                             .get(&buf_dev)
                             .context("WriteBuffer pre-pass: device missing")?;
-                        let mut sc = scope.sc.lock().unwrap();
+                        let mut sc = scope.sc.lock_unpoisoned();
                         let (res, off) = sc.staging_belt.write(ld, data)?;
                         belt_slices.push((res, off));
                     }
@@ -2143,7 +2144,7 @@ pub(super) fn submit_with_scope(
                 } => {
                     staged_texture_uploads.push(super::texture::stage_texture_upload_full(
                         scope.devices(),
-                        &scope.textures().read().unwrap().entries,
+                        &scope.textures().read_unpoisoned().entries,
                         &mut pool,
                         *texture,
                         data.as_ref(),
@@ -2161,7 +2162,7 @@ pub(super) fn submit_with_scope(
                 } => {
                     staged_texture_uploads.push(super::texture::stage_texture_upload_region(
                         scope.devices(),
-                        &scope.textures().read().unwrap().entries,
+                        &scope.textures().read_unpoisoned().entries,
                         &mut pool,
                         super::texture::TextureUploadRegion {
                             texture_handle: *texture,
@@ -2185,8 +2186,8 @@ pub(super) fn submit_with_scope(
                 } => {
                     staged_texture_uploads.push(super::texture::stage_copy_buffer_to_texture_upload(
                         scope.devices(),
-                        &scope.textures().read().unwrap().entries,
-                        &scope.buffers().read().unwrap().entries,
+                        &scope.textures().read_unpoisoned().entries,
+                        &scope.buffers().read_unpoisoned().entries,
                         &mut pool,
                         *src,
                         *src_offset,
@@ -2202,7 +2203,7 @@ pub(super) fn submit_with_scope(
             }
         }
 
-        scope.sc.lock().unwrap().texture_staging_pool = pool;
+        scope.sc.lock_unpoisoned().texture_staging_pool = pool;
     }
 
     let mut dx_gpu_profile = {
@@ -2283,7 +2284,7 @@ pub(super) fn submit_with_scope(
         }
     }
 
-    let used_slots = collect_bindless_slots_from_gpu_commands(&commands, &scope.buffers().read().unwrap().entries);
+    let used_slots = collect_bindless_slots_from_gpu_commands(&commands, &scope.buffers().read_unpoisoned().entries);
     let tv = if on_device_queue {
         let stamp_ctx = scope
             .device_owner
@@ -2380,7 +2381,7 @@ pub(super) fn submit_graph_with_scope(
     });
     if has_upload {
         let completed = device_retired_for_scope(scope);
-        let mut sc = scope.sc.lock().unwrap();
+        let mut sc = scope.sc.lock_unpoisoned();
         sc.staging_belt.reclaim(ctx_fence)?;
         sc.texture_staging_pool.reclaim(completed);
     }
@@ -2392,7 +2393,7 @@ pub(super) fn submit_graph_with_scope(
     let mut staged_texture_uploads: Vec<super::texture::StagedTextureUpload> = Vec::new();
     if has_upload {
         let mut pool = {
-            let mut sc = scope.sc.lock().unwrap();
+            let mut sc = scope.sc.lock_unpoisoned();
             std::mem::replace(&mut sc.texture_staging_pool, super::staging::TextureStagingPool::new())
         };
 
@@ -2406,7 +2407,7 @@ pub(super) fn submit_graph_with_scope(
                         ..
                     } => {
                         let (is_storage, buf_dev) = {
-                            let buffers_read = scope.buffers().read().unwrap();
+                            let buffers_read = scope.buffers().read_unpoisoned();
                             let buf = buffers_read
                                 .entries
                                 .get(buf_handle)
@@ -2418,7 +2419,7 @@ pub(super) fn submit_graph_with_scope(
                                 .devices()
                                 .get(&buf_dev)
                                 .context("WriteBuffer pre-pass: device missing")?;
-                            let mut sc = scope.sc.lock().unwrap();
+                            let mut sc = scope.sc.lock_unpoisoned();
                             let (res, off) = sc.staging_belt.write(ld, data)?;
                             belt_slices.push((res, off));
                         }
@@ -2431,7 +2432,7 @@ pub(super) fn submit_graph_with_scope(
                     } => {
                         staged_texture_uploads.push(super::texture::stage_texture_upload_full(
                             scope.devices(),
-                            &scope.textures().read().unwrap().entries,
+                            &scope.textures().read_unpoisoned().entries,
                             &mut pool,
                             *texture,
                             data,
@@ -2449,7 +2450,7 @@ pub(super) fn submit_graph_with_scope(
                     } => {
                         staged_texture_uploads.push(super::texture::stage_texture_upload_region(
                             scope.devices(),
-                            &scope.textures().read().unwrap().entries,
+                            &scope.textures().read_unpoisoned().entries,
                             &mut pool,
                             super::texture::TextureUploadRegion {
                                 texture_handle: *texture,
@@ -2473,8 +2474,8 @@ pub(super) fn submit_graph_with_scope(
                     } => {
                         staged_texture_uploads.push(super::texture::stage_copy_buffer_to_texture_upload(
                             scope.devices(),
-                            &scope.textures().read().unwrap().entries,
-                            &scope.buffers().read().unwrap().entries,
+                            &scope.textures().read_unpoisoned().entries,
+                            &scope.buffers().read_unpoisoned().entries,
                             &mut pool,
                             *src,
                             *src_offset,
@@ -2491,7 +2492,7 @@ pub(super) fn submit_graph_with_scope(
             }
         }
 
-        scope.sc.lock().unwrap().texture_staging_pool = pool;
+        scope.sc.lock_unpoisoned().texture_staging_pool = pool;
     }
 
     let mut dx_gpu_profile = {
@@ -2594,7 +2595,7 @@ pub(super) fn submit_graph_with_scope(
                     }
                     frame_table_prologue_in_cb |= touched;
                     {
-                        let render_targets_read = scope.render_targets().read().unwrap();
+                        let render_targets_read = scope.render_targets().read_unpoisoned();
                         if let Some(rt) = render_targets_read.entries.get(target) {
                             if let Some(ref depth_res) = rt.depth_texture {
                                 let depth_after = barriers::texture_barrier_full(
@@ -2644,7 +2645,7 @@ pub(super) fn submit_graph_with_scope(
         }
     }
 
-    let used_slots = collect_bindless_slots_from_graph_commands(commands, &scope.buffers().read().unwrap().entries);
+    let used_slots = collect_bindless_slots_from_graph_commands(commands, &scope.buffers().read_unpoisoned().entries);
     let result = if on_device_queue {
         let stamp_ctx = scope
             .device_owner

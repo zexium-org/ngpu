@@ -577,14 +577,13 @@ pub fn parse_value_shape(ty: &str) -> (String, u32) {
         if ty == prefix {
             return (prefix.to_string(), 1);
         }
-        if let Some(rest) = ty.strip_prefix(prefix) {
-            if rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit() {
+        if let Some(rest) = ty.strip_prefix(prefix)
+            && rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit() {
                 let n = u32::from(rest.as_bytes()[0] - b'0');
                 if (1..=4).contains(&n) {
                     return (prefix.to_string(), n);
                 }
             }
-        }
     }
     (ty.to_string(), 1)
 }

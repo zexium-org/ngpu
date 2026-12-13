@@ -2,6 +2,7 @@
 //!
 //! Used by both render_target and surface to avoid code duplication.
 
+use crate::sync::MutexExt;
 use super::super::shared;
 use super::super::{BufferHandle, DeviceHandle, PipelineHandle, RenderCommand};
 use super::types::{LogicalDevice, PipelineState, PushLayout, RESOURCE_SLOT_BUFFER, TextureState};
@@ -97,9 +98,9 @@ pub(super) fn declare_pass_resources(
             "[ngpu-mesh] declare_pass_resources raw_stage_bits=0x{raw_bits:x} truncated=0x{:x}",
             render_stages.bits()
         );
-        let heap = logical_device.heap_allocator.lock().unwrap();
-        let tex_heap = logical_device.texture_heap.lock().unwrap();
-        let ft = logical_device.frame_table.lock().unwrap();
+        let heap = logical_device.heap_allocator.lock_unpoisoned();
+        let tex_heap = logical_device.texture_heap.lock_unpoisoned();
+        let ft = logical_device.frame_table.lock_unpoisoned();
         super::objc_catch::catch_objc("use_heaps_and_resources(mesh)", || {
             heap.use_heaps_for_render(encoder, render_stages);
             tex_heap.use_heaps_for_render(encoder, render_stages);
@@ -137,7 +138,7 @@ pub(super) fn declare_pass_resources(
         }
         declare_render_textures(encoder, textures, device_handle, render_stages);
         {
-            let ft = logical_device.frame_table.lock().unwrap();
+            let ft = logical_device.frame_table.lock_unpoisoned();
             encoder.use_resource_at(ft.table_buffer(), mtl::MTLResourceUsage::Read, render_stages);
         }
     }

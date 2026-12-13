@@ -7,6 +7,7 @@
 //! `TextureStagingPool` pools individual HOST_VISIBLE buffers for texture uploads,
 //! eliminating per-frame `vkAllocateMemory` / `vkFreeMemory` calls.
 
+use crate::sync::MutexExt;
 use super::super::DeviceHandle;
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::types::{ComputeFencePool, LogicalDevice};
@@ -42,11 +43,11 @@ impl BeltChunkTrait for VkBeltChunk {
 }
 
 impl VkBeltChunk {
-    unsafe fn destroy(self, device: &LogicalDevice) {
+    unsafe fn destroy(self, device: &LogicalDevice) { unsafe {
         let _ = device.unmap_memory2(self.memory);
         device.device.destroy_buffer(self.buffer, None);
         device.device.free_memory(self.memory, None);
-    }
+    }}
 }
 
 pub(super) struct StagingBelt {
@@ -74,7 +75,7 @@ impl StagingBelt {
         devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
         completed_timeline: u64,
     ) -> Result<()> {
-        let fence_pool = compute_fence_pool.lock().unwrap();
+        let fence_pool = compute_fence_pool.lock_unpoisoned();
         let mut i = 0;
         while i < self.core.in_flight.len() {
             let (token, _) = &self.core.in_flight[i];
@@ -128,13 +129,13 @@ impl StagingBelt {
     ///
     /// Safe to call at any time: `free_chunks` only holds chunks whose GPU fence has
     /// already signaled, so no GPU wait is needed.
-    pub unsafe fn trim(&mut self, device: &LogicalDevice) {
+    pub unsafe fn trim(&mut self, device: &LogicalDevice) { unsafe {
         self.core.trim_free(|ch| ch.destroy(device));
-    }
+    }}
 
-    pub unsafe fn destroy_all(&mut self, device: &LogicalDevice) {
+    pub unsafe fn destroy_all(&mut self, device: &LogicalDevice) { unsafe {
         self.core.destroy_all(|ch| ch.destroy(device));
-    }
+    }}
 }
 
 fn allocate_chunk(
@@ -207,11 +208,11 @@ impl TextureStagingEntry {
 
     /// Destroy this entry's Vulkan resources. Caller must ensure the GPU is idle
     /// with respect to any in-flight copy commands that referenced this buffer.
-    pub(super) unsafe fn destroy(self, logical_device: &LogicalDevice) {
+    pub(super) unsafe fn destroy(self, logical_device: &LogicalDevice) { unsafe {
         let _ = logical_device.unmap_memory2(self.memory);
         logical_device.device.destroy_buffer(self.buffer, None);
         logical_device.device.free_memory(self.memory, None);
-    }
+    }}
 }
 
 unsafe impl Send for TextureStagingEntry {}
@@ -295,7 +296,7 @@ impl TextureStagingPool {
     /// # Safety
     /// Must only be called when the device is idle — all GPU copy commands
     /// referencing in-flight entries must have completed.
-    pub unsafe fn destroy_all(&mut self, logical_device: &LogicalDevice) {
+    pub unsafe fn destroy_all(&mut self, logical_device: &LogicalDevice) { unsafe {
         for entry in self.free.drain(..) {
             entry.destroy(logical_device);
         }
@@ -304,7 +305,7 @@ impl TextureStagingPool {
                 entry.destroy(logical_device);
             }
         }
-    }
+    }}
 }
 
 fn allocate_texture_staging_entry(

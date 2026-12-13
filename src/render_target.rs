@@ -1,5 +1,6 @@
 //! Offscreen render target backing [`crate::api::RenderTarget`].
 
+use crate::sync::MutexExt;
 use crate::backend::RenderTargetHandle;
 use crate::runtime::Runtime;
 use crate::types::*;
@@ -30,7 +31,7 @@ impl RenderTarget {
             "Creating render target"
         );
         let handle = {
-            let mut backend = device.inner.backend.lock().unwrap();
+            let mut backend = device.inner.backend.lock_unpoisoned();
             backend.create_render_target_with_depth(device.inner.handle, width, height, color_format, depth_format)?
         };
 

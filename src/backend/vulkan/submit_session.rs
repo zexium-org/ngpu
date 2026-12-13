@@ -3,6 +3,7 @@
 //! Cloned at [`crate::Context::new`] under a brief global lock; recording + queue
 //! submit never touch the global backend mutex.
 
+use crate::sync::MutexExt;
 use super::compute;
 use super::types::{
     SharedAccelTable, SharedBufferTable, SharedComputeFencePool, SharedComputePipelineTable, SharedContextFrameTable,
@@ -68,7 +69,7 @@ impl<'a> VulkanSubmitScope<'a> {
     }
 
     pub(crate) fn completed_timeline_value(&self) -> u64 {
-        let sem = self.sc.lock().unwrap().timeline_semaphore;
+        let sem = self.sc.lock_unpoisoned().timeline_semaphore;
         let Some(ld) = self.view.devices.get(&self.device_handle) else {
             return 0;
         };
@@ -109,7 +110,7 @@ impl VulkanSubmitSession {
                 .with_context(|| format!("Invalid context handle {ctx}"))?,
         );
         let (device_handle, frame_table) = {
-            let sc_guard = sc.lock().unwrap();
+            let sc_guard = sc.lock_unpoisoned();
             (sc_guard.device, Arc::clone(&sc_guard.frame_table))
         };
         let device_owner_handle = state.device_owner_handles.get(&device_handle).copied();
@@ -180,7 +181,7 @@ pub(crate) fn scope_from_state(state: &VulkanState, ctx: ContextHandle) -> Resul
             .with_context(|| format!("Invalid context handle {ctx}"))?,
     );
     let (device_handle, frame_table) = {
-        let sc_guard = sc.lock().unwrap();
+        let sc_guard = sc.lock_unpoisoned();
         (sc_guard.device, Arc::clone(&sc_guard.frame_table))
     };
     let device_owner = state.device_owner_handles.get(&device_handle).copied();

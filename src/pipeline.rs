@@ -1,5 +1,6 @@
 //! Render pipeline management.
 
+use crate::sync::MutexExt;
 use crate::backend::{GpuBackend, PipelineHandle};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
@@ -175,7 +176,7 @@ impl<'a> RenderPipelineBuilder<'a> {
             Some(&desc.vertex_layout),
         )?;
 
-        let mut backend = self.device.inner.backend.lock().unwrap();
+        let mut backend = self.device.inner.backend.lock_unpoisoned();
         if let Some(ref mut link) = linked {
             apply_stage_remap(
                 &mut **backend,
@@ -401,7 +402,7 @@ impl<'a> MeshPipelineBuilder<'a> {
             crate::types::PrimitiveTopology::TriangleList,
             self.target_format,
         );
-        let mut backend = self.device.inner.backend.lock().unwrap();
+        let mut backend = self.device.inner.backend.lock_unpoisoned();
         if let Some(ref mut link) = linked {
             apply_stage_remap(&mut **backend, mesh, SlangStage::Mesh, Stage::Mesh, &link.mesh_remap);
             apply_stage_remap(
@@ -544,11 +545,10 @@ fn refine_mesh_from_reflection(
         link.interface.payload_links =
             crate::slang::graphics_link::refine_payload_link("mesh", "fragment", &producer, &fs_io)?;
     }
-    if let Some(amp) = amp {
-        if let Some(amp_io) = backend.shader_stage_interface(amp.handle, SlangStage::Amplification) {
+    if let Some(amp) = amp
+        && let Some(amp_io) = backend.shader_stage_interface(amp.handle, SlangStage::Amplification) {
             let _ = crate::slang::graphics_link::refine_payload_link("amplification", "mesh", &amp_io, &mesh_io)?;
         }
-    }
     if !fs_io.fragment_outputs.is_empty() {
         link.interface.fragment_outputs = fs_io.fragment_outputs;
     }

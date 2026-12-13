@@ -1,5 +1,6 @@
 //! Graphics pipeline management logic.
 
+use crate::sync::RwLockExt;
 use super::types::{self, PipelineState, SharedPipelineTable};
 use super::utils::{compare_to_vk, depth_format_to_vk, format_to_vk, topology_to_vk, vertex_format_to_vk};
 use super::{DeviceHandle, PipelineHandle};
@@ -143,9 +144,9 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
     }
     .map_err(|e| anyhow::anyhow!("Failed to create pipeline: {:?}", e.1))?;
 
-    let handle = pipelines.write().unwrap().alloc_handle();
+    let handle = pipelines.write_unpoisoned().alloc_handle();
 
-    pipelines.write().unwrap().entries.insert(
+    pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -323,9 +324,9 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
     }
     .map_err(|e| anyhow::anyhow!("Failed to create pipeline: {:?}", e.1))?;
 
-    let handle = pipelines.write().unwrap().alloc_handle();
+    let handle = pipelines.write_unpoisoned().alloc_handle();
 
-    pipelines.write().unwrap().entries.insert(
+    pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -453,8 +454,8 @@ pub(super) fn create_mesh(
     }
     .map_err(|e| anyhow::anyhow!("Failed to create mesh pipeline: {:?}", e.1))?;
 
-    let handle = pipelines.write().unwrap().alloc_handle();
-    pipelines.write().unwrap().entries.insert(
+    let handle = pipelines.write_unpoisoned().alloc_handle();
+    pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -478,8 +479,8 @@ pub(super) fn destroy(
     pipelines: &SharedPipelineTable,
     pipeline_handle: PipelineHandle,
 ) {
-    if let Some(pipeline) = pipelines.write().unwrap().entries.remove(&pipeline_handle) {
-        if let Some(device) = devices.get(&pipeline.device_handle) {
+    if let Some(pipeline) = pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
+        && let Some(device) = devices.get(&pipeline.device_handle) {
             unsafe {
                 let _ = device.synchronized_device_wait_idle();
                 if pipeline.pipeline != vk::Pipeline::null() {
@@ -490,5 +491,4 @@ pub(super) fn destroy(
                 }
             }
         }
-    }
 }

@@ -1,5 +1,6 @@
 //! Shader management logic.
 
+use crate::sync::RwLockExt;
 use super::ShaderHandle;
 use super::types::{Dx12State, ShaderState};
 use anyhow::{Context, Result};
@@ -10,7 +11,7 @@ pub(super) fn create_with_checks(
 ) -> Result<ShaderHandle> {
     let _ = state.devices.get(&desc.device).context("Invalid device handle")?;
 
-    let handle = state.shaders.write().unwrap().alloc_handle();
+    let handle = state.shaders.write_unpoisoned().alloc_handle();
 
     let stored_paths: Vec<String> = desc.search_paths.iter().map(|s| s.to_string()).collect();
     let stored_defines: Vec<(String, String)> = desc
@@ -19,7 +20,7 @@ pub(super) fn create_with_checks(
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
 
-    state.shaders.write().unwrap().entries.insert(
+    state.shaders.write_unpoisoned().entries.insert(
         handle,
         ShaderState {
             device_handle: desc.device,
@@ -44,7 +45,7 @@ pub(super) fn create_with_checks(
 
 /// Destroy a shader.
 pub(super) fn destroy(state: &mut Dx12State, shader_handle: ShaderHandle) {
-    state.shaders.write().unwrap().entries.remove(&shader_handle);
+    state.shaders.write_unpoisoned().entries.remove(&shader_handle);
 }
 
 /// Compile a shader for a specific stage on demand.
@@ -55,7 +56,7 @@ pub(super) fn ensure_stage_compiled(
     stage: crate::slang::SlangStage,
 ) -> Result<Vec<u8>> {
     let remap_fp = {
-        let shaders_read = state.shaders.read().unwrap();
+        let shaders_read = state.shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
@@ -94,7 +95,7 @@ pub(super) fn ensure_stage_compiled(
         .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {:?}", stage))?;
 
     let (slang_source, search_paths, optimization_level, extra_defines, layout_checks_snapshot) = {
-        let shaders_read = state.shaders.read().unwrap();
+        let shaders_read = state.shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
@@ -118,7 +119,7 @@ pub(super) fn ensure_stage_compiled(
         defines.push((k.as_str(), v.as_str()));
     }
     if extra_defines.iter().all(|(k, _)| k.as_str() != "NGPU_RAY_QUERY") {
-        if let Some(shader) = state.shaders.read().unwrap().entries.get(&shader_handle) {
+        if let Some(shader) = state.shaders.read_unpoisoned().entries.get(&shader_handle) {
             if let Some(ld) = state.devices.get(&shader.device_handle) {
                 if state
                     .adapters
@@ -175,7 +176,7 @@ pub(super) fn ensure_stage_compiled(
     }
 
     {
-        let mut shaders_write = state.shaders.write().unwrap();
+        let mut shaders_write = state.shaders.write_unpoisoned();
         let shader = shaders_write.entries.get_mut(&shader_handle).unwrap();
         if remap_fp != 0 {
             shader
@@ -243,7 +244,7 @@ pub(super) fn seed_compute_stage(
     bytecode: &[u8],
     new_reflection: crate::slang::ShaderReflection,
 ) -> Result<()> {
-    let mut shaders_write = state.shaders.write().unwrap();
+    let mut shaders_write = state.shaders.write_unpoisoned();
     let shader = shaders_write
         .entries
         .get_mut(&shader_handle)

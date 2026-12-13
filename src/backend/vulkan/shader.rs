@@ -1,5 +1,6 @@
 //! Shader management logic.
 
+use crate::sync::RwLockExt;
 use super::types::{self, ShaderState, SharedShaderTable};
 use super::{DeviceHandle, ShaderHandle};
 use anyhow::{Context, Result};
@@ -14,9 +15,9 @@ pub(super) fn create(
 ) -> Result<ShaderHandle> {
     let _ = devices.get(&desc.device).context("Invalid device handle")?;
 
-    let handle = shaders.write().unwrap().alloc_handle();
+    let handle = shaders.write_unpoisoned().alloc_handle();
 
-    shaders.write().unwrap().entries.insert(
+    shaders.write_unpoisoned().entries.insert(
         handle,
         ShaderState {
             device_handle: desc.device,
@@ -49,8 +50,8 @@ pub(super) fn destroy(
     shaders: &SharedShaderTable,
     shader_handle: ShaderHandle,
 ) {
-    if let Some(shader) = shaders.write().unwrap().entries.remove(&shader_handle) {
-        if let Some(device) = devices.get(&shader.device_handle) {
+    if let Some(shader) = shaders.write_unpoisoned().entries.remove(&shader_handle)
+        && let Some(device) = devices.get(&shader.device_handle) {
             unsafe {
                 if let Some(module) = shader.vertex_module {
                     device.device.destroy_shader_module(module, None);
@@ -69,7 +70,6 @@ pub(super) fn destroy(
                 }
             }
         }
-    }
 }
 
 /// Compile a shader for a specific stage on demand.
@@ -81,7 +81,7 @@ pub(super) fn ensure_stage_compiled(
     stage: crate::slang::SlangStage,
 ) -> Result<vk::ShaderModule> {
     let remap_fp = {
-        let shaders_read = shaders.read().unwrap();
+        let shaders_read = shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
@@ -120,7 +120,7 @@ pub(super) fn ensure_stage_compiled(
         .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {:?}", stage))?;
 
     let (slang_source, search_paths, extra_defines, device_handle, optimization_level, layout_checks_snapshot) = {
-        let shaders_read = shaders.read().unwrap();
+        let shaders_read = shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
@@ -192,7 +192,7 @@ pub(super) fn ensure_stage_compiled(
     }
 
     {
-        let mut shaders_write = shaders.write().unwrap();
+        let mut shaders_write = shaders.write_unpoisoned();
         let shader = shaders_write.entries.get_mut(&shader_handle).unwrap();
         if remap_fp != 0 {
             shader.remapped_modules.insert((stage as u32, remap_fp), module);
@@ -259,7 +259,7 @@ pub(super) fn seed_compute_stage(
     reflection: crate::slang::ShaderReflection,
 ) -> Result<()> {
     {
-        let shaders_read = shaders.read().unwrap();
+        let shaders_read = shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
@@ -270,7 +270,7 @@ pub(super) fn seed_compute_stage(
     }
 
     let device_handle = {
-        let shaders_read = shaders.read().unwrap();
+        let shaders_read = shaders.read_unpoisoned();
         shaders_read
             .entries
             .get(&shader_handle)
@@ -297,7 +297,7 @@ pub(super) fn seed_compute_stage(
         }
     }
 
-    let mut shaders_write = shaders.write().unwrap();
+    let mut shaders_write = shaders.write_unpoisoned();
     let shader = shaders_write
         .entries
         .get_mut(&shader_handle)

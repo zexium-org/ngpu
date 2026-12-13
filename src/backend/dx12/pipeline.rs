@@ -1,5 +1,6 @@
 //! Pipeline creation and management.
 
+use crate::sync::RwLockExt;
 use super::types::PipelineState;
 use super::{DeviceHandle, Dx12State, PipelineHandle, pso_cache, shader, utils};
 use anyhow::{Context, Result};
@@ -70,7 +71,7 @@ pub(super) fn create(
         .collect();
 
     let pso_cache_arc = std::sync::Arc::clone(&logical_device.pso_cache);
-    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read().unwrap().graphics_blobs.get(&key).cloned();
+    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read_unpoisoned().graphics_blobs.get(&key).cloned();
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
@@ -151,7 +152,7 @@ pub(super) fn create(
         match unsafe { logical_device.device.CreateGraphicsPipelineState(&pso_desc) } {
             Ok(p) => break p,
             Err(e) if try_drop_stale_cached_blob => {
-                let mut cache = pso_cache_arc.write().unwrap();
+                let mut cache = pso_cache_arc.write_unpoisoned();
                 cache.graphics_blobs.remove(&key);
                 let also_dropped = if pso_cache::is_driver_cache_mismatch(&e) {
                     pso_cache::drop_matching_driver_stamp(&mut cache, disk_blob_bytes.as_deref().unwrap_or_default())
@@ -177,7 +178,7 @@ pub(super) fn create(
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
 
     {
-        let mut cache = pso_cache_arc.write().unwrap();
+        let mut cache = pso_cache_arc.write_unpoisoned();
         match cache.graphics_blobs.get(&key) {
             Some(prev) if *prev == new_blob => {}
             _ => {
@@ -188,9 +189,9 @@ pub(super) fn create(
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
     }
 
-    let handle = state.pipelines.write().unwrap().alloc_handle();
+    let handle = state.pipelines.write_unpoisoned().alloc_handle();
 
-    let shaders_read = state.shaders.read().unwrap();
+    let shaders_read = state.shaders.read_unpoisoned();
     let (cats, slot_kinds, strides) = shaders_read
         .entries
         .get(&fragment_shader)
@@ -210,7 +211,7 @@ pub(super) fn create(
         })
         .unwrap_or_default();
 
-    state.pipelines.write().unwrap().entries.insert(
+    state.pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -325,7 +326,7 @@ pub(super) fn create_with_depth(
     };
 
     let pso_cache_arc = std::sync::Arc::clone(&logical_device.pso_cache);
-    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read().unwrap().graphics_blobs.get(&key).cloned();
+    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read_unpoisoned().graphics_blobs.get(&key).cloned();
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
@@ -408,7 +409,7 @@ pub(super) fn create_with_depth(
         match unsafe { logical_device.device.CreateGraphicsPipelineState(&pso_desc) } {
             Ok(p) => break p,
             Err(e) if try_drop_stale_cached_blob => {
-                let mut cache = pso_cache_arc.write().unwrap();
+                let mut cache = pso_cache_arc.write_unpoisoned();
                 cache.graphics_blobs.remove(&key);
                 let also_dropped = if pso_cache::is_driver_cache_mismatch(&e) {
                     pso_cache::drop_matching_driver_stamp(&mut cache, disk_blob_bytes.as_deref().unwrap_or_default())
@@ -438,7 +439,7 @@ pub(super) fn create_with_depth(
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
 
     {
-        let mut cache = pso_cache_arc.write().unwrap();
+        let mut cache = pso_cache_arc.write_unpoisoned();
         match cache.graphics_blobs.get(&key) {
             Some(prev) if *prev == new_blob => {}
             _ => {
@@ -449,9 +450,9 @@ pub(super) fn create_with_depth(
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
     }
 
-    let handle = state.pipelines.write().unwrap().alloc_handle();
+    let handle = state.pipelines.write_unpoisoned().alloc_handle();
 
-    let shaders_read = state.shaders.read().unwrap();
+    let shaders_read = state.shaders.read_unpoisoned();
     let (cats, slot_kinds, strides) = shaders_read
         .entries
         .get(&fragment_shader)
@@ -471,7 +472,7 @@ pub(super) fn create_with_depth(
         })
         .unwrap_or_default();
 
-    state.pipelines.write().unwrap().entries.insert(
+    state.pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -726,8 +727,8 @@ pub(super) fn create_mesh(
         unsafe { logical_device.device.CreatePipelineState(&desc) }.context("CreatePipelineState (mesh PSO)")?
     };
 
-    let handle = state.pipelines.write().unwrap().alloc_handle();
-    let shaders_read = state.shaders.read().unwrap();
+    let handle = state.pipelines.write_unpoisoned().alloc_handle();
+    let shaders_read = state.shaders.read_unpoisoned();
     let (cats, slot_kinds, strides) = shaders_read
         .entries
         .get(&mesh_shader)
@@ -748,7 +749,7 @@ pub(super) fn create_mesh(
         .unwrap_or_default();
     drop(shaders_read);
 
-    state.pipelines.write().unwrap().entries.insert(
+    state.pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -770,5 +771,5 @@ pub(super) fn create_mesh(
 
 /// Destroy a pipeline.
 pub(super) fn destroy(state: &mut Dx12State, pipeline_handle: PipelineHandle) {
-    state.pipelines.write().unwrap().entries.remove(&pipeline_handle);
+    state.pipelines.write_unpoisoned().entries.remove(&pipeline_handle);
 }

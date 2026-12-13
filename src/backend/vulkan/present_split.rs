@@ -1,5 +1,6 @@
 //! Lock-split present path for Vulkan (copy submit + WSI present without global backend lock).
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::SurfaceHandle;
 use super::types::{SharedLogicalDevice, VulkanState};
 use anyhow::{Context, Result};
@@ -90,36 +91,31 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
             .get(&surface_handle)
             .map(|s| s.device_handle)
             .context("Invalid surface handle")?;
-        if let Some(owner) = state.device_owner_handles.get(&device_handle) {
-            if let Some(owner_arc) = state.contexts.read().unwrap().get(owner) {
-                owner_arc.lock().unwrap().last_submitted_seq = signal_timeline;
+        if let Some(owner) = state.device_owner_handles.get(&device_handle)
+            && let Some(owner_arc) = state.contexts.read_unpoisoned().get(owner) {
+                owner_arc.lock_unpoisoned().last_submitted_seq = signal_timeline;
             }
-        }
     }
 
-    if let Some(frame_compute) = finish.frame_compute_timeline {
-        if let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
+    if let Some(frame_compute) = finish.frame_compute_timeline
+        && let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
             surface_state_mut.frame_sync[present_slot].frame_timeline_value = Some(frame_compute);
             surface_state_mut.frame_sync[present_slot].last_compute_timeline_value = frame_compute;
         }
-    }
 
     if let Some(copy_timeline) = finish.copy_timeline {
         if let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
             surface_state_mut.frame_sync[present_slot].copy_timeline_value = Some(copy_timeline);
         }
-        if !finish.render_pass_submitted {
-            if let Some(scratch) = state
+        if !finish.render_pass_submitted
+            && let Some(scratch) = state
                 .surfaces
                 .get(&surface_handle)
                 .and_then(|s| s.scratch_texture_slots.get(present_slot))
                 .and_then(|slot| slot.as_ref())
-            {
-                if let Some(tex) = state.textures.read().unwrap().entries.get(&scratch.texture_handle) {
+                && let Some(tex) = state.textures.read_unpoisoned().entries.get(&scratch.texture_handle) {
                     tex.set_image_layout(vk::ImageLayout::GENERAL);
                 }
-            }
-        }
     }
 
     let copy_tv = finish.copy_timeline.or_else(|| {
@@ -135,7 +131,7 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
         }
     } else if let Some(surface_state) = state.surfaces.get_mut(&surface_handle) {
         surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_sub(1);
-        if let Some(sc_arc) = state.contexts.read().unwrap().get(&ctx) {
+        if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
             sc_arc
                 .lock()
                 .unwrap()
@@ -320,7 +316,7 @@ impl crate::backend::PresentGpuWork for VulkanPresentGpuWork {
         let queue_lock = std::sync::Arc::clone(&self.logical_device.queue_lock);
         if !self.render_pass_submitted {
             let copy_signal_timeline = {
-                let _queue_guard = queue_lock.lock().unwrap();
+                let _queue_guard = queue_lock.lock_unpoisoned();
                 let signal_timeline_value = super::context::reserve_device_owner_timeline_locked(&self.logical_device);
                 signal_timeline = Some(signal_timeline_value);
                 copy_timeline = Some(signal_timeline_value);
@@ -353,7 +349,7 @@ impl crate::backend::PresentGpuWork for VulkanPresentGpuWork {
             self.logical_device.submission_worker.check_error()?;
         }
         let result = {
-            let _queue_guard = queue_lock.lock().unwrap();
+            let _queue_guard = queue_lock.lock_unpoisoned();
             let _pz = crate::tracy_zone!("vk.present.queue_present");
             unsafe { swapchain_loader.queue_present(self.logical_device.queue, &present_info) }
         };

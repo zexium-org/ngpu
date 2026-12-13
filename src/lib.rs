@@ -40,6 +40,7 @@ pub mod types;
 pub mod shader_cache;
 pub(crate) mod shader_timing;
 pub mod slang;
+mod sync;
 pub mod validation_env;
 pub mod video;
 

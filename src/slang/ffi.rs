@@ -685,7 +685,7 @@ pub struct ISlangBlobVtable {
 ///
 /// # Safety
 /// The blob pointer must be valid and point to a valid ISlangBlob COM object.
-pub unsafe fn blob_get_data(blob: *mut ISlangBlob) -> (*const u8, usize) {
+pub unsafe fn blob_get_data(blob: *mut ISlangBlob) -> (*const u8, usize) { unsafe {
     // ISlangBlob is a COM object, first pointer is vtable
     let vtable_ptr = *(blob as *const *const ISlangBlobVtable);
     let vtable = &*vtable_ptr;
@@ -694,17 +694,17 @@ pub unsafe fn blob_get_data(blob: *mut ISlangBlob) -> (*const u8, usize) {
     let size = (vtable.get_buffer_size)(blob);
 
     (ptr, size)
-}
+}}
 
 /// Helper to release blob
 ///
 /// # Safety
 /// The blob pointer must be valid and point to a valid ISlangBlob COM object.
-pub unsafe fn blob_release(blob: *mut ISlangBlob) {
+pub unsafe fn blob_release(blob: *mut ISlangBlob) { unsafe {
     let vtable_ptr = *(blob as *const *const ISlangBlobVtable);
     let vtable = &*vtable_ptr;
     (vtable.release)(blob);
-}
+}}
 
 // ============================================================================
 // COM Interface Helpers
@@ -718,41 +718,41 @@ pub unsafe fn global_session_create_session(
     global_session: *mut IGlobalSession,
     desc: *const SessionDesc,
     out_session: *mut *mut ISession,
-) -> SlangResult {
+) -> SlangResult { unsafe {
     let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
     let vtable = &*vtable_ptr;
     (vtable.create_session)(global_session, desc, out_session)
-}
+}}
 
 /// Find a profile by name using the global session
 ///
 /// # Safety
 /// The global_session pointer must be valid.
-pub unsafe fn global_session_find_profile(global_session: *mut IGlobalSession, name: *const c_char) -> SlangProfileID {
+pub unsafe fn global_session_find_profile(global_session: *mut IGlobalSession, name: *const c_char) -> SlangProfileID { unsafe {
     let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
     let vtable = &*vtable_ptr;
     (vtable.find_profile)(global_session, name)
-}
+}}
 
 /// Release a global session
 ///
 /// # Safety
 /// The global_session pointer must be valid.
-pub unsafe fn global_session_release(global_session: *mut IGlobalSession) -> u32 {
+pub unsafe fn global_session_release(global_session: *mut IGlobalSession) -> u32 { unsafe {
     let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
     let vtable = &*vtable_ptr;
     (vtable.release)(global_session)
-}
+}}
 
 /// Release a session
 ///
 /// # Safety
 /// The session pointer must be valid.
-pub unsafe fn session_release(session: *mut ISession) -> u32 {
+pub unsafe fn session_release(session: *mut ISession) -> u32 { unsafe {
     let vtable_ptr = *(session as *const *const ISessionVtable);
     let vtable = &*vtable_ptr;
     (vtable.release)(session)
-}
+}}
 
 /// Create a compile request from an ISession
 ///
@@ -761,11 +761,11 @@ pub unsafe fn session_release(session: *mut ISession) -> u32 {
 pub unsafe fn session_create_compile_request(
     session: *mut ISession,
     out_compile_request: *mut *mut SlangCompileRequest,
-) -> SlangResult {
+) -> SlangResult { unsafe {
     let vtable_ptr = *(session as *const *const ISessionVtable);
     let vtable = &*vtable_ptr;
     (vtable.create_compile_request)(session, out_compile_request)
-}
+}}
 
 // ============================================================================
 // Size assertions to catch FFI layout mismatches

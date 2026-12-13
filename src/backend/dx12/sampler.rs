@@ -1,5 +1,6 @@
 //! Sampler management operations.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::types::{Dx12State, SamplerState};
 use super::utils;
 use super::{DeviceHandle, SamplerHandle};
@@ -9,7 +10,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 /// Create a sampler.
 pub(super) fn create(state: &mut Dx12State, device_handle: DeviceHandle, desc: &SamplerDesc) -> Result<SamplerHandle> {
-    let handle = state.samplers.write().unwrap().alloc_handle();
+    let handle = state.samplers.write_unpoisoned().alloc_handle();
 
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
 
@@ -45,7 +46,7 @@ pub(super) fn create(state: &mut Dx12State, device_handle: DeviceHandle, desc: &
         logical_device.device.CreateSampler(&sampler_desc, sampler_cpu_handle);
     }
 
-    state.samplers.write().unwrap().entries.insert(
+    state.samplers.write_unpoisoned().entries.insert(
         handle,
         SamplerState {
             device_handle,
@@ -61,9 +62,9 @@ pub(super) fn create(state: &mut Dx12State, device_handle: DeviceHandle, desc: &
 
 /// Destroy a sampler.
 pub(super) fn destroy(state: &mut Dx12State, sampler_handle: SamplerHandle) {
-    if let Some(sampler) = state.samplers.write().unwrap().entries.remove(&sampler_handle) {
+    if let Some(sampler) = state.samplers.write_unpoisoned().entries.remove(&sampler_handle) {
         if let Some(ld) = state.devices.get(&sampler.device_handle) {
-            ld.descriptors.lock().unwrap().reclaim_sampler_slots(sampler_handle);
+            ld.descriptors.lock_unpoisoned().reclaim_sampler_slots(sampler_handle);
         }
     }
 }

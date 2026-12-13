@@ -1,5 +1,6 @@
 //! Ray-tracing pipelines (`TraceRays` / `DispatchRays`) with an internal SBT.
 
+use crate::sync::MutexExt;
 use crate::backend::{GpuBackend, GpuRayTracingPipelineDesc, RayTracingPipelineHandle};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
@@ -59,7 +60,7 @@ impl RayTracingPipeline {
              or DXR. Query device.capabilities().ray_tracing_pipelines."
         );
         tracing::debug!(?label, "Creating ray tracing pipeline");
-        let mut backend = device.inner.backend.lock().unwrap();
+        let mut backend = device.inner.backend.lock_unpoisoned();
         let handle = backend.create_ray_tracing_pipeline(
             device.inner.handle,
             GpuRayTracingPipelineDesc {

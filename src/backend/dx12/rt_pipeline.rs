@@ -1,5 +1,6 @@
 //! DXR state objects, shader-binding tables, and `DispatchRays`.
 
+use crate::sync::RwLockExt;
 use super::shader;
 use super::types::{Dx12State, RayTracingPipelineState};
 use super::{DeviceHandle, RayTracingPipelineHandle, ShaderHandle};
@@ -185,8 +186,8 @@ pub(super) fn create(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("rt_pipeline#{raygen}"));
 
-    let handle = state.rt_pipelines.write().unwrap().alloc_handle();
-    state.rt_pipelines.write().unwrap().entries.insert(
+    let handle = state.rt_pipelines.write_unpoisoned().alloc_handle();
+    state.rt_pipelines.write_unpoisoned().entries.insert(
         handle,
         RayTracingPipelineState {
             device_handle,
@@ -243,7 +244,7 @@ fn create_upload_buffer(device: &ID3D12Device10, size: u64) -> Result<ID3D12Reso
 }
 
 pub(super) fn destroy(state: &Dx12State, handle: RayTracingPipelineHandle) {
-    state.rt_pipelines.write().unwrap().entries.remove(&handle);
+    state.rt_pipelines.write_unpoisoned().entries.remove(&handle);
 }
 
 pub(super) fn dispatch_rays(

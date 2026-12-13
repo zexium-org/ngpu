@@ -1,5 +1,6 @@
 //! Buffer management logic.
 
+use crate::sync::MutexExt;
 use super::super::{BufferHandle, DeviceHandle};
 use super::types::{ARGUMENT_BUFFER_SIZE, BufferState, MAX_HEAP_SIZE, MetalState, ResourceRegistry};
 use crate::backend::BufferKind;
@@ -78,7 +79,7 @@ fn allocate_mtl_storage_buffer(
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
         logical_device.process_deletion_queue_up_to(retired, Some(&completed));
-        logical_device.heap_allocator.lock().unwrap().compact_overflow();
+        logical_device.heap_allocator.lock_unpoisoned().compact_overflow();
     }
     {
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
@@ -139,7 +140,7 @@ fn insert_buffer_common(
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
 
     let arg_buffer_index = {
-        let mut registry = logical_device.descriptors.lock().unwrap();
+        let mut registry = logical_device.descriptors.lock_unpoisoned();
         match access {
             BufferKind::Broadcast => registry.resource_registry.register_uniform_buffer(handle),
             BufferKind::Scattered => registry.resource_registry.register_storage_buffer(handle),
@@ -540,7 +541,7 @@ pub(super) fn resize(
     let barrier = logical_device
         .timeline_scheduled_max
         .load(std::sync::atomic::Ordering::Relaxed);
-    logical_device.deletion_queue.lock().unwrap().queue(
+    logical_device.deletion_queue.lock_unpoisoned().queue(
         barrier,
         super::types::PendingDeletion::Buffer {
             buffer: old_state.buffer,
@@ -621,7 +622,7 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
             .unwrap_or_default();
 
         let barrier = if let Some(device) = state.devices.get(&device_handle) {
-            let mut registry = device.descriptors.lock().unwrap();
+            let mut registry = device.descriptors.lock_unpoisoned();
             let requirements = registry.bindless_retirement_requirements_for_buffer(buffer_handle, base);
             let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
             registry.reclaim_buffer_slots(buffer_handle);
@@ -633,12 +634,12 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
         let deletion = super::types::PendingDeletion::Buffer { buffer: buffer.buffer };
         if let Some(h) = ctx_h {
             if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc.lock().unwrap().deletion_queue.queue(barrier, deletion);
+                sc_arc.lock_unpoisoned().deletion_queue.queue(barrier, deletion);
                 return;
             }
         }
         if let Some(device) = state.devices.get(&device_handle) {
-            device.deletion_queue.lock().unwrap().queue(barrier, deletion);
+            device.deletion_queue.lock_unpoisoned().queue(barrier, deletion);
         }
     }
 }

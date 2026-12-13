@@ -1,5 +1,6 @@
 //! Metal primitive / instance acceleration structures and bindless encoding.
 
+use crate::sync::MutexExt;
 use super::types::{AccelState, MetalState, ResourceRegistry};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, GpuAccelCreate};
@@ -83,7 +84,7 @@ pub(super) fn create(
 
     let handle = state.next_accel_handle;
     state.next_accel_handle += 1;
-    let local = ld.descriptors.lock().unwrap().resource_registry.register_accel(handle);
+    let local = ld.descriptors.lock_unpoisoned().resource_registry.register_accel(handle);
     write_bindless(&ld, &accel, local);
 
     state.accels.insert(
@@ -116,7 +117,7 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
         .map(|h| vec![(h, base_barrier)])
         .unwrap_or_default();
     let barrier = if let Some(device) = state.devices.get(&device_handle) {
-        let mut registry = device.descriptors.lock().unwrap();
+        let mut registry = device.descriptors.lock_unpoisoned();
         let requirements = registry.bindless_retirement_requirements_for_accel(handle, base);
         let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
         let _ = registry.reclaim_accel_slots(handle);
@@ -130,12 +131,12 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
     };
     if let Some(h) = ctx_h {
         if let Some(sc_arc) = state.contexts.get(&h) {
-            sc_arc.lock().unwrap().deletion_queue.queue(barrier, deletion);
+            sc_arc.lock_unpoisoned().deletion_queue.queue(barrier, deletion);
             return;
         }
     }
     if let Some(device) = state.devices.get(&device_handle) {
-        device.deletion_queue.lock().unwrap().queue(barrier, deletion);
+        device.deletion_queue.lock_unpoisoned().queue(barrier, deletion);
     }
 }
 

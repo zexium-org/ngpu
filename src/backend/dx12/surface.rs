@@ -27,6 +27,7 @@
 //!
 //! Handles window surface creation, presentation, and resize.
 
+use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::texture;
 use super::types::{FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SendSyncHandle, SurfaceState};
@@ -394,7 +395,7 @@ pub(super) fn acquire(
         surface.current_frame = (present_slot + 1) % MAX_FRAMES_IN_FLIGHT;
     }
 
-    if let Some(sc_arc) = state.contexts.read().unwrap().get(&ctx) {
+    if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
         sc_arc
             .lock()
             .unwrap()
@@ -477,7 +478,7 @@ pub(super) fn prepare_present_work(
         .get(&device_handle)
         .context("Surface's device is invalid")?
         .clone();
-    let textures_read = state.textures.read().unwrap();
+    let textures_read = state.textures.read_unpoisoned();
     let scratch_res = textures_read
         .entries
         .get(&scratch_handle)
@@ -486,13 +487,13 @@ pub(super) fn prepare_present_work(
         .clone();
     let existing_fence = surface.frame_sync[present_slot].fence_value;
     let ctx_fence = {
-        let contexts_read = state.contexts.read().unwrap();
+        let contexts_read = state.contexts.read_unpoisoned();
         let sc_arc = contexts_read
             .get(&frame.context)
             .context("Invalid context handle")?
             .clone();
         drop(contexts_read);
-        let fence = sc_arc.lock().unwrap().fence.clone();
+        let fence = sc_arc.lock_unpoisoned().fence.clone();
         fence
     };
 
@@ -551,7 +552,7 @@ pub(super) fn finish_present(
         }
     } else if let Some(surf) = state.surfaces.get_mut(&surface_handle) {
         surf.pending_acquire_count = surf.pending_acquire_count.saturating_sub(1);
-        if let Some(sc_arc) = state.contexts.read().unwrap().get(&ctx) {
+        if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
             sc_arc
                 .lock()
                 .unwrap()
@@ -892,7 +893,7 @@ fn ensure_compute_scratch_texture(
         let slot = surface.compute_scratch_textures.get(idx).copied().flatten();
         if let Some(h) = slot {
             {
-                let textures_read = state.textures.read().unwrap();
+                let textures_read = state.textures.read_unpoisoned();
                 if let Some(tex) = textures_read.entries.get(&h) {
                     if tex.width == width && tex.height == height && tex.format == format {
                         return Ok(h);

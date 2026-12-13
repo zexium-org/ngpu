@@ -6,6 +6,7 @@
 //! - Recording with [`crate::api::CommandEncoder`] does not lock the backend.
 //! - Resource creation and [`crate::api::Queue::submit`] lock the backend.
 
+use crate::sync::MutexExt;
 use crate::backend::{self, GpuBackend};
 use crate::error::NgpuError;
 use crate::handles::DeviceHandle;
@@ -95,13 +96,13 @@ impl Instance {
     /// `MTL_SHADER_VALIDATION` once, before its first device exists.
     pub fn with_validation(validation: Validation) -> Result<Self> {
         let backend = backend::create_shared_backend(validation)?;
-        let backend_type = backend.lock().unwrap().backend_type();
+        let backend_type = backend.lock_unpoisoned().backend_type();
         tracing::info!(?backend_type, ?validation, "Ngpu instance created");
         Ok(Self { backend })
     }
 
     fn adapter_from_info(&self, info: AdapterInfo) -> Adapter {
-        let caps = self.backend.lock().unwrap().adapter_capabilities(info.id);
+        let caps = self.backend.lock_unpoisoned().adapter_capabilities(info.id);
         Adapter {
             inner: Arc::new(AdapterInner {
                 backend: Arc::clone(&self.backend),
@@ -113,7 +114,7 @@ impl Instance {
 
     /// Enumerate available GPU adapters.
     pub fn enumerate_adapters(&self) -> Vec<Adapter> {
-        let infos = self.backend.lock().unwrap().enumerate_adapters();
+        let infos = self.backend.lock_unpoisoned().enumerate_adapters();
         let adapters: Vec<Adapter> = infos.into_iter().map(|info| self.adapter_from_info(info)).collect();
         tracing::debug!(count = adapters.len(), "Enumerated GPU adapters");
         for adapter in &adapters {
@@ -183,7 +184,7 @@ impl Instance {
 
     /// Get the backend type (Vulkan, Metal, DX12).
     pub fn backend_type(&self) -> BackendType {
-        self.backend.lock().unwrap().backend_type()
+        self.backend.lock_unpoisoned().backend_type()
     }
 }
 
@@ -288,7 +289,7 @@ impl Adapter {
             None => self.inner.caps.storage_binding_range,
         };
         tracing::debug!(adapter_id = self.inner.info.id, "Creating device for adapter");
-        let mut backend = self.inner.backend.lock().unwrap();
+        let mut backend = self.inner.backend.lock_unpoisoned();
         let handle = backend.create_device(self.inner.info.id)?;
         if storage_binding_range < self.inner.caps.storage_binding_range {
             backend.limit_storage_binding_range(handle, storage_binding_range);
@@ -732,7 +733,7 @@ impl Runtime {
 
     /// Graphics backend used by this device (Vulkan, Dx12, Metal, ...).
     pub fn backend_type(&self) -> BackendType {
-        self.inner.backend.lock().unwrap().backend_type()
+        self.inner.backend.lock_unpoisoned().backend_type()
     }
 
     /// The checks this runtime's backend runs (see [`Instance::with_validation`]).
@@ -742,7 +743,7 @@ impl Runtime {
 
     /// Check if the device is still valid.
     pub fn is_valid(&self) -> bool {
-        self.inner.backend.lock().unwrap().is_device_valid(self.inner.handle)
+        self.inner.backend.lock_unpoisoned().is_device_valid(self.inner.handle)
     }
 
     /// Create a submission/timeline context bound to this device.
@@ -758,7 +759,7 @@ impl Runtime {
         &self,
         ctx: crate::backend::ContextHandle,
     ) -> Option<crate::timeline::TimelineValue> {
-        Some(self.inner.backend.lock().unwrap().gpu_progress(ctx))
+        Some(self.inner.backend.lock_unpoisoned().gpu_progress(ctx))
     }
 
     /// Returns `true` if the device has been permanently lost.
@@ -766,14 +767,14 @@ impl Runtime {
     /// After this returns `true`, all further submit / wait calls will fail with
     /// [`NgpuError::DeviceLost`]. The device should be dropped and re-created.
     pub fn is_device_lost(&self) -> bool {
-        self.inner.backend.lock().unwrap().is_device_lost(self.inner.handle)
+        self.inner.backend.lock_unpoisoned().is_device_lost(self.inner.handle)
     }
 
     /// OS/driver video-memory usage for this device, when the backend can query it.
     ///
     /// On DX12 this is `IDXGIAdapter3::QueryVideoMemoryInfo` (local + non-local segments).
     pub fn video_memory_info(&self) -> Option<VideoMemoryInfo> {
-        self.inner.backend.lock().unwrap().query_video_memory(self.inner.handle)
+        self.inner.backend.lock_unpoisoned().query_video_memory(self.inner.handle)
     }
 
     /// Number of bindless descriptor slots still available for allocation in
@@ -786,7 +787,7 @@ impl Runtime {
     /// Returns `u32::MAX` on backends that don't enforce a per-category cap
     /// (currently Vulkan and DX12, which support 16 384+ per category).
     pub fn available_bindless_slots(&self, category: ResourceCategory) -> u32 {
-        let backend = self.inner.backend.lock().unwrap();
+        let backend = self.inner.backend.lock_unpoisoned();
         backend.available_bindless_slots(self.inner.handle, category)
     }
 
@@ -794,7 +795,7 @@ impl Runtime {
     ///
     /// Returns `u32::MAX` on backends that don't enforce a meaningful per-category cap.
     pub fn max_bindless_slots_per_category(&self, category: ResourceCategory) -> u32 {
-        let backend = self.inner.backend.lock().unwrap();
+        let backend = self.inner.backend.lock_unpoisoned();
         backend.max_bindless_slots_per_category(self.inner.handle, category)
     }
 
@@ -803,7 +804,7 @@ impl Runtime {
     /// On Vulkan this is the size of the per-device compute-queue pool (fixed at
     /// device create). On DX12/Metal it is effectively unlimited (`u32::MAX`).
     pub fn max_submission_contexts(&self) -> u32 {
-        let backend = self.inner.backend.lock().unwrap();
+        let backend = self.inner.backend.lock_unpoisoned();
         backend.max_submission_contexts(self.inner.handle)
     }
 
@@ -811,7 +812,7 @@ impl Runtime {
     /// Returns `None` on non-Metal backends.
     #[doc(hidden)]
     pub fn buffer_heap_stats(&self) -> Option<BufferHeapStats> {
-        let backend = self.inner.backend.lock().unwrap();
+        let backend = self.inner.backend.lock_unpoisoned();
         backend.buffer_heap_stats(self.inner.handle)
     }
 
@@ -819,14 +820,14 @@ impl Runtime {
     /// Returns `None` on non-Metal backends.
     #[doc(hidden)]
     pub fn texture_heap_stats(&self) -> Option<TextureHeapStats> {
-        let backend = self.inner.backend.lock().unwrap();
+        let backend = self.inner.backend.lock_unpoisoned();
         backend.texture_heap_stats(self.inner.handle)
     }
 
     /// Bindless buffer/texture destroys that may span contexts (device-level deferred queue).
     #[doc(hidden)]
     pub fn device_deferred_deletion_pending_count(&self) -> usize {
-        let backend = self.inner.backend.lock().unwrap();
+        let backend = self.inner.backend.lock_unpoisoned();
         backend.device_deferred_deletion_pending_count(self.inner.handle)
     }
 
@@ -893,7 +894,7 @@ impl Runtime {
     /// ```
     pub fn register_library(&self, library: ShaderLibrary) -> Result<()> {
         tracing::debug!(library_name = %library.name(), "Registering shader library");
-        self.inner.library_registry.lock().unwrap().register(library)
+        self.inner.library_registry.lock_unpoisoned().register(library)
     }
 
     /// Unregister a shader library.
@@ -906,7 +907,7 @@ impl Runtime {
     /// Unregistering the built-in `ngpu` library is allowed but not recommended,
     /// as many shader utilities depend on it.
     pub fn unregister_library(&self, name: &str) -> bool {
-        self.inner.library_registry.lock().unwrap().unregister(name)
+        self.inner.library_registry.lock_unpoisoned().unregister(name)
     }
 
     /// Check if a shader library is registered.
@@ -918,7 +919,7 @@ impl Runtime {
     /// assert!(device.has_library("ngpu"));
     /// ```
     pub fn has_library(&self, name: &str) -> bool {
-        self.inner.library_registry.lock().unwrap().has(name)
+        self.inner.library_registry.lock_unpoisoned().has(name)
     }
 
     /// List all registered shader libraries.
@@ -952,7 +953,7 @@ impl Runtime {
     /// long-lived pool backing buffer) or at a natural steady-state boundary
     /// such as a resize or scene change.
     pub fn reset_buffer_heaps(&self) {
-        self.inner.backend.lock().unwrap().reset_buffer_heaps(self.inner.handle);
+        self.inner.backend.lock_unpoisoned().reset_buffer_heaps(self.inner.handle);
     }
 
     /// Ensure the internal heap can accommodate at least `min_capacity` bytes
@@ -985,7 +986,7 @@ impl Runtime {
     /// IR caches. Call after all pipelines you need are created; any later lazy
     /// compile will re-instantiate the compiler.
     pub fn release_idle_shader_compiler(&self) {
-        self.inner.backend.lock().unwrap().release_idle_shader_compiler();
+        self.inner.backend.lock_unpoisoned().release_idle_shader_compiler();
     }
 
     /// Query the platform row-pitch and staging buffer layout for an UPLOAD from a 2-D texture region.
@@ -1002,7 +1003,7 @@ impl Runtime {
         height: u32,
         format: crate::types::TextureFormat,
     ) -> Result<crate::texture::TextureCopyFootprint, NgpuError> {
-        let backend = self.inner.backend.lock().unwrap();
+        let backend = self.inner.backend.lock_unpoisoned();
         backend
             .query_texture_copy_footprint(self.inner.handle, width, height, format)
             .map_err(NgpuError::Backend)
@@ -1010,7 +1011,7 @@ impl Runtime {
 
     /// Get search paths for shader compilation (internal use).
     pub(crate) fn get_shader_search_paths(&self) -> Result<Vec<PathBuf>> {
-        self.inner.library_registry.lock().unwrap().get_search_paths()
+        self.inner.library_registry.lock_unpoisoned().get_search_paths()
     }
 
     /// Reflect the memory layout of a Slang `struct` by compiling `shader_source` once for reflection.
@@ -1024,7 +1025,7 @@ impl Runtime {
         let paths = self.get_shader_search_paths()?;
         let path_strings: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
         let path_refs: Vec<&str> = path_strings.iter().map(|s| s.as_str()).collect();
-        let target = match self.inner.backend.lock().unwrap().backend_type() {
+        let target = match self.inner.backend.lock_unpoisoned().backend_type() {
             BackendType::Vulkan => ShaderTarget::Spirv,
             BackendType::Dx12 => ShaderTarget::Dxil,
             BackendType::Metal => ShaderTarget::Metal,
@@ -1038,7 +1039,7 @@ impl Runtime {
     pub(crate) fn from_backend(backend: Box<dyn GpuBackend>) -> anyhow::Result<Self> {
         let backend = Arc::new(Mutex::new(backend));
         let adapter_info = {
-            let b = backend.lock().unwrap();
+            let b = backend.lock_unpoisoned();
             b.enumerate_adapters().into_iter().next().unwrap_or(AdapterInfo {
                 id: 0,
                 name: "Test GPU".to_string(),
@@ -1047,7 +1048,7 @@ impl Runtime {
                 device_type: DeviceType::Other,
             })
         };
-        let caps = backend.lock().unwrap().adapter_capabilities(adapter_info.id);
+        let caps = backend.lock_unpoisoned().adapter_capabilities(adapter_info.id);
         let compute_partition_split = resolve_compute_partition_split(caps.compute_partition_split, None);
         let storage_binding_range = caps.storage_binding_range;
         let adapter = Adapter {
@@ -1058,7 +1059,7 @@ impl Runtime {
             }),
         };
         let (handle, validation) = {
-            let mut b = backend.lock().unwrap();
+            let mut b = backend.lock_unpoisoned();
             (b.create_device(adapter.id())?, b.validation())
         };
 
@@ -1082,7 +1083,7 @@ impl Runtime {
     #[doc(hidden)]
     #[allow(private_bounds)]
     pub fn with_mock_backend<R>(&self, f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R) -> R {
-        let mut guard = self.inner.backend.lock().unwrap();
+        let mut guard = self.inner.backend.lock_unpoisoned();
         let mock = guard
             .as_mut()
             .as_any_mut()
@@ -1108,11 +1109,10 @@ impl Drop for DeviceInner {
             device_type = ?self.adapter.device_type(),
             "Dropping GPU device handle"
         );
-        if let Ok(mut backend) = self.backend.lock() {
-            if !backend.is_device_lost(self.handle) {
+        if let Ok(mut backend) = self.backend.lock()
+            && !backend.is_device_lost(self.handle) {
                 let _ = backend.device_wait_idle(self.handle);
             }
-        }
         if let Some(slang) = self.slang.get() {
             slang.flush_disk_cache();
         }
@@ -1184,7 +1184,7 @@ mod tests {
             .unwrap();
         let backend = Arc::clone(&device.inner.backend);
         let _ = std::thread::spawn(move || {
-            let _guard = backend.lock().unwrap();
+            let _guard = backend.lock_unpoisoned();
             panic!("poison the backend lock");
         })
         .join();
