@@ -813,6 +813,7 @@ pub(super) fn submit_with_scope(
                     let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
                     let mut sc = scope.sc.lock_unpoisoned();
                     let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
+                    drop(sc);
                     belt_slices.push((stg_buf, stg_off));
                 }
             }
@@ -944,6 +945,7 @@ pub(super) fn submit_with_scope(
         let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
             sc.free_cmd_buffers.push(cb);
+            drop(sc);
             return Err(anyhow::anyhow!("Failed to begin command buffer: {e:?}"));
         }
         cb
@@ -1447,8 +1449,8 @@ pub(super) fn submit_with_scope(
                                 layer_count: 1,
                             },
                             src_offset: vk::Offset3D {
-                                x: *src_x as i32,
-                                y: *src_y as i32,
+                                x: (*src_x).cast_signed(),
+                                y: (*src_y).cast_signed(),
                                 z: 0,
                             },
                             dst_subresource: vk::ImageSubresourceLayers {
@@ -1458,8 +1460,8 @@ pub(super) fn submit_with_scope(
                                 layer_count: 1,
                             },
                             dst_offset: vk::Offset3D {
-                                x: *dst_x as i32,
-                                y: *dst_y as i32,
+                                x: (*dst_x).cast_signed(),
+                                y: (*dst_y).cast_signed(),
                                 z: 0,
                             },
                             extent: vk::Extent3D {
@@ -1563,6 +1565,7 @@ pub(super) fn submit_with_scope(
                             .get(dst)
                             .context("CopyRenderTarget: dst texture not found")?
                             .image;
+                        drop(textures_read);
                         (rt.image, rt.width, rt.height, dst_image)
                     };
 
@@ -1844,6 +1847,7 @@ pub(super) fn submit_graph_with_scope(
                             let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
                             let mut sc = scope.sc.lock_unpoisoned();
                             let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
+                            drop(sc);
                             belt_slices.push((stg_buf, stg_off));
                         }
                     }
@@ -1945,6 +1949,7 @@ pub(super) fn submit_graph_with_scope(
             let cb = acquire_cmd_buffer(ld, &mut sc)?;
             if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
                 sc.free_cmd_buffers.push(cb);
+                drop(sc);
                 return Err(anyhow::anyhow!("Failed to begin command buffer: {e:?}"));
             }
             cb
@@ -2436,8 +2441,8 @@ pub(super) fn submit_graph_with_scope(
                                 layer_count: 1,
                             },
                             src_offset: vk::Offset3D {
-                                x: *src_x as i32,
-                                y: *src_y as i32,
+                                x: (*src_x).cast_signed(),
+                                y: (*src_y).cast_signed(),
                                 z: 0,
                             },
                             dst_subresource: vk::ImageSubresourceLayers {
@@ -2447,8 +2452,8 @@ pub(super) fn submit_graph_with_scope(
                                 layer_count: 1,
                             },
                             dst_offset: vk::Offset3D {
-                                x: *dst_x as i32,
-                                y: *dst_y as i32,
+                                x: (*dst_x).cast_signed(),
+                                y: (*dst_y).cast_signed(),
                                 z: 0,
                             },
                             extent: vk::Extent3D {
@@ -2551,6 +2556,7 @@ pub(super) fn submit_graph_with_scope(
                             .get(dst)
                             .context("CopyRenderTarget: dst texture not found")?
                             .image;
+                        drop(textures_read);
                         (rt.image, rt.width, rt.height, dst_image)
                     };
 
@@ -2814,10 +2820,7 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
 ) {
     let (device, _ctx_pool, ctx_keys, gfx_keys): (DeviceHandle, vk::CommandPool, Vec<u64>, Vec<u64>) = {
         let contexts = view.contexts.read_unpoisoned();
-        let sc_arc = match contexts.get(&ctx) {
-            Some(s) => s,
-            None => return,
-        };
+        let Some(sc_arc) = contexts.get(&ctx) else { return };
         let sc = sc_arc.lock_unpoisoned();
         if sc.timeline_cmd_buffers.is_empty() && sc.graphics_timeline_cmd_buffers.is_empty() {
             return;

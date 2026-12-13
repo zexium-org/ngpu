@@ -95,7 +95,8 @@ impl SubmissionWorker {
     }
 
     pub fn check_error(&self) -> Result<()> {
-        if let Some(err) = self.latched_error.lock_unpoisoned().take() {
+        let value = self.latched_error.lock_unpoisoned().take();
+        if let Some(err) = value {
             return Err(err);
         }
         Ok(())
@@ -188,7 +189,8 @@ impl SubmissionWorker {
         if self.sender.try_send(WorkerMessage::Shutdown).is_err() {
             let _ = self.sender.send(WorkerMessage::Shutdown);
         }
-        if let Some(handle) = self.thread.lock_unpoisoned().take() {
+        let value = self.thread.lock_unpoisoned().take();
+        if let Some(handle) = value {
             let _ = handle.join();
         }
     }
@@ -233,7 +235,8 @@ fn wait_for_submitted_epoch(
         while submitted_epoch.load(Ordering::Acquire) < tv {
             if latched_error.lock_unpoisoned().is_some() {
                 drop(guard);
-                if let Some(err) = latched_error.lock_unpoisoned().take() {
+                let value = latched_error.lock_unpoisoned().take();
+                if let Some(err) = value {
                     return Err(err);
                 }
                 continue 'wait;
@@ -302,6 +305,7 @@ fn worker_loop(
                                 );
                             }
                             *slot = Some(e);
+                            drop(slot);
                         }
                         notify_waiters(&wait_notify);
                     }
@@ -310,11 +314,7 @@ fn worker_loop(
             }
             WorkerMessage::Flush { done } => {
                 let _flush = crate::tracy_zone!("ngpu.submit_worker.flush");
-                let res = if let Some(e) = latched_error.lock_unpoisoned().take() {
-                    Err(e)
-                } else {
-                    Ok(())
-                };
+                let res = latched_error.lock_unpoisoned().take().map_or_else(|| Ok(()), |e| Err(e));
                 let _ = done.send(res);
             }
             WorkerMessage::Shutdown => break,

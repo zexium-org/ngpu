@@ -201,12 +201,10 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
     /// Deliver `event` only to slots subscribed to `scope`.
     pub(crate) fn emit(&self, scope: &S, event: &E) {
         let mut buckets = self.buckets.lock_unpoisoned();
-        let empty = if let Some(slots) = buckets.get_mut(scope) {
+        let empty = buckets.get_mut(scope).map_or(false, |slots| {
             retain_and_emit(slots, event);
             slots.is_empty()
-        } else {
-            false
-        };
+        });
         if empty {
             buckets.remove(scope);
         }
@@ -409,12 +407,10 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
             }
         }
         let mut scoped = self.scoped_slots.lock_unpoisoned();
-        let empty = if let Some(slots) = scoped.get_mut(scope) {
+        let empty = scoped.get_mut(scope).map_or(false, |slots| {
             retain_and_emit_table(slots, event);
             slots.is_empty()
-        } else {
-            false
-        };
+        });
         if empty {
             scoped.remove(scope);
         }
@@ -721,7 +717,7 @@ mod tests {
         assert!(set.replace(Some(0xB000), Some(0xD000)));
         assert_eq!(set.as_slice(), &[0xD000]);
         assert!(set.remove(0xD000));
-        assert!(set.as_slice().is_empty());
+        assert_eq!(set.as_slice(), []);
     }
 
     #[test]
@@ -763,10 +759,10 @@ mod tests {
         let dirty_flag_b = Arc::new(AtomicBool::new(false));
         let _sub_a = dev1_cache
             .changed
-            .connect_weak(&ctx_a_dirty, |dirty, _| dirty.store(true, Ordering::Release));
+            .connect_weak(&ctx_a_dirty, |dirty, ()| dirty.store(true, Ordering::Release));
         let _sub_b = dev1_cache
             .changed
-            .connect_weak(&dirty_flag_b, |dirty, _| dirty.store(true, Ordering::Release));
+            .connect_weak(&dirty_flag_b, |dirty, ()| dirty.store(true, Ordering::Release));
 
         buffers.insert(
             1,

@@ -255,8 +255,8 @@ pub(super) fn teardown_submission_context(
         ld.timeline_wait_targets
             .lock_unpoisoned()
             .retain(|_, target| !matches!(target, TimelineWaitTarget::Context(c) if *c == ctx));
-        ld.timeline_retired.fetch_max(completed, Ordering::Relaxed);
     }
+    ld.timeline_retired.fetch_max(completed, Ordering::Relaxed);
 
     let fence_thread = sc.fence_thread.take();
     crate::backend::signal_fence::join_fence_poller(&sc.fence_shutdown, fence_thread);
@@ -358,6 +358,8 @@ pub(super) fn wait_until_owner_seq_at_least(state: &VulkanState, device: DeviceH
 /// on that semaphore directly. With independent per-context compute queues, waiting on
 /// an arbitrary context whose `last_submitted_seq >= seq` is unsound.
 pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: DeviceHandle, seq: u64) {
+    const MAX_SPIN: u32 = 10_000;
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     if seq == 0 {
         return;
     }
@@ -382,8 +384,6 @@ pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: Device
         return;
     }
 
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-    const MAX_SPIN: u32 = 10_000;
     let deadline = std::time::Instant::now() + TIMEOUT;
     let mut spins = 0u32;
     while advance_timeline_retired(state, device) < seq {
@@ -479,10 +479,7 @@ pub(super) fn reclamation_requirements(
     device: DeviceHandle,
     ctx_h: Option<ContextHandle>,
 ) -> Vec<(ContextHandle, u64)> {
-    match ctx_h {
-        Some(ctx) => vec![(ctx, reclamation_barrier_for_context(state, ctx))],
-        None => reclamation_requirements_all_contexts(state, device),
-    }
+    ctx_h.map_or_else(|| reclamation_requirements_all_contexts(state, device), |ctx| vec![(ctx, reclamation_barrier_for_context(state, ctx))])
 }
 
 /// Timeline barrier for deferred buffer destruction on `device` (legacy scalar helper).

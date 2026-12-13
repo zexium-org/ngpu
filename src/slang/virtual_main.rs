@@ -78,32 +78,6 @@ fn specialization_macro_stem(entry: &str) -> String {
 /// → `None`.  Fragment entries take precedence, matching [`extract_push_constant_categories`].
 #[must_use]
 pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Vec::new();
-    }
-
-    fn type_name_for_param(param: &Param) -> Option<String> {
-        match &param.kind {
-            ParamKind::Resource => {
-                let ty = param.ty.trim();
-                fn inner(ty: &str, prefix: &str) -> Option<String> {
-                    if ty.starts_with(prefix) && ty.ends_with('>') {
-                        Some(ty.get(prefix.len()..ty.len() - 1)?.to_string())
-                    } else {
-                        None
-                    }
-                }
-                inner(ty, "Scattered<")
-                    .or_else(|| inner(ty, "BufRO<"))
-                    .or_else(|| inner(ty, "Interpolated<"))
-                    .or_else(|| inner(ty, "DirectSpatial<"))
-            }
-            ParamKind::Broadcast => Some(param.ty.clone()),
-            _ => None,
-        }
-    }
-
     fn extract_from_params(params: &[ParamItem]) -> Vec<Option<String>> {
         let mut names: Vec<Option<String>> = Vec::new();
         for item in params {
@@ -149,6 +123,32 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
         }
         names
     }
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Vec::new();
+    }
+
+    fn type_name_for_param(param: &Param) -> Option<String> {
+        match &param.kind {
+            ParamKind::Resource => {
+                fn inner(ty: &str, prefix: &str) -> Option<String> {
+                    if ty.starts_with(prefix) && ty.ends_with('>') {
+                        Some(ty.get(prefix.len()..ty.len() - 1)?.to_string())
+                    } else {
+                        None
+                    }
+                }
+                let ty = param.ty.trim();
+                inner(ty, "Scattered<")
+                    .or_else(|| inner(ty, "BufRO<"))
+                    .or_else(|| inner(ty, "Interpolated<"))
+                    .or_else(|| inner(ty, "DirectSpatial<"))
+            }
+            ParamKind::Broadcast => Some(param.ty.clone()),
+            _ => None,
+        }
+    }
+
 
     let mut fragment_names: Option<Vec<Option<String>>> = None;
     let mut fallback_names: Option<Vec<Option<String>>> = None;
@@ -176,36 +176,6 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
 /// merged: fragment takes precedence for shared slots.
 #[must_use]
 pub fn extract_push_constant_categories(source: &str) -> Vec<Option<crate::types::ResourceCategory>> {
-    use crate::types::ResourceCategory;
-
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Vec::new();
-    }
-
-    fn category_for_param(param: &Param) -> Option<ResourceCategory> {
-        match &param.kind {
-            ParamKind::Resource => {
-                let ty = param.ty.trim();
-                if ty.starts_with("Scattered<") || ty.starts_with("BufRO<") || ty == "ByteAddress" {
-                    Some(ResourceCategory::Scattered)
-                } else if ty.starts_with("Interpolated<") {
-                    Some(ResourceCategory::Texture)
-                } else if ty.starts_with("DirectSpatial<") {
-                    Some(ResourceCategory::StorageImage)
-                } else if ty == "Filter" {
-                    Some(ResourceCategory::Sampler)
-                } else if ty == "Accel" {
-                    Some(ResourceCategory::Accel)
-                } else {
-                    None
-                }
-            }
-            ParamKind::Broadcast => Some(ResourceCategory::Broadcast),
-            _ => None,
-        }
-    }
-
     fn extract_from_params(params: &[ParamItem]) -> Vec<Option<ResourceCategory>> {
         let mut cats: Vec<Option<ResourceCategory>> = Vec::new();
         for item in params {
@@ -251,6 +221,36 @@ pub fn extract_push_constant_categories(source: &str) -> Vec<Option<crate::types
         }
         cats
     }
+    fn category_for_param(param: &Param) -> Option<ResourceCategory> {
+        match &param.kind {
+            ParamKind::Resource => {
+                let ty = param.ty.trim();
+                if ty.starts_with("Scattered<") || ty.starts_with("BufRO<") || ty == "ByteAddress" {
+                    Some(ResourceCategory::Scattered)
+                } else if ty.starts_with("Interpolated<") {
+                    Some(ResourceCategory::Texture)
+                } else if ty.starts_with("DirectSpatial<") {
+                    Some(ResourceCategory::StorageImage)
+                } else if ty == "Filter" {
+                    Some(ResourceCategory::Sampler)
+                } else if ty == "Accel" {
+                    Some(ResourceCategory::Accel)
+                } else {
+                    None
+                }
+            }
+            ParamKind::Broadcast => Some(ResourceCategory::Broadcast),
+            _ => None,
+        }
+    }
+    use crate::types::ResourceCategory;
+
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Vec::new();
+    }
+
+
 
     // Fragment shader expectations take precedence (resource binding typically lives there).
     let mut fragment_cats: Option<Vec<Option<ResourceCategory>>> = None;
@@ -465,10 +465,7 @@ impl WgpuComputeLayout {
     /// Per-slot [`crate::types::ResourceAccess`] matching this layout (`BufRO` is Read).
     #[must_use]
     pub fn slot_access(&self) -> Vec<Option<crate::types::ResourceAccess>> {
-        match &self.resources {
-            None => Vec::new(),
-            Some(kinds) => kinds.iter().copied().map(|kind| Some(kind.default_access())).collect(),
-        }
+        self.resources.as_ref().map_or_else(Vec::new, |kinds| kinds.iter().copied().map(|kind| Some(kind.default_access())).collect())
     }
 }
 
@@ -480,11 +477,6 @@ impl WgpuComputeLayout {
 /// # Errors
 /// Returns an error if the operation fails.
 pub fn extract_webgpu_compute_layout(source: &str, defines: &[(&str, &str)]) -> Result<WgpuComputeLayout, String> {
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Ok(WgpuComputeLayout::inferred_storage());
-    }
-
     fn resource_kind(param: &Param) -> Result<WgpuComputeResourceKind, String> {
         let ty = param.ty.trim();
         if ty.starts_with("Scattered<") || ty == "ByteAddress" {
@@ -505,6 +497,11 @@ pub fn extract_webgpu_compute_layout(source: &str, defines: &[(&str, &str)]) -> 
             Err(format!("unsupported WebGPU resource parameter type `{ty}`"))
         }
     }
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Ok(WgpuComputeLayout::inferred_storage());
+    }
+
 
     let mut resources = Vec::new();
     let mut scalar_count = 0u32;
@@ -563,11 +560,6 @@ pub fn extract_webgpu_graphics_layout_with_remaps(
     source: &str,
     remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
 ) -> Result<WgpuComputeLayout, String> {
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Ok(WgpuComputeLayout::inferred_storage());
-    }
-
     fn resource_kind(param: &Param) -> Result<WgpuComputeResourceKind, String> {
         let ty = param.ty.trim();
         // Vertex/fragment storage is read-only: wgpu forbids writable storage in VS/FS
@@ -588,6 +580,11 @@ pub fn extract_webgpu_graphics_layout_with_remaps(
             Err(format!("unsupported WebGPU resource parameter type `{ty}`"))
         }
     }
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Ok(WgpuComputeLayout::inferred_storage());
+    }
+
 
     let use_remap = remaps.is_some_and(|m| m.values().any(|r| !r.is_empty()));
     let mut resources = Vec::new();
@@ -675,11 +672,6 @@ pub fn webgpu_direct_spatial_texels(source: &str, defines: &[(&str, &str)]) -> R
 /// # Errors
 /// Returns an error if the operation fails.
 pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &str)]) -> Result<String, String> {
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Ok(source.to_string());
-    }
-
     fn resource_decl(param: &Param, binding: u32, name: &str) -> Result<String, String> {
         let ty = param.ty.trim();
         let (decl_ty, register) = if ty.starts_with("Scattered<") || ty == "ByteAddress" {
@@ -701,6 +693,11 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
         };
         Ok(format!("{decl_ty} {name} : register({register}{binding}, space0);"))
     }
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Ok(source.to_string());
+    }
+
 
     let mut generated = String::from("// [generated by ngpu virtual_main WebGPU lowering — do not edit]\n");
     let mut compute_entries = Vec::new();
@@ -766,8 +763,7 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
 
         generated.push_str(&resource_decls);
         if user > 0 {
-            generated.push_str(&format!(
-                "struct _NgpuWgpuUserParams {{\n\
+            let _ = write!(generated, "struct _NgpuWgpuUserParams {{\n\
                  \tuint _uw0;\n\
                  \tuint _uw1;\n\
                  \tuint _uw2;\n\
@@ -777,8 +773,7 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
                  \tuint _uw6;\n\
                  \tuint _uw7;\n\
                  }};\n\
-                 ConstantBuffer<_NgpuWgpuUserParams> _ngpu_wgpu_user : register(b{binding}, space0);\n"
-            ));
+                 ConstantBuffer<_NgpuWgpuUserParams> _ngpu_wgpu_user : register(b{binding}, space0);\n");
         }
         for (macro_name, default_expr) in &scalar_macros {
             let _ = writeln!(
@@ -792,13 +787,11 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
         if let Some((x, y, z)) = entry.numthreads {
             let _ = writeln!(generated, "[numthreads({x}, {y}, {z})]");
         }
-        generated.push_str(&format!(
-            "{} {}({}) {{\n{}",
+        let _ = write!(generated, "{} {}({}) {{\n{}",
             entry.return_type,
             entry.fn_name,
             signature.join(", "),
-            body
-        ));
+            body);
         let user_fn = format!("_ngpu_user_{}", entry.fn_name);
         if entry.return_type == "void" {
             let _ = writeln!(generated, "    {user_fn}({});", call_args.join(", "));
@@ -841,11 +834,6 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
     source: &str,
     remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
 ) -> Result<String, String> {
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Ok(source.to_string());
-    }
-
     fn resource_decl(param: &Param, binding: u32, name: &str) -> Result<String, String> {
         let ty = param.ty.trim();
         let (decl_ty, register) =
@@ -866,6 +854,11 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
             };
         Ok(format!("{decl_ty} {name} : register({register}{binding}, space0);"))
     }
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Ok(source.to_string());
+    }
+
 
     let graphics_entries: Vec<&EntryDef> = entries
         .iter()
@@ -920,10 +913,10 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
                     } else {
                         call_args.push(global);
                     }
-                    if !use_remap {
-                        binding += 1;
-                    } else {
+                    if use_remap {
                         binding = binding.max(slot + 1);
+                    } else {
+                        binding += 1;
                     }
                 }
                 ParamKind::SystemValue(sv) => {
@@ -956,13 +949,11 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
             .map_or_default(|semantic| format!(" : {semantic}"));
         wrappers.push_str(entry.stage.shader_attr());
         wrappers.push('\n');
-        wrappers.push_str(&format!(
-            "{} {}({}){semantic_suffix} {{\n{}",
+        let _ = write!(wrappers, "{} {}({}){semantic_suffix} {{\n{}",
             entry.return_type,
             entry.fn_name,
             signature.join(", "),
-            body
-        ));
+            body);
         let user_fn = format!("_ngpu_user_{}", entry.fn_name);
         if entry.return_type == "void" {
             let _ = writeln!(wrappers, "    {user_fn}({});", call_args.join(", "));
@@ -973,8 +964,7 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
     }
 
     if user > 0 {
-        generated.push_str(&format!(
-            "struct _NgpuWgpuUserParams {{\n\
+        let _ = write!(generated, "struct _NgpuWgpuUserParams {{\n\
              \tuint _uw0;\n\
              \tuint _uw1;\n\
              \tuint _uw2;\n\
@@ -984,8 +974,7 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
              \tuint _uw6;\n\
              \tuint _uw7;\n\
              }};\n\
-             ConstantBuffer<_NgpuWgpuUserParams> _ngpu_wgpu_user : register(b{binding}, space0);\n"
-        ));
+             ConstantBuffer<_NgpuWgpuUserParams> _ngpu_wgpu_user : register(b{binding}, space0);\n");
     }
     generated.push_str(&wrappers);
 
@@ -1280,11 +1269,6 @@ pub fn transform_virtual_main_cuda_compute_specialized(
     defines: &[(&str, &str)],
     storage_specs: &[CudaStorageTextureSpec],
 ) -> Result<String, String> {
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Ok(source.to_string());
-    }
-
     fn resource_param_ty(param: &Param) -> Result<String, String> {
         let ty = param.ty.trim();
         if ty.starts_with("Scattered<")
@@ -1303,6 +1287,11 @@ pub fn transform_virtual_main_cuda_compute_specialized(
             Err(format!("unsupported CUDA resource parameter type `{ty}`"))
         }
     }
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Ok(source.to_string());
+    }
+
 
     // `(user_fn_name, param_name, new_type)` — rewrite user helper signatures after rename.
     let mut user_param_rewrites: Vec<(String, String, String)> = Vec::new();
@@ -1353,7 +1342,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                             CudaStorageTextureSpec::Identity => {
                                 // Bind the raw UAV and wrap into DirectSpatial<T>.
                                 signature.push(format!("uniform RWTexture2D<{logical_elem}> {global}"));
-                                let _ = write!(
+                                let _ = writeln!(
                                     body,
                                     "    DirectSpatial<{logical_elem}> {} = DirectSpatial<{logical_elem}>({});\n",
                                     param.name, global
@@ -1449,13 +1438,11 @@ pub fn transform_virtual_main_cuda_compute_specialized(
         if let Some((x, y, z)) = entry.numthreads {
             let _ = writeln!(generated, "[numthreads({x}, {y}, {z})]");
         }
-        generated.push_str(&format!(
-            "{} {}({}) {{\n{}",
+        let _ = write!(generated, "{} {}({}) {{\n{}",
             entry.return_type,
             entry.fn_name,
             signature.join(", "),
-            body
-        ));
+            body);
         if entry.return_type == "void" {
             let _ = writeln!(generated, "    {user_fn}({});", call_args.join(", "));
         } else {
@@ -1945,10 +1932,7 @@ pub(crate) fn find_all_entries(source: &str) -> Vec<EntryDef> {
             }
         }
 
-        let (attr_start, attr_end, stage) = match found {
-            Some(f) => f,
-            None => break,
-        };
+        let Some((attr_start, attr_end, stage)) = found else { break };
 
         // Skip if it's inside a line comment.
         if is_in_line_comment(source, attr_start) {
@@ -2064,11 +2048,11 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
         let colon_pos = pos;
         let pos = skip_whitespace_and_comments(source, colon_pos + 1);
         let (semantic, end_pos) = scan_identifier(source, pos).unwrap_or_else(|| (String::new(), pos));
-        if !semantic.is_empty() {
+        if semantic.is_empty() {
+            (None, None)
+        } else {
             let sem_range = colon_pos..end_pos;
             (Some(semantic), Some(sem_range))
-        } else {
-            (None, None)
         }
     } else {
         (None, None)
@@ -2176,7 +2160,16 @@ fn parse_params_items(params_str: &str) -> Vec<ParamItem> {
         }
 
         if let Some(rest) = trimmed.strip_prefix("#ifdef ") {
-            if !in_ifdef {
+            if in_ifdef {
+                // Nested #ifdef: not supported; treat line as literal text.
+                if in_else {
+                    else_text.push_str(line);
+                    else_text.push('\n');
+                } else {
+                    then_text.push_str(line);
+                    then_text.push('\n');
+                }
+            } else {
                 // Flush accumulated outer text as regular params.
                 for p in parse_params(&outer_text) {
                     items.push(ParamItem::Single(p));
@@ -2187,15 +2180,6 @@ fn parse_params_items(params_str: &str) -> Vec<ParamItem> {
                 else_text.clear();
                 in_else = false;
                 in_ifdef = true;
-            } else {
-                // Nested #ifdef: not supported; treat line as literal text.
-                if in_else {
-                    else_text.push_str(line);
-                    else_text.push('\n');
-                } else {
-                    then_text.push_str(line);
-                    then_text.push('\n');
-                }
             }
         } else if trimmed == "#else" && in_ifdef {
             in_else = true;
@@ -2241,9 +2225,7 @@ fn parse_single_param(s: &str) -> Option<Param> {
     }
 
     // Skip `uniform` / `inout` / `in` / `out` keywords.
-    let (qualifier, s) = if let Some(rest) = s.strip_prefix("inout") {
-        ("inout", rest.trim_start())
-    } else if let Some(rest) = s.strip_prefix("out") {
+    let (qualifier, s) = s.strip_prefix("inout").map_or_else(|| if let Some(rest) = s.strip_prefix("out") {
         ("out", rest.trim_start())
     } else if let Some(rest) = s.strip_prefix("in") {
         // Avoid stripping `int` / `Interpolated`.
@@ -2256,7 +2238,7 @@ fn parse_single_param(s: &str) -> Option<Param> {
         ("", rest.trim_start())
     } else {
         ("", s)
-    };
+    }, |rest| ("inout", rest.trim_start()));
 
     // Find the split point between type and name: the last "whitespace gap"
     // that is not inside angle brackets or parentheses.
@@ -2311,8 +2293,6 @@ fn split_array_suffix(name: &str) -> (String, String) {
 /// a live handle. Broadcast (constant-buffer) params are handled by their own
 /// `ParamKind::Broadcast` arm — only handle types appear here.
 fn resource_init_expr(ty: &str, slot_var: &str) -> String {
-    let ty = ty.trim();
-
     // Extract inner type T from Wrapper<T> for generic free-function calls.
     fn inner(ty: &str, prefix: &str) -> Option<String> {
         if ty.starts_with(prefix) && ty.ends_with('>') {
@@ -2321,6 +2301,8 @@ fn resource_init_expr(ty: &str, slot_var: &str) -> String {
             None
         }
     }
+    let ty = ty.trim();
+
 
     if let Some(t) = inner(ty, "Scattered<") {
         return format!("ngpu_scattered<{t}>({slot_var})");
@@ -2367,15 +2349,13 @@ fn reclassify_passthrough(params: &mut [ParamItem], stage: Stage) {
             let last_pt = params
                 .iter()
                 .rposition(|item| matches!(item, ParamItem::Single(p) if p.kind == ParamKind::PassThrough));
-            if let Some(idx) = last_pt {
+            last_pt.map_or(None, |idx| {
                 let has_sv_after = params
                     .iter()
                     .skip(idx + 1)
                     .any(|item| matches!(item, ParamItem::Single(p) if matches!(p.kind, ParamKind::SystemValue(_))));
                 if has_sv_after { None } else { Some(idx) }
-            } else {
-                None
-            }
+            })
         }
         Stage::Compute | Stage::RayGeneration | Stage::Mesh | Stage::Amplification => None,
     };
@@ -2399,7 +2379,7 @@ fn reclassify_passthrough(params: &mut [ParamItem], stage: Stage) {
                     }
                 }
             }
-            _ => {}
+            ParamItem::Single(_) => {}
         }
     }
 }
@@ -2596,8 +2576,8 @@ impl WrapperBuilder {
                     *sv_idx += 1;
                     self.push_sig(&format!("{} {} : {}", sv.primitive(), gn, sv.semantic()));
                     self.push_body_stmt(&format!("    {} {} = {}({});", param.ty, param.name, param.ty, gn));
-                    self.push_call(&param.name);
                 }
+                self.push_call(&param.name);
             }
             ParamKind::Broadcast => {
                 let k = self.bindless_slot(&param.name, *bindless_idx);
@@ -2621,7 +2601,7 @@ impl WrapperBuilder {
                 let init_expr = match param.ty.as_str() {
                     "float" => format!("asfloat({word})"),
                     "int" => format!("asint({word})"),
-                    "uint" => word.clone(),
+                    "uint" => word,
                     "bool" => format!("{word} != 0u"),
                     _ => format!("({}){}", param.ty, word),
                 };
@@ -2785,7 +2765,7 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     let mut wb = WrapperBuilder::new();
     wb.payload_inout = entry.stage.payload_inout();
     wb.slot_remap = remap.cloned();
-    wb.entry_name = entry.fn_name.clone();
+    wb.entry_name.clone_from(&entry.fn_name);
 
     // Always emit all 8 user words (_uw0.._uw7), frame-table dispatch base
     // (_rs0 = PushLayout._reserved[0]), and the
@@ -2845,11 +2825,7 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     }
 
     // --- Function signature ---
-    let ret_sem = if let Some(ref sem) = entry.return_semantic {
-        format!(" : {sem}")
-    } else {
-        String::new()
-    };
+    let ret_sem = entry.return_semantic.as_ref().map_or_else(String::new, |sem| format!(" : {sem}"));
 
     let sig = if rt_entry {
         let words = word_names
@@ -4183,7 +4159,7 @@ float4 fs_main(Interpolated<float4> tex, Filter samp) : SV_Target {
 void cs_main(uniform uint _bw0) {}
 "#;
         let cats = extract_push_constant_categories(source);
-        assert!(cats.is_empty());
+        assert_eq!(cats, [] as [std::option::Option<crate::types::ResourceCategory>; 0]);
     }
 
     // -----------------------------------------------------------------------
@@ -4273,7 +4249,7 @@ void cs_main(
 void cs_main(uniform uint _bw0) {}
 "#;
         let names = extract_binding_element_type_names(source);
-        assert!(names.is_empty());
+        assert_eq!(names, [] as [std::option::Option<std::string::String>; 0]);
     }
 
     // -----------------------------------------------------------------------

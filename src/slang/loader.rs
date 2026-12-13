@@ -491,6 +491,10 @@ impl SlangLibrary {
     ///
     /// Returns the path to the primary library if successful.
     fn ensure_cached_library() -> Option<PathBuf> {
+        // Cache is missing or stale — extract. Multiple processes (e.g. nextest
+        // workers) may race here; extract_to_cache uses PID-unique temp files so
+        // concurrent extractions don't interfere with each other.
+        static EXTRACT_ONCE: Once = Once::new();
         if SLANG_FILES.is_empty() {
             tracing::debug!("No embedded Slang binaries available");
             return None;
@@ -507,10 +511,6 @@ impl SlangLibrary {
             return Some(primary_path);
         }
 
-        // Cache is missing or stale — extract. Multiple processes (e.g. nextest
-        // workers) may race here; extract_to_cache uses PID-unique temp files so
-        // concurrent extractions don't interfere with each other.
-        static EXTRACT_ONCE: Once = Once::new();
         let mut extract_result = Ok(());
 
         EXTRACT_ONCE.call_once(|| {

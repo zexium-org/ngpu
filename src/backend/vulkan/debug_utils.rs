@@ -117,10 +117,7 @@ fn fail_if_sink_fatal(sink: &ValidationSink) -> Result<()> {
 }
 
 pub(super) fn fail_if_validation_fatal(sink: Option<&Arc<ValidationSink>>) -> Result<()> {
-    match sink {
-        Some(sink) => fail_if_sink_fatal(sink),
-        None => Ok(()),
-    }
+    sink.map_or_else(|| Ok(()), |sink| fail_if_sink_fatal(sink))
 }
 
 pub(super) fn combine_validation<T>(sink: Option<&Arc<ValidationSink>>, result: Result<T>) -> Result<T> {

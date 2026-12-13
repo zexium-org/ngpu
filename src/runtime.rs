@@ -158,12 +158,12 @@ impl Instance {
                 .find(|a| a.device_type() == DeviceType::DiscreteGpu)
                 .or_else(|| adapters.iter().find(|a| a.device_type() == DeviceType::IntegratedGpu))
                 .or_else(|| adapters.iter().find(|a| a.device_type() == DeviceType::Other))
-                .or(adapters.first()),
+                .or_else(|| adapters.first()),
             PowerPreference::LowPower => adapters
                 .iter()
                 .find(|a| a.device_type() == DeviceType::IntegratedGpu)
                 .or_else(|| adapters.iter().find(|a| a.device_type() == DeviceType::Cpu))
-                .or(adapters.first()),
+                .or_else(|| adapters.first()),
             PowerPreference::None => adapters.first(),
         }
         .context("No GPU adapters available")?;
@@ -434,15 +434,12 @@ fn select_compute_partition_split(
     let Some(value) = env else {
         return fallback;
     };
-    match ComputePartitionSplit::parse(value) {
-        Some(split) => split,
-        None => {
-            tracing::warn!(
-                %value,
-                "unrecognized NGPU_PARTITION_SPLIT; using the runtime's partition split"
-            );
-            fallback
-        }
+    if let Some(split) = ComputePartitionSplit::parse(value) { split } else {
+        tracing::warn!(
+            %value,
+            "unrecognized NGPU_PARTITION_SPLIT; using the runtime's partition split"
+        );
+        fallback
     }
 }
 
@@ -1075,7 +1072,8 @@ impl Runtime {
         let paths = self.get_shader_search_paths()?;
         let path_strings: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
         let path_refs: Vec<&str> = path_strings.iter().map(std::string::String::as_str).collect();
-        let target = match self.inner.backend.lock_unpoisoned().backend_type() {
+        let value = self.inner.backend.lock_unpoisoned().backend_type();
+        let target = match value {
             BackendType::Vulkan => ShaderTarget::Spirv,
             BackendType::Dx12 => ShaderTarget::Dxil,
             BackendType::Metal => ShaderTarget::Metal,
@@ -1090,7 +1088,7 @@ impl Runtime {
         let backend = Arc::new(Mutex::new(backend));
         let adapter_info = {
             let b = backend.lock_unpoisoned();
-            b.enumerate_adapters().into_iter().next().unwrap_or(AdapterInfo {
+            b.enumerate_adapters().into_iter().next().unwrap_or_else(|| AdapterInfo {
                 id: 0,
                 name: "Test GPU".to_string(),
                 vendor: "Ngpu Test".to_string(),
@@ -1141,13 +1139,6 @@ impl Runtime {
         f(mock)
     }
 
-    /// Access the inner [`MockBackend`] for test introspection.
-    ///
-    /// Panics if the device was not created with `Runtime::from_backend(Box::new(MockBackend::new()))`.
-    #[cfg(test)]
-    pub(crate) fn with_mock<R>(&self, f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R) -> R {
-        self.with_mock_backend(f)
-    }
 }
 
 impl Drop for DeviceInner {
@@ -1323,8 +1314,6 @@ mod tests {
         let math_file = paths[0].join("ngpu_std/math.slang");
         assert!(
             math_file.exists(),
-            "ngpu_std/math.slang should exist at {:?}",
-            math_file
-        );
+            "ngpu_std/math.slang should exist at {math_file:?}");
     }
 }

@@ -231,9 +231,7 @@ impl MetalStoragePlan {
 
 /// Refuse a Shared heap or Shared texture while discrete placement is active.
 pub fn debug_refuse_shared_resource(discrete: bool, shared: bool, what: &str) {
-    if discrete && shared {
-        panic!("discrete Metal placement forbids a Shared {what}");
-    }
+    assert!(!(discrete && shared), "discrete Metal placement forbids a Shared {what}");
 }
 
 #[cfg(test)]

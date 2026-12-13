@@ -96,16 +96,13 @@ impl ComputePipeline {
             let _st = crate::shader_timing::scope("compute.slang_unlocked", label.unwrap_or(""));
             compile_compute_stage_unlocked(device, compute_shader)?
         };
-        let prepared = match seeded {
-            Some(_) => None,
-            None => {
-                let job = device
-                    .inner
-                    .backend
-                    .lock_unpoisoned()
-                    .unlocked_compute_prepare(compute_shader.handle);
-                job.map(|job| job()).transpose()?
-            }
+        let prepared = if seeded.is_some() { None } else {
+            let job = device
+                .inner
+                .backend
+                .lock_unpoisoned()
+                .unlocked_compute_prepare(compute_shader.handle);
+            job.map(|job| job()).transpose()?
         };
 
         let mut backend = device.inner.backend.lock_unpoisoned();
@@ -137,9 +134,6 @@ impl ComputePipeline {
         })
     }
 
-    pub(crate) fn intern_gpu(&self) -> Arc<ComputePipelineGpu> {
-        Arc::clone(&self.gpu)
-    }
 }
 
 /// Compile the compute stage without holding `device.inner.backend`.
@@ -159,22 +153,19 @@ fn compile_compute_stage_unlocked(
         return Ok(None);
     };
 
-    let compiler = match device.inner.slang.get() {
-        Some(compiler) => Arc::clone(compiler),
-        None => {
-            let created = match crate::slang::SlangCompiler::new() {
-                Ok(compiler) => Arc::new(compiler),
-                Err(err) => {
-                    tracing::debug!(
-                        ?err,
-                        "frontend Slang init failed; compute compile stays under the backend lock"
-                    );
-                    return Ok(None);
-                }
-            };
-            let _ = device.inner.slang.set(Arc::clone(&created));
-            device.inner.slang.get().cloned().unwrap_or(created)
-        }
+    let compiler = if let Some(compiler) = device.inner.slang.get() { Arc::clone(compiler) } else {
+        let created = match crate::slang::SlangCompiler::new() {
+            Ok(compiler) => Arc::new(compiler),
+            Err(err) => {
+                tracing::debug!(
+                    ?err,
+                    "frontend Slang init failed; compute compile stays under the backend lock"
+                );
+                return Ok(None);
+            }
+        };
+        let _ = device.inner.slang.set(Arc::clone(&created));
+        device.inner.slang.get().cloned().unwrap_or(created)
     };
 
     let path_refs: Vec<&str> = shader.search_paths().iter().map(std::string::String::as_str).collect();

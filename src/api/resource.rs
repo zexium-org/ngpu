@@ -359,12 +359,14 @@ impl Texture {
     #[must_use]
     pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId> {
         let index = match (self.shared.kind, access) {
-            (TextureKind::Interpolated, ResourceAccess::Read)
-            | (TextureKind::Direct, ResourceAccess::Write | ResourceAccess::ReadWrite) => self.shared.storage,
             (TextureKind::Interpolated, ResourceAccess::Write | ResourceAccess::ReadWrite)
             | (TextureKind::Direct, ResourceAccess::Read) => None,
             (TextureKind::DirectInterpolated, ResourceAccess::Read) => self.shared.sampled,
-            (TextureKind::DirectInterpolated, ResourceAccess::Write | ResourceAccess::ReadWrite) => self.shared.storage,
+            (TextureKind::Interpolated, ResourceAccess::Read)
+            | (
+                TextureKind::Direct | TextureKind::DirectInterpolated,
+                ResourceAccess::Write | ResourceAccess::ReadWrite,
+            ) => self.shared.storage,
         };
         index.map(BindlessId)
     }

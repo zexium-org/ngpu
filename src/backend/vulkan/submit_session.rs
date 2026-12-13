@@ -62,7 +62,7 @@ pub struct VulkanSubmitScope<'a> {
     pub device_owner: Option<ContextHandle>,
 }
 
-impl<'a> VulkanSubmitScope<'a> {
+impl VulkanSubmitScope<'_> {
     /// Session methods pass a redundant `ctx`; must match the scope's bound context.
     pub(crate) fn assert_ctx(&self, ctx: ContextHandle) {
         debug_assert_eq!(self.ctx, ctx, "ContextSubmitSession invoked with wrong context handle");

@@ -14,6 +14,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::fmt::Write as _;
 
 /// Parsed configuration from [`std::env::var`] `"NGPU_GPU_PROFILE"`.
 #[derive(Clone, Debug)]
@@ -105,8 +106,7 @@ pub fn log_dispatch_timings(backend: &str, timeline: u64, dispatches: &[Dispatch
 fn wall_ts_us() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() * 1_000_000.0)
-        .unwrap_or(0.0)
+        .map_or(0.0, |d| d.as_secs_f64() * 1_000_000.0)
 }
 
 fn escape_json_str(s: &str) -> String {
@@ -118,7 +118,9 @@ fn escape_json_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -129,10 +131,7 @@ fn chrome_record_complete(backend: &str, timeline: u64, dispatch_label: Option<&
     let Some(path) = GPU_PROFILE_CONFIG.chrome_path.clone() else {
         return;
     };
-    let name = match dispatch_label {
-        Some(l) => format!("ngpu-{backend}-{l}"),
-        None => format!("ngpu-{backend}-cmdbuf-timeline-{timeline}"),
-    };
+    let name = dispatch_label.map_or_else(|| format!("ngpu-{backend}-cmdbuf-timeline-{timeline}"), |l| format!("ngpu-{backend}-{l}"));
     let ts_us = wall_ts_us();
     let tid = format!("ngpu-{backend}");
 
@@ -155,17 +154,14 @@ fn chrome_record_complete(backend: &str, timeline: u64, dispatch_label: Option<&
 static CHROME_TRACE: Mutex<Option<File>> = Mutex::new(None);
 
 fn append_chrome_event(trace: &mut Option<File>, path: &Path, event: &str) -> std::io::Result<()> {
-    match trace {
-        Some(file) => {
-            file.seek(SeekFrom::End(-2))?;
-            write!(file, ",\n{event}\n]")
-        }
-        None => {
-            let mut file = File::create(path)?;
-            write!(file, "[\n{event}\n]")?;
-            *trace = Some(file);
-            Ok(())
-        }
+    if let Some(file) = trace {
+        file.seek(SeekFrom::End(-2))?;
+        write!(file, ",\n{event}\n]")
+    } else {
+        let mut file = File::create(path)?;
+        write!(file, "[\n{event}\n]")?;
+        *trace = Some(file);
+        Ok(())
     }
 }
 

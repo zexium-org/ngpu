@@ -88,8 +88,7 @@ impl StagingBelt {
                     .context("StagingBelt::reclaim: device missing")?;
                 match unsafe { logical_device.device.get_fence_status(*fence) } {
                     Ok(true) => true,
-                    Ok(false) => false,
-                    Err(vk::Result::NOT_READY) => false,
+                    Ok(false) | Err(vk::Result::NOT_READY) => false,
                     Err(e) => {
                         tracing::warn!(?e, token, "get_fence_status during belt reclaim");
                         false

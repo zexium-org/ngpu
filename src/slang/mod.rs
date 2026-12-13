@@ -119,7 +119,7 @@ pub fn parse_numthreads(source: &str) -> Option<[u32; 3]> {
     if parts.len() < 3 {
         return None;
     }
-    let x: u32 = parts.get(0)?.parse().ok()?;
+    let x: u32 = parts.first()?.parse().ok()?;
     let y: u32 = parts.get(1)?.parse().ok()?;
     let z: u32 = parts.get(2)?.parse().ok()?;
     Some([x, y, z])

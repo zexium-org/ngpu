@@ -180,9 +180,7 @@ pub(super) fn create(
 
     let present_mode = vk::PresentModeKHR::FIFO;
 
-    let extent = if capabilities.current_extent.width != u32::MAX {
-        capabilities.current_extent
-    } else {
+    let extent = if capabilities.current_extent.width == u32::MAX {
         vk::Extent2D {
             width: capabilities
                 .min_image_extent
@@ -195,6 +193,8 @@ pub(super) fn create(
                 .max(600)
                 .min(capabilities.max_image_extent.height),
         }
+    } else {
+        capabilities.current_extent
     };
 
     let image_count = (capabilities.min_image_count + 1)
@@ -420,7 +420,7 @@ enum DestroyDeviceRef<'a> {
     Map(&'a HashMap<DeviceHandle, types::SharedLogicalDevice>),
 }
 
-impl<'a> DestroyDeviceRef<'a> {
+impl DestroyDeviceRef<'_> {
     fn get_ld(&self, device_handle: DeviceHandle) -> Option<&types::LogicalDevice> {
         match self {
             Self::Owned(ld) => Some(ld),
@@ -459,7 +459,7 @@ fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: Surf
     let max_compute_timeline = surface_state
         .frame_sync
         .iter()
-        .flat_map(|f| f.frame_timeline_value)
+        .filter_map(|f| f.frame_timeline_value)
         .chain(surface_state.frame_sync.iter().map(|f| f.last_compute_timeline_value))
         .max()
         .unwrap_or(0);
@@ -1216,9 +1216,7 @@ fn pick_vk_present_mode(
     };
     if !present_modes.contains(&vk_target) {
         anyhow::bail!(
-            "Requested present mode {:?} is not supported by this surface",
-            requested
-        );
+            "Requested present mode {requested:?} is not supported by this surface");
     }
     Ok(vk_target)
 }
@@ -1502,7 +1500,8 @@ fn unregister_swapchain_texture_with_device(
     textures: &SharedTextureTable,
     tex_handle: TextureHandle,
 ) {
-    if let Some(tex_state) = textures.write_unpoisoned().entries.remove(&tex_handle) {
+    let value = textures.write_unpoisoned().entries.remove(&tex_handle);
+    if let Some(tex_state) = value {
         logical_device
             .descriptors
             .lock_unpoisoned()
@@ -1521,7 +1520,8 @@ fn unregister_swapchain_texture(
     textures: &SharedTextureTable,
     tex_handle: TextureHandle,
 ) {
-    if let Some(tex_state) = textures.write_unpoisoned().entries.remove(&tex_handle) {
+    let value = textures.write_unpoisoned().entries.remove(&tex_handle);
+    if let Some(tex_state) = value {
         if let Some(device) = devices.get(&tex_state.device_handle) {
             device.descriptors.lock_unpoisoned().reclaim_texture_slots(tex_handle);
             unsafe {

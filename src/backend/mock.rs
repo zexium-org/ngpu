@@ -115,6 +115,7 @@ impl crate::backend::submission_worker::PendingSubmit for MockPendingSubmit {
         let mut state = self.context_state.lock_unpoisoned();
         state.completed = self.tv;
         state.signal_queue.push_boundary_crossed(self.tv);
+        drop(state);
         Ok(())
     }
 }
@@ -306,10 +307,6 @@ impl MockBackend {
         self.context_state(ctx)
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_accel(&self, accel: AccelerationStructureHandle) -> bool {
-        self.accels.contains_key(&accel)
-    }
 
     /// Max completed over live contexts on `device`, floored by `retired_floor`.
     fn device_retired(&self, device: DeviceHandle) -> u64 {
@@ -756,6 +753,7 @@ impl GpuBackend for MockBackend {
             if let Some(floor) = self.device_retired_floor.get(&state.device) {
                 floor.fetch_max(retired_horizon, std::sync::atomic::Ordering::Relaxed);
             }
+            drop(state);
             Some(Box::new(MockContextDestroyHandle) as Box<dyn crate::backend::ContextDestroyHandle>)
         } else {
             None
@@ -1690,7 +1688,6 @@ impl GpuBackend for MockBackend {
                 GpuCommand::CopyTextureToReadback { src, dst, layout } => {
                     self.execute_copy_texture_to_readback(*src, *dst, *layout)?;
                 }
-                GpuCommand::CopyToCpuReadableTwin { .. } => {}
                 _ => {}
             }
         }
@@ -2032,19 +2029,6 @@ mod tests {
     #[cfg(feature = "graphics")]
     #[test]
     fn test_surface_format_default() {
-        let mut backend = MockBackend::new();
-        let device = backend.create_device(0).unwrap();
-
-        struct MockWindow;
-        impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-                Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
-                })
-            }
-        }
         impl raw_window_handle::HasDisplayHandle for MockWindow {
             fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
                 Ok(unsafe {
@@ -2054,6 +2038,19 @@ mod tests {
                 })
             }
         }
+        impl raw_window_handle::HasWindowHandle for MockWindow {
+            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+                Ok(unsafe {
+                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
+                        raw_window_handle::WebWindowHandle::new(0),
+                    ))
+                })
+            }
+        }
+        struct MockWindow;
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+
 
         let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
 
@@ -2063,22 +2060,6 @@ mod tests {
     #[cfg(feature = "graphics")]
     #[test]
     fn test_surface_format_configurable() {
-        let mut backend = MockBackend::new();
-
-        backend.default_surface_format = TextureFormat::Rgba8Unorm;
-
-        let device = backend.create_device(0).unwrap();
-
-        struct MockWindow;
-        impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-                Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
-                })
-            }
-        }
         impl raw_window_handle::HasDisplayHandle for MockWindow {
             fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
                 Ok(unsafe {
@@ -2088,6 +2069,22 @@ mod tests {
                 })
             }
         }
+        impl raw_window_handle::HasWindowHandle for MockWindow {
+            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+                Ok(unsafe {
+                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
+                        raw_window_handle::WebWindowHandle::new(0),
+                    ))
+                })
+            }
+        }
+        struct MockWindow;
+        let mut backend = MockBackend::new();
+
+        backend.default_surface_format = TextureFormat::Rgba8Unorm;
+
+        let device = backend.create_device(0).unwrap();
+
 
         let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
 
@@ -2097,19 +2094,6 @@ mod tests {
     #[cfg(feature = "graphics")]
     #[test]
     fn test_surface_format_multiple_formats() {
-        let mut backend = MockBackend::new();
-        let device = backend.create_device(0).unwrap();
-
-        struct MockWindow;
-        impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-                Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
-                })
-            }
-        }
         impl raw_window_handle::HasDisplayHandle for MockWindow {
             fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
                 Ok(unsafe {
@@ -2119,6 +2103,19 @@ mod tests {
                 })
             }
         }
+        impl raw_window_handle::HasWindowHandle for MockWindow {
+            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+                Ok(unsafe {
+                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
+                        raw_window_handle::WebWindowHandle::new(0),
+                    ))
+                })
+            }
+        }
+        struct MockWindow;
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+
 
         let surface1 = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
         assert_eq!(backend.surface_format(surface1), TextureFormat::Bgra8UnormSrgb);
@@ -2463,7 +2460,7 @@ mod tests {
         let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
 
         let (frame, _tex) = backend.begin_frame(surface, ctx_a).unwrap();
-        assert!(backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)).is_empty());
+        assert_eq!(backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)), [] as [crate::signal::QueuedSignal; 0]);
 
         let tv = backend.submit_frame(&frame).unwrap();
         assert_eq!(backend.gpu_progress(ctx_a), tv);
@@ -2477,7 +2474,7 @@ mod tests {
                 crate::signal::QueuedSignal::Client(crate::signal::Signal::SwapchainReturned { .. })
             )
         }));
-        assert!(backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)).is_empty());
+        assert_eq!(backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)), [] as [crate::signal::QueuedSignal; 0]);
     }
 
     #[cfg(feature = "graphics")]

@@ -421,11 +421,7 @@ impl ResourceRegistry {
 
     /// Remove a sampler's handle mapping and return its slot key without recycling.
     pub fn extract_sampler_slots(&mut self, handle: SamplerHandle) -> Vec<SlotKey> {
-        if let Some(index) = self.sampler_indices.remove(&handle) {
-            vec![SlotKey::Sampler(index)]
-        } else {
-            Vec::new()
-        }
+        self.sampler_indices.remove(&handle).map_or_else(Vec::new, |index| vec![SlotKey::Sampler(index)])
     }
 
     #[cfg(test)]
@@ -542,8 +538,8 @@ mod registry_tests {
     /// Simultaneously-live resources must receive distinct indices.
     #[test]
     fn live_resources_get_distinct_indices() {
-        let mut reg = ResourceRegistry::new();
         const N: u64 = 64;
+        let mut reg = ResourceRegistry::new();
         let mut indices: Vec<u32> = (0..N).map(|i| reg.register_buffer(i as BufferHandle, true)).collect();
         indices.sort_unstable();
         indices.dedup();
@@ -558,9 +554,9 @@ mod registry_tests {
     /// concurrently-live resources, i.e. freed slots are reused before fresh ones are minted.
     #[test]
     fn high_water_mark_bounded_by_live_count() {
-        let mut reg = ResourceRegistry::new();
-        const LIVE: u64 = 8;
         const ROUNDS: u64 = 10_000;
+        const LIVE: u64 = 8;
+        let mut reg = ResourceRegistry::new();
 
         for i in 0..LIVE {
             reg.register_buffer(i as BufferHandle, true);
@@ -578,12 +574,12 @@ mod registry_tests {
 
     #[test]
     fn slot_deferred_until_context_retires() {
+        const SEQ: u64 = 5;
+        const CTX_A: ContextHandle = 10;
         use crate::backend::ContextHandle;
         let mut reg = ResourceRegistry::new();
         let handle = 1u64 as BufferHandle;
         let slot = reg.register_buffer(handle, true);
-        const CTX_A: ContextHandle = 10;
-        const SEQ: u64 = 5;
 
         let slots = reg.extract_buffer_slots(handle);
         assert_eq!(slots, vec![SlotKey::StorageBuffer(slot)]);
@@ -630,12 +626,12 @@ mod registry_tests {
 
     #[test]
     fn slot_waits_for_all_referencing_contexts() {
+        const CTX_B: ContextHandle = 2;
+        const CTX_A: ContextHandle = 1;
         use crate::backend::ContextHandle;
         let mut reg = ResourceRegistry::new();
         let handle = 2u64 as BufferHandle;
         let slot = reg.register_buffer(handle, true);
-        const CTX_A: ContextHandle = 1;
-        const CTX_B: ContextHandle = 2;
 
         let mut pending = vec![PendingSlotReclamation {
             slot: SlotKey::StorageBuffer(slot),
@@ -874,10 +870,10 @@ impl LogicalDevice {
     /// Ngpu uses CONCURRENT so timeline waits alone order access between context
     /// compute queues and the device graphics/present queue.
     pub(crate) const fn concurrent_queue_families(&self) -> Option<[u32; 2]> {
-        if self.compute_queue_family != self.queue_family {
-            Some([self.queue_family, self.compute_queue_family])
-        } else {
+        if self.compute_queue_family == self.queue_family {
             None
+        } else {
+            Some([self.queue_family, self.compute_queue_family])
         }
     }
 

@@ -96,6 +96,7 @@ impl AccelerationStructure {
                 },
             )?;
             let bindless = backend.accel_bindless_index(handle);
+            drop(backend);
             (handle, bindless)
         };
         Ok(Self {
@@ -131,6 +132,7 @@ impl AccelerationStructure {
             let handle =
                 backend.create_acceleration_structure(device.inner.handle, &GpuAccelCreate::Tlas { max_instances })?;
             let bindless = backend.accel_bindless_index(handle);
+            drop(backend);
             (handle, bindless)
         };
         Ok(Self {
@@ -155,17 +157,11 @@ impl AccelerationStructure {
             .map(|index| ResourceHandle::new(ResourceCategory::Accel, index))
     }
 
-    pub(crate) fn resource_index(&self, access: ResourceAccess) -> Option<u32> {
-        self.handle(access).map(super::types::ResourceHandle::index)
-    }
 
     pub(crate) fn mark_gpu_built(&self) {
         self.inner.gpu_built.store(true, Ordering::Release);
     }
 
-    pub(crate) fn is_gpu_built(&self) -> bool {
-        self.inner.gpu_built.load(Ordering::Acquire)
-    }
 
     /// Keep the BLASes referenced by this TLAS alive for as long as `self` lives.
     pub(crate) fn retain_blases(&self, instances: &[AccelInstance<'_>]) {

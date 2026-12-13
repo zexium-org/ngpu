@@ -245,12 +245,9 @@ static DISK_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 impl ShaderBytecodeDiskCache {
     #[must_use]
     pub fn new_at_path(path: PathBuf) -> Self {
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => {
+        let Ok(bytes) = std::fs::read(&path) else {
                 return empty_shader_cache_shell(Some(path));
-            }
-        };
+            };
 
         let decompressed = match zstd::decode_all(std::io::Cursor::new(&bytes)).map_err(|e| anyhow::anyhow!(e)) {
             Ok(d) => d,
@@ -272,12 +269,9 @@ impl ShaderBytecodeDiskCache {
             return empty_shader_cache_shell(Some(path));
         };
 
-        let ver = match std::str::from_utf8(header) {
-            Ok(v) => v.to_string(),
-            Err(_) => {
-                tracing::warn!("shader cache version not utf-8 — ignoring");
-                return empty_shader_cache_shell(Some(path));
-            }
+        let ver = if let Ok(v) = std::str::from_utf8(header) { v.to_string() } else {
+            tracing::warn!("shader cache version not utf-8 — ignoring");
+            return empty_shader_cache_shell(Some(path));
         };
 
         if ver != NGPU_CACHE_VERSION {
@@ -579,7 +573,7 @@ mod tests {
     fn compile_cache_key_sensitive_to_layout_checks() {
         let (src, tgt, eps, defs, layouts, opt) = base_compile_args();
         let base_key = compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, opt);
-        let mut layouts2 = layouts.clone();
+        let mut layouts2 = layouts;
         layouts2[0].rust_size = 32;
         assert_ne!(base_key, compile_cache_key(src, tgt, &eps, &[], &defs, &layouts2, opt));
     }
@@ -774,7 +768,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
             c.insert(42, &v).unwrap();
             c.flush_to_disk_best_effort();
         }
-        let mut c2 = ShaderBytecodeDiskCache::new_at_path(path.clone());
+        let mut c2 = ShaderBytecodeDiskCache::new_at_path(path);
         assert!(c2.version_ok_on_disk(), "fresh load should decode version");
         let got = c2.get(42).unwrap().unwrap();
         assert_eq!(got.shader.data, v.shader.data);

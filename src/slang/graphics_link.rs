@@ -36,10 +36,8 @@ pub enum InterpolationMode {
 impl InterpolationMode {
     const fn is_compatible_with(self, other: Self) -> bool {
         match (self, other) {
-            (Self::NoInterpolation, Self::NoInterpolation) => true,
-            (Self::NoPerspective, Self::NoPerspective) => true,
-            (Self::NoInterpolation, _) | (_, Self::NoInterpolation) => false,
-            (Self::NoPerspective, _) | (_, Self::NoPerspective) => false,
+            (Self::NoInterpolation, Self::NoInterpolation) | (Self::NoPerspective, Self::NoPerspective) => true,
+            (Self::NoInterpolation | Self::NoPerspective, _) | (_, Self::NoInterpolation | Self::NoPerspective) => false,
             _ => true,
         }
     }
@@ -212,6 +210,7 @@ pub struct LinkedMeshPipeline {
 }
 
 /// Stable fingerprint of a slot remap for in-memory bytecode caches.
+#[must_use]
 pub fn slot_remap_fingerprint(remap: &SlotRemap) -> u64 {
     if remap.is_empty() {
         return 0;
@@ -231,6 +230,7 @@ pub fn slot_remap_fingerprint(remap: &SlotRemap) -> u64 {
 }
 
 /// True when `remap` assigns each locally declared name to its sequential slot.
+#[must_use]
 pub fn remap_is_identity(local_names: &[String], remap: &SlotRemap) -> bool {
     if remap.is_empty() {
         return true;
@@ -421,8 +421,7 @@ fn merge_named_resources(
 const fn stage_order(stage: Stage) -> u8 {
     match stage {
         Stage::Fragment => 1,
-        Stage::Vertex => 2,
-        Stage::Mesh => 2,
+        Stage::Vertex | Stage::Mesh => 2,
         Stage::Amplification => 3,
         _ => 9,
     }
@@ -432,6 +431,7 @@ const fn stage_order(stage: Stage) -> u8 {
 // Struct-field parsing (source-level, for tests and same-file payloads)
 // ---------------------------------------------------------------------------
 
+#[must_use]
 pub fn parse_struct_fields(source: &str, struct_name: &str) -> Option<Vec<StageIoField>> {
     let needle = format!("struct {struct_name}");
     let mut search = 0;
@@ -512,11 +512,7 @@ fn parse_one_field(line: &str, struct_name: &str) -> Option<StageIoField> {
     let after_ty = after_ty.trim_start();
     let (name, after_name) = split_ident(after_ty)?;
     let after_name = after_name.trim_start();
-    let (semantic, semantic_index) = if let Some(sem) = after_name.strip_prefix(':') {
-        parse_semantic(sem.trim())
-    } else {
-        (name.to_ascii_uppercase(), 0)
-    };
+    let (semantic, semantic_index) = after_name.strip_prefix(':').map_or_else(|| (name.to_ascii_uppercase(), 0), |sem| parse_semantic(sem.trim()));
     let (scalar_type, vector_size) = parse_value_shape(ty);
     Some(StageIoField {
         field_name: name.to_string(),
@@ -550,6 +546,7 @@ fn split_ident(s: &str) -> Option<(&str, &str)> {
     Some((s.get(..end)?, s.get(end..)?))
 }
 
+#[must_use]
 pub fn parse_semantic(raw: &str) -> (String, u32) {
     let token = raw.split_whitespace().next().unwrap_or(raw);
     let token = token.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
@@ -670,10 +667,7 @@ fn format_shape(field: &StageIoField) -> String {
 fn vertex_format_compatible(format: VertexFormat, field: &StageIoField) -> bool {
     let scalar = field.scalar_type.as_str();
     match (format, field.vector_size) {
-        (VertexFormat::Float32, 1) => scalar == "float",
-        (VertexFormat::Float32x2, 2) => scalar == "float",
-        (VertexFormat::Float32x3, 3) => scalar == "float",
-        (VertexFormat::Float32x4, 4) => scalar == "float",
+        (VertexFormat::Float32, 1) | (VertexFormat::Float32x2, 2) | (VertexFormat::Float32x3, 3) | (VertexFormat::Float32x4, 4) => scalar == "float",
         (VertexFormat::Uint32, 1) => scalar == "uint",
         (VertexFormat::Sint32, 1) => scalar == "int",
         (VertexFormat::Uint8x4 | VertexFormat::Unorm8x4, 4) => scalar == "float" || scalar == "uint" || scalar == "int",
@@ -772,9 +766,7 @@ fn fragment_outputs_for(entry: &EntryDef) -> Vec<StageIoField> {
     let (scalar_type, vector_size) = parse_value_shape(ty);
     let (semantic, semantic_index) = entry
         .return_semantic
-        .as_deref()
-        .map(parse_semantic)
-        .unwrap_or_else(|| ("SV_TARGET".to_string(), 0));
+        .as_deref().map_or_else(|| ("SV_TARGET".to_string(), 0), parse_semantic);
     vec![StageIoField {
         field_name: "color".into(),
         struct_name: ty.to_string(),
@@ -811,8 +803,7 @@ fn link_or_same_type(
             "graphics pipeline payload link failed ({producer_stage} → {consumer_stage}): \
              {consumer_stage} expects `{b}` but {producer_stage} has no payload output"
         ),
-        (Some(_), None) => Ok(Vec::new()),
-        (None, None) => Ok(Vec::new()),
+        (Some(_) | None, None) => Ok(Vec::new()),
     }
 }
 
@@ -887,7 +878,7 @@ pub fn link_mesh_pipeline(
     if let Some(src) = amp_source {
         sources.push(src);
     }
-    let src_refs: Vec<&str> = sources.to_vec();
+    let src_refs: Vec<&str> = sources.clone();
 
     let mesh_out = payload_outputs_for(&mesh, &src_refs);
     let fs_in = payload_inputs_for(&fs, &src_refs);
@@ -967,6 +958,7 @@ pub fn refine_payload_link(
 }
 
 /// Names in the merged contract that a pass-level named binding set is missing.
+#[must_use]
 pub fn missing_required_bindings(contract: &PipelineResourceContract, provided: &HashSet<&str>) -> Vec<String> {
     contract
         .resources
@@ -1204,8 +1196,8 @@ float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
         let linked = link_raster_pipeline(VS_FS, VS_FS, None).unwrap().unwrap();
         let contract = &linked.interface.resources;
         let provided: HashSet<&str> = ["tex", "smp", "scene", "unused_extra"].into_iter().collect();
-        assert!(missing_required_bindings(contract, &provided).is_empty());
-        let missing = missing_required_bindings(contract, &["tex"].into_iter().collect());
+        assert_eq!(missing_required_bindings(contract, &provided), [] as [std::string::String; 0]);
+        let missing = missing_required_bindings(contract, &std::iter::once("tex").collect());
         assert!(missing.iter().any(|n| n == "smp" || n == "scene"), "{missing:?}");
     }
 

@@ -161,6 +161,7 @@ impl ShaderModule {
         Self::from_slang_with_options(device, source, &[], &[], OptimizationLevel::default(), &[])
     }
 
+    #[cfg(test)]
     pub(crate) fn from_slang_with_arithmetic(device: &Runtime, source: &str, precise: bool) -> Result<Self> {
         let defines = precise.then_some((PRECISE_MATH_DEFINE, "1"));
         Self::from_slang_with_options(
@@ -301,6 +302,7 @@ impl ShaderModule {
             generated_checks,
         )?;
         backend.destroy_shader(handle);
+        drop(backend);
         Ok(())
     }
 
@@ -624,7 +626,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let base = ShaderModule::from_slang(&mock_runtime(), "void main() {}").expect("shader");
-        assert!(width(base.defines()).is_empty());
+        assert_eq!(width(base.defines()), [] as [std::string::String; 0]);
 
         let mut backend = MockBackend::new();
         backend.subgroup_width = Some(32);

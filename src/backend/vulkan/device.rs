@@ -157,6 +157,8 @@ pub(super) fn query_subgroup_width(instance: &ash::Instance, handle: vk::Physica
 /// Create a logical device from a physical device adapter ID.
 #[expect(clippy::too_many_lines)]
 pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceHandle> {
+    const NV_COMPUTE_DERIVATIVES: &CStr = c"VK_NV_compute_shader_derivatives";
+    const KHR_COMPUTE_DERIVATIVES: &CStr = c"VK_KHR_compute_shader_derivatives";
     let physical_device = state
         .physical_devices
         .iter()
@@ -236,8 +238,6 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     })
     .collect();
 
-    const KHR_COMPUTE_DERIVATIVES: &CStr = c"VK_KHR_compute_shader_derivatives";
-    const NV_COMPUTE_DERIVATIVES: &CStr = c"VK_NV_compute_shader_derivatives";
     let has_khr_compute_derivatives = available_device_exts.contains("VK_KHR_compute_shader_derivatives");
     let has_nv_compute_derivatives = available_device_exts.contains("VK_NV_compute_shader_derivatives");
     let supports_compute_derivative_quads = if has_khr_compute_derivatives || has_nv_compute_derivatives {
@@ -931,7 +931,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(k, _)| *k)
                 .collect();
             for key in ctx_keys {
-                if let Some(sc_arc) = state.contexts.write_unpoisoned().remove(&key) {
+                let value = state.contexts.write_unpoisoned().remove(&key);
+                if let Some(sc_arc) = value {
                     let mut sc = sc_arc.lock_unpoisoned();
                     sc.staging_belt.destroy_all(&logical_device);
                     sc.texture_staging_pool.destroy_all(&logical_device);
@@ -971,7 +972,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in shader_handles {
-                if let Some(shader) = state.shaders.write_unpoisoned().entries.remove(&handle) {
+                let value = state.shaders.write_unpoisoned().entries.remove(&handle);
+                if let Some(shader) = value {
                     if let Some(module) = shader.vertex_module {
                         logical_device.device.destroy_shader_module(module, None);
                     }
@@ -993,7 +995,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in pipeline_handles {
-                if let Some(pipeline) = state.pipelines.write_unpoisoned().entries.remove(&handle) {
+                let value = state.pipelines.write_unpoisoned().entries.remove(&handle);
+                if let Some(pipeline) = value {
                     if pipeline.pipeline != vk::Pipeline::null() {
                         logical_device.device.destroy_pipeline(pipeline.pipeline, None);
                     }
@@ -1012,7 +1015,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in compute_pipeline_handles {
-                if let Some(pipeline) = state.compute_pipelines.write_unpoisoned().entries.remove(&handle) {
+                let value = state.compute_pipelines.write_unpoisoned().entries.remove(&handle);
+                if let Some(pipeline) = value {
                     if pipeline.pipeline != vk::Pipeline::null() {
                         logical_device.device.destroy_pipeline(pipeline.pipeline, None);
                     }
@@ -1057,7 +1061,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in target_handles {
-                if let Some(target) = state.render_targets.write_unpoisoned().entries.remove(&handle) {
+                let value = state.render_targets.write_unpoisoned().entries.remove(&handle);
+                if let Some(target) = value {
                     logical_device.device.destroy_image_view(target.image_view, None);
                     logical_device.device.destroy_image(target.image, None);
                     logical_device.device.free_memory(target.image_memory, None);
@@ -1101,7 +1106,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in texture_handles {
-                if let Some(texture) = state.textures.write_unpoisoned().entries.remove(&handle) {
+                let value = state.textures.write_unpoisoned().entries.remove(&handle);
+                if let Some(texture) = value {
                     logical_device.device.destroy_image_view(texture.view, None);
                     logical_device.device.destroy_image(texture.image, None);
                     logical_device.device.free_memory(texture.memory, None);
@@ -1123,7 +1129,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in accel_handles {
-                if let Some(accel) = state.accels.write_unpoisoned().entries.remove(&handle) {
+                let value = state.accels.write_unpoisoned().entries.remove(&handle);
+                if let Some(accel) = value {
                     if let Some(khr) = logical_device.accel_khr.as_ref() {
                         khr.destroy_acceleration_structure(accel.as_handle, None);
                     }
@@ -1143,7 +1150,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in sampler_handles {
-                if let Some(sampler) = state.samplers.write_unpoisoned().entries.remove(&handle) {
+                let value = state.samplers.write_unpoisoned().entries.remove(&handle);
+                if let Some(sampler) = value {
                     logical_device.device.destroy_sampler(sampler.sampler, None);
                 }
             }
@@ -1180,7 +1188,8 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .device
                 .destroy_command_pool(logical_device.command_pool, None);
 
-            if let Some(pool) = logical_device.sparse_page_pool.lock_unpoisoned().take() {
+            let value = logical_device.sparse_page_pool.lock_unpoisoned().take();
+            if let Some(pool) = value {
                 pool.destroy(&logical_device.device);
             }
 

@@ -241,19 +241,15 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
         .sample_shading_enable(false)
         .rasterization_samples(vk::SampleCountFlags::TYPE_1);
 
-    let depth_stencil_state = if let Some(ds) = raster_desc.depth_stencil {
-        vk::PipelineDepthStencilStateCreateInfo::default()
+    let depth_stencil_state = raster_desc.depth_stencil.map_or_else(|| vk::PipelineDepthStencilStateCreateInfo::default()
+            .depth_test_enable(false)
+            .depth_write_enable(false)
+            .depth_compare_op(vk::CompareOp::ALWAYS), |ds| vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(ds.depth_write_enabled || ds.depth_compare != CompareFunction::Always)
             .depth_write_enable(ds.depth_write_enabled)
             .depth_compare_op(compare_to_vk(ds.depth_compare))
             .depth_bounds_test_enable(false)
-            .stencil_test_enable(false)
-    } else {
-        vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(false)
-            .depth_write_enable(false)
-            .depth_compare_op(vk::CompareOp::ALWAYS)
-    };
+            .stencil_test_enable(false));
 
     let color_blend_attachment = vk::PipelineColorBlendAttachmentState::default()
         .color_write_mask(vk::ColorComponentFlags::RGBA)

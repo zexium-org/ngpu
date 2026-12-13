@@ -275,12 +275,7 @@ pub(super) fn write(
 
     if width != tex_width || height != tex_height {
         anyhow::bail!(
-            "Texture dimensions mismatch: expected {}x{}, got {}x{}",
-            tex_width,
-            tex_height,
-            width,
-            height
-        );
+            "Texture dimensions mismatch: expected {tex_width}x{tex_height}, got {width}x{height}");
     }
 
     let physical_device = {
@@ -356,7 +351,6 @@ pub(super) fn write(
             .context("Failed to begin command buffer")?;
 
         let (src_stage, src_access) = match old_layout {
-            vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
                 vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_READ,
@@ -485,14 +479,7 @@ pub(super) fn write_region(
 
     if x + width > tex_width || y + height > tex_height {
         anyhow::bail!(
-            "Region out of bounds: {}x{} at ({},{}) exceeds {}x{} texture",
-            width,
-            height,
-            x,
-            y,
-            tex_width,
-            tex_height
-        );
+            "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {tex_width}x{tex_height} texture");
     }
 
     let bytes_per_pixel = texture.format.bytes_per_pixel();
@@ -573,7 +560,6 @@ pub(super) fn write_region(
             .context("Failed to begin command buffer")?;
 
         let (src_stage, src_access) = match old_layout {
-            vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
                 vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_READ,
@@ -612,8 +598,8 @@ pub(super) fn write_region(
                 layer_count: 1,
             })
             .image_offset(vk::Offset3D {
-                x: x as i32,
-                y: y as i32,
+                x: x.cast_signed(),
+                y: y.cast_signed(),
                 z: 0,
             })
             .image_extent(vk::Extent3D {
@@ -701,7 +687,6 @@ pub(super) fn record_copy_texture_to_readback(
     };
     unsafe {
         let (src_stage, src_access) = match old_layout {
-            vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
                 vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_READ,
@@ -1052,7 +1037,6 @@ pub(super) fn record_compute_texture_upload(
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
     let (src_stage, src_access) = match old_layout {
-        vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => {
             (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_READ)
         }
@@ -1094,8 +1078,8 @@ pub(super) fn record_compute_texture_upload(
             layer_count: 1,
         })
         .image_offset(vk::Offset3D {
-            x: scratch.x as i32,
-            y: scratch.y as i32,
+            x: scratch.x.cast_signed(),
+            y: scratch.y.cast_signed(),
             z: 0,
         })
         .image_extent(vk::Extent3D {

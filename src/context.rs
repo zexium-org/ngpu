@@ -160,6 +160,7 @@ impl Context {
                 .clone_context_deletion_flush(handle)
                 .ok_or_else(|| NgpuError::Backend(anyhow::anyhow!("missing context deletion flush")))?;
             let reclamation_scope = backend.clone_context_reclamation_scope(handle);
+            drop(backend);
             (deletion_flush, reclamation_scope)
         };
         let (submit_session, gpu_progress, gpu_timing) = {
@@ -333,7 +334,7 @@ impl Context {
         let queued = self.poll_signals_queued();
         let latest_boundary = queued.iter().fold(None, |latest, signal| match signal {
             crate::signal::QueuedSignal::BoundaryCrossed { epoch } => Some(latest.unwrap_or(0).max(*epoch)),
-            _ => latest,
+            crate::signal::QueuedSignal::Client(_) => latest,
         });
         if let Some(epoch) = latest_boundary {
             self.boundary_crossed(epoch);

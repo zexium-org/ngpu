@@ -122,6 +122,7 @@ pub fn init_context(
         destroy_context(state, ld, &ft);
         return Err(e);
     }
+    drop(buffers);
 
     Ok(ft)
 }
@@ -143,6 +144,7 @@ pub fn ensure_legacy_frame_table(
     }
     let ft = init_context(state, instance, device_handle, &ld)?;
     *guard = Some(std::sync::Arc::clone(&ft));
+    drop(guard);
     Ok(ft)
 }
 
@@ -537,7 +539,7 @@ fn reserve_row_with_backpressure(
             Ordering::Acquire,
         ) {
             Ok(_) => return Ok(()),
-            Err(_) => continue,
+            Err(_) => {},
         }
     }
 }
@@ -561,7 +563,7 @@ fn reserve_row_legacy(ft: &ContextFrameTable, row: u32, ld: &LogicalDevice) -> R
             Ordering::Acquire,
         ) {
             Ok(_) => return Ok(()),
-            Err(_) => continue,
+            Err(_) => {},
         }
     }
 }

@@ -133,10 +133,7 @@ impl TextureFormat {
         match self {
             Self::R8Unorm => 1,
             Self::Rg8Unorm => 2,
-            Self::Rgba8UnormSrgb => 4,
-            Self::Rgba8Unorm => 4,
-            Self::Bgra8UnormSrgb => 4,
-            Self::Bgra8Unorm => 4,
+            Self::Rgba8UnormSrgb | Self::Rgba8Unorm | Self::Bgra8UnormSrgb | Self::Bgra8Unorm => 4,
             Self::Rgba16Float => 8,
             Self::Rgba32Float => 16,
         }
@@ -322,8 +319,7 @@ impl From<TextureKind> for ResourceCategory {
     fn from(access: TextureKind) -> Self {
         match access {
             TextureKind::Interpolated => Self::Texture,
-            TextureKind::Direct => Self::StorageImage,
-            TextureKind::DirectInterpolated => Self::StorageImage,
+            TextureKind::Direct | TextureKind::DirectInterpolated => Self::StorageImage,
         }
     }
 }
@@ -481,14 +477,10 @@ impl VertexFormat {
     #[must_use]
     pub const fn size(&self) -> u32 {
         match self {
-            Self::Float32 => 4,
             Self::Float32x2 => 8,
             Self::Float32x3 => 12,
             Self::Float32x4 => 16,
-            Self::Uint32 => 4,
-            Self::Sint32 => 4,
-            Self::Uint8x4 => 4,
-            Self::Unorm8x4 => 4,
+            Self::Float32 | Self::Uint32 | Self::Sint32 | Self::Uint8x4 | Self::Unorm8x4 => 4,
         }
     }
 }

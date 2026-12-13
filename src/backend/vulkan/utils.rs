@@ -80,10 +80,7 @@ pub fn with_buffer_sharing<'a>(
     info: vk::BufferCreateInfo<'a>,
     families: Option<&'a [u32; 2]>,
 ) -> vk::BufferCreateInfo<'a> {
-    match families {
-        Some(f) => info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f),
-        None => info.sharing_mode(vk::SharingMode::EXCLUSIVE),
-    }
+    families.map_or_else(|| info.sharing_mode(vk::SharingMode::EXCLUSIVE), |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f))
 }
 
 /// Like [`with_buffer_sharing`] for images.
@@ -91,10 +88,7 @@ pub fn with_image_sharing<'a>(
     info: vk::ImageCreateInfo<'a>,
     families: Option<&'a [u32; 2]>,
 ) -> vk::ImageCreateInfo<'a> {
-    match families {
-        Some(f) => info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f),
-        None => info.sharing_mode(vk::SharingMode::EXCLUSIVE),
-    }
+    families.map_or_else(|| info.sharing_mode(vk::SharingMode::EXCLUSIVE), |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f))
 }
 
 /// Find a suitable memory type for allocation.
@@ -119,9 +113,8 @@ pub fn find_memory_type(
 pub const fn depth_format_to_vk(format: DepthFormat) -> vk::Format {
     match format {
         DepthFormat::Depth16Unorm => vk::Format::D16_UNORM,
-        DepthFormat::Depth24Plus => vk::Format::D32_SFLOAT,
+        DepthFormat::Depth24Plus | DepthFormat::Depth32Float => vk::Format::D32_SFLOAT,
         DepthFormat::Depth24PlusStencil8 => vk::Format::D24_UNORM_S8_UINT,
-        DepthFormat::Depth32Float => vk::Format::D32_SFLOAT,
         DepthFormat::Depth32FloatStencil8 => vk::Format::D32_SFLOAT_S8_UINT,
     }
 }

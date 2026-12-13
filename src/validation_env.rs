@@ -96,7 +96,7 @@ fn legacy_gpu_only_short_form(raw: &str) -> Option<bool> {
 
 fn parse_validation_list(raw: &str) -> Validation {
     let mut out = Validation::NONE;
-    if let Some(true) = legacy_gpu_only_short_form(raw) {
+    if legacy_gpu_only_short_form(raw) == Some(true) {
         out.gpu_api = true;
         return out;
     }

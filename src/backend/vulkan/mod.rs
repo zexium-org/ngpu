@@ -75,10 +75,7 @@ fn render_reflection_data(
         .and_then(|s| s.reflection.as_ref())
         .filter(|r| !r.push_constant_categories.is_empty())
         .or_else(|| shaders.get(&vertex_shader).and_then(|s| s.reflection.as_ref()));
-    match preferred {
-        Some(r) => (r.push_constant_categories.clone(), r.binding_element_strides.clone()),
-        None => (Vec::new(), Vec::new()),
-    }
+    preferred.map_or_else(|| (Vec::new(), Vec::new()), |r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
 }
 
 /// Highest instance API Ngpu is designed to use. Physical devices are still
@@ -1199,9 +1196,7 @@ impl GpuBackend for VulkanBackend {
         };
         let (cats, strides) =
             render_reflection_data(&self.state.shaders.read_unpoisoned().entries, desc.mesh, desc.fragment);
-        let shader_debug_name = debug_name
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("mesh_pipeline#{}", desc.mesh));
+        let shader_debug_name = debug_name.map_or_else(|| format!("mesh_pipeline#{}", desc.mesh), str::to_owned);
         let handle = pipeline::create_mesh(
             &self.state.devices,
             &self.state.pipelines,
@@ -1377,9 +1372,7 @@ impl GpuBackend for VulkanBackend {
                 .map_or_default(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
         };
 
-        let shader_debug_name = debug_name
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("compute_shader#{compute_shader}"));
+        let shader_debug_name = debug_name.map_or_else(|| format!("compute_shader#{compute_shader}"), str::to_owned);
 
         let handle = compute::create(
             &self.state.devices,
@@ -1426,9 +1419,7 @@ impl GpuBackend for VulkanBackend {
                 }
             })
         };
-        let shader_debug_name = debug_name
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("rt_pipeline#{}", desc.raygen));
+        let shader_debug_name = debug_name.map_or_else(|| format!("rt_pipeline#{}", desc.raygen), str::to_owned);
         let handle = rt_pipeline::create(
             &self.state.instance,
             &self.state.devices,
@@ -1824,7 +1815,7 @@ mod surface_extension_tests {
     fn headless_loader_skips_surface_extensions() {
         let mut extensions = Vec::new();
         push_advertised_surface_extensions(&mut extensions, &HashSet::new());
-        assert!(extensions.is_empty());
+        assert_eq!(extensions, [] as [*const i8; 0]);
     }
 
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
@@ -1844,6 +1835,6 @@ mod surface_extension_tests {
         let only_surface = HashSet::from(["VK_KHR_surface".to_string()]);
         let mut extensions = Vec::new();
         push_advertised_surface_extensions(&mut extensions, &only_surface);
-        assert!(extensions.is_empty());
+        assert_eq!(extensions, [] as [*const i8; 0]);
     }
 }

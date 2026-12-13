@@ -129,11 +129,13 @@ pub struct RenderPipelineBuilder<'a> {
 }
 
 impl<'a> RenderPipelineBuilder<'a> {
+    #[must_use]
     pub const fn vertex(mut self, shader: &'a ShaderModule) -> Self {
         self.vertex = Some(shader);
         self
     }
 
+    #[must_use]
     pub const fn fragment(mut self, shader: &'a ShaderModule) -> Self {
         self.fragment = Some(shader);
         self
@@ -234,6 +236,7 @@ impl<'a> RenderPipelineBuilder<'a> {
         let mut resource_contract = PipelineResourceContract::default();
         if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
+            drop(backend);
             slot_access = link.interface.resources.slot_access();
             resource_contract = link.interface.resources.clone();
             interface = link.interface;
@@ -354,11 +357,13 @@ pub struct MeshPipelineBuilder<'a> {
 }
 
 impl<'a> MeshPipelineBuilder<'a> {
+    #[must_use]
     pub const fn mesh(mut self, shader: &'a ShaderModule) -> Self {
         self.mesh = Some(shader);
         self
     }
 
+    #[must_use]
     pub const fn fragment(mut self, shader: &'a ShaderModule) -> Self {
         self.fragment = Some(shader);
         self
@@ -467,6 +472,7 @@ impl<'a> MeshPipelineBuilder<'a> {
         let mut resource_contract = PipelineResourceContract::default();
         if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
+            drop(backend);
             slot_access = link.interface.resources.slot_access();
             resource_contract = link.interface.resources.clone();
             interface = link.interface;
@@ -533,7 +539,7 @@ fn refine_raster_from_reflection(
     }
     if !vs_io.vertex_inputs.is_empty() {
         crate::slang::graphics_link::validate_vertex_layout(vertex_layout, &vs_io.vertex_inputs)?;
-        link.interface.vertex_input = vs_io.vertex_inputs.clone();
+        link.interface.vertex_input.clone_from(&vs_io.vertex_inputs);
     }
     if !vs_io.payload_outputs.is_empty() || !fs_io.payload_inputs.is_empty() {
         link.interface.payload_links =
@@ -566,7 +572,7 @@ fn refine_mesh_from_reflection(
         && !fs_io.payload_inputs.is_empty()
     {
         let mut producer = mesh_io.clone();
-        producer.payload_outputs = mesh_io.payload_inputs.clone();
+        producer.payload_outputs.clone_from(&mesh_io.payload_inputs);
         link.interface.payload_links =
             crate::slang::graphics_link::refine_payload_link("mesh", "fragment", &producer, &fs_io)?;
     }

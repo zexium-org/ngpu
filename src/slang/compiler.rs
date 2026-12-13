@@ -366,16 +366,14 @@ fn entry_point_code_blob(
 /// `None` for user-defined structs that require Slang reflection.
 pub fn builtin_type_stride(name: &str) -> Option<u32> {
     match name {
-        "uint" | "int" | "float" | "bool" | "dword" => Some(4),
         "half" | "float16_t" => Some(2),
         "double" | "uint64_t" | "int64_t" => Some(8),
         "uint2" | "int2" | "float2" => Some(8),
-        "half2" => Some(4),
+        "uint" | "int" | "float" | "bool" | "dword" | "half2" => Some(4),
         "uint3" | "int3" | "float3" => Some(12),
         "half3" => Some(6),
-        "uint4" | "int4" | "float4" => Some(16),
+        "uint4" | "int4" | "float4" | "float2x2" => Some(16),
         "half4" => Some(8),
-        "float2x2" => Some(16),
         "float3x3" => Some(36),
         "float4x4" => Some(64),
         "DispatchShape" => Some(12),
@@ -448,14 +446,11 @@ impl SlangCompiler {
             "Creating global session with desc size: {}",
             std::mem::size_of::<SlangGlobalSessionDesc>()
         );
-        let result = unsafe { (library.create_global_session)(&global_desc, &raw mut global_session) };
+        let result = unsafe { (library.create_global_session)(&raw const global_desc, &raw mut global_session) };
 
         if !slang_succeeded(result) || global_session.is_null() {
             anyhow::bail!(
-                "Failed to create Slang global session (result={}, ptr={:?})",
-                result,
-                global_session
-            );
+                "Failed to create Slang global session (result={result}, ptr={global_session:?})");
         }
         tracing::debug!("Global session created: {:?}", global_session);
 
@@ -596,13 +591,10 @@ impl SlangCompiler {
             std::mem::size_of::<SessionDesc>()
         );
         let mut session: *mut ISession = ptr::null_mut();
-        let result = unsafe { global_session_create_session(self.global_session, &session_desc, &raw mut session) };
+        let result = unsafe { global_session_create_session(self.global_session, &raw const session_desc, &raw mut session) };
         if !slang_succeeded(result) || session.is_null() {
             anyhow::bail!(
-                "Failed to create Slang session with preprocessor defines (result={}, ptr={:?})",
-                result,
-                session
-            );
+                "Failed to create Slang session with preprocessor defines (result={result}, ptr={session:?})");
         }
         tracing::debug!("Session with defines created: {:?}", session);
 
@@ -614,10 +606,7 @@ impl SlangCompiler {
         let result = unsafe { session_create_compile_request(session, &raw mut request) };
         if !slang_succeeded(result) || request.is_null() {
             anyhow::bail!(
-                "Failed to create Slang compile request (result={}, ptr={:?})",
-                result,
-                request
-            );
+                "Failed to create Slang compile request (result={result}, ptr={request:?})");
         }
         tracing::debug!("Compile request created: {:?}", request);
 
@@ -688,10 +677,10 @@ impl SlangCompiler {
         let result = unsafe { (self.library.compile)(request) };
         if !slang_succeeded(result) {
             let diag_ptr = unsafe { (self.library.get_diagnostic_output)(request) };
-            let diagnostic = if !diag_ptr.is_null() {
-                unsafe { CStr::from_ptr(diag_ptr) }.to_string_lossy().into_owned()
-            } else {
+            let diagnostic = if diag_ptr.is_null() {
                 "Unknown compilation error".to_string()
+            } else {
+                unsafe { CStr::from_ptr(diag_ptr) }.to_string_lossy().into_owned()
             };
             anyhow::bail!("Slang compilation failed:\n{diagnostic}");
         }
@@ -1029,10 +1018,10 @@ impl SlangCompiler {
     }
 
     fn type_natural_storage_info(&self, ty: *mut SlangReflectionType, depth: u32) -> Option<(u32, bool)> {
+        use super::ffi::SlangTypeKind;
         if ty.is_null() || depth > 24 {
             return None;
         }
-        use super::ffi::SlangTypeKind;
 
         let name = unsafe {
             let ptr = (self.library.reflection_type_get_name)(ty);
@@ -1219,10 +1208,10 @@ impl SlangCompiler {
             let variable = unsafe { (self.library.reflection_variable_layout_get_variable)(field_var) };
             let name = if !variable.is_null() {
                 let name_ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
-                if !name_ptr.is_null() {
-                    unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
-                } else {
+                if name_ptr.is_null() {
                     format!("field_{i}")
+                } else {
+                    unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 }
             } else {
                 format!("field_{i}")
@@ -1239,10 +1228,10 @@ impl SlangCompiler {
             let field_type = unsafe { (self.library.reflection_type_layout_get_type)(field_type_layout) };
             let type_name = if !field_type.is_null() {
                 let type_name_ptr = unsafe { (self.library.reflection_type_get_name)(field_type) };
-                if !type_name_ptr.is_null() {
-                    unsafe { CStr::from_ptr(type_name_ptr) }.to_string_lossy().into_owned()
-                } else {
+                if type_name_ptr.is_null() {
                     String::new()
+                } else {
+                    unsafe { CStr::from_ptr(type_name_ptr) }.to_string_lossy().into_owned()
                 }
             } else {
                 String::new()
@@ -1288,10 +1277,10 @@ impl SlangCompiler {
             let variable = unsafe { (self.library.reflection_variable_layout_get_variable)(param) };
             let name = if !variable.is_null() {
                 let name_ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
-                if !name_ptr.is_null() {
-                    unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
-                } else {
+                if name_ptr.is_null() {
                     format!("param_{i}")
+                } else {
+                    unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 }
             } else {
                 format!("param_{i}")
@@ -1439,15 +1428,15 @@ impl SlangCompiler {
         use crate::slang::graphics_link::{InterpolationMode, StageIoField, parse_semantic};
 
         let variable = unsafe { (self.library.reflection_variable_layout_get_variable)(var_layout) };
-        let field_name = if !variable.is_null() {
+        let field_name = if variable.is_null() {
+            String::new()
+        } else {
             let ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
             if ptr.is_null() {
                 String::new()
             } else {
                 unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
             }
-        } else {
-            String::new()
         };
 
         let type_layout = unsafe { (self.library.reflection_variable_layout_get_type_layout)(var_layout) };
@@ -1472,7 +1461,7 @@ impl SlangCompiler {
             let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
             if field_count > 0 {
                 let struct_name = if type_name.is_empty() {
-                    field_name.clone()
+                    field_name
                 } else {
                     type_name
                 };
@@ -1496,7 +1485,7 @@ impl SlangCompiler {
                         let elem_name = unsafe {
                             let ptr = (self.library.reflection_type_get_name)(elem_ty);
                             if ptr.is_null() {
-                                field_name.clone()
+                                field_name
                             } else {
                                 CStr::from_ptr(ptr).to_string_lossy().into_owned()
                             }
@@ -1660,18 +1649,27 @@ impl SlangCompiler {
         type_layout: *mut SlangReflectionTypeLayout,
         name: &str,
     ) -> Result<ParameterBlockLayout> {
+        // Get size, alignment, and fields from the element type
+        // Note: Slang returns slot counts, not byte sizes. Each slot = 8 bytes.
+        const SLOT_SIZE_BYTES: usize = 8;
         // Get binding information
-        let binding_slot = unsafe { (self.library.reflection_parameter_get_binding_index)(param) } as u32;
-        let binding_space = unsafe { (self.library.reflection_parameter_get_binding_space)(param) } as u32;
+        let binding_slot = unsafe { (self.library.reflection_parameter_get_binding_index)(param) }.cast_unsigned();
+        let binding_space = unsafe { (self.library.reflection_parameter_get_binding_space)(param) }.cast_unsigned();
 
         // Get the element type layout (the T in ParameterBlock<T>)
         let element_type_layout = unsafe { (self.library.reflection_type_layout_get_element_type_layout)(type_layout) };
 
-        // Get size, alignment, and fields from the element type
-        // Note: Slang returns slot counts, not byte sizes. Each slot = 8 bytes.
-        const SLOT_SIZE_BYTES: usize = 8;
 
-        let (mut size, alignment, fields) = if !element_type_layout.is_null() {
+        let (mut size, alignment, fields) = if element_type_layout.is_null() {
+            // Fallback: use the type_layout directly
+            let size = unsafe {
+                (self.library.reflection_type_layout_get_size)(type_layout, SlangParameterCategory::Uniform as i32)
+            };
+            let alignment = unsafe {
+                (self.library.reflection_type_layout_get_alignment)(type_layout, SlangParameterCategory::Uniform as i32)
+            };
+            (size, alignment, Vec::new())
+        } else {
             // Try MetalArgumentBufferElement first (for argument buffers with resources)
             let size_slots = unsafe {
                 (self.library.reflection_type_layout_get_size)(
@@ -1689,15 +1687,6 @@ impl SlangCompiler {
             // Convert slots to bytes
             let size = size_slots * SLOT_SIZE_BYTES;
             (size, alignment, fields)
-        } else {
-            // Fallback: use the type_layout directly
-            let size = unsafe {
-                (self.library.reflection_type_layout_get_size)(type_layout, SlangParameterCategory::Uniform as i32)
-            };
-            let alignment = unsafe {
-                (self.library.reflection_type_layout_get_alignment)(type_layout, SlangParameterCategory::Uniform as i32)
-            };
-            (size, alignment, Vec::new())
         };
 
         // If size is still 0, calculate from fields (each resource pointer is 8 bytes)
@@ -1730,6 +1719,8 @@ impl SlangCompiler {
         let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
 
         for i in 0..field_count {
+            // Convert slot counts to byte offsets/sizes (each slot = 8 bytes = GPU pointer)
+            const SLOT_SIZE_BYTES: usize = 8;
             let field_var = unsafe { (self.library.reflection_type_layout_get_field_by_index)(type_layout, i) };
             if field_var.is_null() {
                 continue;
@@ -1739,10 +1730,10 @@ impl SlangCompiler {
             let variable = unsafe { (self.library.reflection_variable_layout_get_variable)(field_var) };
             let name = if !variable.is_null() {
                 let name_ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
-                if !name_ptr.is_null() {
-                    unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
-                } else {
+                if name_ptr.is_null() {
                     format!("field_{i}")
+                } else {
+                    unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 }
             } else {
                 format!("field_{i}")
@@ -1758,10 +1749,10 @@ impl SlangCompiler {
             let field_type = unsafe { (self.library.reflection_type_layout_get_type)(field_type_layout) };
             let type_name = if !field_type.is_null() {
                 let type_name_ptr = unsafe { (self.library.reflection_type_get_name)(field_type) };
-                if !type_name_ptr.is_null() {
-                    unsafe { CStr::from_ptr(type_name_ptr) }.to_string_lossy().into_owned()
-                } else {
+                if type_name_ptr.is_null() {
                     String::new()
+                } else {
+                    unsafe { CStr::from_ptr(type_name_ptr) }.to_string_lossy().into_owned()
                 }
             } else {
                 String::new()
@@ -1785,8 +1776,6 @@ impl SlangCompiler {
                 )
             };
 
-            // Convert slot counts to byte offsets/sizes (each slot = 8 bytes = GPU pointer)
-            const SLOT_SIZE_BYTES: usize = 8;
             let offset = offset_slots * SLOT_SIZE_BYTES;
             let size = if size_slots > 0 {
                 size_slots * SLOT_SIZE_BYTES
@@ -2381,7 +2370,7 @@ mod struct_layout_validate_tests {
 
     /// Nested `Interlocked<T>` cells are 4 bytes in storage. Slang Default layout
     /// pads each wrapper as a uniform struct (~16B), which must not become the
-    /// structured-buffer element stride (ekrano PathBbox 24 / `BumpAllocators` 32).
+    /// structured-buffer element stride (ekrano `PathBbox` 24 / `BumpAllocators` 32).
     #[test]
     fn stride_extraction_interlocked_struct_uses_four_byte_cells() {
         use super::{ShaderTarget, SlangCompiler, SlangStage};
@@ -2892,7 +2881,7 @@ mod rt_mesh_compile_tests {
                 OptimizationLevel::None,
             )
             .expect("raygeneration SPIR-V compile failed");
-        assert!(!out.shader.data.is_empty());
+        assert_ne!(out.shader.data, [] as [u8; 0]);
     }
 
     #[test]
@@ -2924,7 +2913,7 @@ mod rt_mesh_compile_tests {
                 OptimizationLevel::None,
             )
             .expect("mesh SPIR-V compile failed");
-        assert!(!out.shader.data.is_empty());
+        assert_ne!(out.shader.data, [] as [u8; 0]);
     }
 
     #[test]
@@ -2962,7 +2951,7 @@ mod rt_mesh_compile_tests {
                 OptimizationLevel::None,
             )
             .expect("mesh Metal compile failed");
-        assert!(!out.shader.data.is_empty());
+        assert_ne!(out.shader.data, [] as [u8; 0]);
     }
 
     #[test]
@@ -3046,7 +3035,7 @@ void cs_main(Accel scene, Scattered<uint> hits, ThreadId id)
                 OptimizationLevel::None,
             )
             .expect("ngpu_compute Accel SPIR-V compile failed");
-        assert!(!out.shader.data.is_empty());
+        assert_ne!(out.shader.data, [] as [u8; 0]);
         let words = out.shader.as_spirv().expect("SPIR-V");
         assert_eq!(words[0], 0x0723_0203);
     }

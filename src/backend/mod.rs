@@ -2057,7 +2057,7 @@ mod binding_stride_validation_tests {
             .to_string();
         assert!(err.contains("slot 0"), "should name slot: {err}");
         assert!(err.contains("16"), "should mention expected stride: {err}");
-        assert!(err.contains("4"), "should mention actual stride: {err}");
+        assert!(err.contains('4'), "should mention actual stride: {err}");
     }
 
     #[test]
@@ -2196,8 +2196,7 @@ mod binding_stride_validation_tests {
             &categories,
             &expected,
             |idx, cat| match (idx, cat) {
-                (0, ResourceCategory::Scattered) => Some(4),
-                (1, ResourceCategory::Broadcast) => Some(4),
+                (0, ResourceCategory::Scattered) | (1, ResourceCategory::Broadcast) => Some(4),
                 _ => None,
             },
             "sim_params_shader",
