@@ -1,5 +1,6 @@
 //! Buffer management logic.
 
+use crate::handle_map::HandleMapExt;
 use super::sparse;
 use super::types::{self, BufferState, SharedBufferTable};
 use super::utils::{find_memory_type, with_buffer_sharing};
@@ -200,7 +201,7 @@ pub(super) fn create(
     let handle = buffers.write_unpoisoned().alloc_handle();
 
     let bindless_index = {
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         let index = logical_device
             .descriptors
             .lock_unpoisoned()
@@ -544,7 +545,7 @@ pub(super) fn set_logical_size(
         (buf.bindless_index, buf.is_storage, buf.buffer, buf.size)
     };
 
-    buffers.write_unpoisoned().entries.get_mut(&buffer_handle).unwrap().size = new_logical_size;
+    buffers.write_unpoisoned().entries.require_mut(&buffer_handle)?.size = new_logical_size;
 
     if old_logical == new_logical_size {
         return Ok(());
@@ -553,11 +554,11 @@ pub(super) fn set_logical_size(
     if new_logical_size > old_logical {
         let (old_stg_buf, old_stg_mem) = {
             let mut buffers_write = buffers.write_unpoisoned();
-            let buf = buffers_write.entries.get_mut(&buffer_handle).unwrap();
+            let buf = buffers_write.entries.require_mut(&buffer_handle)?;
             (buf.staging_buffer.take(), buf.staging_memory.take())
         };
         if let (Some(stg_buf), Some(stg_mem)) = (old_stg_buf, old_stg_mem) {
-            let ld = devices.get(&device_handle).unwrap();
+            let ld = devices.require(&device_handle)?;
             let requirements = super::context::reclamation_requirements(
                 state,
                 device_handle,
@@ -596,7 +597,7 @@ pub(super) fn set_logical_size(
             vk::DescriptorType::UNIFORM_BUFFER
         };
 
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         let write = vk::WriteDescriptorSet::default()
             .dst_set(descriptor_set)
             .dst_binding(binding)
@@ -718,16 +719,16 @@ fn set_logical_size_sparse(
         }
     }
 
-    buffers.write_unpoisoned().entries.get_mut(&buffer_handle).unwrap().size = new_logical_size;
+    buffers.write_unpoisoned().entries.require_mut(&buffer_handle)?.size = new_logical_size;
 
     if new_logical_size > old_logical {
         let (old_stg_buf, old_stg_mem) = {
             let mut buffers_write = buffers.write_unpoisoned();
-            let buf = buffers_write.entries.get_mut(&buffer_handle).unwrap();
+            let buf = buffers_write.entries.require_mut(&buffer_handle)?;
             (buf.staging_buffer.take(), buf.staging_memory.take())
         };
         if let (Some(stg_buf), Some(stg_mem)) = (old_stg_buf, old_stg_mem) {
-            let ld = devices.get(&device_handle).unwrap();
+            let ld = devices.require(&device_handle)?;
             let requirements = super::context::reclamation_requirements(
                 state,
                 device_handle,
@@ -766,7 +767,7 @@ fn set_logical_size_sparse(
             vk::DescriptorType::UNIFORM_BUFFER
         };
 
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         let write = vk::WriteDescriptorSet::default()
             .dst_set(descriptor_set)
             .dst_binding(binding)
@@ -1075,7 +1076,7 @@ pub(super) fn resize(
             vk::DescriptorType::UNIFORM_BUFFER
         };
 
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         let write = vk::WriteDescriptorSet::default()
             .dst_set(descriptor_set)
             .dst_binding(binding)
@@ -1090,7 +1091,7 @@ pub(super) fn resize(
     }
 
     if old_state.host_mapped.is_some() && !old_state.is_sparse {
-        let dev = devices.get(&device_handle).unwrap();
+        let dev = devices.require(&device_handle)?;
         if let Err(e) = unsafe { dev.unmap_memory2(old_state.memory) } {
             tracing::warn!(?e, "unmap_memory2 failed for old buffer during resize");
         }
@@ -1122,15 +1123,14 @@ pub(super) fn resize(
         }
     };
     devices
-        .get(&device_handle)
-        .unwrap()
+        .require(&device_handle)?
         .deletion_queue
         .lock_unpoisoned()
         .queue(requirements, pending);
 
     let old_parent_vk = old_state.buffer;
 
-    *buffers.write_unpoisoned().entries.get_mut(&buffer_handle).unwrap() = BufferState {
+    *buffers.write_unpoisoned().entries.require_mut(&buffer_handle)? = BufferState {
         device_handle,
         buffer: new_buffer,
         memory: new_memory,
@@ -1172,7 +1172,7 @@ pub(super) fn resize(
                     st.bindless_index.context("internal: view bindless")?,
                 )
             };
-            let logical_device = devices.get(&device_handle).unwrap();
+            let logical_device = devices.require(&device_handle)?;
             let buffer_info = vk::DescriptorBufferInfo::default()
                 .buffer(new_buffer)
                 .offset(off)
@@ -1188,11 +1188,11 @@ pub(super) fn resize(
                     .device
                     .update_descriptor_sets(std::slice::from_ref(&write), &[]);
             }
-            buffers.write_unpoisoned().entries.get_mut(&vh).unwrap().buffer = new_buffer;
+            buffers.write_unpoisoned().entries.require_mut(&vh)?.buffer = new_buffer;
         }
     } else {
         for vh in view_handles {
-            buffers.write_unpoisoned().entries.get_mut(&vh).unwrap().buffer = new_buffer;
+            buffers.write_unpoisoned().entries.require_mut(&vh)?.buffer = new_buffer;
         }
     }
 
@@ -1454,7 +1454,7 @@ pub(super) fn ensure_staging(
     unsafe { device.device.bind_buffer_memory(stg_buf, stg_mem, 0) }.context("Failed to bind staging buffer memory")?;
 
     let mut buffers_write = buffers.write_unpoisoned();
-    let buf = buffers_write.entries.get_mut(&buffer_handle).unwrap();
+    let buf = buffers_write.entries.require_mut(&buffer_handle)?;
     buf.staging_buffer = Some(stg_buf);
     buf.staging_memory = Some(stg_mem);
     Ok(())

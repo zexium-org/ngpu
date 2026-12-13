@@ -47,6 +47,7 @@
 //! `swapchain_render_present_command_buffers`).  The scratch texture is not
 //! touched in that path.
 
+use crate::handle_map::HandleMapExt;
 use super::types::{
     self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState, TextureState,
 };
@@ -712,7 +713,7 @@ pub(super) fn acquire(
                     .reset_fences(&[in_flight_fence])
                     .context("Failed to reset in-flight fence")?;
             }
-            state.surfaces.get_mut(&surface_handle).unwrap().frame_sync[current_frame].fence_pending = false;
+            state.surfaces.require_mut(&surface_handle)?.frame_sync[current_frame].fence_pending = false;
         }
     }
 
@@ -735,7 +736,7 @@ pub(super) fn acquire(
 
     {
         let _tz = crate::tracy_zone!("vk.surface.acquire.frame_slot_reset");
-        let surface_state = state.surfaces.get_mut(&surface_handle).unwrap();
+        let surface_state = state.surfaces.require_mut(&surface_handle)?;
         let cf = surface_state.current_frame;
         surface_state.frame_sync[cf].render_pass_submitted = false;
         surface_state.frame_sync[cf].frame_timeline_value = None;
@@ -770,14 +771,14 @@ pub(super) fn acquire(
             }
 
             {
-                let surface_state = state.surfaces.get_mut(&surface_handle).unwrap();
+                let surface_state = state.surfaces.require_mut(&surface_handle)?;
                 surface_state.current_image_index = Some(image_index);
             }
 
             let scratch_handle = ensure_scratch_texture_slot(state, surface_handle, device_handle, current_frame)?;
 
             {
-                let surface_state = state.surfaces.get_mut(&surface_handle).unwrap();
+                let surface_state = state.surfaces.require_mut(&surface_handle)?;
                 surface_state.current_texture_handle = Some(scratch_handle);
                 surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_add(1);
             }
@@ -790,7 +791,7 @@ pub(super) fn acquire(
             }
 
             {
-                let surface_state = state.surfaces.get_mut(&surface_handle).unwrap();
+                let surface_state = state.surfaces.require_mut(&surface_handle)?;
                 surface_state.current_frame = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
             }
 
@@ -1242,7 +1243,7 @@ fn ensure_scratch_texture_slot(
     frame_slot: usize,
 ) -> Result<super::TextureHandle> {
     let (width, height, format) = {
-        let s = state.surfaces.get(&surface_handle).unwrap();
+        let s = state.surfaces.require(&surface_handle)?;
         (s.width, s.height, s.format)
     };
 
@@ -1375,7 +1376,7 @@ fn ensure_scratch_texture_slot(
         texture_handle,
     };
 
-    let surface_state = state.surfaces.get_mut(&surface_handle).unwrap();
+    let surface_state = state.surfaces.require_mut(&surface_handle)?;
     if let Some(s) = surface_state.scratch_texture_slots.get_mut(frame_slot) {
         *s = Some(slot);
     }

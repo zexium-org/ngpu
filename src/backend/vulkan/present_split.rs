@@ -1,5 +1,6 @@
 //! Lock-split present path for Vulkan (copy submit + WSI present without global backend lock).
 
+use crate::handle_map::HandleMapExt;
 use super::SurfaceHandle;
 use super::types::{SharedLogicalDevice, VulkanState};
 use crate::sync::{MutexExt, RwLockExt};
@@ -42,7 +43,7 @@ pub(super) fn prepare_present_work(
     let (copy_cb, scratch_image, swapchain_image, width, height) = if render_pass_submitted {
         (vk::CommandBuffer::null(), vk::Image::null(), vk::Image::null(), 0, 0)
     } else {
-        let s = state.surfaces.get(&surface_handle).unwrap();
+        let s = state.surfaces.require(&surface_handle)?;
         let scratch = s.scratch_texture_slots[present_slot]
             .as_ref()
             .expect("scratch texture slot not initialized before present");

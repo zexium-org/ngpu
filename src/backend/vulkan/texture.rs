@@ -1,5 +1,6 @@
 //! Texture management logic.
 
+use crate::handle_map::HandleMapExt;
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{format_to_vk, with_buffer_sharing, with_image_sharing};
 use super::{DeviceHandle, TextureHandle};
@@ -129,7 +130,7 @@ pub(super) fn create(
     let is_dual_access = matches!(access, TextureKind::DirectInterpolated);
 
     let bindless_index = {
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         let index = logical_device
             .descriptors
             .lock_unpoisoned()
@@ -184,7 +185,7 @@ pub(super) fn create(
     };
 
     let sampled_bindless_index = if is_dual_access {
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         let index = logical_device
             .descriptors
             .lock_unpoisoned()
@@ -215,7 +216,7 @@ pub(super) fn create(
     };
 
     let initial_layout = if is_storage_image {
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         transition_image_layout(
             logical_device,
             image,

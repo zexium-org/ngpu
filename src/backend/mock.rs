@@ -3,6 +3,7 @@
 //! This backend validates command sequences without requiring GPU hardware,
 //! enabling unit tests to run in CI environments.
 
+use crate::handle_map::HandleMapExt;
 use super::*;
 use crate::sync::MutexExt;
 use crate::types::*;
@@ -1643,7 +1644,7 @@ impl GpuBackend for MockBackend {
             .map(|(id, _)| *id)
             .collect();
         for id in ctx_ids {
-            let ctx = self.contexts.get(&id).unwrap();
+            let ctx = self.contexts.require(&id)?;
             let mut state = ctx.lock_unpoisoned();
             if state.completed < value {
                 state.completed = value;

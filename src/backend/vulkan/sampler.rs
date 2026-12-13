@@ -1,5 +1,6 @@
 //! Sampler management logic.
 
+use crate::handle_map::HandleMapExt;
 use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
@@ -43,7 +44,7 @@ pub(super) fn create(
     let handle = samplers.write_unpoisoned().alloc_handle();
 
     let bindless_index = {
-        let logical_device = devices.get(&device_handle).unwrap();
+        let logical_device = devices.require(&device_handle)?;
         let index = logical_device
             .descriptors
             .lock_unpoisoned()

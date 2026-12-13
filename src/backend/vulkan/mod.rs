@@ -38,6 +38,7 @@ mod texture;
 mod types;
 mod utils;
 
+use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use types::*;
 
@@ -461,7 +462,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
             .context("Invalid context handle")?
             .lock_unpoisoned()
             .timeline_semaphore;
-        let device = self.state.devices.get(&device_handle).unwrap().device.clone();
+        let device = self.state.devices.require(&device_handle)?.device.clone();
         Ok(Some(Box::new(VulkanTimelineBlockingWait {
             device,
             semaphore: sem,

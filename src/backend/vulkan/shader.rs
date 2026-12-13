@@ -1,5 +1,6 @@
 //! Shader management logic.
 
+use crate::handle_map::HandleMapExt;
 use super::types::{self, ShaderState, SharedShaderTable};
 use super::{DeviceHandle, ShaderHandle};
 use crate::sync::RwLockExt;
@@ -194,7 +195,7 @@ pub(super) fn ensure_stage_compiled(
 
     {
         let mut shaders_write = shaders.write_unpoisoned();
-        let shader = shaders_write.entries.get_mut(&shader_handle).unwrap();
+        let shader = shaders_write.entries.require_mut(&shader_handle)?;
         if remap_fp != 0 {
             shader.remapped_modules.insert((stage as u32, remap_fp), module);
         } else {
