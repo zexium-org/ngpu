@@ -120,6 +120,9 @@ impl SlangLibrary {
     /// 1. `NGPU_SLANG_PATH` environment variable (user override)
     /// 2. Next to executable (bundled distribution)
     /// 3. Cache directory (extracted from embedded)
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn load() -> Result<Self> {
         let _span = ngpu_span!("slang.library.load").entered();
 
@@ -498,9 +501,7 @@ impl SlangLibrary {
         let sentinel_path = cache_dir.join("version.txt");
 
         // Cache is valid only if the sentinel matches the embedded version.
-        let cache_valid = fs::read_to_string(&sentinel_path)
-            .map(|v| v.trim() == SLANG_VERSION)
-            .unwrap_or(false);
+        let cache_valid = fs::read_to_string(&sentinel_path).is_ok_and(|v| v.trim() == SLANG_VERSION);
 
         if cache_valid && primary_path.exists() {
             return Some(primary_path);
@@ -541,7 +542,7 @@ impl SlangLibrary {
         let pid = std::process::id();
         for (filename, bytes) in SLANG_FILES {
             let dest_path = cache_dir.join(filename);
-            let temp_path = cache_dir.join(format!("{}.{}.tmp", filename, pid));
+            let temp_path = cache_dir.join(format!("{filename}.{pid}.tmp"));
 
             fs::write(&temp_path, bytes)
                 .with_context(|| format!("Failed to write Slang library: {}", temp_path.display()))?;
@@ -563,7 +564,7 @@ impl SlangLibrary {
         }
 
         // Write the sentinel last so a partial extraction never leaves a valid marker.
-        let sentinel_tmp = cache_dir.join(format!("version.{}.txt", pid));
+        let sentinel_tmp = cache_dir.join(format!("version.{pid}.txt"));
         fs::write(&sentinel_tmp, SLANG_VERSION).context("Failed to write Slang version sentinel")?;
         let _ = fs::rename(&sentinel_tmp, cache_dir.join("version.txt"));
 

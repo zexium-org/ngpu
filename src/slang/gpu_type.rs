@@ -11,6 +11,7 @@
 use crate::checked::CheckedSpan;
 use crate::types::{VertexAttribute, VertexBufferLayout, VertexFormat};
 use anyhow::{Result, bail};
+use std::fmt::Write as _;
 
 /// Portable field types supported by [`GpuType`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +156,9 @@ const fn place_storage_field(cursor: usize, size: usize, align: usize) -> usize 
 
 impl GpuType<'_> {
     /// Slang structured-buffer layout for this type (independent of host padding).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn packed(&self) -> Result<PackedGpuLayout> {
         if self.type_name.is_empty() {
             bail!("GpuType name cannot be empty");
@@ -217,11 +221,17 @@ impl GpuType<'_> {
     }
 
     /// Byte stride of one element in a structured buffer / vertex buffer.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn storage_stride(&self) -> Result<usize> {
         Ok(self.packed()?.stride)
     }
 
     /// True when host `repr(C)` already matches the storage ABI (no pack copy needed).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn storage_matches_host(&self) -> Result<bool> {
         let packed = self.packed()?;
         if packed.stride != self.rust_size {
@@ -235,6 +245,9 @@ impl GpuType<'_> {
     }
 
     /// Pack host bytes (`n * rust_size`) into storage (`n * storage_stride`).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn encode_bytes(&self, host_bytes: &[u8]) -> Result<Vec<u8>> {
         if !host_bytes.len().is_multiple_of(self.rust_size) {
             bail!(
@@ -260,6 +273,9 @@ impl GpuType<'_> {
     }
 
     /// Pack a typed host slice into storage bytes.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn encode_pod_slice<T: bytemuck::Pod>(&self, items: &[T]) -> Result<Vec<u8>> {
         if std::mem::size_of::<T>() != self.rust_size {
             bail!(
@@ -276,6 +292,9 @@ impl GpuType<'_> {
     }
 
     /// Raster IA layout using storage offsets (padding never consumes a semantic slot).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn vertex_buffer_layout(&self) -> Result<VertexBufferLayout> {
         let packed = self.packed()?;
         let mut attributes = Vec::with_capacity(self.fields.len());
@@ -293,6 +312,9 @@ impl GpuType<'_> {
     }
 
     /// Slang `struct` declaration for this type, including synthetic padding fields.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn to_slang_source(&self) -> Result<String> {
         Ok(self.generate()?.source)
     }
@@ -322,9 +344,9 @@ impl GpuType<'_> {
                 let bx = format!("__ngpu_c3_{}_x", field.name);
                 let by = format!("__ngpu_c3_{}_y", field.name);
                 let bz = format!("__ngpu_c3_{}_z", field.name);
-                source.push_str(&format!("    {scalar} {bx};\n"));
-                source.push_str(&format!("    {scalar} {by};\n"));
-                source.push_str(&format!("    {scalar} {bz};\n"));
+                let _ = writeln!(source, "    {scalar} {bx};");
+                let _ = writeln!(source, "    {scalar} {by};");
+                let _ = writeln!(source, "    {scalar} {bz};");
                 reflected_fields.push((bx.clone(), packed_field.storage_offset, 4));
                 reflected_fields.push((by.clone(), packed_field.storage_offset + 4, 4));
                 reflected_fields.push((bz.clone(), packed_field.storage_offset + 8, 4));
@@ -337,7 +359,7 @@ impl GpuType<'_> {
                     name = field.name,
                 ));
             } else {
-                source.push_str(&format!("    {} {};\n", field.ty.slang_name(), field.name));
+                let _ = writeln!(source, "    {} {};", field.ty.slang_name(), field.name);
                 reflected_fields.push((field.name.to_string(), packed_field.storage_offset, packed_field.size));
             }
             cursor = packed_field.storage_offset + packed_field.size;
@@ -384,7 +406,7 @@ fn emit_padding(
     for word in 0..(byte_count / 4) {
         let name = format!("__ngpu_pad{}", *pad_index);
         let offset = start + word * 4;
-        source.push_str(&format!("    uint {name};\n"));
+        let _ = writeln!(source, "    uint {name};");
         reflected_fields.push((name, offset, 4));
         *pad_index += 1;
     }
@@ -417,6 +439,7 @@ impl_gpu_field_kind!(
 
 /// Whether `name` uses the prefix reserved for generated Slang padding.
 #[doc(hidden)]
+#[must_use]
 pub const fn has_reserved_field_prefix(name: &str) -> bool {
     const PREFIX: &[u8] = b"__ngpu_pad";
     let bytes = name.as_bytes();

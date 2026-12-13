@@ -166,7 +166,7 @@ impl MetalDeviceFacts {
         None
     }
 
-    pub fn meets_floor(self) -> bool {
+    pub const fn meets_floor(self) -> bool {
         self.floor_rejection().is_none()
     }
 
@@ -187,7 +187,7 @@ impl MetalMemoryFeatures {
         self.plan_with(forced_discrete())
     }
 
-    pub fn plan_with(self, force_discrete: bool) -> MetalStoragePlan {
+    pub const fn plan_with(self, force_discrete: bool) -> MetalStoragePlan {
         let discrete = force_discrete || !self.allows_shared_heaps();
         if discrete {
             MetalStoragePlan {

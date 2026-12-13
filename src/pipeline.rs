@@ -79,6 +79,9 @@ impl RenderPipeline {
     ///
     /// Existing constructors link `[ngpu_vertex]` / `[ngpu_fragment]` stages automatically.
     /// Prefer [`Self::builder`] when teaching the vertex → payload → fragment model.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new(
         device: &Runtime,
         vertex_shader: &ShaderModule,
@@ -160,6 +163,8 @@ impl<'a> RenderPipelineBuilder<'a> {
         self
     }
 
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn build(self) -> Result<RenderPipeline> {
         let vertex_shader = self
             .vertex
@@ -285,6 +290,9 @@ pub struct MeshPipelineDesc<'a> {
 
 impl MeshPipeline {
     /// Create a mesh pipeline when [`crate::RuntimeCapabilities::mesh_shaders`] is set.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new(device: &Runtime, desc: &MeshPipelineDesc<'_>) -> Result<Self> {
         Self::builder(device)
             .mesh(desc.mesh)
@@ -310,6 +318,9 @@ impl MeshPipeline {
     }
 
     /// [`Self::new`] with an optional GPU-debugger label.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new_with_label(device: &Runtime, desc: &MeshPipelineDesc<'_>, label: Option<&str>) -> Result<Self> {
         Self::builder(device)
             .mesh(desc.mesh)
@@ -377,6 +388,8 @@ impl<'a> MeshPipelineBuilder<'a> {
         self
     }
 
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn build(self) -> Result<MeshPipeline> {
         let mesh = self
             .mesh
@@ -405,7 +418,7 @@ impl<'a> MeshPipelineBuilder<'a> {
         let mut linked = crate::slang::graphics_link::link_mesh_pipeline(
             mesh.source(),
             fragment.source(),
-            self.amplification.map(|s| s.source()),
+            self.amplification.map(super::shader::ShaderModule::source),
         )?;
 
         let vertex_layout = crate::types::VertexBufferLayout::default();
@@ -603,7 +616,7 @@ mod tests {
             ..Default::default()
         };
 
-        let debug_str = format!("{:?}", desc);
+        let debug_str = format!("{desc:?}");
         assert!(debug_str.contains("RenderPipelineDesc"));
         assert!(debug_str.contains("Rgba8Unorm"));
     }

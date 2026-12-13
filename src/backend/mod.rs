@@ -279,7 +279,7 @@ pub fn validate_raw_binding_strides(
         }
     }
     if !missing_slots.is_empty() {
-        let slots: Vec<String> = missing_slots.iter().map(|s| s.to_string()).collect();
+        let slots: Vec<String> = missing_slots.iter().map(std::string::ToString::to_string).collect();
         anyhow::bail!(
             "bind_resources_raw for shader `{shader_name}` is missing indices for \
              slot(s) {}: shader has {} reflected binding slot(s) but only {} index/indices \
@@ -459,13 +459,13 @@ impl SubmitSync {
     ///
     /// Submits that pass `Some(SubmitSync)` must not also emit the blanket acquire.
     #[cfg_attr(not(any(test, feature = "vulkan")), allow(dead_code))]
-    pub fn use_legacy_acquire(&self) -> bool {
+    pub const fn use_legacy_acquire(&self) -> bool {
         false
     }
 
     /// Whether `sync` selects the legacy blanket acquire path.
     #[cfg_attr(not(any(test, feature = "vulkan")), allow(dead_code))]
-    pub fn use_legacy_acquire_from(sync: Option<&SubmitSync>) -> bool {
+    pub fn use_legacy_acquire_from(sync: Option<&Self>) -> bool {
         match sync {
             None => true,
             Some(s) => s.use_legacy_acquire(),
@@ -553,8 +553,8 @@ pub enum GpuCommand {
     },
     /// Write CPU data into a buffer, batched onto the compute command list.
     ///
-    /// For DEVICE_LOCAL storage buffers the backend writes to the staging area
-    /// then records a GPU copy; for HOST_VISIBLE buffers it maps directly.
+    /// For `DEVICE_LOCAL` storage buffers the backend writes to the staging area
+    /// then records a GPU copy; for `HOST_VISIBLE` buffers it maps directly.
     /// This avoids a per-upload `queue_wait_idle` by deferring the GPU copy
     /// to the same submission as the dispatches that consume the data.
     WriteBuffer {
@@ -638,7 +638,7 @@ pub enum GpuCommand {
         dst: BufferHandle,
         layout: TextureCopyFootprint,
     },
-    /// Copy a CPU_READABLE storage buffer into its dedicated READBACK twin (DX12).
+    /// Copy a `CPU_READABLE` storage buffer into its dedicated READBACK twin (DX12).
     CopyToCpuReadableTwin {
         src: BufferHandle,
         src_offset: u64,
@@ -854,7 +854,7 @@ pub struct PresentFinishState {
     /// Vulkan: context `last_submitted_seq` update from the copy submit.
     pub signal_timeline: Option<crate::timeline::TimelineValue>,
     pub render_pass_submitted: bool,
-    /// Whether WSI `queue_present` / equivalent succeeded (modulo OUT_OF_DATE).
+    /// Whether WSI `queue_present` / equivalent succeeded (modulo `OUT_OF_DATE`).
     pub present_ok: bool,
 }
 
@@ -1389,7 +1389,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     }
 
     /// Create a surface for presenting to a window.
-    /// The window handle is platform-specific (HWND on Windows, wl_surface on Wayland, NSView on macOS).
+    /// The window handle is platform-specific (HWND on Windows, wl_surface on Wayland, `NSView` on macOS).
     /// When `depth_format` is `Some`, a depth buffer is created for depth testing (e.g. 3D rendering).
     #[cfg(feature = "graphics")]
     fn create_surface(
@@ -1894,7 +1894,7 @@ pub fn create_backend(backend_type: BackendType, validation: crate::Validation) 
             tracing::info!("Creating Metal backend");
             Ok(Box::new(metal::MetalBackend::with_validation(validation)?))
         }
-        _ => anyhow::bail!("Backend {:?} not available on this platform", backend_type),
+        _ => anyhow::bail!("Backend {backend_type:?} not available on this platform"),
     }
 }
 
@@ -2181,7 +2181,7 @@ mod binding_stride_validation_tests {
         validate_raw_binding_strides(&indices, &categories, &expected, |_idx, _cat| Some(16), "struct_shader").unwrap();
     }
 
-    /// SimParams natural stride 4 (not cbuffer-padded 16).
+    /// `SimParams` natural stride 4 (not cbuffer-padded 16).
     #[test]
     fn broadcast_single_float_natural_stride_passes() {
         use super::validate_raw_binding_strides;

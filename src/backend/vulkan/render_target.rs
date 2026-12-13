@@ -224,7 +224,7 @@ pub(super) fn destroy(
 }
 
 /// dynamic rendering, draw commands, and the post-render barrier
-/// (COLOR_ATTACHMENT_OPTIMAL -> `TRANSFER_SRC_OPTIMAL`) into `cmd`.
+/// (`COLOR_ATTACHMENT_OPTIMAL` -> `TRANSFER_SRC_OPTIMAL`) into `cmd`.
 /// Does NOT begin/end the command buffer and does NOT submit.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_buffer<F>(
@@ -375,7 +375,7 @@ where
     unsafe {
         logical_device
             .device
-            .cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport))
+            .cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport));
     };
 
     let scissor = vk::Rect2D {
@@ -385,7 +385,7 @@ where
     unsafe {
         logical_device
             .device
-            .cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor))
+            .cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
     };
 
     let mut current_pipeline: Option<PipelineHandle> = None;

@@ -72,6 +72,9 @@ pub struct ComputePipeline {
 
 impl ComputePipeline {
     /// Create a new compute pipeline.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new(device: &Runtime, compute_shader: &ShaderModule) -> Result<Self> {
         Self::new_with_label(device, compute_shader, None)
     }
@@ -82,6 +85,9 @@ impl ComputePipeline {
     /// Instruments / Xcode Metal Debugger can distinguish shaders (e.g. `"fine_area"`
     /// instead of a generic `cs_main`). Other backends store it for CPU-side
     /// diagnostics.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new_with_label(device: &Runtime, compute_shader: &ShaderModule, label: Option<&str>) -> Result<Self> {
         tracing::debug!(?label, "Creating compute pipeline");
 
@@ -171,7 +177,7 @@ fn compile_compute_stage_unlocked(
         }
     };
 
-    let path_refs: Vec<&str> = shader.search_paths().iter().map(|s| s.as_str()).collect();
+    let path_refs: Vec<&str> = shader.search_paths().iter().map(std::string::String::as_str).collect();
     let mut extra_defines: Vec<(&str, &str)> = shader.defines().iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let caps = device.capabilities();
     if (caps.ray_query || caps.ray_tracing_pipelines) && extra_defines.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY") {

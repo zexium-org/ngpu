@@ -69,11 +69,11 @@ impl SubmissionIndex {
 }
 
 impl Queue {
-    pub(super) fn new(context: Context) -> Self {
+    pub(super) const fn new(context: Context) -> Self {
         Self { context }
     }
 
-    pub(crate) fn context(&self) -> &Context {
+    pub(crate) const fn context(&self) -> &Context {
         &self.context
     }
 

@@ -355,6 +355,7 @@ pub const SLANG_FLOATING_POINT_MODE_PRECISE: c_int = 2;
 
 /// Check if result is successful
 #[inline]
+#[must_use]
 pub const fn slang_succeeded(result: SlangResult) -> bool {
     result >= 0
 }
@@ -692,7 +693,7 @@ pub unsafe fn blob_get_data(blob: *mut ISlangBlob) -> (*const u8, usize) {
         let vtable_ptr = *(blob as *const *const ISlangBlobVtable);
         let vtable = &*vtable_ptr;
 
-        let ptr = (vtable.get_buffer_pointer)(blob) as *const u8;
+        let ptr = (vtable.get_buffer_pointer)(blob).cast::<u8>();
         let size = (vtable.get_buffer_size)(blob);
 
         (ptr, size)
@@ -734,7 +735,7 @@ pub unsafe fn global_session_create_session(
 /// Find a profile by name using the global session
 ///
 /// # Safety
-/// The global_session pointer must be valid.
+/// The `global_session` pointer must be valid.
 pub unsafe fn global_session_find_profile(global_session: *mut IGlobalSession, name: *const c_char) -> SlangProfileID {
     unsafe {
         let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
@@ -746,7 +747,7 @@ pub unsafe fn global_session_find_profile(global_session: *mut IGlobalSession, n
 /// Release a global session
 ///
 /// # Safety
-/// The global_session pointer must be valid.
+/// The `global_session` pointer must be valid.
 pub unsafe fn global_session_release(global_session: *mut IGlobalSession) -> u32 {
     unsafe {
         let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);

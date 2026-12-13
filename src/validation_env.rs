@@ -65,9 +65,7 @@ impl Validation {
     /// request.
     #[must_use]
     pub fn from_env() -> Self {
-        let mut v = std::env::var("NGPU_VALIDATION")
-            .map(|s| parse_validation_list(&s))
-            .unwrap_or(Self::NONE);
+        let mut v = std::env::var("NGPU_VALIDATION").map_or(Self::NONE, |s| parse_validation_list(&s));
         v.layout |= env_truthy("NGPU_VALIDATE_LAYOUTS");
         v.fatal = env_truthy("NGPU_VALIDATION_FATAL");
         v
@@ -81,9 +79,7 @@ impl Default for Validation {
 }
 
 fn env_truthy(name: &str) -> bool {
-    std::env::var(name)
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+    std::env::var(name).is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
 fn legacy_gpu_only_short_form(raw: &str) -> Option<bool> {

@@ -517,14 +517,21 @@ mod tests {
     /// itself, so `mapped_ptr()` remains valid after the chunk is pushed into a
     /// `Vec` inside [`StagingBeltCore`].
     struct MockChunk {
+        /// Owns the allocation behind `ptr`; only read after construction.
         backing: Vec<u8>,
+        /// Points into `backing`. Derived from `as_mut_ptr`, so writes are permitted.
+        /// Valid for the lifetime of the chunk: the heap buffer is never resized
+        /// or mutably reborrowed, and moving the chunk does not move it.
+        ptr: *mut u8,
         offset: u64,
     }
 
     impl MockChunk {
         fn new(capacity: u64) -> Self {
+            let mut backing = vec![0u8; capacity as usize];
             Self {
-                backing: vec![0u8; capacity as usize],
+                ptr: backing.as_mut_ptr(),
+                backing,
                 offset: 0,
             }
         }
@@ -541,7 +548,7 @@ mod tests {
             &mut self.offset
         }
         fn mapped_ptr(&self) -> *mut u8 {
-            self.backing.as_ptr() as *mut u8
+            self.ptr
         }
     }
 

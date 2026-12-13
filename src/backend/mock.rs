@@ -316,8 +316,7 @@ impl MockBackend {
         let floor = self
             .device_retired_floor
             .get(&device)
-            .map(|f| f.load(std::sync::atomic::Ordering::Relaxed))
-            .unwrap_or(0);
+            .map_or(0, |f| f.load(std::sync::atomic::Ordering::Relaxed));
         let max_ctx = self
             .contexts
             .values()
@@ -389,14 +388,11 @@ impl MockBackend {
     }
 
     fn mock_scheduled_horizon(&self, device: DeviceHandle) -> u64 {
-        self.devices
-            .get(&device)
-            .map(|d| {
-                d.timeline_next
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    .saturating_sub(1)
-            })
-            .unwrap_or(0)
+        self.devices.get(&device).map_or(0, |d| {
+            d.timeline_next
+                .load(std::sync::atomic::Ordering::Acquire)
+                .saturating_sub(1)
+        })
     }
 
     fn record_submit_sync(&mut self, sync: Option<&SubmitSync>) -> Result<()> {
@@ -880,11 +876,11 @@ impl GpuBackend for MockBackend {
     }
 
     fn buffer_size(&self, buffer: BufferHandle) -> u64 {
-        self.buffers.get(&buffer).map(|b| b.size).unwrap_or(0)
+        self.buffers.get(&buffer).map_or(0, |b| b.size)
     }
 
     fn buffer_capacity(&self, buffer: BufferHandle) -> u64 {
-        self.buffers.get(&buffer).map(|b| b.alloc_size).unwrap_or(0)
+        self.buffers.get(&buffer).map_or(0, |b| b.alloc_size)
     }
 
     fn set_buffer_logical_size(
@@ -1018,7 +1014,7 @@ impl GpuBackend for MockBackend {
         format: TextureFormat,
     ) -> Result<crate::backend::TextureCopyFootprint> {
         let row_pitch = width.saturating_mul(format.bytes_per_pixel());
-        let logical_bytes = row_pitch as u64 * u64::from(height);
+        let logical_bytes = u64::from(row_pitch) * u64::from(height);
         Ok(crate::backend::TextureCopyFootprint {
             width,
             height,
@@ -1433,18 +1429,14 @@ impl GpuBackend for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn surface_size(&self, surface: SurfaceHandle) -> (u32, u32) {
-        self.surfaces
-            .get(&surface)
-            .map(|s| (s.width, s.height))
-            .unwrap_or((0, 0))
+        self.surfaces.get(&surface).map_or((0, 0), |s| (s.width, s.height))
     }
 
     #[cfg(feature = "graphics")]
     fn surface_format(&self, surface: SurfaceHandle) -> TextureFormat {
         self.surfaces
             .get(&surface)
-            .map(|s| s.format)
-            .unwrap_or(TextureFormat::Bgra8UnormSrgb)
+            .map_or(TextureFormat::Bgra8UnormSrgb, |s| s.format)
     }
 
     fn create_texture(

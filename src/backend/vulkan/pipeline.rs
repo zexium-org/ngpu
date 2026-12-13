@@ -289,8 +289,7 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
     let color_format = format_to_vk(raster_desc.target_format);
     let depth_format_vk = raster_desc
         .depth_stencil
-        .map(|ds| depth_format_to_vk(ds.format))
-        .unwrap_or(vk::Format::UNDEFINED);
+        .map_or(vk::Format::UNDEFINED, |ds| depth_format_to_vk(ds.format));
 
     let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
         .color_attachment_formats(std::slice::from_ref(&color_format))

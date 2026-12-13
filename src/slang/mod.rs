@@ -62,6 +62,7 @@ pub use graphics_link::{
 };
 pub use virtual_main::transform_virtual_main;
 
+#[must_use]
 pub const fn canonical_entry_point(stage: SlangStage) -> Option<&'static str> {
     match stage {
         SlangStage::Vertex => Some("vs_main"),

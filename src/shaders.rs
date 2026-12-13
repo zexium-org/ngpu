@@ -46,7 +46,7 @@ mod tests {
         }
     }
 
-    /// Verify shaders contain vs_main and `fs_main` functions
+    /// Verify shaders contain `vs_main` and `fs_main` functions
     #[test]
     fn test_shaders_have_main_functions() {
         let shaders = [("VERTEX_COLOR_2D", VERTEX_COLOR_2D), ("TRIANGLE", TRIANGLE)];
@@ -126,8 +126,8 @@ mod tests {
     ///
     /// Verifies that:
     /// - SPIRV: `ngpu_broadcast`<T>() compiles and routes to Ngpu's bindings
-    /// - DX12: ngpu_broadcast<T>() compiles using `DescriptorHandle`
-    /// - Metal: ngpu_broadcast<T>() works via `ParameterBlock` (Tier 2 required)
+    /// - DX12: `ngpu_broadcast`<T>() compiles using `DescriptorHandle`
+    /// - Metal: `ngpu_broadcast`<T>() works via `ParameterBlock` (Tier 2 required)
     ///
     /// Requires `graphics` (shader uses `[ngpu_vertex]` / `[ngpu_fragment]`).
     #[cfg(feature = "graphics")]
@@ -146,7 +146,7 @@ mod tests {
         let shader_path_str = shader_path.as_str();
 
         let result = compiler.compile_bindless_with_reflection_and_defines(
-            &test_shader,
+            test_shader,
             ShaderTarget::Spirv,
             &[],
             &[shader_path_str],
@@ -179,7 +179,7 @@ mod tests {
         }
 
         let result = compiler.compile_bindless_with_reflection_and_defines(
-            &test_shader,
+            test_shader,
             ShaderTarget::Metal,
             &[],
             &[shader_path_str],

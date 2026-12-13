@@ -58,7 +58,7 @@ pub(super) struct StagingBelt {
 }
 
 impl StagingBelt {
-    pub fn new(chunk_size: u64) -> Self {
+    pub const fn new(chunk_size: u64) -> Self {
         Self {
             core: StagingBeltCore::new(chunk_size),
         }

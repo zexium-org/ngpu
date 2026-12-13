@@ -96,6 +96,9 @@ impl ShaderLibrary {
     ///
     /// Use this when a shared module references a type whose ABI is owned by Rust
     /// ([`gpu_struct!`](crate::gpu_struct)). The generated structs are prepended before `source`.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_source_with_gpu_types(name: &str, source: &str, gpu_types: &[GpuType<'_>]) -> Result<Self> {
         let mut generated = String::new();
         let mut seen = std::collections::HashSet::with_capacity(gpu_types.len());
@@ -161,6 +164,9 @@ impl ShaderLibrary {
     /// let lib = ShaderLibrary::from_directory("mylib", Path::new("shaders/mylib"))?;
     /// # Ok::<(), anyhow::Error>(())
     /// ```
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_directory(name: &str, path: &Path) -> Result<Self> {
         let mut modules = HashMap::new();
 
@@ -215,7 +221,7 @@ impl ShaderLibrary {
     /// Get source for a specific module path.
     #[must_use]
     pub fn get_module(&self, path: &str) -> Option<&str> {
-        self.modules.get(path).map(|s| s.as_str())
+        self.modules.get(path).map(std::string::String::as_str)
     }
 
     /// Check if this library contains a module.

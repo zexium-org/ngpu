@@ -88,7 +88,7 @@ pub fn staging_selector_byte_offset(row: u32) -> u64 {
 )]
 #[inline]
 pub fn staging_row_payload_byte_offset(row: u32) -> u64 {
-    (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + row as u64 * u64::from(FRAME_TABLE_ROW_STRIDE)) * 4
+    (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE)) * 4
 }
 
 /// `PushLayout` `_reserved[0]` carries the dispatch's base offset within its row.

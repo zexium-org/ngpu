@@ -11,7 +11,7 @@ use anyhow::Context;
 use ash::vk;
 
 /// Record render commands into a command buffer.
-/// This is shared between render_to_target and `surface_render` to avoid duplication.
+/// This is shared between `render_to_target` and `surface_render` to avoid duplication.
 pub(super) fn record(
     cmd: vk::CommandBuffer,
     commands: &[RenderCommand],

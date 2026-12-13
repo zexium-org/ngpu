@@ -58,13 +58,13 @@ impl<T> CheckedSpan<[T]> for [T] {
     }
 }
 
-impl CheckedSpan<str> for str {
-    fn span<I: SliceIndex<str>>(&self, range: I) -> Result<&I::Output> {
+impl CheckedSpan<Self> for str {
+    fn span<I: SliceIndex<Self>>(&self, range: I) -> Result<&I::Output> {
         self.get(range)
             .ok_or_else(|| anyhow!("range out of bounds or not on a character boundary"))
     }
 
-    fn span_mut<I: SliceIndex<str>>(&mut self, range: I) -> Result<&mut I::Output> {
+    fn span_mut<I: SliceIndex<Self>>(&mut self, range: I) -> Result<&mut I::Output> {
         self.get_mut(range)
             .ok_or_else(|| anyhow!("range out of bounds or not on a character boundary"))
     }

@@ -190,7 +190,7 @@ pub(super) fn create(
             .context("Buffer's device is invalid for host map")?;
         let ptr = unsafe { device.map_memory2(memory, 0, allocation_size) }
             .context("Failed to map CPU_READABLE buffer memory")?;
-        let p = ptr as *mut u8;
+        let p = ptr.cast::<u8>();
         if p.is_null() {
             anyhow::bail!("map_memory2 returned null for CPU_READABLE buffer");
         }
@@ -463,7 +463,7 @@ pub(super) fn hint_unused_above(
         let mut binds = Vec::new();
         let mut to_free: Vec<(vk::DeviceMemory, vk::DeviceSize)> = Vec::new();
         for i in first_page..total_pages {
-            if let Some((mem, mem_off)) = sparse_pages.get_mut(i).and_then(|s| s.take()) {
+            if let Some((mem, mem_off)) = sparse_pages.get_mut(i).and_then(std::option::Option::take) {
                 let resource_offset = (i as u64).saturating_mul(block);
                 binds.push(
                     vk::SparseMemoryBind::default()
@@ -498,8 +498,7 @@ pub(super) fn capacity(buffers: &SharedBufferTable, buffer_handle: BufferHandle)
         .read_unpoisoned()
         .entries
         .get(&buffer_handle)
-        .map(|b| b.allocation_size)
-        .unwrap_or(0)
+        .map_or(0, |b| b.allocation_size)
 }
 
 pub(super) fn set_logical_size(
@@ -512,11 +511,7 @@ pub(super) fn set_logical_size(
 ) -> Result<()> {
     let is_sparse = {
         let buffers_guard = buffers.read_unpoisoned();
-        buffers_guard
-            .entries
-            .get(&buffer_handle)
-            .map(|b| b.is_sparse)
-            .unwrap_or(false)
+        buffers_guard.entries.get(&buffer_handle).is_some_and(|b| b.is_sparse)
     };
     if is_sparse {
         return set_logical_size_sparse(state, devices, buffers, device_handle, buffer_handle, new_logical_size);
@@ -698,7 +693,7 @@ fn set_logical_size_sparse(
             let mut binds = Vec::new();
             let mut to_free: Vec<(vk::DeviceMemory, vk::DeviceSize)> = Vec::new();
             for i in new_pages..old_pages {
-                if let Some((mem, mem_off)) = sparse_pages.get_mut(i).and_then(|s| s.take()) {
+                if let Some((mem, mem_off)) = sparse_pages.get_mut(i).and_then(std::option::Option::take) {
                     let resource_offset = (i as u64).saturating_mul(block);
                     binds.push(
                         vk::SparseMemoryBind::default()
@@ -865,7 +860,7 @@ fn allocate_vk_buffer_memory(
             .context("Buffer's device is invalid for host map")?;
         let ptr = unsafe { device.map_memory2(memory, 0, size) }
             .context("Failed to map CPU_READABLE buffer memory (resize)")?;
-        let p = ptr as *mut u8;
+        let p = ptr.cast::<u8>();
         if p.is_null() {
             anyhow::bail!("map_memory2 returned null for CPU_READABLE buffer (resize)");
         }
@@ -913,7 +908,10 @@ fn submit_resize_transfer(
         let zm = unsafe { device.device.allocate_memory(&ai, None) }.context("resize: zero staging alloc")?;
         unsafe { device.device.bind_buffer_memory(zb, zm, 0) }.context("resize: zero bind")?;
         unsafe {
-            let ptr = device.map_memory2(zm, 0, CHUNK).context("resize: map zero staging")? as *mut u8;
+            let ptr = device
+                .map_memory2(zm, 0, CHUNK)
+                .context("resize: map zero staging")?
+                .cast::<u8>();
             std::ptr::write_bytes(ptr, 0, CHUNK as usize);
             device.unmap_memory2(zm)?;
         }
@@ -1287,7 +1285,7 @@ fn descriptor_range(device: &types::LogicalDevice, is_storage: bool, bytes: u64)
 /// Create a view into a sub-region of an existing buffer.
 ///
 /// The view gets its own bindless descriptor at `[offset, offset+size)` of the parent.
-/// It shares the parent's VkBuffer and staging resources.
+/// It shares the parent's `VkBuffer` and staging resources.
 pub(super) fn create_view(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     buffers: &SharedBufferTable,
@@ -1402,7 +1400,7 @@ pub(super) fn create_view(
     Ok(handle)
 }
 
-/// Lazily create the HOST_VISIBLE staging buffer for a DEVICE_LOCAL storage buffer.
+/// Lazily create the HOST_VISIBLE staging buffer for a `DEVICE_LOCAL` storage buffer.
 pub(super) fn ensure_staging(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1494,8 +1492,8 @@ pub(super) fn cpu_writable_flat_slice(
 
 /// Write data to a buffer at the specified offset.
 ///
-/// For DEVICE_LOCAL storage buffers, lazily creates a staging buffer then
-/// copies via GPU. For HOST_VISIBLE uniform buffers, maps directly.
+/// For `DEVICE_LOCAL` storage buffers, lazily creates a staging buffer then
+/// copies via GPU. For `HOST_VISIBLE` uniform buffers, maps directly.
 pub(super) fn write(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1550,7 +1548,7 @@ pub(super) fn write(
             let ptr = device
                 .map_memory2(stg_mem, offset, data.len() as u64)
                 .context("Failed to map staging buffer")?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
             device
                 .unmap_memory2(stg_mem)
                 .context("Failed to unmap staging buffer")?;
@@ -1562,7 +1560,7 @@ pub(super) fn write(
             let ptr = device
                 .map_memory2(buffer.memory, offset, data.len() as u64)
                 .context("Failed to map buffer memory")?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
             device
                 .unmap_memory2(buffer.memory)
                 .context("Failed to unmap buffer memory")?;
@@ -1578,8 +1576,7 @@ pub(super) fn size(buffers: &SharedBufferTable, buffer_handle: BufferHandle) -> 
         .read_unpoisoned()
         .entries
         .get(&buffer_handle)
-        .map(|b| b.size)
-        .unwrap_or(0)
+        .map_or(0, |b| b.size)
 }
 
 /// Get the bindless descriptor index for a buffer, if any.
@@ -1723,7 +1720,7 @@ pub(super) fn query_texture_copy_footprint(
     format: crate::types::TextureFormat,
 ) -> crate::backend::TextureCopyFootprint {
     let row_pitch = width.saturating_mul(format.bytes_per_pixel());
-    let logical_bytes = row_pitch as u64 * height as u64;
+    let logical_bytes = u64::from(row_pitch) * u64::from(height);
     crate::backend::TextureCopyFootprint {
         width,
         height,

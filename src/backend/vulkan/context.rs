@@ -34,18 +34,13 @@ fn target_completed_value(state: &VulkanState, device: DeviceHandle, target: Tim
         return 0;
     };
     match target {
-        TimelineWaitTarget::Context(ctx) => state
-            .contexts
-            .read_unpoisoned()
-            .get(&ctx)
-            .map(|sc_arc| {
-                let sem = sc_arc.lock_unpoisoned().timeline_semaphore;
-                unsafe { ld.device.get_semaphore_counter_value(sem).unwrap_or(0) }
-            })
-            .unwrap_or(0),
-        TimelineWaitTarget::DeviceOwner => owner_timeline_semaphore(state, device)
-            .map(|sem| unsafe { ld.device.get_semaphore_counter_value(sem).unwrap_or(0) })
-            .unwrap_or(0),
+        TimelineWaitTarget::Context(ctx) => state.contexts.read_unpoisoned().get(&ctx).map_or(0, |sc_arc| {
+            let sem = sc_arc.lock_unpoisoned().timeline_semaphore;
+            unsafe { ld.device.get_semaphore_counter_value(sem).unwrap_or(0) }
+        }),
+        TimelineWaitTarget::DeviceOwner => owner_timeline_semaphore(state, device).map_or(0, |sem| unsafe {
+            ld.device.get_semaphore_counter_value(sem).unwrap_or(0)
+        }),
     }
 }
 
@@ -501,6 +496,5 @@ pub(super) fn reclamation_barrier(state: &VulkanState, device: DeviceHandle, ctx
     state
         .devices
         .get(&device)
-        .map(|d| d.timeline_next.load(Ordering::Relaxed).saturating_sub(1))
-        .unwrap_or(0)
+        .map_or(0, |d| d.timeline_next.load(Ordering::Relaxed).saturating_sub(1))
 }

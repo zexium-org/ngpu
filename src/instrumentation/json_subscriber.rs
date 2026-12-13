@@ -155,8 +155,7 @@ where
 
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_millis());
 
         let mut visitor = JsonVisitor::new();
         event.record(&mut visitor);
@@ -185,8 +184,7 @@ where
 
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
+                .map_or(0, |d| d.as_millis());
 
             let json = format!(
                 r#"{{"timestamp": {}, "name": "{}", "target": "{}", "level": "{}", "event": "span_enter"}}"#,
@@ -209,8 +207,7 @@ where
 
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
+                .map_or(0, |d| d.as_millis());
 
             let json = format!(
                 r#"{{"timestamp": {}, "name": "{}", "target": "{}", "level": "{}", "event": "span_exit"}}"#,

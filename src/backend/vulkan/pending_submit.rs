@@ -292,7 +292,7 @@ pub(super) fn enqueue_vulkan_submit(
     ld.submission_worker.check_error()?;
     let wait_semaphores = resolve_cross_submit_waits(contexts, sync)?;
     let host_waits = resolve_host_waits(contexts, sync)?;
-    let deferred_host_writes = sync.map(|s| s.deferred_host_writes.clone()).unwrap_or_default();
+    let deferred_host_writes = sync.map_or_default(|s| s.deferred_host_writes.clone());
     let inline = host_waits.is_empty() && deferred_host_writes.is_empty() && ld.submission_worker.is_idle();
     let work = Box::new(VulkanQueueSubmitPending {
         ld: Arc::clone(ld),

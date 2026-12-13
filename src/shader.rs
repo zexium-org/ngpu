@@ -41,6 +41,7 @@
 //! // Now your shaders can use: import myutils;
 //! ```
 
+use crate::OptimizationLevel;
 use crate::backend::{GpuBackend, ShaderHandle};
 use crate::runtime::Runtime;
 use crate::slang::{GpuType, LayoutCheck, OwnedLayoutCheck};
@@ -153,18 +154,39 @@ impl ShaderModule {
     /// "#)?;
     /// # Ok::<(), anyhow::Error>(())
     /// ```
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_slang(device: &Runtime, source: &str) -> Result<Self> {
-        Self::from_slang_with_options(device, source, &[], &[], Default::default(), &[])
+        Self::from_slang_with_options(device, source, &[], &[], OptimizationLevel::default(), &[])
     }
 
     pub(crate) fn from_slang_with_arithmetic(device: &Runtime, source: &str, precise: bool) -> Result<Self> {
         let defines = precise.then_some((PRECISE_MATH_DEFINE, "1"));
-        Self::from_slang_with_options(device, source, &[], defines.as_slice(), Default::default(), &[])
+        Self::from_slang_with_options(
+            device,
+            source,
+            &[],
+            defines.as_slice(),
+            OptimizationLevel::default(),
+            &[],
+        )
     }
 
     /// Create a shader module after injecting Slang declarations generated from Rust GPU types.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_slang_with_gpu_types(device: &Runtime, source: &str, gpu_types: &[GpuType<'_>]) -> Result<Self> {
-        Self::from_slang_with_gpu_types_and_options(device, source, &[], &[], Default::default(), &[], gpu_types)
+        Self::from_slang_with_gpu_types_and_options(
+            device,
+            source,
+            &[],
+            &[],
+            OptimizationLevel::default(),
+            &[],
+            gpu_types,
+        )
     }
 
     /// Create a shader module with additional search paths.
@@ -186,20 +208,26 @@ impl ShaderModule {
     ///     &["my_project/shaders"],
     /// )?;
     /// ```
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_slang_with_paths(device: &Runtime, source: &str, extra_paths: &[&str]) -> Result<Self> {
-        Self::from_slang_with_options(device, source, extra_paths, &[], Default::default(), &[])
+        Self::from_slang_with_options(device, source, extra_paths, &[], OptimizationLevel::default(), &[])
     }
 
     /// Create a shader module with search paths and preprocessor defines.
     ///
     /// Use for shader variants like MSAA (`msaa`, `msaa8`, `msaa16`).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_slang_with_paths_and_defines(
         device: &Runtime,
         source: &str,
         extra_paths: &[&str],
         defines: &[(&str, &str)],
     ) -> Result<Self> {
-        Self::from_slang_with_options(device, source, extra_paths, defines, Default::default(), &[])
+        Self::from_slang_with_options(device, source, extra_paths, defines, OptimizationLevel::default(), &[])
     }
 
     /// Create a shader module with full control over compilation options.
@@ -211,6 +239,9 @@ impl ShaderModule {
     ///
     /// Use `OptimizationLevel::None` to disable compiler optimizations for
     /// shaders that hit driver bugs on software renderers (e.g. lavapipe).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_slang_with_options(
         device: &Runtime,
         source: &str,
@@ -238,6 +269,9 @@ impl ShaderModule {
     ///
     /// Use this when the types already exist in `source` or an imported shader library
     /// (for example after [`crate::ShaderLibrary::from_source_with_gpu_types`]).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn validate_existing_gpu_types(device: &Runtime, source: &str, gpu_types: &[GpuType<'_>]) -> Result<()> {
         let mut generated_checks = Vec::with_capacity(gpu_types.len());
         let mut names = std::collections::HashSet::with_capacity(gpu_types.len());
@@ -255,7 +289,7 @@ impl ShaderModule {
             .get_shader_search_paths()
             .context("Failed to prepare shader library paths")?;
         let all_paths: Vec<String> = library_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let path_refs: Vec<&str> = all_paths.iter().map(|s| s.as_str()).collect();
+        let path_refs: Vec<&str> = all_paths.iter().map(std::string::String::as_str).collect();
 
         let mut backend = device.inner.backend.lock_unpoisoned();
         let handle = backend.create_shader_with_checks(
@@ -263,13 +297,15 @@ impl ShaderModule {
             source,
             &path_refs,
             &[],
-            Default::default(),
+            OptimizationLevel::default(),
             generated_checks,
         )?;
         backend.destroy_shader(handle);
         Ok(())
     }
 
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_slang_with_gpu_types_and_options(
         device: &Runtime,
         source: &str,
@@ -322,7 +358,7 @@ impl ShaderModule {
         let all_paths: Vec<String> = library_paths
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
-            .chain(extra_paths.iter().map(|s| s.to_string()))
+            .chain(extra_paths.iter().map(std::string::ToString::to_string))
             .collect();
 
         let owned_defines: Vec<(String, String)> = defines
@@ -349,6 +385,9 @@ impl ShaderModule {
     /// Keys in `extra_defines` override matching keys. Source, search paths (including
     /// registered libraries), optimization level, and layout checks are reused. The
     /// original module is unchanged.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn variant(&self, extra_defines: &[(&str, &str)]) -> Result<Self> {
         Self::from_provenance(&self._device, &self.provenance, extra_defines)
     }
@@ -380,7 +419,7 @@ impl ShaderModule {
         layout_checks: Arc<[OwnedLayoutCheck]>,
     ) -> Result<Self> {
         let defines = with_device_defines(device, defines);
-        let path_refs: Vec<&str> = search_paths.iter().map(|s| s.as_str()).collect();
+        let path_refs: Vec<&str> = search_paths.iter().map(std::string::String::as_str).collect();
         let define_refs: Vec<(&str, &str)> = defines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
         let mut backend = device.inner.backend.lock_unpoisoned();

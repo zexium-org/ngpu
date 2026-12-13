@@ -69,6 +69,9 @@ pub struct AccelInstance<'a> {
 
 impl AccelerationStructure {
     /// Allocate an empty triangle BLAS sized for `max_triangles` (indexed or not).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn blas_triangles(device: &Runtime, max_triangles: u32, max_vertices: u32, vertex_stride: u32) -> Result<Self> {
         anyhow::ensure!(
             device.capabilities().ray_query || device.capabilities().ray_tracing_pipelines,
@@ -110,6 +113,9 @@ impl AccelerationStructure {
     }
 
     /// Allocate an empty TLAS that can hold up to `max_instances` BLAS instances.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
         anyhow::ensure!(
             device.capabilities().ray_query || device.capabilities().ray_tracing_pipelines,
@@ -150,7 +156,7 @@ impl AccelerationStructure {
     }
 
     pub(crate) fn resource_index(&self, access: ResourceAccess) -> Option<u32> {
-        self.handle(access).map(|h| h.index())
+        self.handle(access).map(super::types::ResourceHandle::index)
     }
 
     pub(crate) fn mark_gpu_built(&self) {

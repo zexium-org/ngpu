@@ -141,7 +141,7 @@ pub(super) fn create(
             .device
             .map_memory(sbt_memory, 0, sbt_size, vk::MemoryMapFlags::empty())
             .context("map RT SBT")?;
-        let bytes = std::slice::from_raw_parts_mut(ptr as *mut u8, sbt_size as usize);
+        let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), sbt_size as usize);
         bytes.fill(0);
         bytes
             .span_mut(..handle_size)?
@@ -262,4 +262,4 @@ pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: vk::CommandBuffer)
 }
 
 /// Used only to keep `VulkanState` in the module graph for destroy-on-idle helpers.
-pub(super) fn _mark_state(_: &VulkanState) {}
+pub(super) const fn _mark_state(_: &VulkanState) {}

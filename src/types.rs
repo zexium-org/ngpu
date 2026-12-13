@@ -236,7 +236,7 @@ pub enum BufferKind {
     /// Structured-buffer views use the buffer's recorded **element stride** (from
     /// [`crate::api::Device::create_buffer`]).
     ///
-    /// Maps to storage buffers (StructuredBuffer, `RWStructuredBuffer` in shaders).
+    /// Maps to storage buffers (`StructuredBuffer`, `RWStructuredBuffer` in shaders).
     #[default]
     Scattered,
     /// All threads read the same address. Hardware can broadcast a single

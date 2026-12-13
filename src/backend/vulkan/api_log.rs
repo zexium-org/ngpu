@@ -1,7 +1,7 @@
 //! Vulkan native-API call trace via `VK_LAYER_LUNARG_api_dump`.
 //!
 //! Enabled by setting `NGPU_API_LOG=<path.json>` (JSON output only for now).
-//! The LunarG `api_dump` layer intercepts every Vulkan call and writes structured
+//! The `LunarG` `api_dump` layer intercepts every Vulkan call and writes structured
 //! JSON to the given path — no manual `vk*` hooks in Ngpu.
 //!
 //! Must be configured before `vkCreateInstance` (called from `VulkanBackend::with_validation`).

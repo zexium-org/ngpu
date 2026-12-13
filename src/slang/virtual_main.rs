@@ -41,6 +41,7 @@
 use crate::checked::{CheckedAt, CheckedSpan};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::ops::Range;
 
 /// Launch words a dispatch carries after the three frame-table routing words.
@@ -75,6 +76,7 @@ fn specialization_macro_stem(entry: &str) -> String {
 /// For `Scattered<T>` / `BufRO<T>` → `Some("T")`, for `ByteAddress` →
 /// `None`, for broadcasts → `Some(struct_name)`, for textures/samplers/SVs
 /// → `None`.  Fragment entries take precedence, matching [`extract_push_constant_categories`].
+#[must_use]
 pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
     let entries = find_all_entries(source);
     if entries.is_empty() {
@@ -172,6 +174,7 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
 /// when the slot's type is unambiguous, or `None` when the source has no
 /// `[ngpu_*]` annotations.  Multiple entry points (vertex + fragment) are
 /// merged: fragment takes precedence for shared slots.
+#[must_use]
 pub fn extract_push_constant_categories(source: &str) -> Vec<Option<crate::types::ResourceCategory>> {
     use crate::types::ResourceCategory;
 
@@ -363,11 +366,13 @@ pub(crate) fn extract_push_constant_slot_kinds(source: &str) -> Vec<Option<crate
 /// points into a standard Slang source with generated `[shader(...)]` wrappers.
 ///
 /// If no `[ngpu_*]` attributes are present, the source is returned unchanged.
+#[must_use]
 pub fn transform_virtual_main(source: &str) -> String {
     transform_virtual_main_with_remaps(source, None)
 }
 
 /// [`transform_virtual_main`] with per-stage local-name → pipeline-slot remaps.
+#[must_use]
 pub fn transform_virtual_main_with_remaps(
     source: &str,
     remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
@@ -454,7 +459,7 @@ impl WgpuComputeLayout {
     /// Number of `BindResourcesRaw.indices` words a dispatch of this layout consumes.
     #[must_use]
     pub fn registry_index_count(&self) -> Option<usize> {
-        self.resources.as_ref().map(|resources| resources.len())
+        self.resources.as_ref().map(std::vec::Vec::len)
     }
 
     /// Per-slot [`crate::types::ResourceAccess`] matching this layout (`BufRO` is Read).
@@ -471,6 +476,9 @@ impl WgpuComputeLayout {
 ///
 /// `#ifdef` parameter blocks are resolved against `defines` (must match the
 /// defines passed to Slang for this shader variant, e.g. `msaa` / `msaa8`).
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn extract_webgpu_compute_layout(source: &str, defines: &[(&str, &str)]) -> Result<WgpuComputeLayout, String> {
     let entries = find_all_entries(source);
     if entries.is_empty() {
@@ -540,11 +548,17 @@ pub fn extract_webgpu_compute_layout(source: &str, defines: &[(&str, &str)]) -> 
 ///
 /// Bindings are assigned in vertex-then-fragment author order (same as the
 /// graphics lowering). Shaders without those attributes use [`WgpuComputeLayout::inferred_storage`].
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn extract_webgpu_graphics_layout(source: &str) -> Result<WgpuComputeLayout, String> {
     extract_webgpu_graphics_layout_with_remaps(source, None)
 }
 
 /// Like [`extract_webgpu_graphics_layout`], placing resources at pipeline-contract slots.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn extract_webgpu_graphics_layout_with_remaps(
     source: &str,
     remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
@@ -628,6 +642,9 @@ pub fn extract_webgpu_graphics_layout_with_remaps(
 }
 
 /// Logical `DirectSpatial<T>` element types in author order for WebGPU storage specialization.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn webgpu_direct_spatial_texels(source: &str, defines: &[(&str, &str)]) -> Result<Vec<String>, String> {
     let entries = find_all_entries(source);
     let mut texels = Vec::new();
@@ -654,6 +671,9 @@ pub fn webgpu_direct_spatial_texels(source: &str, defines: &[(&str, &str)]) -> R
 /// renamed user function. Single-word scalars (`uint`/`float`/`int`/`bool`) are
 /// packed into a trailing `ConstantBuffer` of eight `uint` words, filled from
 /// `BindResourcesRaw.user`.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &str)]) -> Result<String, String> {
     let entries = find_all_entries(source);
     if entries.is_empty() {
@@ -706,11 +726,11 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
                     resource_decls.push_str(&resource_decl(&param, binding, &global)?);
                     resource_decls.push('\n');
                     if matches!(param.kind, ParamKind::Broadcast) {
-                        body.push_str(&format!("    {} {} = {};\n", param.ty, param.name, global));
+                        let _ = writeln!(body, "    {} {} = {};", param.ty, param.name, global);
                         call_args.push(param.name.clone());
                     } else if param.ty.trim().starts_with("DirectSpatial<") {
                         let ty = param.ty.trim();
-                        body.push_str(&format!("    {ty} {} = {ty}({});\n", param.name, global));
+                        let _ = writeln!(body, "    {ty} {} = {ty}({});", param.name, global);
                         call_args.push(param.name.clone());
                     } else {
                         call_args.push(global);
@@ -720,7 +740,7 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
                 ParamKind::SystemValue(sv) => {
                     let arg = format!("_sv{sv_index}");
                     signature.push(format!("{} {} : {}", sv.primitive(), arg, sv.semantic()));
-                    body.push_str(&format!("    {} {} = {}({});\n", param.ty, param.name, param.ty, arg));
+                    let _ = writeln!(body, "    {} {} = {}({});", param.ty, param.name, param.ty, arg);
                     call_args.push(param.name.clone());
                     sv_index += 1;
                 }
@@ -728,7 +748,7 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
                     let macro_name = scalar_specialization_macro(&entry.fn_name, user);
                     scalar_macros.push((macro_name.clone(), format!("_ngpu_wgpu_user._uw{user}")));
                     let init = hlsl_scalar_from_uint_word(&param.ty, &macro_name)?;
-                    body.push_str(&format!("    {} {} = {};\n", param.ty, param.name, init));
+                    let _ = writeln!(body, "    {} {} = {};", param.ty, param.name, init);
                     call_args.push(param.name.clone());
                     user += 1;
                     if user > 8 {
@@ -761,15 +781,16 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
             ));
         }
         for (macro_name, default_expr) in &scalar_macros {
-            generated.push_str(&format!(
-                "#ifndef {macro_name}\n#define {macro_name} {default_expr}\n#endif\n"
-            ));
+            let _ = writeln!(
+                generated,
+                "#ifndef {macro_name}\n#define {macro_name} {default_expr}\n#endif"
+            );
         }
 
         generated.push_str(entry.stage.shader_attr());
         generated.push('\n');
         if let Some((x, y, z)) = entry.numthreads {
-            generated.push_str(&format!("[numthreads({x}, {y}, {z})]\n"));
+            let _ = writeln!(generated, "[numthreads({x}, {y}, {z})]");
         }
         generated.push_str(&format!(
             "{} {}({}) {{\n{}",
@@ -780,9 +801,9 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
         ));
         let user_fn = format!("_ngpu_user_{}", entry.fn_name);
         if entry.return_type == "void" {
-            generated.push_str(&format!("    {user_fn}({});\n", call_args.join(", ")));
+            let _ = writeln!(generated, "    {user_fn}({});", call_args.join(", "));
         } else {
-            generated.push_str(&format!("    return {user_fn}({});\n", call_args.join(", ")));
+            let _ = writeln!(generated, "    return {user_fn}({});", call_args.join(", "));
         }
         generated.push_str("}\n\n");
     }
@@ -805,11 +826,17 @@ pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &st
 ///
 /// `Scattered<T>` is lowered as read-only `BufRO<T>` so WGSL uses `storage, read`
 /// (portable WebGPU; no `VERTEX_WRITABLE_STORAGE`).
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn transform_virtual_main_webgpu_graphics(source: &str) -> Result<String, String> {
     transform_virtual_main_webgpu_graphics_with_remaps(source, None)
 }
 
 /// Like [`transform_virtual_main_webgpu_graphics`], assigning `register(tN)` from pipeline slots.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn transform_virtual_main_webgpu_graphics_with_remaps(
     source: &str,
     remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
@@ -884,11 +911,11 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
                         generated.push('\n');
                     }
                     if matches!(param.kind, ParamKind::Broadcast) {
-                        body.push_str(&format!("    {} {} = {};\n", param.ty, param.name, global));
+                        let _ = writeln!(body, "    {} {} = {};", param.ty, param.name, global);
                         call_args.push(param.name.clone());
                     } else if param.ty.trim().starts_with("DirectSpatial<") {
                         let ty = param.ty.trim();
-                        body.push_str(&format!("    {ty} {} = {ty}({});\n", param.name, global));
+                        let _ = writeln!(body, "    {ty} {} = {ty}({});", param.name, global);
                         call_args.push(param.name.clone());
                     } else {
                         call_args.push(global);
@@ -902,14 +929,14 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
                 ParamKind::SystemValue(sv) => {
                     let arg = format!("_sv{sv_index}");
                     signature.push(format!("{} {} : {}", sv.primitive(), arg, sv.semantic()));
-                    body.push_str(&format!("    {} {} = {}({});\n", param.ty, param.name, param.ty, arg));
+                    let _ = writeln!(body, "    {} {} = {}({});", param.ty, param.name, param.ty, arg);
                     call_args.push(param.name.clone());
                     sv_index += 1;
                 }
                 ParamKind::Scalar => {
                     let word = format!("_ngpu_wgpu_user._uw{user}");
                     let init = hlsl_scalar_from_uint_word(&param.ty, &word)?;
-                    body.push_str(&format!("    {} {} = {};\n", param.ty, param.name, init));
+                    let _ = writeln!(body, "    {} {} = {};", param.ty, param.name, init);
                     call_args.push(param.name.clone());
                     user += 1;
                     if user > 8 {
@@ -926,8 +953,7 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
         let semantic_suffix = entry
             .return_semantic
             .as_ref()
-            .map(|semantic| format!(" : {semantic}"))
-            .unwrap_or_default();
+            .map_or_default(|semantic| format!(" : {semantic}"));
         wrappers.push_str(entry.stage.shader_attr());
         wrappers.push('\n');
         wrappers.push_str(&format!(
@@ -939,9 +965,9 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
         ));
         let user_fn = format!("_ngpu_user_{}", entry.fn_name);
         if entry.return_type == "void" {
-            wrappers.push_str(&format!("    {user_fn}({});\n", call_args.join(", ")));
+            let _ = writeln!(wrappers, "    {user_fn}({});", call_args.join(", "));
         } else {
-            wrappers.push_str(&format!("    return {user_fn}({});\n", call_args.join(", ")));
+            let _ = writeln!(wrappers, "    return {user_fn}({});", call_args.join(", "));
         }
         wrappers.push_str("}\n\n");
     }
@@ -1030,6 +1056,9 @@ pub enum CudaStorageTextureSpec {
 
 impl CudaStorageTextureSpec {
     /// Derive specialization from logical shader element type and bound texture format.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn from_element_and_format(element: &str, format: crate::types::TextureFormat) -> Result<Self, String> {
         use crate::types::TextureFormat;
         let element = element.trim();
@@ -1068,6 +1097,9 @@ impl CudaStorageTextureSpec {
 
 /// Build per-`DirectSpatial` specs for a launch layout given bound storage-texture formats
 /// in launch-layout order among `StorageTexture` slots only.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn derive_cuda_storage_texture_specs(
     layout: &[CudaLaunchArgKind],
     storage_formats: &[crate::types::TextureFormat],
@@ -1141,6 +1173,9 @@ fn resolve_cuda_params(params: &[ParamItem], defines: &[(&str, &str)]) -> Vec<Pa
 ///
 /// `#ifdef` parameter blocks are resolved against `defines` (must match the
 /// defines passed to Slang for this shader variant).
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn extract_cuda_compute_launch_layout(
     source: &str,
     defines: &[(&str, &str)],
@@ -1226,6 +1261,9 @@ fn hlsl_scalar_from_uint_word(ty: &str, word: &str) -> Result<String, String> {
 ///
 /// `#ifdef` parameter blocks are resolved against `defines` so MSAA fine variants
 /// get a concrete CUDA launch signature matching the Slang preprocessor view.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn transform_virtual_main_cuda_compute(source: &str, defines: &[(&str, &str)]) -> Result<String, String> {
     transform_virtual_main_cuda_compute_specialized(source, defines, &[])
 }
@@ -1234,6 +1272,9 @@ pub fn transform_virtual_main_cuda_compute(source: &str, defines: &[(&str, &str)
 ///
 /// `storage_specs` is indexed in author order among `DirectSpatial<*>` parameters for each
 /// entry. An empty slice means identity (size-matched raw surfaces) for every slot.
+///
+/// # Errors
+/// Returns an error if the operation fails.
 pub fn transform_virtual_main_cuda_compute_specialized(
     source: &str,
     defines: &[(&str, &str)],
@@ -1291,7 +1332,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                         // CUDA/NVRTC has no RWByteAddressBuffer.Store; bind as
                         // Scattered<uint> and wrap into ByteAddressView.
                         signature.push(format!("uniform Scattered<uint> {global}"));
-                        body.push_str(&format!("    ByteAddress {} = ByteAddress({});\n", param.name, global));
+                        let _ = writeln!(body, "    ByteAddress {} = ByteAddress({});", param.name, global);
                         call_args.push(param.name.clone());
                     } else if ty.starts_with("DirectSpatial<") {
                         let spec = if storage_specs.is_empty() {
@@ -1312,10 +1353,11 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                             CudaStorageTextureSpec::Identity => {
                                 // Bind the raw UAV and wrap into DirectSpatial<T>.
                                 signature.push(format!("uniform RWTexture2D<{logical_elem}> {global}"));
-                                body.push_str(&format!(
+                                let _ = write!(
+                                    body,
                                     "    DirectSpatial<{logical_elem}> {} = DirectSpatial<{logical_elem}>({});\n",
                                     param.name, global
-                                ));
+                                );
                                 call_args.push(param.name.clone());
                             }
                             CudaStorageTextureSpec::Float4Rgba8Unorm => {
@@ -1326,10 +1368,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                                 }
                                 let wrapped_ty = "DirectSpatial<float4, uint8_t4>";
                                 signature.push(format!("uniform RWTexture2D<uint8_t4> {global}"));
-                                body.push_str(&format!(
-                                    "    {wrapped_ty} {} = {wrapped_ty}({});\n",
-                                    param.name, global
-                                ));
+                                let _ = write!(body, "    {wrapped_ty} {} = {wrapped_ty}({});\n", param.name, global);
                                 call_args.push(param.name.clone());
                                 user_param_rewrites.push((user_fn.clone(), param.name.clone(), wrapped_ty.to_string()));
                             }
@@ -1343,7 +1382,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                         let param_ty = resource_param_ty(&param)?;
                         signature.push(format!("uniform {param_ty} {global}"));
                         if matches!(param.kind, ParamKind::Broadcast) {
-                            body.push_str(&format!("    {} {} = {}[0];\n", param.ty, param.name, global));
+                            let _ = writeln!(body, "    {} {} = {}[0];", param.ty, param.name, global);
                             call_args.push(param.name.clone());
                         } else {
                             call_args.push(global);
@@ -1354,7 +1393,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                 ParamKind::SystemValue(sv) => {
                     let arg = format!("_sv{sv_index}");
                     signature.push(format!("{} {} : {}", sv.primitive(), arg, sv.semantic()));
-                    body.push_str(&format!("    {} {} = {}({});\n", param.ty, param.name, param.ty, arg));
+                    let _ = writeln!(body, "    {} {} = {}({});", param.ty, param.name, param.ty, arg);
                     call_args.push(param.name.clone());
                     sv_index += 1;
                 }
@@ -1366,7 +1405,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
                     // The kernel argument stays in the signature even when the value is baked,
                     // so the launch layout is unchanged and unbaked slots keep their positions.
                     signature.push(format!("uniform uint {word}"));
-                    body.push_str(&format!("    {} {} = {};\n", param.ty, param.name, init));
+                    let _ = writeln!(body, "    {} {} = {};", param.ty, param.name, init);
                     call_args.push(param.name.clone());
                     user += 1;
                 }
@@ -1392,14 +1431,15 @@ pub fn transform_virtual_main_cuda_compute_specialized(
             for k in 0..TENSOR_LAUNCH_WORDS {
                 let word = format!("_ngpu_cuda_launch_{k}");
                 signature.push(format!("uniform uint {word}"));
-                body.push_str(&format!("    {} = {word};\n", launch_word_static(k)));
+                let _ = writeln!(body, "    {} = {word};", launch_word_static(k));
             }
         }
 
         for (macro_name, default_expr) in &scalar_macros {
-            generated.push_str(&format!(
-                "#ifndef {macro_name}\n#define {macro_name} {default_expr}\n#endif\n"
-            ));
+            let _ = writeln!(
+                generated,
+                "#ifndef {macro_name}\n#define {macro_name} {default_expr}\n#endif"
+            );
         }
         if launch_words {
             generated.push_str(&launch_word_prelude());
@@ -1407,7 +1447,7 @@ pub fn transform_virtual_main_cuda_compute_specialized(
         generated.push_str(entry.stage.shader_attr());
         generated.push('\n');
         if let Some((x, y, z)) = entry.numthreads {
-            generated.push_str(&format!("[numthreads({x}, {y}, {z})]\n"));
+            let _ = writeln!(generated, "[numthreads({x}, {y}, {z})]");
         }
         generated.push_str(&format!(
             "{} {}({}) {{\n{}",
@@ -1417,9 +1457,9 @@ pub fn transform_virtual_main_cuda_compute_specialized(
             body
         ));
         if entry.return_type == "void" {
-            generated.push_str(&format!("    {user_fn}({});\n", call_args.join(", ")));
+            let _ = writeln!(generated, "    {user_fn}({});", call_args.join(", "));
         } else {
-            generated.push_str(&format!("    return {user_fn}({});\n", call_args.join(", ")));
+            let _ = writeln!(generated, "    return {user_fn}({});", call_args.join(", "));
         }
         generated.push_str("}\n\n");
     }
@@ -1559,8 +1599,7 @@ fn find_enclosing_function_span(source: &str, pos: usize) -> Option<(usize, usiz
             let line_end = source
                 .get(line_start..)?
                 .find('\n')
-                .map(|n| line_start + n)
-                .unwrap_or(source.len());
+                .map_or(source.len(), |n| line_start + n);
             let line = source.get(line_start..line_end)?.trim_start();
             if line.starts_with("//") || line.starts_with('#') || line.is_empty() {
                 i -= 1;
@@ -1651,6 +1690,7 @@ fn fn_param_list_contains_offset(source: &str, fn_start: usize, offset: usize) -
 ///
 /// Callers that feed Slang directly (disk cache keys, `add_translation_unit_source_string`) should
 /// use this so the hashed text matches the compiled text.
+#[must_use]
 pub fn effective_slang_source_for_compile(source: &str) -> Cow<'_, str> {
     let has_compute = source.contains("[ngpu_compute]");
     #[cfg(feature = "graphics")]
@@ -1671,6 +1711,7 @@ pub fn effective_slang_source_for_compile(source: &str) -> Cow<'_, str> {
 }
 
 /// Like [`effective_slang_source_for_compile`], applying per-stage slot remaps.
+#[must_use]
 pub fn effective_slang_source_for_compile_with_remaps<'a>(
     source: &'a str,
     remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
@@ -2293,28 +2334,28 @@ fn resource_init_expr(ty: &str, slot_var: &str) -> String {
     }
 
     if let Some(t) = inner(ty, "Scattered<") {
-        return format!("ngpu_scattered<{}>({})", t, slot_var);
+        return format!("ngpu_scattered<{t}>({slot_var})");
     }
     if let Some(t) = inner(ty, "BufRO<") {
-        return format!("ngpu_buf_ro<{}>({})", t, slot_var);
+        return format!("ngpu_buf_ro<{t}>({slot_var})");
     }
     if let Some(t) = inner(ty, "Interpolated<") {
-        return format!("ngpu_interpolated<{}>({})", t, slot_var);
+        return format!("ngpu_interpolated<{t}>({slot_var})");
     }
     if let Some(t) = inner(ty, "DirectSpatial<") {
-        return format!("ngpu_direct_spatial<{}>({})", t, slot_var);
+        return format!("ngpu_direct_spatial<{t}>({slot_var})");
     }
     if ty == "ByteAddress" {
-        return format!("ngpu_byte_address({})", slot_var);
+        return format!("ngpu_byte_address({slot_var})");
     }
     if ty == "Filter" {
-        return format!("ngpu_filter({})", slot_var);
+        return format!("ngpu_filter({slot_var})");
     }
     if ty == "Accel" {
-        return format!("ngpu_accel({})", slot_var);
+        return format!("ngpu_accel({slot_var})");
     }
     // Unrecognised resource type: fall back to calling __init(slot).
-    format!("{}({})", ty, slot_var)
+    format!("{ty}({slot_var})")
 }
 
 /// Post-pass: reclassify `PassThrough` parameters as `Broadcast` based on stage.
@@ -2495,7 +2536,7 @@ struct WrapperBuilder {
 }
 
 impl WrapperBuilder {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             sig: String::new(),
             body: String::new(),
@@ -2551,7 +2592,7 @@ impl WrapperBuilder {
             ParamKind::Resource => {
                 let k = self.bindless_slot(&param.name, *bindless_idx);
                 *bindless_idx += 1;
-                let extract = format!("ngpu_frame_table_index(_rs0, {}u, _rs1, _rs2)", k);
+                let extract = format!("ngpu_frame_table_index(_rs0, {k}u, _rs1, _rs2)");
                 let init_expr = resource_init_expr(&param.ty, &extract);
                 self.push_body_stmt(&format!("    {} {} = {};", param.ty, param.name, init_expr));
                 self.push_call(&param.name);
@@ -2571,7 +2612,7 @@ impl WrapperBuilder {
             ParamKind::Broadcast => {
                 let k = self.bindless_slot(&param.name, *bindless_idx);
                 *bindless_idx += 1;
-                let extract = format!("ngpu_frame_table_index(_rs0, {}u, _rs1, _rs2)", k);
+                let extract = format!("ngpu_frame_table_index(_rs0, {k}u, _rs1, _rs2)");
                 self.push_body_stmt(&format!(
                     "    {} {} = ngpu_broadcast<{}>({});",
                     param.ty, param.name, param.ty, extract
@@ -2647,7 +2688,7 @@ impl WrapperBuilder {
         let mut t_user = start_user;
         let mut t_sv = start_sv;
         let mut t_pt = start_pt;
-        let mut then_b = WrapperBuilder::new();
+        let mut then_b = Self::new();
         then_b.payload_inout = self.payload_inout;
         then_b.slot_remap = self.slot_remap.clone();
         for p in then_params {
@@ -2659,7 +2700,7 @@ impl WrapperBuilder {
         let mut e_user = start_user;
         let mut e_sv = start_sv;
         let mut e_pt = start_pt;
-        let mut else_b = WrapperBuilder::new();
+        let mut else_b = Self::new();
         else_b.payload_inout = self.payload_inout;
         else_b.slot_remap = self.slot_remap.clone();
         for p in else_params {
@@ -2680,22 +2721,24 @@ impl WrapperBuilder {
         let then_sig_trail = if then_b.sig.is_empty() { "" } else { "," };
         let else_sig_trail = if else_b.sig.is_empty() { "" } else { "," };
         if else_b.sig.is_empty() {
-            self.sig.push_str(&format!(
+            let _ = write!(
+                self.sig,
                 "\n#ifdef {}\n    {}{}\n#endif\n",
                 cond, then_b.sig, then_sig_trail
-            ));
+            );
         } else {
-            self.sig.push_str(&format!(
+            let _ = write!(
+                self.sig,
                 "\n#ifdef {}\n    {}{}\n#else\n    {}{}\n#endif\n",
                 cond, then_b.sig, then_sig_trail, else_b.sig, else_sig_trail
-            ));
+            );
         }
         // The trailing comma inside the block replaces the separator for the next param.
         self.sig_sep = false;
 
         // --- Conditional body block ---
         if !then_b.body.is_empty() || !else_b.body.is_empty() {
-            self.body.push_str(&format!("#ifdef {}\n", cond));
+            self.body.push_str(&format!("#ifdef {cond}\n"));
             self.body.push_str(&then_b.body);
             if !else_b.body.is_empty() {
                 self.body.push_str("#else\n");
@@ -2711,15 +2754,17 @@ impl WrapperBuilder {
         let then_call_trail = if then_b.call.is_empty() { "" } else { "," };
         let else_call_trail = if else_b.call.is_empty() { "" } else { "," };
         if else_b.call.is_empty() {
-            self.call.push_str(&format!(
+            let _ = write!(
+                self.call,
                 "\n#ifdef {}\n    {}{}\n#endif\n",
                 cond, then_b.call, then_call_trail
-            ));
+            );
         } else {
-            self.call.push_str(&format!(
+            let _ = write!(
+                self.call,
                 "\n#ifdef {}\n    {}{}\n#else\n    {}{}\n#endif\n",
                 cond, then_b.call, then_call_trail, else_b.call, else_call_trail
-            ));
+            );
         }
         self.call_sep = false;
     }
@@ -2735,10 +2780,10 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
 
     // Transfer [numthreads] for compute / mesh / amplification.
     if let Some((x, y, z)) = entry.numthreads {
-        out.push_str(&format!("[numthreads({}, {}, {})]\n", x, y, z));
+        out.push_str(&format!("[numthreads({x}, {y}, {z})]\n"));
     }
     if let Some(ref topo) = entry.outputtopology {
-        out.push_str(&format!("[outputtopology(\"{topo}\")]\n"));
+        let _ = writeln!(out, "[outputtopology(\"{topo}\")]");
     }
 
     let user_fn_name = ngpu_callee_name(entry);
@@ -2757,7 +2802,7 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     // per-context frame-table slots (_rs1/_rs2 = _reserved[1]/_reserved[2]) so
     // that push constant offsets are fixed regardless of how many params are used.
     for i in 0..8u32 {
-        wb.push_sig(&format!("uniform uint _uw{}", i));
+        wb.push_sig(&format!("uniform uint _uw{i}"));
     }
     wb.push_sig("uniform uint _rs0");
     wb.push_sig("uniform uint _rs1");
@@ -2798,15 +2843,12 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
 
     // --- Function signature ---
     let ret_sem = if let Some(ref sem) = entry.return_semantic {
-        format!(" : {}", sem)
+        format!(" : {sem}")
     } else {
         String::new()
     };
 
-    out.push_str(&format!(
-        "{} {}({}){}",
-        entry.return_type, entry.fn_name, wb.sig, ret_sem
-    ));
+    let _ = write!(out, "{} {}({}){}", entry.return_type, entry.fn_name, wb.sig, ret_sem);
     out.push_str(" {\n");
 
     // --- Body init statements ---
@@ -2815,9 +2857,9 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     // --- Call to user function ---
     let is_void = entry.return_type == "void";
     if is_void {
-        out.push_str(&format!("    {}({});\n", user_fn_name, wb.call));
+        let _ = writeln!(out, "    {}({});", user_fn_name, wb.call);
     } else {
-        out.push_str(&format!("    return {}({});\n", user_fn_name, wb.call));
+        let _ = writeln!(out, "    return {}({});", user_fn_name, wb.call);
     }
 
     out.push('}');
@@ -2828,9 +2870,7 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     let mut prelude = String::new();
     for slot in &wb.scalar_slots {
         let macro_name = scalar_specialization_macro(&entry.fn_name, *slot);
-        prelude.push_str(&format!(
-            "#ifndef {macro_name}\n#define {macro_name} _uw{slot}\n#endif\n"
-        ));
+        let _ = writeln!(prelude, "#ifndef {macro_name}\n#define {macro_name} _uw{slot}\n#endif");
     }
     if launch_words {
         prelude.push_str(&launch_word_prelude());
@@ -2862,8 +2902,8 @@ fn launch_word_prelude() -> String {
     let mut out = String::from("#ifndef _NGPU_TENSOR_LAUNCH_WORDS\n#define _NGPU_TENSOR_LAUNCH_WORDS\n");
     for k in 0..TENSOR_LAUNCH_WORDS {
         let name = launch_word_static(k);
-        out.push_str(&format!("static uint {name};\n"));
-        out.push_str(&format!("#define {} {name}\n", tensor_offset_macro(k as u32)));
+        let _ = writeln!(out, "static uint {name};");
+        let _ = writeln!(out, "#define {} {name}", tensor_offset_macro(k as u32));
     }
     out.push_str("#endif\n");
     out
@@ -2876,6 +2916,7 @@ fn launch_word_prelude() -> String {
 /// literal bakes the value into the compiled program, letting the shader compiler
 /// constant-fold and dead-strip the paths that value selects. The macro is scoped to the
 /// entry point so that sources with several entries specialize independently.
+#[must_use]
 pub fn scalar_specialization_macro(entry_fn_name: &str, slot: u32) -> String {
     format!("_NGPU_SPEC_{}_UW{slot}", specialization_macro_stem(entry_fn_name))
 }
@@ -2885,6 +2926,7 @@ pub fn scalar_specialization_macro(entry_fn_name: &str, slot: u32) -> String {
 /// Callers that want to define [`scalar_specialization_macro`] for a compute pipeline need
 /// the entry the macro is scoped to; with zero or several compute entries there is no
 /// single answer and the caller should not specialize.
+#[must_use]
 pub fn single_compute_entry_name(source: &str) -> Option<String> {
     let mut compute = find_all_entries(source)
         .into_iter()
@@ -3000,7 +3042,7 @@ fn rewrite_graphics_scattered_as_bufro(source: &mut String, entries: &[&EntryDef
 }
 
 /// Advance `pos` past any whitespace in `source`, stopping before non-whitespace.
-pub(crate) fn skip_whitespace_in_source(source: &str, pos: usize) -> usize {
+pub(crate) const fn skip_whitespace_in_source(source: &str, pos: usize) -> usize {
     let bytes = source.as_bytes();
     let mut p = pos;
     while p < bytes.len() && (bytes[p] == b' ' || bytes[p] == b'\t' || bytes[p] == b'\n' || bytes[p] == b'\r') {
@@ -3022,14 +3064,14 @@ pub(crate) fn find_substr(source: &str, from: usize, needle: &str) -> Option<usi
 /// Return true if position `pos` in `source` is inside a `//` line comment.
 pub(crate) fn is_in_line_comment(source: &str, pos: usize) -> bool {
     // Find the start of the line.
-    let line_start = source[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_start = source[..pos].rfind('\n').map_or(0, |i| i + 1);
     let line = &source[line_start..pos];
     // Check if `//` appears before pos on the same line, outside strings.
     line.contains("//")
 }
 
 /// Skip whitespace and `//` line comments in `source` starting at `pos`.
-pub(crate) fn skip_whitespace_and_comments(source: &str, mut pos: usize) -> usize {
+pub(crate) const fn skip_whitespace_and_comments(source: &str, mut pos: usize) -> usize {
     let bytes = source.as_bytes();
     loop {
         // Skip whitespace.
@@ -3135,7 +3177,7 @@ pub(crate) fn find_attr_group_start(source: &str, attr_start: usize) -> usize {
 }
 
 /// Walk backward from `pos` past whitespace. Returns new position.
-fn skip_backward_whitespace(source: &str, pos: usize) -> usize {
+const fn skip_backward_whitespace(source: &str, pos: usize) -> usize {
     let bytes = source.as_bytes();
     let mut p = pos;
     while p > 0 {

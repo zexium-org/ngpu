@@ -91,9 +91,7 @@ fn vulkan_instance_validation_enabled(validation: crate::Validation) -> bool {
     if validation.gpu_api {
         return true;
     }
-    std::env::var("VK_INSTANCE_LAYERS")
-        .map(|layers| layers.contains("VK_LAYER_KHRONOS_validation"))
-        .unwrap_or(false)
+    std::env::var("VK_INSTANCE_LAYERS").is_ok_and(|layers| layers.contains("VK_LAYER_KHRONOS_validation"))
 }
 
 fn layer_spec_version(entry: &ash::Entry, layer_name: &[u8]) -> Option<u32> {
@@ -590,7 +588,7 @@ impl GpuBackend for VulkanBackend {
             .get(&device_handle)
             .context("Invalid device handle")?;
         ld.synchronized_device_wait_idle()
-            .map_err(|e| anyhow::anyhow!("device_wait_idle: {:?}", e))?;
+            .map_err(|e| anyhow::anyhow!("device_wait_idle: {e:?}"))?;
         self.with_validation_errors(Ok(()))
     }
 
@@ -1375,8 +1373,7 @@ impl GpuBackend for VulkanBackend {
                 .entries
                 .get(&compute_shader)
                 .and_then(|s| s.reflection.as_ref())
-                .map(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
-                .unwrap_or_default()
+                .map_or_default(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
         };
 
         let shader_debug_name = debug_name
@@ -1417,8 +1414,7 @@ impl GpuBackend for VulkanBackend {
                 .entries
                 .get(&desc.raygen)
                 .and_then(|s| s.reflection.as_ref())
-                .map(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
-                .unwrap_or_default()
+                .map_or_default(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
         };
         let shader_debug_name = debug_name
             .map(str::to_owned)
@@ -1594,8 +1590,7 @@ impl GpuBackend for VulkanBackend {
         self.state
             .devices
             .get(&device_handle)
-            .map(|ld| ld.compute_queues.len() as u32)
-            .unwrap_or(0)
+            .map_or(0, |ld| ld.compute_queues.len() as u32)
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {
@@ -1603,16 +1598,14 @@ impl GpuBackend for VulkanBackend {
             .contexts
             .read_unpoisoned()
             .get(&ctx)
-            .map(|sc| sc.lock_unpoisoned().deletion_queue.len())
-            .unwrap_or(0)
+            .map_or(0, |sc| sc.lock_unpoisoned().deletion_queue.len())
     }
 
     fn device_deferred_deletion_pending_count(&self, device: DeviceHandle) -> usize {
         self.state
             .devices
             .get(&device)
-            .map(|ld| ld.deletion_queue.lock_unpoisoned().pending_len())
-            .unwrap_or(0)
+            .map_or(0, |ld| ld.deletion_queue.lock_unpoisoned().pending_len())
     }
 }
 
@@ -1633,7 +1626,7 @@ impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
             if e == vk::Result::ERROR_DEVICE_LOST {
                 self.device_lost.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            anyhow::bail!("wait_semaphores: {:?}", e);
+            anyhow::bail!("wait_semaphores: {e:?}");
         }
         Ok(())
     }
@@ -1643,7 +1636,7 @@ impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
         let wait = vk::SemaphoreWaitInfo::default()
             .semaphores(std::slice::from_ref(&self.semaphore))
             .values(std::slice::from_ref(&self.value));
-        let wait_ns = (timeout_ms as u64).saturating_mul(1_000_000);
+        let wait_ns = u64::from(timeout_ms).saturating_mul(1_000_000);
         match unsafe { self.device.wait_semaphores(&wait, wait_ns) } {
             Ok(()) => Ok(true),
             Err(vk::Result::TIMEOUT) => Ok(false),
@@ -1651,7 +1644,7 @@ impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
                 if e == vk::Result::ERROR_DEVICE_LOST {
                     self.device_lost.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                Err(anyhow::anyhow!("wait_semaphores: {:?}", e))
+                Err(anyhow::anyhow!("wait_semaphores: {e:?}"))
             }
         }
     }

@@ -30,7 +30,7 @@ pub(super) fn create(
         .anisotropy_enable(desc.max_anisotropy > 1.0)
         .max_anisotropy(desc.max_anisotropy)
         .compare_enable(desc.compare.is_some())
-        .compare_op(desc.compare.map(compare_to_vk).unwrap_or(vk::CompareOp::ALWAYS))
+        .compare_op(desc.compare.map_or(vk::CompareOp::ALWAYS, compare_to_vk))
         .min_lod(desc.lod_min_clamp)
         .max_lod(desc.lod_max_clamp)
         .border_color(vk::BorderColor::FLOAT_TRANSPARENT_BLACK)

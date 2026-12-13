@@ -86,6 +86,9 @@ pub struct Instance {
 
 impl Instance {
     /// Create a new Ngpu instance, validating as [`Validation::from_env`] requests.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new() -> Result<Self> {
         Self::with_validation(Validation::from_env())
     }
@@ -94,6 +97,9 @@ impl Instance {
     ///
     /// Some API-level switches are process-wide by nature: Metal reads
     /// `MTL_SHADER_VALIDATION` once, before its first device exists.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn with_validation(validation: Validation) -> Result<Self> {
         let backend = backend::create_shared_backend(validation)?;
         let backend_type = backend.lock_unpoisoned().backend_type();
@@ -130,6 +136,9 @@ impl Instance {
     }
 
     /// Request an adapter matching the given options (wgpu-style).
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn request_adapter(&self, opts: &RequestAdapterOptions) -> Result<Adapter> {
         #[cfg(all(feature = "dx12", target_os = "windows"))]
         {
@@ -280,6 +289,9 @@ impl Adapter {
     }
 
     /// Create a logical [`Runtime`] on this adapter.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn request_runtime(&self, desc: &RuntimeDescriptor) -> Result<Runtime> {
         let compute_partition_split =
             resolve_compute_partition_split(self.inner.caps.compute_partition_split, desc.compute_partition_split);
@@ -665,7 +677,7 @@ impl ShaderLibraryRegistry {
     }
 
     fn list(&self) -> Vec<&str> {
-        self.libraries.keys().map(|s| s.as_str()).collect()
+        self.libraries.keys().map(std::string::String::as_str).collect()
     }
 
     /// Ensure temp files are written and return search paths.
@@ -763,6 +775,9 @@ impl Runtime {
     ///
     /// The context holds an `Arc` clone of the device substrate, so the device
     /// outlives the context. Submit, wait, signal, and reclamation APIs live on [`Context`].
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn create_context(&self) -> Result<crate::context::Context, NgpuError> {
         crate::context::Context::new(self.clone())
     }
@@ -960,7 +975,7 @@ impl Runtime {
             .lock_unpoisoned()
             .list()
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect()
     }
 
@@ -1026,6 +1041,9 @@ impl Runtime {
     /// stride starting from byte `footprint_offset` — then pass `row_pitch` as the
     /// `src_row_pitch` argument to a buffer-to-texture copy so the
     /// backend can skip the intermediate repack step.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn texture_copy_footprint(
         &self,
         width: u32,
@@ -1050,10 +1068,13 @@ impl Runtime {
     /// real shader compilation.
     ///
     /// `shader_source` must declare a vertex entry point named **`vs_main`**.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn reflect_struct(&self, shader_source: &str, type_name: &str) -> Result<StructLayout> {
         let paths = self.get_shader_search_paths()?;
         let path_strings: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let path_refs: Vec<&str> = path_strings.iter().map(|s| s.as_str()).collect();
+        let path_refs: Vec<&str> = path_strings.iter().map(std::string::String::as_str).collect();
         let target = match self.inner.backend.lock_unpoisoned().backend_type() {
             BackendType::Vulkan => ShaderTarget::Spirv,
             BackendType::Dx12 => ShaderTarget::Dxil,
@@ -1297,7 +1318,7 @@ mod tests {
         assert_eq!(paths.len(), 1);
 
         let ngpu_file = paths[0].join("ngpu_std.slang");
-        assert!(ngpu_file.exists(), "ngpu_std.slang should exist at {:?}", ngpu_file);
+        assert!(ngpu_file.exists(), "ngpu_std.slang should exist at {ngpu_file:?}");
 
         let math_file = paths[0].join("ngpu_std/math.slang");
         assert!(

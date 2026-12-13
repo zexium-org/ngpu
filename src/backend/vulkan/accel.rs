@@ -389,7 +389,7 @@ fn create_host_upload(
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }?;
     let ptr = unsafe { ld.map_memory2(memory, 0, size.max(1)) }?;
     unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
         ld.unmap_memory2(memory)?;
     }
     Ok((buffer, memory))

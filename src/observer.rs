@@ -561,7 +561,7 @@ impl<T: Eq + Hash + Copy> RefCountedSet<T> {
     }
 
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         self.dense.len()
     }
 }
@@ -791,7 +791,7 @@ mod tests {
         assert!(!ctx_a_dirty.load(Ordering::Acquire));
         assert!(!dirty_flag_b.load(Ordering::Acquire));
 
-        assert!(buffers.replace_with(&1, |b| b.clone()));
+        assert!(buffers.replace_with(&1, std::clone::Clone::clone));
         assert!(!ctx_a_dirty.load(Ordering::Acquire));
 
         buffers.insert(

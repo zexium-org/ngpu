@@ -21,7 +21,7 @@ pub struct TextureCopyFootprint {
 
 impl TextureCopyFootprint {
     #[must_use]
-    pub fn tight_row_bytes(&self) -> u32 {
+    pub const fn tight_row_bytes(&self) -> u32 {
         self.width.saturating_mul(self.format.bytes_per_pixel())
     }
 }

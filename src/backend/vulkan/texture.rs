@@ -339,7 +339,7 @@ pub(super) fn write(
         let ptr = logical_device
             .map_memory2(staging_memory, 0, buffer_size)
             .context("Failed to map staging memory")?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
         logical_device
             .unmap_memory2(staging_memory)
             .context("Failed to unmap staging memory")?;
@@ -553,7 +553,7 @@ pub(super) fn write_region(
         let ptr = logical_device
             .map_memory2(staging_memory, 0, buffer_size)
             .context("Failed to map staging memory")?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
         logical_device
             .unmap_memory2(staging_memory)
             .context("Failed to unmap staging memory")?;

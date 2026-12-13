@@ -119,10 +119,7 @@ fn read_search_path_slang_files(search_paths: &[&str]) -> Vec<(String, Vec<u8>)>
             let Ok(bytes) = std::fs::read(&fp) else {
                 continue;
             };
-            let name = fp
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let name = fp.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
             files.push((name, bytes));
         }
     }
@@ -139,7 +136,7 @@ fn search_path_slang_files_cached(search_paths: &[&str]) -> Arc<Vec<(String, Vec
     }
     let key: Vec<String> = search_paths.iter().map(|s| (*s).to_string()).collect();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(hit) = guard.get(&key) {
         return Arc::clone(hit);
     }
@@ -343,7 +340,9 @@ impl ShaderBytecodeDiskCache {
             return;
         };
 
-        let _guard = DISK_WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = DISK_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut existing = Self::new_at_path(path.clone());
         if existing.version_ok_on_disk {
             for (k, v) in std::mem::take(&mut existing.map) {
@@ -957,7 +956,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         let lib_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders").join("ngpu_std");
         let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&lib_dir)
             .expect("ngpu_std directory must exist")
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("slang"))
             .map(|e| {
                 let path = e.path();

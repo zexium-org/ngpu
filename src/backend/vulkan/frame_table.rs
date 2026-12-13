@@ -279,7 +279,7 @@ fn create_upload_table_buffer(
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("frame table staging bind_buffer_memory")?;
 
     let mapped = unsafe { ld.map_memory2(memory, 0, size) }.context("frame table staging map_memory2")?;
-    let ptr = mapped as *mut u8;
+    let ptr = mapped.cast::<u8>();
     if ptr.is_null() {
         anyhow::bail!("frame table staging map returned null");
     }

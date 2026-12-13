@@ -108,6 +108,7 @@ pub fn dx12_debug_mode() -> bool {
 
 /// Whether the DX12 backend is running with the D3D12 debug layer enabled.
 #[cfg(not(all(feature = "dx12", target_os = "windows")))]
+#[must_use]
 pub const fn dx12_debug_mode() -> bool {
     false
 }

@@ -281,6 +281,9 @@ impl Context {
     /// Use before destroying surfaces or other resources that may still be
     /// referenced by in-flight work. Prefer [`crate::api::Queue::poll`]
     /// when waiting for a specific receipt.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn wait_until_idle(&self) -> Result<(), NgpuError> {
         let hw = self.high_water_timeline();
         if hw == 0 {

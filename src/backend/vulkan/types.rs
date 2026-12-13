@@ -95,11 +95,7 @@ impl DescriptorRegistry {
 
     /// Queue a slot for deferred reclamation once all referencing contexts retire.
     pub(crate) fn queue_slot_reclamation(&mut self, slot: SlotKey) {
-        let requirements: Vec<_> = self
-            .slot_last_seen
-            .remove(&slot)
-            .map(|m| m.iter().collect())
-            .unwrap_or_default();
+        let requirements: Vec<_> = self.slot_last_seen.remove(&slot).map_or_default(|m| m.iter().collect());
         self.pending_slot_reclamations
             .push(PendingSlotReclamation { slot, requirements });
     }
@@ -293,9 +289,9 @@ pub struct ResourceRegistry {
     storage_image: SlotAllocator,
     sampler: SlotAllocator,
     accel: SlotAllocator,
-    /// Map BufferHandle -> (bindless_index, `is_storage`)
+    /// Map BufferHandle -> (`bindless_index`, `is_storage`)
     pub buffer_indices: HashMap<BufferHandle, (u32, bool)>,
-    /// Map TextureHandle -> (bindless_index, `is_storage_image`)
+    /// Map TextureHandle -> (`bindless_index`, `is_storage_image`)
     pub texture_indices: HashMap<TextureHandle, (u32, bool)>,
     pub sampler_indices: HashMap<SamplerHandle, u32>,
     pub accel_indices: HashMap<AccelerationStructureHandle, u32>,
@@ -317,7 +313,7 @@ impl ResourceRegistry {
     }
 
     /// Reserve storage-array indices `[0, min)` for frame-table protocol slots.
-    pub fn ensure_storage_start(&mut self, min: u32) {
+    pub const fn ensure_storage_start(&mut self, min: u32) {
         self.storage_buffer.ensure_minimum_next(min);
     }
 
@@ -347,16 +343,14 @@ impl ResourceRegistry {
         self.accel_indices
             .get(&handle)
             .copied()
-            .map(|index| vec![SlotKey::Accel(index)])
-            .unwrap_or_default()
+            .map_or_default(|index| vec![SlotKey::Accel(index)])
     }
 
     /// Remove an acceleration structure's handle mapping without recycling the slot.
     pub fn extract_accel_slots(&mut self, handle: AccelerationStructureHandle) -> Vec<SlotKey> {
         self.accel_indices
             .remove(&handle)
-            .map(|index| vec![SlotKey::Accel(index)])
-            .unwrap_or_default()
+            .map_or_default(|index| vec![SlotKey::Accel(index)])
     }
 
     /// Bindless slot keys for `handle` without removing the registry entry.
@@ -441,7 +435,7 @@ impl ResourceRegistry {
     }
 
     /// Number of available (allocatable) slots in the given category.
-    pub fn available_slots(&self, category: crate::types::ResourceCategory) -> u32 {
+    pub const fn available_slots(&self, category: crate::types::ResourceCategory) -> u32 {
         let allocator = match category {
             crate::types::ResourceCategory::Scattered => &self.storage_buffer,
             crate::types::ResourceCategory::Broadcast => &self.uniform_buffer,
@@ -732,7 +726,7 @@ pub struct SubmissionContext {
     pub timeline_cmd_buffers: std::collections::HashMap<u64, Vec<vk::CommandBuffer>>,
     /// Runtime-queue render CBs (from [`LogicalDevice::command_pool`]) keyed by timeline value.
     pub graphics_timeline_cmd_buffers: std::collections::HashMap<u64, Vec<vk::CommandBuffer>>,
-    /// Per-context staging belt for DEVICE_LOCAL `WriteBuffer` uploads.
+    /// Per-context staging belt for `DEVICE_LOCAL` `WriteBuffer` uploads.
     /// Pools `HOST_VISIBLE` chunks across submits so no staging memory is reused
     /// before its GPU copy finishes (keyed by this context's timeline values).
     pub staging_belt: super::staging::StagingBelt,
@@ -907,7 +901,7 @@ impl LogicalDevice {
         unsafe {
             let info = vk::MemoryMapInfoKHR::default().memory(memory).offset(offset).size(size);
             let mut ptr = core::ptr::null_mut();
-            (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &info, &mut ptr).result_with_success(ptr)
+            (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &info, &raw mut ptr).result_with_success(ptr)
         }
     }
 
@@ -915,7 +909,7 @@ impl LogicalDevice {
     pub unsafe fn unmap_memory2(&self, memory: vk::DeviceMemory) -> ash::prelude::VkResult<()> {
         unsafe {
             let info = vk::MemoryUnmapInfoKHR::default().memory(memory);
-            (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &info).result()
+            (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &raw const info).result()
         }
     }
 
@@ -1077,7 +1071,7 @@ pub struct BufferState {
     pub is_storage: bool,
     /// Structured-buffer / uniform element stride from buffer creation (retained for future validation).
     pub element_stride: Option<u32>,
-    /// HOST_VISIBLE staging buffer for `DEVICE_LOCAL` storage buffers (CPU upload/readback)
+    /// `HOST_VISIBLE` staging buffer for `DEVICE_LOCAL` storage buffers (CPU upload/readback)
     pub staging_buffer: Option<vk::Buffer>,
     pub staging_memory: Option<vk::DeviceMemory>,
     /// If true, this is a view into another buffer — don't free the VkBuffer/memory on destroy.
@@ -1486,7 +1480,7 @@ pub struct DeletionQueue {
 }
 
 impl DeletionQueue {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             inner: super::super::shared::DeferredQueue::new(),
         }
@@ -1507,7 +1501,7 @@ impl DeletionQueue {
     }
 
     /// Number of resources currently pending deletion.
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.inner.len()
     }
 }
@@ -1519,7 +1513,7 @@ pub struct DeviceDeletionQueue {
 }
 
 impl DeviceDeletionQueue {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             inner: super::super::shared::DeferredQueue::new(),
         }
@@ -1541,7 +1535,7 @@ impl DeviceDeletionQueue {
         self.inner.flush_all().collect()
     }
 
-    pub(crate) fn pending_len(&self) -> usize {
+    pub(crate) const fn pending_len(&self) -> usize {
         self.inner.len()
     }
 }

@@ -80,10 +80,7 @@ impl SignalQueue {
     }
 
     pub(crate) fn drain_queued(&self) -> Vec<QueuedSignal> {
-        self.inner
-            .lock()
-            .map(|mut q| std::mem::take(&mut *q))
-            .unwrap_or_default()
+        self.inner.lock().map_or_default(|mut q| std::mem::take(&mut *q))
     }
 
     pub fn drain(&self) -> Vec<Signal> {

@@ -45,11 +45,17 @@ pub struct RayTracingPipelineDesc<'a> {
 
 impl RayTracingPipeline {
     /// Create an RT pipeline when [`crate::RuntimeCapabilities::ray_tracing_pipelines`] is set.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new(device: &Runtime, desc: &RayTracingPipelineDesc<'_>) -> Result<Self> {
         Self::new_with_label(device, desc, None)
     }
 
     /// [`Self::new`] with an optional GPU-debugger label.
+    ///
+    /// # Errors
+    /// Returns an error if the operation fails.
     pub fn new_with_label(device: &Runtime, desc: &RayTracingPipelineDesc<'_>, label: Option<&str>) -> Result<Self> {
         anyhow::ensure!(
             device.capabilities().ray_tracing_pipelines,

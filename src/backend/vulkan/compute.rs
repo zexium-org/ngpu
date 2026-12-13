@@ -153,7 +153,7 @@ fn collect_slot_keys_from_graph_commands(
                 for rc in render_cmds {
                     match rc {
                         RenderCommand::SetPipeline(p) | RenderCommand::SetMeshPipeline(p) => {
-                            current_render_pipeline = Some(*p)
+                            current_render_pipeline = Some(*p);
                         }
                         RenderCommand::BindResources { buffers: buf_handles } => {
                             for h in buf_handles {
@@ -545,7 +545,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             vk::QueryResultFlags::WAIT | vk::QueryResultFlags::TYPE_64,
         ) {
             device.destroy_query_pool(profile.pool, None);
-            return Err(anyhow::anyhow!("get_query_pool_results: {:?}", e));
+            return Err(anyhow::anyhow!("get_query_pool_results: {e:?}"));
         }
 
         let cb_ns = vulkan_decode_duration_ns(*raw.at(0)?, *raw.at(1)?, profile.valid_bits, profile.period_ns);
@@ -632,7 +632,7 @@ fn enqueue_vulkan_compute_with_housekeeping(
 /// `VkCommandBuffer` into the pool. Over a few thousand frames the pool grows
 /// large enough that the driver's command-pool / fence-pool internal arenas
 /// fall over, the device is lost (`ERROR_DEVICE_LOST` on the next
-/// `queue_submit`), and the unbounded HashMap teardown corrupts the heap on
+/// `queue_submit`), and the unbounded `HashMap` teardown corrupts the heap on
 /// shutdown.
 fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
     let signaled: Vec<u64> = {
@@ -697,7 +697,7 @@ pub(super) fn create(
             .device
             .create_compute_pipelines(logical_device.pipeline_cache, &[pipeline_info], None)
     }
-    .map_err(|(_, e)| anyhow::anyhow!("Failed to create compute pipeline: {:?}", e))?;
+    .map_err(|(_, e)| anyhow::anyhow!("Failed to create compute pipeline: {e:?}"))?;
 
     let handle = compute_pipelines.write_unpoisoned().alloc_handle();
 
@@ -818,7 +818,7 @@ pub(super) fn submit_with_scope(
                         let ptr = dev
                             .map_memory2(buf_memory, *offset, data.len() as u64)
                             .context("WriteBuffer: map failed")?;
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+                        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
                         dev.unmap_memory2(buf_memory).context("WriteBuffer: unmap failed")?;
                     }
                 } else {
@@ -956,7 +956,7 @@ pub(super) fn submit_with_scope(
         let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
             sc.free_cmd_buffers.push(cb);
-            return Err(anyhow::anyhow!("Failed to begin command buffer: {:?}", e));
+            return Err(anyhow::anyhow!("Failed to begin command buffer: {e:?}"));
         }
         cb
     };
@@ -1654,7 +1654,7 @@ pub(super) fn submit_with_scope(
         if let Err(e) = unsafe { logical_device.device.end_command_buffer(cmd) } {
             let mut sc = scope.sc.lock_unpoisoned();
             sc.free_cmd_buffers.push(cmd);
-            return Err(anyhow::anyhow!("Failed to end command buffer: {:?}", e));
+            return Err(anyhow::anyhow!("Failed to end command buffer: {e:?}"));
         }
 
         (cmd, belt_idx, texture_upload_idx, row_guard.take(), accel_uploads)
@@ -1843,7 +1843,7 @@ pub(super) fn submit_graph_with_scope(
                                 let ptr = dev
                                     .map_memory2(buf_memory, *offset, data.len() as u64)
                                     .context("WriteBuffer: map failed")?;
-                                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+                                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
                                 dev.unmap_memory2(buf_memory).context("WriteBuffer: unmap failed")?;
                             }
                         } else {
@@ -1943,7 +1943,7 @@ pub(super) fn submit_graph_with_scope(
             let cb = ld.acquire_device_cmd_buffer()?;
             if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
                 ld.recycle_device_cmd_buffer(cb);
-                return Err(anyhow::anyhow!("Failed to begin device command buffer: {:?}", e));
+                return Err(anyhow::anyhow!("Failed to begin device command buffer: {e:?}"));
             }
             cb
         } else {
@@ -1951,7 +1951,7 @@ pub(super) fn submit_graph_with_scope(
             let cb = acquire_cmd_buffer(ld, &mut sc)?;
             if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
                 sc.free_cmd_buffers.push(cb);
-                return Err(anyhow::anyhow!("Failed to begin command buffer: {:?}", e));
+                return Err(anyhow::anyhow!("Failed to begin command buffer: {e:?}"));
             }
             cb
         }
@@ -2641,8 +2641,7 @@ pub(super) fn submit_graph_with_scope(
                 if has_render_bindings {
                     if frame_table_prologue_in_cb {
                         let graph_staging = super::frame_table::extract_staging_from_graph(commands)
-                            .map(|data| data.to_vec())
-                            .unwrap_or_default();
+                            .map_or_default(|data| data.to_vec());
                         let sync_data =
                             super::frame_table::merge_staging_for_render_sync(&graph_staging, &staging_data);
                         super::frame_table::sync_table_row_to_device(
@@ -2740,7 +2739,7 @@ pub(super) fn submit_graph_with_scope(
             let mut sc = scope.sc.lock_unpoisoned();
             sc.free_cmd_buffers.push(cmd);
         }
-        return Err(anyhow::anyhow!("Failed to end command buffer: {:?}", e));
+        return Err(anyhow::anyhow!("Failed to end command buffer: {e:?}"));
     }
 
     let used_slots = collect_slot_keys_from_graph_commands(

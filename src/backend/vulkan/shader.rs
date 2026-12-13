@@ -23,7 +23,7 @@ pub(super) fn create(
         ShaderState {
             device_handle: desc.device,
             slang_source: desc.slang_source.to_string(),
-            search_paths: desc.search_paths.iter().map(|s| s.to_string()).collect(),
+            search_paths: desc.search_paths.iter().map(std::string::ToString::to_string).collect(),
             defines: desc
                 .defines
                 .iter()
@@ -89,9 +89,7 @@ pub(super) fn ensure_stage_compiled(
             .get(&shader_handle)
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
-        let fp = remap
-            .map(crate::slang::graphics_link::slot_remap_fingerprint)
-            .unwrap_or(0);
+        let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
         if fp != 0 {
             if let Some(module) = shader.remapped_modules.get(&(stage as u32, fp)).copied() {
                 return Ok(module);
@@ -109,7 +107,7 @@ pub(super) fn ensure_stage_compiled(
                 | crate::slang::SlangStage::Callable
                 | crate::slang::SlangStage::Mesh
                 | crate::slang::SlangStage::Amplification => shader.extra_modules.get(&stage).copied(),
-                other => anyhow::bail!("Unsupported shader stage: {:?}", other),
+                other => anyhow::bail!("Unsupported shader stage: {other:?}"),
             };
             if let Some(module) = cached_module {
                 return Ok(module);
@@ -119,7 +117,7 @@ pub(super) fn ensure_stage_compiled(
     };
 
     let entry_point_name = crate::slang::canonical_entry_point(stage)
-        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {:?}", stage))?;
+        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
 
     let (slang_source, search_paths, extra_defines, device_handle, optimization_level, layout_checks_snapshot) = {
         let shaders_read = shaders.read_unpoisoned();
@@ -140,7 +138,7 @@ pub(super) fn ensure_stage_compiled(
         )
     };
 
-    let search_path_refs: Vec<&str> = search_paths.iter().map(|s| s.as_str()).collect();
+    let search_path_refs: Vec<&str> = search_paths.iter().map(std::string::String::as_str).collect();
     let mut extra_define_refs: Vec<(&str, &str)> =
         extra_defines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     if (devices
@@ -161,7 +159,7 @@ pub(super) fn ensure_stage_compiled(
             &layout_checks_snapshot,
             optimization_level,
         )
-        .with_context(|| format!("Failed to compile {} shader", entry_point_name))?;
+        .with_context(|| format!("Failed to compile {entry_point_name} shader"))?;
 
     let spirv_data = result.shader.as_spirv().context("Invalid SPIR-V output")?.to_vec();
     let reflection = {
@@ -185,7 +183,7 @@ pub(super) fn ensure_stage_compiled(
         use std::io::Write;
         let dir = std::path::Path::new(&dump_dir);
         let _ = std::fs::create_dir_all(dir);
-        let path = dir.join(format!("{}_h{}_vulkan.spv", entry_point_name, shader_handle));
+        let path = dir.join(format!("{entry_point_name}_h{shader_handle}_vulkan.spv"));
         if let Ok(mut file) = std::fs::File::create(&path) {
             let spirv_bytes: &[u8] = bytemuck::cast_slice(spirv_u32);
             let _ = file.write_all(spirv_bytes);
