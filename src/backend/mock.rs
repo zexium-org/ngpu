@@ -3,8 +3,9 @@
 //! This backend validates command sequences without requiring GPU hardware,
 //! enabling unit tests to run in CI environments.
 
-use crate::handle_map::HandleMapExt;
 use super::*;
+use crate::checked::{CheckedAt, CheckedSpan};
+use crate::handle_map::HandleMapExt;
 use crate::sync::MutexExt;
 use crate::types::*;
 use anyhow::{Context, Result};
@@ -96,7 +97,7 @@ pub struct MockBackend {
     next_context_id: ContextHandle,
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockDevice {
     adapter_id: u32,
     timeline_next: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -148,7 +149,7 @@ impl ContextDestroyHandle for MockContextDestroyHandle {
     }
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockBuffer {
     device_handle: DeviceHandle,
     /// Logical byte size.
@@ -163,25 +164,25 @@ struct MockBuffer {
     texture_copy_footprint: Option<crate::backend::TextureCopyFootprint>,
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockShader {
     device_handle: DeviceHandle,
     source: String,
 }
 
 #[cfg(feature = "graphics")]
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockPipeline {
     device_handle: DeviceHandle,
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockComputePipeline {
     device_handle: DeviceHandle,
 }
 
 #[cfg(feature = "graphics")]
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockRenderTarget {
     device_handle: DeviceHandle,
     width: u32,
@@ -192,7 +193,7 @@ struct MockRenderTarget {
     data: Vec<u8>,
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockTexture {
     device_handle: DeviceHandle,
     width: u32,
@@ -205,10 +206,10 @@ struct MockTexture {
     sampled_bindless_index: Option<u32>,
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockSampler {
     device_handle: DeviceHandle,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     desc: SamplerDesc,
     bindless_index: u32,
 }
@@ -221,7 +222,7 @@ struct MockSampler {
 const MOCK_SWAPCHAIN_IMAGES: u32 = 2;
 
 #[cfg(feature = "graphics")]
-#[allow(dead_code)]
+#[expect(dead_code)]
 struct MockSurface {
     device_handle: DeviceHandle,
     width: u32,
@@ -461,7 +462,7 @@ impl MockBackend {
                 anyhow::bail!("CopyBuffer: size exceeds src bounds");
             }
             let start = src_offset as usize;
-            src_buf.data[start..start + copy_len].to_vec()
+            src_buf.data.span(start..start + copy_len)?.to_vec()
         };
         let dst_buf = self
             .buffers
@@ -471,7 +472,10 @@ impl MockBackend {
             anyhow::bail!("CopyBuffer: size exceeds dst bounds");
         }
         let dst_start = dst_offset as usize;
-        dst_buf.data[dst_start..dst_start + copy_len].copy_from_slice(&src_data);
+        dst_buf
+            .data
+            .span_mut(dst_start..dst_start + copy_len)?
+            .copy_from_slice(&src_data);
         Ok(())
     }
 
@@ -497,7 +501,10 @@ impl MockBackend {
         for row in 0..layout.height as usize {
             let src_off = row * row_bytes;
             let dst_off = layout.footprint_offset as usize + row * pitch;
-            dst_buf.data[dst_off..dst_off + row_bytes].copy_from_slice(&tex.data[src_off..src_off + row_bytes]);
+            dst_buf
+                .data
+                .span_mut(dst_off..dst_off + row_bytes)?
+                .copy_from_slice(tex.data.span(src_off..src_off + row_bytes)?);
         }
         Ok(())
     }
@@ -873,7 +880,7 @@ impl GpuBackend for MockBackend {
             anyhow::bail!("Write exceeds buffer size");
         }
 
-        buf.data[start..end].copy_from_slice(data);
+        buf.data.span_mut(start..end)?.copy_from_slice(data);
         Ok(())
     }
 
@@ -1080,7 +1087,9 @@ impl GpuBackend for MockBackend {
         for row in 0..layout.height as usize {
             let src = row * pitch;
             let dst = row * row_bytes;
-            output[dst..dst + row_bytes].copy_from_slice(&buf.data[src..src + row_bytes]);
+            output
+                .span_mut(dst..dst + row_bytes)?
+                .copy_from_slice(buf.data.span(src..src + row_bytes)?);
         }
         Ok(())
     }
@@ -1094,7 +1103,7 @@ impl GpuBackend for MockBackend {
             anyhow::bail!("read_readback_buffer requires a withdraw staging buffer");
         }
         let len = output.len().min(buf.data.len());
-        output[..len].copy_from_slice(&buf.data[..len]);
+        output.span_mut(..len)?.copy_from_slice(buf.data.span(..len)?);
         Ok(())
     }
 
@@ -1133,7 +1142,7 @@ impl GpuBackend for MockBackend {
 
         let start = offset as usize;
         let end = (start + clear_size).min(buf.size as usize);
-        buf.data[start..end].fill(0);
+        buf.data.span_mut(start..end)?.fill(0);
         Ok(())
     }
 
@@ -1307,10 +1316,10 @@ impl GpuBackend for MockBackend {
 
                 for i in (0..render_target.data.len()).step_by(4) {
                     if i + 3 < render_target.data.len() {
-                        render_target.data[i] = r;
-                        render_target.data[i + 1] = g;
-                        render_target.data[i + 2] = b;
-                        render_target.data[i + 3] = a;
+                        *render_target.data.at_mut(i)? = r;
+                        *render_target.data.at_mut(i + 1)? = g;
+                        *render_target.data.at_mut(i + 2)? = b;
+                        *render_target.data.at_mut(i + 3)? = a;
                     }
                 }
             }
@@ -1550,7 +1559,9 @@ impl GpuBackend for MockBackend {
             let src_offset = row * (width as usize) * bpp;
             let dst_offset = ((y as usize + row) * tex_row_bytes) + (x as usize * bpp);
             let row_bytes = (width as usize) * bpp;
-            tex.data[dst_offset..dst_offset + row_bytes].copy_from_slice(&data[src_offset..src_offset + row_bytes]);
+            tex.data
+                .span_mut(dst_offset..dst_offset + row_bytes)?
+                .copy_from_slice(data.span(src_offset..src_offset + row_bytes)?);
         }
         Ok(())
     }
@@ -1738,7 +1749,7 @@ impl GpuBackend for MockBackend {
                     #[cfg(feature = "graphics")]
                     {
                         if !batch.is_empty() {
-                            #[allow(unused_assignments)]
+                            #[expect(unused_assignments)]
                             {
                                 last_tv = self.submit_standalone(ctx, &batch, sync)?;
                             }

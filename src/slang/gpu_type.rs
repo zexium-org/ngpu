@@ -8,6 +8,7 @@
 //! (`v.pos` still type-checks as `float3`). A native `float3` field is 16 bytes
 //! in Metal structured buffers, which would desync the packer from reflection.
 
+use crate::checked::CheckedSpan;
 use crate::types::{VertexAttribute, VertexBufferLayout, VertexFormat};
 use anyhow::{Result, bail};
 
@@ -247,12 +248,12 @@ impl GpuType<'_> {
         let count = host_bytes.len().checked_div(self.rust_size).unwrap_or(0);
         let mut out = vec![0u8; count * packed.stride];
         for i in 0..count {
-            let src = &host_bytes[i * self.rust_size..];
+            let src = host_bytes.span(i * self.rust_size..)?;
             let dst_base = i * packed.stride;
             for field in &packed.fields {
                 let src_range = field.host_offset..field.host_offset + field.size;
                 let dst_range = dst_base + field.storage_offset..dst_base + field.storage_offset + field.size;
-                out[dst_range].copy_from_slice(&src[src_range]);
+                out.span_mut(dst_range)?.copy_from_slice(src.span(src_range)?);
             }
         }
         Ok(out)

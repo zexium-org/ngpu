@@ -33,7 +33,7 @@ pub(crate) mod metal;
 #[cfg(any(test, all(feature = "metal", any(target_os = "macos", target_os = "ios"))))]
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    allow(dead_code)
+    expect(dead_code)
 )]
 mod metal_storage;
 
@@ -274,7 +274,7 @@ pub fn validate_raw_binding_strides(
             continue;
         }
         match indices.get(slot) {
-            Some(&idx) => actual[slot] = resolve_stride(idx, cat),
+            Some(&idx) => *crate::checked::CheckedAt::at_mut(actual.as_mut_slice(), slot)? = resolve_stride(idx, cat),
             None => missing_slots.push(slot),
         }
     }
@@ -364,7 +364,7 @@ pub struct FrameToken {
 }
 
 /// Render command for command buffer recording.
-#[allow(dead_code)]
+#[expect(dead_code)]
 #[derive(Debug, Clone)]
 pub enum RenderCommand {
     /// Clear the depth buffer.
@@ -679,7 +679,7 @@ pub enum GpuCommand {
 }
 
 /// Create-time sizing for [`GpuBackend::create_acceleration_structure`].
-#[allow(dead_code)]
+#[expect(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub enum GpuAccelCreate {
     BlasTriangles {
@@ -721,7 +721,7 @@ pub enum AccelBuildCommand {
 }
 
 /// Shader modules for a triangle-hit RT pipeline (one raygen, one miss, one closest-hit).
-#[allow(dead_code)]
+#[expect(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct GpuRayTracingPipelineDesc {
     pub raygen: ShaderHandle,
@@ -730,7 +730,7 @@ pub struct GpuRayTracingPipelineDesc {
 }
 
 /// Mesh (+ optional amplification) graphics pipeline.
-#[allow(dead_code)]
+#[expect(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct GpuMeshPipelineDesc {
     pub mesh: ShaderHandle,
@@ -843,7 +843,7 @@ impl ContextDeferredDeletionFlush for NoOpDeferredDeletionFlush {
 
 /// Bookkeeping applied after [`PresentGpuWork::run`] completes without the global lock.
 #[cfg(feature = "graphics")]
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub struct PresentFinishState {
     pub frame: FrameToken,
     /// Fence/timeline guarding swapchain image return (0 when immediate return).
@@ -1013,7 +1013,7 @@ pub trait GpuBackendTimelineWait {
 pub type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::Any + Send>> + Send>;
 
 /// GPU backend trait - implemented by Vulkan, Metal, DX12.
-#[allow(private_bounds)]
+#[expect(private_bounds)]
 pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics + GpuBackendSubmitSession {
     /// Downcast to `&mut dyn std::any::Any` for test introspection.
     #[doc(hidden)]
@@ -1291,7 +1291,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     fn destroy_pipeline(&mut self, pipeline: PipelineHandle);
 
     #[cfg(feature = "graphics")]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn create_pipeline_with_depth(
         &mut self,
         device: DeviceHandle,
@@ -1340,7 +1340,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     fn write_texture(&mut self, texture: TextureHandle, data: &[u8], width: u32, height: u32) -> Result<()>;
     /// Write pixel data to a subregion of the texture.
     /// The data must match width*height*bpp for the texture's format.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn write_texture_region(
         &mut self,
         texture: TextureHandle,

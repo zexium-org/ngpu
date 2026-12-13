@@ -500,7 +500,7 @@ impl SlangCompiler {
     ///
     /// Extra defines are merged with target-specific defines (e.g. `__SPIRV__`, `__DX12__`).
     /// Use for shader variants like `msaa`, `msaa8`, `msaa16`.
-    #[allow(clippy::too_many_arguments)] // layout_checks + defines + paths are all required at call sites
+    #[expect(clippy::too_many_arguments)] // layout_checks + defines + paths are all required at call sites
     pub fn compile_bindless_with_reflection_and_defines(
         &self,
         source: &str,
@@ -540,7 +540,7 @@ impl SlangCompiler {
     /// `source` must be the effective Slang translation-unit text (after
     /// [`super::virtual_main::effective_slang_source_for_compile`] when applicable). Virtual-main
     /// rewriting is not applied here so it runs once per logical compile.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn with_compiled_request<R>(
         &self,
         source: &str,
@@ -693,7 +693,7 @@ impl SlangCompiler {
     ///
     /// When `layout_checks` is non-empty, each struct is reflected from the same compile request
     /// and validated before returning (see [`OwnedLayoutCheck`]).
-    #[allow(clippy::too_many_arguments)] // Slang compile inputs are naturally wide
+    #[expect(clippy::too_many_arguments)] // Slang compile inputs are naturally wide
     pub fn compile_with_reflection(
         &self,
         source: &str,
@@ -721,7 +721,7 @@ impl SlangCompiler {
 
     /// Like [`Self::compile_bindless_with_reflection_and_defines`], but uses a pre-transformed
     /// translation unit so virtual-main rewrite can be cached on the frontend module.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn compile_bindless_with_reflection_effective(
         &self,
         original_source: &str,
@@ -749,7 +749,7 @@ impl SlangCompiler {
 
     /// Compile already-rewritten Slang. `original_source` is used for `[ngpu_*]` binding
     /// analysis; `effective_source` is hashed and passed to Slang.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn compile_with_reflection_effective(
         &self,
         original_source: &str,

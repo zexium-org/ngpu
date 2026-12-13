@@ -13,23 +13,21 @@ use ash::{Instance, vk};
 use std::collections::HashMap;
 
 /// Helper to find a suitable memory type.
-#[allow(clippy::manual_find)]
 fn find_memory_type(
     mem_props: &vk::PhysicalDeviceMemoryProperties,
     type_filter: u32,
     properties: vk::MemoryPropertyFlags,
 ) -> Option<u32> {
-    for i in 0..mem_props.memory_type_count {
-        if (type_filter & (1 << i)) != 0
-            && (mem_props.memory_types[i as usize].property_flags & properties) == properties
-        {
-            return Some(i);
-        }
-    }
-    None
+    (0..mem_props.memory_type_count).find(|&i| {
+        (type_filter & (1 << i)) != 0
+            && mem_props
+                .memory_types
+                .get(i as usize)
+                .is_some_and(|t| t.property_flags.contains(properties))
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create_with_depth(
     instance: &Instance,
     devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
@@ -228,7 +226,7 @@ pub(super) fn destroy(
 /// dynamic rendering, draw commands, and the post-render barrier
 /// (COLOR_ATTACHMENT_OPTIMAL -> `TRANSFER_SRC_OPTIMAL`) into `cmd`.
 /// Does NOT begin/end the command buffer and does NOT submit.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_buffer<F>(
     devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     render_targets: &SharedRenderTargetTable,

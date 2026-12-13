@@ -276,7 +276,7 @@ impl PendingSubmit for VulkanQueueSubmitPending {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn enqueue_vulkan_submit(
     ld: &SharedLogicalDevice,
     contexts: &SharedContextMap,
@@ -352,7 +352,7 @@ impl PendingSubmit for VulkanPresentCopyPendingSubmit {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn enqueue_vulkan_present_copy(
     ld: &SharedLogicalDevice,
     queue: vk::Queue,

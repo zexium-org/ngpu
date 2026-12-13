@@ -12,6 +12,7 @@ use crate::backend::submission_worker::allocate_timeline_value;
 use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
 use crate::barrier::{Access, Stage, Usage};
+use crate::checked::{CheckedAt, CheckedSpan};
 use crate::gpu_profiler::{self, DispatchGpuNs};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
@@ -367,7 +368,7 @@ fn acquire_cmd_buffer(ld: &LogicalDevice, sc: &mut super::types::SubmissionConte
         .command_buffer_count(1);
     let cbs =
         unsafe { ld.device.allocate_command_buffers(&alloc_info) }.context("Failed to allocate command buffer")?;
-    Ok(cbs[0])
+    Ok(*cbs.at(0)?)
 }
 
 fn context_queue_target(scope: &VulkanSubmitScope<'_>) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
@@ -547,7 +548,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             return Err(anyhow::anyhow!("get_query_pool_results: {:?}", e));
         }
 
-        let cb_ns = vulkan_decode_duration_ns(raw[0], raw[1], profile.valid_bits, profile.period_ns);
+        let cb_ns = vulkan_decode_duration_ns(*raw.at(0)?, *raw.at(1)?, profile.valid_bits, profile.period_ns);
         gpu_profiler::log_cb_timing("vulkan", signal_value, cb_ns as f64 / 1_000_000.0);
 
         let n = profile.dispatch_labels.len();
@@ -555,8 +556,11 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             let mut dispatches = Vec::with_capacity(n);
             for i in 0..n {
                 let si = 2 + 2 * i;
-                let ns = vulkan_decode_duration_ns(raw[si], raw[si + 1], profile.valid_bits, profile.period_ns);
-                let label = profile.dispatch_labels[i]
+                let ns =
+                    vulkan_decode_duration_ns(*raw.at(si)?, *raw.at(si + 1)?, profile.valid_bits, profile.period_ns);
+                let label = profile
+                    .dispatch_labels
+                    .at(i)?
                     .clone()
                     .unwrap_or_else(|| std::sync::Arc::from("dispatch"));
                 dispatches.push(DispatchGpuNs { label, gpu_ns: ns });
@@ -569,7 +573,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn enqueue_vulkan_compute_with_housekeeping(
     scope: &super::submit_session::VulkanSubmitScope<'_>,
     device_handle: super::DeviceHandle,
@@ -701,7 +705,7 @@ pub(super) fn create(
         handle,
         ComputePipelineState {
             device_handle,
-            pipeline: pipelines[0],
+            pipeline: *pipelines.at(0)?,
             layout: pipeline_layout,
             owns_layout,
             parameter_block_layouts: Vec::new(),
@@ -1161,11 +1165,11 @@ pub(super) fn submit_with_scope(
                     );
                     for i in 0..*count as usize {
                         let base = i * stride;
-                        let layout_bytes = &patched_args[base..base + push_size];
+                        let layout_bytes = patched_args.span(base..base + push_size)?;
                         let wg_off = base + push_size;
-                        let wg_x = u32::from_ne_bytes(arg_data[wg_off..wg_off + 4].try_into().unwrap());
-                        let wg_y = u32::from_ne_bytes(arg_data[wg_off + 4..wg_off + 8].try_into().unwrap());
-                        let wg_z = u32::from_ne_bytes(arg_data[wg_off + 8..wg_off + 12].try_into().unwrap());
+                        let wg_x = u32::from_ne_bytes(arg_data.span(wg_off..wg_off + 4)?.try_into().unwrap());
+                        let wg_y = u32::from_ne_bytes(arg_data.span(wg_off + 4..wg_off + 8)?.try_into().unwrap());
+                        let wg_z = u32::from_ne_bytes(arg_data.span(wg_off + 8..wg_off + 12)?.try_into().unwrap());
                         unsafe {
                             if let Some(layout) = pipeline_layout {
                                 logical_device.device.cmd_push_constants(
@@ -2151,11 +2155,11 @@ pub(super) fn submit_graph_with_scope(
                     );
                     for i in 0..*count as usize {
                         let base = i * stride;
-                        let layout_bytes = &patched_args[base..base + push_size];
+                        let layout_bytes = patched_args.span(base..base + push_size)?;
                         let wg_off = base + push_size;
-                        let wg_x = u32::from_ne_bytes(arg_data[wg_off..wg_off + 4].try_into().unwrap());
-                        let wg_y = u32::from_ne_bytes(arg_data[wg_off + 4..wg_off + 8].try_into().unwrap());
-                        let wg_z = u32::from_ne_bytes(arg_data[wg_off + 8..wg_off + 12].try_into().unwrap());
+                        let wg_x = u32::from_ne_bytes(arg_data.span(wg_off..wg_off + 4)?.try_into().unwrap());
+                        let wg_y = u32::from_ne_bytes(arg_data.span(wg_off + 4..wg_off + 8)?.try_into().unwrap());
+                        let wg_z = u32::from_ne_bytes(arg_data.span(wg_off + 8..wg_off + 12)?.try_into().unwrap());
                         unsafe {
                             if let Some(layout) = pipeline_layout {
                                 logical_device.device.cmd_push_constants(

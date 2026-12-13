@@ -2,8 +2,6 @@
 //!
 //! Format conversions and memory helpers.
 
-#![allow(clippy::manual_find)]
-
 use crate::types::{
     AddressMode, CompareFunction, DepthFormat, FilterMode, IndexFormat, PrimitiveTopology, TextureFormat, VertexFormat,
 };
@@ -108,14 +106,13 @@ pub fn find_memory_type(
 ) -> Option<u32> {
     let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
 
-    for i in 0..mem_props.memory_type_count {
-        if (type_filter & (1 << i)) != 0
-            && (mem_props.memory_types[i as usize].property_flags & properties) == properties
-        {
-            return Some(i);
-        }
-    }
-    None
+    (0..mem_props.memory_type_count).find(|&i| {
+        (type_filter & (1 << i)) != 0
+            && mem_props
+                .memory_types
+                .get(i as usize)
+                .is_some_and(|t| t.property_flags.contains(properties))
+    })
 }
 
 /// Convert Ngpu `DepthFormat` to Vulkan format.

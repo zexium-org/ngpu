@@ -37,10 +37,11 @@ pub mod shaders;
 pub mod texture;
 pub mod types;
 
+mod checked;
+mod handle_map;
 pub mod shader_cache;
 pub(crate) mod shader_timing;
 pub mod slang;
-mod handle_map;
 mod sync;
 pub mod validation_env;
 pub mod video;

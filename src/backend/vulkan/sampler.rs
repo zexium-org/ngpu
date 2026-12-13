@@ -1,9 +1,9 @@
 //! Sampler management logic.
 
-use crate::handle_map::HandleMapExt;
 use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
+use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::SamplerDesc;
 use anyhow::{Context, Result};

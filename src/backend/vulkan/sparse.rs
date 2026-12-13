@@ -35,7 +35,7 @@ impl SparsePagePool {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub const fn page_size(&self) -> vk::DeviceSize {
         self.page_size
     }

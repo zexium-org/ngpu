@@ -1,11 +1,12 @@
 //! Buffer management logic.
 
-use crate::handle_map::HandleMapExt;
 use super::sparse;
 use super::types::{self, BufferState, SharedBufferTable};
 use super::utils::{find_memory_type, with_buffer_sharing};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
+use crate::checked::CheckedAt;
+use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::BufferFlags;
 use anyhow::{Context, Result};
@@ -88,7 +89,7 @@ fn submit_copy(
 }
 
 /// Create a buffer with the given size and access pattern.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     buffers: &SharedBufferTable,
@@ -290,7 +291,7 @@ const fn align_sparse_capacity(cap: u64, block: u64) -> u64 {
 }
 
 /// Sparse **device-local** storage buffer: virtual size `capacity`, initially backed pages for `logical_size`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create_sparse_with_capacity(
     _instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -682,7 +683,7 @@ fn set_logical_size_sparse(
                 if i >= sparse_pages.len() {
                     anyhow::bail!("internal: sparse page index out of range");
                 }
-                sparse_pages[i] = Some((mem, mem_off));
+                *sparse_pages.at_mut(i)? = Some((mem, mem_off));
                 binds.push(
                     vk::SparseMemoryBind::default()
                         .resource_offset(resource_offset)
@@ -985,7 +986,7 @@ fn submit_resize_transfer(
 }
 
 /// Resize a root buffer in place. [`BufferHandle`] and bindless slot stay stable.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn resize(
     state: &super::types::VulkanState,
     instance: &ash::Instance,

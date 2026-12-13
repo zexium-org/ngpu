@@ -7,6 +7,7 @@ use super::types::{
 };
 use super::utils::{find_memory_type, with_buffer_sharing};
 use crate::backend::GpuCommand;
+use crate::checked::CheckedAt;
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
     FRAME_TABLE_USER_SLOT_BASE,
@@ -516,7 +517,7 @@ fn reserve_row_with_backpressure(
     semaphore: vk::Semaphore,
 ) -> Result<()> {
     loop {
-        let prev = ft.last_token_for_row[row as usize].load(Ordering::Acquire);
+        let prev = ft.last_token_for_row.at(row as usize)?.load(Ordering::Acquire);
         if prev == ROW_IN_USE {
             std::thread::yield_now();
             continue;
@@ -524,7 +525,7 @@ fn reserve_row_with_backpressure(
         if prev > 0 {
             wait_for_timeline(device, semaphore, prev)?;
         }
-        match ft.last_token_for_row[row as usize].compare_exchange(
+        match ft.last_token_for_row.at(row as usize)?.compare_exchange(
             prev,
             ROW_IN_USE,
             Ordering::AcqRel,
@@ -539,7 +540,7 @@ fn reserve_row_with_backpressure(
 /// Legacy path has no timeline; prior users must [`record_submission`](`0`) after `queue_wait_idle`.
 fn reserve_row_legacy(ft: &ContextFrameTable, row: u32, ld: &LogicalDevice) -> Result<()> {
     loop {
-        let prev = ft.last_token_for_row[row as usize].load(Ordering::Acquire);
+        let prev = ft.last_token_for_row.at(row as usize)?.load(Ordering::Acquire);
         if prev == ROW_IN_USE {
             std::thread::yield_now();
             continue;
@@ -548,7 +549,7 @@ fn reserve_row_legacy(ft: &ContextFrameTable, row: u32, ld: &LogicalDevice) -> R
             let _guard = ld.queue_lock.lock_unpoisoned();
             unsafe { ld.device.queue_wait_idle(ld.queue) }.context("frame table legacy row wait")?;
         }
-        match ft.last_token_for_row[row as usize].compare_exchange(
+        match ft.last_token_for_row.at(row as usize)?.compare_exchange(
             prev,
             ROW_IN_USE,
             Ordering::AcqRel,

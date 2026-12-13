@@ -1,9 +1,9 @@
 //! Texture management logic.
 
-use crate::handle_map::HandleMapExt;
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{format_to_vk, with_buffer_sharing, with_image_sharing};
 use super::{DeviceHandle, TextureHandle};
+use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
@@ -12,8 +12,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// Create a texture with the given dimensions, format, access pattern, and flags.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::manual_find)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -33,14 +32,13 @@ pub(super) fn create(
     let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
 
     let find_mem_type = |type_filter: u32, properties: vk::MemoryPropertyFlags| -> Option<u32> {
-        for i in 0..mem_props.memory_type_count {
-            if (type_filter & (1 << i)) != 0
-                && (mem_props.memory_types[i as usize].property_flags & properties) == properties
-            {
-                return Some(i);
-            }
-        }
-        None
+        (0..mem_props.memory_type_count).find(|&i| {
+            (type_filter & (1 << i)) != 0
+                && mem_props
+                    .memory_types
+                    .get(i as usize)
+                    .is_some_and(|t| t.property_flags.contains(properties))
+        })
     };
 
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
@@ -253,8 +251,7 @@ pub(super) fn create(
 }
 
 /// Write data to a texture, uploading via a staging buffer.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::manual_find)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn write(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -295,14 +292,13 @@ pub(super) fn write(
     let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
 
     let find_mem_type = |type_filter: u32, properties: vk::MemoryPropertyFlags| -> Option<u32> {
-        for i in 0..mem_props.memory_type_count {
-            if (type_filter & (1 << i)) != 0
-                && (mem_props.memory_types[i as usize].property_flags & properties) == properties
-            {
-                return Some(i);
-            }
-        }
-        None
+        (0..mem_props.memory_type_count).find(|&i| {
+            (type_filter & (1 << i)) != 0
+                && mem_props
+                    .memory_types
+                    .get(i as usize)
+                    .is_some_and(|t| t.property_flags.contains(properties))
+        })
     };
 
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
@@ -463,8 +459,8 @@ pub(super) fn write(
 }
 
 /// Write data to a subregion of a texture.
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
+#[expect(clippy::too_many_arguments)]
+#[expect(dead_code)]
 pub(super) fn write_region(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -935,7 +931,7 @@ pub(super) struct ComputeTextureScratch {
 /// The acquired entry is permanently mapped; data is copied in directly.
 /// After the GPU copy, the entry should be returned to the pool via
 /// [`TextureStagingPool::release`](super::staging::TextureStagingPool::release).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn allocate_compute_texture_staging(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -999,7 +995,7 @@ pub(super) fn allocate_compute_texture_staging(
 /// Copy flat texel bytes from a CPU-writable source buffer for [`GpuCommand::CopyBufferToTexture`].
 ///
 /// Does not touch the context staging pool — safe to call before locking `SubmissionContext`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn copy_buffer_to_texture_flat_bytes(
     textures: &SharedTextureTable,
     buffers: &super::types::SharedBufferTable,

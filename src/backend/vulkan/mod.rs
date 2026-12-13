@@ -420,7 +420,6 @@ impl VulkanBackend {
     }
 }
 
-#[allow(clippy::manual_find)]
 impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
     fn take_timeline_submission_epoch_wait(
         &self,
@@ -526,7 +525,6 @@ impl crate::backend::GpuBackendPresentSplit for VulkanBackend {
     }
 }
 
-#[allow(clippy::manual_find)]
 impl GpuBackend for VulkanBackend {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self

@@ -234,7 +234,7 @@ impl ShaderModule {
     ///
     /// Generated types are always reflection-validated. Authored `layout_checks` retain their
     /// existing opt-in validation behavior.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     /// Compile `source` and always validate `gpu_types` without injecting their declarations.
     ///
     /// Use this when the types already exist in `source` or an imported shader library
@@ -610,12 +610,12 @@ mod tests {
         let device = mock_runtime();
         let shader = ShaderModule::from_slang(
             &device,
-            r#"
+            r"
 import ngpu_std;
 [ngpu_compute]
 [numthreads(1,1,1)]
 void cs_main(Scattered<uint> buf, ThreadId id) { buf[0] = 1; }
-"#,
+",
         )
         .expect("shader");
         let first = shader.effective_source_arc();

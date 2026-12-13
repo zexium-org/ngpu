@@ -1,8 +1,9 @@
 //! Lock-split present path for Vulkan (copy submit + WSI present without global backend lock).
 
-use crate::handle_map::HandleMapExt;
 use super::SurfaceHandle;
 use super::types::{SharedLogicalDevice, VulkanState};
+use crate::checked::CheckedAt;
+use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use ash::{khr, vk};
@@ -17,10 +18,10 @@ pub(super) fn prepare_present_work(
     let present_slot = frame.present_slot as usize;
 
     let s = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
-    let render_pass_submitted = s.frame_sync[present_slot].render_pass_submitted;
+    let render_pass_submitted = s.frame_sync.at(present_slot)?.render_pass_submitted;
     let device_handle = s.device_handle;
-    let render_finished_sem = s.frame_sync[present_slot].render_finished_semaphore;
-    let image_available_sem = s.frame_sync[present_slot].image_available_semaphore;
+    let render_finished_sem = s.frame_sync.at(present_slot)?.render_finished_semaphore;
+    let image_available_sem = s.frame_sync.at(present_slot)?.image_available_semaphore;
     let swapchain = s.swapchain;
 
     let logical_device = state
@@ -44,13 +45,15 @@ pub(super) fn prepare_present_work(
         (vk::CommandBuffer::null(), vk::Image::null(), vk::Image::null(), 0, 0)
     } else {
         let s = state.surfaces.require(&surface_handle)?;
-        let scratch = s.scratch_texture_slots[present_slot]
+        let scratch = s
+            .scratch_texture_slots
+            .at(present_slot)?
             .as_ref()
             .expect("scratch texture slot not initialized before present");
         (
-            s.frame_sync[present_slot].copy_command_buffer,
+            s.frame_sync.at(present_slot)?.copy_command_buffer,
             scratch.image,
-            s.swapchain_images[image_index as usize],
+            *s.swapchain_images.at(image_index as usize)?,
             s.width,
             s.height,
         )
@@ -100,13 +103,16 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
     if let Some(frame_compute) = finish.frame_compute_timeline
         && let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle)
     {
-        surface_state_mut.frame_sync[present_slot].frame_timeline_value = Some(frame_compute);
-        surface_state_mut.frame_sync[present_slot].last_compute_timeline_value = frame_compute;
+        surface_state_mut.frame_sync.at_mut(present_slot)?.frame_timeline_value = Some(frame_compute);
+        surface_state_mut
+            .frame_sync
+            .at_mut(present_slot)?
+            .last_compute_timeline_value = frame_compute;
     }
 
     if let Some(copy_timeline) = finish.copy_timeline {
         if let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
-            surface_state_mut.frame_sync[present_slot].copy_timeline_value = Some(copy_timeline);
+            surface_state_mut.frame_sync.at_mut(present_slot)?.copy_timeline_value = Some(copy_timeline);
         }
         if !finish.render_pass_submitted
             && let Some(scratch) = state
@@ -124,7 +130,7 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
         state
             .surfaces
             .get(&surface_handle)
-            .and_then(|s| s.frame_sync[present_slot].copy_timeline_value)
+            .and_then(|s| s.frame_sync.at(present_slot).ok()?.copy_timeline_value)
     });
 
     if let Some(tv) = copy_tv {
@@ -146,7 +152,7 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
             state
                 .surfaces
                 .get_mut(&surface_handle)
-                .and_then(|s| s.frame_sync[present_slot].frame_timeline_value.take())
+                .and_then(|s| s.frame_sync.at_mut(present_slot).ok()?.frame_timeline_value.take())
         });
         easement_tv.context("present: easement timeline value missing (internal error)")
     } else {

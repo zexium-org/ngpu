@@ -6,6 +6,7 @@
 //! Invalidated when [`NGPU_CACHE_VERSION`] or [`NGPU_SHADER_CACHE_MAGIC`] changes
 //! (version defined in crate [`build.rs`](../build.rs)).
 
+use crate::checked::CheckedSpan;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -167,7 +168,7 @@ fn hash_search_path_slang_sources(mut h: u64, search_paths: &[&str]) -> u64 {
     h
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 /// Stable disk-cache key for a Slang compile.
 ///
 /// `source` must be the exact translation-unit text Slang compiles (after
@@ -428,22 +429,22 @@ fn parse_flat_map(body: &[u8]) -> Result<HashMap<u64, ArchiveBlob>> {
     if cursor + 8 > body.len() {
         anyhow::bail!("shader cache truncate (count)");
     }
-    let n = usize::try_from(u64::from_le_bytes(body[cursor..cursor + 8].try_into()?))?;
+    let n = usize::try_from(u64::from_le_bytes(body.span(cursor..cursor + 8)?.try_into()?))?;
     cursor += 8;
     let mut out = HashMap::with_capacity(n);
     for _ in 0..n {
         if cursor + 8 + 4 > body.len() {
             anyhow::bail!("shader cache truncate (entry hdr)");
         }
-        let key = u64::from_le_bytes(body[cursor..cursor + 8].try_into()?);
+        let key = u64::from_le_bytes(body.span(cursor..cursor + 8)?.try_into()?);
         cursor += 8;
-        let len = usize::try_from(u32::from_le_bytes(body[cursor..cursor + 4].try_into()?))?;
+        let len = usize::try_from(u32::from_le_bytes(body.span(cursor..cursor + 4)?.try_into()?))?;
         cursor += 4;
         if cursor + len > body.len() {
             anyhow::bail!("shader cache truncate (blob)");
         }
         let mut blob = ArchiveBlob::with_capacity(len);
-        blob.extend_from_slice(&body[cursor..cursor + len]);
+        blob.extend_from_slice(body.span(cursor..cursor + len)?);
         out.insert(key, blob);
         cursor += len;
     }

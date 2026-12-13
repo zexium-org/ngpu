@@ -11,6 +11,7 @@ use super::super::DeviceHandle;
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::types::{ComputeFencePool, LogicalDevice};
 use super::utils::{find_memory_type, with_buffer_sharing};
+use crate::checked::CheckedAt;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use ash::{Instance, vk};
@@ -80,7 +81,7 @@ impl StagingBelt {
         let fence_pool = compute_fence_pool.lock_unpoisoned();
         let mut i = 0;
         while i < self.core.in_flight.len() {
-            let (token, _) = &self.core.in_flight[i];
+            let (token, _) = self.core.in_flight.at(i)?;
             let done = if let Some((device_handle, fence, _)) = fence_pool.get(token) {
                 let logical_device = devices
                     .get(device_handle)
@@ -120,7 +121,7 @@ impl StagingBelt {
         let (idx, start) = self.core.write(data, |size| {
             allocate_chunk(instance, logical_device, logical_device.physical_device, size)
         })?;
-        Ok((self.core.active[idx].buffer, start))
+        Ok((self.core.active.at(idx)?.buffer, start))
     }
 
     pub fn finish(&mut self, fence_token: u64) {

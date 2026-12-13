@@ -3,6 +3,7 @@
 use super::types::{SubmissionContext, TimelineWaitTarget, VulkanState};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
+use crate::checked::CheckedAt;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context as _, Result};
 use ash::vk;
@@ -109,7 +110,7 @@ pub(super) fn create(state: &mut VulkanState, device: DeviceHandle) -> Result<Co
         .lock_unpoisoned()
         .pop_front()
         .context("Vulkan per-context compute queue pool exhausted — destroy a context or create another device")?;
-    let queue = ld.compute_queues[queue_index];
+    let queue = *ld.compute_queues.at(queue_index)?;
     let compute_family = ld.compute_queue_family;
     let (queue_lock, register_compute_lock) = if ld.compute_queues_alias_graphics {
         (Arc::clone(&ld.queue_lock), false)
@@ -490,7 +491,7 @@ pub(super) fn reclamation_requirements(
 }
 
 /// Timeline barrier for deferred buffer destruction on `device` (legacy scalar helper).
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(super) fn reclamation_barrier(state: &VulkanState, device: DeviceHandle, ctx: Option<ContextHandle>) -> u64 {
     if let Some(ctx) = ctx
         && let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx)

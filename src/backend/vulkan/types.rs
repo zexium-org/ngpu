@@ -714,7 +714,7 @@ pub struct SubmissionContext {
     /// Per-context compute queue (or device graphics queue for [`Self::is_device_owner`]).
     pub queue: vk::Queue,
     /// Queue family of [`Self::queue`] (compute family for normal contexts).
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub queue_family: u32,
     /// Index into [`LogicalDevice::compute_queues`] free list; `None` for device owner.
     pub queue_index: Option<usize>,
@@ -768,7 +768,7 @@ pub enum TimelineWaitTarget {
 pub struct LogicalDevice {
     pub device: ash::Device,
     pub physical_device: vk::PhysicalDevice,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub adapter_id: u32,
     pub queue: vk::Queue,
     pub queue_family: u32,
@@ -800,7 +800,7 @@ pub struct LogicalDevice {
     pub has_swapchain: bool,
     /// Sparse **buffer** binding alignment from [`vk::MemoryRequirements::alignment`] (typically 64 KiB).
     pub sparse_buffer_block_size: u64,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub sparse_memory_type_index: u32,
     /// Sub-allocated `DEVICE_LOCAL` pages for [`super::sparse::SparsePagePool`].
     /// `Mutex` so `LogicalDevice` can be `Arc`-wrapped (Phase 5a).
@@ -1075,10 +1075,10 @@ pub struct BufferState {
     /// Index in the global bindless descriptor set (if bindless enabled)
     pub bindless_index: Option<u32>,
     /// Whether this is a storage buffer (vs uniform buffer)
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub is_storage: bool,
     /// Structured-buffer / uniform element stride from buffer creation (retained for future validation).
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub element_stride: Option<u32>,
     /// HOST_VISIBLE staging buffer for `DEVICE_LOCAL` storage buffers (CPU upload/readback)
     pub staging_buffer: Option<vk::Buffer>,
@@ -1135,7 +1135,7 @@ pub struct ShaderState {
 }
 
 /// Graphics pipeline state.
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub struct PipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: vk::Pipeline,
@@ -1155,7 +1155,7 @@ pub struct PipelineState {
 }
 
 /// Compute pipeline state.
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub struct ComputePipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: vk::Pipeline,
@@ -1211,7 +1211,7 @@ pub struct TextureState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub format: TextureFormat,
     pub image: vk::Image,
     pub memory: vk::DeviceMemory,
@@ -1402,7 +1402,7 @@ pub struct SurfaceState {
 
 /// Pending buffer operations for command recording.
 #[derive(Clone)]
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub struct PendingBuffer {
     pub buffer: BufferHandle,
     pub slot: u32,
@@ -1419,7 +1419,7 @@ pub struct PendingBufferGpuRelease {
 }
 
 /// Deferred sparse teardown (after timeline barrier): unbind + pool recycle + buffer destroy.
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub struct SparseBufferTeardown {
     pub allocation_size: u64,
     pub block_size: u64,
@@ -1429,7 +1429,7 @@ pub struct SparseBufferTeardown {
 /// Resource pending deferred deletion.
 /// Resources are kept alive until the device timeline reaches the queued barrier
 /// ([`DeletionQueue::queue`]) — see [`crate::timeline`].
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub enum PendingDeletion {
     Buffer {
         buffer_handle: BufferHandle,
@@ -1497,7 +1497,7 @@ impl DeletionQueue {
     }
 
     /// Queue a resource for deferred deletion once the device timeline reaches `barrier`.
-    #[allow(dead_code, reason = "per-context deferred deletion API; device queue used today")]
+    #[expect(dead_code, reason = "per-context deferred deletion API; device queue used today")]
     pub fn queue(&mut self, barrier: TimelineValue, resource: PendingDeletion) {
         self.inner.push(barrier, resource);
     }

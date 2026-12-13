@@ -1110,7 +1110,7 @@ impl Runtime {
     }
 
     #[doc(hidden)]
-    #[allow(private_bounds)]
+    #[expect(private_bounds)]
     pub fn with_mock_backend<R>(&self, f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R) -> R {
         let mut guard = self.inner.backend.lock_unpoisoned();
         let mock = guard

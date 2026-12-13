@@ -38,6 +38,7 @@
 //! }
 //! ```
 
+use crate::checked::{CheckedAt, CheckedSpan};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -86,7 +87,7 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
                 let ty = param.ty.trim();
                 fn inner(ty: &str, prefix: &str) -> Option<String> {
                     if ty.starts_with(prefix) && ty.ends_with('>') {
-                        Some(ty[prefix.len()..ty.len() - 1].to_string())
+                        Some(ty.get(prefix.len()..ty.len() - 1)?.to_string())
                     } else {
                         None
                     }
@@ -1099,7 +1100,7 @@ pub fn derive_cuda_storage_texture_specs(
 fn cuda_texture_element(ty: &str, prefix: &str) -> Result<String, String> {
     let ty = ty.trim();
     if ty.starts_with(prefix) && ty.ends_with('>') {
-        let inner = ty[prefix.len()..ty.len() - 1].trim();
+        let inner = ty.span(prefix.len()..ty.len() - 1).map_err(|e| e.to_string())?.trim();
         if inner.is_empty() {
             return Err(format!("CUDA texture type `{ty}` has an empty element type"));
         }
@@ -1458,7 +1459,7 @@ fn rewrite_cuda_user_direct_spatial_param(
     let mut depth = 1i32;
     let mut i = sig_start;
     while i < bytes.len() && depth > 0 {
-        match bytes[i] {
+        match *bytes.at(i).map_err(|e| e.to_string())? {
             b'(' => depth += 1,
             b')' => depth -= 1,
             _ => {}
@@ -1471,7 +1472,7 @@ fn rewrite_cuda_user_direct_spatial_param(
     let sig_end = i - 1;
     let old_pat = format!("DirectSpatial<float4> {param_name}");
     let new_pat = format!("{new_ty} {param_name}");
-    let sig = &source[sig_start..sig_end];
+    let sig = source.span(sig_start..sig_end).map_err(|e| e.to_string())?;
     if !sig.contains(&old_pat) {
         return Err(format!(
             "CUDA specialization: expected `{old_pat}` in `{user_fn}` signature for rgba8 view rewrite"
@@ -1495,7 +1496,7 @@ fn inject_direct_spatial_float4_packed_overloads(source: &mut String, packed: &s
     // Collect unique function spans that need an overload.
     let mut fn_spans: Vec<(usize, usize)> = Vec::new();
     let mut search_from = 0usize;
-    while let Some(rel) = source[search_from..].find(IDENTITY) {
+    while let Some(rel) = source.span(search_from..).map_err(|e| e.to_string())?.find(IDENTITY) {
         let at = search_from + rel;
         // Skip already-packed forms (`DirectSpatial<float4, …>`).
         let after = at + IDENTITY.len();
@@ -1507,7 +1508,7 @@ fn inject_direct_spatial_float4_packed_overloads(source: &mut String, packed: &s
             search_from = after;
             continue;
         };
-        let header = &source[fn_start..at];
+        let header = source.span(fn_start..at).map_err(|e| e.to_string())?;
         // Skip Ngpu-generated entry wrappers / renamed user mains.
         if header.contains("_ngpu_") {
             search_from = after;
@@ -1531,7 +1532,7 @@ fn inject_direct_spatial_float4_packed_overloads(source: &mut String, packed: &s
     // Insert overloads after each original, back-to-front so earlier offsets stay valid.
     fn_spans.sort_by_key(|(s, _)| *s);
     for &(fn_start, fn_end) in fn_spans.iter().rev() {
-        let original = source[fn_start..fn_end].to_string();
+        let original = source.span(fn_start..fn_end).map_err(|e| e.to_string())?.to_string();
         if original.contains(packed_ty) {
             continue;
         }
@@ -1553,24 +1554,25 @@ fn find_enclosing_function_span(source: &str, pos: usize) -> Option<(usize, usiz
     let mut i = pos;
     while i > 0 {
         // Prefer starting at a newline followed by a type-ish token (not indented comment only).
-        if bytes[i - 1] == b'\n' {
+        if *bytes.get(i - 1)? == b'\n' {
             let line_start = i;
-            let line_end = source[line_start..]
+            let line_end = source
+                .get(line_start..)?
                 .find('\n')
                 .map(|n| line_start + n)
                 .unwrap_or(source.len());
-            let line = source[line_start..line_end].trim_start();
+            let line = source.get(line_start..line_end)?.trim_start();
             if line.starts_with("//") || line.starts_with('#') || line.is_empty() {
                 i -= 1;
                 continue;
             }
             // Function defs typically contain `(` before `{` on this or following lines.
-            if let Some(brace_rel) = source[line_start..].find('{') {
+            if let Some(brace_rel) = source.get(line_start..)?.find('{') {
                 let brace = line_start + brace_rel;
                 if brace > pos {
                     // `{` is after our DirectSpatial — good candidate if `(` is between line_start and brace
                     // and DirectSpatial is between `(` and `)`.
-                    if let Some(paren_rel) = source[line_start..brace].find('(') {
+                    if let Some(paren_rel) = source.get(line_start..brace)?.find('(') {
                         let paren = line_start + paren_rel;
                         if paren < pos && pos < brace {
                             let end = match_brace(source, brace)?;
@@ -1597,7 +1599,7 @@ pub(crate) fn match_brace(source: &str, open_brace: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut i = open_brace;
     while i < bytes.len() {
-        match bytes[i] {
+        match *bytes.get(i)? {
             b'{' => depth += 1,
             b'}' => {
                 depth -= 1;
@@ -1951,7 +1953,7 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
     // Scan forward through any attributes that follow [ngpu_*].
     loop {
         pos = skip_whitespace_and_comments(source, pos);
-        if source[pos..].starts_with('[') {
+        if source.get(pos..)?.starts_with('[') {
             let (attr_content, bracket_end) = scan_bracket_block(source, pos)?;
             let trimmed = attr_content.trim();
 
@@ -2004,14 +2006,14 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
     let fn_name_end = pos;
 
     let pos = skip_whitespace_and_comments(source, pos);
-    if !source[pos..].starts_with('(') {
+    if !source.get(pos..)?.starts_with('(') {
         return None; // Not a function declaration
     }
 
     // Parameter list (balanced parens, handles nested angle brackets).
     let params_open = pos;
     let params_close = find_matching_close(source, params_open, '(', ')')?;
-    let params_str = &source[params_open + 1..params_close];
+    let params_str = source.get(params_open + 1..params_close)?;
     let mut params = parse_params_items(params_str);
     reclassify_passthrough(&mut params, stage);
 
@@ -2019,7 +2021,7 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
     let pos = skip_whitespace_and_comments(source, pos);
 
     // Optional return semantic: `: SV_Target` etc.
-    let (return_semantic, return_semantic_range) = if source[pos..].starts_with(':') {
+    let (return_semantic, return_semantic_range) = if source.get(pos..)?.starts_with(':') {
         let colon_pos = pos;
         let pos = skip_whitespace_and_comments(source, colon_pos + 1);
         let (semantic, end_pos) = scan_identifier(source, pos).unwrap_or_else(|| (String::new(), pos));
@@ -2240,8 +2242,8 @@ fn parse_single_param(s: &str) -> Option<Param> {
     }
 
     let (ty_str, raw_name) = if let Some(sp) = last_space {
-        let ty = s[..sp].trim();
-        let name = s[sp + 1..].trim();
+        let ty = s.get(..sp)?.trim();
+        let name = s.get(sp + 1..)?.trim();
         // If name contains spaces it likely has a : SV_ annotation (old-style param).
         // Strip the annotation: `id : SV_DispatchThreadID` → name = "id".
         let name = name.split(':').next().unwrap_or(name).trim();
@@ -2284,7 +2286,7 @@ fn resource_init_expr(ty: &str, slot_var: &str) -> String {
     // Extract inner type T from Wrapper<T> for generic free-function calls.
     fn inner(ty: &str, prefix: &str) -> Option<String> {
         if ty.starts_with(prefix) && ty.ends_with('>') {
-            Some(ty[prefix.len()..ty.len() - 1].to_string())
+            Some(ty.get(prefix.len()..ty.len() - 1)?.to_string())
         } else {
             None
         }
@@ -3014,7 +3016,7 @@ pub(crate) fn skip_whitespace_in_source(source: &str, pos: usize) -> usize {
 /// Find `needle` in `source` starting at `from`. Returns the byte offset of
 /// the first character of the match.
 pub(crate) fn find_substr(source: &str, from: usize, needle: &str) -> Option<usize> {
-    source[from..].find(needle).map(|i| from + i)
+    source.get(from..)?.find(needle).map(|i| from + i)
 }
 
 /// Return true if position `pos` in `source` is inside a `//` line comment.
@@ -3066,13 +3068,13 @@ pub(crate) fn scan_identifier(source: &str, pos: usize) -> Option<(String, usize
     let bytes = source.as_bytes();
     let start = pos;
     let mut end = pos;
-    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+    while end < bytes.len() && (bytes.get(end)?.is_ascii_alphanumeric() || *bytes.get(end)? == b'_') {
         end += 1;
     }
     if end == start {
         None
     } else {
-        Some((source[start..end].to_string(), end))
+        Some((source.get(start..end)?.to_string(), end))
     }
 }
 
@@ -3080,7 +3082,7 @@ pub(crate) fn scan_identifier(source: &str, pos: usize) -> Option<(String, usize
 /// Returns `(inner_content, pos_after_closing_bracket)`.
 pub(crate) fn scan_bracket_block(source: &str, pos: usize) -> Option<(String, usize)> {
     let close = find_matching_close(source, pos, '[', ']')?;
-    let inner = source[pos + 1..close].to_string();
+    let inner = source.get(pos + 1..close)?.to_string();
     Some((inner, close + 1))
 }
 
@@ -3092,7 +3094,7 @@ pub(crate) fn find_matching_close(source: &str, open_pos: usize, open: char, clo
         return None;
     }
     let mut depth = 0i32;
-    for (byte_idx, ch) in source[open_pos..].char_indices() {
+    for (byte_idx, ch) in source.get(open_pos..)?.char_indices() {
         let abs = open_pos + byte_idx;
         if ch == open {
             depth += 1;
@@ -3155,7 +3157,7 @@ fn find_matching_open(source: &str, close_pos: usize, open: char, close: char) -
     }
     let mut depth = 0i32;
     // Iterate backward.
-    let prefix = &source[..=close_pos];
+    let prefix = source.get(..=close_pos)?;
     for (byte_idx, ch) in prefix.char_indices().rev() {
         if ch == close {
             depth += 1;
@@ -3175,11 +3177,11 @@ pub(crate) fn find_numthreads_in_range(
     start: usize,
     end: usize,
 ) -> Option<((u32, u32, u32), Range<usize>)> {
-    let slice = &source[start..end];
+    let slice = source.get(start..end)?;
     let needle = "numthreads";
     let rel_pos = slice.find(needle)?;
     // Find the opening `[` before this position.
-    let bracket_pos = source[start..start + rel_pos].rfind('[').map(|i| start + i)?;
+    let bracket_pos = source.get(start..start + rel_pos)?.rfind('[').map(|i| start + i)?;
     let (inner, close_pos) = scan_bracket_block(source, bracket_pos)?;
     let nt = parse_numthreads(inner.trim())?;
     Some((nt, bracket_pos..close_pos))
@@ -3270,10 +3272,10 @@ pub(crate) fn mesh_payload_type(entry: &EntryDef, output: bool) -> Option<String
 
 /// Find a `[outputtopology("...")]` attribute in `source[start..end]`.
 fn find_outputtopology_in_range(source: &str, start: usize, end: usize) -> Option<(String, Range<usize>)> {
-    let slice = &source[start..end];
+    let slice = source.get(start..end)?;
     let needle = "outputtopology";
     let rel_pos = slice.find(needle)?;
-    let bracket_pos = source[start..start + rel_pos].rfind('[').map(|i| start + i)?;
+    let bracket_pos = source.get(start..start + rel_pos)?.rfind('[').map(|i| start + i)?;
     let (inner, close_pos) = scan_bracket_block(source, bracket_pos)?;
     let topo = parse_outputtopology(inner.trim())?;
     Some((topo, bracket_pos..close_pos))
@@ -3288,7 +3290,7 @@ fn parse_outputtopology(s: &str) -> Option<String> {
         .trim_start();
     let rest = rest.strip_prefix('"')?;
     let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    Some(rest.get(..end)?.to_string())
 }
 
 /// Parse `numthreads(X, Y, Z)` from the inner content of `[numthreads(...)]`.
@@ -4495,11 +4497,11 @@ void cs_main(DirectSpatial<float4> dst, Interpolated<float4> src, Filter smp, Th
     #[test]
     fn webgpu_compute_rejects_vector_scalar() {
         let err = transform_virtual_main_webgpu_compute(
-            r#"
+            r"
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Scattered<uint> values, uint3 base, ThreadId id) {}
-"#,
+",
             &[],
         )
         .unwrap_err();

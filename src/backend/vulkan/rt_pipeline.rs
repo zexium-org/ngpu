@@ -4,6 +4,7 @@ use super::types::{
     LogicalDevice, RayTracingPipelineState, SharedLogicalDevice, SharedRayTracingPipelineTable, VulkanState,
 };
 use super::{DeviceHandle, RayTracingPipelineHandle};
+use crate::checked::{CheckedAt, CheckedSpan};
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use ash::vk;
@@ -50,7 +51,7 @@ fn create_sbt_buffer(
     Ok((buffer, memory, addr))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, SharedLogicalDevice>,
@@ -121,7 +122,7 @@ pub(super) fn create(
         )
     }
     .map_err(|e| anyhow::anyhow!("vkCreateRayTracingPipelinesKHR: {e:?}"))?;
-    let pipeline = pipelines[0];
+    let pipeline = *pipelines.at(0)?;
 
     let handle_size = logical_device.rt_shader_group_handle_size as usize;
     let handles = unsafe { rtp.get_ray_tracing_shader_group_handles(pipeline, 0, 3, handle_size * 3) }
@@ -142,11 +143,17 @@ pub(super) fn create(
             .context("map RT SBT")?;
         let bytes = std::slice::from_raw_parts_mut(ptr as *mut u8, sbt_size as usize);
         bytes.fill(0);
-        bytes[..handle_size].copy_from_slice(&handles[..handle_size]);
+        bytes
+            .span_mut(..handle_size)?
+            .copy_from_slice(handles.span(..handle_size)?);
         let miss_off = region as usize;
-        bytes[miss_off..miss_off + handle_size].copy_from_slice(&handles[handle_size..handle_size * 2]);
+        bytes
+            .span_mut(miss_off..miss_off + handle_size)?
+            .copy_from_slice(handles.span(handle_size..handle_size * 2)?);
         let hit_off = (region * 2) as usize;
-        bytes[hit_off..hit_off + handle_size].copy_from_slice(&handles[handle_size * 2..]);
+        bytes
+            .span_mut(hit_off..hit_off + handle_size)?
+            .copy_from_slice(handles.span(handle_size * 2..)?);
         logical_device.device.unmap_memory(sbt_memory);
     }
 
@@ -255,5 +262,5 @@ pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: vk::CommandBuffer)
 }
 
 /// Used only to keep `VulkanState` in the module graph for destroy-on-idle helpers.
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(super) fn _mark_state(_: &VulkanState) {}

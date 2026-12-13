@@ -3,6 +3,7 @@
 use super::types::{self, PhysicalDeviceInfo};
 use super::{DeviceHandle, VulkanState};
 use crate::backend::{AdapterInfo, BackendType};
+use crate::checked::CheckedAt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::DeviceType;
 use anyhow::{Context, Result};
@@ -154,7 +155,7 @@ pub(super) fn query_subgroup_width(instance: &ash::Instance, handle: vk::Physica
 }
 
 /// Create a logical device from a physical device adapter ID.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceHandle> {
     let physical_device = state
         .physical_devices
@@ -373,11 +374,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
 
     let (compute_queue_family, compute_pool_size, graphics_family_queue_count, compute_queues_alias_graphics) =
         if let Some(cf) = dedicated_compute_family {
-            let family_count = queue_families[cf as usize].queue_count;
+            let family_count = queue_families.at(cf as usize)?.queue_count;
             let n = family_count.clamp(1, types::MAX_CONTEXT_COMPUTE_QUEUES);
             (cf, n, 1u32, false)
         } else {
-            let available = queue_families[queue_family_index as usize].queue_count;
+            let available = queue_families.at(queue_family_index as usize)?.queue_count;
             let spare = available.saturating_sub(1);
             if spare == 0 {
                 (queue_family_index, types::MAX_CONTEXT_COMPUTE_QUEUES, 1u32, true)
@@ -638,7 +639,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         let descriptor_sets = unsafe { device.allocate_descriptor_sets(&alloc_info) }
             .context("Failed to allocate bindless descriptor set")?;
 
-        let descriptor_set = descriptor_sets[0];
+        let descriptor_set = *descriptor_sets.at(0)?;
 
         let layouts = [descriptor_set_layout];
 
@@ -837,7 +838,7 @@ fn create_device_owner_context(
 }
 
 /// Destroy a logical device and all resources associated with it.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
     let device_owner = state.device_owner_handles.remove(&device_handle);
     tracing::info!(

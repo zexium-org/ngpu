@@ -3,6 +3,7 @@
 use super::types::{self, PipelineState, SharedPipelineTable};
 use super::utils::{compare_to_vk, depth_format_to_vk, format_to_vk, topology_to_vk, vertex_format_to_vk};
 use super::{DeviceHandle, PipelineHandle};
+use crate::checked::CheckedAt;
 use crate::sync::RwLockExt;
 use crate::types::CompareFunction;
 use anyhow::{Context, Result};
@@ -150,7 +151,7 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
         handle,
         PipelineState {
             device_handle,
-            pipeline: vk_pipelines[0],
+            pipeline: *vk_pipelines.at(0)?,
             layout,
             owns_layout,
             parameter_block_layouts: Vec::new(),
@@ -330,7 +331,7 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
         handle,
         PipelineState {
             device_handle,
-            pipeline: vk_pipelines[0],
+            pipeline: *vk_pipelines.at(0)?,
             layout,
             owns_layout,
             parameter_block_layouts: Vec::new(),
@@ -346,7 +347,7 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
 }
 
 /// Create a mesh (+ optional task/amplification) graphics pipeline.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create_mesh(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     pipelines: &SharedPipelineTable,
@@ -459,7 +460,7 @@ pub(super) fn create_mesh(
         handle,
         PipelineState {
             device_handle,
-            pipeline: vk_pipelines[0],
+            pipeline: *vk_pipelines.at(0)?,
             layout,
             owns_layout: false,
             parameter_block_layouts: Vec::new(),

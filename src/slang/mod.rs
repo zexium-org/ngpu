@@ -105,11 +105,11 @@ pub(crate) const fn slang_stage_to_virtual_main(stage: SlangStage) -> Option<vir
 pub fn parse_numthreads(source: &str) -> Option<[u32; 3]> {
     // Locate the `numthreads` keyword anywhere in the input.
     let kw_pos = source.find("numthreads")?;
-    let after_kw = source[kw_pos + "numthreads".len()..].trim_start();
+    let after_kw = source.get(kw_pos + "numthreads".len()..)?.trim_start();
     // Accept both `numthreads(x,y,z)` and bare `x,y,z` (already inside parens).
     let inner = if let Some(stripped) = after_kw.strip_prefix('(') {
         let close = stripped.find(')')?;
-        &stripped[..close]
+        stripped.get(..close)?
     } else {
         // Input was already the content between parens.
         after_kw
@@ -118,9 +118,9 @@ pub fn parse_numthreads(source: &str) -> Option<[u32; 3]> {
     if parts.len() < 3 {
         return None;
     }
-    let x: u32 = parts[0].parse().ok()?;
-    let y: u32 = parts[1].parse().ok()?;
-    let z: u32 = parts[2].parse().ok()?;
+    let x: u32 = parts.get(0)?.parse().ok()?;
+    let y: u32 = parts.get(1)?.parse().ok()?;
+    let z: u32 = parts.get(2)?.parse().ok()?;
     Some([x, y, z])
 }
 

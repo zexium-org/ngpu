@@ -47,12 +47,13 @@
 //! `swapchain_render_present_command_buffers`).  The scratch texture is not
 //! touched in that path.
 
-use crate::handle_map::HandleMapExt;
 use super::types::{
     self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState, TextureState,
 };
 use super::utils::{depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
 use super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle, TextureHandle};
+use crate::checked::CheckedAt;
+use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{DepthFormat, TextureFormat};
 use anyhow::{Context, Result};
@@ -138,7 +139,7 @@ pub(super) fn create_platform_surface(
 }
 
 /// Create a new surface for window presentation.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     entry: &Entry,
     instance: &Instance,
@@ -267,8 +268,8 @@ pub(super) fn create(
             .context("Failed to allocate command buffers")?;
 
         frame_sync.push(FrameSync {
-            command_buffer: command_buffers[0],
-            copy_command_buffer: command_buffers[1],
+            command_buffer: *command_buffers.at(0)?,
+            copy_command_buffer: *command_buffers.at(1)?,
             image_available_semaphore,
             work_done_semaphore,
             render_finished_semaphore,
@@ -490,7 +491,7 @@ pub(super) fn destroy(state: &mut super::types::VulkanState, surface_handle: Sur
 
 /// Like [`destroy`], but uses an already-resolved logical device (required during
 /// `device::destroy`, which removes the device from the map before tearing down surfaces).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn destroy_with_logical_device(
     entry: &Entry,
     instance: &Instance,
@@ -514,7 +515,7 @@ pub(super) fn destroy_with_logical_device(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn destroy_impl(
     entry: &Entry,
     instance: &Instance,
@@ -625,7 +626,7 @@ pub(super) fn acquire(
     let (device_handle, current_frame, swapchain, image_available_semaphore) = {
         let _fz = crate::tracy_zone!("vk.surface.acquire.frame_state");
         let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
-        let frame = &surface_state.frame_sync[surface_state.current_frame];
+        let frame = surface_state.frame_sync.at(surface_state.current_frame)?;
         (
             surface_state.device_handle,
             surface_state.current_frame,
@@ -646,9 +647,13 @@ pub(super) fn acquire(
     {
         let _wz = crate::tracy_zone!("vk.surface.wait_compute");
         let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
-        let slot_copy = surface_state.frame_sync[current_frame].copy_timeline_value.unwrap_or(0);
+        let slot_copy = surface_state
+            .frame_sync
+            .at(current_frame)?
+            .copy_timeline_value
+            .unwrap_or(0);
         let next_slot = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
-        let next_compute = surface_state.frame_sync[next_slot].last_compute_timeline_value;
+        let next_compute = surface_state.frame_sync.at(next_slot)?.last_compute_timeline_value;
         if slot_copy > 0 {
             super::context::wait_until_owner_seq_at_least(state, device_handle, slot_copy);
         }
@@ -666,7 +671,8 @@ pub(super) fn acquire(
                  slot_copy={slot_copy} next_compute={next_compute})"
             );
         }
-        if timeline_checks && next_compute == 0 && surface_state.frame_sync[next_slot].copy_timeline_value.is_some() {
+        if timeline_checks && next_compute == 0 && surface_state.frame_sync.at(next_slot)?.copy_timeline_value.is_some()
+        {
             tracing::warn!(
                 current_frame,
                 next_slot,
@@ -713,7 +719,12 @@ pub(super) fn acquire(
                     .reset_fences(&[in_flight_fence])
                     .context("Failed to reset in-flight fence")?;
             }
-            state.surfaces.require_mut(&surface_handle)?.frame_sync[current_frame].fence_pending = false;
+            state
+                .surfaces
+                .require_mut(&surface_handle)?
+                .frame_sync
+                .at_mut(current_frame)?
+                .fence_pending = false;
         }
     }
 
@@ -738,9 +749,9 @@ pub(super) fn acquire(
         let _tz = crate::tracy_zone!("vk.surface.acquire.frame_slot_reset");
         let surface_state = state.surfaces.require_mut(&surface_handle)?;
         let cf = surface_state.current_frame;
-        surface_state.frame_sync[cf].render_pass_submitted = false;
-        surface_state.frame_sync[cf].frame_timeline_value = None;
-        surface_state.frame_sync[cf].last_compute_timeline_value = 0;
+        surface_state.frame_sync.at_mut(cf)?.render_pass_submitted = false;
+        surface_state.frame_sync.at_mut(cf)?.frame_timeline_value = None;
+        surface_state.frame_sync.at_mut(cf)?.last_compute_timeline_value = 0;
         surface_state.frame_pending_gpu_commands.clear();
     }
 
@@ -853,7 +864,7 @@ pub(super) fn submit_frame(
 }
 
 /// Resize the surface's swapchain.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn resize(
     entry: &Entry,
     instance: &Instance,
@@ -1395,7 +1406,7 @@ fn ensure_scratch_texture_slot(
 /// Creates a VkImageView with GENERAL layout intent and writes a storage-image
 /// descriptor into the bindless set. Returns a TextureHandle that the caller
 /// stores in `SurfaceState::current_texture_handle`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn register_surface_texture(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
@@ -1600,7 +1611,7 @@ fn alloc_and_record_render_present_cbs(
 
 /// Generic helper: allocate one reusable CB per image and record a single
 /// image-memory barrier with the given parameters.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn alloc_and_record_present_cbs(
     logical_device: &LogicalDevice,
     swapchain_images: &[vk::Image],

@@ -303,7 +303,7 @@ fn category_and_access(param: &Param) -> Option<(ResourceCategory, ResourceAcces
 
 fn inner_type(ty: &str, prefix: &str) -> Option<String> {
     if ty.starts_with(prefix) && ty.ends_with('>') {
-        Some(ty[prefix.len()..ty.len() - 1].to_string())
+        Some(ty.get(prefix.len()..ty.len() - 1)?.to_string())
     } else {
         None
     }
@@ -433,18 +433,18 @@ pub fn parse_struct_fields(source: &str, struct_name: &str) -> Option<Vec<StageI
     let needle = format!("struct {struct_name}");
     let mut search = 0;
     let brace = loop {
-        let pos = source[search..].find(&needle)? + search;
+        let pos = source.get(search..)?.find(&needle)? + search;
         if is_in_line_comment(source, pos) {
             search = pos + needle.len();
             continue;
         }
         let after = pos + needle.len();
-        let rest = source[after..].trim_start();
+        let rest = source.get(after..)?.trim_start();
         let rel = rest.find('{')?;
-        break after + (source[after..].len() - rest.len()) + rel;
+        break after + (source.get(after..)?.len() - rest.len()) + rel;
     };
     let close = find_matching_brace(source, brace)?;
-    let body = &source[brace + 1..close];
+    let body = source.get(brace + 1..close)?;
     Some(parse_field_list(body, struct_name))
 }
 
@@ -457,7 +457,7 @@ fn is_in_line_comment(source: &str, pos: usize) -> bool {
 
 fn find_matching_brace(source: &str, open: usize) -> Option<usize> {
     let mut depth = 0i32;
-    for (i, c) in source[open..].char_indices() {
+    for (i, c) in source.get(open..)?.char_indices() {
         match c {
             '{' => depth += 1,
             '}' => {
@@ -555,7 +555,7 @@ fn split_ident(s: &str) -> Option<(&str, &str)> {
             break;
         }
     }
-    Some((&s[..end], &s[end..]))
+    Some((s.get(..end)?, s.get(end..)?))
 }
 
 pub fn parse_semantic(raw: &str) -> (String, u32) {

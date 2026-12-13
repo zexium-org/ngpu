@@ -1,8 +1,8 @@
 //! Shader management logic.
 
-use crate::handle_map::HandleMapExt;
 use super::types::{self, ShaderState, SharedShaderTable};
 use super::{DeviceHandle, ShaderHandle};
+use crate::handle_map::HandleMapExt;
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use ash::vk;

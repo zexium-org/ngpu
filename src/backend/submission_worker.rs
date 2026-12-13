@@ -89,7 +89,7 @@ impl SubmissionWorker {
         self.pending.load(Ordering::Acquire) == 0
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub const fn submitted_epoch(&self) -> &Arc<AtomicU64> {
         &self.submitted_epoch
     }

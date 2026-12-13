@@ -12,13 +12,13 @@
 /// argument-buffer layout.
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    allow(dead_code)
+    expect(dead_code)
 )]
 pub const FRAME_TABLE_SELECTOR_SLOT: u32 = 0;
 /// Metal argument-buffer slot for the device-local index table (`Scattered<u32>`).
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    allow(dead_code)
+    expect(dead_code)
 )]
 pub const FRAME_TABLE_DEVICE_SLOT: u32 = 1;
 /// First bindless slot available to program resources (low protocol slots reserved).
@@ -49,7 +49,7 @@ pub const FRAME_TABLE_TABLE_U32S: usize = FRAME_TABLE_ROW_STRIDE as usize * FRAM
 /// Byte size of one device-local table buffer.
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    allow(dead_code)
+    expect(dead_code)
 )]
 pub const FRAME_TABLE_TABLE_BYTES: u64 = (FRAME_TABLE_TABLE_U32S * 4) as u64;
 /// Per-row selector slots at the front of CPU upload staging.
