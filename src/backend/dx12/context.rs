@@ -1,9 +1,9 @@
 //! Per-context submission stream lifecycle (DX12).
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::types::{Dx12State, Dx12SubmissionContext};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context as _, Result};
 use windows::Win32::Graphics::Direct3D12::*;
 

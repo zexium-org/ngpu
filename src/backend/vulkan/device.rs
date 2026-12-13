@@ -1,9 +1,9 @@
 //! Runtime management logic.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::types::{self, PhysicalDeviceInfo};
 use super::{DeviceHandle, VulkanState};
 use crate::backend::{AdapterInfo, BackendType};
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::DeviceType;
 use anyhow::{Context, Result};
 use ash::vk;
@@ -148,7 +148,7 @@ pub(super) fn query_subgroup_width(instance: &ash::Instance, handle: vk::Physica
         && subgroup
             .supported_operations
             .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::SHUFFLE);
-    let fixed = size_control.min_subgroup_size == size_control.max_subgroup_size
+    let fixed = size_control.min_subgroup_size == subgroup.subgroup_size
         && size_control.max_subgroup_size == subgroup.subgroup_size;
     (shuffles && fixed && subgroup.subgroup_size > 0).then_some(subgroup.subgroup_size)
 }
@@ -470,7 +470,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
                         attempts = ATTEMPTS,
                         "vkCreateDevice INITIALIZATION_FAILED; retrying"
                     );
-                    std::thread::sleep(std::time::Duration::from_millis(150 * (attempt as u64 + 1)));
+                    std::thread::sleep(std::time::Duration::from_millis(150 * (u64::from(attempt) + 1)));
                     last_err = Some(e);
                 }
                 Err(e) => {
@@ -856,9 +856,10 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
         let wait_result = logical_device.synchronized_device_wait_idle();
 
         if !matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST))
-            && let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take() {
-                super::frame_table::destroy_context(state, &logical_device, &ft);
-            }
+            && let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take()
+        {
+            super::frame_table::destroy_context(state, &logical_device, &ft);
+        }
 
         unsafe {
             if matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST)) {
@@ -958,16 +959,17 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             for handle in buffer_handles {
                 if let Some(buffer) = state.buffers.write_unpoisoned().entries.remove(&handle)
-                    && !buffer.is_view {
-                        logical_device.device.destroy_buffer(buffer.buffer, None);
-                        logical_device.device.free_memory(buffer.memory, None);
-                        if let Some(staging) = buffer.staging_buffer {
-                            logical_device.device.destroy_buffer(staging, None);
-                        }
-                        if let Some(staging_mem) = buffer.staging_memory {
-                            logical_device.device.free_memory(staging_mem, None);
-                        }
+                    && !buffer.is_view
+                {
+                    logical_device.device.destroy_buffer(buffer.buffer, None);
+                    logical_device.device.free_memory(buffer.memory, None);
+                    if let Some(staging) = buffer.staging_buffer {
+                        logical_device.device.destroy_buffer(staging, None);
                     }
+                    if let Some(staging_mem) = buffer.staging_memory {
+                        logical_device.device.free_memory(staging_mem, None);
+                    }
+                }
             }
 
             let shader_handles: Vec<_> = state

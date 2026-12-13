@@ -20,12 +20,12 @@
 //! ```
 
 #[cfg(feature = "vulkan")]
-pub(crate) mod vulkan;
+pub mod vulkan;
 
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 pub(crate) mod dx12;
 
-pub(crate) mod mock;
+pub mod mock;
 
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
 pub(crate) mod metal;
@@ -37,27 +37,26 @@ pub(crate) mod metal;
 )]
 mod metal_storage;
 
-pub(crate) use crate::handles::{
+pub use crate::handles::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle, PipelineHandle,
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, TextureHandle,
 };
 #[cfg(feature = "graphics")]
-pub(crate) use crate::handles::{SurfaceHandle, SwapchainImageHandle};
-pub(crate) use crate::runtime::{AdapterInfo, BufferHeapStats, TextureHeapStats, VideoMemoryInfo};
-pub(crate) use crate::texture::TextureCopyFootprint;
+pub use crate::handles::{SurfaceHandle, SwapchainImageHandle};
+pub use crate::runtime::{AdapterInfo, BufferHeapStats, TextureHeapStats, VideoMemoryInfo};
+pub use crate::texture::TextureCopyFootprint;
 
 /// Shared primitives reused across Vulkan, DX12, and Metal backends, and by
 /// task-graph command emission (e.g. `DispatchBatch` argument packing).
-pub(crate) mod shared;
+pub mod shared;
 
 /// Per-device FIFO worker for async GPU queue submission.
-pub(crate) mod submission_worker;
+pub mod submission_worker;
 
 /// Helpers for relocating reuse waits and deferred host writes to the submission worker.
-
 /// Fence/timeline polling threads for async [`crate::signal::Signal`] delivery (Vulkan, DX12).
 #[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
-pub(crate) mod signal_fence;
+pub mod signal_fence;
 
 use crate::sync::MutexExt;
 use crate::types::{
@@ -92,7 +91,7 @@ use crate::types::BindlessSlotKind;
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
 #[inline]
-pub(crate) fn with_layout_validation<F>(validation: crate::Validation, f: F) -> Result<()>
+pub fn with_layout_validation<F>(validation: crate::Validation, f: F) -> Result<()>
 where
     F: FnOnce() -> Result<()>,
 {
@@ -156,7 +155,7 @@ pub(crate) fn validate_bindless_slot_kinds(
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
-pub(crate) fn validate_typed_push_constants(
+pub fn validate_typed_push_constants(
     handles: &[ResourceHandle],
     expectations: &[Option<ResourceCategory>],
     shader_name: &str,
@@ -202,7 +201,7 @@ pub(crate) fn validate_typed_push_constants(
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
-pub(crate) fn validate_binding_strides(
+pub fn validate_binding_strides(
     buffer_strides: &[Option<u32>],
     expected: &[Option<u32>],
     shader_name: &str,
@@ -249,7 +248,7 @@ pub(crate) fn validate_binding_strides(
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
-pub(crate) fn validate_raw_binding_strides(
+pub fn validate_raw_binding_strides(
     indices: &[u32],
     categories: &[Option<crate::types::ResourceCategory>],
     expected: &[Option<u32>],
@@ -306,7 +305,7 @@ pub(crate) fn validate_raw_binding_strides(
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
-pub(crate) fn validate_render_pass_bind_resources<F, G>(
+pub fn validate_render_pass_bind_resources<F, G>(
     commands: &[RenderCommand],
     mut pipeline_strides: F,
     mut buffer_stride: G,
@@ -321,13 +320,14 @@ where
             RenderCommand::SetPipeline(h) | RenderCommand::SetMeshPipeline(h) => current_pipeline = Some(*h),
             RenderCommand::BindResources { buffers } => {
                 if let Some(ph) = current_pipeline
-                    && let Some((expected, name)) = pipeline_strides(ph) {
-                        if expected.is_empty() {
-                            continue;
-                        }
-                        let actual: Vec<Option<u32>> = buffers.iter().map(|h| buffer_stride(*h)).collect();
-                        validate_binding_strides(&actual, &expected, &name)?;
+                    && let Some((expected, name)) = pipeline_strides(ph)
+                {
+                    if expected.is_empty() {
+                        continue;
                     }
+                    let actual: Vec<Option<u32>> = buffers.iter().map(|h| buffer_stride(*h)).collect();
+                    validate_binding_strides(&actual, &expected, &name)?;
+                }
             }
             _ => {}
         }
@@ -338,7 +338,7 @@ where
 /// Opaque token tying surface work to an acquired swapchain frame.
 #[cfg(feature = "graphics")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct FrameToken {
+pub struct FrameToken {
     pub surface: SurfaceHandle,
     /// WSI swapchain image index (which drawable will be presented).
     pub image: SwapchainImageHandle,
@@ -366,7 +366,7 @@ pub(crate) struct FrameToken {
 /// Render command for command buffer recording.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
-pub(crate) enum RenderCommand {
+pub enum RenderCommand {
     /// Clear the depth buffer.
     ClearDepth(f32),
     /// Set the active vertex/fragment pipeline.
@@ -431,7 +431,7 @@ pub(crate) enum RenderCommand {
 ///
 /// Currently applied by the DX12, Vulkan, and Metal submission workers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DeferredHostWrite {
+pub struct DeferredHostWrite {
     pub buffer: BufferHandle,
     pub offset: u64,
     pub data: Arc<[u8]>,
@@ -439,7 +439,7 @@ pub(crate) struct DeferredHostWrite {
 
 /// Cross-submission synchronization derived from per-context timeline epochs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SubmitSync {
+pub struct SubmitSync {
     /// Cross-context GPU queue-waits on producer timeline values.
     pub waits: Vec<crate::timeline::Epoch>,
     /// Cross-context WAR hazards resolved on the CPU before enqueueing GPU work.
@@ -491,7 +491,7 @@ mod submit_sync_tests {
 
 /// Persistent host mapping of a GPU buffer for a host read.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct HostMapping {
+pub struct HostMapping {
     pub ptr: *const u8,
     pub len: u64,
 }
@@ -501,14 +501,14 @@ unsafe impl Sync for HostMapping {}
 
 /// Resource targeted by a [`ResourceBarrier`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BarrierResource {
+pub enum BarrierResource {
     Buffer(BufferHandle),
     Texture(TextureHandle),
 }
 
 /// One explicit barrier: `before` completes and is made visible to `after`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ResourceBarrier {
+pub struct ResourceBarrier {
     pub resource: BarrierResource,
     pub before: crate::barrier::Usage,
     pub after: crate::barrier::Usage,
@@ -519,7 +519,7 @@ pub(crate) struct ResourceBarrier {
 /// Includes compute dispatches, buffer upload/clear, texture uploads, and
 /// scheduling barriers — not compute-only despite historical naming in call sites.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum GpuCommand {
+pub enum GpuCommand {
     /// Set the active compute pipeline.
     SetPipeline(ComputePipelineHandle),
     /// Bind resource slots with raw u32 indices (for textures/samplers or mixed resources).
@@ -681,7 +681,7 @@ pub(crate) enum GpuCommand {
 /// Create-time sizing for [`GpuBackend::create_acceleration_structure`].
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum GpuAccelCreate {
+pub enum GpuAccelCreate {
     BlasTriangles {
         max_triangles: u32,
         max_vertices: u32,
@@ -694,7 +694,7 @@ pub(crate) enum GpuAccelCreate {
 
 /// Recorded TLAS instance (backend-resolved BLAS addresses at encode time).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct AccelInstanceRecord {
+pub struct AccelInstanceRecord {
     pub blas: AccelerationStructureHandle,
     pub transform: [f32; 12],
     pub mask: u8,
@@ -703,7 +703,7 @@ pub(crate) struct AccelInstanceRecord {
 
 /// GPU BLAS/TLAS build recorded by [`crate::api::CommandEncoder`].
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum AccelBuildCommand {
+pub enum AccelBuildCommand {
     BlasTriangles {
         dest: AccelerationStructureHandle,
         vertex_buffer: BufferHandle,
@@ -723,7 +723,7 @@ pub(crate) enum AccelBuildCommand {
 /// Shader modules for a triangle-hit RT pipeline (one raygen, one miss, one closest-hit).
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GpuRayTracingPipelineDesc {
+pub struct GpuRayTracingPipelineDesc {
     pub raygen: ShaderHandle,
     pub miss: ShaderHandle,
     pub closest_hit: ShaderHandle,
@@ -732,7 +732,7 @@ pub(crate) struct GpuRayTracingPipelineDesc {
 /// Mesh (+ optional amplification) graphics pipeline.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GpuMeshPipelineDesc {
+pub struct GpuMeshPipelineDesc {
     pub mesh: ShaderHandle,
     pub fragment: ShaderHandle,
     pub amplification: Option<ShaderHandle>,
@@ -740,7 +740,7 @@ pub(crate) struct GpuMeshPipelineDesc {
 
 /// Mixed compute + offscreen render commands from [`crate::api::CommandEncoder`].
 #[derive(Debug, Clone)]
-pub(crate) enum GraphCommand {
+pub enum GraphCommand {
     /// Compute / upload / barrier from [`GpuCommand`].
     Compute(GpuCommand),
     /// Graphics work recorded against a [`RenderTargetHandle`] (offscreen render target).
@@ -753,7 +753,7 @@ pub(crate) enum GraphCommand {
 
 /// Blocking GPU timeline wait, cloned out of the backend under the global lock so
 /// [`TimelineBlockingWait::block`] can run without holding it.
-pub(crate) trait TimelineBlockingWait: Send {
+pub trait TimelineBlockingWait: Send {
     fn block(self: Box<Self>) -> Result<()>;
 
     /// Like [`Self::block`] but returns `Ok(false)` on timeout instead of blocking forever.
@@ -766,13 +766,13 @@ pub(crate) trait TimelineBlockingWait: Send {
 /// Context teardown detached from live lookup tables. [`Self::wait`] and [`Self::finish`]
 /// run without holding the global backend mutex.
 #[doc(hidden)]
-pub(crate) trait ContextDestroyHandle: Send {
+pub trait ContextDestroyHandle: Send {
     fn wait(&self) -> Result<()>;
     fn finish(self: Box<Self>) -> Result<()>;
 }
 
 /// Drain GPU work then release resources for a detached context.
-pub(crate) fn run_context_destroy(handle: Box<dyn ContextDestroyHandle>) {
+pub fn run_context_destroy(handle: Box<dyn ContextDestroyHandle>) {
     if let Err(e) = handle.wait() {
         tracing::error!("context destroy wait failed: {e:#}");
     }
@@ -788,13 +788,13 @@ pub(crate) fn run_context_destroy(handle: Box<dyn ContextDestroyHandle>) {
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
-pub(crate) fn destroy_context_mut(backend: &mut dyn GpuBackend, ctx: ContextHandle) {
+pub fn destroy_context_mut(backend: &mut dyn GpuBackend, ctx: ContextHandle) {
     if let Some(handle) = backend.detach_context_for_destroy(ctx) {
         run_context_destroy(handle);
     }
 }
 /// Destroy `ctx` without holding the global backend lock across blocking GPU work.
-pub(crate) fn destroy_context(backend: &std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>, ctx: ContextHandle) {
+pub fn destroy_context(backend: &std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>, ctx: ContextHandle) {
     let Ok(mut guard) = backend.lock() else {
         return;
     };
@@ -813,29 +813,29 @@ pub(crate) fn destroy_context(backend: &std::sync::Arc<std::sync::Mutex<Box<dyn 
 /// needs internally; the trait no longer takes `device_retired` as a parameter so callers
 /// do not need to produce it.
 #[doc(hidden)]
-pub(crate) trait ContextDeferredDeletionFlush: Send + Sync {
+pub trait ContextDeferredDeletionFlush: Send + Sync {
     fn flush(&self);
 }
 
 /// Lock-free per-context GPU timeline progress query (Vulkan/DX12 fence or semaphore value).
 #[doc(hidden)]
-pub(crate) trait ContextGpuProgress: Send + Sync {
+pub trait ContextGpuProgress: Send + Sync {
     fn gpu_progress(&self) -> crate::timeline::TimelineValue;
 }
 
 /// Per-context reclamation epoch scope (Metal heap routing during `boundary_crossed`).
 #[doc(hidden)]
-pub(crate) trait ContextReclamationScope: Send + Sync {
+pub trait ContextReclamationScope: Send + Sync {
     fn set_epoch(&self, epoch: Option<crate::timeline::TimelineValue>);
 }
 
-pub(crate) struct NoOpReclamationScope;
+pub struct NoOpReclamationScope;
 
 impl ContextReclamationScope for NoOpReclamationScope {
     fn set_epoch(&self, _epoch: Option<crate::timeline::TimelineValue>) {}
 }
 
-pub(crate) struct NoOpDeferredDeletionFlush;
+pub struct NoOpDeferredDeletionFlush;
 
 impl ContextDeferredDeletionFlush for NoOpDeferredDeletionFlush {
     fn flush(&self) {}
@@ -844,7 +844,7 @@ impl ContextDeferredDeletionFlush for NoOpDeferredDeletionFlush {
 /// Bookkeeping applied after [`PresentGpuWork::run`] completes without the global lock.
 #[cfg(feature = "graphics")]
 #[allow(dead_code)]
-pub(crate) struct PresentFinishState {
+pub struct PresentFinishState {
     pub frame: FrameToken,
     /// Fence/timeline guarding swapchain image return (0 when immediate return).
     pub return_fence: crate::timeline::TimelineValue,
@@ -865,7 +865,7 @@ pub(crate) struct PresentFinishState {
 /// GPU-side present work (copy + queue present) cloned out of the backend under the
 /// global lock so [`crate::surface::Frame::present`] can drop it during execution.
 #[cfg(feature = "graphics")]
-pub(crate) trait PresentGpuWork: Send {
+pub trait PresentGpuWork: Send {
     fn run(self: Box<Self>) -> Result<PresentFinishState>;
 }
 
@@ -874,7 +874,7 @@ pub(crate) trait PresentGpuWork: Send {
 /// Holds `Arc` handles to per-context submission state, device descriptor registry, and resource
 /// tables so IR lowering + command recording + queue submit can run without the global
 /// backend mutex. Resource create/destroy still takes the global lock (write access).
-pub(crate) trait ContextSubmitSession: Send + Sync {
+pub trait ContextSubmitSession: Send + Sync {
     /// When true, compute and render partitions use separate GPU queues and must not merge.
     fn separate_graphics_queue(&self) -> bool {
         false
@@ -902,7 +902,7 @@ pub(crate) trait ContextSubmitSession: Send + Sync {
 /// Clone a per-context submit session at [`crate::Context::new`].
 ///
 /// Real GPU backends return lock-free sessions; Metal and mock use [`LockedSubmitSession`].
-pub(crate) trait GpuBackendSubmitSession {
+pub trait GpuBackendSubmitSession {
     fn clone_context_submit_session(
         &self,
         ctx: ContextHandle,
@@ -912,7 +912,7 @@ pub(crate) trait GpuBackendSubmitSession {
 
 /// Per-context submit session that acquires the global backend mutex around every
 /// submit call. Used by Metal (until lock-free recording lands) and [`mock::MockBackend`].
-pub(crate) struct LockedSubmitSession {
+pub struct LockedSubmitSession {
     backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
 }
 
@@ -960,7 +960,7 @@ impl ContextSubmitSession for LockedSubmitSession {
 /// Split present hooks used by [`crate::surface::Frame::present`] to drop the
 /// global backend lock during copy + WSI present.
 #[cfg(feature = "graphics")]
-pub(crate) trait GpuBackendPresentSplit {
+pub trait GpuBackendPresentSplit {
     fn take_present_gpu_work(
         &mut self,
         frame: FrameToken,
@@ -988,7 +988,7 @@ impl<T: ?Sized> GpuBackendGraphics for T {}
 
 /// Split timeline wait hooks used by [`Context::wait_until`](crate::Context::wait_until)
 /// to drop the global backend lock during blocking GPU waits.
-pub(crate) trait GpuBackendTimelineWait {
+pub trait GpuBackendTimelineWait {
     /// Returns a worker wait handle when `value` may still be in the submission queue.
     /// The caller must run [`submission_worker::SubmissionEpochWait::wait`] without holding
     /// the backend mutex so parallel submits cannot deadlock with `wait_until`.
@@ -1010,13 +1010,11 @@ pub(crate) trait GpuBackendTimelineWait {
 /// Work a backend hands out to prepare a compute pipeline off the backend lock.
 ///
 /// See [`GpuBackend::unlocked_compute_prepare`].
-pub(crate) type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::Any + Send>> + Send>;
+pub type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::Any + Send>> + Send>;
 
 /// GPU backend trait - implemented by Vulkan, Metal, DX12.
 #[allow(private_bounds)]
-pub(crate) trait GpuBackend:
-    Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics + GpuBackendSubmitSession
-{
+pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics + GpuBackendSubmitSession {
     /// Downcast to `&mut dyn std::any::Any` for test introspection.
     #[doc(hidden)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
@@ -1808,7 +1806,7 @@ pub(crate) trait GpuBackend:
 /// - macOS: Metal
 /// - Windows: DX12
 /// - Linux: Vulkan
-pub(crate) fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn GpuBackend>> {
+pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn GpuBackend>> {
     if let Ok(backend_str) = std::env::var("NGPU_BACKEND") {
         let backend_type = match backend_str.to_lowercase().as_str() {
             "vulkan" | "vk" => BackendType::Vulkan,
@@ -1863,7 +1861,7 @@ pub(crate) fn create_default_backend(validation: crate::Validation) -> Result<Bo
 ///
 /// For DX12, each [`crate::Instance`] gets its own backend with independent mutable state;
 /// DXGI factory/adapters are shared process-wide. Other backends create a fresh instance.
-pub(crate) fn create_shared_backend(
+pub fn create_shared_backend(
     validation: crate::Validation,
 ) -> Result<std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>> {
     use std::sync::{Arc, Mutex};
@@ -1884,7 +1882,7 @@ pub(crate) fn create_shared_backend(
 }
 
 /// Create a specific backend by type.
-pub(crate) fn create_backend(backend_type: BackendType, validation: crate::Validation) -> Result<Box<dyn GpuBackend>> {
+pub fn create_backend(backend_type: BackendType, validation: crate::Validation) -> Result<Box<dyn GpuBackend>> {
     match backend_type {
         #[cfg(feature = "vulkan")]
         BackendType::Vulkan => {

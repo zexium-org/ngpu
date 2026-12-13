@@ -10,11 +10,11 @@
 //! - Shaders access resources by index using nonuniformEXT qualifier
 //! - Update-after-bind allows descriptor updates without pipeline barriers
 
-use crate::sync::MutexExt;
 use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
+use crate::sync::MutexExt;
 use crate::timeline::{SmallContextMap, TimelineValue};
 use crate::types::{DepthFormat, TextureFormat};
 use ash::vk;
@@ -28,7 +28,7 @@ pub const MAX_BINDLESS_RESOURCES: u32 = 16384;
 
 /// Identifies a bindless slot within one of the category-specific allocators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SlotKey {
+pub enum SlotKey {
     StorageBuffer(u32),
     UniformBuffer(u32),
     SampledTexture(u32),
@@ -38,7 +38,7 @@ pub(crate) enum SlotKey {
 }
 
 /// One deferred descriptor-slot reclamation.
-pub(crate) struct PendingSlotReclamation {
+pub struct PendingSlotReclamation {
     pub slot: SlotKey,
     /// `(context_handle, min_seq_that_must_retire)`
     pub requirements: Vec<(super::ContextHandle, u64)>,
@@ -62,7 +62,7 @@ fn slot_requirements_met(
 /// submit paths can hold the descriptors lock independently of the global backend
 /// mutex (Phase 4), and can clone the `Arc` before dropping the global lock
 /// (Phase 5).
-pub(crate) struct DescriptorRegistry {
+pub struct DescriptorRegistry {
     /// Registry tracking resource indices in the global descriptor set.
     pub resource_registry: ResourceRegistry,
     /// Maps bindless slot → per-context last-submitted seq that referenced it.
@@ -237,37 +237,37 @@ pub(super) fn snapshot_context_completed_values(
 ///   0: SCATTERED - Any thread reads/writes any address. No coherence assumptions.
 ///   1: BROADCAST - All threads read same address. Hardware optimizes for this.
 ///   2: INTERPOLATED - Hardware filtering between neighboring elements (texture units).
-///   3: DIRECT_SPATIAL - 2D/3D indexing without filtering. Read/write.
-///   4: FILTER_CONFIG - Not data. Configuration for interpolated access.
+///   3: `DIRECT_SPATIAL` - 2D/3D indexing without filtering. Read/write.
+///   4: `FILTER_CONFIG` - Not data. Configuration for interpolated access.
 ///
 /// These map to Vulkan descriptor types, but the access pattern is what matters.
 pub mod bindless_bindings {
     /// Scattered access: any thread, any address, read/write
-    /// Maps to: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+    /// Maps to: `VK_DESCRIPTOR_TYPE_STORAGE_BUFFER`
     /// Slang: `StructuredBuffer<T>`, `RWStructuredBuffer<T>`
     pub const SCATTERED: u32 = 0;
 
     /// Broadcast access: all threads same address, read-only (enables cache optimization)
-    /// Maps to: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+    /// Maps to: `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER`
     /// Slang: `ConstantBuffer<T>`
     pub const BROADCAST: u32 = 1;
 
     /// Interpolated access: hardware filtering between neighbors (texture units)
-    /// Maps to: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+    /// Maps to: `VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE`
     /// Slang: `Texture2D<T>` (read with sampler)
     pub const INTERPOLATED: u32 = 2;
 
     /// Direct spatial access: 2D/3D indexing without filtering, read/write
-    /// Maps to: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+    /// Maps to: `VK_DESCRIPTOR_TYPE_STORAGE_IMAGE`
     /// Slang: `RWTexture2D<T>`
     pub const DIRECT_SPATIAL: u32 = 3;
 
     /// Filter configuration: settings for interpolated access (not data)
-    /// Maps to: VK_DESCRIPTOR_TYPE_SAMPLER
-    /// Slang: SamplerState
+    /// Maps to: `VK_DESCRIPTOR_TYPE_SAMPLER`
+    /// Slang: `SamplerState`
     pub const FILTER_CONFIG: u32 = 4;
     /// Acceleration structures (ray query).
-    /// Maps to: VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+    /// Maps to: `VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR`
     pub const ACCEL: u32 = 5;
 
     pub const STORAGE_BUFFERS: u32 = SCATTERED;
@@ -287,16 +287,16 @@ use super::super::shared::SlotAllocator;
 /// slots before minting new indices, keeping the live counter bounded by
 /// `MAX_BINDLESS_RESOURCES` under create/destroy churn.
 #[derive(Default)]
-pub(crate) struct ResourceRegistry {
+pub struct ResourceRegistry {
     storage_buffer: SlotAllocator,
     uniform_buffer: SlotAllocator,
     sampled_texture: SlotAllocator,
     storage_image: SlotAllocator,
     sampler: SlotAllocator,
     accel: SlotAllocator,
-    /// Map BufferHandle -> (bindless_index, is_storage)
+    /// Map BufferHandle -> (bindless_index, `is_storage`)
     pub buffer_indices: HashMap<BufferHandle, (u32, bool)>,
-    /// Map TextureHandle -> (bindless_index, is_storage_image)
+    /// Map TextureHandle -> (bindless_index, `is_storage_image`)
     pub texture_indices: HashMap<TextureHandle, (u32, bool)>,
     pub sampler_indices: HashMap<SamplerHandle, u32>,
     pub accel_indices: HashMap<AccelerationStructureHandle, u32>,
@@ -473,7 +473,7 @@ mod registry_tests {
 
     /// Simulate the per-frame create/destroy churn that transient pool consumers generate for transient
     /// pool-view storage buffers. The counter must stay bounded — well below
-    /// MAX_BINDLESS_RESOURCES — even after far more iterations than the heap limit.
+    /// `MAX_BINDLESS_RESOURCES` — even after far more iterations than the heap limit.
     #[test]
     fn storage_buffer_slots_recycled_under_churn() {
         let mut reg = ResourceRegistry::new();
@@ -519,7 +519,7 @@ mod registry_tests {
         assert_eq!(reg.sampled_texture.free_count(), 1);
     }
 
-    /// Storage images (RWTexture2D) must recycle their indices.
+    /// Storage images (`RWTexture2D`) must recycle their indices.
     #[test]
     fn storage_image_slots_recycled_under_churn() {
         let mut reg = ResourceRegistry::new();
@@ -683,7 +683,7 @@ mod registry_tests {
 }
 
 /// Information about a physical Vulkan device.
-pub(crate) struct PhysicalDeviceInfo {
+pub struct PhysicalDeviceInfo {
     pub handle: vk::PhysicalDevice,
     pub properties: vk::PhysicalDeviceProperties,
     pub adapter_id: u32,
@@ -706,9 +706,9 @@ pub(crate) struct PhysicalDeviceInfo {
 
 /// Per-context async submission stream (timeline, poller, command pool).
 /// Max compute-capable queues allocated for per-context assignment at device create.
-pub(crate) const MAX_CONTEXT_COMPUTE_QUEUES: u32 = 8;
+pub const MAX_CONTEXT_COMPUTE_QUEUES: u32 = 8;
 
-pub(crate) struct SubmissionContext {
+pub struct SubmissionContext {
     pub device: super::DeviceHandle,
     /// Synthetic device-owner context for render-partition epoch stamps (no compute queue).
     pub is_device_owner: bool,
@@ -733,12 +733,12 @@ pub(crate) struct SubmissionContext {
     pub timeline_cmd_buffers: std::collections::HashMap<u64, Vec<vk::CommandBuffer>>,
     /// Runtime-queue render CBs (from [`LogicalDevice::command_pool`]) keyed by timeline value.
     pub graphics_timeline_cmd_buffers: std::collections::HashMap<u64, Vec<vk::CommandBuffer>>,
-    /// Per-context staging belt for DEVICE_LOCAL WriteBuffer uploads.
-    /// Pools HOST_VISIBLE chunks across submits so no staging memory is reused
+    /// Per-context staging belt for DEVICE_LOCAL `WriteBuffer` uploads.
+    /// Pools `HOST_VISIBLE` chunks across submits so no staging memory is reused
     /// before its GPU copy finishes (keyed by this context's timeline values).
     pub staging_belt: super::staging::StagingBelt,
     /// Per-context pool for texture-upload staging buffers.
-    /// Eliminates per-frame vkAllocateMemory / vkFreeMemory for WriteTexture.
+    /// Eliminates per-frame vkAllocateMemory / vkFreeMemory for `WriteTexture`.
     pub texture_staging_pool: super::staging::TextureStagingPool,
     /// Per-context deferred deletion queue.
     ///
@@ -760,13 +760,13 @@ pub(crate) struct SubmissionContext {
 /// value is considered retired. Independent per-context compute queues cannot share
 /// a single max-over-contexts completion horizon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TimelineWaitTarget {
+pub enum TimelineWaitTarget {
     Context(super::ContextHandle),
     DeviceOwner,
 }
 
 /// A logical Vulkan device with associated resources.
-pub(crate) struct LogicalDevice {
+pub struct LogicalDevice {
     pub device: ash::Device,
     pub physical_device: vk::PhysicalDevice,
     #[allow(dead_code)]
@@ -803,7 +803,7 @@ pub(crate) struct LogicalDevice {
     pub sparse_buffer_block_size: u64,
     #[allow(dead_code)]
     pub sparse_memory_type_index: u32,
-    /// Sub-allocated DEVICE_LOCAL pages for [`super::sparse::SparsePagePool`].
+    /// Sub-allocated `DEVICE_LOCAL` pages for [`super::sparse::SparsePagePool`].
     /// `Mutex` so `LogicalDevice` can be `Arc`-wrapped (Phase 5a).
     pub sparse_page_pool: Mutex<Option<super::sparse::SparsePagePool>>,
 
@@ -880,7 +880,7 @@ impl LogicalDevice {
     /// Cross-family resources must be CONCURRENT (or use ownership-transfer barriers).
     /// Ngpu uses CONCURRENT so timeline waits alone order access between context
     /// compute queues and the device graphics/present queue.
-    pub(crate) fn concurrent_queue_families(&self) -> Option<[u32; 2]> {
+    pub(crate) const fn concurrent_queue_families(&self) -> Option<[u32; 2]> {
         if self.compute_queue_family != self.queue_family {
             Some([self.queue_family, self.compute_queue_family])
         } else {
@@ -905,17 +905,21 @@ impl LogicalDevice {
         memory: vk::DeviceMemory,
         offset: vk::DeviceSize,
         size: vk::DeviceSize,
-    ) -> ash::prelude::VkResult<*mut core::ffi::c_void> { unsafe {
-        let info = vk::MemoryMapInfoKHR::default().memory(memory).offset(offset).size(size);
-        let mut ptr = core::ptr::null_mut();
-        (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &info, &mut ptr).result_with_success(ptr)
-    }}
+    ) -> ash::prelude::VkResult<*mut core::ffi::c_void> {
+        unsafe {
+            let info = vk::MemoryMapInfoKHR::default().memory(memory).offset(offset).size(size);
+            let mut ptr = core::ptr::null_mut();
+            (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &info, &mut ptr).result_with_success(ptr)
+        }
+    }
 
     /// `vkUnmapMemory2KHR` — core in Vulkan 1.4. Returns `VkResult` (unlike legacy `vkUnmapMemory`).
-    pub unsafe fn unmap_memory2(&self, memory: vk::DeviceMemory) -> ash::prelude::VkResult<()> { unsafe {
-        let info = vk::MemoryUnmapInfoKHR::default().memory(memory);
-        (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &info).result()
-    }}
+    pub unsafe fn unmap_memory2(&self, memory: vk::DeviceMemory) -> ash::prelude::VkResult<()> {
+        unsafe {
+            let info = vk::MemoryUnmapInfoKHR::default().memory(memory);
+            (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &info).result()
+        }
+    }
 
     /// `vkDeviceWaitIdle` under all queue submit locks: externally synchronized like queue submits.
     pub(crate) fn device_wait_idle_locked(&self) -> ash::prelude::VkResult<()> {
@@ -1061,13 +1065,13 @@ impl LogicalDevice {
 
 /// GPU buffer state.
 #[derive(Clone)]
-pub(crate) struct BufferState {
+pub struct BufferState {
     pub device_handle: DeviceHandle,
     pub buffer: vk::Buffer,
     pub memory: vk::DeviceMemory,
     /// Logical byte size (descriptor range, bounds checks).
     pub size: u64,
-    /// Bytes reserved in the VkBuffer (`>= size` when oversize allocations are used).
+    /// Bytes reserved in the `VkBuffer` (`>= size` when oversize allocations are used).
     pub allocation_size: u64,
     /// Index in the global bindless descriptor set (if bindless enabled)
     pub bindless_index: Option<u32>,
@@ -1077,7 +1081,7 @@ pub(crate) struct BufferState {
     /// Structured-buffer / uniform element stride from buffer creation (retained for future validation).
     #[allow(dead_code)]
     pub element_stride: Option<u32>,
-    /// HOST_VISIBLE staging buffer for DEVICE_LOCAL storage buffers (CPU upload/readback)
+    /// HOST_VISIBLE staging buffer for `DEVICE_LOCAL` storage buffers (CPU upload/readback)
     pub staging_buffer: Option<vk::Buffer>,
     pub staging_memory: Option<vk::DeviceMemory>,
     /// If true, this is a view into another buffer — don't free the VkBuffer/memory on destroy.
@@ -1106,7 +1110,7 @@ pub(crate) struct BufferState {
 }
 
 /// Shader module state with cached compiled stages.
-pub(crate) struct ShaderState {
+pub struct ShaderState {
     pub device_handle: DeviceHandle,
     pub slang_source: String,
     /// Search paths for Slang module resolution
@@ -1123,7 +1127,7 @@ pub(crate) struct ShaderState {
     pub compute_module: Option<vk::ShaderModule>,
     /// Cached modules for ray-tracing / mesh / amplification stages.
     pub extra_modules: HashMap<crate::slang::SlangStage, vk::ShaderModule>,
-    /// Reflection data for bindless rendering (ParameterBlock layouts)
+    /// Reflection data for bindless rendering (`ParameterBlock` layouts)
     pub reflection: Option<crate::slang::ShaderReflection>,
     /// Pending struct layout validation on first stage compile; cleared after success.
     pub layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
@@ -1133,13 +1137,13 @@ pub(crate) struct ShaderState {
 
 /// Graphics pipeline state.
 #[allow(dead_code)]
-pub(crate) struct PipelineState {
+pub struct PipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
-    /// Whether this pipeline owns its layout (false when using bindless_pipeline_layout)
+    /// Whether this pipeline owns its layout (false when using `bindless_pipeline_layout`)
     pub owns_layout: bool,
-    /// ParameterBlock layouts from shader reflection (for bindless rendering)
+    /// `ParameterBlock` layouts from shader reflection (for bindless rendering)
     pub parameter_block_layouts: Vec<crate::slang::ParameterBlockLayout>,
     /// Per push-constant slot category expectations from shader analysis.
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
@@ -1153,13 +1157,13 @@ pub(crate) struct PipelineState {
 
 /// Compute pipeline state.
 #[allow(dead_code)]
-pub(crate) struct ComputePipelineState {
+pub struct ComputePipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
-    /// Whether this pipeline owns its layout (false when using bindless_pipeline_layout)
+    /// Whether this pipeline owns its layout (false when using `bindless_pipeline_layout`)
     pub owns_layout: bool,
-    /// ParameterBlock layouts from shader reflection (for bindless rendering)
+    /// `ParameterBlock` layouts from shader reflection (for bindless rendering)
     pub parameter_block_layouts: Vec<crate::slang::ParameterBlockLayout>,
     /// Per push-constant slot category expectations from shader analysis.
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
@@ -1170,7 +1174,7 @@ pub(crate) struct ComputePipelineState {
 }
 
 /// Ray-tracing pipeline plus internally allocated shader-binding table.
-pub(crate) struct RayTracingPipelineState {
+pub struct RayTracingPipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
@@ -1186,7 +1190,7 @@ pub(crate) struct RayTracingPipelineState {
 }
 
 /// GPU render target state.
-pub(crate) struct RenderTargetState {
+pub struct RenderTargetState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
@@ -1204,7 +1208,7 @@ pub(crate) struct RenderTargetState {
 }
 
 /// GPU texture state.
-pub(crate) struct TextureState {
+pub struct TextureState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
@@ -1243,7 +1247,7 @@ impl TextureState {
     /// (`Interpolated`) use `SHADER_READ_ONLY_OPTIMAL`. `DirectInterpolated` is a
     /// storage image whose sampled descriptor is also registered as `GENERAL`, so it
     /// settles to `GENERAL` as well.
-    pub fn settled_shader_read_layout(&self) -> vk::ImageLayout {
+    pub const fn settled_shader_read_layout(&self) -> vk::ImageLayout {
         if self.is_storage_image {
             vk::ImageLayout::GENERAL
         } else {
@@ -1261,7 +1265,7 @@ impl TextureState {
 }
 
 /// GPU sampler state.
-pub(crate) struct SamplerState {
+pub struct SamplerState {
     pub device_handle: DeviceHandle,
     pub sampler: vk::Sampler,
     /// Index in the global bindless descriptor set (if bindless enabled)
@@ -1269,7 +1273,7 @@ pub(crate) struct SamplerState {
 }
 
 /// GPU acceleration structure (BLAS or TLAS).
-pub(crate) struct AccelState {
+pub struct AccelState {
     pub device_handle: DeviceHandle,
     pub kind: vk::AccelerationStructureTypeKHR,
     pub buffer: vk::Buffer,
@@ -1286,9 +1290,9 @@ pub(crate) struct AccelState {
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
 
 /// Per-frame synchronization resources for proper swapchain pipelining.
-pub(crate) struct FrameSync {
+pub struct FrameSync {
     pub command_buffer: vk::CommandBuffer,
-    /// Recorded fresh each present with ONE_TIME_SUBMIT to copy the per-slot
+    /// Recorded fresh each present with `ONE_TIME_SUBMIT` to copy the per-slot
     /// scratch texture into the acquired swapchain image (scratch→swapchain
     /// blit path). This is WSI work, separate from runtime-owned compute
     /// submissions.
@@ -1325,7 +1329,7 @@ pub(crate) struct FrameSync {
 /// frame slot.  Compute shaders write to this image each frame; at present
 /// time it is copied into the acquired swapchain image, decoupling the frame's
 /// render phase from WSI image availability entirely.
-pub(crate) struct ScratchTextureSlot {
+pub struct ScratchTextureSlot {
     pub image: vk::Image,
     pub memory: vk::DeviceMemory,
     /// Bindless storage-image handle.  Equal to the index in `TextureState`
@@ -1334,7 +1338,7 @@ pub(crate) struct ScratchTextureSlot {
 }
 
 /// Surface (swapchain) state for window presentation.
-pub(crate) struct SurfaceState {
+pub struct SurfaceState {
     pub device_handle: DeviceHandle,
     pub surface: vk::SurfaceKHR,
     pub swapchain: vk::SwapchainKHR,
@@ -1365,12 +1369,12 @@ pub(crate) struct SurfaceState {
     /// True when `present_mode` was updated but the swapchain has not yet been
     /// recreated with the new mode.
     pub present_mode_dirty: bool,
-    /// Depth buffer (when depth_format is Some)
+    /// Depth buffer (when `depth_format` is Some)
     pub depth_format: Option<DepthFormat>,
     pub depth_image: Option<vk::Image>,
     pub depth_memory: Option<vk::DeviceMemory>,
     pub depth_view: Option<vk::ImageView>,
-    /// Current frame index (0..MAX_FRAMES_IN_FLIGHT)
+    /// Current frame index (`0..MAX_FRAMES_IN_FLIGHT`)
     pub current_frame: usize,
     /// Currently acquired swapchain image index
     pub current_image_index: Option<u32>,
@@ -1400,14 +1404,14 @@ pub(crate) struct SurfaceState {
 /// Pending buffer operations for command recording.
 #[derive(Clone)]
 #[allow(dead_code)]
-pub(crate) struct PendingBuffer {
+pub struct PendingBuffer {
     pub buffer: BufferHandle,
     pub slot: u32,
     pub offset: u64,
 }
 
 /// GPU buffer objects released after the descriptor registry lock is dropped.
-pub(crate) struct PendingBufferGpuRelease {
+pub struct PendingBufferGpuRelease {
     pub buffer: vk::Buffer,
     pub memory: vk::DeviceMemory,
     pub staging_buffer: Option<vk::Buffer>,
@@ -1417,7 +1421,7 @@ pub(crate) struct PendingBufferGpuRelease {
 
 /// Deferred sparse teardown (after timeline barrier): unbind + pool recycle + buffer destroy.
 #[allow(dead_code)]
-pub(crate) struct SparseBufferTeardown {
+pub struct SparseBufferTeardown {
     pub allocation_size: u64,
     pub block_size: u64,
     pub binds: Vec<(u64, vk::DeviceMemory, vk::DeviceSize)>,
@@ -1427,7 +1431,7 @@ pub(crate) struct SparseBufferTeardown {
 /// Resources are kept alive until the device timeline reaches the queued barrier
 /// ([`DeletionQueue::queue`]) — see [`crate::timeline`].
 #[allow(dead_code)]
-pub(crate) enum PendingDeletion {
+pub enum PendingDeletion {
     Buffer {
         buffer_handle: BufferHandle,
         buffer: vk::Buffer,
@@ -1482,7 +1486,7 @@ pub(crate) enum PendingDeletion {
 
 /// Deferred deletion queue for a device.
 /// Tracks resources waiting to be deleted after GPU work completes.
-pub(crate) struct DeletionQueue {
+pub struct DeletionQueue {
     inner: super::super::shared::DeferredQueue<TimelineValue, PendingDeletion>,
 }
 
@@ -1516,7 +1520,7 @@ impl DeletionQueue {
 
 /// Runtime-level deferred deletion queue for resources whose destroy could touch more than
 /// one context (bindless-registry-tracked buffers/textures/views).
-pub(crate) struct DeviceDeletionQueue {
+pub struct DeviceDeletionQueue {
     inner: super::super::shared::DeferredQueue<Vec<(super::ContextHandle, u64)>, PendingDeletion>,
 }
 
@@ -1552,11 +1556,7 @@ impl DeviceDeletionQueue {
 ///
 /// `registry` must be the already-locked `DescriptorRegistry` from `ld.descriptors`; passing it separately
 /// avoids holding the descriptors lock while the caller re-locks it (double-lock hazard).
-pub(crate) fn destroy_pending_deletion(
-    ld: &LogicalDevice,
-    registry: &mut DescriptorRegistry,
-    resource: PendingDeletion,
-) {
+pub fn destroy_pending_deletion(ld: &LogicalDevice, registry: &mut DescriptorRegistry, resource: PendingDeletion) {
     match resource {
         PendingDeletion::Buffer {
             buffer_handle,
@@ -1805,11 +1805,11 @@ impl LogicalDevice {
 /// `Arc`-wrapped logical device — cloned out of `VulkanState` before dropping the
 /// global backend lock so submit paths can hold per-device state without borrowing
 /// all of `VulkanState` (Phase 5).
-pub(crate) type SharedLogicalDevice = Arc<LogicalDevice>;
+pub type SharedLogicalDevice = Arc<LogicalDevice>;
 
 /// `Arc<Mutex>`-wrapped per-context state — allows submit paths to lock only the
 /// submitting context rather than all of `VulkanState` (Phase 5).
-pub(crate) type SharedSubmissionContext = Arc<Mutex<SubmissionContext>>;
+pub type SharedSubmissionContext = Arc<Mutex<SubmissionContext>>;
 
 /// Per-submit fence and optional command-buffer kept alive until completion.
 pub(super) type ComputeFencePoolEntry = (DeviceHandle, vk::Fence, Option<vk::CommandBuffer>);
@@ -1821,10 +1821,10 @@ pub(super) type ComputeFencePool = Mutex<HashMap<u64, ComputeFencePoolEntry>>;
 pub(super) type SharedComputeFencePool = Arc<ComputeFencePool>;
 
 /// Per-context map — read/write independently of the global backend mutex (Phase 5b-iii).
-pub(crate) type SharedContextMap = Arc<RwLock<HashMap<super::ContextHandle, SharedSubmissionContext>>>;
+pub type SharedContextMap = Arc<RwLock<HashMap<super::ContextHandle, SharedSubmissionContext>>>;
 
 /// Per-context frame-table GPU resources — cloned into submit sessions at context creation.
-pub(crate) type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTable>;
+pub type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTable>;
 
 /// Map plus monotonic handle allocator for a single resource kind.
 ///
@@ -1833,7 +1833,7 @@ pub(crate) type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTa
 macro_rules! handle_table {
     ($table:ident, $shared:ident, $handle:ty, $value:ty) => {
         #[derive(Default)]
-        pub(crate) struct $table {
+        pub struct $table {
             pub entries: HashMap<$handle, $value>,
             pub next_handle: $handle,
         }
@@ -1846,14 +1846,14 @@ macro_rules! handle_table {
                 }
             }
 
-            pub fn alloc_handle(&mut self) -> $handle {
+            pub const fn alloc_handle(&mut self) -> $handle {
                 let h = self.next_handle;
                 self.next_handle += 1;
                 h
             }
         }
 
-        pub(crate) type $shared = Arc<RwLock<$table>>;
+        pub type $shared = Arc<RwLock<$table>>;
     };
 }
 

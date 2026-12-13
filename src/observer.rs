@@ -26,12 +26,12 @@ use std::sync::{Arc, Mutex, Weak};
 /// [`Weak`] target registered through [`Signal::connect_weak`] or
 /// [`ScopedSignal::connect_weak`].
 #[must_use = "dropping a Subscription immediately disconnects the slot; call .detach() to keep a weak slot alive"]
-pub(crate) struct Subscription {
+pub struct Subscription {
     alive: Option<Arc<AtomicBool>>,
 }
 
 impl Subscription {
-    fn new(alive: Arc<AtomicBool>) -> Self {
+    const fn new(alive: Arc<AtomicBool>) -> Self {
         Self { alive: Some(alive) }
     }
 
@@ -70,7 +70,7 @@ fn retain_and_emit<E: ?Sized>(slots: &mut Vec<SlotEntry<E>>, event: &E) {
 }
 
 /// Synchronous broadcast hub that fans events `E` out to connected slots.
-pub(crate) struct Signal<E: ?Sized> {
+pub struct Signal<E: ?Sized> {
     slots: Mutex<Vec<SlotEntry<E>>>,
 }
 
@@ -81,7 +81,7 @@ impl<E: ?Sized> Default for Signal<E> {
 }
 
 impl<E: ?Sized> Signal<E> {
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             slots: Mutex::new(Vec::new()),
         }
@@ -146,7 +146,7 @@ impl<E: ?Sized> Signal<E> {
 /// Emitting an event on scope `s` performs an `O(1)` lookup and invokes only slots
 /// registered for `s`, avoiding cross-scope wakeups or spurious invalidations.
 #[allow(dead_code)]
-pub(crate) struct ScopedSignal<S, E: ?Sized> {
+pub struct ScopedSignal<S, E: ?Sized> {
     buckets: Mutex<HashMap<S, Vec<SlotEntry<E>>>>,
 }
 
@@ -222,7 +222,7 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
 
 /// Mutation payload emitted by [`ObservableTable`].
 #[derive(Debug)]
-pub(crate) enum TableEvent<'a, K, V> {
+pub enum TableEvent<'a, K, V> {
     Inserted {
         #[allow(dead_code)]
         key: &'a K,
@@ -298,7 +298,7 @@ enum FnEmit<'a, K, V> {
 }
 
 impl<'a, K, V> FnEmit<'a, K, V> {
-    fn reborrow(&self) -> TableEvent<'a, K, V> {
+    const fn reborrow(&self) -> TableEvent<'a, K, V> {
         match *self {
             Self::Inserted(key, value) => TableEvent::Inserted { key, value },
             Self::Replaced(key, old, new) => TableEvent::Replaced { key, old, new },
@@ -313,7 +313,7 @@ impl<'a, K, V> FnEmit<'a, K, V> {
 ///
 /// Intentionally omits [`std::ops::DerefMut`] and `get_mut`: callers cannot mutate an entry
 /// in place without emitting a [`TableEvent`].
-pub(crate) struct ObservableTable<K, V, S = ()> {
+pub struct ObservableTable<K, V, S = ()> {
     inner: HashMap<K, V>,
     scope_of: fn(&V) -> S,
     unscoped_slots: Mutex<Vec<TableSlotEntry<K, V>>>,
@@ -492,7 +492,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
 /// - Only transitions across `0 <-> 1` mutate the dense slice (`push` / `swap_remove`, `O(1)`)
 ///   and return `true`.
 #[derive(Debug, Clone)]
-pub(crate) struct RefCountedSet<T> {
+pub struct RefCountedSet<T> {
     /// Maps each unique item to `(refcount, dense_index)`.
     index: HashMap<T, (u32, usize)>,
     dense: Vec<T>,
@@ -537,9 +537,10 @@ impl<T: Eq + Hash + Copy> RefCountedSet<T> {
         self.index.remove(&item);
         self.dense.swap_remove(removed_idx);
         if let Some(&moved) = self.dense.get(removed_idx)
-            && let Some((_, moved_idx)) = self.index.get_mut(&moved) {
-                *moved_idx = removed_idx;
-            }
+            && let Some((_, moved_idx)) = self.index.get_mut(&moved)
+        {
+            *moved_idx = removed_idx;
+        }
         true
     }
 
@@ -765,13 +766,13 @@ mod tests {
         });
 
         let ctx_a_dirty = Arc::new(AtomicBool::new(false));
-        let ctx_b_dirty = Arc::new(AtomicBool::new(false));
+        let dirty_flag_b = Arc::new(AtomicBool::new(false));
         let _sub_a = dev1_cache
             .changed
             .connect_weak(&ctx_a_dirty, |dirty, _| dirty.store(true, Ordering::Release));
         let _sub_b = dev1_cache
             .changed
-            .connect_weak(&ctx_b_dirty, |dirty, _| dirty.store(true, Ordering::Release));
+            .connect_weak(&dirty_flag_b, |dirty, _| dirty.store(true, Ordering::Release));
 
         buffers.insert(
             1,
@@ -782,7 +783,7 @@ mod tests {
             },
         );
         assert!(ctx_a_dirty.swap(false, Ordering::AcqRel));
-        assert!(ctx_b_dirty.swap(false, Ordering::AcqRel));
+        assert!(dirty_flag_b.swap(false, Ordering::AcqRel));
 
         buffers.insert(
             2,
@@ -794,7 +795,7 @@ mod tests {
         );
         buffers.remove(&2);
         assert!(!ctx_a_dirty.load(Ordering::Acquire));
-        assert!(!ctx_b_dirty.load(Ordering::Acquire));
+        assert!(!dirty_flag_b.load(Ordering::Acquire));
 
         assert!(buffers.replace_with(&1, |b| b.clone()));
         assert!(!ctx_a_dirty.load(Ordering::Acquire));
@@ -819,6 +820,6 @@ mod tests {
             },
         );
         assert!(!ctx_a_dirty.load(Ordering::Acquire));
-        assert!(!ctx_b_dirty.load(Ordering::Acquire));
+        assert!(!dirty_flag_b.load(Ordering::Acquire));
     }
 }

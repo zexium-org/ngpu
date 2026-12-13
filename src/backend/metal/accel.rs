@@ -1,9 +1,9 @@
 //! Metal primitive / instance acceleration structures and bindless encoding.
 
-use crate::sync::MutexExt;
 use super::types::{AccelState, MetalState, ResourceRegistry};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, GpuAccelCreate};
+use crate::sync::MutexExt;
 use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::{DeviceRef, MTLResourceOptions};
@@ -84,7 +84,11 @@ pub(super) fn create(
 
     let handle = state.next_accel_handle;
     state.next_accel_handle += 1;
-    let local = ld.descriptors.lock_unpoisoned().resource_registry.register_accel(handle);
+    let local = ld
+        .descriptors
+        .lock_unpoisoned()
+        .resource_registry
+        .register_accel(handle);
     write_bindless(&ld, &accel, local);
 
     state.accels.insert(

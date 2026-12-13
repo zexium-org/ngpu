@@ -417,7 +417,8 @@ pub enum WgpuComputeResourceKind {
 
 impl WgpuComputeResourceKind {
     /// Default slot access for this binding kind.
-    pub fn default_access(self) -> crate::types::ResourceAccess {
+    #[must_use]
+    pub const fn default_access(self) -> crate::types::ResourceAccess {
         match self {
             Self::StorageReadWrite | Self::StorageTexture => crate::types::ResourceAccess::ReadWrite,
             Self::StorageRead | Self::Uniform | Self::SampledTexture | Self::Sampler | Self::AccelerationStructure => {
@@ -441,7 +442,8 @@ pub struct WgpuComputeLayout {
 
 impl WgpuComputeLayout {
     /// Layout used for shaders that did not go through `[ngpu_compute]` lowering.
-    pub fn inferred_storage() -> Self {
+    #[must_use]
+    pub const fn inferred_storage() -> Self {
         Self {
             resources: None,
             scalar_count: 0,
@@ -449,11 +451,13 @@ impl WgpuComputeLayout {
     }
 
     /// Number of `BindResourcesRaw.indices` words a dispatch of this layout consumes.
+    #[must_use]
     pub fn registry_index_count(&self) -> Option<usize> {
         self.resources.as_ref().map(|resources| resources.len())
     }
 
     /// Per-slot [`crate::types::ResourceAccess`] matching this layout (`BufRO` is Read).
+    #[must_use]
     pub fn slot_access(&self) -> Vec<Option<crate::types::ResourceAccess>> {
         match &self.resources {
             None => Vec::new(),
@@ -996,7 +1000,8 @@ pub enum CudaLaunchArgKind {
 
 impl CudaLaunchArgKind {
     /// True when this kind consumes one entry from `BindResourcesRaw.indices`.
-    pub fn consumes_registry_index(&self) -> bool {
+    #[must_use]
+    pub const fn consumes_registry_index(&self) -> bool {
         !matches!(self, Self::Scalar | Self::LaunchWord { .. })
     }
 }
@@ -1030,9 +1035,9 @@ impl CudaStorageTextureSpec {
         match (element, format) {
             ("float4", TextureFormat::Rgba32Float)
             | ("half4", TextureFormat::Rgba16Float)
-            | ("uint8_t4", TextureFormat::Rgba8Unorm)
-            | ("vector<uint8_t, 4>", TextureFormat::Rgba8Unorm)
-            | ("vector<uint8_t,4>", TextureFormat::Rgba8Unorm) => Ok(Self::Identity),
+            | ("uint8_t4" | "vector<uint8_t, 4>" | "vector<uint8_t,4>", TextureFormat::Rgba8Unorm) => {
+                Ok(Self::Identity)
+            }
             ("float4", TextureFormat::Rgba8Unorm) => Ok(Self::Float4Rgba8Unorm),
             ("float4", TextureFormat::Bgra8Unorm) => Ok(Self::Float4Bgra8Unorm),
             _ => Err(format!(
@@ -1044,12 +1049,14 @@ impl CudaStorageTextureSpec {
     }
 
     /// True when this specialization packs logical float4 through an rgba8 surface.
-    pub fn packs_float4_as_rgba8(self) -> bool {
+    #[must_use]
+    pub const fn packs_float4_as_rgba8(self) -> bool {
         matches!(self, Self::Float4Rgba8Unorm)
     }
 
     /// WGSL storage texel format to rewrite from Slang's identity `rgba32float`, if any.
-    pub fn wgsl_storage_texel_format(self) -> Option<&'static str> {
+    #[must_use]
+    pub const fn wgsl_storage_texel_format(self) -> Option<&'static str> {
         match self {
             Self::Identity => None,
             Self::Float4Rgba8Unorm => Some("rgba8unorm"),
@@ -1105,7 +1112,7 @@ fn cuda_texture_element(ty: &str, prefix: &str) -> Result<String, String> {
 /// Resolve `#ifdef` parameter blocks using the same preprocessor defines Slang
 /// will see for this compilation (e.g. `msaa` for fine MSAA variants).
 fn resolve_cuda_params(params: &[ParamItem], defines: &[(&str, &str)]) -> Vec<Param> {
-    let defined: std::collections::HashSet<&str> = defines.iter().map(|(k, _)| *k).collect();
+    let defined_names: std::collections::HashSet<&str> = defines.iter().map(|(k, _)| *k).collect();
     let mut out = Vec::new();
     for item in params {
         match item {
@@ -1115,7 +1122,7 @@ fn resolve_cuda_params(params: &[ParamItem], defines: &[(&str, &str)]) -> Vec<Pa
                 then_params,
                 else_params,
             } => {
-                if defined.contains(condition.as_str()) {
+                if defined_names.contains(condition.as_str()) {
                     out.extend(then_params.iter().cloned());
                 } else {
                     out.extend(else_params.iter().cloned());
@@ -1697,33 +1704,30 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn shader_attr(self) -> &'static str {
+    const fn shader_attr(self) -> &'static str {
         match self {
-            Stage::Compute => r#"[shader("compute")]"#,
-            Stage::Vertex => r#"[shader("vertex")]"#,
-            Stage::Fragment => r#"[shader("fragment")]"#,
-            Stage::RayGeneration => r#"[shader("raygeneration")]"#,
-            Stage::Miss => r#"[shader("miss")]"#,
-            Stage::ClosestHit => r#"[shader("closesthit")]"#,
-            Stage::AnyHit => r#"[shader("anyhit")]"#,
-            Stage::Intersection => r#"[shader("intersection")]"#,
-            Stage::Mesh => r#"[shader("mesh")]"#,
-            Stage::Amplification => r#"[shader("amplification")]"#,
+            Self::Compute => r#"[shader("compute")]"#,
+            Self::Vertex => r#"[shader("vertex")]"#,
+            Self::Fragment => r#"[shader("fragment")]"#,
+            Self::RayGeneration => r#"[shader("raygeneration")]"#,
+            Self::Miss => r#"[shader("miss")]"#,
+            Self::ClosestHit => r#"[shader("closesthit")]"#,
+            Self::AnyHit => r#"[shader("anyhit")]"#,
+            Self::Intersection => r#"[shader("intersection")]"#,
+            Self::Mesh => r#"[shader("mesh")]"#,
+            Self::Amplification => r#"[shader("amplification")]"#,
         }
     }
 
-    fn bindless_like_compute(self) -> bool {
+    const fn bindless_like_compute(self) -> bool {
         matches!(
             self,
-            Stage::Compute | Stage::RayGeneration | Stage::Mesh | Stage::Amplification
+            Self::Compute | Self::RayGeneration | Self::Mesh | Self::Amplification
         )
     }
 
-    fn payload_inout(self) -> bool {
-        matches!(
-            self,
-            Stage::Miss | Stage::ClosestHit | Stage::AnyHit | Stage::Intersection
-        )
+    const fn payload_inout(self) -> bool {
+        matches!(self, Self::Miss | Self::ClosestHit | Self::AnyHit | Self::Intersection)
     }
 }
 
@@ -1736,7 +1740,7 @@ impl Stage {
 pub enum ParamKind {
     /// A Ngpu resource handle type → becomes `uniform uint` resource slot resolved via ngpu_*.
     Resource,
-    /// A user-defined struct → becomes `uniform uint` resource slot resolved via ngpu_broadcast.
+    /// A user-defined struct → becomes `uniform uint` resource slot resolved via `ngpu_broadcast`.
     ///
     /// In compute shaders every unrecognised struct is a broadcast (constant buffer).
     /// In vertex/fragment shaders every unrecognised struct *except the last* is a broadcast;
@@ -1765,38 +1769,38 @@ pub enum SvKind {
 
 impl SvKind {
     /// HLSL semantic name.
-    fn semantic(self) -> &'static str {
+    const fn semantic(self) -> &'static str {
         match self {
-            SvKind::DispatchThreadId => "SV_DispatchThreadID",
-            SvKind::GroupThreadId => "SV_GroupThreadID",
-            SvKind::GroupId => "SV_GroupID",
-            SvKind::VertexId => "SV_VertexID",
-            SvKind::InstanceId => "SV_InstanceID",
-            SvKind::IsFrontFace => "SV_IsFrontFace",
-            SvKind::DispatchRaysIndex => "SV_DispatchRaysIndex",
-            SvKind::DispatchRaysDimensions => "SV_DispatchRaysDimensions",
+            Self::DispatchThreadId => "SV_DispatchThreadID",
+            Self::GroupThreadId => "SV_GroupThreadID",
+            Self::GroupId => "SV_GroupID",
+            Self::VertexId => "SV_VertexID",
+            Self::InstanceId => "SV_InstanceID",
+            Self::IsFrontFace => "SV_IsFrontFace",
+            Self::DispatchRaysIndex => "SV_DispatchRaysIndex",
+            Self::DispatchRaysDimensions => "SV_DispatchRaysDimensions",
         }
     }
 
     /// Slang ray-dispatch builtins are functions, not DXIL parameter semantics.
-    fn ngpu_intrinsic(self) -> Option<&'static str> {
+    const fn ngpu_intrinsic(self) -> Option<&'static str> {
         match self {
-            SvKind::DispatchRaysIndex => Some("ngpu_dispatch_rays_index()"),
-            SvKind::DispatchRaysDimensions => Some("ngpu_dispatch_rays_dimensions()"),
+            Self::DispatchRaysIndex => Some("ngpu_dispatch_rays_index()"),
+            Self::DispatchRaysDimensions => Some("ngpu_dispatch_rays_dimensions()"),
             _ => None,
         }
     }
 
     /// The primitive type for the generated SV parameter.
-    fn primitive(self) -> &'static str {
+    const fn primitive(self) -> &'static str {
         match self {
-            SvKind::DispatchThreadId
-            | SvKind::GroupThreadId
-            | SvKind::GroupId
-            | SvKind::DispatchRaysIndex
-            | SvKind::DispatchRaysDimensions => "uint3",
-            SvKind::VertexId | SvKind::InstanceId => "uint",
-            SvKind::IsFrontFace => "bool",
+            Self::DispatchThreadId
+            | Self::GroupThreadId
+            | Self::GroupId
+            | Self::DispatchRaysIndex
+            | Self::DispatchRaysDimensions => "uint3",
+            Self::VertexId | Self::InstanceId => "uint",
+            Self::IsFrontFace => "bool",
         }
     }
 }
@@ -1892,11 +1896,12 @@ pub(crate) fn find_all_entries(source: &str) -> Vec<EntryDef> {
         // Find the earliest [ngpu_*] from `search_from`.
         let mut found: Option<(usize, usize, Stage)> = None;
         for &(token, stage) in NGPU_STAGES {
-            let needle = format!("[{}]", token);
+            let needle = format!("[{token}]");
             if let Some(pos) = find_substr(source, search_from, &needle)
-                && (found.is_none() || pos < found.unwrap().0) {
-                    found = Some((pos, pos + needle.len(), stage));
-                }
+                && (found.is_none() || pos < found.unwrap().0)
+            {
+                found = Some((pos, pos + needle.len(), stage));
+            }
         }
 
         let (attr_start, attr_end, stage) = match found {
@@ -1952,15 +1957,17 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
 
             // Is it [numthreads(...)]?
             if trimmed.starts_with("numthreads")
-                && let Some(nt) = parse_numthreads(trimmed) {
-                    numthreads = Some(nt);
-                    numthreads_attr_range = Some(pos..bracket_end);
-                }
+                && let Some(nt) = parse_numthreads(trimmed)
+            {
+                numthreads = Some(nt);
+                numthreads_attr_range = Some(pos..bracket_end);
+            }
             if trimmed.starts_with("outputtopology")
-                && let Some(topo) = parse_outputtopology(trimmed) {
-                    outputtopology = Some(topo);
-                    outputtopology_attr_range = Some(pos..bracket_end);
-                }
+                && let Some(topo) = parse_outputtopology(trimmed)
+            {
+                outputtopology = Some(topo);
+                outputtopology_attr_range = Some(pos..bracket_end);
+            }
             // Skip [shader("...")] — it will be replaced by our generated one.
             pos = bracket_end;
         } else {
@@ -1970,15 +1977,17 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
 
     // Also check the backward group for [numthreads] if not found forward.
     if numthreads.is_none()
-        && let Some((nt, nt_range)) = find_numthreads_in_range(source, group_start, attr_start) {
-            numthreads = Some(nt);
-            numthreads_attr_range = Some(nt_range);
-        }
+        && let Some((nt, nt_range)) = find_numthreads_in_range(source, group_start, attr_start)
+    {
+        numthreads = Some(nt);
+        numthreads_attr_range = Some(nt_range);
+    }
     if outputtopology.is_none()
-        && let Some((topo, range)) = find_outputtopology_in_range(source, group_start, attr_start) {
-            outputtopology = Some(topo);
-            outputtopology_attr_range = Some(range);
-        }
+        && let Some((topo, range)) = find_outputtopology_in_range(source, group_start, attr_start)
+    {
+        outputtopology = Some(topo);
+        outputtopology_attr_range = Some(range);
+    }
 
     // -----------------------------------------------------------------------
     // 3. Parse the function signature starting at `pos`.
@@ -2083,9 +2092,10 @@ pub(crate) fn parse_params(params_str: &str) -> Vec<Param> {
             ',' if depth == 0 => {
                 let trimmed = current.trim();
                 if !trimmed.is_empty()
-                    && let Some(p) = parse_single_param(trimmed) {
-                        params.push(p);
-                    }
+                    && let Some(p) = parse_single_param(trimmed)
+                {
+                    params.push(p);
+                }
                 current.clear();
             }
             _ => current.push(ch),
@@ -2094,9 +2104,10 @@ pub(crate) fn parse_params(params_str: &str) -> Vec<Param> {
 
     let trimmed = current.trim();
     if !trimmed.is_empty()
-        && let Some(p) = parse_single_param(trimmed) {
-            params.push(p);
-        }
+        && let Some(p) = parse_single_param(trimmed)
+    {
+        params.push(p);
+    }
 
     params
 }
@@ -3343,7 +3354,7 @@ mod tests {
 
     #[test]
     fn ngpu_raygen_miss_chit_wrappers() {
-        let src = r#"
+        let src = r"
 import ngpu_std;
 struct HitPayload { uint hit; }
 
@@ -3364,7 +3375,7 @@ void rmiss_main(inout HitPayload p) { p.hit = 0; }
 
 [ngpu_closesthit]
 void rchit_main(inout HitPayload p) { p.hit = 1; }
-"#;
+";
         let out = transform_virtual_main(src);
         assert!(out.contains(r#"[shader("raygeneration")]"#), "{out}");
         assert!(out.contains(r#"[shader("miss")]"#), "{out}");
@@ -3534,14 +3545,14 @@ void cs_main(uniform uint data_slot, uint3 id : SV_DispatchThreadID) {
 
     #[test]
     fn compute_simple_transform() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(Scattered<uint> data, ThreadId id) {
     data[id.x] = data[id.x] * 2;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         // Wrapper must be present.
         assert!(
@@ -3568,14 +3579,14 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 
     #[test]
     fn compute_accel_transform() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Accel scene, Scattered<uint> hits, ThreadId id) {
     hits[id.x] = 0;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         assert!(
             result.contains("ngpu_accel(ngpu_frame_table_index(_rs0, 0u, _rs1, _rs2))"),
@@ -3589,14 +3600,14 @@ void cs_main(Accel scene, Scattered<uint> hits, ThreadId id) {
 
     #[test]
     fn compute_scalar_resource_slot() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(Scattered<uint> data, ThreadId id, uint base) {
     data[id.x + base] = 0;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         // Bindless region: slot 0 via frame table.
         assert!(
@@ -3617,7 +3628,7 @@ void cs_main(Scattered<uint> data, ThreadId id, uint base) {
 
     #[test]
     fn scalar_specialization_macros_are_scoped_per_entry_and_slot() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
@@ -3630,7 +3641,7 @@ void first(Scattered<uint> data, ThreadId id, uint base, float scale) {
 void second(Scattered<uint> data, ThreadId id, uint base) {
     data[id.x] = base;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         // Slots are per-entry, so both entries own a `_UW0` macro under their own name.
         assert!(result.contains("uint base = _NGPU_SPEC_FIRST_UW0"));
@@ -3654,7 +3665,7 @@ void second(Scattered<uint> data, ThreadId id, uint base) {
         assert!(result.contains("#endif\n[shader(\"compute\")]"));
     }
 
-    const TENSOR_KERNEL_SRC: &str = r#"import ngpu_std;
+    const TENSOR_KERNEL_SRC: &str = r"import ngpu_std;
 struct NgpuTensorLayout { uint off; uint rank; uint numel; uint d0; uint d1; uint d2; uint d3; uint s0; uint s1; uint s2; uint s3; uint flags; };
 #ifndef _NGPU_TENSOR_OFF0
 #define _NGPU_TENSOR_OFF0 _ngpu_tensor_meta[0u].off
@@ -3665,7 +3676,7 @@ struct NgpuTensorLayout { uint off; uint rank; uint numel; uint d0; uint d1; uin
 void copy(BufRW<float> dst, ThreadId id, uint n, BufRO<NgpuTensorLayout> _ngpu_tensor_meta) {
     dst[_NGPU_TENSOR_OFF0 + id.x] = (float)n;
 }
-"#;
+";
 
     #[test]
     fn tensor_offsets_ride_push_launch_words() {
@@ -3726,7 +3737,7 @@ void copy(BufRW<float> dst, ThreadId id, uint n, BufRO<NgpuTensorLayout> _ngpu_t
     #[cfg(feature = "graphics")]
     #[test]
     fn vertex_transform() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_vertex]
 VSOutput vs_main(Scattered<QuadInstance> instances, VertexId vid, InstanceId iid) {
@@ -3734,7 +3745,7 @@ VSOutput vs_main(Scattered<QuadInstance> instances, VertexId vid, InstanceId iid
     VSOutput out;
     return out;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         assert!(result.contains("[shader(\"vertex\")]"), "Missing vertex attr");
         assert!(result.contains("SV_VertexID"), "Missing SV_VertexID");
@@ -3745,13 +3756,13 @@ VSOutput vs_main(Scattered<QuadInstance> instances, VertexId vid, InstanceId iid
     #[cfg(feature = "graphics")]
     #[test]
     fn fragment_transform_removes_return_semantic() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_fragment]
 float4 fs_main(Broadcast<MyUniforms> uniforms, VaryingInput input) : SV_Target {
     return float4(1, 0, 0, 1);
 }
-"#;
+";
         let result = transform_virtual_main(src);
         assert!(result.contains("[shader(\"fragment\")]"), "Missing fragment attr");
         assert!(result.contains(": SV_Target"), "Wrapper must keep SV_Target");
@@ -3766,7 +3777,7 @@ float4 fs_main(Broadcast<MyUniforms> uniforms, VaryingInput input) : SV_Target {
     #[cfg(feature = "graphics")]
     #[test]
     fn multiple_entries_same_file() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
@@ -3776,7 +3787,7 @@ void cs_main(Scattered<uint> data, ThreadId id) { data[id.x] = 0; }
 VSOutput vs_main(Scattered<float4> verts, VertexId vid) {
     VSOutput o; return o;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         assert!(result.contains("[shader(\"compute\")]"), "Missing compute");
         assert!(result.contains("[shader(\"vertex\")]"), "Missing vertex");
@@ -3789,13 +3800,13 @@ VSOutput vs_main(Scattered<float4> verts, VertexId vid) {
     #[cfg(feature = "graphics")]
     #[test]
     fn passthrough_param_kept() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_fragment]
 float4 fs_main(Broadcast<Uniforms> u, VaryingInput input) : SV_Target {
     return float4(1,0,0,1);
 }
-"#;
+";
         let result = transform_virtual_main(src);
         // VaryingInput should appear in the generated signature.
         assert!(result.contains("VaryingInput _pt0"), "Pass-through param missing");
@@ -3805,7 +3816,7 @@ float4 fs_main(Broadcast<Uniforms> u, VaryingInput input) : SV_Target {
     fn ifdef_in_param_list() {
         // Simulates a shader like fine.slang where an #ifdef block lives inside
         // the parameter list (MSAA vs non-MSAA extra params).
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(4, 16, 1)]
@@ -3817,7 +3828,7 @@ void cs_main(BufRO<uint> config,
 #endif
              ThreadId tid) {
 }
-"#;
+";
         let result = transform_virtual_main(src);
 
         // Wrapper must be present.
@@ -3854,14 +3865,14 @@ void cs_main(BufRO<uint> config,
     fn line_directive_resets_between_wrapper_and_user_source() {
         // The #line 1 directive must appear *after* the generated wrapper block and
         // *before* the user's code so compiler diagnostics land on the right lines.
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(Scattered<uint> data, ThreadId id) {
     data[id.x] = 0;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         let wrapper_end = result.find("_ngpu_user_cs_main(").unwrap();
         // wrapper body should precede the #line directive
@@ -3883,7 +3894,7 @@ void cs_main(Scattered<uint> data, ThreadId id) {
     /// diagnostics and the bounds analysis point at the right place.
     #[test]
     fn stripped_attributes_preserve_user_line_numbers() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 groupshared uint scratch[64];
 
 [ngpu_compute]
@@ -3892,7 +3903,7 @@ void cs_main(Scattered<uint> data, ThreadId id) {
     scratch[id.x] = 0;
     data[id.x] = scratch[id.x ^ 1];
 }
-"#;
+";
         let result = transform_virtual_main(src);
         let user_part = result.split("#line 1\n").nth(1).expect("#line 1 directive");
         let line_of = |text: &str, needle: &str| {
@@ -3914,13 +3925,13 @@ void cs_main(Scattered<uint> data, ThreadId id) {
     #[cfg(feature = "graphics")]
     #[test]
     fn fragment_with_is_front_face() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_fragment]
 float4 fs_main(IsFrontFace front) : SV_Target {
     return front.value ? float4(1,0,0,1) : float4(0,0,1,1);
 }
-"#;
+";
         let result = transform_virtual_main(src);
         assert!(result.contains("[shader(\"fragment\")]"), "Missing fragment attr");
         assert!(result.contains("SV_IsFrontFace"), "Missing SV_IsFrontFace");
@@ -3931,14 +3942,14 @@ float4 fs_main(IsFrontFace front) : SV_Target {
     #[test]
     fn compute_bare_struct_becomes_broadcast() {
         // A plain struct type in a compute shader becomes a broadcast (constant buffer).
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(TimeUniforms cfg, Scattered<uint> data, ThreadId id) {
     data[id.x] = data[id.x] + cfg.base;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         assert!(result.contains("[shader(\"compute\")]"), "Missing compute attr");
         // cfg resolves frame-table slot 0.
@@ -3961,13 +3972,13 @@ void cs_main(TimeUniforms cfg, Scattered<uint> data, ThreadId id) {
     fn fragment_bare_struct_is_broadcast_not_passthrough() {
         // In a fragment shader with a resource struct and a varying, the struct
         // (non-last) becomes broadcast; the varying (last) stays PassThrough.
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_fragment]
 float4 fs_main(TimeUniforms cfg, FullscreenVarying input) : SV_Target {
     return float4(cfg.time, 0.0, 0.0, 1.0);
 }
-"#;
+";
         let result = transform_virtual_main(src);
         // cfg becomes broadcast (bindless slot 0).
         assert!(
@@ -3984,14 +3995,14 @@ float4 fs_main(TimeUniforms cfg, FullscreenVarying input) : SV_Target {
     #[test]
     fn vertex_shader_last_struct_is_passthrough() {
         // In a vertex shader, the last unknown struct is the vertex input (PassThrough).
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_vertex]
 VSOutput vs_main(TimeUniforms cfg, VIn input) {
     VSOutput o;
     return o;
 }
-"#;
+";
         let result = transform_virtual_main(src);
         // cfg resolves frame-table slot 0.
         assert!(
@@ -4008,7 +4019,7 @@ VSOutput vs_main(TimeUniforms cfg, VIn input) {
     #[test]
     fn filter_and_interpolated_resource_types() {
         // Filter → bindless slot; Interpolated<T> → bindless slot.
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(8, 8, 1)]
@@ -4016,7 +4027,7 @@ void cs_main(Interpolated<float4> src_tex, Filter samp, Scattered<float4> dst, T
     float2 uv = float2(id.x, id.y) * 0.01;
     dst[id.x + id.y * 8] = src_tex.Sample(samp, uv);
 }
-"#;
+";
         let result = transform_virtual_main(src);
         // All three resource params use frame-table slots.
         assert!(result.contains("uniform uint _rs0"), "Missing _rs0");
@@ -4043,13 +4054,13 @@ void cs_main(Interpolated<float4> src_tex, Filter samp, Scattered<float4> dst, T
     #[test]
     fn categories_compute_scattered_and_broadcast() {
         use crate::types::ResourceCategory;
-        let source = r#"
+        let source = r"
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(TimeUniforms cfg, Scattered<uint> data, ThreadId id) {
     data[id.x] = cfg.base;
 }
-"#;
+";
         let cats = extract_push_constant_categories(source);
         assert_eq!(cats.len(), 2);
         assert_eq!(cats[0], Some(ResourceCategory::Broadcast));
@@ -4059,7 +4070,7 @@ void cs_main(TimeUniforms cfg, Scattered<uint> data, ThreadId id) {
     #[test]
     fn categories_compute_all_resource_types() {
         use crate::types::ResourceCategory;
-        let source = r#"
+        let source = r"
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(
@@ -4071,7 +4082,7 @@ void cs_main(
     Accel scene,
     ThreadId id
 ) {}
-"#;
+";
         let cats = extract_push_constant_categories(source);
         assert_eq!(cats.len(), 6);
         assert_eq!(cats[0], Some(ResourceCategory::Scattered));
@@ -4101,7 +4112,7 @@ void cs_main(Scattered<uint> rw, BufRO<uint> ro, ThreadId id) {}
     #[test]
     fn categories_fragment_takes_precedence() {
         use crate::types::ResourceCategory;
-        let source = r#"
+        let source = r"
 [ngpu_vertex]
 void vs_main(Scattered<float4> verts, VertexId vid) {}
 
@@ -4109,7 +4120,7 @@ void vs_main(Scattered<float4> verts, VertexId vid) {}
 float4 fs_main(Interpolated<float4> tex, Filter samp) : SV_Target {
     return float4(0,0,0,1);
 }
-"#;
+";
         let cats = extract_push_constant_categories(source);
         assert_eq!(cats.len(), 2);
         assert_eq!(cats[0], Some(ResourceCategory::Texture));
@@ -4133,13 +4144,13 @@ void cs_main(uniform uint _bw0) {}
 
     #[test]
     fn binding_type_names_compute_basic() {
-        let source = r#"
+        let source = r"
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(TimeUniforms cfg, Scattered<uint> data, ThreadId id) {
     data[id.x] = cfg.base;
 }
-"#;
+";
         let names = extract_binding_element_type_names(source);
         assert_eq!(names.len(), 2);
         assert_eq!(names[0], Some("TimeUniforms".into()));
@@ -4148,7 +4159,7 @@ void cs_main(TimeUniforms cfg, Scattered<uint> data, ThreadId id) {
 
     #[test]
     fn binding_type_names_all_resource_types() {
-        let source = r#"
+        let source = r"
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(
@@ -4159,7 +4170,7 @@ void cs_main(
     Filter sampler,
     ThreadId id
 ) {}
-"#;
+";
         let names = extract_binding_element_type_names(source);
         assert_eq!(names.len(), 5);
         assert_eq!(names[0], Some("float4".into()));
@@ -4172,7 +4183,7 @@ void cs_main(
     #[test]
     fn categories_bufro_and_scattered_struct() {
         use crate::types::ResourceCategory;
-        let source = r#"
+        let source = r"
             import ngpu_std;
             struct Pair { uint a; uint b; };
             [ngpu_compute]
@@ -4180,7 +4191,7 @@ void cs_main(
             void cs_main(BufRO<Pair> input, Scattered<Pair> output, ThreadId id) {
                 output[id.x] = input[id.x];
             }
-        "#;
+        ";
         let cats = extract_push_constant_categories(source);
         assert_eq!(cats.len(), 2);
         assert_eq!(cats[0], Some(ResourceCategory::Scattered));
@@ -4189,7 +4200,7 @@ void cs_main(
 
     #[test]
     fn binding_type_names_bufro_and_scattered_struct() {
-        let source = r#"
+        let source = r"
             import ngpu_std;
 
             struct Pair { uint a; uint b; };
@@ -4199,7 +4210,7 @@ void cs_main(
             void cs_main(BufRO<Pair> input, Scattered<Pair> output, ThreadId id) {
                 output[id.x] = input[id.x];
             }
-        "#;
+        ";
         let names = extract_binding_element_type_names(source);
         assert_eq!(names.len(), 2);
         assert_eq!(names[0], Some("Pair".into()));
@@ -4236,14 +4247,14 @@ void cs_main(uniform RWStructuredBuffer<uint> values, uint3 id : SV_DispatchThre
 
     #[test]
     fn cuda_compute_scattered_and_thread_id() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(Scattered<uint> values, ThreadId id) {
     values[id.x] = values[id.x] * 2;
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(result.contains("[shader(\"compute\")]"), "{result}");
         assert!(result.contains("[numthreads(64, 1, 1)]"), "{result}");
@@ -4262,14 +4273,14 @@ void cs_main(Scattered<uint> values, ThreadId id) {
 
     #[test]
     fn cuda_compute_two_buffers_preserve_order() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(BufRO<uint> input, Scattered<uint> output, ThreadId id) {
     output[id.x] = input[id.x] * 2;
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(result.contains("uniform BufRO<uint> _ngpu_cuda_binding_0"), "{result}");
         assert!(
@@ -4284,14 +4295,14 @@ void cs_main(BufRO<uint> input, Scattered<uint> output, ThreadId id) {
 
     #[test]
     fn cuda_compute_byte_address_wraps_scattered_uint() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(ByteAddress path_bboxes, ThreadId id) {
     path_bboxes.Store(id.x * 4, 1u);
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(
             result.contains("uniform Scattered<uint> _ngpu_cuda_binding_0"),
@@ -4310,7 +4321,7 @@ void cs_main(ByteAddress path_bboxes, ThreadId id) {
 
     #[test]
     fn cuda_compute_resolves_ifdef_params_from_defines() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
@@ -4323,7 +4334,7 @@ void cs_main(Scattered<uint> base,
              ThreadId id) {
     base[id.x] = 1;
 }
-"#;
+";
         let area = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         let area_wrapper = area.split("#line 1").next().unwrap();
         assert!(
@@ -4368,14 +4379,14 @@ void cs_main(Scattered<uint> base,
 
     #[test]
     fn webgpu_compute_scalar_uint_in_user_cbuffer() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Scattered<uint> values, uint base, ThreadId id) {
     values[id.x] = base;
 }
-"#;
+";
         let result = transform_virtual_main_webgpu_compute(src, &[]).unwrap();
         assert!(
             result.contains("Scattered<uint> _ngpu_wgpu_binding_0 : register(u0, space0);"),
@@ -4405,14 +4416,14 @@ void cs_main(Scattered<uint> values, uint base, ThreadId id) {
 
     #[test]
     fn webgpu_compute_float_scalar_uses_asfloat() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Scattered<float> values, float scale, ThreadId id) {
     values[id.x] = values[id.x] * scale;
 }
-"#;
+";
         let result = transform_virtual_main_webgpu_compute(src, &[]).unwrap();
         assert!(
             result.contains("float scale = asfloat(_NGPU_SPEC_CS_MAIN_UW0);"),
@@ -4422,7 +4433,7 @@ void cs_main(Scattered<float> values, float scale, ThreadId id) {
 
     #[test]
     fn webgpu_compute_broadcast_is_constant_buffer() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 struct Params { uint mul; };
 
@@ -4431,7 +4442,7 @@ struct Params { uint mul; };
 void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
     values[id.x] = values[id.x] * cfg.mul;
 }
-"#;
+";
         let result = transform_virtual_main_webgpu_compute(src, &[]).unwrap();
         assert!(
             result.contains("ConstantBuffer<Params> _ngpu_wgpu_binding_0 : register(b0, space0);"),
@@ -4456,14 +4467,14 @@ void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
 
     #[test]
     fn webgpu_compute_texture_and_sampler_layout() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(DirectSpatial<float4> dst, Interpolated<float4> src, Filter smp, ThreadId id) {
     dst[int2(id.xy)] = src.Sample(smp, float2(0.5, 0.5));
 }
-"#;
+";
         assert_eq!(
             extract_webgpu_compute_layout(src, &[]).unwrap(),
             WgpuComputeLayout {
@@ -4497,7 +4508,7 @@ void cs_main(Scattered<uint> values, uint3 base, ThreadId id) {}
 
     #[test]
     fn webgpu_compute_skips_graphics_entries() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_vertex]
 VSOutput vs_main(Scattered<uint> unused, VertexId vid) {
@@ -4510,7 +4521,7 @@ VSOutput vs_main(Scattered<uint> unused, VertexId vid) {
 void cs_main(Scattered<uint> values, ThreadId id) {
     values[id.x] = 1;
 }
-"#;
+";
         assert_eq!(
             extract_webgpu_compute_layout(src, &[]).unwrap(),
             WgpuComputeLayout {
@@ -4526,7 +4537,7 @@ void cs_main(Scattered<uint> values, ThreadId id) {
     #[cfg(feature = "graphics")]
     #[test]
     fn webgpu_graphics_vertex_color_passthrough() {
-        let src = r#"
+        let src = r"
 struct VertexInput {
     float2 position : POSITION;
     float4 color : COLOR;
@@ -4546,7 +4557,7 @@ VertexOutput vs_main(VertexInput input) {
 float4 fs_main(VertexOutput input) : SV_Target {
     return input.color;
 }
-"#;
+";
         let layout = extract_webgpu_graphics_layout(src).unwrap();
         assert_eq!(
             layout,
@@ -4569,7 +4580,7 @@ float4 fs_main(VertexOutput input) : SV_Target {
     #[cfg(feature = "graphics")]
     #[test]
     fn webgpu_graphics_fragment_broadcast_is_cbuffer() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 struct TimeUniforms { float time; };
 [ngpu_vertex]
 FullscreenVarying vs_main(VertexId vertex_id) {
@@ -4579,7 +4590,7 @@ FullscreenVarying vs_main(VertexId vertex_id) {
 float4 fs_main(TimeUniforms uniforms, FullscreenVarying input) : SV_Target {
     return float4(uniforms.time, 0, 0, 1);
 }
-"#;
+";
         let layout = extract_webgpu_graphics_layout(src).unwrap();
         assert_eq!(
             layout,
@@ -4600,7 +4611,7 @@ float4 fs_main(TimeUniforms uniforms, FullscreenVarying input) : SV_Target {
     #[cfg(feature = "graphics")]
     #[test]
     fn webgpu_graphics_scattered_is_readonly_bufro() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 struct Star { float x; };
 struct VSOutput { float4 position : SV_Position; };
 [ngpu_vertex]
@@ -4614,7 +4625,7 @@ VSOutput vs_main(Scattered<Star> STARS, VertexId vertexID, InstanceId instanceID
 float4 fs_main(VSOutput input) : SV_Target {
     return float4(1, 1, 1, 1);
 }
-"#;
+";
         let layout = extract_webgpu_graphics_layout(src).unwrap();
         assert_eq!(
             layout,
@@ -4659,14 +4670,14 @@ float4 fs_main(VSOutput input) : SV_Target {
 
     #[test]
     fn webgpu_compute_bufro_slot_access_is_read() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(BufRO<uint> input, Scattered<uint> output, ThreadId id) {
     output[id.x] = input[id.x];
 }
-"#;
+";
         let layout = extract_webgpu_compute_layout(src, &[]).unwrap();
         assert_eq!(
             layout.resources,
@@ -4686,7 +4697,7 @@ void cs_main(BufRO<uint> input, Scattered<uint> output, ThreadId id) {
 
     #[test]
     fn cuda_compute_broadcast_loads_element_zero() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 struct Params { uint mul; };
 
@@ -4695,7 +4706,7 @@ struct Params { uint mul; };
 void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
     values[id.x] = values[id.x] * cfg.mul;
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(
             result.contains("uniform StructuredBuffer<Params> _ngpu_cuda_binding_0"),
@@ -4710,14 +4721,14 @@ void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
 
     #[test]
     fn cuda_compute_scalar_uint_in_signature() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Scattered<uint> values, uint base, ThreadId id) {
     values[id.x] = base;
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(
             result.contains("uniform Scattered<uint> _ngpu_cuda_binding_0"),
@@ -4741,14 +4752,14 @@ void cs_main(Scattered<uint> values, uint base, ThreadId id) {
 
     #[test]
     fn cuda_compute_scalar_between_buffers_preserves_order() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Scattered<uint> inp, uint offset, Scattered<uint> out, ThreadId id) {
     out[id.x] = inp[id.x] + offset;
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(
             result.contains("uniform Scattered<uint> _ngpu_cuda_binding_0"),
@@ -4775,14 +4786,14 @@ void cs_main(Scattered<uint> inp, uint offset, Scattered<uint> out, ThreadId id)
 
     #[test]
     fn cuda_compute_float_scalar_uses_asfloat() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Scattered<float> out, float value, ThreadId id) {
     out[0] = value;
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(
             result.contains("float value = asfloat(_NGPU_SPEC_CS_MAIN_UW0);"),
@@ -4792,23 +4803,23 @@ void cs_main(Scattered<float> out, float value, ThreadId id) {
 
     #[test]
     fn cuda_compute_rejects_vector_scalar() {
-        let vector = r#"
+        let vector = r"
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Scattered<uint> values, uint3 base, ThreadId id) {}
-"#;
+";
         let err = transform_virtual_main_cuda_compute(vector, &[]).unwrap_err();
         assert!(err.contains("single-word"), "{err}");
     }
 
     #[test]
     fn cuda_compute_texture_and_sampler_layout() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
 void cs_main(Interpolated<float4> tex, Filter samp, DirectSpatial<float4> img, ThreadId id) {}
-"#;
+";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
         assert!(
             result.contains("uniform Interpolated<float4> _ngpu_cuda_binding_0"),
@@ -4835,14 +4846,14 @@ void cs_main(Interpolated<float4> tex, Filter samp, DirectSpatial<float4> img, T
 
     #[test]
     fn cuda_compute_float4_rgba8_specialization_rewrites_view() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(8, 8, 1)]
 void cs_main(DirectSpatial<float4> output, ThreadId id) {
     output[int2(id.x, id.y)] = float4(1.0, 0.0, 0.0, 1.0);
 }
-"#;
+";
         let result =
             transform_virtual_main_cuda_compute_specialized(src, &[], &[CudaStorageTextureSpec::Float4Rgba8Unorm])
                 .unwrap();
@@ -4869,7 +4880,7 @@ void cs_main(DirectSpatial<float4> output, ThreadId id) {
 
     #[test]
     fn cuda_compute_float4_rgba8_rewrites_ifdef_duplicate_params() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(1, 1, 1)]
@@ -4882,7 +4893,7 @@ void cs_main(DirectSpatial<float4> output,
              ThreadId id) {
     output[int2(0, 0)] = filter_tex0[int2(0, 0)];
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute_specialized(
             src,
             &[],
@@ -4908,7 +4919,7 @@ void cs_main(DirectSpatial<float4> output,
 
     #[test]
     fn cuda_compute_mixed_float4_identity_and_rgba8_per_binding() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 float4 sample_tex(DirectSpatial<float4> tex, int2 p) {
     return tex[p];
@@ -4921,7 +4932,7 @@ void cs_main(DirectSpatial<float4> output,
              ThreadId id) {
     output[int2(0, 0)] = sample_tex(filter_tex0, int2(0, 0));
 }
-"#;
+";
         let result = transform_virtual_main_cuda_compute_specialized(
             src,
             &[],
@@ -4999,7 +5010,7 @@ void cs_main(DirectSpatial<float4> output,
 
     #[test]
     fn cuda_compute_broadcast_layout_is_buffer() {
-        let src = r#"import ngpu_std;
+        let src = r"import ngpu_std;
 
 struct Params { uint mul; };
 
@@ -5008,7 +5019,7 @@ struct Params { uint mul; };
 void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
     values[id.x] = values[id.x] * cfg.mul;
 }
-"#;
+";
         assert_eq!(
             extract_cuda_compute_launch_layout(src, &[]).unwrap(),
             vec![CudaLaunchArgKind::Buffer, CudaLaunchArgKind::Buffer]
@@ -5017,13 +5028,13 @@ void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
 
     #[test]
     fn slot_remap_changes_bindless_index() {
-        let src = r#"
+        let src = r"
 import ngpu_std;
 struct VertIn { float2 pos : POSITION; };
 struct Varying { float4 position : SV_Position; };
 [ngpu_vertex]
 Varying vs_main(SceneUniforms scene, VertIn input) { Varying o; return o; }
-"#;
+";
         let identity = transform_virtual_main(src);
         assert!(identity.contains("ngpu_frame_table_index(_rs0, 0u, _rs1, _rs2)"));
         let mut vs = std::collections::HashMap::new();

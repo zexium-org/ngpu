@@ -98,8 +98,8 @@ pub fn log_dispatch_timings(backend: &str, timeline: u64, dispatches: &[Dispatch
         );
         chrome_record_complete(backend, timeline, Some(&d.label), ms * 1_000_000.0);
     }
-    let total_ms = total_ns as f64 / 1_000_000.0;
-    tracing::info!("[GPU] backend={backend} timeline={timeline} total_dispatch_gpu={total_ms:.3}ms");
+    let total_millis = total_ns as f64 / 1_000_000.0;
+    tracing::info!("[GPU] backend={backend} timeline={timeline} total_dispatch_gpu={total_millis:.3}ms");
 }
 
 fn wall_ts_us() -> f64 {

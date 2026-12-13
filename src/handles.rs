@@ -9,15 +9,15 @@ pub type SamplerHandle = u64;
 /// Opaque handle for a ray-tracing acceleration structure (BLAS or TLAS).
 pub type AccelerationStructureHandle = u64;
 
-pub(crate) type DeviceHandle = u64;
-pub(crate) type ContextHandle = u64;
-pub(crate) type BufferHandle = u64;
-pub(crate) type ShaderHandle = u64;
-pub(crate) type PipelineHandle = u64;
-pub(crate) type ComputePipelineHandle = u64;
-pub(crate) type RayTracingPipelineHandle = u64;
-pub(crate) type RenderTargetHandle = u64;
+pub type DeviceHandle = u64;
+pub type ContextHandle = u64;
+pub type BufferHandle = u64;
+pub type ShaderHandle = u64;
+pub type PipelineHandle = u64;
+pub type ComputePipelineHandle = u64;
+pub type RayTracingPipelineHandle = u64;
+pub type RenderTargetHandle = u64;
 #[cfg(feature = "graphics")]
-pub(crate) type SurfaceHandle = u64;
+pub type SurfaceHandle = u64;
 #[cfg(feature = "graphics")]
-pub(crate) type SwapchainImageHandle = u64;
+pub type SwapchainImageHandle = u64;

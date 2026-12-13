@@ -20,7 +20,7 @@ const SMALL_CONTEXT_INLINE_CAP: usize = 4;
 /// Inline storage for per-context maps keyed by opaque context handle.
 ///
 /// Cross-submit sync typically touches 1–3 contexts; this avoids
-/// heap allocation and SipHash overhead of `HashMap` at that scale. Spills to a `Vec`
+/// heap allocation and `SipHash` overhead of `HashMap` at that scale. Spills to a `Vec`
 /// when more than [`SmallContextMap::INLINE_CAP`] distinct contexts are recorded.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SmallContextMap<T: Copy + Default> {
@@ -40,7 +40,7 @@ impl<T: Copy + Default> SmallContextMap<T> {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.inline_len == 0 && self.spill.is_empty()
     }
 

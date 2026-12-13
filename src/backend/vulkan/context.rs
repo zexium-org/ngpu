@@ -1,9 +1,9 @@
 //! Per-context submission stream lifecycle (Vulkan).
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::types::{SubmissionContext, TimelineWaitTarget, VulkanState};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context as _, Result};
 use ash::vk;
 use std::sync::atomic::Ordering;
@@ -384,14 +384,15 @@ pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: Device
 
     let target = lookup_timeline_wait_target(ld, seq);
     if let Some(target) = target
-        && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target) {
-            let wait = vk::SemaphoreWaitInfo::default()
-                .semaphores(std::slice::from_ref(&sem))
-                .values(std::slice::from_ref(&seq));
-            let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
-            let _ = advance_timeline_retired(state, device);
-            return;
-        }
+        && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
+    {
+        let wait = vk::SemaphoreWaitInfo::default()
+            .semaphores(std::slice::from_ref(&sem))
+            .values(std::slice::from_ref(&seq));
+        let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
+        let _ = advance_timeline_retired(state, device);
+        return;
+    }
 
     const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     const MAX_SPIN: u32 = 10_000;
@@ -403,14 +404,15 @@ pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: Device
             return;
         }
         if let Some(target) = lookup_timeline_wait_target(ld, seq)
-            && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target) {
-                let wait = vk::SemaphoreWaitInfo::default()
-                    .semaphores(std::slice::from_ref(&sem))
-                    .values(std::slice::from_ref(&seq));
-                let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
-                let _ = advance_timeline_retired(state, device);
-                return;
-            }
+            && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
+        {
+            let wait = vk::SemaphoreWaitInfo::default()
+                .semaphores(std::slice::from_ref(&sem))
+                .values(std::slice::from_ref(&seq));
+            let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
+            let _ = advance_timeline_retired(state, device);
+            return;
+        }
         if spins < MAX_SPIN {
             spins += 1;
             std::hint::spin_loop();
@@ -502,9 +504,10 @@ pub(super) fn reclamation_requirements(
 #[allow(dead_code)]
 pub(super) fn reclamation_barrier(state: &VulkanState, device: DeviceHandle, ctx: Option<ContextHandle>) -> u64 {
     if let Some(ctx) = ctx
-        && let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
-            return sc_arc.lock_unpoisoned().last_submitted_seq;
-        }
+        && let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx)
+    {
+        return sc_arc.lock_unpoisoned().last_submitted_seq;
+    }
     state
         .devices
         .get(&device)

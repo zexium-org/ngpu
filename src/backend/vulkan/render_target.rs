@@ -2,11 +2,11 @@
 //!
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
-use crate::sync::RwLockExt;
 use super::types::{LogicalDevice, RenderTargetState, SharedRenderTargetTable};
 use super::utils::{depth_aspect_mask, depth_format_to_vk, format_to_vk, with_image_sharing};
 use super::{DeviceHandle, PipelineHandle, RenderTargetHandle};
 use crate::backend::RenderCommand;
+use crate::sync::RwLockExt;
 use crate::types::{Color, TargetLoad, TextureFormat};
 use anyhow::{Context, Result};
 use ash::{Instance, vk};
@@ -226,7 +226,7 @@ pub(super) fn destroy(
 }
 
 /// dynamic rendering, draw commands, and the post-render barrier
-/// (COLOR_ATTACHMENT_OPTIMAL -> TRANSFER_SRC_OPTIMAL) into `cmd`.
+/// (COLOR_ATTACHMENT_OPTIMAL -> `TRANSFER_SRC_OPTIMAL`) into `cmd`.
 /// Does NOT begin/end the command buffer and does NOT submit.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_buffer<F>(

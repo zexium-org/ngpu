@@ -1,9 +1,9 @@
 //! Sampler management operations.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::types::{Dx12State, SamplerState};
 use super::utils;
 use super::{DeviceHandle, SamplerHandle};
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::SamplerDesc;
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::Direct3D12::*;

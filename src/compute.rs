@@ -1,9 +1,9 @@
 //! Compute pipeline management.
 
-use crate::sync::MutexExt;
 use crate::backend::{ComputePipelineHandle, GpuBackend};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
+use crate::sync::MutexExt;
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
 

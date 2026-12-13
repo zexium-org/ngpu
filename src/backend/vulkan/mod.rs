@@ -103,7 +103,7 @@ fn layer_spec_version(entry: &ash::Entry, layer_name: &[u8]) -> Option<u32> {
     })
 }
 
-fn api_version_older(a: u32, b: u32) -> bool {
+const fn api_version_older(a: u32, b: u32) -> bool {
     let (am, an) = (vk::api_version_major(a), vk::api_version_minor(a));
     let (bm, bn) = (vk::api_version_major(b), vk::api_version_minor(b));
     am < bm || (am == bm && an < bn)
@@ -115,19 +115,20 @@ fn instance_api_version(entry: &ash::Entry, enable_validation: bool) -> u32 {
     let mut api = VULKAN_TARGET_API;
     if enable_validation
         && let Some(layer_ver) = layer_spec_version(entry, b"VK_LAYER_KHRONOS_validation")
-            && api_version_older(layer_ver, api) {
-                tracing::info!(
-                    "Vulkan instance apiVersion {}.{} to match Khronos validation (devices still require 1.4+)",
-                    vk::api_version_major(layer_ver),
-                    vk::api_version_minor(layer_ver),
-                );
-                api = vk::make_api_version(0, vk::api_version_major(layer_ver), vk::api_version_minor(layer_ver), 0);
-            }
+        && api_version_older(layer_ver, api)
+    {
+        tracing::info!(
+            "Vulkan instance apiVersion {}.{} to match Khronos validation (devices still require 1.4+)",
+            vk::api_version_major(layer_ver),
+            vk::api_version_minor(layer_ver),
+        );
+        api = vk::make_api_version(0, vk::api_version_major(layer_ver), vk::api_version_minor(layer_ver), 0);
+    }
     api
 }
 
 /// Vulkan backend.
-pub(crate) struct VulkanBackend {
+pub struct VulkanBackend {
     state: VulkanState,
 }
 
@@ -159,9 +160,10 @@ impl Drop for VulkanBackend {
         }
 
         if !std::thread::panicking()
-            && let Err(e) = debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref()) {
-                panic!("{e:#}");
-            }
+            && let Err(e) = debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref())
+        {
+            panic!("{e:#}");
+        }
     }
 }
 
@@ -1648,8 +1650,8 @@ impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
         let wait = vk::SemaphoreWaitInfo::default()
             .semaphores(std::slice::from_ref(&self.semaphore))
             .values(std::slice::from_ref(&self.value));
-        let timeout_ns = (timeout_ms as u64).saturating_mul(1_000_000);
-        match unsafe { self.device.wait_semaphores(&wait, timeout_ns) } {
+        let wait_ns = (timeout_ms as u64).saturating_mul(1_000_000);
+        match unsafe { self.device.wait_semaphores(&wait, wait_ns) } {
             Ok(()) => Ok(true),
             Err(vk::Result::TIMEOUT) => Ok(false),
             Err(e) => {

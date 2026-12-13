@@ -17,6 +17,7 @@ use std::borrow::Cow;
 /// [`Self::gpu_encode_slice`] / [`Self::gpu_element_stride`]. Other types memcpy as `repr(C)`.
 pub trait StructuredBufferElement: bytemuck::Pod {
     /// Element stride used for structured-buffer views.
+    #[must_use]
     fn gpu_element_stride() -> usize {
         std::mem::size_of::<Self>()
     }

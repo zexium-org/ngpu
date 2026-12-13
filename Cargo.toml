@@ -9,7 +9,6 @@ edition = "2024"
 license = "MPL"
 description = "Slang-native wgpu-style GPU API for Rust (Vulkan, DX12, Metal)"
 repository = "https://github.com/zexium-org/ngpu"
-homepage = "https://github.com/zexium-org/ngpu"
 documentation = "https://docs.rs/ngpu"
 readme = "README.md"
 keywords = ["gpu", "graphics", "vulkan", "rendering"]

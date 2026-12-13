@@ -30,7 +30,7 @@ fn totals() -> &'static Mutex<Totals> {
     })
 }
 
-pub(crate) fn record(phase: &'static str, detail: &str, dur: Duration) {
+pub fn record(phase: &'static str, detail: &str, dur: Duration) {
     if !enabled() {
         return;
     }
@@ -46,7 +46,7 @@ pub(crate) fn record(phase: &'static str, detail: &str, dur: Duration) {
 }
 
 #[cfg(any(feature = "vulkan", feature = "dx12"))]
-pub(crate) fn scope(phase: &'static str, detail: impl Into<String>) -> TimingScope {
+pub fn scope(phase: &'static str, detail: impl Into<String>) -> TimingScope {
     TimingScope {
         phase,
         detail: detail.into(),
@@ -56,7 +56,7 @@ pub(crate) fn scope(phase: &'static str, detail: impl Into<String>) -> TimingSco
 }
 
 #[cfg(any(feature = "vulkan", feature = "dx12"))]
-pub(crate) struct TimingScope {
+pub struct TimingScope {
     phase: &'static str,
     detail: String,
     start: Instant,

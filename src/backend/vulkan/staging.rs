@@ -1,17 +1,17 @@
 //! Per-submission staging belt for batched uploads on the compute queue, and a
 //! pooled staging allocator for texture uploads.
 //!
-//! `StagingBelt` pools HOST_VISIBLE chunks so consecutive `WriteBuffer` submissions
+//! `StagingBelt` pools `HOST_VISIBLE` chunks so consecutive `WriteBuffer` submissions
 //! do not reuse the same staging memory before GPU copies finish.
 //!
-//! `TextureStagingPool` pools individual HOST_VISIBLE buffers for texture uploads,
+//! `TextureStagingPool` pools individual `HOST_VISIBLE` buffers for texture uploads,
 //! eliminating per-frame `vkAllocateMemory` / `vkFreeMemory` calls.
 
-use crate::sync::MutexExt;
 use super::super::DeviceHandle;
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::types::{ComputeFencePool, LogicalDevice};
 use super::utils::{find_memory_type, with_buffer_sharing};
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use ash::{Instance, vk};
 use std::collections::HashMap;
@@ -43,11 +43,13 @@ impl BeltChunkTrait for VkBeltChunk {
 }
 
 impl VkBeltChunk {
-    unsafe fn destroy(self, device: &LogicalDevice) { unsafe {
-        let _ = device.unmap_memory2(self.memory);
-        device.device.destroy_buffer(self.buffer, None);
-        device.device.free_memory(self.memory, None);
-    }}
+    unsafe fn destroy(self, device: &LogicalDevice) {
+        unsafe {
+            let _ = device.unmap_memory2(self.memory);
+            device.device.destroy_buffer(self.buffer, None);
+            device.device.free_memory(self.memory, None);
+        }
+    }
 }
 
 pub(super) struct StagingBelt {
@@ -129,13 +131,17 @@ impl StagingBelt {
     ///
     /// Safe to call at any time: `free_chunks` only holds chunks whose GPU fence has
     /// already signaled, so no GPU wait is needed.
-    pub unsafe fn trim(&mut self, device: &LogicalDevice) { unsafe {
-        self.core.trim_free(|ch| ch.destroy(device));
-    }}
+    pub unsafe fn trim(&mut self, device: &LogicalDevice) {
+        unsafe {
+            self.core.trim_free(|ch| ch.destroy(device));
+        }
+    }
 
-    pub unsafe fn destroy_all(&mut self, device: &LogicalDevice) { unsafe {
-        self.core.destroy_all(|ch| ch.destroy(device));
-    }}
+    pub unsafe fn destroy_all(&mut self, device: &LogicalDevice) {
+        unsafe {
+            self.core.destroy_all(|ch| ch.destroy(device));
+        }
+    }
 }
 
 fn allocate_chunk(
@@ -202,17 +208,19 @@ pub(super) struct TextureStagingEntry {
 
 impl TextureStagingEntry {
     /// Returns the permanently-mapped write pointer for this entry.
-    pub fn mapped_ptr(&self) -> *mut u8 {
+    pub const fn mapped_ptr(&self) -> *mut u8 {
         self.mapped as *mut u8
     }
 
     /// Destroy this entry's Vulkan resources. Caller must ensure the GPU is idle
     /// with respect to any in-flight copy commands that referenced this buffer.
-    pub(super) unsafe fn destroy(self, logical_device: &LogicalDevice) { unsafe {
-        let _ = logical_device.unmap_memory2(self.memory);
-        logical_device.device.destroy_buffer(self.buffer, None);
-        logical_device.device.free_memory(self.memory, None);
-    }}
+    pub(super) unsafe fn destroy(self, logical_device: &LogicalDevice) {
+        unsafe {
+            let _ = logical_device.unmap_memory2(self.memory);
+            logical_device.device.destroy_buffer(self.buffer, None);
+            logical_device.device.free_memory(self.memory, None);
+        }
+    }
 }
 
 unsafe impl Send for TextureStagingEntry {}
@@ -231,7 +239,7 @@ pub(super) struct TextureStagingPool {
 }
 
 impl TextureStagingPool {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             free: Vec::new(),
             in_flight: Vec::new(),
@@ -296,16 +304,18 @@ impl TextureStagingPool {
     /// # Safety
     /// Must only be called when the device is idle — all GPU copy commands
     /// referencing in-flight entries must have completed.
-    pub unsafe fn destroy_all(&mut self, logical_device: &LogicalDevice) { unsafe {
-        for entry in self.free.drain(..) {
-            entry.destroy(logical_device);
-        }
-        for (_, entries) in self.in_flight.drain(..) {
-            for entry in entries {
+    pub unsafe fn destroy_all(&mut self, logical_device: &LogicalDevice) {
+        unsafe {
+            for entry in self.free.drain(..) {
                 entry.destroy(logical_device);
             }
+            for (_, entries) in self.in_flight.drain(..) {
+                for entry in entries {
+                    entry.destroy(logical_device);
+                }
+            }
         }
-    }}
+    }
 }
 
 fn allocate_texture_staging_entry(

@@ -1,9 +1,9 @@
 //! Vulkan acceleration structures and `vkCmdBuildAccelerationStructuresKHR`.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::types::{self, AccelState, LogicalDevice, VulkanState};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, GpuAccelCreate};
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use ash::vk;
 
@@ -90,7 +90,7 @@ pub(super) fn create(
         } => {
             let triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
                 .vertex_format(vk::Format::R32G32B32_SFLOAT)
-                .vertex_stride(vertex_stride as u64)
+                .vertex_stride(u64::from(vertex_stride))
                 .max_vertex(max_vertices.saturating_sub(1))
                 .index_type(vk::IndexType::UINT32);
             let geom = vk::AccelerationStructureGeometryKHR::default()
@@ -155,7 +155,11 @@ pub(super) fn create(
         table.alloc_handle()
     };
     let bindless_index = if ty == vk::AccelerationStructureTypeKHR::TOP_LEVEL {
-        let index = ld.descriptors.lock_unpoisoned().resource_registry.register_accel(handle);
+        let index = ld
+            .descriptors
+            .lock_unpoisoned()
+            .resource_registry
+            .register_accel(handle);
         write_accel_descriptor(&ld, as_handle, index);
         Some(index)
     } else {
@@ -278,7 +282,7 @@ pub(super) fn record_build(
             let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
                 .vertex_format(vk::Format::R32G32B32_SFLOAT)
                 .vertex_data(vk::DeviceOrHostAddressConstKHR { device_address: vaddr })
-                .vertex_stride(*vertex_stride as u64)
+                .vertex_stride(u64::from(*vertex_stride))
                 .max_vertex(vertex_count.saturating_sub(1));
             if let Some(ib) = index_buffer {
                 let idx = buffers.entries.get(ib).context("invalid index buffer")?;
@@ -466,7 +470,7 @@ fn record_build_inner(
 /// `vk::AccelerationStructureInstanceKHR` is not `Pod`; convert via raw bytes.
 mod instance_bytes {
     use super::*;
-    pub fn instance_to_bytes(i: &vk::AccelerationStructureInstanceKHR) -> [u8; 64] {
+    pub const fn instance_to_bytes(i: &vk::AccelerationStructureInstanceKHR) -> [u8; 64] {
         const _: () = assert!(std::mem::size_of::<vk::AccelerationStructureInstanceKHR>() == 64);
         unsafe { std::mem::transmute_copy(i) }
     }

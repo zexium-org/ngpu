@@ -1,9 +1,9 @@
 //! Graphics pipeline management logic.
 
-use crate::sync::RwLockExt;
 use super::types::{self, PipelineState, SharedPipelineTable};
 use super::utils::{compare_to_vk, depth_format_to_vk, format_to_vk, topology_to_vk, vertex_format_to_vk};
 use super::{DeviceHandle, PipelineHandle};
+use crate::sync::RwLockExt;
 use crate::types::CompareFunction;
 use anyhow::{Context, Result};
 use ash::vk;
@@ -480,15 +480,16 @@ pub(super) fn destroy(
     pipeline_handle: PipelineHandle,
 ) {
     if let Some(pipeline) = pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
-        && let Some(device) = devices.get(&pipeline.device_handle) {
-            unsafe {
-                let _ = device.synchronized_device_wait_idle();
-                if pipeline.pipeline != vk::Pipeline::null() {
-                    device.device.destroy_pipeline(pipeline.pipeline, None);
-                }
-                if pipeline.owns_layout && pipeline.layout != vk::PipelineLayout::null() {
-                    device.device.destroy_pipeline_layout(pipeline.layout, None);
-                }
+        && let Some(device) = devices.get(&pipeline.device_handle)
+    {
+        unsafe {
+            let _ = device.synchronized_device_wait_idle();
+            if pipeline.pipeline != vk::Pipeline::null() {
+                device.device.destroy_pipeline(pipeline.pipeline, None);
+            }
+            if pipeline.owns_layout && pipeline.layout != vk::PipelineLayout::null() {
+                device.device.destroy_pipeline_layout(pipeline.layout, None);
             }
         }
+    }
 }

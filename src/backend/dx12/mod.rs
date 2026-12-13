@@ -1522,7 +1522,11 @@ impl crate::backend::ContextDeferredDeletionFlush for Dx12ContextDeferredDeletio
             .get(&self.ctx)
             .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
             .unwrap_or(0);
-        let ctx_batch: Vec<_> = self.sc.lock_unpoisoned().deletion_queue.drain_up_to_completed(completed);
+        let ctx_batch: Vec<_> = self
+            .sc
+            .lock_unpoisoned()
+            .deletion_queue
+            .drain_up_to_completed(completed);
         let descriptors_arc = std::sync::Arc::clone(&self.ld.descriptors);
         if !ctx_batch.is_empty() {
             let mut registry = descriptors_arc.lock_unpoisoned();

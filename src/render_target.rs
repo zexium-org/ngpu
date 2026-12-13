@@ -1,13 +1,13 @@
 //! Offscreen render target backing [`crate::api::RenderTarget`].
 
-use crate::sync::MutexExt;
 use crate::backend::RenderTargetHandle;
 use crate::runtime::Runtime;
+use crate::sync::MutexExt;
 use crate::types::*;
 use anyhow::Result;
 
 /// GPU render target.
-pub(crate) struct RenderTarget {
+pub struct RenderTarget {
     _device: Runtime,
     handle: RenderTargetHandle,
     width: u32,
@@ -46,19 +46,19 @@ impl RenderTarget {
 
     /// Opaque backend handle for use with mixed compute+render task graphs.
     #[inline]
-    pub(crate) fn backend_handle(&self) -> RenderTargetHandle {
+    pub(crate) const fn backend_handle(&self) -> RenderTargetHandle {
         self.handle
     }
 
-    pub(crate) fn width(&self) -> u32 {
+    pub(crate) const fn width(&self) -> u32 {
         self.width
     }
 
-    pub(crate) fn height(&self) -> u32 {
+    pub(crate) const fn height(&self) -> u32 {
         self.height
     }
 
-    pub(crate) fn format(&self) -> TextureFormat {
+    pub(crate) const fn format(&self) -> TextureFormat {
         self.format
     }
 }

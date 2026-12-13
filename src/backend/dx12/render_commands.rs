@@ -3,12 +3,12 @@
 //! This module contains `record` which is used by both
 //! `render_to_target` and `surface_render` to avoid code duplication.
 
-use crate::sync::RwLockExt;
 use super::super::shared;
 use super::submit_session::Dx12RecordState;
 use super::types;
 use super::utils::{index_format_to_dxgi, topology_to_d3d12};
 use super::{DeviceHandle, RenderCommand};
+use crate::sync::RwLockExt;
 use windows::Win32::Graphics::Direct3D12::*;
 
 /// Record render commands into a command list.

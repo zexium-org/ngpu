@@ -41,7 +41,6 @@
 //! each slot records the present timeline that last used it and `acquire()`
 //! waits for that value to retire before re-encoding the slot.
 
-use crate::sync::MutexExt;
 use super::super::{DeviceHandle, FrameToken, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::compute;
 #[cfg(target_os = "macos")]
@@ -51,6 +50,7 @@ use super::types::{
     ARGUMENT_BUFFER_SIZE, MAX_FRAMES_IN_FLIGHT, MetalState, ResourceRegistry, SurfaceState, TextureState,
 };
 use super::utils::depth_format_to_mtl;
+use crate::sync::MutexExt;
 use crate::types::{DepthFormat, PresentMode, TextureFormat};
 use anyhow::{Context, Result};
 use core_graphics_types::geometry::CGSize;

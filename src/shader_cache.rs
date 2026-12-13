@@ -67,8 +67,8 @@ pub const NGPU_CACHE_VERSION: &str = env!("NGPU_CACHE_VERSION");
 /// aligned, which [`AlignedVec`] guarantees independent of where the blob sits in the file buffer.
 type ArchiveBlob = AlignedVec;
 
-const FNV_OFFSET: u64 = 14695981039346656037;
-const FNV_PRIME: u64 = 1099511628211;
+const FNV_OFFSET: u64 = 14_695_981_039_346_656_037;
+const FNV_PRIME: u64 = 1_099_511_628_211;
 
 #[inline]
 fn fnv_mix(mut h: u64, bytes: &[u8]) -> u64 {
@@ -84,7 +84,7 @@ fn hash_string(h: u64, s: &str) -> u64 {
     fnv_mix(h, s.as_bytes())
 }
 
-fn stage_tag(s: SlangStage) -> u8 {
+const fn stage_tag(s: SlangStage) -> u8 {
     match s {
         SlangStage::None => 0,
         SlangStage::Vertex => 1,
@@ -396,13 +396,13 @@ impl ShaderBytecodeDiskCache {
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn should_skip_save_on_drop(&self) -> bool {
+    pub(crate) const fn should_skip_save_on_drop(&self) -> bool {
         !self.dirty
     }
 
     /// `true` when the backing file decoded with a version matching this build ([`NGPU_CACHE_VERSION`]).
     #[must_use]
-    pub fn version_ok_on_disk(&self) -> bool {
+    pub const fn version_ok_on_disk(&self) -> bool {
         self.version_ok_on_disk
     }
 
@@ -588,14 +588,14 @@ mod tests {
     /// Disk cache keys must follow the same effective source as Slang (`compile_with_reflection`).
     #[test]
     fn compile_cache_key_stable_for_effective_ngpu_source() {
-        let ngpu_src = r#"import ngpu_std;
+        let ngpu_src = r"import ngpu_std;
 
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(Scattered<uint> data, ThreadId id) {
     data[id.x] = data[id.x] * 2;
 }
-"#;
+";
         let (tgt, eps, defs, layouts, opt) = (
             ShaderTarget::Spirv,
             vec![("cs_main", SlangStage::Compute)],
@@ -623,10 +623,10 @@ void cs_main(Scattered<uint> data, ThreadId id) {
     /// Raw `[ngpu_*]` source differs from what Slang compiles; keys must not use raw alone.
     #[test]
     fn compile_cache_key_ngpu_raw_differs_from_effective() {
-        let ngpu_src = r#"[ngpu_compute]
+        let ngpu_src = r"[ngpu_compute]
 [numthreads(8, 8, 1)]
 void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
-"#;
+";
         let (tgt, eps, defs, layouts, opt) = (
             ShaderTarget::Spirv,
             vec![("cs_main", SlangStage::Compute)],
@@ -902,7 +902,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         assert!(c.is_empty());
     }
 
-    /// The cache key must differ when REFLECTION_STRIDE_SCHEMA changes.
+    /// The cache key must differ when `REFLECTION_STRIDE_SCHEMA` changes.
     /// This is the mechanism that invalidated stale Broadcast-stride entries
     /// when we bumped v2→v3.  We simulate it by using an internal helper that
     /// replaces the constant with an arbitrary string.
@@ -927,7 +927,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         assert_ne!(k_v2, k_v3, "schema bump must change the cache key");
     }
 
-    /// The cache key must differ when NGPU_STD_HASH changes (simulating an edit to
+    /// The cache key must differ when `NGPU_STD_HASH` changes (simulating an edit to
     /// access.slang or another library file).
     #[test]
     fn compile_cache_key_sensitive_to_ngpu_std_hash() {
@@ -938,7 +938,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         assert_ne!(k1, k2);
     }
 
-    /// Sanity-check: NGPU_STD_HASH is present and non-empty at build time.
+    /// Sanity-check: `NGPU_STD_HASH` is present and non-empty at build time.
     #[test]
     fn ngpu_std_hash_is_non_empty() {
         assert!(!NGPU_STD_HASH.is_empty(), "NGPU_STD_HASH must be emitted by build.rs");
@@ -980,7 +980,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         );
     }
 
-    /// Editing a ngpu_std source must change the hash (and therefore cache keys).
+    /// Editing a `ngpu_std` source must change the hash (and therefore cache keys).
     #[test]
     fn ngpu_std_hash_sensitive_to_content() {
         let base = hash_ngpu_std_sources(&[("access.slang", b"original")]);
@@ -1015,7 +1015,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
 
     #[test]
     fn compile_cache_key_sensitive_to_slot_remap_source() {
-        let src = r#"
+        let src = r"
 struct Varying { float4 position : SV_Position; };
 [ngpu_vertex]
 Varying vs_main() { Varying o; return o; }
@@ -1023,7 +1023,7 @@ Varying vs_main() { Varying o; return o; }
 float4 fs_main(Interpolated<float4> tex, Filter smp, Varying input) : SV_Target {
     return tex.Sample(smp, input.uv);
 }
-"#;
+";
         let identity = transform_virtual_main(src);
         let mut maps = std::collections::HashMap::new();
         let mut fs = std::collections::HashMap::new();

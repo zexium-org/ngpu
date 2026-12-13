@@ -3,10 +3,10 @@
 //! A [`Context`] holds an `Arc` clone of the device substrate so the device
 //! outlives every context. Submit, wait, signal, and reclamation APIs live here.
 
-use crate::sync::MutexExt;
 use crate::backend::ContextHandle;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
+use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use std::sync::Arc;
 #[cfg(any(test, all(feature = "metal", target_os = "macos")))]
@@ -182,6 +182,7 @@ impl Context {
     }
 
     /// The runtime this context is bound to.
+    #[must_use]
     pub fn runtime(&self) -> &Runtime {
         &self.inner.device
     }
@@ -191,6 +192,7 @@ impl Context {
     /// Subtract two snapshots taken around a steady-state loop (after draining or
     /// settling in-flight work) to compute GPU busy time and GPU idle fraction
     /// relative to wall-clock elapsed time.
+    #[must_use]
     pub fn gpu_timing(&self) -> ContextGpuTiming {
         self.inner.gpu_timing.snapshot()
     }
@@ -308,6 +310,7 @@ impl Context {
     }
 
     /// Drain pending backend signals (swapchain, oversubscribed). Boundary-crossed is omitted.
+    #[must_use]
     pub fn poll_signals(&self) -> Vec<crate::signal::Signal> {
         self.poll_signals_queued()
             .into_iter()
@@ -319,6 +322,7 @@ impl Context {
     }
 
     /// Drain pending signals, service boundary-crossed reclamation, return client-visible signals.
+    #[must_use]
     pub fn poll_signals_and_service(&self) -> Vec<crate::signal::Signal> {
         let _tz = crate::tracy_zone!("context.poll_signals_and_service");
         let queued = self.poll_signals_queued();
@@ -359,12 +363,14 @@ impl Context {
     }
 
     #[doc(hidden)]
+    #[must_use]
     pub fn deferred_deletion_pending_count(&self) -> usize {
         let backend = self.inner.device.inner.backend.lock_unpoisoned();
         backend.deferred_deletion_pending_count(self.inner.handle)
     }
 
     #[doc(hidden)]
+    #[must_use]
     pub fn in_flight_command_buffer_count(&self) -> usize {
         let backend = self.inner.device.inner.backend.lock_unpoisoned();
         backend.in_flight_command_buffer_count(self.inner.handle)

@@ -1,8 +1,8 @@
 //! Lock-split present path for Vulkan (copy submit + WSI present without global backend lock).
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::SurfaceHandle;
 use super::types::{SharedLogicalDevice, VulkanState};
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use ash::{khr, vk};
 
@@ -92,16 +92,18 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
             .map(|s| s.device_handle)
             .context("Invalid surface handle")?;
         if let Some(owner) = state.device_owner_handles.get(&device_handle)
-            && let Some(owner_arc) = state.contexts.read_unpoisoned().get(owner) {
-                owner_arc.lock_unpoisoned().last_submitted_seq = signal_timeline;
-            }
+            && let Some(owner_arc) = state.contexts.read_unpoisoned().get(owner)
+        {
+            owner_arc.lock_unpoisoned().last_submitted_seq = signal_timeline;
+        }
     }
 
     if let Some(frame_compute) = finish.frame_compute_timeline
-        && let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
-            surface_state_mut.frame_sync[present_slot].frame_timeline_value = Some(frame_compute);
-            surface_state_mut.frame_sync[present_slot].last_compute_timeline_value = frame_compute;
-        }
+        && let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle)
+    {
+        surface_state_mut.frame_sync[present_slot].frame_timeline_value = Some(frame_compute);
+        surface_state_mut.frame_sync[present_slot].last_compute_timeline_value = frame_compute;
+    }
 
     if let Some(copy_timeline) = finish.copy_timeline {
         if let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
@@ -113,9 +115,10 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
                 .get(&surface_handle)
                 .and_then(|s| s.scratch_texture_slots.get(present_slot))
                 .and_then(|slot| slot.as_ref())
-                && let Some(tex) = state.textures.read_unpoisoned().entries.get(&scratch.texture_handle) {
-                    tex.set_image_layout(vk::ImageLayout::GENERAL);
-                }
+            && let Some(tex) = state.textures.read_unpoisoned().entries.get(&scratch.texture_handle)
+        {
+            tex.set_image_layout(vk::ImageLayout::GENERAL);
+        }
     }
 
     let copy_tv = finish.copy_timeline.or_else(|| {

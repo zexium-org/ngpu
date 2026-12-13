@@ -1,10 +1,10 @@
 //! Vulkan ray-tracing pipelines and shader-binding tables.
 
-use crate::sync::RwLockExt;
 use super::types::{
     LogicalDevice, RayTracingPipelineState, SharedLogicalDevice, SharedRayTracingPipelineTable, VulkanState,
 };
 use super::{DeviceHandle, RayTracingPipelineHandle};
+use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use ash::vk;
 use std::collections::HashMap;
@@ -128,10 +128,10 @@ pub(super) fn create(
         .context("vkGetRayTracingShaderGroupHandlesKHR")?;
 
     let rec = align_up(
-        logical_device.rt_shader_group_handle_size as u64,
-        logical_device.rt_shader_group_handle_alignment as u64,
+        u64::from(logical_device.rt_shader_group_handle_size),
+        u64::from(logical_device.rt_shader_group_handle_alignment),
     );
-    let region = align_up(rec, logical_device.rt_shader_group_base_alignment as u64);
+    let region = align_up(rec, u64::from(logical_device.rt_shader_group_base_alignment));
     let sbt_size = region * 3;
     let (sbt_buffer, sbt_memory, sbt_addr) = create_sbt_buffer(instance, logical_device, sbt_size)?;
 
@@ -194,14 +194,15 @@ pub(super) fn destroy(
     pipeline_handle: RayTracingPipelineHandle,
 ) {
     if let Some(ps) = rt_pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
-        && let Some(ld) = devices.get(&ps.device_handle) {
-            unsafe {
-                let _ = ld.synchronized_device_wait_idle();
-                ld.device.destroy_pipeline(ps.pipeline, None);
-                ld.device.destroy_buffer(ps.sbt_buffer, None);
-                ld.device.free_memory(ps.sbt_memory, None);
-            }
+        && let Some(ld) = devices.get(&ps.device_handle)
+    {
+        unsafe {
+            let _ = ld.synchronized_device_wait_idle();
+            ld.device.destroy_pipeline(ps.pipeline, None);
+            ld.device.destroy_buffer(ps.sbt_buffer, None);
+            ld.device.free_memory(ps.sbt_memory, None);
         }
+    }
 }
 
 pub(super) fn bind_pipeline(ld: &LogicalDevice, cmd: vk::CommandBuffer, ps: &RayTracingPipelineState) {

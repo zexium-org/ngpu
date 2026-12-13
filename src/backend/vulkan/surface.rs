@@ -47,12 +47,12 @@
 //! `swapchain_render_present_command_buffers`).  The scratch texture is not
 //! touched in that path.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::types::{
     self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState, TextureState,
 };
 use super::utils::{depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
 use super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle, TextureHandle};
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{DepthFormat, TextureFormat};
 use anyhow::{Context, Result};
 use ash::{Entry, Instance, khr, vk};
@@ -75,7 +75,7 @@ pub(super) fn create_platform_surface(
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
     let window_handle = window
         .window_handle()
-        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {:?}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e:?}"))?;
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
     let _ = window;
@@ -100,7 +100,7 @@ pub(super) fn create_platform_surface(
     {
         let display_handle = _display
             .display_handle()
-            .map_err(|e| anyhow::anyhow!("Failed to get display handle: {:?}", e))?;
+            .map_err(|e| anyhow::anyhow!("Failed to get display handle: {e:?}"))?;
 
         match (window_handle.as_raw(), display_handle.as_raw()) {
             (RawWindowHandle::Wayland(w), RawDisplayHandle::Wayland(d)) => {
@@ -551,59 +551,60 @@ fn destroy_impl(
         .collect();
 
     if let Some(mut surface_state) = surfaces.remove(&surface_handle)
-        && let Some(logical_device) = device_ref.get_ld(surface_state.device_handle) {
-            unsafe {
-                for frame in &mut surface_state.frame_sync {
-                    frame.frame_timeline_value = None;
-                    frame.copy_timeline_value = None;
-                }
-
-                for cbs in [
-                    &surface_state.swapchain_prep_command_buffers,
-                    &surface_state.swapchain_compute_present_command_buffers,
-                    &surface_state.swapchain_render_present_command_buffers,
-                ] {
-                    logical_device.free_device_cmd_buffers_now(cbs);
-                }
-
-                for frame in surface_state.frame_sync {
-                    logical_device.free_device_cmd_buffers_now(&[frame.command_buffer, frame.copy_command_buffer]);
-                    logical_device
-                        .device
-                        .destroy_semaphore(frame.image_available_semaphore, None);
-                    logical_device.device.destroy_semaphore(frame.work_done_semaphore, None);
-                    logical_device
-                        .device
-                        .destroy_semaphore(frame.render_finished_semaphore, None);
-                    logical_device.device.destroy_fence(frame.in_flight_fence, None);
-                }
-
-                for view in surface_state.swapchain_image_views {
-                    logical_device.device.destroy_image_view(view, None);
-                }
-
-                for (image, memory) in scratch_image_resources {
-                    logical_device.device.destroy_image(image, None);
-                    logical_device.device.free_memory(memory, None);
-                }
-
-                if let Some(depth_view) = surface_state.depth_view {
-                    logical_device.device.destroy_image_view(depth_view, None);
-                }
-                if let Some(depth_image) = surface_state.depth_image {
-                    logical_device.device.destroy_image(depth_image, None);
-                }
-                if let Some(depth_memory) = surface_state.depth_memory {
-                    logical_device.device.free_memory(depth_memory, None);
-                }
-
-                let swapchain_loader = khr::swapchain::Device::new(instance, &logical_device.device);
-                swapchain_loader.destroy_swapchain(surface_state.swapchain, None);
-
-                let surface_loader = khr::surface::Instance::new(entry, instance);
-                surface_loader.destroy_surface(surface_state.surface, None);
+        && let Some(logical_device) = device_ref.get_ld(surface_state.device_handle)
+    {
+        unsafe {
+            for frame in &mut surface_state.frame_sync {
+                frame.frame_timeline_value = None;
+                frame.copy_timeline_value = None;
             }
+
+            for cbs in [
+                &surface_state.swapchain_prep_command_buffers,
+                &surface_state.swapchain_compute_present_command_buffers,
+                &surface_state.swapchain_render_present_command_buffers,
+            ] {
+                logical_device.free_device_cmd_buffers_now(cbs);
+            }
+
+            for frame in surface_state.frame_sync {
+                logical_device.free_device_cmd_buffers_now(&[frame.command_buffer, frame.copy_command_buffer]);
+                logical_device
+                    .device
+                    .destroy_semaphore(frame.image_available_semaphore, None);
+                logical_device.device.destroy_semaphore(frame.work_done_semaphore, None);
+                logical_device
+                    .device
+                    .destroy_semaphore(frame.render_finished_semaphore, None);
+                logical_device.device.destroy_fence(frame.in_flight_fence, None);
+            }
+
+            for view in surface_state.swapchain_image_views {
+                logical_device.device.destroy_image_view(view, None);
+            }
+
+            for (image, memory) in scratch_image_resources {
+                logical_device.device.destroy_image(image, None);
+                logical_device.device.free_memory(memory, None);
+            }
+
+            if let Some(depth_view) = surface_state.depth_view {
+                logical_device.device.destroy_image_view(depth_view, None);
+            }
+            if let Some(depth_image) = surface_state.depth_image {
+                logical_device.device.destroy_image(depth_image, None);
+            }
+            if let Some(depth_memory) = surface_state.depth_memory {
+                logical_device.device.free_memory(depth_memory, None);
+            }
+
+            let swapchain_loader = khr::swapchain::Device::new(instance, &logical_device.device);
+            swapchain_loader.destroy_swapchain(surface_state.swapchain, None);
+
+            let surface_loader = khr::surface::Instance::new(entry, instance);
+            surface_loader.destroy_surface(surface_state.surface, None);
         }
+    }
 }
 
 /// Acquire the next swapchain image for rendering.
@@ -1251,9 +1252,11 @@ fn ensure_scratch_texture_slot(
         .get(&surface_handle)
         .and_then(|s| s.scratch_texture_slots.get(frame_slot))
         && let Some(ts) = state.textures.read_unpoisoned().entries.get(&slot.texture_handle)
-            && ts.width == width && ts.height == height {
-                return Ok(slot.texture_handle);
-            }
+        && ts.width == width
+        && ts.height == height
+    {
+        return Ok(slot.texture_handle);
+    }
 
     if let Some(old) = state
         .surfaces

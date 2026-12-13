@@ -4,11 +4,11 @@
 //! objc2 migration note.
 #![allow(deprecated)]
 
-use crate::sync::MutexExt;
 use super::super::SurfaceHandle;
 use super::objc_id::id;
 use super::types::{SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWaiter};
 use crate::backend::submission_worker::{PendingSubmit, allocate_timeline_value};
+use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use ::metal as mtl;
 use anyhow::Result;

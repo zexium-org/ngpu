@@ -1,10 +1,10 @@
 //! Per-context submission stream lifecycle (Metal).
 
-use crate::sync::MutexExt;
 use super::staging::{DEFAULT_STAGING_CHUNK_SIZE, StagingBelt, TextureStagingPool};
 use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
+use crate::sync::MutexExt;
 use ::metal as mtl;
 use anyhow::{Context as _, Result};
 use mtl::MTLCommandBufferStatus;

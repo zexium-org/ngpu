@@ -1,11 +1,11 @@
 //! Buffer management logic.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::tiles;
 use super::types::{BufferState, Dx12State};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::BufferFlags;
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};

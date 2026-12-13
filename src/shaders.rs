@@ -11,7 +11,7 @@ pub const VERTEX_COLOR_2D: &str = include_str!("../shaders/vertex_color_2d.slang
 pub const TRIANGLE: &str = include_str!("../shaders/triangle.slang");
 
 /// Depth-testing shader: vertex carries (x, y, z) position + RGBA color.
-/// Used by depth occlusion tests and the depth_quads example.
+/// Used by depth occlusion tests and the `depth_quads` example.
 pub const DEPTH_TEST: &str = include_str!("../shaders/depth_test.slang");
 
 #[cfg(test)]
@@ -46,14 +46,14 @@ mod tests {
         }
     }
 
-    /// Verify shaders contain vs_main and fs_main functions
+    /// Verify shaders contain vs_main and `fs_main` functions
     #[test]
     fn test_shaders_have_main_functions() {
         let shaders = [("VERTEX_COLOR_2D", VERTEX_COLOR_2D), ("TRIANGLE", TRIANGLE)];
 
         for (name, source) in shaders {
-            assert!(source.contains("vs_main"), "{} missing vs_main function", name);
-            assert!(source.contains("fs_main"), "{} missing fs_main function", name);
+            assert!(source.contains("vs_main"), "{name} missing vs_main function");
+            assert!(source.contains("fs_main"), "{name} missing fs_main function");
         }
     }
 
@@ -122,12 +122,12 @@ mod tests {
         );
     }
 
-    /// Test the unified access pattern functions (ngpu_broadcast, etc.)
+    /// Test the unified access pattern functions (`ngpu_broadcast`, etc.)
     ///
     /// Verifies that:
-    /// - SPIRV: ngpu_broadcast<T>() compiles and routes to Ngpu's bindings
-    /// - DX12: ngpu_broadcast<T>() compiles using DescriptorHandle
-    /// - Metal: ngpu_broadcast<T>() works via ParameterBlock (Tier 2 required)
+    /// - SPIRV: `ngpu_broadcast`<T>() compiles and routes to Ngpu's bindings
+    /// - DX12: ngpu_broadcast<T>() compiles using `DescriptorHandle`
+    /// - Metal: ngpu_broadcast<T>() works via `ParameterBlock` (Tier 2 required)
     ///
     /// Requires `graphics` (shader uses `[ngpu_vertex]` / `[ngpu_fragment]`).
     #[cfg(feature = "graphics")]
@@ -194,7 +194,7 @@ mod tests {
         );
     }
 
-    /// Test that ngpu_std math and primitives utilities compile for all targets.
+    /// Test that `ngpu_std` math and primitives utilities compile for all targets.
     ///
     /// Covers: `positive_mod` (float and float2), `modelview_right`,
     /// `billboard_cylindrical_offset`, `erf7`.

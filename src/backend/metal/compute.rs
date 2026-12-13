@@ -1,6 +1,5 @@
 //! Compute pipeline and dispatch logic.
 
-use crate::sync::MutexExt;
 use super::super::shared;
 use super::super::{
     ComputePipelineHandle, ContextHandle, DeviceHandle, GpuCommand, GraphCommand, RenderCommand, ShaderHandle,
@@ -13,6 +12,7 @@ use super::types::{ComputePipelineState, MetalState, PushLayout};
 use crate::backend::BarrierResource;
 use crate::slang::SlangStage;
 use crate::slang::parse_numthreads;
+use crate::sync::MutexExt;
 use crate::tracy_zone;
 use std::borrow::Borrow;
 use std::sync::Arc;

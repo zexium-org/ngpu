@@ -27,7 +27,6 @@
 //!
 //! Handles window surface creation, presentation, and resize.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::texture;
 use super::types::{FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SendSyncHandle, SurfaceState};
@@ -36,6 +35,7 @@ use super::utils::{
 };
 use super::{DeviceHandle, Dx12State, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use crate::backend::FrameToken;
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{DepthFormat, TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use raw_window_handle::RawWindowHandle;

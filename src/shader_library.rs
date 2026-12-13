@@ -82,6 +82,7 @@ impl ShaderLibrary {
     ///     public float3 glow(float intensity) { return float3(intensity, intensity, 0); }
     /// "#);
     /// ```
+    #[must_use]
     pub fn from_source(name: &str, source: &str) -> Self {
         let mut modules = HashMap::new();
         modules.insert(name.to_string(), source.to_string());
@@ -127,6 +128,7 @@ impl ShaderLibrary {
     ///     ("mylib/utils", "implementing mylib; public float helper() { return 1.0; }"),
     /// ]);
     /// ```
+    #[must_use]
     pub fn from_embedded(name: &str, modules: &[(&str, &str)]) -> Self {
         let modules = modules.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Self {
@@ -162,7 +164,7 @@ impl ShaderLibrary {
     pub fn from_directory(name: &str, path: &Path) -> Result<Self> {
         let mut modules = HashMap::new();
 
-        let primary_path = path.join(format!("{}.slang", name));
+        let primary_path = path.join(format!("{name}.slang"));
         let primary_source = std::fs::read_to_string(&primary_path)
             .with_context(|| format!("Failed to read primary module: {}", primary_path.display()))?;
         modules.insert(name.to_string(), primary_source);
@@ -185,13 +187,13 @@ impl ShaderLibrary {
 
             if path.is_file() && path.extension().is_some_and(|e| e == "slang") {
                 let stem = path.file_stem().unwrap().to_string_lossy();
-                let module_name = format!("{}/{}", prefix, stem);
+                let module_name = format!("{prefix}/{stem}");
                 let source = std::fs::read_to_string(&path)
                     .with_context(|| format!("Failed to read module: {}", path.display()))?;
                 modules.insert(module_name, source);
             } else if path.is_dir() {
                 let dir_name = path.file_name().unwrap().to_string_lossy();
-                let new_prefix = format!("{}/{}", prefix, dir_name);
+                let new_prefix = format!("{prefix}/{dir_name}");
                 Self::read_submodules(modules, &new_prefix, &path)?;
             }
         }
@@ -199,21 +201,25 @@ impl ShaderLibrary {
     }
 
     /// Get the library name.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// Get all module sources in this library.
-    pub fn modules(&self) -> &HashMap<String, String> {
+    #[must_use]
+    pub const fn modules(&self) -> &HashMap<String, String> {
         &self.modules
     }
 
     /// Get source for a specific module path.
+    #[must_use]
     pub fn get_module(&self, path: &str) -> Option<&str> {
         self.modules.get(path).map(|s| s.as_str())
     }
 
     /// Check if this library contains a module.
+    #[must_use]
     pub fn has_module(&self, path: &str) -> bool {
         self.modules.contains_key(path)
     }
@@ -245,6 +251,7 @@ impl ShaderLibrary {
     ///     return float4(rainbow(uv.x), 1.0);
     /// }
     /// ```
+    #[must_use]
     pub fn ngpu_std() -> Self {
         Self::from_embedded(
             "ngpu_std",

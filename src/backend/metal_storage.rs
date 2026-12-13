@@ -83,11 +83,11 @@ pub enum MetalBufferPlacement {
 }
 
 impl MetalBufferPlacement {
-    pub fn host_mapped(self) -> bool {
+    pub const fn host_mapped(self) -> bool {
         matches!(self, Self::SharedHeap | Self::SharedDevice)
     }
 
-    pub fn from_heap(self) -> bool {
+    pub const fn from_heap(self) -> bool {
         matches!(self, Self::SharedHeap | Self::PrivateHeap)
     }
 }
@@ -106,7 +106,7 @@ pub fn forced_discrete() -> bool {
 }
 
 /// Host-mapped vs device-local, before the jumbo-size fallback.
-pub fn buffer_is_host_visible(
+pub const fn buffer_is_host_visible(
     kind: crate::types::BufferKind,
     flags: crate::types::BufferFlags,
     discrete: bool,
@@ -141,7 +141,7 @@ pub struct MetalDeviceFacts {
 }
 
 impl MetalDeviceFacts {
-    pub fn memory_features(self) -> MetalMemoryFeatures {
+    pub const fn memory_features(self) -> MetalMemoryFeatures {
         MetalMemoryFeatures {
             has_unified_memory: self.has_unified_memory,
             apple_family: self.apple_family,
@@ -150,7 +150,7 @@ impl MetalDeviceFacts {
     }
 
     /// `None` when the device meets the floor. The string is a clean error, not a panic.
-    pub fn floor_rejection(self) -> Option<&'static str> {
+    pub const fn floor_rejection(self) -> Option<&'static str> {
         if self.os_major > 0 && self.os_major < 13 {
             return Some("Ngpu Metal requires macOS 13 or newer (C-layout argument buffers)");
         }
@@ -172,14 +172,14 @@ impl MetalDeviceFacts {
 
     /// Mesh shaders need Metal 3 and Apple7 or Mac2, and not a paravirtual device.
     /// Polaris is Mac2 but not Metal 3, so it does not advertise mesh shaders.
-    pub fn mesh_shaders(self) -> bool {
+    pub const fn mesh_shaders(self) -> bool {
         !self.paravirtual && self.metal3 && (self.apple7 || self.mac2_family)
     }
 }
 
 impl MetalMemoryFeatures {
     /// Shared `MTLHeap`s and Shared textures are legal on Apple-family GPUs.
-    pub fn allows_shared_heaps(self) -> bool {
+    pub const fn allows_shared_heaps(self) -> bool {
         self.apple_family
     }
 
@@ -209,7 +209,7 @@ impl MetalMemoryFeatures {
     /// Short label for logs. Uses every capability bit so a Mac2 discrete GPU
     /// is not confused with an Apple-family GPU that failed to report unified
     /// memory.
-    pub fn family_summary(self) -> &'static str {
+    pub const fn family_summary(self) -> &'static str {
         match (self.apple_family, self.mac2_family, self.has_unified_memory) {
             (true, _, true) => "apple-unified",
             (true, _, false) => "apple-non-unified",
@@ -224,7 +224,7 @@ impl MetalMemoryFeatures {
 impl MetalStoragePlan {
     /// Host-visible buffers are suballocated from the heap only on the Shared
     /// heap path. Apple silicon returns true; Intel and discrete Macs return false.
-    pub fn host_visible_buffers_from_heap(self) -> bool {
+    pub const fn host_visible_buffers_from_heap(self) -> bool {
         !self.discrete && matches!(self.host_visible_buffer, HostVisibleBufferPlacement::SharedHeap)
     }
 }

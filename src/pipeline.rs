@@ -1,6 +1,5 @@
 //! Render pipeline management.
 
-use crate::sync::MutexExt;
 use crate::backend::{GpuBackend, PipelineHandle};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
@@ -10,6 +9,7 @@ use crate::slang::graphics_link::{
     remap_is_identity,
 };
 use crate::slang::virtual_main::Stage;
+use crate::sync::MutexExt;
 use crate::types::*;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -96,6 +96,7 @@ impl RenderPipeline {
     }
 
     /// Start a pipeline builder that reflects and links stage I/O.
+    #[must_use]
     pub fn builder(device: &Runtime) -> RenderPipelineBuilder<'_> {
         RenderPipelineBuilder {
             device,
@@ -106,11 +107,12 @@ impl RenderPipeline {
     }
 
     /// Reflected vertex input, payload links, fragment outputs, and resource contract.
-    pub fn interface(&self) -> &GraphicsPipelineInterface {
+    #[must_use]
+    pub const fn interface(&self) -> &GraphicsPipelineInterface {
         &self.interface
     }
 
-    pub(crate) fn resource_contract(&self) -> &PipelineResourceContract {
+    pub(crate) const fn resource_contract(&self) -> &PipelineResourceContract {
         &self.resource_contract
     }
 }
@@ -124,32 +126,36 @@ pub struct RenderPipelineBuilder<'a> {
 }
 
 impl<'a> RenderPipelineBuilder<'a> {
-    pub fn vertex(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn vertex(mut self, shader: &'a ShaderModule) -> Self {
         self.vertex = Some(shader);
         self
     }
 
-    pub fn fragment(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn fragment(mut self, shader: &'a ShaderModule) -> Self {
         self.fragment = Some(shader);
         self
     }
 
+    #[must_use]
     pub fn vertex_layout(mut self, layout: VertexBufferLayout) -> Self {
         self.desc.vertex_layout = layout;
         self
     }
 
-    pub fn topology(mut self, topology: PrimitiveTopology) -> Self {
+    #[must_use]
+    pub const fn topology(mut self, topology: PrimitiveTopology) -> Self {
         self.desc.topology = topology;
         self
     }
 
-    pub fn target_format(mut self, format: TextureFormat) -> Self {
+    #[must_use]
+    pub const fn target_format(mut self, format: TextureFormat) -> Self {
         self.desc.target_format = format;
         self
     }
 
-    pub fn depth_stencil(mut self, state: Option<DepthStencilState>) -> Self {
+    #[must_use]
+    pub const fn depth_stencil(mut self, state: Option<DepthStencilState>) -> Self {
         self.desc.depth_stencil = state;
         self
     }
@@ -290,6 +296,7 @@ impl MeshPipeline {
     }
 
     /// Start a mesh pipeline builder that reflects and links stage I/O.
+    #[must_use]
     pub fn builder(device: &Runtime) -> MeshPipelineBuilder<'_> {
         MeshPipelineBuilder {
             device,
@@ -314,11 +321,12 @@ impl MeshPipeline {
             .build()
     }
 
-    pub fn interface(&self) -> &GraphicsPipelineInterface {
+    #[must_use]
+    pub const fn interface(&self) -> &GraphicsPipelineInterface {
         &self.interface
     }
 
-    pub(crate) fn resource_contract(&self) -> &PipelineResourceContract {
+    pub(crate) const fn resource_contract(&self) -> &PipelineResourceContract {
         &self.resource_contract
     }
 }
@@ -335,32 +343,36 @@ pub struct MeshPipelineBuilder<'a> {
 }
 
 impl<'a> MeshPipelineBuilder<'a> {
-    pub fn mesh(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn mesh(mut self, shader: &'a ShaderModule) -> Self {
         self.mesh = Some(shader);
         self
     }
 
-    pub fn fragment(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn fragment(mut self, shader: &'a ShaderModule) -> Self {
         self.fragment = Some(shader);
         self
     }
 
-    pub fn amplification(mut self, shader: Option<&'a ShaderModule>) -> Self {
+    #[must_use]
+    pub const fn amplification(mut self, shader: Option<&'a ShaderModule>) -> Self {
         self.amplification = shader;
         self
     }
 
-    pub fn target_format(mut self, format: TextureFormat) -> Self {
+    #[must_use]
+    pub const fn target_format(mut self, format: TextureFormat) -> Self {
         self.target_format = format;
         self
     }
 
-    pub fn depth_stencil(mut self, state: Option<DepthStencilState>) -> Self {
+    #[must_use]
+    pub const fn depth_stencil(mut self, state: Option<DepthStencilState>) -> Self {
         self.depth_stencil = state;
         self
     }
 
-    pub fn label(mut self, label: Option<&'a str>) -> Self {
+    #[must_use]
+    pub const fn label(mut self, label: Option<&'a str>) -> Self {
         self.label = label;
         self
     }
@@ -546,9 +558,10 @@ fn refine_mesh_from_reflection(
             crate::slang::graphics_link::refine_payload_link("mesh", "fragment", &producer, &fs_io)?;
     }
     if let Some(amp) = amp
-        && let Some(amp_io) = backend.shader_stage_interface(amp.handle, SlangStage::Amplification) {
-            let _ = crate::slang::graphics_link::refine_payload_link("amplification", "mesh", &amp_io, &mesh_io)?;
-        }
+        && let Some(amp_io) = backend.shader_stage_interface(amp.handle, SlangStage::Amplification)
+    {
+        let _ = crate::slang::graphics_link::refine_payload_link("amplification", "mesh", &amp_io, &mesh_io)?;
+    }
     if !fs_io.fragment_outputs.is_empty() {
         link.interface.fragment_outputs = fs_io.fragment_outputs;
     }
@@ -734,7 +747,7 @@ mod tests {
         assert_ne!(pipeline1.handle, pipeline2.handle);
     }
 
-    const LINKED_VS_FS: &str = r#"
+    const LINKED_VS_FS: &str = r"
 struct VertIn { float2 pos : POSITION; };
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 [ngpu_vertex]
@@ -748,7 +761,7 @@ Varying vs_main(VertexId vid) {
 float4 fs_main(Interpolated<float4> tex, Filter smp, Varying input) : SV_Target {
     return tex.Sample(smp, input.uv);
 }
-"#;
+";
 
     #[test]
     fn builder_links_stage_local_resources() {

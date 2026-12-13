@@ -1,9 +1,9 @@
 //! Buffer management logic.
 
-use crate::sync::MutexExt;
 use super::super::{BufferHandle, DeviceHandle};
 use super::types::{ARGUMENT_BUFFER_SIZE, BufferState, MAX_HEAP_SIZE, MetalState, ResourceRegistry};
 use crate::backend::BufferKind;
+use crate::sync::MutexExt;
 use crate::types::BufferFlags;
 use ::metal as mtl;
 use anyhow::{Context, Result};

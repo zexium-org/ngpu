@@ -1,8 +1,8 @@
 //! Shader management logic.
 
-use crate::sync::RwLockExt;
 use super::types::{self, ShaderState, SharedShaderTable};
 use super::{DeviceHandle, ShaderHandle};
+use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use ash::vk;
 use std::collections::HashMap;
@@ -51,25 +51,26 @@ pub(super) fn destroy(
     shader_handle: ShaderHandle,
 ) {
     if let Some(shader) = shaders.write_unpoisoned().entries.remove(&shader_handle)
-        && let Some(device) = devices.get(&shader.device_handle) {
-            unsafe {
-                if let Some(module) = shader.vertex_module {
-                    device.device.destroy_shader_module(module, None);
-                }
-                if let Some(module) = shader.fragment_module {
-                    device.device.destroy_shader_module(module, None);
-                }
-                if let Some(module) = shader.compute_module {
-                    device.device.destroy_shader_module(module, None);
-                }
-                for module in shader.extra_modules.into_values() {
-                    device.device.destroy_shader_module(module, None);
-                }
-                for module in shader.remapped_modules.into_values() {
-                    device.device.destroy_shader_module(module, None);
-                }
+        && let Some(device) = devices.get(&shader.device_handle)
+    {
+        unsafe {
+            if let Some(module) = shader.vertex_module {
+                device.device.destroy_shader_module(module, None);
+            }
+            if let Some(module) = shader.fragment_module {
+                device.device.destroy_shader_module(module, None);
+            }
+            if let Some(module) = shader.compute_module {
+                device.device.destroy_shader_module(module, None);
+            }
+            for module in shader.extra_modules.into_values() {
+                device.device.destroy_shader_module(module, None);
+            }
+            for module in shader.remapped_modules.into_values() {
+                device.device.destroy_shader_module(module, None);
             }
         }
+    }
 }
 
 /// Compile a shader for a specific stage on demand.

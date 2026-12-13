@@ -32,6 +32,7 @@ pub enum GpuFieldType {
 }
 
 impl GpuFieldType {
+    #[must_use]
     pub const fn slang_name(self) -> &'static str {
         match self {
             Self::F32 => "float",
@@ -52,6 +53,7 @@ impl GpuFieldType {
         }
     }
 
+    #[must_use]
     pub const fn size(self) -> usize {
         match self {
             Self::F32 | Self::U32 | Self::I32 => 4,
@@ -64,6 +66,7 @@ impl GpuFieldType {
     }
 
     /// HLSL structured-buffer alignment for this type.
+    #[must_use]
     pub const fn align(self) -> usize {
         match self {
             Self::F32 | Self::U32 | Self::I32 | Self::F32x3 | Self::U32x3 | Self::I32x3 => 4,
@@ -131,7 +134,7 @@ pub struct PackedGpuLayout {
 
 /// Generated declaration and matching reflection check.
 #[derive(Debug)]
-pub(crate) struct GeneratedGpuType {
+pub struct GeneratedGpuType {
     pub source: String,
     pub check: super::OwnedLayoutCheck,
 }
@@ -141,7 +144,7 @@ const fn align_up(value: usize, align: usize) -> usize {
     (value + align - 1) & !(align - 1)
 }
 
-fn place_storage_field(cursor: usize, size: usize, align: usize) -> usize {
+const fn place_storage_field(cursor: usize, size: usize, align: usize) -> usize {
     let mut offset = align_up(cursor, align);
     if size > 0 && size <= 16 && offset / 16 != (offset + size - 1) / 16 {
         offset = align_up(offset, 16);

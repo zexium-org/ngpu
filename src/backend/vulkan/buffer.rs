@@ -1,11 +1,11 @@
 //! Buffer management logic.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::sparse;
 use super::types::{self, BufferState, SharedBufferTable};
 use super::utils::{find_memory_type, with_buffer_sharing};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::BufferFlags;
 use anyhow::{Context, Result};
 use ash::vk;
@@ -279,7 +279,7 @@ pub(super) fn create(
     Ok(handle)
 }
 
-fn align_sparse_capacity(cap: u64, block: u64) -> u64 {
+const fn align_sparse_capacity(cap: u64, block: u64) -> u64 {
     match NonZeroU64::new(block) {
         None => cap,
         Some(block) => {
@@ -492,7 +492,7 @@ pub(super) fn hint_unused_above(
     }
 }
 
-/// Byte size of the underlying VkBuffer allocation.
+/// Byte size of the underlying `VkBuffer` allocation.
 pub(super) fn capacity(buffers: &SharedBufferTable, buffer_handle: BufferHandle) -> u64 {
     buffers
         .read()
@@ -786,7 +786,7 @@ fn set_logical_size_sparse(
     Ok(())
 }
 
-/// Allocate VkBuffer + memory (no bindless registration). Matches [`create`] rules.
+/// Allocate `VkBuffer` + memory (no bindless registration). Matches [`create`] rules.
 fn allocate_vk_buffer_memory(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1237,10 +1237,12 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
             }
             return;
         }
-        if buffer.host_mapped.is_some() && !buffer.is_sparse
-            && let Err(e) = unsafe { device.unmap_memory2(buffer.memory) } {
-                tracing::warn!(?e, "unmap_memory2 failed for CPU_READABLE buffer on destroy");
-            }
+        if buffer.host_mapped.is_some()
+            && !buffer.is_sparse
+            && let Err(e) = unsafe { device.unmap_memory2(buffer.memory) }
+        {
+            tracing::warn!(?e, "unmap_memory2 failed for CPU_READABLE buffer on destroy");
+        }
         let sparse_teardown = if buffer.is_sparse {
             Some(types::SparseBufferTeardown {
                 allocation_size: buffer.allocation_size,

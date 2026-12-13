@@ -6,12 +6,12 @@
 //! - Recording with [`crate::api::CommandEncoder`] does not lock the backend.
 //! - Resource creation and [`crate::api::Queue::submit`] lock the backend.
 
-use crate::sync::MutexExt;
 use crate::backend::{self, GpuBackend};
 use crate::error::NgpuError;
 use crate::handles::DeviceHandle;
 use crate::shader_library::ShaderLibrary;
 use crate::slang::{ShaderTarget, SlangCompiler, StructLayout};
+use crate::sync::MutexExt;
 use crate::types::*;
 use crate::validation_env::Validation;
 use anyhow::{Context, Result};
@@ -183,6 +183,7 @@ impl Instance {
     }
 
     /// Get the backend type (Vulkan, Metal, DX12).
+    #[must_use]
     pub fn backend_type(&self) -> BackendType {
         self.backend.lock_unpoisoned().backend_type()
     }
@@ -268,11 +269,13 @@ impl std::fmt::Debug for Adapter {
 
 impl Adapter {
     /// Immutable adapter metadata (name, vendor, device type, backend).
+    #[must_use]
     pub fn get_info(&self) -> AdapterInfo {
         self.inner.info.clone()
     }
 
     /// Immutable capability snapshot for this adapter.
+    #[must_use]
     pub fn capabilities(&self) -> RuntimeCapabilities {
         self.inner.caps.clone()
     }
@@ -332,21 +335,25 @@ impl Adapter {
     }
 
     /// Get the adapter ID.
+    #[must_use]
     pub fn id(&self) -> u32 {
         self.inner.info.id
     }
 
     /// Get the adapter name.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.inner.info.name
     }
 
     /// Get the device type.
+    #[must_use]
     pub fn device_type(&self) -> DeviceType {
         self.inner.info.device_type
     }
 
     /// Get the vendor name.
+    #[must_use]
     pub fn vendor(&self) -> &str {
         &self.inner.info.vendor
     }
@@ -638,7 +645,7 @@ impl ShaderLibraryRegistry {
     fn register(&mut self, library: ShaderLibrary) -> Result<()> {
         let name = library.name().to_string();
         if self.libraries.contains_key(&name) {
-            anyhow::bail!("Library '{}' is already registered", name);
+            anyhow::bail!("Library '{name}' is already registered");
         }
         self.libraries.insert(name, library);
         self.dirty = true;
@@ -691,7 +698,7 @@ impl ShaderLibraryRegistry {
                     }
 
                     std::fs::write(&file_path, source)
-                        .with_context(|| format!("Failed to write module: {}", module_path))?;
+                        .with_context(|| format!("Failed to write module: {module_path}"))?;
                 }
             }
 
@@ -712,36 +719,43 @@ impl Drop for ShaderLibraryRegistry {
 
 impl Runtime {
     /// Physical adapter this device was created from.
+    #[must_use]
     pub fn adapter(&self) -> &Adapter {
         &self.inner.adapter
     }
 
     /// Get the adapter ID this device was created on.
+    #[must_use]
     pub fn adapter_id(&self) -> u32 {
         self.inner.adapter.id()
     }
 
     /// Identity of this handle's device substrate. Clones of the same [`Runtime`] share it.
+    #[must_use]
     pub fn substrate_ptr(&self) -> *const () {
         Arc::as_ptr(&self.inner).cast()
     }
 
     /// Get the device type (discrete GPU, integrated GPU, CPU/software, etc.).
+    #[must_use]
     pub fn device_type(&self) -> DeviceType {
         self.inner.adapter.device_type()
     }
 
     /// Graphics backend used by this device (Vulkan, Dx12, Metal, ...).
+    #[must_use]
     pub fn backend_type(&self) -> BackendType {
         self.inner.backend.lock_unpoisoned().backend_type()
     }
 
     /// The checks this runtime's backend runs (see [`Instance::with_validation`]).
+    #[must_use]
     pub fn validation(&self) -> Validation {
         self.inner.validation
     }
 
     /// Check if the device is still valid.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.inner.backend.lock_unpoisoned().is_device_valid(self.inner.handle)
     }
@@ -766,6 +780,7 @@ impl Runtime {
     ///
     /// After this returns `true`, all further submit / wait calls will fail with
     /// [`NgpuError::DeviceLost`]. The device should be dropped and re-created.
+    #[must_use]
     pub fn is_device_lost(&self) -> bool {
         self.inner.backend.lock_unpoisoned().is_device_lost(self.inner.handle)
     }
@@ -773,8 +788,12 @@ impl Runtime {
     /// OS/driver video-memory usage for this device, when the backend can query it.
     ///
     /// On DX12 this is `IDXGIAdapter3::QueryVideoMemoryInfo` (local + non-local segments).
+    #[must_use]
     pub fn video_memory_info(&self) -> Option<VideoMemoryInfo> {
-        self.inner.backend.lock_unpoisoned().query_video_memory(self.inner.handle)
+        self.inner
+            .backend
+            .lock_unpoisoned()
+            .query_video_memory(self.inner.handle)
     }
 
     /// Number of bindless descriptor slots still available for allocation in
@@ -786,6 +805,7 @@ impl Runtime {
     ///
     /// Returns `u32::MAX` on backends that don't enforce a per-category cap
     /// (currently Vulkan and DX12, which support 16 384+ per category).
+    #[must_use]
     pub fn available_bindless_slots(&self, category: ResourceCategory) -> u32 {
         let backend = self.inner.backend.lock_unpoisoned();
         backend.available_bindless_slots(self.inner.handle, category)
@@ -794,6 +814,7 @@ impl Runtime {
     /// Maximum number of bindless descriptor slots per category for this device.
     ///
     /// Returns `u32::MAX` on backends that don't enforce a meaningful per-category cap.
+    #[must_use]
     pub fn max_bindless_slots_per_category(&self, category: ResourceCategory) -> u32 {
         let backend = self.inner.backend.lock_unpoisoned();
         backend.max_bindless_slots_per_category(self.inner.handle, category)
@@ -803,6 +824,7 @@ impl Runtime {
     ///
     /// On Vulkan this is the size of the per-device compute-queue pool (fixed at
     /// device create). On DX12/Metal it is effectively unlimited (`u32::MAX`).
+    #[must_use]
     pub fn max_submission_contexts(&self) -> u32 {
         let backend = self.inner.backend.lock_unpoisoned();
         backend.max_submission_contexts(self.inner.handle)
@@ -811,6 +833,7 @@ impl Runtime {
     /// Snapshot of the Metal buffer heap allocator state.
     /// Returns `None` on non-Metal backends.
     #[doc(hidden)]
+    #[must_use]
     pub fn buffer_heap_stats(&self) -> Option<BufferHeapStats> {
         let backend = self.inner.backend.lock_unpoisoned();
         backend.buffer_heap_stats(self.inner.handle)
@@ -819,6 +842,7 @@ impl Runtime {
     /// Snapshot of the Metal texture heap allocator state.
     /// Returns `None` on non-Metal backends.
     #[doc(hidden)]
+    #[must_use]
     pub fn texture_heap_stats(&self) -> Option<TextureHeapStats> {
         let backend = self.inner.backend.lock_unpoisoned();
         backend.texture_heap_stats(self.inner.handle)
@@ -826,6 +850,7 @@ impl Runtime {
 
     /// Bindless buffer/texture destroys that may span contexts (device-level deferred queue).
     #[doc(hidden)]
+    #[must_use]
     pub fn device_deferred_deletion_pending_count(&self) -> usize {
         let backend = self.inner.backend.lock_unpoisoned();
         backend.device_deferred_deletion_pending_count(self.inner.handle)
@@ -835,7 +860,7 @@ impl Runtime {
     ///
     /// Use this to query optimal formats for your use case:
     /// - Windowed apps: use `preferred_surface_format` for pipelines
-    /// - Headless/streaming: use `preferred_render_target_format` for RenderTarget
+    /// - Headless/streaming: use `preferred_render_target_format` for `RenderTarget`
     ///
     /// # Example
     ///
@@ -852,6 +877,7 @@ impl Runtime {
     /// println!("Zero-copy CPU storage readback: {}", caps.has_zero_copy_storage_readback);
     /// # Ok::<(), anyhow::Error>(())
     /// ```
+    #[must_use]
     pub fn capabilities(&self) -> RuntimeCapabilities {
         let mut caps = self.inner.adapter.capabilities();
         caps.compute_partition_split = self.inner.compute_partition_split;
@@ -865,6 +891,7 @@ impl Runtime {
     ///
     /// A buffer larger than this binds through overlapping windows of it, each starting
     /// half a range after the last, so any span of up to half the range has one.
+    #[must_use]
     pub fn storage_binding_range(&self) -> u64 {
         self.inner.storage_binding_range
     }
@@ -906,6 +933,7 @@ impl Runtime {
     ///
     /// Unregistering the built-in `ngpu` library is allowed but not recommended,
     /// as many shader utilities depend on it.
+    #[must_use]
     pub fn unregister_library(&self, name: &str) -> bool {
         self.inner.library_registry.lock_unpoisoned().unregister(name)
     }
@@ -918,6 +946,7 @@ impl Runtime {
     /// // The ngpu library is registered by default
     /// assert!(device.has_library("ngpu"));
     /// ```
+    #[must_use]
     pub fn has_library(&self, name: &str) -> bool {
         self.inner.library_registry.lock_unpoisoned().has(name)
     }
@@ -925,6 +954,7 @@ impl Runtime {
     /// List all registered shader libraries.
     ///
     /// Returns the names of all currently registered libraries.
+    #[must_use]
     pub fn list_libraries(&self) -> Vec<String> {
         self.inner
             .library_registry
@@ -953,7 +983,10 @@ impl Runtime {
     /// long-lived pool backing buffer) or at a natural steady-state boundary
     /// such as a resize or scene change.
     pub fn reset_buffer_heaps(&self) {
-        self.inner.backend.lock_unpoisoned().reset_buffer_heaps(self.inner.handle);
+        self.inner
+            .backend
+            .lock_unpoisoned()
+            .reset_buffer_heaps(self.inner.handle);
     }
 
     /// Ensure the internal heap can accommodate at least `min_capacity` bytes
@@ -1110,9 +1143,10 @@ impl Drop for DeviceInner {
             "Dropping GPU device handle"
         );
         if let Ok(mut backend) = self.backend.lock()
-            && !backend.is_device_lost(self.handle) {
-                let _ = backend.device_wait_idle(self.handle);
-            }
+            && !backend.is_device_lost(self.handle)
+        {
+            let _ = backend.device_wait_idle(self.handle);
+        }
         if let Some(slang) = self.slang.get() {
             slang.flush_disk_cache();
         }

@@ -10,11 +10,11 @@
 //! - Resources are registered at creation time and assigned heap offsets
 //! - Shaders access resources by indexing into the descriptor heaps
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle, PipelineHandle,
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
+use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::SmallContextMap;
 use crate::types::{DepthFormat, SamplerDesc, TextureFormat};
 use rustc_hash::FxHashMap;

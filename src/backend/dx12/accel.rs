@@ -1,11 +1,11 @@
 //! DXR 1.1 acceleration structures and `BuildRaytracingAccelerationStructure`.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::submit_session::Dx12SubmitScope;
 use super::types::{AccelState, Dx12State};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, GpuAccelCreate};
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -213,7 +213,11 @@ pub(super) fn create(
 
     let handle = state.accels.write_unpoisoned().alloc_handle();
     let bindless_offset = {
-        let offset = ld.descriptors.lock_unpoisoned().resource_registry.register_accel(handle);
+        let offset = ld
+            .descriptors
+            .lock_unpoisoned()
+            .resource_registry
+            .register_accel(handle);
         write_as_srv(&ld, gpu_va, offset);
         Some(offset)
     };

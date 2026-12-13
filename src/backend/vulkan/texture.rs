@@ -1,9 +1,9 @@
 //! Texture management logic.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{format_to_vk, with_buffer_sharing, with_image_sharing};
 use super::{DeviceHandle, TextureHandle};
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use ash::vk;
@@ -798,38 +798,39 @@ pub(super) fn destroy(
         textures.entries.remove(&texture_handle)
     };
     if let Some(texture) = texture
-        && let Some(logical_device) = devices.get(&texture.device_handle) {
-            if texture.transient_heap_suballoc {
-                logical_device
-                    .descriptors
-                    .lock()
-                    .unwrap()
-                    .reclaim_texture_slots(texture_handle);
-                unsafe {
-                    logical_device.device.destroy_image_view(texture.view, None);
-                    logical_device.device.destroy_image(texture.image, None);
-                }
-                return;
+        && let Some(logical_device) = devices.get(&texture.device_handle)
+    {
+        if texture.transient_heap_suballoc {
+            logical_device
+                .descriptors
+                .lock()
+                .unwrap()
+                .reclaim_texture_slots(texture_handle);
+            unsafe {
+                logical_device.device.destroy_image_view(texture.view, None);
+                logical_device.device.destroy_image(texture.image, None);
             }
-
-            let ctx_h = super::context::destroy_attribution_context(state, texture.device_handle);
-            let base = super::context::reclamation_requirements(state, texture.device_handle, ctx_h);
-            let requirements = {
-                let registry = logical_device.descriptors.lock_unpoisoned();
-                registry.bindless_retirement_requirements_for_texture(texture_handle, base)
-            };
-            logical_device.deletion_queue.lock_unpoisoned().queue(
-                requirements,
-                types::PendingDeletion::Texture {
-                    texture_handle,
-                    image: texture.image,
-                    view: texture.view,
-                    memory: texture.memory,
-                    staging_buffer: texture.staging_buffer,
-                    staging_memory: texture.staging_memory,
-                },
-            );
+            return;
         }
+
+        let ctx_h = super::context::destroy_attribution_context(state, texture.device_handle);
+        let base = super::context::reclamation_requirements(state, texture.device_handle, ctx_h);
+        let requirements = {
+            let registry = logical_device.descriptors.lock_unpoisoned();
+            registry.bindless_retirement_requirements_for_texture(texture_handle, base)
+        };
+        logical_device.deletion_queue.lock_unpoisoned().queue(
+            requirements,
+            types::PendingDeletion::Texture {
+                texture_handle,
+                image: texture.image,
+                view: texture.view,
+                memory: texture.memory,
+                staging_buffer: texture.staging_buffer,
+                staging_memory: texture.staging_memory,
+            },
+        );
+    }
 }
 
 /// Transition an image between layouts using a one-shot command buffer.

@@ -105,19 +105,19 @@ impl PlanarVideoFrame {
 
     /// ピクセル形式。
     #[must_use]
-    pub fn format(&self) -> VideoFormat {
+    pub const fn format(&self) -> VideoFormat {
         self.format
     }
 
     /// 幅（Y プレーン）。
     #[must_use]
-    pub fn width(&self) -> u32 {
+    pub const fn width(&self) -> u32 {
         self.width
     }
 
     /// 高さ（Y プレーン）。
     #[must_use]
-    pub fn height(&self) -> u32 {
+    pub const fn height(&self) -> u32 {
         self.height
     }
 

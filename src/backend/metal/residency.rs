@@ -15,10 +15,10 @@
 //!   immutable `Arc<ResidencyLists>` locally so steady-state submissions across multiple
 //!   contexts never contend on a shared lock or shared atomic counter.
 
-use crate::sync::MutexExt;
 use super::super::{AccelerationStructureHandle, BufferHandle, DeviceHandle, TextureHandle};
 use super::types::{AccelState, BufferState, TextureState};
 use crate::observer::{ObservableTable, RefCountedSet, Signal, Subscription, TableEvent};
+use crate::sync::MutexExt;
 use ::metal as mtl;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

@@ -1,6 +1,5 @@
 //! Compute pipeline and dispatch logic.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::super::shared;
 use super::staging;
 use super::submit_session::{VulkanSubmitScope, VulkanSubmitView};
@@ -14,6 +13,7 @@ use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
 use crate::barrier::{Access, Stage, Usage};
 use crate::gpu_profiler::{self, DispatchGpuNs};
+use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-fn slot_key_from_category(cat: crate::types::ResourceCategory, index: u32) -> Option<SlotKey> {
+const fn slot_key_from_category(cat: crate::types::ResourceCategory, index: u32) -> Option<SlotKey> {
     use crate::types::ResourceCategory;
     match cat {
         ResourceCategory::Scattered => Some(SlotKey::StorageBuffer(index)),
@@ -61,9 +61,10 @@ fn collect_slots_from_raw_bind(indices: &[u32], categories: &[Option<crate::type
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
         if let Some(Some(cat)) = categories.get(i)
-            && let Some(key) = slot_key_from_category(*cat, idx) {
-                slots.push(key);
-            }
+            && let Some(key) = slot_key_from_category(*cat, idx)
+        {
+            slots.push(key);
+        }
     }
     slots
 }
@@ -95,9 +96,10 @@ fn collect_slot_keys_from_gpu_commands(
                         slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
                     }
                 } else if let Some(h) = current_rt
-                    && let Some(p) = rt_read.entries.get(&h) {
-                        slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
-                    }
+                    && let Some(p) = rt_read.entries.get(&h)
+                {
+                    slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                }
             }
             _ => {}
         }
@@ -137,9 +139,10 @@ fn collect_slot_keys_from_graph_commands(
                             slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
                         }
                     } else if let Some(h) = current_rt_pipeline
-                        && let Some(p) = rt_read.entries.get(&h) {
-                            slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
-                        }
+                        && let Some(p) = rt_read.entries.get(&h)
+                    {
+                        slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                    }
                 }
                 _ => {}
             },
@@ -160,9 +163,10 @@ fn collect_slot_keys_from_graph_commands(
                         }
                         RenderCommand::BindResourcesRaw { indices, .. } => {
                             if let Some(h) = current_render_pipeline
-                                && let Some(p) = pipelines_read.entries.get(&h) {
-                                    slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
-                                }
+                                && let Some(p) = pipelines_read.entries.get(&h)
+                            {
+                                slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                            }
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
                             for h in handles {
@@ -379,9 +383,10 @@ fn record_last_submitted(scope: &VulkanSubmitScope<'_>, route_device: bool, sign
     scope.sc.lock_unpoisoned().last_submitted_seq = signal_value;
     if route_device
         && let Some(owner) = scope.device_owner
-            && let Some(owner_arc) = scope.view.contexts.read_unpoisoned().get(&owner) {
-                owner_arc.lock_unpoisoned().last_submitted_seq = signal_value;
-            }
+        && let Some(owner_arc) = scope.view.contexts.read_unpoisoned().get(&owner)
+    {
+        owner_arc.lock_unpoisoned().last_submitted_seq = signal_value;
+    }
 }
 
 fn build_submit_signal_infos(
@@ -485,26 +490,28 @@ unsafe fn create_vulkan_gpu_profile_pool(
     defer_present: bool,
     dispatch_count: usize,
     dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
-) -> Result<Option<VulkanGpuProfilePool>> { unsafe {
-    if defer_present || !gpu_profiler::gpu_profile_enabled() || !ld.vk_timestamp_compute_and_graphics {
-        return Ok(None);
+) -> Result<Option<VulkanGpuProfilePool>> {
+    unsafe {
+        if defer_present || !gpu_profiler::gpu_profile_enabled() || !ld.vk_timestamp_compute_and_graphics {
+            return Ok(None);
+        }
+        debug_assert_eq!(dispatch_labels.len(), dispatch_count);
+        let query_count = 2u32.saturating_add((dispatch_count as u32).saturating_mul(2));
+        let pool = ld.device.create_query_pool(
+            &vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::TIMESTAMP)
+                .query_count(query_count),
+            None,
+        )?;
+        Ok(Some(VulkanGpuProfilePool {
+            pool,
+            query_count,
+            dispatch_labels,
+            period_ns: ld.vk_timestamp_period_ns,
+            valid_bits: 64,
+        }))
     }
-    debug_assert_eq!(dispatch_labels.len(), dispatch_count);
-    let query_count = 2u32.saturating_add((dispatch_count as u32).saturating_mul(2));
-    let pool = ld.device.create_query_pool(
-        &vk::QueryPoolCreateInfo::default()
-            .query_type(vk::QueryType::TIMESTAMP)
-            .query_count(query_count),
-        None,
-    )?;
-    Ok(Some(VulkanGpuProfilePool {
-        pool,
-        query_count,
-        dispatch_labels,
-        period_ns: ld.vk_timestamp_period_ns,
-        valid_bits: 64,
-    }))
-}}
+}
 
 fn vulkan_decode_duration_ns(start: u64, end: u64, valid_bits: u32, period_ns: f32) -> u64 {
     let mask = if valid_bits >= 64 {
@@ -529,40 +536,42 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
     device: &ash::Device,
     signal_value: TimelineValue,
     profile: VulkanGpuProfilePool,
-) -> Result<()> { unsafe {
-    let mut raw = vec![0u64; profile.query_count as usize];
-    if let Err(e) = device.get_query_pool_results(
-        profile.pool,
-        0,
-        &mut raw,
-        vk::QueryResultFlags::WAIT | vk::QueryResultFlags::TYPE_64,
-    ) {
-        unsafe {
-            device.destroy_query_pool(profile.pool, None);
+) -> Result<()> {
+    unsafe {
+        let mut raw = vec![0u64; profile.query_count as usize];
+        if let Err(e) = device.get_query_pool_results(
+            profile.pool,
+            0,
+            &mut raw,
+            vk::QueryResultFlags::WAIT | vk::QueryResultFlags::TYPE_64,
+        ) {
+            unsafe {
+                device.destroy_query_pool(profile.pool, None);
+            }
+            return Err(anyhow::anyhow!("get_query_pool_results: {:?}", e));
         }
-        return Err(anyhow::anyhow!("get_query_pool_results: {:?}", e));
-    }
 
-    let cb_ns = vulkan_decode_duration_ns(raw[0], raw[1], profile.valid_bits, profile.period_ns);
-    gpu_profiler::log_cb_timing("vulkan", signal_value, cb_ns as f64 / 1_000_000.0);
+        let cb_ns = vulkan_decode_duration_ns(raw[0], raw[1], profile.valid_bits, profile.period_ns);
+        gpu_profiler::log_cb_timing("vulkan", signal_value, cb_ns as f64 / 1_000_000.0);
 
-    let n = profile.dispatch_labels.len();
-    if n > 0 {
-        let mut dispatches = Vec::with_capacity(n);
-        for i in 0..n {
-            let si = 2 + 2 * i;
-            let ns = vulkan_decode_duration_ns(raw[si], raw[si + 1], profile.valid_bits, profile.period_ns);
-            let label = profile.dispatch_labels[i]
-                .clone()
-                .unwrap_or_else(|| std::sync::Arc::from("dispatch"));
-            dispatches.push(DispatchGpuNs { label, gpu_ns: ns });
+        let n = profile.dispatch_labels.len();
+        if n > 0 {
+            let mut dispatches = Vec::with_capacity(n);
+            for i in 0..n {
+                let si = 2 + 2 * i;
+                let ns = vulkan_decode_duration_ns(raw[si], raw[si + 1], profile.valid_bits, profile.period_ns);
+                let label = profile.dispatch_labels[i]
+                    .clone()
+                    .unwrap_or_else(|| std::sync::Arc::from("dispatch"));
+                dispatches.push(DispatchGpuNs { label, gpu_ns: ns });
+            }
+            gpu_profiler::log_dispatch_timings("vulkan", signal_value, &dispatches);
         }
-        gpu_profiler::log_dispatch_timings("vulkan", signal_value, &dispatches);
-    }
 
-    device.destroy_query_pool(profile.pool, None);
-    Ok(())
-}}
+        device.destroy_query_pool(profile.pool, None);
+        Ok(())
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn enqueue_vulkan_compute_with_housekeeping(
@@ -600,7 +609,11 @@ fn enqueue_vulkan_compute_with_housekeeping(
         sync,
     )?;
     if let Some(prof) = gpu_profile {
-        scope.sc.lock_unpoisoned().pending_gpu_profiles.push((signal_value, prof));
+        scope
+            .sc
+            .lock_unpoisoned()
+            .pending_gpu_profiles
+            .push((signal_value, prof));
     }
     super::pending_submit::vulkan_finish_staging_after_enqueue(
         &scope.sc,
@@ -636,14 +649,15 @@ fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
     let mut pool = view.compute_fence_pool.lock_unpoisoned();
     for token in signaled {
         if let Some((device_handle, fence, cmd_buf)) = pool.remove(&token)
-            && let Some(logical_device) = view.devices.get(&device_handle) {
-                if let Some(cb) = cmd_buf {
-                    logical_device.free_device_cmd_buffers_now(&[cb]);
-                }
-                unsafe {
-                    logical_device.device.destroy_fence(fence, None);
-                }
+            && let Some(logical_device) = view.devices.get(&device_handle)
+        {
+            if let Some(cb) = cmd_buf {
+                logical_device.free_device_cmd_buffers_now(&[cb]);
             }
+            unsafe {
+                logical_device.device.destroy_fence(fence, None);
+            }
+        }
     }
 }
 
@@ -712,15 +726,16 @@ pub(super) fn destroy(
     pipeline_handle: ComputePipelineHandle,
 ) {
     if let Some(pipeline) = compute_pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
-        && let Some(logical_device) = devices.get(&pipeline.device_handle) {
-            unsafe {
-                let _ = logical_device.synchronized_device_wait_idle();
-                logical_device.device.destroy_pipeline(pipeline.pipeline, None);
-                if pipeline.owns_layout {
-                    logical_device.device.destroy_pipeline_layout(pipeline.layout, None);
-                }
+        && let Some(logical_device) = devices.get(&pipeline.device_handle)
+    {
+        unsafe {
+            let _ = logical_device.synchronized_device_wait_idle();
+            logical_device.device.destroy_pipeline(pipeline.pipeline, None);
+            if pipeline.owns_layout {
+                logical_device.device.destroy_pipeline_layout(pipeline.layout, None);
             }
         }
+    }
 }
 
 /// Submit compute commands without blocking. Returns a fence token for polling/waiting.
@@ -1242,9 +1257,10 @@ pub(super) fn submit_with_scope(
                 } => {
                     let rt_read = view.rt_pipelines.read_unpoisoned();
                     if let Some(h) = current_rt
-                        && let Some(ps) = rt_read.entries.get(&h) {
-                            super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
-                        }
+                        && let Some(ps) = rt_read.entries.get(&h)
+                    {
+                        super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
+                    }
                 }
                 GpuCommand::ResourceBarrier(barriers) => {
                     let _tz = tracy_zone!("vk.resource_barrier");
@@ -2234,9 +2250,10 @@ pub(super) fn submit_graph_with_scope(
                 } => {
                     let rt_read = view.rt_pipelines.read_unpoisoned();
                     if let Some(h) = current_rt
-                        && let Some(ps) = rt_read.entries.get(&h) {
-                            super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
-                        }
+                        && let Some(ps) = rt_read.entries.get(&h)
+                    {
+                        super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
+                    }
                 }
                 GpuCommand::ResourceBarrier(barriers) => {
                     let _tz = tracy_zone!("vk.resource_barrier");
@@ -2850,9 +2867,10 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
     };
     if let Some(ld) = view.devices.get(&device) {
         if !ctx_cbs.is_empty()
-            && let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx) {
-                sc_arc.lock_unpoisoned().free_cmd_buffers.extend(ctx_cbs);
-            }
+            && let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx)
+        {
+            sc_arc.lock_unpoisoned().free_cmd_buffers.extend(ctx_cbs);
+        }
         if !gfx_cbs.is_empty() {
             ld.recycle_device_cmd_buffers(&gfx_cbs);
         }

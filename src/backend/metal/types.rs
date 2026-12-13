@@ -14,12 +14,12 @@
 //! - At render time, useHeap() declares residency for all resources
 //! - Shaders access resources by index into the argument buffer
 
-use crate::sync::MutexExt;
 use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle, RenderTargetHandle,
     SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
 use crate::backend::BufferKind;
+use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use crate::types::{DepthFormat, TextureFormat};
 use ::metal as mtl;

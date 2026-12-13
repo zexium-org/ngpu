@@ -62,7 +62,7 @@ pub use graphics_link::{
 };
 pub use virtual_main::transform_virtual_main;
 
-pub fn canonical_entry_point(stage: SlangStage) -> Option<&'static str> {
+pub const fn canonical_entry_point(stage: SlangStage) -> Option<&'static str> {
     match stage {
         SlangStage::Vertex => Some("vs_main"),
         SlangStage::Fragment => Some("fs_main"),
@@ -79,7 +79,7 @@ pub fn canonical_entry_point(stage: SlangStage) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn slang_stage_to_virtual_main(stage: SlangStage) -> Option<virtual_main::Stage> {
+pub(crate) const fn slang_stage_to_virtual_main(stage: SlangStage) -> Option<virtual_main::Stage> {
     match stage {
         SlangStage::Vertex => Some(virtual_main::Stage::Vertex),
         SlangStage::Fragment => Some(virtual_main::Stage::Fragment),

@@ -29,7 +29,7 @@ impl Device {
 
     /// 下層ランタイム。
     #[must_use]
-    pub fn runtime(&self) -> &Runtime {
+    pub const fn runtime(&self) -> &Runtime {
         &self.runtime
     }
 

@@ -33,7 +33,7 @@ pub enum InterpolationMode {
 }
 
 impl InterpolationMode {
-    fn is_compatible_with(self, other: Self) -> bool {
+    const fn is_compatible_with(self, other: Self) -> bool {
         match (self, other) {
             (Self::NoInterpolation, Self::NoInterpolation) => true,
             (Self::NoPerspective, Self::NoPerspective) => true,
@@ -43,7 +43,7 @@ impl InterpolationMode {
         }
     }
 
-    fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Perspective => "perspective",
             Self::Linear => "linear",
@@ -121,7 +121,8 @@ pub struct PipelineResource {
 }
 
 impl PipelineResource {
-    pub fn slot_access(&self) -> Option<ResourceAccess> {
+    #[must_use]
+    pub const fn slot_access(&self) -> Option<ResourceAccess> {
         match self.category {
             ResourceCategory::Scattered | ResourceCategory::StorageImage => Some(self.access),
             ResourceCategory::Broadcast
@@ -164,15 +165,18 @@ impl PipelineResourceContract {
         self.resources.iter().map(PipelineResource::slot_access).collect()
     }
 
+    #[must_use]
     pub fn categories(&self) -> Vec<Option<ResourceCategory>> {
         self.resources.iter().map(|r| Some(r.category)).collect()
     }
 
+    #[must_use]
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.resources.iter().position(|r| r.name == name)
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.resources.is_empty()
     }
 }
@@ -213,14 +217,14 @@ pub fn slot_remap_fingerprint(remap: &SlotRemap) -> u64 {
     }
     let mut pairs: Vec<(&str, u32)> = remap.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     pairs.sort_by(|a, b| a.0.cmp(b.0));
-    let mut h = 0xcbf29ce484222325u64;
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
     for (name, slot) in pairs {
         for b in name.as_bytes() {
             h ^= u64::from(*b);
-            h = h.wrapping_mul(0x100000001b3);
+            h = h.wrapping_mul(0x0100_0000_01b3);
         }
         h ^= u64::from(slot);
-        h = h.wrapping_mul(0x100000001b3);
+        h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
 }
@@ -411,7 +415,7 @@ fn merge_named_resources(
     Ok((PipelineResourceContract { resources }, remaps))
 }
 
-fn stage_order(stage: Stage) -> u8 {
+const fn stage_order(stage: Stage) -> u8 {
     match stage {
         Stage::Fragment => 1,
         Stage::Vertex => 2,
@@ -578,12 +582,14 @@ pub fn parse_value_shape(ty: &str) -> (String, u32) {
             return (prefix.to_string(), 1);
         }
         if let Some(rest) = ty.strip_prefix(prefix)
-            && rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit() {
-                let n = u32::from(rest.as_bytes()[0] - b'0');
-                if (1..=4).contains(&n) {
-                    return (prefix.to_string(), n);
-                }
+            && rest.len() == 1
+            && rest.as_bytes()[0].is_ascii_digit()
+        {
+            let n = u32::from(rest.as_bytes()[0] - b'0');
+            if (1..=4).contains(&n) {
+                return (prefix.to_string(), n);
             }
+        }
     }
     (ty.to_string(), 1)
 }
@@ -987,7 +993,7 @@ mod tests {
     use super::*;
     use crate::types::VertexAttribute;
 
-    const VS_FS: &str = r#"
+    const VS_FS: &str = r"
 import ngpu_std;
 
 struct VertIn {
@@ -1014,7 +1020,7 @@ Varying vs_main(SceneUniforms scene, VertIn input) {
 float4 fs_main(Interpolated<float4> tex, Filter smp, Varying input) : SV_Target {
     return tex.Sample(smp, input.uv);
 }
-"#;
+";
 
     #[test]
     fn same_struct_name_links() {
@@ -1033,50 +1039,50 @@ float4 fs_main(Interpolated<float4> tex, Filter smp, Varying input) : SV_Target 
 
     #[test]
     fn different_struct_names_matching_semantics() {
-        let vs = r#"
+        let vs = r"
 struct VertIn { float2 pos : POSITION; };
 struct VsOut { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 [ngpu_vertex]
 VsOut vs_main(VertIn input) { VsOut o; return o; }
-"#;
-        let fs = r#"
+";
+        let fs = r"
 struct FsIn { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 [ngpu_fragment]
 float4 fs_main(FsIn input) : SV_Target { return float4(input.uv, 0, 1); }
-"#;
+";
         let linked = link_raster_pipeline(vs, fs, None).unwrap().unwrap();
         assert_eq!(linked.interface.payload_links.len(), 2);
     }
 
     #[test]
     fn producer_superset_is_ok() {
-        let vs = r#"
+        let vs = r"
 struct VertIn { float2 pos : POSITION; };
 struct VsOut { float4 position : SV_Position; float2 uv : TEXCOORD0; float extra : TEXCOORD1; };
 [ngpu_vertex]
 VsOut vs_main(VertIn input) { VsOut o; return o; }
-"#;
-        let fs = r#"
+";
+        let fs = r"
 struct FsIn { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 [ngpu_fragment]
 float4 fs_main(FsIn input) : SV_Target { return float4(1,0,0,1); }
-"#;
+";
         link_raster_pipeline(vs, fs, None).unwrap().unwrap();
     }
 
     #[test]
     fn missing_semantic_errors() {
-        let vs = r#"
+        let vs = r"
 struct VertIn { float2 pos : POSITION; };
 struct VsOut { float4 position : SV_Position; };
 [ngpu_vertex]
 VsOut vs_main(VertIn input) { VsOut o; return o; }
-"#;
-        let fs = r#"
+";
+        let fs = r"
 struct FsIn { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 [ngpu_fragment]
 float4 fs_main(FsIn input) : SV_Target { return float4(1,0,0,1); }
-"#;
+";
         let err = link_raster_pipeline(vs, fs, None).unwrap_err().to_string();
         assert!(err.contains("TEXCOORD"), "{err}");
         assert!(err.contains("vertex"), "{err}");
@@ -1085,34 +1091,34 @@ float4 fs_main(FsIn input) : SV_Target { return float4(1,0,0,1); }
 
     #[test]
     fn scalar_vector_mismatch_errors() {
-        let vs = r#"
+        let vs = r"
 struct VertIn { float2 pos : POSITION; };
 struct VsOut { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 [ngpu_vertex]
 VsOut vs_main(VertIn input) { VsOut o; return o; }
-"#;
-        let fs = r#"
+";
+        let fs = r"
 struct FsIn { float4 position : SV_Position; float uv : TEXCOORD0; };
 [ngpu_fragment]
 float4 fs_main(FsIn input) : SV_Target { return float4(1,0,0,1); }
-"#;
+";
         let err = link_raster_pipeline(vs, fs, None).unwrap_err().to_string();
         assert!(err.contains("float2") && err.contains("float"), "{err}");
     }
 
     #[test]
     fn interpolation_mismatch_errors() {
-        let vs = r#"
+        let vs = r"
 struct VertIn { float2 pos : POSITION; };
 struct VsOut { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 [ngpu_vertex]
 VsOut vs_main(VertIn input) { VsOut o; return o; }
-"#;
-        let fs = r#"
+";
+        let fs = r"
 struct FsIn { float4 position : SV_Position; nointerpolation float2 uv : TEXCOORD0; };
 [ngpu_fragment]
 float4 fs_main(FsIn input) : SV_Target { return float4(1,0,0,1); }
-"#;
+";
         let err = link_raster_pipeline(vs, fs, None).unwrap_err().to_string();
         assert!(
             err.contains("nointerpolation") || err.contains("interpolation"),
@@ -1122,17 +1128,17 @@ float4 fs_main(FsIn input) : SV_Target { return float4(1,0,0,1); }
 
     #[test]
     fn shared_name_conflict_errors() {
-        let vs = r#"
+        let vs = r"
 struct VertIn { float2 pos : POSITION; };
 struct Varying { float4 position : SV_Position; };
 [ngpu_vertex]
 Varying vs_main(SceneUniforms scene, VertIn input) { Varying o; return o; }
-"#;
-        let fs = r#"
+";
+        let fs = r"
 struct Varying { float4 position : SV_Position; };
 [ngpu_fragment]
 float4 fs_main(BufRO<uint> scene, Varying input) : SV_Target { return float4(1,0,0,1); }
-"#;
+";
         let err = link_raster_pipeline(vs, fs, None).unwrap_err().to_string();
         assert!(err.contains("scene"), "{err}");
         assert!(err.contains("incompatibly") || err.contains("incompatible"), "{err}");
@@ -1156,12 +1162,12 @@ float4 fs_main(FsIn input) : SV_Target { return input.color; }
 
     #[test]
     fn amplification_payload_mismatch() {
-        let amp = r#"
+        let amp = r"
 struct AmpOut { uint count; };
 [ngpu_amplification]
 [numthreads(1,1,1)]
 void amp_main(out payload AmpOut p) { p.count = 1; }
-"#;
+";
         let mesh = r#"
 struct Other { float x; };
 struct MeshOut { float4 pos : SV_Position; };
@@ -1170,11 +1176,11 @@ struct MeshOut { float4 pos : SV_Position; };
 [outputtopology("triangle")]
 void mesh_main(in payload Other p, out vertices MeshOut verts[1], out indices uint3 tris[1]) {}
 "#;
-        let fs = r#"
+        let fs = r"
 struct MeshOut { float4 pos : SV_Position; };
 [ngpu_fragment]
 float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
-"#;
+";
         let err = link_mesh_pipeline(mesh, fs, Some(amp)).unwrap_err().to_string();
         assert!(
             err.contains("amplification") || err.contains("payload") || err.contains("AmpOut"),
@@ -1230,14 +1236,14 @@ float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
 
     #[test]
     fn remap_identity_when_fragment_declares_all() {
-        let src = r#"
+        let src = r"
 struct VertIn { float2 pos : POSITION; };
 struct Varying { float4 position : SV_Position; };
 [ngpu_vertex]
 Varying vs_main(SceneUniforms scene, VertIn input) { Varying o; return o; }
 [ngpu_fragment]
 float4 fs_main(SceneUniforms scene, Varying input) : SV_Target { return float4(1,0,0,1); }
-"#;
+";
         let linked = link_raster_pipeline(src, src, None).unwrap().unwrap();
         assert_eq!(linked.vs_remap.get("scene").copied(), Some(0));
         assert_eq!(linked.fs_remap.get("scene").copied(), Some(0));

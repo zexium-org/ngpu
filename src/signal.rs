@@ -49,7 +49,7 @@ pub(crate) enum QueuedSignal {
 
 impl From<Signal> for QueuedSignal {
     fn from(signal: Signal) -> Self {
-        QueuedSignal::Client(signal)
+        Self::Client(signal)
     }
 }
 
@@ -60,6 +60,7 @@ pub struct SignalQueue {
 }
 
 impl SignalQueue {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

@@ -41,10 +41,10 @@
 //! // Now your shaders can use: import myutils;
 //! ```
 
-use crate::sync::MutexExt;
 use crate::backend::{GpuBackend, ShaderHandle};
 use crate::runtime::Runtime;
 use crate::slang::{GpuType, LayoutCheck, OwnedLayoutCheck};
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -61,7 +61,7 @@ pub(crate) const SUBGROUP_WIDTH_DEFINE: &str = "NGPU_SUBGROUP_WIDTH";
 /// Retained by every module so ngpu can compile *variants* of a shader after the fact.
 /// Cheap to share: every field is an `Arc`.
 pub(crate) struct ShaderProvenance {
-    /// Author-facing Slang after optional GpuType preamble (before virtual-main rewrite).
+    /// Author-facing Slang after optional `GpuType` preamble (before virtual-main rewrite).
     pub(crate) source: Arc<str>,
     /// Library + extra search paths recorded at construction (not re-merged on variants).
     pub(crate) search_paths: Arc<[String]>,
@@ -71,7 +71,7 @@ pub(crate) struct ShaderProvenance {
 }
 
 impl ShaderProvenance {
-    fn new(
+    const fn new(
         source: Arc<str>,
         search_paths: Arc<[String]>,
         defines: Arc<[(String, String)]>,

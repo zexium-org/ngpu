@@ -1,9 +1,9 @@
 //! Sampler management logic.
 
-use crate::sync::MutexExt;
 use super::super::{DeviceHandle, SamplerHandle};
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry};
 use super::utils::{address_mode_to_mtl, compare_to_mtl, filter_to_mtl, mipmap_mode_to_mtl};
+use crate::sync::MutexExt;
 use ::metal as mtl;
 use anyhow::{Context, Result};
 

@@ -1,6 +1,5 @@
 //! Compute pipeline and dispatch logic.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::super::shared;
 use super::super::shared::{DISPATCH_BATCH_STRIDE, PushLayout};
 use super::barriers;
@@ -11,6 +10,7 @@ use super::types::{self, ComputeAllocatorSlot, ComputePipelineState, DeferredSlo
 use super::{ComputePipelineHandle, ContextHandle, DeviceHandle, RayTracingPipelineHandle, ShaderHandle};
 use crate::backend::submission_worker::allocate_timeline_value;
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
+use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
@@ -1948,7 +1948,11 @@ fn execute_signal_and_finish(
         .store(fence_value, std::sync::atomic::Ordering::Relaxed);
 
     if let Some(prof) = gpu_profile {
-        scope.sc.lock_unpoisoned().pending_gpu_profiles.push((fence_value, prof));
+        scope
+            .sc
+            .lock_unpoisoned()
+            .pending_gpu_profiles
+            .push((fence_value, prof));
     }
 
     {

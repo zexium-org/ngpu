@@ -1,10 +1,10 @@
 //! Texture management operations.
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::barriers;
 use super::types::{Dx12State, PendingDeletion, TextureState};
 use super::utils::{execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence};
 use super::{BufferHandle, DeviceHandle, TextureHandle};
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};

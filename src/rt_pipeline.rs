@@ -1,9 +1,9 @@
 //! Ray-tracing pipelines (`TraceRays` / `DispatchRays`) with an internal SBT.
 
-use crate::sync::MutexExt;
 use crate::backend::{GpuBackend, GpuRayTracingPipelineDesc, RayTracingPipelineHandle};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
+use crate::sync::MutexExt;
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
 

@@ -4,13 +4,13 @@
 //! init. Each submission CPU-memwrites the active row payload and selector cell;
 //! the N-frame ring guard prevents overwriting a row still read by in-flight GPU work.
 
-use crate::sync::MutexExt;
 use super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
 use crate::backend::GpuCommand;
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_TABLE_BYTES, FRAME_TABLE_TABLE_U32S,
     FRAME_TABLE_USER_SLOT_BASE, FrameTableStaging,
 };
+use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use ::metal as mtl;
 use anyhow::{Context, Result};

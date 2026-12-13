@@ -1,6 +1,5 @@
 //! Runtime management logic.
 
-use crate::sync::MutexExt;
 use super::super::DeviceHandle;
 use super::types::{
     ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice, MetalAdapterInfo,
@@ -8,6 +7,7 @@ use super::types::{
 };
 use crate::backend::metal_storage::{HeapStorage, TextureStorage};
 use crate::backend::{AdapterInfo, BackendType};
+use crate::sync::MutexExt;
 use crate::types::DeviceType;
 use ::metal as mtl;
 use anyhow::{Context, Result};

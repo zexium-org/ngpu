@@ -119,7 +119,7 @@ pub struct SurfaceFrame {
 impl SurfaceFrame {
     /// このフレームの書き込み先テクスチャ（`Direct`、UAV 書き込み可）。present 時にスワップチェーンへコピーされる。
     #[must_use]
-    pub fn texture(&self) -> &Texture {
+    pub const fn texture(&self) -> &Texture {
         &self.texture
     }
 
@@ -148,9 +148,10 @@ impl SurfaceFrame {
 impl Drop for SurfaceFrame {
     fn drop(&mut self) {
         if !self.presented
-            && let Err(error) = self.present_inner(None) {
-                tracing::warn!(?error, "implicit present of an abandoned frame failed");
-            }
+            && let Err(error) = self.present_inner(None)
+        {
+            tracing::warn!(?error, "implicit present of an abandoned frame failed");
+        }
     }
 }
 

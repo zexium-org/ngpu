@@ -48,7 +48,7 @@ pub struct TargetDesc {
 impl Default for TargetDesc {
     fn default() -> Self {
         Self {
-            structure_size: std::mem::size_of::<TargetDesc>(),
+            structure_size: std::mem::size_of::<Self>(),
             format: SlangCompileTarget::Unknown,
             profile: 0,
             flags: 0,
@@ -84,7 +84,8 @@ pub struct CompilerOptionEntry {
 }
 
 impl CompilerOptionEntry {
-    pub fn int(name: i32, value: i32) -> Self {
+    #[must_use]
+    pub const fn int(name: i32, value: i32) -> Self {
         Self {
             name,
             value: CompilerOptionValue {
@@ -101,14 +102,14 @@ impl CompilerOptionEntry {
 /// `CompilerOptionName::DebugInformation` (intValue0: `SlangDebugInfoLevel`).
 pub const COMPILER_OPTION_DEBUG_INFORMATION: i32 = 44;
 
-/// Slang matrix layout modes (matches SlangMatrixLayoutMode enum in slang.h).
+/// Slang matrix layout modes (matches `SlangMatrixLayoutMode` enum in slang.h).
 /// Controls how `float4x4` in constant buffers is interpreted in memory.
 pub const SLANG_MATRIX_LAYOUT_MODE_UNKNOWN: i32 = 0;
 pub const SLANG_MATRIX_LAYOUT_ROW_MAJOR: i32 = 1;
 pub const SLANG_MATRIX_LAYOUT_COLUMN_MAJOR: i32 = 2;
 
 /// Session description for creating sessions with options.
-/// This must match the C++ SessionDesc struct exactly (including padding).
+/// This must match the C++ `SessionDesc` struct exactly (including padding).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct SessionDesc {
@@ -134,7 +135,7 @@ pub struct SessionDesc {
 impl Default for SessionDesc {
     fn default() -> Self {
         Self {
-            structure_size: std::mem::size_of::<SessionDesc>(),
+            structure_size: std::mem::size_of::<Self>(),
             targets: std::ptr::null(),
             target_count: 0,
             flags: 0,
@@ -170,7 +171,7 @@ pub struct SlangGlobalSessionDesc {
 impl Default for SlangGlobalSessionDesc {
     fn default() -> Self {
         Self {
-            structure_size: std::mem::size_of::<SlangGlobalSessionDesc>() as u32,
+            structure_size: std::mem::size_of::<Self>() as u32,
             api_version: SLANG_API_VERSION as u32,
             min_language_version: 2025, // SLANG_LANGUAGE_VERSION_2025
             enable_glsl: false,
@@ -184,7 +185,7 @@ impl Default for SlangGlobalSessionDesc {
 // COM Interface VTables
 // ============================================================================
 
-/// IGlobalSession vtable (COM-style)
+/// `IGlobalSession` vtable (COM-style)
 /// The vtable layout must exactly match the C++ vtable order.
 #[repr(C)]
 pub struct IGlobalSessionVtable {
@@ -206,7 +207,7 @@ pub struct IGlobalSessionVtable {
     // ... more methods we don't need, but we need to know about them for vtable offset
 }
 
-/// ISession vtable (COM-style)
+/// `ISession` vtable (COM-style)
 /// We need to include all methods up to createCompileRequest (vtable index 14)
 #[repr(C)]
 pub struct ISessionVtable {
@@ -354,7 +355,7 @@ pub const SLANG_FLOATING_POINT_MODE_PRECISE: c_int = 2;
 
 /// Check if result is successful
 #[inline]
-pub fn slang_succeeded(result: SlangResult) -> bool {
+pub const fn slang_succeeded(result: SlangResult) -> bool {
     result >= 0
 }
 
@@ -428,16 +429,16 @@ pub enum SlangSourceLanguage {
     Spirv = 7,
 }
 
-/// Profile ID type (opaque integral type for shader profiles like sm_6_6)
+/// Profile ID type (opaque integral type for shader profiles like `sm_6_6`)
 pub type SlangProfileID = c_int;
 
-/// Slang optimization levels (matches SlangOptimizationLevel in slang.h).
+/// Slang optimization levels (matches `SlangOptimizationLevel` in slang.h).
 pub const SLANG_OPTIMIZATION_LEVEL_NONE: c_int = 0;
 pub const SLANG_OPTIMIZATION_LEVEL_DEFAULT: c_int = 1;
 pub const SLANG_OPTIMIZATION_LEVEL_HIGH: c_int = 2;
 pub const SLANG_OPTIMIZATION_LEVEL_MAXIMAL: c_int = 3;
 
-/// Slang debug info levels (matches SlangDebugInfoLevel in slang.h).
+/// Slang debug info levels (matches `SlangDebugInfoLevel` in slang.h).
 pub const SLANG_DEBUG_INFO_LEVEL_NONE: c_int = 0;
 pub const SLANG_DEBUG_INFO_LEVEL_MINIMAL: c_int = 1;
 pub const SLANG_DEBUG_INFO_LEVEL_STANDARD: c_int = 2;
@@ -454,7 +455,7 @@ pub type FnSpSetTargetProfile =
     unsafe extern "C" fn(request: *mut SlangCompileRequest, target_index: c_int, profile: c_int);
 pub type FnSpSetTargetFloatingPointMode =
     unsafe extern "C" fn(request: *mut SlangCompileRequest, target_index: c_int, mode: c_int);
-/// Find a profile by name (e.g., "sm_6_6") - uses the global session
+/// Find a profile by name (e.g., "`sm_6_6`") - uses the global session
 pub type FnSpFindProfile = unsafe extern "C" fn(session: *mut SlangSession, name: *const c_char) -> SlangProfileID;
 pub type FnSpAddTranslationUnit =
     unsafe extern "C" fn(request: *mut SlangCompileRequest, language: c_int, name: *const c_char) -> c_int;
@@ -542,7 +543,7 @@ pub type FnSpReflectionGetParameterByIndex =
     unsafe extern "C" fn(reflection: *mut SlangReflection, index: c_int) -> *mut SlangReflectionParameter;
 
 /// Get the type layout of a variable layout (parameter)
-/// Note: In Slang, parameters are VariableLayouts
+/// Note: In Slang, parameters are `VariableLayouts`
 pub type FnSpReflectionParameterGetTypeLayout =
     unsafe extern "C" fn(var_layout: *mut SlangReflectionVariableLayout) -> *mut SlangReflectionTypeLayout;
 
@@ -669,7 +670,7 @@ pub type FnBlobGetBufferPointer = unsafe extern "C" fn(blob: *mut ISlangBlob) ->
 pub type FnBlobGetBufferSize = unsafe extern "C" fn(blob: *mut ISlangBlob) -> usize;
 pub type FnBlobRelease = unsafe extern "C" fn(blob: *mut ISlangBlob) -> u32;
 
-/// ISlangBlob vtable layout (COM-style)
+/// `ISlangBlob` vtable layout (COM-style)
 #[repr(C)]
 pub struct ISlangBlobVtable {
     // ISlangUnknown methods
@@ -684,27 +685,31 @@ pub struct ISlangBlobVtable {
 /// Helper to get blob data
 ///
 /// # Safety
-/// The blob pointer must be valid and point to a valid ISlangBlob COM object.
-pub unsafe fn blob_get_data(blob: *mut ISlangBlob) -> (*const u8, usize) { unsafe {
-    // ISlangBlob is a COM object, first pointer is vtable
-    let vtable_ptr = *(blob as *const *const ISlangBlobVtable);
-    let vtable = &*vtable_ptr;
+/// The blob pointer must be valid and point to a valid `ISlangBlob` COM object.
+pub unsafe fn blob_get_data(blob: *mut ISlangBlob) -> (*const u8, usize) {
+    unsafe {
+        // ISlangBlob is a COM object, first pointer is vtable
+        let vtable_ptr = *(blob as *const *const ISlangBlobVtable);
+        let vtable = &*vtable_ptr;
 
-    let ptr = (vtable.get_buffer_pointer)(blob) as *const u8;
-    let size = (vtable.get_buffer_size)(blob);
+        let ptr = (vtable.get_buffer_pointer)(blob) as *const u8;
+        let size = (vtable.get_buffer_size)(blob);
 
-    (ptr, size)
-}}
+        (ptr, size)
+    }
+}
 
 /// Helper to release blob
 ///
 /// # Safety
-/// The blob pointer must be valid and point to a valid ISlangBlob COM object.
-pub unsafe fn blob_release(blob: *mut ISlangBlob) { unsafe {
-    let vtable_ptr = *(blob as *const *const ISlangBlobVtable);
-    let vtable = &*vtable_ptr;
-    (vtable.release)(blob);
-}}
+/// The blob pointer must be valid and point to a valid `ISlangBlob` COM object.
+pub unsafe fn blob_release(blob: *mut ISlangBlob) {
+    unsafe {
+        let vtable_ptr = *(blob as *const *const ISlangBlobVtable);
+        let vtable = &*vtable_ptr;
+        (vtable.release)(blob);
+    }
+}
 
 // ============================================================================
 // COM Interface Helpers
@@ -713,59 +718,69 @@ pub unsafe fn blob_release(blob: *mut ISlangBlob) { unsafe {
 /// Create a session from a global session with preprocessor macros
 ///
 /// # Safety
-/// The global_session pointer must be valid.
+/// The `global_session` pointer must be valid.
 pub unsafe fn global_session_create_session(
     global_session: *mut IGlobalSession,
     desc: *const SessionDesc,
     out_session: *mut *mut ISession,
-) -> SlangResult { unsafe {
-    let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
-    let vtable = &*vtable_ptr;
-    (vtable.create_session)(global_session, desc, out_session)
-}}
+) -> SlangResult {
+    unsafe {
+        let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
+        let vtable = &*vtable_ptr;
+        (vtable.create_session)(global_session, desc, out_session)
+    }
+}
 
 /// Find a profile by name using the global session
 ///
 /// # Safety
 /// The global_session pointer must be valid.
-pub unsafe fn global_session_find_profile(global_session: *mut IGlobalSession, name: *const c_char) -> SlangProfileID { unsafe {
-    let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
-    let vtable = &*vtable_ptr;
-    (vtable.find_profile)(global_session, name)
-}}
+pub unsafe fn global_session_find_profile(global_session: *mut IGlobalSession, name: *const c_char) -> SlangProfileID {
+    unsafe {
+        let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
+        let vtable = &*vtable_ptr;
+        (vtable.find_profile)(global_session, name)
+    }
+}
 
 /// Release a global session
 ///
 /// # Safety
 /// The global_session pointer must be valid.
-pub unsafe fn global_session_release(global_session: *mut IGlobalSession) -> u32 { unsafe {
-    let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
-    let vtable = &*vtable_ptr;
-    (vtable.release)(global_session)
-}}
+pub unsafe fn global_session_release(global_session: *mut IGlobalSession) -> u32 {
+    unsafe {
+        let vtable_ptr = *(global_session as *const *const IGlobalSessionVtable);
+        let vtable = &*vtable_ptr;
+        (vtable.release)(global_session)
+    }
+}
 
 /// Release a session
 ///
 /// # Safety
 /// The session pointer must be valid.
-pub unsafe fn session_release(session: *mut ISession) -> u32 { unsafe {
-    let vtable_ptr = *(session as *const *const ISessionVtable);
-    let vtable = &*vtable_ptr;
-    (vtable.release)(session)
-}}
+pub unsafe fn session_release(session: *mut ISession) -> u32 {
+    unsafe {
+        let vtable_ptr = *(session as *const *const ISessionVtable);
+        let vtable = &*vtable_ptr;
+        (vtable.release)(session)
+    }
+}
 
-/// Create a compile request from an ISession
+/// Create a compile request from an `ISession`
 ///
 /// # Safety
 /// The session pointer must be valid.
 pub unsafe fn session_create_compile_request(
     session: *mut ISession,
     out_compile_request: *mut *mut SlangCompileRequest,
-) -> SlangResult { unsafe {
-    let vtable_ptr = *(session as *const *const ISessionVtable);
-    let vtable = &*vtable_ptr;
-    (vtable.create_compile_request)(session, out_compile_request)
-}}
+) -> SlangResult {
+    unsafe {
+        let vtable_ptr = *(session as *const *const ISessionVtable);
+        let vtable = &*vtable_ptr;
+        (vtable.create_compile_request)(session, out_compile_request)
+    }
+}
 
 // ============================================================================
 // Size assertions to catch FFI layout mismatches

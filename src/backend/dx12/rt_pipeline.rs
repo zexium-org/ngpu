@@ -1,9 +1,9 @@
 //! DXR state objects, shader-binding tables, and `DispatchRays`.
 
-use crate::sync::RwLockExt;
 use super::shader;
 use super::types::{Dx12State, RayTracingPipelineState};
 use super::{DeviceHandle, RayTracingPipelineHandle, ShaderHandle};
+use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;

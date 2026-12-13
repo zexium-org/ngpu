@@ -2,13 +2,13 @@
 //!
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
-use crate::sync::RwLockExt;
 use super::barriers;
 use super::types::RenderTargetState;
 use super::utils::{depth_format_to_dxgi, execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence};
 use super::{DeviceHandle, Dx12State, RenderTargetHandle, render_commands};
 use crate::backend::ContextHandle;
 use crate::backend::RenderCommand;
+use crate::sync::RwLockExt;
 use crate::types::{DepthFormat, TargetLoad, TextureFormat};
 use anyhow::{Context, Result};
 use windows::{

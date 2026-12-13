@@ -3,7 +3,6 @@
 //! Cloned at [`crate::Context::new`] under a brief global lock; recording + queue
 //! submit never touch the global backend mutex.
 
-use crate::sync::MutexExt;
 use super::compute;
 use super::types::{
     SharedAccelTable, SharedBufferTable, SharedComputeFencePool, SharedComputePipelineTable, SharedContextFrameTable,
@@ -11,13 +10,14 @@ use super::types::{
     SharedSubmissionContext, SharedTextureTable, VulkanState,
 };
 use super::{ContextHandle, DeviceHandle, GpuCommand, GraphCommand, SubmitSync};
+use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Fields from [`VulkanState`] needed by compute/render command recording and queue submit.
-pub(crate) struct VulkanSubmitView<'a> {
+pub struct VulkanSubmitView<'a> {
     pub instance: &'a ash::Instance,
     pub devices: &'a HashMap<DeviceHandle, SharedLogicalDevice>,
     pub contexts: &'a SharedContextMap,
@@ -33,7 +33,7 @@ pub(crate) struct VulkanSubmitView<'a> {
 }
 
 impl VulkanState {
-    pub(crate) fn submit_view(&self) -> VulkanSubmitView<'_> {
+    pub(crate) const fn submit_view(&self) -> VulkanSubmitView<'_> {
         VulkanSubmitView {
             instance: &self.instance,
             devices: &self.devices,
@@ -52,7 +52,7 @@ impl VulkanState {
 }
 
 /// Cloned handles for one partition submit — no global backend lock required.
-pub(crate) struct VulkanSubmitScope<'a> {
+pub struct VulkanSubmitScope<'a> {
     pub ctx: ContextHandle,
     pub device_handle: DeviceHandle,
     pub sc: SharedSubmissionContext,
@@ -78,7 +78,7 @@ impl<'a> VulkanSubmitScope<'a> {
 }
 
 /// Per-context submit session cloned at context creation.
-pub(crate) struct VulkanSubmitSession {
+pub struct VulkanSubmitSession {
     instance: ash::Instance,
     ctx: ContextHandle,
     device_handle: DeviceHandle,
@@ -171,7 +171,7 @@ impl VulkanSubmitSession {
     }
 }
 
-pub(crate) fn scope_from_state(state: &VulkanState, ctx: ContextHandle) -> Result<VulkanSubmitScope<'_>> {
+pub fn scope_from_state(state: &VulkanState, ctx: ContextHandle) -> Result<VulkanSubmitScope<'_>> {
     let sc = Arc::clone(
         state
             .contexts

@@ -35,8 +35,8 @@ mod texture;
 mod types;
 mod utils;
 
-use crate::sync::MutexExt;
 use super::*;
+use crate::sync::MutexExt;
 use crate::{ngpu_event, ngpu_span};
 use ::metal as mtl;
 use anyhow::{Context, Result};

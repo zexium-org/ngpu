@@ -1,8 +1,8 @@
 //! Shader management logic.
 
-use crate::sync::RwLockExt;
 use super::ShaderHandle;
 use super::types::{Dx12State, ShaderState};
+use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 
 pub(super) fn create_with_checks(

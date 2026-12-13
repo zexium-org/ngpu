@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 
-pub(crate) trait PendingSubmit: Send {
+pub trait PendingSubmit: Send {
     fn execute(self: Box<Self>) -> Result<()>;
 }
 
@@ -28,17 +28,17 @@ enum WorkerMessage {
     Shutdown,
 }
 
-pub(crate) const SUBMISSION_QUEUE_CAPACITY: usize = 128;
+pub const SUBMISSION_QUEUE_CAPACITY: usize = 128;
 
 /// Wait for a pre-scheduled submission epoch without holding the backend mutex.
-pub(crate) struct SubmissionEpochWait {
+pub struct SubmissionEpochWait {
     worker: std::sync::Arc<SubmissionWorker>,
     tv: u64,
     horizon: u64,
 }
 
 impl SubmissionEpochWait {
-    pub fn new(worker: std::sync::Arc<SubmissionWorker>, tv: u64, horizon: u64) -> Self {
+    pub const fn new(worker: std::sync::Arc<SubmissionWorker>, tv: u64, horizon: u64) -> Self {
         Self { worker, tv, horizon }
     }
 
@@ -48,7 +48,7 @@ impl SubmissionEpochWait {
     }
 }
 
-pub(crate) struct SubmissionWorker {
+pub struct SubmissionWorker {
     submitted_epoch: Arc<AtomicU64>,
     /// Submits enqueued and not yet executed.
     pending: Arc<AtomicU64>,
@@ -90,7 +90,7 @@ impl SubmissionWorker {
     }
 
     #[allow(dead_code)]
-    pub fn submitted_epoch(&self) -> &Arc<AtomicU64> {
+    pub const fn submitted_epoch(&self) -> &Arc<AtomicU64> {
         &self.submitted_epoch
     }
 
@@ -220,13 +220,15 @@ fn wait_for_submitted_epoch(
 ) -> Result<bool> {
     'wait: while submitted_epoch.load(Ordering::Acquire) < tv {
         if latched_error.lock_unpoisoned().is_some()
-            && let Some(err) = latched_error.lock_unpoisoned().take() {
-                return Err(err);
-            }
+            && let Some(err) = latched_error.lock_unpoisoned().take()
+        {
+            return Err(err);
+        }
         if let Some(d) = deadline
-            && Instant::now() >= d {
-                return Ok(false);
-            }
+            && Instant::now() >= d
+        {
+            return Ok(false);
+        }
         let mut guard = wait_notify.0.lock_unpoisoned();
         while submitted_epoch.load(Ordering::Acquire) < tv {
             if latched_error.lock_unpoisoned().is_some() {
@@ -237,10 +239,11 @@ fn wait_for_submitted_epoch(
                 continue 'wait;
             }
             if let Some(d) = deadline
-                && Instant::now() >= d {
-                    drop(guard);
-                    return Ok(false);
-                }
+                && Instant::now() >= d
+            {
+                drop(guard);
+                return Ok(false);
+            }
             match deadline {
                 None => {
                     guard = wait_notify.1.wait(guard).unwrap();
@@ -319,12 +322,12 @@ fn worker_loop(
     }
 }
 
-pub(crate) fn allocate_timeline_value(timeline_next: &AtomicU64) -> u64 {
+pub fn allocate_timeline_value(timeline_next: &AtomicU64) -> u64 {
     timeline_next.fetch_add(1, Ordering::AcqRel)
 }
 
 /// Highest timeline value pre-allocated on this device (may still be in the worker queue).
 #[cfg(any(feature = "vulkan", feature = "dx12"))]
-pub(crate) fn submission_horizon(timeline_next: &AtomicU64) -> u64 {
+pub fn submission_horizon(timeline_next: &AtomicU64) -> u64 {
     timeline_next.load(Ordering::Acquire).saturating_sub(1)
 }

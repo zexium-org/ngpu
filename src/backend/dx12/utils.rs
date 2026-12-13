@@ -2,8 +2,8 @@
 //!
 //! Format conversions and helpers.
 
-use crate::sync::MutexExt;
 use super::types::LogicalDevice;
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};

@@ -4,10 +4,10 @@
 //! record [`crate::api::CommandEncoder::build_acceleration_structure`], then bind
 //! [`AccelerationStructure::bindless_id`].
 
-use crate::sync::MutexExt;
 use crate::backend::{GpuAccelCreate, GpuBackend};
 use crate::handles::AccelerationStructureHandle;
 use crate::runtime::Runtime;
+use crate::sync::MutexExt;
 use crate::types::{ResourceAccess, ResourceCategory, ResourceHandle};
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -142,6 +142,7 @@ impl AccelerationStructure {
     }
 
     /// Bindless identity for slot binding.
+    #[must_use]
     pub fn handle(&self, _access: ResourceAccess) -> Option<ResourceHandle> {
         self.inner
             .bindless

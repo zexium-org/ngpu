@@ -1,9 +1,9 @@
 //! Sampler management logic.
 
-use crate::sync::RwLockExt;
 use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
+use crate::sync::RwLockExt;
 use crate::types::SamplerDesc;
 use anyhow::{Context, Result};
 use ash::vk;
@@ -93,18 +93,19 @@ pub(super) fn destroy(
     sampler_handle: SamplerHandle,
 ) {
     if let Some(sampler) = samplers.write_unpoisoned().entries.remove(&sampler_handle)
-        && let Some(logical_device) = devices.get(&sampler.device_handle) {
-            logical_device
-                .descriptors
-                .lock()
-                .unwrap()
-                .reclaim_sampler_slots(sampler_handle);
+        && let Some(logical_device) = devices.get(&sampler.device_handle)
+    {
+        logical_device
+            .descriptors
+            .lock()
+            .unwrap()
+            .reclaim_sampler_slots(sampler_handle);
 
-            unsafe {
-                let _ = logical_device.synchronized_device_wait_idle();
-                logical_device.device.destroy_sampler(sampler.sampler, None);
-            }
+        unsafe {
+            let _ = logical_device.synchronized_device_wait_idle();
+            logical_device.device.destroy_sampler(sampler.sampler, None);
         }
+    }
 }
 
 /// Get the bindless descriptor index for a sampler, if any.

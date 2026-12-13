@@ -78,7 +78,7 @@ pub const FRAME_TABLE_STAGING_BYTES: u64 = (FRAME_TABLE_STAGING_U32S * 4) as u64
 )]
 #[inline]
 pub fn staging_selector_byte_offset(row: u32) -> u64 {
-    (row as u64) * 4
+    u64::from(row) * 4
 }
 
 /// Byte offset of row `row`'s payload in CPU staging.
@@ -88,12 +88,12 @@ pub fn staging_selector_byte_offset(row: u32) -> u64 {
 )]
 #[inline]
 pub fn staging_row_payload_byte_offset(row: u32) -> u64 {
-    (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + row as u64 * FRAME_TABLE_ROW_STRIDE as u64) * 4
+    (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + row as u64 * u64::from(FRAME_TABLE_ROW_STRIDE)) * 4
 }
 
-/// PushLayout `_reserved[0]` carries the dispatch's base offset within its row.
+/// `PushLayout` `_reserved[0]` carries the dispatch's base offset within its row.
 #[inline]
-pub fn dispatch_table_base_word_index() -> usize {
+pub const fn dispatch_table_base_word_index() -> usize {
     0
 }
 
@@ -111,7 +111,7 @@ pub struct FrameTableStaging {
 }
 
 impl FrameTableStaging {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             data: Vec::new(),
             next_dispatch_base: 0,
@@ -120,7 +120,7 @@ impl FrameTableStaging {
     }
 
     /// Words a prologue must copy. Zero when nothing was allocated.
-    pub fn used_words(&self) -> u32 {
+    pub const fn used_words(&self) -> u32 {
         self.next_dispatch_base
     }
 
@@ -156,7 +156,7 @@ impl FrameTableStaging {
     }
 
     /// Returns `true` if any dispatch has written to this staging (i.e. a prologue is needed).
-    pub fn has_bindings(&self) -> bool {
+    pub const fn has_bindings(&self) -> bool {
         self.next_dispatch_base > 0
     }
 
@@ -232,7 +232,7 @@ pub fn lower_render_pass_commands(
     )),
     allow(dead_code)
 )]
-pub fn lower_gpu_commands(_commands: &mut Vec<crate::backend::GpuCommand>) {}
+pub const fn lower_gpu_commands(_commands: &mut Vec<crate::backend::GpuCommand>) {}
 
 #[cfg(test)]
 mod tests {
@@ -259,7 +259,7 @@ mod tests {
     }
 
     /// A bind-free stream (copies, uploads, barriers) must NOT receive a
-    /// FrameTableStaging prefix; doing so would bump the submission counter and
+    /// `FrameTableStaging` prefix; doing so would bump the submission counter and
     /// silently overwrite the selector with zeros, corrupting every in-flight frame.
     #[test]
     fn lower_gpu_no_staging_for_bind_free_stream() {
@@ -351,13 +351,13 @@ mod tests {
         for row in 0..FRAME_TABLE_ROWS {
             let sel = staging_selector_byte_offset(row);
             let payload = staging_row_payload_byte_offset(row);
-            assert_eq!(sel, row as u64 * 4);
+            assert_eq!(sel, u64::from(row) * 4);
             assert!(
-                payload + (FRAME_TABLE_ROW_STRIDE as u64 * 4) <= FRAME_TABLE_STAGING_BYTES,
+                payload + (u64::from(FRAME_TABLE_ROW_STRIDE) * 4) <= FRAME_TABLE_STAGING_BYTES,
                 "row {row} payload overflows staging buffer"
             );
             if row > 0 {
-                let prev_payload_end = staging_row_payload_byte_offset(row - 1) + FRAME_TABLE_ROW_STRIDE as u64 * 4;
+                let prev_payload_end = staging_row_payload_byte_offset(row - 1) + u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
                 assert!(
                     payload >= prev_payload_end,
                     "row {row} payload overlaps row {}",

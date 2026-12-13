@@ -106,7 +106,7 @@ pub fn dx12_debug_mode() -> bool {
 
 /// Whether the DX12 backend is running with the D3D12 debug layer enabled.
 #[cfg(not(all(feature = "dx12", target_os = "windows")))]
-pub fn dx12_debug_mode() -> bool {
+pub const fn dx12_debug_mode() -> bool {
     false
 }
 
@@ -117,7 +117,7 @@ pub(crate) mod test_support {
     use crate::backend::mock::MockBackend;
     use std::sync::Arc;
 
-    pub(crate) fn mock_runtime() -> Arc<Runtime> {
+    pub fn mock_runtime() -> Arc<Runtime> {
         Arc::new(Runtime::from_backend(Box::new(MockBackend::new())).expect("mock device"))
     }
 }

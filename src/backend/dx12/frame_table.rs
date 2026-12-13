@@ -1,12 +1,12 @@
 //! DX12 frame-table buffers and prologue (staging upload + device-local copy).
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::BufferHandle;
 use super::types::{BufferState, Dx12State, LogicalDevice, SharedContextFrameTable};
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
     FRAME_TABLE_USER_SLOT_BASE,
 };
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};

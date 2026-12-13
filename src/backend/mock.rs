@@ -3,8 +3,8 @@
 //! This backend validates command sequences without requiring GPU hardware,
 //! enabling unit tests to run in CI environments.
 
-use crate::sync::MutexExt;
 use super::*;
+use crate::sync::MutexExt;
 use crate::types::*;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 ///
 /// Tracks resource creation/destruction and command recording
 /// without actually performing GPU operations.
-pub(crate) struct MockBackend {
+pub struct MockBackend {
     adapters: Vec<AdapterInfo>,
     devices: HashMap<DeviceHandle, MockDevice>,
     next_device_handle: DeviceHandle,
@@ -299,7 +299,10 @@ impl MockBackend {
     }
 
     fn context_state(&self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
-        self.contexts.get(&ctx).expect("invalid context handle").lock_unpoisoned()
+        self.contexts
+            .get(&ctx)
+            .expect("invalid context handle")
+            .lock_unpoisoned()
     }
 
     fn context_state_mut(&mut self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
@@ -344,7 +347,7 @@ impl MockBackend {
         self.context_state(ctx).signal_queue.push(signal);
     }
 
-    fn mock_pending_submit(ctx: ContextHandle, tv: u64, backend: &MockBackend) -> Result<MockPendingSubmit> {
+    fn mock_pending_submit(ctx: ContextHandle, tv: u64, backend: &Self) -> Result<MockPendingSubmit> {
         let context_state = Arc::clone(
             backend
                 .contexts
@@ -668,7 +671,7 @@ impl GpuBackend for MockBackend {
 
     fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle> {
         if adapter_id as usize >= self.adapters.len() {
-            anyhow::bail!("Invalid adapter id: {}", adapter_id);
+            anyhow::bail!("Invalid adapter id: {adapter_id}");
         }
 
         let handle = self.next_device_handle;
@@ -1012,7 +1015,7 @@ impl GpuBackend for MockBackend {
         format: TextureFormat,
     ) -> Result<crate::backend::TextureCopyFootprint> {
         let row_pitch = width.saturating_mul(format.bytes_per_pixel());
-        let logical_bytes = row_pitch as u64 * height as u64;
+        let logical_bytes = row_pitch as u64 * u64::from(height);
         Ok(crate::backend::TextureCopyFootprint {
             width,
             height,

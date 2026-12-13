@@ -118,7 +118,7 @@ impl SlangLibrary {
     /// Load the Slang library.
     ///
     /// Search order:
-    /// 1. NGPU_SLANG_PATH environment variable (user override)
+    /// 1. `NGPU_SLANG_PATH` environment variable (user override)
     /// 2. Next to executable (bundled distribution)
     /// 3. Cache directory (extracted from embedded)
     pub fn load() -> Result<Self> {
@@ -411,7 +411,7 @@ impl SlangLibrary {
     /// Find the Slang library path.
     ///
     /// Search order:
-    /// 1. NGPU_SLANG_PATH environment variable (user override)
+    /// 1. `NGPU_SLANG_PATH` environment variable (user override)
     /// 2. Next to executable (bundled distribution)
     /// 3. Cache directory (extracted from embedded binaries)
     fn find_library() -> Result<PathBuf> {
@@ -452,12 +452,13 @@ impl SlangLibrary {
     /// copied alongside the executable.
     fn find_vendored_library() -> Option<PathBuf> {
         if let Ok(exe_path) = std::env::current_exe()
-            && let Some(exe_dir) = exe_path.parent() {
-                let path = exe_dir.join(SLANG_PRIMARY);
-                if path.exists() {
-                    return Some(path);
-                }
+            && let Some(exe_dir) = exe_path.parent()
+        {
+            let path = exe_dir.join(SLANG_PRIMARY);
+            if path.exists() {
+                return Some(path);
             }
+        }
         None
     }
 

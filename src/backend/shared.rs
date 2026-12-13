@@ -99,7 +99,7 @@ pub fn pack_bind_words(user: &[u32], launch: &[u32]) -> Vec<u32> {
 /// `(user words, launch words)` of a [`pack_bind_words`] encoding.
 ///
 /// When launch words are present the user slice is padded to [`MAX_USER_SLOTS`].
-pub fn split_bind_words(words: &[u32]) -> (&[u32], &[u32]) {
+pub const fn split_bind_words(words: &[u32]) -> (&[u32], &[u32]) {
     if words.len() > MAX_USER_SLOTS {
         words.split_at(MAX_USER_SLOTS)
     } else {
@@ -137,7 +137,7 @@ pub const FRAME_TABLE_TABLE_SLOT_WORD: usize = 2;
 /// each backend sets them when recording for a known context so concurrent
 /// contexts on one device never share mutable descriptor slots.
 #[inline]
-pub fn set_frame_table_slots(layout: &mut PushLayout, selector_slot: u32, table_slot: u32) {
+pub const fn set_frame_table_slots(layout: &mut PushLayout, selector_slot: u32, table_slot: u32) {
     layout._reserved[FRAME_TABLE_SELECTOR_SLOT_WORD] = selector_slot;
     layout._reserved[FRAME_TABLE_TABLE_SLOT_WORD] = table_slot;
 }
@@ -183,7 +183,7 @@ impl SlotAllocator {
     /// Use `start = 0` for the common case. Non-zero starts are used by the
     /// Metal backend where each resource category is offset within a single
     /// flat argument buffer.
-    pub fn new(start: u32) -> Self {
+    pub const fn new(start: u32) -> Self {
         Self {
             next: start,
             free: Vec::new(),
@@ -209,7 +209,7 @@ impl SlotAllocator {
 
     /// Number of slots currently live (allocated and not yet freed).
     #[inline]
-    pub fn live_count(&self) -> u32 {
+    pub const fn live_count(&self) -> u32 {
         self.next - self.free.len() as u32
     }
 
@@ -220,20 +220,20 @@ impl SlotAllocator {
     /// [`Self::free`] only.
     #[cfg(any(test, all(feature = "metal", any(target_os = "macos", target_os = "ios"))))]
     #[inline]
-    pub fn free_count(&self) -> usize {
+    pub const fn free_count(&self) -> usize {
         self.free.len()
     }
 
     /// The next fresh slot that would be minted if the free list were empty.
     #[cfg(any(test, all(feature = "metal", any(target_os = "macos", target_os = "ios"))))]
     #[inline]
-    pub fn next_fresh(&self) -> u32 {
+    pub const fn next_fresh(&self) -> u32 {
         self.next
     }
 
     /// Ensure the next allocated slot is at least `min` (reserves low indices).
     #[inline]
-    pub fn ensure_minimum_next(&mut self, min: u32) {
+    pub const fn ensure_minimum_next(&mut self, min: u32) {
         if self.next < min {
             self.next = min;
         }
@@ -259,7 +259,7 @@ impl<K, V> Default for DeferredQueue<K, V> {
 }
 
 impl<K, V> DeferredQueue<K, V> {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self { pending: Vec::new() }
     }
 
@@ -271,7 +271,7 @@ impl<K, V> DeferredQueue<K, V> {
 
     /// Number of entries currently pending.
     #[inline]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.pending.len()
     }
 }
@@ -383,7 +383,7 @@ pub struct StagingBeltCore<C> {
 }
 
 impl<C: BeltChunk> StagingBeltCore<C> {
-    pub fn new(chunk_size: u64) -> Self {
+    pub const fn new(chunk_size: u64) -> Self {
         Self {
             free: Vec::new(),
             active: Vec::new(),
@@ -477,7 +477,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
 
 /// Round `x` up to the next multiple of alignment `a`.
 #[inline]
-pub fn align_up(x: u64, a: u64) -> u64 {
+pub const fn align_up(x: u64, a: u64) -> u64 {
     x.div_ceil(a) * a
 }
 
@@ -620,7 +620,7 @@ mod tests {
 /// A `size` of `0` is the sentinel for "clear to end of buffer"; in that case
 /// the function returns `buffer_size.saturating_sub(offset)`.
 #[inline]
-pub fn resolve_clear_size(buffer_size: u64, offset: u64, size: u64) -> u64 {
+pub const fn resolve_clear_size(buffer_size: u64, offset: u64, size: u64) -> u64 {
     if size == 0 {
         buffer_size.saturating_sub(offset)
     } else {
@@ -641,7 +641,7 @@ pub struct ShaderDesc<'a> {
 
 impl<'a> ShaderDesc<'a> {
     #[inline]
-    pub fn new(
+    pub const fn new(
         device: DeviceHandle,
         slang_source: &'a str,
         search_paths: &'a [&'a str],
@@ -689,7 +689,7 @@ pub struct PipelineDesc<'a> {
 
 impl<'a> PipelineDesc<'a> {
     #[inline]
-    pub fn new(
+    pub const fn new(
         vertex_layout: &'a VertexBufferLayout,
         topology: PrimitiveTopology,
         target_format: TextureFormat,
@@ -703,7 +703,7 @@ impl<'a> PipelineDesc<'a> {
     }
 
     #[inline]
-    pub fn with_depth_stencil(mut self, depth_stencil: Option<&'a DepthStencilState>) -> Self {
+    pub const fn with_depth_stencil(mut self, depth_stencil: Option<&'a DepthStencilState>) -> Self {
         self.depth_stencil = depth_stencil;
         self
     }

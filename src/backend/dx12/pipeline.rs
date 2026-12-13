@@ -1,8 +1,8 @@
 //! Pipeline creation and management.
 
-use crate::sync::RwLockExt;
 use super::types::PipelineState;
 use super::{DeviceHandle, Dx12State, PipelineHandle, pso_cache, shader, utils};
+use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 

@@ -8,7 +8,7 @@ use crate::types::{BufferFlags, BufferKind, ResourceAccess, TextureFlags, Textur
 use std::sync::{Arc, MutexGuard};
 
 /// バックエンドをロックする。ポイズン時は [`NgpuError`] を返す。
-pub(crate) fn lock_backend(runtime: &Runtime) -> Result<MutexGuard<'_, Box<dyn GpuBackend>>> {
+pub fn lock_backend(runtime: &Runtime) -> Result<MutexGuard<'_, Box<dyn GpuBackend>>> {
     runtime
         .inner
         .backend

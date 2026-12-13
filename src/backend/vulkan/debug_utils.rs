@@ -20,7 +20,7 @@ pub(super) struct ValidationSink {
 }
 
 impl ValidationSink {
-    pub(super) fn new(fatal: bool) -> Self {
+    pub(super) const fn new(fatal: bool) -> Self {
         Self {
             errors: Mutex::new(Vec::new()),
             fatal,

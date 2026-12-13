@@ -30,43 +30,44 @@ pub enum TargetLoad {
 
 impl TargetLoad {
     /// True when the pass does not depend on prior color contents.
-    pub fn overwrites(self) -> bool {
+    #[must_use]
+    pub const fn overwrites(self) -> bool {
         matches!(self, Self::Clear(_) | Self::Discard)
     }
 }
 
 impl Color {
-    pub const BLACK: Color = Color {
+    pub const BLACK: Self = Self {
         r: 0.0,
         g: 0.0,
         b: 0.0,
         a: 1.0,
     };
-    pub const WHITE: Color = Color {
+    pub const WHITE: Self = Self {
         r: 1.0,
         g: 1.0,
         b: 1.0,
         a: 1.0,
     };
-    pub const RED: Color = Color {
+    pub const RED: Self = Self {
         r: 1.0,
         g: 0.0,
         b: 0.0,
         a: 1.0,
     };
-    pub const GREEN: Color = Color {
+    pub const GREEN: Self = Self {
         r: 0.0,
         g: 1.0,
         b: 0.0,
         a: 1.0,
     };
-    pub const BLUE: Color = Color {
+    pub const BLUE: Self = Self {
         r: 0.0,
         g: 0.0,
         b: 1.0,
         a: 1.0,
     };
-    pub const CORNFLOWER_BLUE: Color = Color {
+    pub const CORNFLOWER_BLUE: Self = Self {
         r: 0.392,
         g: 0.584,
         b: 0.929,
@@ -74,6 +75,7 @@ impl Color {
     };
 
     /// Create a color from RGB values (0-255).
+    #[must_use]
     pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self {
             r: r as f32 / 255.0,
@@ -84,6 +86,7 @@ impl Color {
     }
 
     /// Create a color from RGBA values (0-255).
+    #[must_use]
     pub const fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self {
             r: r as f32 / 255.0,
@@ -94,6 +97,7 @@ impl Color {
     }
 
     /// Convert to RGBA u8 array.
+    #[must_use]
     pub fn to_rgba8(&self) -> [u8; 4] {
         [
             (self.r * 255.0) as u8,
@@ -128,16 +132,17 @@ pub enum TextureFormat {
 
 impl TextureFormat {
     /// Get the number of bytes per pixel.
-    pub fn bytes_per_pixel(&self) -> u32 {
+    #[must_use]
+    pub const fn bytes_per_pixel(&self) -> u32 {
         match self {
-            TextureFormat::R8Unorm => 1,
-            TextureFormat::Rg8Unorm => 2,
-            TextureFormat::Rgba8UnormSrgb => 4,
-            TextureFormat::Rgba8Unorm => 4,
-            TextureFormat::Bgra8UnormSrgb => 4,
-            TextureFormat::Bgra8Unorm => 4,
-            TextureFormat::Rgba16Float => 8,
-            TextureFormat::Rgba32Float => 16,
+            Self::R8Unorm => 1,
+            Self::Rg8Unorm => 2,
+            Self::Rgba8UnormSrgb => 4,
+            Self::Rgba8Unorm => 4,
+            Self::Bgra8UnormSrgb => 4,
+            Self::Bgra8Unorm => 4,
+            Self::Rgba16Float => 8,
+            Self::Rgba32Float => 16,
         }
     }
 }
@@ -157,6 +162,7 @@ pub struct DispatchShape {
 
 impl DispatchShape {
     /// Create a workgroup-count triple.
+    #[must_use]
     pub const fn new(x: u32, y: u32, z: u32) -> Self {
         Self { x, y, z }
     }
@@ -230,7 +236,7 @@ pub enum BufferKind {
     /// Structured-buffer views use the buffer's recorded **element stride** (from
     /// [`crate::api::Device::create_buffer`]).
     ///
-    /// Maps to storage buffers (StructuredBuffer, RWStructuredBuffer in shaders).
+    /// Maps to storage buffers (StructuredBuffer, `RWStructuredBuffer` in shaders).
     #[default]
     Scattered,
     /// All threads read the same address. Hardware can broadcast a single
@@ -284,14 +290,15 @@ pub enum ResourceCategory {
 
 impl ResourceCategory {
     /// Short human-readable name for diagnostics.
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
-            ResourceCategory::Scattered => "scattered",
-            ResourceCategory::Broadcast => "broadcast",
-            ResourceCategory::StorageImage => "storage_image",
-            ResourceCategory::Texture => "texture",
-            ResourceCategory::Sampler => "sampler",
-            ResourceCategory::Accel => "accel",
+            Self::Scattered => "scattered",
+            Self::Broadcast => "broadcast",
+            Self::StorageImage => "storage_image",
+            Self::Texture => "texture",
+            Self::Sampler => "sampler",
+            Self::Accel => "accel",
         }
     }
 
@@ -300,7 +307,8 @@ impl ResourceCategory {
     /// `Scattered` and `Broadcast` are strictly distinct (different pools on Metal,
     /// different descriptor types on Vulkan/DX12). `StorageImage`, `Texture`, and
     /// `Sampler` are likewise non-interchangeable.
-    pub fn is_compatible_with(self, expected: ResourceCategory) -> bool {
+    #[must_use]
+    pub fn is_compatible_with(self, expected: Self) -> bool {
         self == expected
     }
 }
@@ -308,8 +316,8 @@ impl ResourceCategory {
 impl From<BufferKind> for ResourceCategory {
     fn from(access: BufferKind) -> Self {
         match access {
-            BufferKind::Scattered => ResourceCategory::Scattered,
-            BufferKind::Broadcast => ResourceCategory::Broadcast,
+            BufferKind::Scattered => Self::Scattered,
+            BufferKind::Broadcast => Self::Broadcast,
         }
     }
 }
@@ -317,9 +325,9 @@ impl From<BufferKind> for ResourceCategory {
 impl From<TextureKind> for ResourceCategory {
     fn from(access: TextureKind) -> Self {
         match access {
-            TextureKind::Interpolated => ResourceCategory::Texture,
-            TextureKind::Direct => ResourceCategory::StorageImage,
-            TextureKind::DirectInterpolated => ResourceCategory::StorageImage,
+            TextureKind::Interpolated => Self::Texture,
+            TextureKind::Direct => Self::StorageImage,
+            TextureKind::DirectInterpolated => Self::StorageImage,
         }
     }
 }
@@ -352,6 +360,7 @@ impl ResourceHandle {
     }
 
     /// Category this handle was tagged with at creation.
+    #[must_use]
     pub const fn category(self) -> ResourceCategory {
         self.category
     }
@@ -397,11 +406,11 @@ pub struct SurfaceConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextureKind {
     /// Hardware filtering between neighbors (texture units).
-    /// Maps to sampled images (Texture2D with sampler in shaders).
+    /// Maps to sampled images (`Texture2D` with sampler in shaders).
     #[default]
     Interpolated,
     /// Direct 2D/3D indexing, no filtering, read/write.
-    /// Maps to storage images (RWTexture2D in shaders).
+    /// Maps to storage images (`RWTexture2D` in shaders).
     Direct,
     /// Both UAV (storage/write via `DirectSpatial`) and SRV (sampled/read via `Interpolated`)
     /// access on the same underlying texture resource.
@@ -473,16 +482,17 @@ pub enum VertexFormat {
 
 impl VertexFormat {
     /// Get the size in bytes of this format.
-    pub fn size(&self) -> u32 {
+    #[must_use]
+    pub const fn size(&self) -> u32 {
         match self {
-            VertexFormat::Float32 => 4,
-            VertexFormat::Float32x2 => 8,
-            VertexFormat::Float32x3 => 12,
-            VertexFormat::Float32x4 => 16,
-            VertexFormat::Uint32 => 4,
-            VertexFormat::Sint32 => 4,
-            VertexFormat::Uint8x4 => 4,
-            VertexFormat::Unorm8x4 => 4,
+            Self::Float32 => 4,
+            Self::Float32x2 => 8,
+            Self::Float32x3 => 12,
+            Self::Float32x4 => 16,
+            Self::Uint32 => 4,
+            Self::Sint32 => 4,
+            Self::Uint8x4 => 4,
+            Self::Unorm8x4 => 4,
         }
     }
 }
@@ -512,7 +522,8 @@ impl VertexBufferLayout {
     ///
     /// Use this when the shader doesn't read from vertex buffers
     /// (e.g., when using only `SV_VertexID` and storage buffers).
-    pub fn empty() -> Self {
+    #[must_use]
+    pub const fn empty() -> Self {
         Self {
             stride: 0,
             attributes: Vec::new(),
@@ -547,6 +558,7 @@ impl VertexBufferLayout {
     /// assert_eq!(layout.stride, 24);
     /// assert_eq!(layout.attributes.len(), 3);
     /// ```
+    #[must_use]
     pub fn from_formats<T>(formats: &[VertexFormat]) -> Self {
         let mut offset = 0u32;
         let attributes: Vec<VertexAttribute> = formats
@@ -600,10 +612,11 @@ pub enum IndexFormat {
 
 impl IndexFormat {
     /// Get the size in bytes of one index.
-    pub fn size(&self) -> u32 {
+    #[must_use]
+    pub const fn size(&self) -> u32 {
         match self {
-            IndexFormat::Uint16 => 2,
-            IndexFormat::Uint32 => 4,
+            Self::Uint16 => 2,
+            Self::Uint32 => 4,
         }
     }
 }
@@ -658,6 +671,7 @@ pub struct Vertex2D {
 }
 
 impl Vertex2D {
+    #[must_use]
     pub const fn new(x: f32, y: f32, color: Color) -> Self {
         Self {
             position: [x, y],
@@ -666,6 +680,7 @@ impl Vertex2D {
     }
 
     /// Get the vertex buffer layout for this vertex type.
+    #[must_use]
     pub fn layout() -> VertexBufferLayout {
         VertexBufferLayout::from_formats::<Self>(&[VertexFormat::Float32x2, VertexFormat::Float32x4])
     }
@@ -681,6 +696,7 @@ pub struct Vertex2DUv {
 }
 
 impl Vertex2DUv {
+    #[must_use]
     pub const fn new(x: f32, y: f32, u: f32, v: f32) -> Self {
         Self {
             position: [x, y],
@@ -689,6 +705,7 @@ impl Vertex2DUv {
     }
 
     /// Get the vertex buffer layout for this vertex type.
+    #[must_use]
     pub fn layout() -> VertexBufferLayout {
         VertexBufferLayout::from_formats::<Self>(&[VertexFormat::Float32x2, VertexFormat::Float32x2])
     }
@@ -715,11 +732,9 @@ pub enum DepthFormat {
 
 impl DepthFormat {
     /// Returns true if this format includes a stencil component.
-    pub fn has_stencil(&self) -> bool {
-        matches!(
-            self,
-            DepthFormat::Depth24PlusStencil8 | DepthFormat::Depth32FloatStencil8
-        )
+    #[must_use]
+    pub const fn has_stencil(&self) -> bool {
+        matches!(self, Self::Depth24PlusStencil8 | Self::Depth32FloatStencil8)
     }
 }
 

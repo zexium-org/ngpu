@@ -1,9 +1,9 @@
 //! Texture management logic.
 
-use crate::sync::MutexExt;
 use super::super::{DeviceHandle, GpuCommand, TextureHandle};
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry, TextureState};
 use super::utils::format_to_mtl;
+use crate::sync::MutexExt;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use ::metal as mtl;
 use anyhow::{Context, Result};

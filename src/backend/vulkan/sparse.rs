@@ -2,13 +2,13 @@
 //!
 //! [`vkQueueBindSparse`]: https://registry.khronos.org/vulkan/specs/latest/man/html/vkQueueBindSparse.html
 
-use crate::sync::MutexExt;
 use super::utils::find_memory_type;
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use ash::vk;
 use std::sync::{Arc, Mutex};
 
-/// Pages per DEVICE_LOCAL chunk (16 MiB at 64 KiB blocks).
+/// Pages per `DEVICE_LOCAL` chunk (16 MiB at 64 KiB blocks).
 const PAGES_PER_CHUNK: u32 = 256;
 
 #[derive(Debug)]
@@ -20,14 +20,14 @@ struct MemoryChunk {
 }
 
 /// Sub-allocates aligned pages from large [`vk::DeviceMemory`] chunks for sparse binding.
-pub(crate) struct SparsePagePool {
+pub struct SparsePagePool {
     page_size: vk::DeviceSize,
     memory_type_index: u32,
     chunks: Vec<MemoryChunk>,
 }
 
 impl SparsePagePool {
-    pub fn new(page_size: vk::DeviceSize, memory_type_index: u32) -> Self {
+    pub const fn new(page_size: vk::DeviceSize, memory_type_index: u32) -> Self {
         Self {
             page_size,
             memory_type_index,
@@ -36,11 +36,11 @@ impl SparsePagePool {
     }
 
     #[allow(dead_code)]
-    pub fn page_size(&self) -> vk::DeviceSize {
+    pub const fn page_size(&self) -> vk::DeviceSize {
         self.page_size
     }
 
-    /// Free all backing VkDeviceMemory allocations. Call this immediately before
+    /// Free all backing `VkDeviceMemory` allocations. Call this immediately before
     /// vkDestroyDevice once all sparse buffers have been unbound and destroyed.
     pub fn destroy(self, device: &ash::Device) {
         for chunk in self.chunks {
@@ -98,7 +98,7 @@ impl SparsePagePool {
 }
 
 /// Query sparse **buffer** binding alignment (typically 64 KiB).
-pub(crate) fn query_sparse_buffer_block_size(device: &ash::Device) -> Result<vk::DeviceSize> {
+pub fn query_sparse_buffer_block_size(device: &ash::Device) -> Result<vk::DeviceSize> {
     let buf_info = vk::BufferCreateInfo::default()
         .size(256 * 1024)
         .usage(vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST)
@@ -115,8 +115,8 @@ pub(crate) fn query_sparse_buffer_block_size(device: &ash::Device) -> Result<vk:
     }
 }
 
-/// `memory_type_index` + `memory_type_bits` for sparse buffers (DEVICE_LOCAL).
-pub(crate) fn sparse_storage_memory_type(
+/// `memory_type_index` + `memory_type_bits` for sparse buffers (`DEVICE_LOCAL`).
+pub fn sparse_storage_memory_type(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     device: &ash::Device,
@@ -139,14 +139,14 @@ pub(crate) fn sparse_storage_memory_type(
     }
 }
 
-pub(crate) fn num_sparse_pages(allocation_size: u64, block_size: u64) -> u32 {
+pub fn num_sparse_pages(allocation_size: u64, block_size: u64) -> u32 {
     if allocation_size == 0 || block_size == 0 {
         return 0;
     }
     u32::try_from(allocation_size.div_ceil(block_size)).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn pages_needed_for_bytes(size: u64, block_size: u64) -> u32 {
+pub fn pages_needed_for_bytes(size: u64, block_size: u64) -> u32 {
     if size == 0 {
         return 0;
     }
@@ -154,7 +154,7 @@ pub(crate) fn pages_needed_for_bytes(size: u64, block_size: u64) -> u32 {
 }
 
 /// Blocking sparse bind (correctness-first).
-pub(crate) fn queue_bind_sparse_sync(
+pub fn queue_bind_sparse_sync(
     device: &ash::Device,
     queue_lock: &Arc<Mutex<()>>,
     bind_queue: vk::Queue,
@@ -185,7 +185,7 @@ pub(crate) fn queue_bind_sparse_sync(
     Ok(())
 }
 
-pub(crate) fn collect_sparse_binds_for_teardown(
+pub fn collect_sparse_binds_for_teardown(
     block_size: u64,
     page_map: &[Option<(vk::DeviceMemory, vk::DeviceSize)>],
 ) -> Vec<(u64, vk::DeviceMemory, vk::DeviceSize)> {

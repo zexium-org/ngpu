@@ -3,7 +3,6 @@
 //! Cloned at [`crate::Context::new`] under a brief global lock; recording + queue
 //! submit never touch the global backend mutex.
 
-use crate::sync::MutexExt;
 use super::compute;
 use super::frame_table::ContextFrameTable;
 use super::types::{
@@ -12,6 +11,7 @@ use super::types::{
     SharedSubmissionContext, SharedTextureTable,
 };
 use super::{ContextHandle, DeviceHandle, GpuCommand, GraphCommand, SubmitSync};
+use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;

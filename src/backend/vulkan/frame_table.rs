@@ -1,6 +1,5 @@
 //! Vulkan frame-table buffers and prologue (staging upload + device-local copy).
 
-use crate::sync::{MutexExt, RwLockExt};
 use super::BufferHandle;
 use super::types::{
     self, BufferState, LogicalDevice, SharedBufferTable, SharedContextFrameTable, SharedContextMap,
@@ -12,6 +11,7 @@ use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
     FRAME_TABLE_USER_SLOT_BASE,
 };
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use ash::vk;
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 const ROW_IN_USE: u64 = u64::MAX;
 
 /// Per-context frame-table GPU resources and ring state.
-pub(crate) struct ContextFrameTable {
+pub struct ContextFrameTable {
     pub selector: BufferHandle,
     pub device_table: BufferHandle,
     /// Bindless storage slot of this context's selector cell (shader `_rs1`).
@@ -43,7 +43,7 @@ pub(crate) struct ContextFrameTable {
 }
 
 /// Stub frame table for the synthetic device-owner context (never used for recording).
-pub(crate) fn device_owner_frame_table_stub() -> SharedContextFrameTable {
+pub fn device_owner_frame_table_stub() -> SharedContextFrameTable {
     use std::sync::Arc;
     Arc::new(ContextFrameTable {
         selector: 0,
@@ -59,7 +59,7 @@ pub(crate) fn device_owner_frame_table_stub() -> SharedContextFrameTable {
 }
 
 /// Reserve user bindless slots once per device (low protocol slots stay unused).
-pub(crate) fn reserve_device_bindless_slots(ld: &LogicalDevice) {
+pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
     ld.descriptors
         .lock()
         .unwrap()
@@ -73,7 +73,7 @@ pub(crate) fn reserve_device_bindless_slots(ld: &LogicalDevice) {
 /// concurrent contexts never share mutable descriptor slots and no rebinding at
 /// execute time is needed. The slot indices reach shaders via push constants
 /// (`_rs1`/`_rs2`).
-pub(crate) fn init_context(
+pub fn init_context(
     state: &mut VulkanState,
     instance: &ash::Instance,
     device_handle: super::DeviceHandle,
@@ -129,7 +129,7 @@ pub(crate) fn init_context(
 }
 
 /// Lazy-init the device-owned frame table used by legacy `render_to_target`.
-pub(crate) fn ensure_legacy_frame_table(
+pub fn ensure_legacy_frame_table(
     state: &mut VulkanState,
     instance: &ash::Instance,
     device_handle: super::DeviceHandle,
@@ -153,7 +153,7 @@ pub(crate) fn ensure_legacy_frame_table(
 /// Called once at context init. Each context owns disjoint heap indices from the
 /// registry, so concurrent inits may write the shared descriptor set safely
 /// (non-overlapping bindings). No rebinding at execute time is ever needed.
-pub(crate) fn bind_to_bindless_heap(
+pub fn bind_to_bindless_heap(
     ld: &LogicalDevice,
     ft: &ContextFrameTable,
     buffers: &HashMap<BufferHandle, BufferState>,
@@ -201,11 +201,11 @@ fn write_storage_at_slot(
 /// buffers, and their per-context bindless slots.
 ///
 /// Caller guarantees the context's GPU work has fully retired.
-pub(crate) fn destroy_context(state: &VulkanState, ld: &LogicalDevice, ft: &ContextFrameTable) {
+pub fn destroy_context(state: &VulkanState, ld: &LogicalDevice, ft: &ContextFrameTable) {
     destroy_context_resources(&state.buffers, ld, ft);
 }
 
-pub(crate) fn destroy_context_resources(
+pub fn destroy_context_resources(
     buffers: &super::types::SharedBufferTable,
     ld: &LogicalDevice,
     ft: &ContextFrameTable,
@@ -296,7 +296,7 @@ fn create_scattered_u32_buffer_registered(
     ld: &LogicalDevice,
     num_u32s: u32,
 ) -> Result<(BufferHandle, u32)> {
-    let logical_size = (num_u32s as u64) * 4;
+    let logical_size = u64::from(num_u32s) * 4;
     let allocation_size = logical_size.max(256);
 
     let vk_usage =
@@ -420,8 +420,8 @@ fn record_table_copies(
     let buffers_read = buffers.read_unpoisoned();
     let device_table = buffers_read.entries.get(&ft.device_table).context("device table")?;
     let selector_state = buffers_read.entries.get(&ft.selector).context("selector")?;
-    let row_bytes = (FRAME_TABLE_ROW_STRIDE as u64) * 4;
-    let dest_offset = (row as u64) * row_bytes;
+    let row_bytes = u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
+    let dest_offset = u64::from(row) * row_bytes;
     let src_payload = crate::frame_table::staging_row_payload_byte_offset(row);
     let src_selector = crate::frame_table::staging_selector_byte_offset(row);
 
@@ -455,7 +455,7 @@ fn record_table_copies(
 }
 
 /// Record the GPU timeline value that owns `row` after Signal (or `0` to abort a reservation).
-pub(crate) fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
+pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     debug_assert!(
         token != ROW_IN_USE,
         "frame table row token must not be the in-use sentinel"
@@ -464,21 +464,21 @@ pub(crate) fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
 }
 
 /// Clears [`ROW_IN_USE`] on drop unless [`Self::take`] / [`Self::commit`] runs first.
-pub(crate) struct RowReservation<'a> {
+pub struct RowReservation<'a> {
     ft: &'a ContextFrameTable,
     row: Option<u32>,
 }
 
 impl<'a> RowReservation<'a> {
-    pub(crate) fn new(ft: &'a ContextFrameTable) -> Self {
+    pub(crate) const fn new(ft: &'a ContextFrameTable) -> Self {
         Self { ft, row: None }
     }
 
-    pub(crate) fn set(&mut self, row: u32) {
+    pub(crate) const fn set(&mut self, row: u32) {
         self.row = Some(row);
     }
 
-    pub(crate) fn take(&mut self) -> Option<u32> {
+    pub(crate) const fn take(&mut self) -> Option<u32> {
         self.row.take()
     }
 
@@ -612,7 +612,7 @@ fn write_staging_standalone(ft: &ContextFrameTable, ld: &LogicalDevice, data: &[
 }
 
 /// CPU staging write + GPU copy prologue for legacy `render_to_target`.
-pub(crate) fn record_prologue_legacy(
+pub fn record_prologue_legacy(
     frame_table: &ContextFrameTable,
     buffers: &SharedBufferTable,
     ld: &LogicalDevice,
@@ -638,7 +638,7 @@ pub(crate) fn record_prologue_legacy(
 }
 
 /// GPU resources used when recording a frame-table prologue into a command buffer.
-pub(crate) struct PrologueRecording<'a> {
+pub struct PrologueRecording<'a> {
     pub frame_table: &'a ContextFrameTable,
     pub buffers: &'a SharedBufferTable,
     pub ld: &'a LogicalDevice,
@@ -653,7 +653,7 @@ pub(crate) struct PrologueRecording<'a> {
 /// assumes every submission for the context runs on the same FIFO queue so
 /// command buffers retire in submit order and a later prologue cannot clobber
 /// the selector while an earlier buffer's dispatches are still executing.
-pub(crate) fn record_prologue(
+pub fn record_prologue(
     contexts: &SharedContextMap,
     ctx: super::ContextHandle,
     rec: PrologueRecording<'_>,
@@ -685,7 +685,7 @@ pub(crate) fn record_prologue(
 }
 
 /// Refresh the active row in the device-local table without advancing the selector.
-pub(crate) fn sync_table_row_to_device(
+pub fn sync_table_row_to_device(
     frame_table: &SharedContextFrameTable,
     buffers: &SharedBufferTable,
     ld: &LogicalDevice,
@@ -719,7 +719,7 @@ pub(crate) fn sync_table_row_to_device(
 }
 
 /// Lower render commands and build staging for standalone render passes (not graph submit).
-pub(crate) fn prepare_render_commands(
+pub fn prepare_render_commands(
     validation: crate::Validation,
     buffers: &SharedBufferTable,
     pipelines: &SharedPipelineTable,
@@ -781,7 +781,7 @@ pub(crate) fn prepare_render_commands(
 
 /// Merge graph-level staging with render-local staging for row refresh after an
 /// earlier prologue in the same command buffer.
-pub(crate) fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> {
+pub fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> {
     let len = graph.len().max(render.len()).min(FRAME_TABLE_TABLE_U32S);
     let mut merged = vec![0u32; len];
     for (i, slot) in merged.iter_mut().enumerate().take(len) {
@@ -807,7 +807,7 @@ mod tests {
     }
 }
 
-pub(crate) fn extract_staging_from_graph(commands: &[crate::backend::GraphCommand]) -> Option<std::sync::Arc<[u32]>> {
+pub fn extract_staging_from_graph(commands: &[crate::backend::GraphCommand]) -> Option<std::sync::Arc<[u32]>> {
     commands.iter().find_map(|c| match c {
         crate::backend::GraphCommand::Compute(GpuCommand::FrameTableStaging { data }) => {
             Some(std::sync::Arc::clone(data))

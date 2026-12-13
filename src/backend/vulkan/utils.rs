@@ -9,8 +9,8 @@ use crate::types::{
 };
 use ash::vk;
 
-/// Convert Ngpu TextureFormat to Vulkan format.
-pub fn format_to_vk(format: TextureFormat) -> vk::Format {
+/// Convert Ngpu `TextureFormat` to Vulkan format.
+pub const fn format_to_vk(format: TextureFormat) -> vk::Format {
     match format {
         TextureFormat::R8Unorm => vk::Format::R8_UNORM,
         TextureFormat::Rg8Unorm => vk::Format::R8G8_UNORM,
@@ -23,8 +23,8 @@ pub fn format_to_vk(format: TextureFormat) -> vk::Format {
     }
 }
 
-/// Convert Ngpu VertexFormat to Vulkan format.
-pub fn vertex_format_to_vk(format: VertexFormat) -> vk::Format {
+/// Convert Ngpu `VertexFormat` to Vulkan format.
+pub const fn vertex_format_to_vk(format: VertexFormat) -> vk::Format {
     match format {
         VertexFormat::Float32 => vk::Format::R32_SFLOAT,
         VertexFormat::Float32x2 => vk::Format::R32G32_SFLOAT,
@@ -37,8 +37,8 @@ pub fn vertex_format_to_vk(format: VertexFormat) -> vk::Format {
     }
 }
 
-/// Convert Ngpu PrimitiveTopology to Vulkan topology.
-pub fn topology_to_vk(topology: PrimitiveTopology) -> vk::PrimitiveTopology {
+/// Convert Ngpu `PrimitiveTopology` to Vulkan topology.
+pub const fn topology_to_vk(topology: PrimitiveTopology) -> vk::PrimitiveTopology {
     match topology {
         PrimitiveTopology::PointList => vk::PrimitiveTopology::POINT_LIST,
         PrimitiveTopology::LineList => vk::PrimitiveTopology::LINE_LIST,
@@ -48,17 +48,17 @@ pub fn topology_to_vk(topology: PrimitiveTopology) -> vk::PrimitiveTopology {
     }
 }
 
-/// Convert Ngpu IndexFormat to Vulkan index type.
-pub fn index_format_to_vk(format: IndexFormat) -> vk::IndexType {
+/// Convert Ngpu `IndexFormat` to Vulkan index type.
+pub const fn index_format_to_vk(format: IndexFormat) -> vk::IndexType {
     match format {
         IndexFormat::Uint16 => vk::IndexType::UINT16,
         IndexFormat::Uint32 => vk::IndexType::UINT32,
     }
 }
 
-/// Convert Vulkan format to Ngpu TextureFormat.
+/// Convert Vulkan format to Ngpu `TextureFormat`.
 /// Returns None for unsupported formats.
-pub fn vk_to_format(format: vk::Format) -> Option<TextureFormat> {
+pub const fn vk_to_format(format: vk::Format) -> Option<TextureFormat> {
     match format {
         vk::Format::R8_UNORM => Some(TextureFormat::R8Unorm),
         vk::Format::R8G8_UNORM => Some(TextureFormat::Rg8Unorm),
@@ -118,8 +118,8 @@ pub fn find_memory_type(
     None
 }
 
-/// Convert Ngpu DepthFormat to Vulkan format.
-pub fn depth_format_to_vk(format: DepthFormat) -> vk::Format {
+/// Convert Ngpu `DepthFormat` to Vulkan format.
+pub const fn depth_format_to_vk(format: DepthFormat) -> vk::Format {
     match format {
         DepthFormat::Depth16Unorm => vk::Format::D16_UNORM,
         DepthFormat::Depth24Plus => vk::Format::D32_SFLOAT,
@@ -138,8 +138,8 @@ pub fn depth_aspect_mask(format: DepthFormat) -> vk::ImageAspectFlags {
     }
 }
 
-/// Convert Ngpu CompareFunction to Vulkan compare op.
-pub fn compare_to_vk(compare: CompareFunction) -> vk::CompareOp {
+/// Convert Ngpu `CompareFunction` to Vulkan compare op.
+pub const fn compare_to_vk(compare: CompareFunction) -> vk::CompareOp {
     match compare {
         CompareFunction::Never => vk::CompareOp::NEVER,
         CompareFunction::Less => vk::CompareOp::LESS,
@@ -152,8 +152,8 @@ pub fn compare_to_vk(compare: CompareFunction) -> vk::CompareOp {
     }
 }
 
-/// Convert Ngpu AddressMode to Vulkan sampler address mode.
-pub fn address_mode_to_vk(mode: AddressMode) -> vk::SamplerAddressMode {
+/// Convert Ngpu `AddressMode` to Vulkan sampler address mode.
+pub const fn address_mode_to_vk(mode: AddressMode) -> vk::SamplerAddressMode {
     match mode {
         AddressMode::ClampToEdge => vk::SamplerAddressMode::CLAMP_TO_EDGE,
         AddressMode::Repeat => vk::SamplerAddressMode::REPEAT,
@@ -161,16 +161,16 @@ pub fn address_mode_to_vk(mode: AddressMode) -> vk::SamplerAddressMode {
     }
 }
 
-/// Convert Ngpu FilterMode to Vulkan filter.
-pub fn filter_to_vk(mode: FilterMode) -> vk::Filter {
+/// Convert Ngpu `FilterMode` to Vulkan filter.
+pub const fn filter_to_vk(mode: FilterMode) -> vk::Filter {
     match mode {
         FilterMode::Nearest => vk::Filter::NEAREST,
         FilterMode::Linear => vk::Filter::LINEAR,
     }
 }
 
-/// Convert Ngpu FilterMode to Vulkan sampler mipmap mode.
-pub fn mipmap_mode_to_vk(mode: FilterMode) -> vk::SamplerMipmapMode {
+/// Convert Ngpu `FilterMode` to Vulkan sampler mipmap mode.
+pub const fn mipmap_mode_to_vk(mode: FilterMode) -> vk::SamplerMipmapMode {
     match mode {
         FilterMode::Nearest => vk::SamplerMipmapMode::NEAREST,
         FilterMode::Linear => vk::SamplerMipmapMode::LINEAR,

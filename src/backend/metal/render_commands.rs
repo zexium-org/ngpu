@@ -2,11 +2,11 @@
 //!
 //! Used by both render_target and surface to avoid code duplication.
 
-use crate::sync::MutexExt;
 use super::super::shared;
 use super::super::{BufferHandle, DeviceHandle, PipelineHandle, RenderCommand};
 use super::types::{LogicalDevice, PipelineState, PushLayout, RESOURCE_SLOT_BUFFER, TextureState};
 use super::utils::index_format_to_mtl;
+use crate::sync::MutexExt;
 use crate::types::IndexFormat;
 use ::metal as mtl;
 use anyhow::Result;

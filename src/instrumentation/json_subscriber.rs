@@ -50,7 +50,7 @@ impl JsonFileLayer {
 
     fn write_event(&self, json: &str) {
         if let Ok(mut file) = self.file.lock() {
-            let _ = writeln!(file, "{}", json);
+            let _ = writeln!(file, "{json}");
             let _ = file.flush();
         }
     }
@@ -63,7 +63,7 @@ struct JsonVisitor {
 }
 
 impl JsonVisitor {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             fields: Vec::new(),
             name: None,
@@ -74,17 +74,17 @@ impl JsonVisitor {
         let fields_json = self
             .fields
             .iter()
-            .map(|(k, v)| format!(r#""{}": {}"#, k, v))
+            .map(|(k, v)| format!(r#""{k}": {v}"#))
             .collect::<Vec<_>>()
             .join(", ");
 
-        (self.name, format!("{{{}}}", fields_json))
+        (self.name, format!("{{{fields_json}}}"))
     }
 }
 
 impl Visit for JsonVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        let value_str = format!("{:?}", value);
+        let value_str = format!("{value:?}");
 
         if field.name() == "name" {
             self.name = Some(value_str.trim_matches('"').to_string());
@@ -106,7 +106,7 @@ impl Visit for JsonVisitor {
                 .replace('\n', "\\n")
                 .replace('\r', "\\r")
                 .replace('\t', "\\t");
-            format!(r#""{}""#, escaped)
+            format!(r#""{escaped}""#)
         };
 
         self.fields.push((field.name().to_string(), json_value));
@@ -135,8 +135,7 @@ impl Visit for JsonVisitor {
         if field.name() == "name" {
             self.name = Some(value.to_string());
         } else {
-            self.fields
-                .push((field.name().to_string(), format!(r#""{}""#, escaped)));
+            self.fields.push((field.name().to_string(), format!(r#""{escaped}""#)));
         }
     }
 

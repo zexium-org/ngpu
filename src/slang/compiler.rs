@@ -28,13 +28,13 @@ use crate::{ngpu_event, ngpu_span};
 /// Kind of resource in a parameter block field
 #[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum ResourceKind {
-    /// A buffer (StructuredBuffer, RWStructuredBuffer, etc.)
+    /// A buffer (StructuredBuffer, `RWStructuredBuffer`, etc.)
     Buffer,
-    /// A mutable buffer (RWStructuredBuffer, RWByteAddressBuffer)
+    /// A mutable buffer (RWStructuredBuffer, `RWByteAddressBuffer`)
     MutableBuffer,
-    /// A texture (Texture2D, etc.)
+    /// A texture (`Texture2D`, etc.)
     Texture,
-    /// A mutable texture (RWTexture2D)
+    /// A mutable texture (`RWTexture2D`)
     MutableTexture,
     /// A sampler state
     Sampler,
@@ -48,7 +48,7 @@ pub enum ResourceKind {
     AccelerationStructure,
 }
 
-/// Layout information for a single field within a ParameterBlock
+/// Layout information for a single field within a `ParameterBlock`
 #[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct FieldLayout {
     /// Name of the field
@@ -63,7 +63,7 @@ pub struct FieldLayout {
     pub type_name: String,
 }
 
-/// Layout information for a ParameterBlock
+/// Layout information for a `ParameterBlock`
 #[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct ParameterBlockLayout {
     /// Name of the parameter (from shader)
@@ -226,6 +226,7 @@ pub struct OwnedLayoutCheck {
 }
 
 impl OwnedLayoutCheck {
+    #[must_use]
     pub fn from_layout_check(c: &LayoutCheck<'_>) -> Self {
         Self {
             type_name: c.type_name.to_string(),
@@ -252,6 +253,7 @@ pub struct CompiledShaderWithReflection {
 
 impl CompiledShaderWithReflection {
     /// Compiled blob for `entry_points[index]` from the compile request.
+    #[must_use]
     pub fn entry_point(&self, index: usize) -> Option<&CompiledShader> {
         match index {
             0 => Some(&self.shader),
@@ -279,20 +281,21 @@ pub enum ShaderTarget {
 }
 
 impl ShaderTarget {
-    fn to_slang_target(self) -> SlangCompileTarget {
+    const fn to_slang_target(self) -> SlangCompileTarget {
         match self {
-            ShaderTarget::Spirv => SlangCompileTarget::Spirv,
-            ShaderTarget::Dxil => SlangCompileTarget::Dxil,
-            ShaderTarget::Metal => SlangCompileTarget::Metal,
-            ShaderTarget::Wgsl => SlangCompileTarget::Wgsl,
-            ShaderTarget::Ptx => SlangCompileTarget::Ptx,
-            ShaderTarget::CudaSource => SlangCompileTarget::CudaSource,
+            Self::Spirv => SlangCompileTarget::Spirv,
+            Self::Dxil => SlangCompileTarget::Dxil,
+            Self::Metal => SlangCompileTarget::Metal,
+            Self::Wgsl => SlangCompileTarget::Wgsl,
+            Self::Ptx => SlangCompileTarget::Ptx,
+            Self::CudaSource => SlangCompileTarget::CudaSource,
         }
     }
 
     /// Returns true if this target produces binary bytecode (not text).
-    pub fn is_binary(self) -> bool {
-        matches!(self, ShaderTarget::Spirv | ShaderTarget::Dxil)
+    #[must_use]
+    pub const fn is_binary(self) -> bool {
+        matches!(self, Self::Spirv | Self::Dxil)
     }
 }
 
@@ -307,6 +310,7 @@ pub struct CompiledShader {
 
 impl CompiledShader {
     /// Get the data as a string (for text-based targets like Metal).
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self.target {
             ShaderTarget::Metal | ShaderTarget::Wgsl | ShaderTarget::Ptx | ShaderTarget::CudaSource => {
@@ -317,6 +321,7 @@ impl CompiledShader {
     }
 
     /// Get the data as SPIR-V words (for Vulkan).
+    #[must_use]
     pub fn as_spirv(&self) -> Option<&[u32]> {
         if self.target == ShaderTarget::Spirv && self.data.len().is_multiple_of(4) {
             Some(bytemuck::cast_slice(&self.data))
@@ -326,6 +331,7 @@ impl CompiledShader {
     }
 
     /// Get the data as DXIL bytecode (for DirectX 12).
+    #[must_use]
     pub fn as_dxil(&self) -> Option<&[u8]> {
         if self.target == ShaderTarget::Dxil {
             Some(&self.data)
@@ -391,14 +397,14 @@ fn is_interlocked_type_name(name: &str) -> bool {
     base == "Interlocked" || base.starts_with("Interlocked<")
 }
 
-fn align_up_u32(value: u32, align: u32) -> u32 {
+const fn align_up_u32(value: u32, align: u32) -> u32 {
     if align <= 1 {
         return value;
     }
     value.div_ceil(align) * align
 }
 
-fn natural_field_align(size: u32) -> u32 {
+const fn natural_field_align(size: u32) -> u32 {
     match size {
         8 => 8,
         16 | 36 | 64 => 16,
@@ -467,7 +473,7 @@ impl SlangCompiler {
     /// Compile with reflection data.
     ///
     /// Returns both the compiled shader and reflection information about
-    /// ParameterBlocks, which is needed to properly set up argument buffers.
+    /// `ParameterBlocks`, which is needed to properly set up argument buffers.
     ///
     /// Target-specific preprocessor defines (`__SPIRV__`, `__DX12__`, `__METAL__`) are applied
     /// automatically (same as [`Self::compile_bindless_with_reflection_and_defines`] with no
@@ -651,7 +657,7 @@ impl SlangCompiler {
             let entry_index =
                 unsafe { (self.library.add_entry_point)(request, translation_unit, name_cstr.as_ptr(), *stage as i32) };
             if entry_index < 0 {
-                anyhow::bail!("Failed to add entry point: {}", name);
+                anyhow::bail!("Failed to add entry point: {name}");
             }
         }
 
@@ -674,7 +680,7 @@ impl SlangCompiler {
             } else {
                 "Unknown compilation error".to_string()
             };
-            anyhow::bail!("Slang compilation failed:\n{}", diagnostic);
+            anyhow::bail!("Slang compilation failed:\n{diagnostic}");
         }
 
         f(self, request, target_index)
@@ -683,7 +689,7 @@ impl SlangCompiler {
     /// Compile with reflection data.
     ///
     /// This performs compilation and extracts reflection information about
-    /// all parameters, especially ParameterBlocks for bindless rendering.
+    /// all parameters, especially `ParameterBlocks` for bindless rendering.
     ///
     /// When `layout_checks` is non-empty, each struct is reflected from the same compile request
     /// and validated before returning (see [`OwnedLayoutCheck`]).
@@ -921,10 +927,12 @@ impl SlangCompiler {
 
         let layout_cat = match category {
             Some(ResourceCategory::StorageImage) => SlangParameterCategory::UnorderedAccess,
-            Some(ResourceCategory::Scattered)
-            | Some(ResourceCategory::Texture)
-            | Some(ResourceCategory::Sampler)
-            | Some(ResourceCategory::Accel)
+            Some(
+                ResourceCategory::Scattered
+                | ResourceCategory::Texture
+                | ResourceCategory::Sampler
+                | ResourceCategory::Accel,
+            )
             | None => SlangParameterCategory::ShaderResource,
             Some(ResourceCategory::Broadcast) => unreachable!("handled above"),
         };
@@ -935,19 +943,17 @@ impl SlangCompiler {
         if matches!(
             category,
             Some(ResourceCategory::Scattered) | Some(ResourceCategory::StorageImage) | None
-        )
-            && let Some(ty) = self.reflect_type_ptr(request, type_name)
-                && let Some((size, true)) = self.type_natural_storage_stride(ty) {
-                    return Some(size);
-                }
+        ) && let Some(ty) = self.reflect_type_ptr(request, type_name)
+            && let Some((size, true)) = self.type_natural_storage_stride(ty)
+        {
+            return Some(size);
+        }
 
         self.reflect_type_size_with_category(request, type_name, layout_cat)
             .or_else(|| {
                 if matches!(
                     category,
-                    Some(ResourceCategory::Scattered)
-                        | Some(ResourceCategory::StorageImage)
-                        | Some(ResourceCategory::Texture)
+                    Some(ResourceCategory::Scattered | ResourceCategory::StorageImage | ResourceCategory::Texture,)
                         | None
                 ) {
                     self.reflect_struct_storage_stride(request, type_name, layout_cat)
@@ -1872,7 +1878,6 @@ mod builtin_stride_tests {
 #[cfg(test)]
 mod struct_layout_validate_tests {
     use super::{StructFieldLayout, StructLayout};
-    use crate as ngpu;
 
     fn two_float_layout() -> StructLayout {
         StructLayout {
@@ -2248,7 +2253,7 @@ mod struct_layout_validate_tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = manifest_dir.join("shaders").to_string_lossy().into_owned();
 
-        let source = r#"
+        let source = r"
             import ngpu_std;
 
             struct Params { float x; float y; };
@@ -2258,7 +2263,7 @@ mod struct_layout_validate_tests {
             void cs_main(Params cfg, Scattered<uint> data, ThreadId id) {
                 data[id.x] = uint(cfg.x);
             }
-        "#;
+        ";
 
         let result = compiler
             .compile_with_reflection(
@@ -2299,7 +2304,7 @@ mod struct_layout_validate_tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = manifest_dir.join("shaders").to_string_lossy().into_owned();
 
-        let source = r#"
+        let source = r"
             import ngpu_std;
 
             struct Pair { uint a; uint b; };
@@ -2309,7 +2314,7 @@ mod struct_layout_validate_tests {
             void cs_main(BufRO<Pair> input, Scattered<Pair> output, ThreadId id) {
                 output[id.x] = input[id.x];
             }
-        "#;
+        ";
 
         let result = compiler
             .compile_with_reflection(
@@ -2350,7 +2355,7 @@ mod struct_layout_validate_tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = manifest_dir.join("shaders").to_string_lossy().into_owned();
 
-        let source = r#"
+        let source = r"
             import ngpu_std;
 
             struct AtomicPathBbox {
@@ -2379,7 +2384,7 @@ mod struct_layout_validate_tests {
                 InterlockedAdd(bump[0].lines, 1);
                 path_bboxes[id.x].draw_flags = 0;
             }
-        "#;
+        ";
 
         let result = compiler
             .compile_with_reflection(
@@ -2424,7 +2429,7 @@ mod struct_layout_validate_tests {
         let path = manifest_dir.join("shaders").to_string_lossy().into_owned();
 
         // SimParams { float deltaTime; } — natural size 4, cbuffer-padded size 16.
-        let source = r#"
+        let source = r"
             import ngpu_std;
 
             struct SimParams { float deltaTime; };
@@ -2434,7 +2439,7 @@ mod struct_layout_validate_tests {
             void cs_main(Scattered<uint> data, SimParams params, ThreadId id) {
                 data[id.x] = uint(params.deltaTime);
             }
-        "#;
+        ";
 
         let result = compiler
             .compile_with_reflection(
@@ -2477,7 +2482,7 @@ mod struct_layout_validate_tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = manifest_dir.join("shaders").to_string_lossy().into_owned();
 
-        let source = r#"
+        let source = r"
             import ngpu_std;
 
             struct Params { float x; float y; };
@@ -2487,7 +2492,7 @@ mod struct_layout_validate_tests {
             void cs_main(Params cfg, Scattered<uint> data, ThreadId id) {
                 data[id.x] = uint(cfg.x + cfg.y);
             }
-        "#;
+        ";
 
         let result = compiler
             .compile_with_reflection(
@@ -2556,7 +2561,7 @@ mod uniform_entry_point_param_binding_tests {
     use super::*;
 
     /// A minimal compute shader with typed params and no gNgpuDynamic.
-    const TEST_SHADER: &str = r#"
+    const TEST_SHADER: &str = r"
         import ngpu_std;
 
         [ngpu_compute]
@@ -2565,7 +2570,7 @@ mod uniform_entry_point_param_binding_tests {
             uint ix = id.x + base;
             dst[ix] = src[ix];
         }
-    "#;
+    ";
 
     fn shader_path() -> String {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2645,9 +2650,9 @@ mod uniform_entry_point_param_binding_tests {
 
         assert!(!output.shader.data.is_empty(), "SPIR-V output is empty");
 
-        // Verify SPIR-V magic word (0x07230203).
+        // Verify SPIR-V magic word (0x0723_0203).
         let words = output.shader.as_spirv().expect("should be valid SPIR-V");
-        assert_eq!(words[0], 0x07230203, "SPIR-V magic number mismatch");
+        assert_eq!(words[0], 0x0723_0203, "SPIR-V magic number mismatch");
 
         // A plain integer compute shader must not drag in half or 64-bit integer
         // capabilities. Device creation enables those features only when the
@@ -2670,14 +2675,14 @@ mod uniform_entry_point_param_binding_tests {
     fn tanh_sigmoid_spirv_stays_f32() {
         let compiler = SlangCompiler::new().expect("Slang unavailable");
         let path = shader_path();
-        let source = r#"
+        let source = r"
             import ngpu_std;
             [ngpu_compute]
             [numthreads(64, 1, 1)]
             void cs_main(BufRO<float> src, Scattered<float> dst, ThreadId id) {
                 dst[id.x] = ngpu_tanh(src[id.x]) + ngpu_sigmoid(src[id.x]);
             }
-        "#;
+        ";
         let output = compiler
             .compile_bindless_with_reflection_and_defines(
                 source,
@@ -2809,7 +2814,7 @@ float4 fs_main(VertexOutput input) : SV_Target {
     return input.color;
 }
 "#;
-        let compiled = compiler
+        let combined = compiler
             .compile_bindless_with_reflection_and_defines(
                 src,
                 ShaderTarget::Wgsl,
@@ -2820,11 +2825,11 @@ float4 fs_main(VertexOutput input) : SV_Target {
                 OptimizationLevel::Default,
             )
             .expect("combined vs/fs WGSL compile");
-        let vs = compiled.shader.as_str().expect("vs WGSL");
-        let fs = compiled.entry_point(1).and_then(|s| s.as_str()).expect("fs WGSL");
+        let vs = combined.shader.as_str().expect("vs WGSL");
+        let fs = combined.entry_point(1).and_then(|s| s.as_str()).expect("fs WGSL");
         assert!(vs.contains("@vertex"), "missing vertex entry:\n{vs}");
         assert!(fs.contains("@fragment"), "missing fragment entry:\n{fs}");
-        assert_eq!(compiled.extra_entry_points.len(), 1);
+        assert_eq!(combined.extra_entry_points.len(), 1);
     }
 }
 
@@ -2975,7 +2980,7 @@ mod rt_mesh_compile_tests {
             let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
             manifest_dir.join("shaders").to_string_lossy().into_owned()
         };
-        let source = r#"
+        let source = r"
 import ngpu_std;
 
 [ngpu_compute]
@@ -2992,7 +2997,7 @@ void cs_main(Accel scene, Scattered<uint> hits, ThreadId id)
     q.Proceed();
     hits[id.x] = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 1 : 0;
 }
-"#;
+";
         let out = compiler
             .compile_bindless_with_reflection_and_defines(
                 source,
@@ -3006,7 +3011,7 @@ void cs_main(Accel scene, Scattered<uint> hits, ThreadId id)
             .expect("ngpu_compute Accel SPIR-V compile failed");
         assert!(!out.shader.data.is_empty());
         let words = out.shader.as_spirv().expect("SPIR-V");
-        assert_eq!(words[0], 0x07230203);
+        assert_eq!(words[0], 0x0723_0203);
     }
 }
 
@@ -3019,7 +3024,7 @@ mod stage_io_reflection_tests {
         manifest_dir.join("shaders").to_string_lossy().into_owned()
     }
 
-    const VS_FS: &str = r#"
+    const VS_FS: &str = r"
 import ngpu_std;
 
 struct VertIn {
@@ -3044,7 +3049,7 @@ Varying vs_main(VertIn input) {
 float4 fs_main(Varying input) : SV_Target {
     return float4(input.uv, 0, 1);
 }
-"#;
+";
 
     #[test]
     fn spirv_reflects_vertex_and_fragment_io() {

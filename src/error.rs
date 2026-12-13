@@ -40,6 +40,7 @@ pub enum NgpuError {
 
 impl NgpuError {
     /// Full error text for logging, including anyhow context chains on backend failures.
+    #[must_use]
     pub fn detail(&self) -> String {
         match self {
             Self::Backend(e) => format!("{e:#}"),
