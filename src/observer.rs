@@ -368,8 +368,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     {
         let alive = Arc::new(AtomicBool::new(true));
         self.scoped_slots
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .entry(scope)
             .or_default()
             .push(TableSlotEntry {
@@ -387,8 +386,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     {
         let alive = Arc::new(AtomicBool::new(true));
         self.scoped_slots
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .entry(scope)
             .or_default()
             .push(TableSlotEntry {

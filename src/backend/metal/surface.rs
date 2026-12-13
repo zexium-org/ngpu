@@ -169,8 +169,7 @@ pub(super) fn create(
     let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = std::array::from_fn(|_| {
         logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .reserve_storage_image_slot()
     });
@@ -364,8 +363,7 @@ pub(super) fn acquire(
 
     if let Some(sc_arc) = state.contexts.get(&ctx) {
         sc_arc
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .signal_queue
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
@@ -742,8 +740,7 @@ fn register_surface_texture(
 
         logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .bind_storage_image_slot(handle, bindless_slot);
         let global = ResourceRegistry::storage_image_global_index(bindless_slot);
@@ -806,8 +803,7 @@ fn unregister_surface_texture(state: &mut MetalState, tex_handle: TextureHandle)
         if let Some(device) = state.devices.get(&tex_state.device_handle) {
             device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .resource_registry
                 .unregister_texture(tex_handle);
         }

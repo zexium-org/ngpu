@@ -456,12 +456,10 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
         let sem = self
             .state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .context("Invalid context handle")?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_semaphore;
         let device = self.state.devices.get(&device_handle).unwrap().device.clone();
         Ok(Some(Box::new(VulkanTimelineBlockingWait {
@@ -571,8 +569,7 @@ impl GpuBackend for VulkanBackend {
         let ctxs: Vec<ContextHandle> = self
             .state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .iter()
             .filter(|(_, sc)| {
                 let sc = sc.lock_unpoisoned();
@@ -1507,8 +1504,7 @@ impl GpuBackend for VulkanBackend {
         let signal_queue = self
             .state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .map(|sc| std::sync::Arc::clone(&sc.lock_unpoisoned().signal_queue));
         let Some(signal_queue) = signal_queue else {
@@ -1572,8 +1568,7 @@ impl GpuBackend for VulkanBackend {
             .get(&device_handle)
             .map(|ld| {
                 ld.descriptors
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .resource_registry
                     .available_slots(category)
             })
@@ -1607,8 +1602,7 @@ impl GpuBackend for VulkanBackend {
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {
         self.state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .map(|sc| sc.lock_unpoisoned().deletion_queue.len())
             .unwrap_or(0)

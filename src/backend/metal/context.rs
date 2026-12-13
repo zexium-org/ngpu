@@ -166,8 +166,7 @@ pub(super) fn context_device(state: &MetalState, ctx: ContextHandle) -> DeviceHa
         .contexts
         .get(&ctx)
         .expect("invalid context handle")
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .device
 }
 

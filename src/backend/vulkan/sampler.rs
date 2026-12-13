@@ -3,7 +3,7 @@
 use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
-use crate::sync::RwLockExt;
+use crate::sync::{MutexExt, RwLockExt};
 use crate::types::SamplerDesc;
 use anyhow::{Context, Result};
 use ash::vk;
@@ -46,8 +46,7 @@ pub(super) fn create(
         let logical_device = devices.get(&device_handle).unwrap();
         let index = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_sampler(handle);
 
@@ -97,8 +96,7 @@ pub(super) fn destroy(
     {
         logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .reclaim_sampler_slots(sampler_handle);
 
         unsafe {
@@ -111,8 +109,7 @@ pub(super) fn destroy(
 /// Get the bindless descriptor index for a sampler, if any.
 pub(super) fn bindless_index(samplers: &SharedSamplerTable, sampler_handle: SamplerHandle) -> Option<u32> {
     samplers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&sampler_handle)
         .and_then(|s| s.bindless_index)

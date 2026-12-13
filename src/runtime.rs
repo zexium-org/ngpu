@@ -173,8 +173,7 @@ impl Instance {
     fn adapter_for_id(&self, adapter_id: u32) -> Result<Adapter> {
         let info = self
             .backend
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .enumerate_adapters()
             .into_iter()
             .find(|a| a.id == adapter_id)
@@ -958,8 +957,7 @@ impl Runtime {
     pub fn list_libraries(&self) -> Vec<String> {
         self.inner
             .library_registry
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .list()
             .iter()
             .map(|s| s.to_string())
@@ -995,8 +993,7 @@ impl Runtime {
     pub fn ensure_buffer_heap_capacity(&self, min_capacity: u64) {
         self.inner
             .backend
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .ensure_buffer_heap_capacity(self.inner.handle, min_capacity);
     }
 
@@ -1008,8 +1005,7 @@ impl Runtime {
     pub fn compact_overflow_heaps(&self) {
         self.inner
             .backend
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .compact_overflow_heaps(self.inner.handle);
     }
 

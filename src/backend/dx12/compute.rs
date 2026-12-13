@@ -515,8 +515,7 @@ pub(super) fn create(
 
     let (cats, slot_kinds, strides) = state
         .shaders
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&compute_shader)
         .and_then(|s| s.reflection.as_ref())
@@ -551,8 +550,7 @@ pub(super) fn create(
 pub(super) fn destroy(state: &mut Dx12State, pipeline_handle: ComputePipelineHandle) {
     state
         .compute_pipelines
-        .write()
-        .unwrap()
+        .write_unpoisoned()
         .entries
         .remove(&pipeline_handle);
 }
@@ -632,8 +630,7 @@ pub(super) fn scope_from_state(state: &Dx12State, ctx: ContextHandle) -> Result<
     let sc = std::sync::Arc::clone(
         state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?,
     );
@@ -642,8 +639,7 @@ pub(super) fn scope_from_state(state: &Dx12State, ctx: ContextHandle) -> Result<
     let device_owner = state.device_owner_handles.get(&device_handle).copied();
     let ctx_fence = state
         .context_fences
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .get(&ctx)
         .with_context(|| format!("Invalid context handle {ctx}"))?
         .1
@@ -1888,8 +1884,7 @@ fn execute_signal_and_finish(
     scope
         .ld()
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .record_slot_usage(ctx, fence_value, used_slots.iter().copied());
 
     if !pending_deletions.is_empty() {
@@ -1942,8 +1937,7 @@ fn execute_signal_and_finish(
     }
     scope
         .sc
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .last_submitted_seq
         .store(fence_value, std::sync::atomic::Ordering::Relaxed);
 
@@ -2027,16 +2021,14 @@ fn execute_signal_and_finish_device(
     }
     scope
         .sc
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .last_submitted_seq
         .store(fence_value, std::sync::atomic::Ordering::Relaxed);
 
     scope
         .ld()
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .record_slot_usage(stamp_ctx, fence_value, used_slots.iter().copied());
 
     {

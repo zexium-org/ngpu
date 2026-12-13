@@ -203,8 +203,7 @@ pub(super) fn create(
         let logical_device = devices.get(&device_handle).unwrap();
         let index = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_buffer(handle, is_storage);
 
@@ -365,8 +364,7 @@ pub(super) fn create_sparse_with_capacity(
     let bindless_index = {
         let index = ld
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_buffer(handle, true);
         if let Some(descriptor_set) = bindless_descriptor_set {
@@ -495,8 +493,7 @@ pub(super) fn hint_unused_above(
 /// Byte size of the underlying `VkBuffer` allocation.
 pub(super) fn capacity(buffers: &SharedBufferTable, buffer_handle: BufferHandle) -> u64 {
     buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .map(|b| b.allocation_size)
@@ -1128,8 +1125,7 @@ pub(super) fn resize(
         .get(&device_handle)
         .unwrap()
         .deletion_queue
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .queue(requirements, pending);
 
     let old_parent_vk = old_state.buffer;
@@ -1158,8 +1154,7 @@ pub(super) fn resize(
     };
 
     let view_handles: Vec<BufferHandle> = buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .iter()
         .filter(|(h, st)| **h != buffer_handle && st.is_view && st.buffer == old_parent_vk)
@@ -1341,8 +1336,7 @@ pub(super) fn create_view(
         let handle_for_registry = handle;
         let index = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_buffer(handle_for_registry, is_storage);
 
@@ -1580,8 +1574,7 @@ pub(super) fn write(
 /// Get the size of a buffer in bytes.
 pub(super) fn size(buffers: &SharedBufferTable, buffer_handle: BufferHandle) -> u64 {
     buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .map(|b| b.size)
@@ -1591,8 +1584,7 @@ pub(super) fn size(buffers: &SharedBufferTable, buffer_handle: BufferHandle) -> 
 /// Get the bindless descriptor index for a buffer, if any.
 pub(super) fn bindless_index(buffers: &SharedBufferTable, buffer_handle: BufferHandle) -> Option<u32> {
     buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .and_then(|b| b.bindless_index)

@@ -327,8 +327,7 @@ impl Dx12Backend {
             let buffer_handles: Vec<_> = self
                 .state
                 .buffers
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, b)| b.device_handle == device_handle)
@@ -341,8 +340,7 @@ impl Dx12Backend {
             let shader_handles: Vec<_> = self
                 .state
                 .shaders
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, s)| s.device_handle == device_handle)
@@ -355,8 +353,7 @@ impl Dx12Backend {
             let pipeline_handles: Vec<_> = self
                 .state
                 .pipelines
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, p)| p.device_handle == device_handle)
@@ -369,8 +366,7 @@ impl Dx12Backend {
             let target_handles: Vec<_> = self
                 .state
                 .render_targets
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, t)| t.device_handle == device_handle)
@@ -394,8 +390,7 @@ impl Dx12Backend {
             let texture_handles: Vec<_> = self
                 .state
                 .textures
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, t)| t.device_handle == device_handle)
@@ -408,8 +403,7 @@ impl Dx12Backend {
             let sampler_handles: Vec<_> = self
                 .state
                 .samplers
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, s)| s.device_handle == device_handle)
@@ -486,8 +480,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         let fence = self
             .state
             .context_fences
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .context("Invalid context handle")?
             .1
@@ -503,8 +496,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         let fence = self
             .state
             .context_fences
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .context("Invalid context handle")?
             .1
@@ -601,8 +593,7 @@ impl GpuBackend for Dx12Backend {
         let ctxs: Vec<ContextHandle> = self
             .state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .iter()
             .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device_handle)
             .map(|(k, _)| *k)
@@ -1024,8 +1015,7 @@ impl GpuBackend for Dx12Backend {
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
         self.state
             .context_fences
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
             .unwrap_or(0)
@@ -1075,8 +1065,7 @@ impl GpuBackend for Dx12Backend {
         let signal_queue = self
             .state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .map(|sc_arc| std::sync::Arc::clone(&sc_arc.lock_unpoisoned().signal_queue));
         let Some(signal_queue) = signal_queue else {
@@ -1247,8 +1236,7 @@ impl GpuBackend for Dx12Backend {
         let (cats, slot_kinds, strides) = self
             .state
             .shaders
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .entries
             .get(&compute_shader)
             .and_then(|s| s.reflection.as_ref())
@@ -1293,8 +1281,7 @@ impl GpuBackend for Dx12Backend {
         let (cats, slot_kinds, strides) = self
             .state
             .shaders
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .entries
             .get(&desc.raygen)
             .and_then(|s| s.reflection.as_ref())
@@ -1413,8 +1400,7 @@ impl GpuBackend for Dx12Backend {
             .get(&device_handle)
             .map(|ld| {
                 ld.descriptors
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .resource_registry
                     .available_slots(category)
             })
@@ -1433,8 +1419,7 @@ impl GpuBackend for Dx12Backend {
         let ctx_pending = self
             .state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .map(|sc| sc.lock_unpoisoned().deletion_queue.pending_len())
             .unwrap_or(0);
@@ -1505,8 +1490,7 @@ struct Dx12ContextGpuProgress {
 impl crate::backend::ContextGpuProgress for Dx12ContextGpuProgress {
     fn gpu_progress(&self) -> crate::timeline::TimelineValue {
         self.context_fences
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&self.ctx)
             .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
             .unwrap_or(0)
@@ -1517,8 +1501,7 @@ impl crate::backend::ContextDeferredDeletionFlush for Dx12ContextDeferredDeletio
     fn flush(&self) {
         let completed = self
             .context_fences
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&self.ctx)
             .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
             .unwrap_or(0);

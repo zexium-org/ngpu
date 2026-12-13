@@ -150,16 +150,14 @@ pub(super) fn create(
     let (arg_buffer_index, encoding_index) = if is_storage_image {
         let local = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_storage_image(handle);
         (local, ResourceRegistry::storage_image_global_index(local))
     } else {
         let local = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_texture(handle);
         (local, ResourceRegistry::texture_global_index(local))
@@ -168,8 +166,7 @@ pub(super) fn create(
     let sampled_arg_buffer_index = if matches!(access, TextureKind::DirectInterpolated) {
         let local = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_texture(handle);
         let global = ResourceRegistry::texture_global_index(local);

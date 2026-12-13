@@ -871,55 +871,46 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 );
                 state
                     .buffers
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .entries
                     .retain(|_, b| b.device_handle != device_handle);
                 state
                     .shaders
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .entries
                     .retain(|_, s| s.device_handle != device_handle);
                 state
                     .pipelines
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .entries
                     .retain(|_, p| p.device_handle != device_handle);
                 state
                     .compute_pipelines
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .entries
                     .retain(|_, p| p.device_handle != device_handle);
                 state
                     .render_targets
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .entries
                     .retain(|_, t| t.device_handle != device_handle);
                 state
                     .textures
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .entries
                     .retain(|_, t| t.device_handle != device_handle);
                 state
                     .samplers
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .entries
                     .retain(|_, s| s.device_handle != device_handle);
                 state
                     .compute_fence_pool
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .retain(|_, (dh, _, _)| *dh != device_handle);
                 state
                     .contexts
-                    .write()
-                    .unwrap()
+                    .write_unpoisoned()
                     .retain(|_, sc| sc.lock_unpoisoned().device != device_handle);
                 logical_device.device.destroy_device(None);
                 return;
@@ -933,8 +924,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let ctx_keys: Vec<_> = state
                 .contexts
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .iter()
                 .filter(|(_, sc)| sc.lock_unpoisoned().device == device_handle)
                 .map(|(k, _)| *k)
@@ -949,8 +939,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let buffer_handles: Vec<_> = state
                 .buffers
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, b)| b.device_handle == device_handle)
@@ -974,8 +963,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let shader_handles: Vec<_> = state
                 .shaders
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, s)| s.device_handle == device_handle)
@@ -997,8 +985,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let pipeline_handles: Vec<_> = state
                 .pipelines
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, p)| p.device_handle == device_handle)
@@ -1017,8 +1004,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let compute_pipeline_handles: Vec<_> = state
                 .compute_pipelines
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, p)| p.device_handle == device_handle)
@@ -1063,8 +1049,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let target_handles: Vec<_> = state
                 .render_targets
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, t)| t.device_handle == device_handle)
@@ -1108,8 +1093,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let texture_handles: Vec<_> = state
                 .textures
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, t)| t.device_handle == device_handle)
@@ -1131,8 +1115,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let accel_handles: Vec<_> = state
                 .accels
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, a)| a.device_handle == device_handle)
@@ -1152,8 +1135,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let sampler_handles: Vec<_> = state
                 .samplers
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .entries
                 .iter()
                 .filter(|(_, s)| s.device_handle == device_handle)
@@ -1167,8 +1149,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let fence_tokens: Vec<u64> = state
                 .compute_fence_pool
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .iter()
                 .filter(|(_, (dh, _, _))| *dh == device_handle)
                 .map(|(tok, _)| *tok)

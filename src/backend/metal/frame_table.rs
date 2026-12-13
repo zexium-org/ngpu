@@ -164,8 +164,7 @@ impl MetalFrameTable {
 /// Reserve user bindless storage slots and create frame-table buffers at device init.
 pub(super) fn init_device(ld: &LogicalDevice) {
     ld.descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .ensure_storage_start(FRAME_TABLE_USER_SLOT_BASE);
 }

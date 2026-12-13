@@ -300,8 +300,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
             .contexts
             .get(&ctx)
             .context("Invalid context handle")?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_waiter
             .clone();
         Ok(Some(Box::new(MetalWaiterBlockingWait {
@@ -990,8 +989,7 @@ impl GpuBackend for MetalBackend {
             .get(&device)
             .map(|ld| {
                 ld.descriptors
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .resource_registry
                     .available_slots(category)
             })
@@ -1017,8 +1015,7 @@ impl GpuBackend for MetalBackend {
         if let Some(logical_device) = self.state.devices.get(&device) {
             logical_device
                 .heap_allocator
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .ensure_primary_capacity(min_capacity);
         }
     }

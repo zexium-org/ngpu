@@ -408,12 +408,10 @@ fn build_submit_signal_infos(
         let owner_sem = scope
             .view
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&owner)
             .context("invalid device owner context")?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_semaphore;
         infos.push(
             vk::SemaphoreSubmitInfo::default()
@@ -545,9 +543,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             &mut raw,
             vk::QueryResultFlags::WAIT | vk::QueryResultFlags::TYPE_64,
         ) {
-            unsafe {
-                device.destroy_query_pool(profile.pool, None);
-            }
+            device.destroy_query_pool(profile.pool, None);
             return Err(anyhow::anyhow!("get_query_pool_results: {:?}", e));
         }
 
@@ -782,8 +778,7 @@ pub(super) fn submit_with_scope(
             {
                 scope
                     .sc
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .texture_staging_pool
                     .reclaim(completed_timeline);
             }
@@ -1211,8 +1206,7 @@ pub(super) fn submit_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.dispatch_indirect");
                     let vk_buf = buffers
-                        .read()
-                        .unwrap()
+                        .read_unpoisoned()
                         .entries
                         .get(buffer)
                         .context("DispatchIndirect: invalid buffer handle")?
@@ -1674,8 +1668,7 @@ pub(super) fn submit_with_scope(
     let used_slots =
         collect_slot_keys_from_gpu_commands(&commands, view.compute_pipelines, view.rt_pipelines, view.buffers);
     ld.descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots);
 
     let (queue, queue_lock) = context_queue_target(scope);
@@ -1808,8 +1801,7 @@ pub(super) fn submit_graph_with_scope(
             {
                 scope
                     .sc
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .texture_staging_pool
                     .reclaim(completed_timeline);
             }
@@ -2204,8 +2196,7 @@ pub(super) fn submit_graph_with_scope(
                 } => {
                     let _tz = tracy_zone!("vk.dispatch_indirect");
                     let vk_buf = buffers
-                        .read()
-                        .unwrap()
+                        .read_unpoisoned()
                         .entries
                         .get(buffer)
                         .context("DispatchIndirect: invalid buffer handle")?
@@ -2775,8 +2766,7 @@ pub(super) fn submit_graph_with_scope(
     };
     submit_device
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots.iter().copied());
     let signal_infos = build_submit_signal_infos(scope, route_device, signal_value)?;
     let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;

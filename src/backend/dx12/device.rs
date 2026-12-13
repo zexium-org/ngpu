@@ -4,6 +4,7 @@ use super::pso_cache;
 use super::types::{self, DxgiAdapterInfo, LogicalDevice};
 use super::{DeviceHandle, Dx12State, utils};
 use crate::backend::{AdapterInfo, BackendType};
+use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use windows::Win32::Graphics::{Direct3D::*, Direct3D12::*, Dxgi::*};
@@ -491,8 +492,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     let ld = state.devices.get(&handle).unwrap();
     state
         .context_fences
-        .write()
-        .unwrap()
+        .write_unpoisoned()
         .insert(owner_id, (handle, ld.fence.clone(), device_last_submitted_seq));
     state.device_owner_handles.insert(handle, owner_id);
 

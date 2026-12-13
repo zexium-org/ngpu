@@ -784,8 +784,7 @@ pub(super) fn acquire(
 
             if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
                 sc_arc
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .signal_queue
                     .push(crate::signal::Signal::SwapchainAcquired { image_index });
             }
@@ -1428,8 +1427,7 @@ fn register_surface_texture(
     let is_storage_image = true;
     let bindless_index = logical_device
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .register_texture(handle, is_storage_image);
 
@@ -1500,8 +1498,7 @@ fn unregister_swapchain_texture_with_device(
     if let Some(tex_state) = textures.write_unpoisoned().entries.remove(&tex_handle) {
         logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .reclaim_texture_slots(tex_handle);
         unsafe {
             logical_device.device.destroy_image_view(tex_state.view, None);

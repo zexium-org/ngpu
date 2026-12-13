@@ -11,7 +11,7 @@ use super::types::{
     SharedSubmissionContext, SharedTextureTable,
 };
 use super::{ContextHandle, DeviceHandle, GpuCommand, GraphCommand, SubmitSync};
-use crate::sync::MutexExt;
+use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;
@@ -122,12 +122,10 @@ pub(crate) fn record_state_from_backend<'a>(
     let frame_table = Arc::clone(
         &state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .frame_table,
     );
     Ok(Dx12RecordState {
@@ -206,8 +204,7 @@ impl Dx12SubmitSession {
         let sc = Arc::clone(
             state
                 .contexts
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .get(&ctx)
                 .with_context(|| format!("Invalid context handle {ctx}"))?,
         );
@@ -229,8 +226,7 @@ impl Dx12SubmitSession {
         let device_owner_handle = state.device_owner_handles.get(&device_handle).copied();
         let ctx_fence = state
             .context_fences
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?
             .1

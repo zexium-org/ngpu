@@ -267,8 +267,7 @@ fn patch_buffer_views_after_parent_resize(state: &mut Dx12State, parent_handle: 
 
     let view_handles: Vec<BufferHandle> = state
         .buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .iter()
         .filter(|(_, b)| b.is_view && b.parent_for_view == Some(parent_handle))
@@ -359,8 +358,7 @@ fn patch_buffer_views_after_parent_resize(state: &mut Dx12State, parent_handle: 
 
         state
             .buffers
-            .write()
-            .unwrap()
+            .write_unpoisoned()
             .entries
             .get_mut(&vh)
             .context("patch_buffer_views: view mut")?
@@ -858,8 +856,7 @@ pub(super) fn create(
 
             let uav_offset = logical_device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .resource_registry
                 .register_buffer_uav(handle);
 
@@ -891,8 +888,7 @@ pub(super) fn create(
 
             let srv_offset = logical_device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .resource_registry
                 .register_buffer_srv(handle);
 
@@ -932,8 +928,7 @@ pub(super) fn create(
         } else {
             let cbv_offset = logical_device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .resource_registry
                 .register_buffer_cbv(handle);
 
@@ -1062,8 +1057,7 @@ pub(super) fn create_reserved_with_capacity(
         let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
         let uav_offset = ld
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_buffer_uav(handle);
         let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -1091,8 +1085,7 @@ pub(super) fn create_reserved_with_capacity(
 
         let srv_offset = ld
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_buffer_srv(handle);
         let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -1180,8 +1173,7 @@ pub(super) fn create_with_capacity(
 pub(super) fn capacity(state: &Dx12State, buffer_handle: BufferHandle) -> u64 {
     state
         .buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .map(|b| b.allocation_size)
@@ -1268,8 +1260,7 @@ pub(super) fn set_logical_size(
         }
         state
             .buffers
-            .write()
-            .unwrap()
+            .write_unpoisoned()
             .entries
             .get_mut(&buffer_handle)
             .unwrap()
@@ -1281,8 +1272,7 @@ pub(super) fn set_logical_size(
     rewrite_root_buffer_descriptors(logical_device, &old.resource, new_logical_size, &old)?;
     state
         .buffers
-        .write()
-        .unwrap()
+        .write_unpoisoned()
         .entries
         .get_mut(&buffer_handle)
         .unwrap()
@@ -1470,8 +1460,7 @@ pub(super) fn create_view(
         } else {
             let uav_offset = logical_device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .resource_registry
                 .register_buffer_uav(handle);
 
@@ -1503,8 +1492,7 @@ pub(super) fn create_view(
 
             let srv_offset = logical_device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .resource_registry
                 .register_buffer_srv(handle);
 
@@ -1645,8 +1633,7 @@ pub(super) fn ensure_upload_buffer(state: &mut Dx12State, buffer_handle: BufferH
     .context("ensure_upload_buffer: create failed")?;
     state
         .buffers
-        .write()
-        .unwrap()
+        .write_unpoisoned()
         .entries
         .get_mut(&buffer_handle)
         .unwrap()
@@ -1745,8 +1732,7 @@ pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: 
 
     let upload_buf = state
         .buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .unwrap()
@@ -1826,8 +1812,7 @@ pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: 
 pub(super) fn size(state: &Dx12State, buffer_handle: BufferHandle) -> u64 {
     state
         .buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .map(|b| b.size)
@@ -1838,8 +1823,7 @@ pub(super) fn size(state: &Dx12State, buffer_handle: BufferHandle) -> u64 {
 pub(super) fn bindless_index(state: &Dx12State, buffer_handle: BufferHandle) -> Option<u32> {
     state
         .buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .and_then(|b| b.bindless_offset)
@@ -1874,8 +1858,7 @@ pub(super) fn bindless_slot_kind_for_index(
 pub(super) fn bindless_srv_index(state: &Dx12State, buffer_handle: BufferHandle) -> Option<u32> {
     state
         .buffers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&buffer_handle)
         .and_then(|b| b.bindless_srv_offset.or(b.bindless_offset))

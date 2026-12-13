@@ -64,8 +64,7 @@ fn allocate_mtl_storage_buffer(
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
         if let Some(buf) = logical_device
             .heap_allocator
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .allocate(allocation_size, options)
         {
             debug_assert_not_managed(&buf);
@@ -85,8 +84,7 @@ fn allocate_mtl_storage_buffer(
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
         if let Some(buf) = logical_device
             .heap_allocator
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .allocate(allocation_size, options)
         {
             debug_assert_not_managed(&buf);
@@ -421,8 +419,7 @@ pub(super) fn create_view(
 
     let arg_buffer_index = logical_device
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .register_storage_buffer(handle);
 

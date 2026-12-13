@@ -397,8 +397,7 @@ pub(super) fn acquire(
 
     if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
         sc_arc
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .signal_queue
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
@@ -536,8 +535,7 @@ pub(super) fn finish_present(
     if finish.scratch_layout_updated {
         if let Some(tex) = state
             .textures
-            .write()
-            .unwrap()
+            .write_unpoisoned()
             .entries
             .get_mut(&finish.scratch_texture.expect("scratch texture"))
         {
@@ -554,8 +552,7 @@ pub(super) fn finish_present(
         surf.pending_acquire_count = surf.pending_acquire_count.saturating_sub(1);
         if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
             sc_arc
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .signal_queue
                 .push(crate::signal::Signal::SwapchainReturned { image_index });
         }

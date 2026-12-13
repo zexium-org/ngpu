@@ -159,8 +159,7 @@ fn apply_cpu_epoch_waits(state: &MetalState, sync: Option<&SubmitSync>) -> Resul
             .contexts
             .get(&epoch.context)
             .with_context(|| format!("cross-submit cpu wait: unknown producer context {:?}", epoch.context))?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_waiter
             .clone();
         if !waiter.wait_until(epoch.value, std::time::Duration::from_secs(120)) {
@@ -199,8 +198,7 @@ fn resolve_host_sidecar(
             .contexts
             .get(&epoch.context)
             .with_context(|| format!("host-observed wait: unknown producer context {:?}", epoch.context))?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_waiter
             .clone();
         host_observed.push((waiter, epoch.value));
@@ -258,8 +256,7 @@ fn encode_wait_for_epochs(
             .contexts
             .get(&epoch.context)
             .with_context(|| format!("cross-submit wait: unknown producer context {:?}", epoch.context))?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_event
             .clone();
         command_buffer.encode_wait_for_event(producer_event.as_ref(), epoch.value);
@@ -475,13 +472,11 @@ pub(super) fn begin_compute_encoder<'a>(
     };
     logical_device
         .heap_allocator
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .use_heaps_for_compute(encoder);
     logical_device
         .texture_heap
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .use_heaps_for_compute(encoder);
 
     unsafe {
@@ -1391,8 +1386,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                     .get(&ctx)
                     .context("stage_uploads: invalid context handle")?;
                 let entry = sc_arc
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .texture_staging_pool
                     .acquire(&device_mtl, data.len() as u64)?;
                 unsafe {
@@ -1427,8 +1421,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                     .get(&ctx)
                     .context("stage_uploads: invalid context handle")?;
                 let entry = sc_arc
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .texture_staging_pool
                     .acquire(&device_mtl, flat_len as u64)?;
                 unsafe {
@@ -1570,8 +1563,7 @@ fn submit_inner(
     let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
     let used_slots = collect_metal_slots_from_gpu_commands(state, commands);
     ld.descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots);
     let host_sidecar = resolve_host_sidecar(state, sync)?;
     super::pending_submit::enqueue_metal_commit(
@@ -1822,8 +1814,7 @@ fn submit_graph_inner(
     let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
     let used_slots = graph_slot_set(state, commands);
     ld.descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots.iter().copied());
     let host_sidecar = resolve_host_sidecar(state, sync)?;
     super::pending_submit::enqueue_metal_commit(

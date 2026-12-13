@@ -40,8 +40,7 @@ pub(crate) struct ContextFrameTable {
 /// Reserve user bindless slots once per device (low protocol slots stay unused).
 pub(crate) fn reserve_device_bindless_slots(ld: &LogicalDevice) {
     ld.descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .ensure_cbv_start(FRAME_TABLE_USER_SLOT_BASE);
 }
@@ -77,16 +76,14 @@ pub(crate) fn init_context(
 
     state
         .buffers
-        .write()
-        .unwrap()
+        .write_unpoisoned()
         .entries
         .get_mut(&selector)
         .unwrap()
         .element_stride = Some(4);
     state
         .buffers
-        .write()
-        .unwrap()
+        .write_unpoisoned()
         .entries
         .get_mut(&device_table)
         .unwrap()
@@ -314,8 +311,7 @@ fn create_scattered_u32_buffer_registered(
     let handle = state.buffers.write_unpoisoned().alloc_handle();
     let bindless_slot = ld
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .register_buffer_uav(handle);
     state.buffers.write_unpoisoned().entries.insert(
@@ -686,8 +682,7 @@ pub(crate) fn prepare_render_commands(
             |h| {
                 record
                     .pipelines
-                    .read()
-                    .unwrap()
+                    .read_unpoisoned()
                     .entries
                     .get(&h)
                     .map(|p| (p.binding_element_strides.clone(), p.shader_debug_name.clone()))
@@ -695,8 +690,7 @@ pub(crate) fn prepare_render_commands(
             |h| {
                 record
                     .buffers
-                    .read()
-                    .unwrap()
+                    .read_unpoisoned()
                     .entries
                     .get(&h)
                     .and_then(|b| b.element_stride)
@@ -714,8 +708,7 @@ pub(crate) fn prepare_render_commands(
                     .map(|h| {
                         record
                             .buffers
-                            .read()
-                            .unwrap()
+                            .read_unpoisoned()
                             .entries
                             .get(h)
                             .and_then(|b| b.bindless_offset)

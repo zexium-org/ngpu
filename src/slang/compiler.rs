@@ -942,7 +942,7 @@ impl SlangCompiler {
         // 116) while GPU structured buffers and host `repr(C)` use 4-byte cells.
         if matches!(
             category,
-            Some(ResourceCategory::Scattered) | Some(ResourceCategory::StorageImage) | None
+            Some(ResourceCategory::Scattered | ResourceCategory::StorageImage) | None
         ) && let Some(ty) = self.reflect_type_ptr(request, type_name)
             && let Some((size, true)) = self.type_natural_storage_stride(ty)
         {

@@ -10,7 +10,7 @@ use super::types::{
     SharedSubmissionContext, SharedTextureTable, VulkanState,
 };
 use super::{ContextHandle, DeviceHandle, GpuCommand, GraphCommand, SubmitSync};
-use crate::sync::MutexExt;
+use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;
@@ -104,8 +104,7 @@ impl VulkanSubmitSession {
         let sc = Arc::clone(
             state
                 .contexts
-                .read()
-                .unwrap()
+                .read_unpoisoned()
                 .get(&ctx)
                 .with_context(|| format!("Invalid context handle {ctx}"))?,
         );
@@ -175,8 +174,7 @@ pub fn scope_from_state(state: &VulkanState, ctx: ContextHandle) -> Result<Vulka
     let sc = Arc::clone(
         state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?,
     );

@@ -35,8 +35,7 @@ fn target_completed_value(state: &VulkanState, device: DeviceHandle, target: Tim
     match target {
         TimelineWaitTarget::Context(ctx) => state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .map(|sc_arc| {
                 let sem = sc_arc.lock_unpoisoned().timeline_semaphore;
@@ -57,8 +56,7 @@ fn resolve_timeline_wait_semaphore(
     match target {
         TimelineWaitTarget::Context(ctx) => state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&ctx)
             .map(|sc_arc| sc_arc.lock_unpoisoned().timeline_semaphore),
         TimelineWaitTarget::DeviceOwner => owner_timeline_semaphore(state, device),
@@ -92,8 +90,7 @@ pub(super) fn advance_timeline_retired(state: &VulkanState, device: DeviceHandle
     if retired > ld.timeline_retired.load(Ordering::Relaxed) {
         ld.timeline_retired.store(retired, Ordering::Relaxed);
         ld.timeline_wait_targets
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .retain(|value, _| *value > retired);
     }
     retired.max(floor)
@@ -109,8 +106,7 @@ pub(super) fn create(state: &mut VulkanState, device: DeviceHandle) -> Result<Co
 
     let queue_index = ld
         .free_compute_queue_indices
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .pop_front()
         .context("Vulkan per-context compute queue pool exhausted — destroy a context or create another device")?;
     let queue = ld.compute_queues[queue_index];
@@ -256,14 +252,12 @@ pub(super) fn teardown_submission_context(
     ld.retired_floor.fetch_max(completed, Ordering::Relaxed);
     if sc.is_device_owner {
         ld.timeline_wait_targets
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .retain(|_, target| !matches!(target, TimelineWaitTarget::DeviceOwner));
         ld.timeline_retired.fetch_max(completed, Ordering::Relaxed);
     } else {
         ld.timeline_wait_targets
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .retain(|_, target| !matches!(target, TimelineWaitTarget::Context(c) if *c == ctx));
         ld.timeline_retired.fetch_max(completed, Ordering::Relaxed);
     }
@@ -338,11 +332,9 @@ pub(super) fn owner_timeline_semaphore(state: &VulkanState, device: DeviceHandle
     Some(
         state
             .contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(owner)?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_semaphore,
     )
 }
@@ -429,20 +421,17 @@ fn lookup_timeline_wait_target(ld: &super::types::LogicalDevice, seq: u64) -> Op
 pub(super) fn context_device(state: &VulkanState, ctx: ContextHandle) -> DeviceHandle {
     state
         .contexts
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .get(&ctx)
         .expect("invalid context handle")
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .device
 }
 
 fn contexts_on_device(state: &VulkanState, device: DeviceHandle) -> Vec<ContextHandle> {
     state
         .contexts
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .iter()
         .filter_map(|(&h, sc_arc)| {
             let sc = sc_arc.lock_unpoisoned();

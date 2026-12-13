@@ -20,12 +20,10 @@ pub(super) fn resolve_cross_submit_waits(
     let mut waits = Vec::with_capacity(s.waits.len());
     for epoch in &s.waits {
         let sem = contexts
-            .read()
-            .unwrap()
+            .read_unpoisoned()
             .get(&epoch.context)
             .with_context(|| format!("cross-submit wait: invalid producer context {:?}", epoch.context))?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .timeline_semaphore;
         waits.push((sem, epoch.value));
     }
@@ -45,12 +43,10 @@ fn resolve_epoch_host_wait(
     kind: &str,
 ) -> Result<HostWait> {
     let sem = contexts
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .get(&epoch.context)
         .with_context(|| format!("{kind}: invalid context {:?}", epoch.context))?
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .timeline_semaphore;
     Ok(HostWait {
         semaphore: sem,

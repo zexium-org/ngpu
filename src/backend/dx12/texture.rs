@@ -203,8 +203,7 @@ pub(super) fn create(
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
     let srv_offset = logical_device
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .register_texture(handle);
 
@@ -236,8 +235,7 @@ pub(super) fn create(
     let bindless_offset = if is_storage {
         let uav_offset = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_texture_uav(handle);
         let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -269,8 +267,7 @@ pub(super) fn create(
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
         let srv2_offset = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_texture_srv(handle);
         let srv2_cpu_handle = unsafe {
@@ -1014,8 +1011,7 @@ pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
 pub(super) fn bindless_index(state: &Dx12State, texture_handle: TextureHandle) -> Option<u32> {
     state
         .textures
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&texture_handle)
         .and_then(|t| t.bindless_offset)
@@ -1025,8 +1021,7 @@ pub(super) fn bindless_index(state: &Dx12State, texture_handle: TextureHandle) -
 pub(super) fn bindless_sampled_index(state: &Dx12State, texture_handle: TextureHandle) -> Option<u32> {
     state
         .textures
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&texture_handle)
         .and_then(|t| t.sampled_bindless_offset)

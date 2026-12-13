@@ -132,8 +132,7 @@ pub(super) fn create(
         let logical_device = devices.get(&device_handle).unwrap();
         let index = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_texture(handle, is_storage_image);
 
@@ -188,8 +187,7 @@ pub(super) fn create(
         let logical_device = devices.get(&device_handle).unwrap();
         let index = logical_device
             .descriptors
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .resource_registry
             .register_texture(handle, false);
 
@@ -803,8 +801,7 @@ pub(super) fn destroy(
         if texture.transient_heap_suballoc {
             logical_device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .reclaim_texture_slots(texture_handle);
             unsafe {
                 logical_device.device.destroy_image_view(texture.view, None);
@@ -1150,8 +1147,7 @@ pub(super) fn record_compute_texture_upload(
 /// Get the bindless descriptor index for a texture, if any.
 pub(super) fn bindless_index(textures: &SharedTextureTable, texture_handle: TextureHandle) -> Option<u32> {
     textures
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&texture_handle)
         .and_then(|t| t.bindless_index)
@@ -1160,8 +1156,7 @@ pub(super) fn bindless_index(textures: &SharedTextureTable, texture_handle: Text
 /// For `TextureKind::DirectInterpolated` textures, return the sampled-texture (SRV) slot.
 pub(super) fn bindless_sampled_index(textures: &SharedTextureTable, texture_handle: TextureHandle) -> Option<u32> {
     textures
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&texture_handle)
         .and_then(|t| t.sampled_bindless_index)

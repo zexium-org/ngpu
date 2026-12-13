@@ -119,13 +119,11 @@ pub(super) fn declare_pass_resources(
     } else {
         logical_device
             .heap_allocator
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .use_heaps_for_render(encoder, render_stages);
         logical_device
             .texture_heap
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .use_heaps_for_render(encoder, render_stages);
         for buf_state in buffers.values() {
             if buf_state.device_handle == device_handle {

@@ -14,7 +14,7 @@ use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
-use crate::sync::MutexExt;
+use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::{SmallContextMap, TimelineValue};
 use crate::types::{DepthFormat, TextureFormat};
 use ash::vk;
@@ -217,8 +217,7 @@ pub(super) fn snapshot_context_completed_values(
     for_device: super::DeviceHandle,
 ) -> HashMap<super::ContextHandle, u64> {
     contexts
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .iter()
         .filter_map(|(&id, sc_arc)| {
             let sc = sc_arc.lock_unpoisoned();
@@ -1568,8 +1567,7 @@ pub fn destroy_pending_deletion(ld: &LogicalDevice, registry: &mut DescriptorReg
         } => {
             registry.reclaim_buffer_slots(buffer_handle);
             ld.pending_buffer_gpu_releases
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .push(PendingBufferGpuRelease {
                     buffer,
                     memory,

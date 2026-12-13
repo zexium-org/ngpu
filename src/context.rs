@@ -223,8 +223,7 @@ impl Context {
             .device
             .inner
             .backend
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .gpu_progress(self.inner.handle)
     }
 

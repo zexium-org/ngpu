@@ -96,8 +96,7 @@ impl ComputePipeline {
                 let job = device
                     .inner
                     .backend
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .unlocked_compute_prepare(compute_shader.handle);
                 job.map(|job| job()).transpose()?
             }

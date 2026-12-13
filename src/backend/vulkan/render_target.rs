@@ -447,8 +447,7 @@ where
     )?;
 
     let cmd = render_targets
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&target)
         .context("Invalid render target handle")?

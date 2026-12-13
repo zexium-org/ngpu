@@ -92,8 +92,7 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
 
     state
         .context_fences
-        .write()
-        .unwrap()
+        .write_unpoisoned()
         .insert(id, (device, fence.clone(), std::sync::Arc::clone(&last_submitted_seq)));
     state.contexts.write_unpoisoned().insert(
         id,
@@ -133,8 +132,7 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
 fn contexts_on_device(state: &Dx12State, device: DeviceHandle) -> Vec<ContextHandle> {
     let result: Vec<ContextHandle> = state
         .context_fences
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .iter()
         .filter(|(_, (dev, _, _))| *dev == device)
         .map(|(h, _)| *h)
@@ -159,8 +157,7 @@ pub(super) fn destroy_attribution_context(state: &Dx12State, device: DeviceHandl
 pub(super) fn reclamation_barrier_for_context(state: &Dx12State, ctx: ContextHandle) -> u64 {
     state
         .context_fences
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .get(&ctx)
         .map(|(_, _, seq)| seq.load(std::sync::atomic::Ordering::Relaxed))
         .unwrap_or(0)
@@ -176,8 +173,7 @@ pub(super) fn reclamation_requirements_all_contexts(
 ) -> Vec<(ContextHandle, u64)> {
     state
         .context_fences
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .iter()
         .filter(|(_, (dev, _, _))| *dev == device)
         .map(|(h, (_, _, seq))| (*h, seq.load(std::sync::atomic::Ordering::Relaxed)))
@@ -378,11 +374,9 @@ pub(super) fn drain_pending_gpu_profiles_up_to(
 pub(super) fn context_device(state: &Dx12State, ctx: ContextHandle) -> DeviceHandle {
     state
         .contexts
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .get(&ctx)
         .expect("invalid context handle")
-        .lock()
-        .expect("context Mutex poisoned")
+        .lock_unpoisoned()
         .device
 }

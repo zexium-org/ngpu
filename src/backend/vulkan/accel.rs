@@ -218,8 +218,7 @@ pub(super) fn destroy(state: &VulkanState, handle: AccelerationStructureHandle) 
 pub(super) fn bindless_index(state: &VulkanState, handle: AccelerationStructureHandle) -> Option<u32> {
     state
         .accels
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&handle)
         .and_then(|a| a.bindless_index)

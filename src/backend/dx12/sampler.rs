@@ -16,8 +16,7 @@ pub(super) fn create(state: &mut Dx12State, device_handle: DeviceHandle, desc: &
 
     let sampler_offset = logical_device
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .register_sampler(handle);
 
@@ -73,8 +72,7 @@ pub(super) fn destroy(state: &mut Dx12State, sampler_handle: SamplerHandle) {
 pub(super) fn bindless_index(state: &Dx12State, sampler_handle: SamplerHandle) -> Option<u32> {
     state
         .samplers
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&sampler_handle)
         .and_then(|s| s.bindless_offset)

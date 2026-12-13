@@ -266,8 +266,7 @@ pub(super) fn destroy(state: &Dx12State, handle: AccelerationStructureHandle) {
 pub(super) fn bindless_index(state: &Dx12State, handle: AccelerationStructureHandle) -> Option<u32> {
     state
         .accels
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .entries
         .get(&handle)
         .and_then(|a| a.bindless_offset)

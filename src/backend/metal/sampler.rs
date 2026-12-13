@@ -38,8 +38,7 @@ pub(super) fn create(
 
     let index = logical_device
         .descriptors
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .resource_registry
         .register_sampler(handle);
     let encoding_index = ResourceRegistry::sampler_global_index(index);
@@ -94,8 +93,7 @@ pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
         if let Some(device) = state.devices.get(&device_handle) {
             device
                 .descriptors
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .resource_registry
                 .unregister_sampler(sampler_handle);
         }

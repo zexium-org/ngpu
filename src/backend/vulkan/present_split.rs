@@ -30,12 +30,10 @@ pub(super) fn prepare_present_work(
 
     let compute_timeline_sem = state
         .contexts
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .get(&frame.context)
         .context("Invalid context handle")?
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .timeline_semaphore;
 
     let owner_timeline_sem = super::context::owner_timeline_semaphore(state, device_handle)
@@ -136,8 +134,7 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::Pr
         surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_sub(1);
         if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
             sc_arc
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .signal_queue
                 .push(crate::signal::Signal::SwapchainReturned { image_index });
         }
