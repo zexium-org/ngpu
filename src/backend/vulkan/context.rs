@@ -177,7 +177,6 @@ pub(super) fn create(state: &mut VulkanState, device: DeviceHandle) -> Result<Co
             fence_thread,
             command_pool,
             free_cmd_buffers: Vec::new(),
-            retained_compute_cbs: std::collections::HashMap::new(),
             timeline_cmd_buffers: std::collections::HashMap::new(),
             graphics_timeline_cmd_buffers: std::collections::HashMap::new(),
             staging_belt: super::staging::StagingBelt::new(super::staging::DEFAULT_STAGING_CHUNK_SIZE),
@@ -279,18 +278,12 @@ pub(super) fn teardown_submission_context(
         }
     }
 
-    {
-        let mut registry = ld.descriptors.lock().unwrap();
-        for (_, retained) in sc.retained_compute_cbs.drain() {
-            registry.unpin_retained_slots(retained.used_slots);
-        }
-        let profile_completed = if sc.last_submitted_seq > 0 {
-            sc.last_submitted_seq
-        } else {
-            completed
-        };
-        super::pending_submit::vulkan_drain_pending_gpu_profiles_up_to(ld, &mut sc, profile_completed);
-    }
+    let profile_completed = if sc.last_submitted_seq > 0 {
+        sc.last_submitted_seq
+    } else {
+        completed
+    };
+    super::pending_submit::vulkan_drain_pending_gpu_profiles_up_to(ld, &mut sc, profile_completed);
 
     unsafe {
         sc.staging_belt.destroy_all(ld);
@@ -308,18 +301,6 @@ pub(super) fn teardown_submission_context(
         }
         for cb in sc.free_cmd_buffers.drain(..) {
             ld.device.free_command_buffers(command_pool, &[cb]);
-        }
-        let mut rows_to_unpin = Vec::new();
-        for (_, retained) in sc.retained_compute_cbs.drain() {
-            rows_to_unpin.push(retained.frame_table_row);
-            if retained.on_graphics_queue {
-                ld.free_device_cmd_buffers_now(&[retained.command_buffer]);
-            } else {
-                ld.device.free_command_buffers(command_pool, &[retained.command_buffer]);
-            }
-        }
-        for row in rows_to_unpin.into_iter().flatten() {
-            super::frame_table::unpin_row(&sc.frame_table, row);
         }
         ld.device.destroy_command_pool(sc.command_pool, None);
         ld.device.destroy_semaphore(sc.timeline_semaphore, None);

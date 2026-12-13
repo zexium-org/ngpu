@@ -86,16 +86,11 @@ fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[De
 }
 
 fn apply_host_sidecar_before_gpu(
-    prior_wait: Option<&HostWait>,
     other_waits: &[HostWait],
     buffers: &SharedBufferTable,
     deferred_writes: &[DeferredHostWrite],
 ) -> Result<()> {
     let _tz = crate::tracy_zone!("ngpu.dx12.pending_submit.apply_host_sidecar_before_gpu");
-    if let Some(prior) = prior_wait {
-        let _tz = crate::tracy_zone!("dx12.resubmit_retained.prior_wait");
-        prior.wait()?;
-    }
     for wait in other_waits {
         let _tz = crate::tracy_zone!("dx12.host_wait");
         wait.wait()?;
@@ -121,7 +116,7 @@ pub(super) struct Dx12ComputePendingSubmit {
 impl PendingSubmit for Dx12ComputePendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.dx12.compute");
-        apply_host_sidecar_before_gpu(None, &self.host_waits, &self.buffers, &self.deferred_host_writes)?;
+        apply_host_sidecar_before_gpu(&self.host_waits, &self.buffers, &self.deferred_host_writes)?;
         {
             let _tz = crate::tracy_zone!("dx12.submit_worker.pre_reset_slots.before");
             let mut sc = self.sc.lock().unwrap();
@@ -142,58 +137,6 @@ impl PendingSubmit for Dx12ComputePendingSubmit {
             super::compute::finish_compute_slot_submit(&self.logical_device, &mut sc, &self.ctx_fence, self.slot_idx)?;
         }
         Ok(())
-    }
-}
-
-pub(super) struct Dx12RetainedResubmitPending {
-    logical_device: SharedLogicalDevice,
-    queue: ID3D12CommandQueue,
-    queue_lock: Arc<std::sync::Mutex<()>>,
-    ctx_fence: ID3D12Fence,
-    command_lists: Vec<Option<ID3D12CommandList>>,
-    queue_waits: Vec<(ID3D12Fence, u64)>,
-    /// Retire the previous Execute of this closed list (slot timeline only).
-    prior_wait: Option<HostWait>,
-    /// Sidecar only: reuse epochs before deferred host writes. Not WAR `cpu_waits`.
-    host_observed_waits: Vec<HostWait>,
-    deferred_host_writes: Vec<DeferredHostWrite>,
-    buffers: SharedBufferTable,
-    fence_value: TimelineValue,
-}
-
-impl PendingSubmit for Dx12RetainedResubmitPending {
-    fn execute(self: Box<Self>) -> Result<()> {
-        let _tz = crate::tracy_zone!("ngpu.submit_worker.dx12.retained_resubmit");
-        apply_host_sidecar_before_gpu(
-            self.prior_wait.as_ref(),
-            &self.host_observed_waits,
-            &self.buffers,
-            &self.deferred_host_writes,
-        )?;
-        {
-            let ctx_completed = unsafe { self.ctx_fence.GetCompletedValue() };
-            let device_completed = unsafe { self.logical_device.fence.GetCompletedValue() };
-            if ctx_completed == u64::MAX || device_completed == u64::MAX {
-                let completed = ctx_completed.max(device_completed);
-                super::diagnostic::first_touch_device_removed(
-                    &self.logical_device.device,
-                    &self.logical_device.device_removed,
-                    "dx12::Dx12RetainedResubmitPending::execute",
-                    self.fence_value,
-                    completed,
-                );
-                anyhow::bail!("GPU device removed before retained resubmit tv={}", self.fence_value);
-            }
-        }
-        super::utils::execute_preallocated_context_submit(
-            &self.logical_device,
-            &self.queue,
-            &self.queue_lock,
-            &self.ctx_fence,
-            &self.command_lists,
-            &self.queue_waits,
-            self.fence_value,
-        )
     }
 }
 
@@ -227,41 +170,6 @@ pub(super) fn enqueue_compute_submit(
             command_lists,
             queue_waits,
             host_waits,
-            deferred_host_writes,
-            buffers: Arc::clone(buffers),
-            fence_value,
-        }),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn enqueue_retained_resubmit(
-    logical_device: &SharedLogicalDevice,
-    context_fences: &Arc<RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
-    buffers: &SharedBufferTable,
-    queue: ID3D12CommandQueue,
-    queue_lock: Arc<std::sync::Mutex<()>>,
-    ctx_fence: ID3D12Fence,
-    command_lists: Vec<Option<ID3D12CommandList>>,
-    sync: Option<&SubmitSync>,
-    prior_wait: Option<HostWait>,
-    fence_value: TimelineValue,
-) -> Result<()> {
-    logical_device.submission_worker.check_error()?;
-    let queue_waits = resolve_queue_waits(logical_device, context_fences, sync)?;
-    let host_observed_waits = resolve_host_observed_waits(context_fences, sync)?;
-    let deferred_host_writes = sync.map(|s| s.deferred_host_writes.clone()).unwrap_or_default();
-    logical_device.submission_worker.enqueue(
-        fence_value,
-        Box::new(Dx12RetainedResubmitPending {
-            logical_device: Arc::clone(logical_device),
-            queue,
-            queue_lock,
-            ctx_fence,
-            command_lists,
-            queue_waits,
-            prior_wait,
-            host_observed_waits,
             deferred_host_writes,
             buffers: Arc::clone(buffers),
             fence_value,

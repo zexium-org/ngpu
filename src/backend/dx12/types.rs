@@ -439,100 +439,6 @@ mod registry_tests {
         drain_pending(&retired, &mut reg, &mut pending);
         assert_eq!(reg.cbv_srv_uav.free_count(), 1);
     }
-
-    /// Retained-graph pin blocks slot free even when GPU requirements are met.
-    #[test]
-    fn retained_pin_blocks_slot_free_until_unpin() {
-        let mut dr = DescriptorRegistry::new();
-        let handle = 3u64 as BufferHandle;
-        let slot = dr.resource_registry.register_buffer_uav(handle);
-        let deferred = DeferredSlot::CbvSrvUav(slot);
-
-        dr.pin_retained_slots([deferred]);
-        dr.queue_slot_reclamation(deferred);
-        dr.resource_registry.extract_buffer_slots(handle);
-
-        let fences: HashMap<ContextHandle, ContextFenceEntry> = HashMap::new();
-        dr.drain_ready_slot_reclamations(&fences);
-        assert_eq!(
-            dr.resource_registry.cbv_srv_uav.free_count(),
-            0,
-            "pinned slot must not free"
-        );
-        assert_eq!(dr.retained_user_count(deferred), 1);
-
-        dr.unpin_retained_slots([deferred]);
-        dr.drain_ready_slot_reclamations(&fences);
-        assert_eq!(
-            dr.resource_registry.cbv_srv_uav.free_count(),
-            1,
-            "unpin then drain frees"
-        );
-    }
-
-    /// Two retained graphs sharing a slot require two unpins.
-    #[test]
-    fn retained_pin_shared_slot_needs_two_unpins() {
-        let mut dr = DescriptorRegistry::new();
-        let slot = dr.resource_registry.register_buffer_uav(4);
-        let deferred = DeferredSlot::CbvSrvUav(slot);
-
-        dr.pin_retained_slots([deferred]);
-        dr.pin_retained_slots([deferred]);
-        dr.queue_slot_reclamation(deferred);
-        dr.resource_registry.buffer_offsets.remove(&4);
-
-        let fences: HashMap<ContextHandle, ContextFenceEntry> = HashMap::new();
-        dr.drain_ready_slot_reclamations(&fences);
-        assert_eq!(dr.resource_registry.cbv_srv_uav.free_count(), 0);
-
-        dr.unpin_retained_slots([deferred]);
-        dr.drain_ready_slot_reclamations(&fences);
-        assert_eq!(dr.resource_registry.cbv_srv_uav.free_count(), 0, "one pin remains");
-
-        dr.unpin_retained_slots([deferred]);
-        dr.drain_ready_slot_reclamations(&fences);
-        assert_eq!(dr.resource_registry.cbv_srv_uav.free_count(), 1);
-    }
-
-    /// Replacing a retained graph: unpin old-only slots, new slots stay pinned.
-    #[test]
-    fn retained_pin_replace_frees_old_only_slots() {
-        let mut dr = DescriptorRegistry::new();
-        let slot_old = dr.resource_registry.register_buffer_uav(5);
-        let slot_new = dr.resource_registry.register_buffer_uav(6);
-        let old_deferred = DeferredSlot::CbvSrvUav(slot_old);
-        let new_deferred = DeferredSlot::CbvSrvUav(slot_new);
-
-        dr.pin_retained_slots([old_deferred]);
-        dr.pin_retained_slots([new_deferred]);
-        dr.unpin_retained_slots([old_deferred]);
-
-        dr.queue_slot_reclamation(old_deferred);
-        dr.queue_slot_reclamation(new_deferred);
-        dr.resource_registry.buffer_offsets.remove(&5);
-        dr.resource_registry.buffer_offsets.remove(&6);
-
-        let fences: HashMap<ContextHandle, ContextFenceEntry> = HashMap::new();
-        dr.drain_ready_slot_reclamations(&fences);
-        assert_eq!(dr.resource_registry.cbv_srv_uav.free_count(), 1, "old slot freed");
-        assert_eq!(dr.retained_user_count(new_deferred), 1);
-        assert_eq!(dr.retained_user_count(old_deferred), 0);
-    }
-
-    /// Retained-graph pin blocks physical GPU release readiness (same gate as slot reclaim).
-    #[test]
-    fn retained_pin_blocks_gpu_release_readiness() {
-        let mut dr = DescriptorRegistry::new();
-        let slot = dr.resource_registry.register_buffer_uav(7);
-        let deferred = DeferredSlot::CbvSrvUav(slot);
-
-        dr.pin_retained_slots([deferred]);
-        assert!(!dr.retained_pins_clear(&[deferred]));
-
-        dr.unpin_retained_slots([deferred]);
-        assert!(dr.retained_pins_clear(&[deferred]));
-    }
 }
 
 /// Information about a physical DXGI adapter.
@@ -566,9 +472,6 @@ pub(crate) struct ComputeAllocatorSlot {
     pub fence_value: u64,
     /// Reusable command list (created on first use, then reset with allocator).
     pub command_list: Option<Direct3D12::ID3D12GraphicsCommandList>,
-    /// When `true`, this slot holds a retained command list that must not be reset
-    /// until the caller explicitly releases it via `evict_retained`.
-    pub retained: bool,
     /// Allocator and command list were reset on the submission worker and are ready to record.
     pub pre_reset: bool,
     /// Render thread holds this slot open for recording until the matching submit executes.
@@ -588,8 +491,7 @@ pub(crate) struct Dx12SubmissionContext {
     pub command_queue: Direct3D12::ID3D12CommandQueue,
     /// Serializes `Wait`/`ExecuteCommandLists`/`Signal` on [`Self::command_queue`] — the queue
     /// is externally synchronized in D3D12 and this context's queue may still be submitted to
-    /// from multiple threads concurrently (e.g. several worker threads resubmitting different
-    /// retained graphs on the same context). Scoped per-context (unlike the old device-global
+    /// from multiple threads concurrently. Scoped per-context (unlike the old device-global
     /// `LogicalDevice::queue_lock`) so contention here never involves other contexts.
     pub queue_lock: Arc<Mutex<()>>,
     /// Last device-global seq value submitted on this context.
@@ -601,8 +503,6 @@ pub(crate) struct Dx12SubmissionContext {
     pub compute_allocator_pool: Vec<ComputeAllocatorSlot>,
     /// Round-robin start index for compute allocator pool reuse.
     pub allocator_recycle_hint: usize,
-    /// Retained command lists keyed by scheme fingerprint for zero-recording-cost re-submission.
-    pub retained_graphs: HashMap<u64, RetainedGraph>,
     /// Upload belt for `GpuCommand::WriteBuffer` on this context.
     pub staging_belt: super::staging::StagingBelt,
     /// Pool that recycles texture-upload staging buffers across frames on this context.
@@ -617,45 +517,6 @@ pub(crate) struct Dx12SubmissionContext {
     pub frame_table: SharedContextFrameTable,
     /// GPU profile readbacks deferred until the context timeline retires each submit TV.
     pub pending_gpu_profiles: Vec<(u64, super::compute::Dx12GpuProfileResources)>,
-}
-
-/// A retained (closed but not reset) command list available for re-execution.
-///
-/// DX12 allows re-executing a closed command list via `ExecuteCommandLists`
-/// without calling `Reset`, as long as the backing allocator is not reset first.
-/// This enables zero-recording-cost re-submission for static scenes — the DX12
-/// realization of a clean retained-list resubmit.
-///
-/// # Not DX12 Work Graphs
-///
-/// Despite the name, this is **not** a D3D12 Work Graph (`DispatchGraph` /
-/// `ID3D12WorkGraph*`). Correspondence for readers of both models:
-///
-/// | Mechanism | Role here |
-/// |---|---|
-/// | **Retained CL** (this type) | Host-recorded DAG replay — closest to CUDA Graph capture/launch. Cuts CPU record cost when the scheme is clean. |
-/// | **`ExecuteIndirect`** | GPU fills dispatch (or batched-direct) args under a fixed PSO — used for `DispatchDim::Indirect` / same-pipeline batches. Does **not** choose child nodes or switch shaders. |
-/// | **DX12 Work Graphs** | GPU emits records to child nodes; hardware schedules producer→consumer fan-out across PSOs. Unused by Ngpu today. |
-///
-/// A scheme (dispatches + precedences) could in principle lower onto Work
-/// Graphs as a future backend transformation; the current path is command-list
-/// retention + barriers (+ optional `ExecuteIndirect` for grid size only).
-pub(crate) struct RetainedGraph {
-    /// The closed (but not reset) command list.  Cloned from the pool slot so both
-    /// the pool and this struct hold a reference-counted pointer to the same COM object.
-    pub command_list: Direct3D12::ID3D12GraphicsCommandList,
-    /// Index into the backing allocator pool — [`Dx12SubmissionContext::compute_allocator_pool`]
-    /// when [`Self::on_device_queue`] is false, else [`LogicalDevice::device_direct_pool`].
-    pub slot_idx: usize,
-    /// When true, the list was recorded for the device DIRECT queue and must be
-    /// re-executed there (not on the context COMPUTE queue).
-    pub on_device_queue: bool,
-    /// Bindless heap indices baked into this command list (for slot retirement on resubmit).
-    pub used_slots: Arc<[DeferredSlot]>,
-    /// Snapshot of staging at record time (prologue copy offsets are baked into the CB).
-    pub frame_table_staging: Option<std::sync::Arc<[u32]>>,
-    /// Row index baked into this CB's prologue copies; pinned until evict.
-    pub frame_table_row: Option<u32>,
 }
 
 /// Resource pending deferred deletion.
@@ -721,9 +582,6 @@ pub(crate) struct PendingSlotReclamation {
 /// GPU buffer resources held until bindless slot requirements retire.
 pub(crate) struct PendingBufferGpuRelease {
     pub requirements: Vec<(super::ContextHandle, u64)>,
-    /// Bindless slots reclaimed from the destroyed buffer; physical free waits until
-    /// retained-graph pins on these slots drop to zero.
-    pub retained_slots: Vec<DeferredSlot>,
     pub resource: Direct3D12::ID3D12Resource,
     pub upload_buffer: Option<Direct3D12::ID3D12Resource>,
     pub coherent_readback: Option<Direct3D12::ID3D12Resource>,
@@ -747,7 +605,7 @@ fn slot_requirements_met(
 }
 
 /// Runtime-global deletions with no recorded cross-context bindless requirements may still be
-/// referenced by retained command lists on other live contexts. Only drain those once every
+/// referenced by command lists on other live contexts. Only drain those once every
 /// context fence is gone (teardown / last-context destroy).
 fn device_deletion_requirements_met(
     requirements: &[(super::ContextHandle, u64)],
@@ -847,8 +705,6 @@ pub(crate) struct DescriptorRegistry {
     pub slot_last_seen: FxHashMap<DeferredSlot, SmallContextMap<u64>>,
     /// Slots waiting for referencing contexts to retire before returning to the free list.
     pub pending_slot_reclamations: Vec<PendingSlotReclamation>,
-    /// Retained command lists still baking each bindless slot (incremental refcount).
-    retained_users: HashMap<DeferredSlot, u32>,
 }
 
 impl DescriptorRegistry {
@@ -857,39 +713,7 @@ impl DescriptorRegistry {
             resource_registry: ResourceRegistry::new(),
             slot_last_seen: FxHashMap::default(),
             pending_slot_reclamations: Vec::new(),
-            retained_users: HashMap::new(),
         }
-    }
-
-    /// Increment pin count for each slot baked into a newly retained command list.
-    pub(crate) fn pin_retained_slots(&mut self, slots: impl IntoIterator<Item = DeferredSlot>) {
-        for slot in slots {
-            *self.retained_users.entry(slot).or_insert(0) += 1;
-        }
-    }
-
-    /// Decrement pin count when a retained graph is evicted or a context is destroyed.
-    pub(crate) fn unpin_retained_slots(&mut self, slots: impl IntoIterator<Item = DeferredSlot>) {
-        for slot in slots {
-            if let Some(count) = self.retained_users.get_mut(&slot) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.retained_users.remove(&slot);
-                }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_user_count(&self, slot: DeferredSlot) -> u32 {
-        self.retained_users.get(&slot).copied().unwrap_or(0)
-    }
-
-    /// True when no retained command list still bakes any of `slots`.
-    pub(crate) fn retained_pins_clear(&self, slots: &[DeferredSlot]) -> bool {
-        slots
-            .iter()
-            .all(|slot| self.retained_users.get(slot).copied().unwrap_or(0) == 0)
     }
 
     /// Record that `ctx` submitted `seq` referencing each bindless slot in `slots`.
@@ -916,41 +740,11 @@ impl DescriptorRegistry {
     }
 
     /// Reclaim all descriptor slots for a destroyed buffer handle.
-    ///
-    /// Returns the deferred slots that were reclaimed (for gating physical GPU free).
-    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) -> Vec<DeferredSlot> {
+    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) {
         let slots = self.resource_registry.extract_buffer_slots(handle);
-        let deferred: Vec<DeferredSlot> = slots.iter().map(|&s| DeferredSlot::CbvSrvUav(s)).collect();
         for slot in slots {
             self.queue_slot_reclamation(DeferredSlot::CbvSrvUav(slot));
         }
-        deferred
-    }
-
-    /// Bindless slots currently assigned to `handle` (without reclaiming).
-    pub(crate) fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<DeferredSlot> {
-        let rr = &self.resource_registry;
-        let mut slots = Vec::new();
-        if let Some(&offset) = rr.buffer_offsets.get(&handle) {
-            slots.push(DeferredSlot::CbvSrvUav(offset));
-        }
-        if let Some(&offset) = rr.buffer_srv_offsets.get(&handle) {
-            slots.push(DeferredSlot::CbvSrvUav(offset));
-        }
-        slots
-    }
-
-    /// Bindless slots currently assigned to a texture handle (without reclaiming).
-    pub(crate) fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<DeferredSlot> {
-        let rr = &self.resource_registry;
-        let mut slots = Vec::new();
-        if let Some(&offset) = rr.texture_offsets.get(&handle) {
-            slots.push(DeferredSlot::CbvSrvUav(offset));
-        }
-        if let Some(&offset) = rr.texture_uav_offsets.get(&handle) {
-            slots.push(DeferredSlot::CbvSrvUav(offset));
-        }
-        slots
     }
 
     /// Reclaim all descriptor slots for a destroyed texture handle.
@@ -1009,11 +803,9 @@ impl DescriptorRegistry {
     pub(crate) fn drain_ready_slot_reclamations(&mut self, context_fences: &HashMap<ContextHandle, ContextFenceEntry>) {
         let mut i = 0;
         while i < self.pending_slot_reclamations.len() {
-            let slot = self.pending_slot_reclamations[i].slot;
             let gpu_ready =
                 device_deletion_requirements_met(&self.pending_slot_reclamations[i].requirements, context_fences);
-            let pin_clear = self.retained_users.get(&slot).copied().unwrap_or(0) == 0;
-            if gpu_ready && pin_clear {
+            if gpu_ready {
                 let entry = self.pending_slot_reclamations.swap_remove(i);
                 self.resource_registry.free_deferred_slot(entry.slot);
             } else {
@@ -1122,9 +914,6 @@ pub(crate) struct DeviceDirectSlot {
     pub allocator: Direct3D12::ID3D12CommandAllocator,
     pub command_list: Direct3D12::ID3D12GraphicsCommandList,
     pub fence_value: u64,
-    /// When `true`, this slot holds a retained command list that must not be reset
-    /// until the caller explicitly releases it via `evict_retained`.
-    pub retained: bool,
 }
 
 /// A logical D3D12 device with associated resources.
@@ -1192,8 +981,6 @@ pub(crate) struct LogicalDevice {
     /// Last device-queue submission seq (signals [`Self::fence`]).
     pub device_last_submitted_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Pool for render-partition recording on the device DIRECT queue (compute style).
-    /// Retained render lists pin a slot until `evict_retained` (same contract as the
-    /// per-context compute allocator pool).
     pub device_direct_pool: std::sync::Mutex<Vec<DeviceDirectSlot>>,
     /// Frame table for legacy `render_to_target` (no submission context).
     pub legacy_frame_table: Mutex<Option<SharedContextFrameTable>>,
@@ -1208,8 +995,8 @@ pub(crate) type SharedLogicalDevice = Arc<LogicalDevice>;
 /// before dropping the global backend lock, enabling fine-grained per-context locking.
 pub(crate) type SharedSubmissionContext = Arc<Mutex<Dx12SubmissionContext>>;
 
-/// Live contexts keyed by handle — `Arc<RwLock<>>` so submit sessions can scan/evict retained
-/// graphs without the global backend mutex.
+/// Live contexts keyed by handle — `Arc<RwLock<>>` so submit sessions can scan
+/// contexts without the global backend mutex.
 pub(crate) type SharedContextMap = Arc<std::sync::RwLock<HashMap<super::ContextHandle, SharedSubmissionContext>>>;
 
 /// Per-context frame-table GPU state — cloned into submit sessions at context creation.
@@ -1232,8 +1019,7 @@ impl LogicalDevice {
 
         let ready = {
             let fences = context_fences.read().unwrap();
-            let registry = self.descriptors.lock().unwrap();
-            self.take_ready_buffer_gpu_releases(&fences, &registry)
+            self.take_ready_buffer_gpu_releases(&fences)
         };
         for entry in ready {
             release_buffer_gpu_resources(self, entry);
@@ -1246,15 +1032,12 @@ impl LogicalDevice {
     pub(crate) fn take_ready_buffer_gpu_releases(
         &self,
         context_fences: &HashMap<super::ContextHandle, ContextFenceEntry>,
-        registry: &DescriptorRegistry,
     ) -> Vec<PendingBufferGpuRelease> {
         let mut pending = self.pending_buffer_gpu_releases.lock().unwrap();
         let mut ready = Vec::new();
         let mut i = 0;
         while i < pending.len() {
-            let gpu_ready = device_deletion_requirements_met(&pending[i].requirements, context_fences);
-            let pin_clear = registry.retained_pins_clear(&pending[i].retained_slots);
-            if gpu_ready && pin_clear {
+            if device_deletion_requirements_met(&pending[i].requirements, context_fences) {
                 ready.push(pending.swap_remove(i));
             } else {
                 i += 1;
@@ -1268,10 +1051,7 @@ impl LogicalDevice {
         &self,
         context_fences: &HashMap<super::ContextHandle, ContextFenceEntry>,
     ) {
-        let ready = {
-            let registry = self.descriptors.lock().unwrap();
-            self.take_ready_buffer_gpu_releases(context_fences, &registry)
-        };
+        let ready = self.take_ready_buffer_gpu_releases(context_fences);
         for entry in ready {
             release_buffer_gpu_resources(self, entry);
         }
@@ -1296,7 +1076,6 @@ impl LogicalDevice {
 fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelease) {
     let PendingBufferGpuRelease {
         requirements: _,
-        retained_slots: _,
         resource,
         upload_buffer,
         coherent_readback,
@@ -1343,10 +1122,9 @@ pub(crate) fn destroy_pending_deletion(
             coherent_readback,
             reserved_tiles,
         } => {
-            let retained_slots = registry.reclaim_buffer_slots(buffer_handle);
+            registry.reclaim_buffer_slots(buffer_handle);
             let release = PendingBufferGpuRelease {
                 requirements: queue_requirements,
-                retained_slots,
                 resource,
                 upload_buffer,
                 coherent_readback,
@@ -1593,9 +1371,9 @@ pub(crate) struct TextureState {
     /// [`super::compute::record_gpu_command`] and texture upload/copy helpers) so the
     /// next barrier on this texture knows where to transition from.
     ///
-    /// Concurrent recording does not require a per-context copy of this field. Parcels
-    /// and the record-gate enforce exclusive mutation claims — a scheme that writes a
-    /// texture must fully claim it before recording, and the ledger blocks a second
+    /// Concurrent recording does not require a per-context copy of this field. The
+    /// record-gate enforces exclusive mutation claims — a submission that writes a
+    /// texture must fully claim it before recording, and the gate blocks a second
     /// context from recording against the same resource until the first submit retires.
     /// Disjoint textures therefore update disjoint map entries with no semantic conflict;
     /// two contexts never legitimately race on the same `last_layout`.

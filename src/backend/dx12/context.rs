@@ -65,7 +65,6 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
         allocator: compute_initial_allocator,
         fence_value: 0,
         command_list: None,
-        retained: false,
         pre_reset: false,
         in_recording: false,
     }];
@@ -108,7 +107,6 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
             fence_thread,
             compute_allocator_pool,
             allocator_recycle_hint: 0,
-            retained_graphs: std::collections::HashMap::new(),
             staging_belt: super::staging::StagingBelt::new(super::staging::DEFAULT_STAGING_CHUNK_SIZE),
             texture_staging_pool: super::staging::TextureStagingPool::new(),
             deletion_queue: super::types::DeletionQueue::new(),
@@ -318,25 +316,6 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
         .fetch_max(completed, std::sync::atomic::Ordering::Relaxed);
 
     crate::backend::signal_fence::join_fence_poller(&sc.fence_shutdown, sc.fence_thread.take());
-
-    {
-        let mut registry = ld.descriptors.lock().unwrap();
-        for (_, old) in sc.retained_graphs.drain() {
-            registry.unpin_retained_slots(old.used_slots.iter().copied());
-            if let Some(row) = old.frame_table_row {
-                super::frame_table::unpin_row(&sc.frame_table, row);
-            }
-            if old.on_device_queue {
-                if let Some(slot) = ld.device_direct_pool.lock().unwrap().get_mut(old.slot_idx) {
-                    slot.retained = false;
-                }
-            } else if let Some(slot) = sc.compute_allocator_pool.get_mut(old.slot_idx) {
-                slot.retained = false;
-                slot.pre_reset = false;
-                slot.in_recording = false;
-            }
-        }
-    }
 
     unsafe { sc.staging_belt.destroy_all() };
     unsafe { sc.texture_staging_pool.destroy_all() };

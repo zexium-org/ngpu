@@ -203,14 +203,6 @@ impl crate::backend::ContextSubmitSession for VulkanSubmitSession {
         self.device_owner_handle
     }
 
-    fn retains_present_partitions(&self) -> bool {
-        true
-    }
-
-    fn requires_retained_storage_retirement(&self) -> bool {
-        true
-    }
-
     fn submit_standalone(
         &self,
         ctx: ContextHandle,
@@ -233,47 +225,7 @@ impl crate::backend::ContextSubmitSession for VulkanSubmitSession {
         let scope = self.dispatch_scope(ctx);
         super::debug_utils::combine_validation(
             self.validation_sink.as_ref(),
-            compute::submit_graph_with_scope(&scope, scope.ctx, commands, None, sync),
+            compute::submit_graph_with_scope(&scope, scope.ctx, commands, sync),
         )
-    }
-
-    fn submit_graph_and_retain(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<TimelineValue> {
-        let scope = self.dispatch_scope(ctx);
-        compute::evict_retained_with_scope(&scope, scope.ctx, key);
-        super::debug_utils::combine_validation(
-            self.validation_sink.as_ref(),
-            compute::submit_graph_with_scope(&scope, scope.ctx, commands, Some(key), sync),
-        )
-    }
-
-    fn try_resubmit_retained(
-        &self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<TimelineValue>> {
-        let scope = self.dispatch_scope(ctx);
-        super::debug_utils::combine_validation(
-            self.validation_sink.as_ref(),
-            compute::try_resubmit_retained_with_scope(&scope, scope.ctx, key, sync),
-        )
-    }
-
-    fn evict_retained(&self, ctx: ContextHandle, key: u64) {
-        let scope = self.dispatch_scope(ctx);
-        compute::evict_retained_with_scope(&scope, scope.ctx, key);
-    }
-
-    fn retained_evictions(&self, ctx: ContextHandle) -> u64 {
-        let _ = ctx;
-        self.frame_table
-            .retained_evictions
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }

@@ -37,7 +37,7 @@
 //! slot `(N-1) % 3` — the slots never alias across concurrent frames.
 //!
 //! Rotation alone is not enough when the CPU runs three or more frames ahead
-//! (e.g. replaying a retained scheme costs far less CPU than the GPU frame), so
+//! (e.g. a cheap-to-record frame costs far less CPU than the GPU frame), so
 //! each slot records the present timeline that last used it and `acquire()`
 //! waits for that value to retire before re-encoding the slot.
 
@@ -373,7 +373,7 @@ pub(super) fn acquire(
         if let Some(sc_arc) = state.contexts.get(&ctx) {
             let mut sc = sc_arc.lock().unwrap();
             let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-            super::drain_context_deletion_queue_up_to(ld, &mut sc, ctx_signaled);
+            super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
         }
         let retired = super::context::device_retired(state, device_handle);
         ld.process_deletion_queue_up_to(
@@ -411,11 +411,11 @@ pub(super) fn prepare_present_work(
     surface_state.last_acquired_image_index = None;
 
     let Some(drawable_ptr) = drawable_ptr else {
-        let present_timeline = if let Some(ld) = state.devices.get(&device_handle) {
+        let present_timeline = if state.devices.contains_key(&device_handle) {
             if let Some(sc_arc) = state.contexts.get(&ctx) {
                 let mut sc = sc_arc.lock().unwrap();
                 let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-                super::drain_context_deletion_queue_up_to(ld, &mut sc, ctx_signaled);
+                super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
                 ctx_signaled
             } else {
                 super::context::device_retired(state, device_handle)
@@ -506,7 +506,7 @@ pub(super) fn finish_present(
         if let Some(sc_arc) = state.contexts.get(&ctx) {
             let mut sc = sc_arc.lock().unwrap();
             let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-            super::drain_context_deletion_queue_up_to(ld, &mut sc, ctx_signaled);
+            super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
         }
         let retired = super::context::device_retired(state, device_handle);
         ld.process_deletion_queue_up_to(

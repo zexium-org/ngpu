@@ -397,7 +397,7 @@ impl ComputePartitionSplit {
 /// `NGPU_PARTITION_SPLIT`, when it parses, wins over `requested` and `backend`.
 ///
 /// An unrecognized value is logged once per runtime and ignored. The result is fixed
-/// when the runtime is created: retained partition plans are cached against it.
+/// when the runtime is created: partition plans are cached against it.
 fn resolve_compute_partition_split(
     backend: ComputePartitionSplit,
     requested: Option<ComputePartitionSplit>,

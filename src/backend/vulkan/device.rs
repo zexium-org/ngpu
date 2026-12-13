@@ -822,7 +822,6 @@ fn create_device_owner_context(
             fence_thread: None,
             command_pool,
             free_cmd_buffers: Vec::new(),
-            retained_compute_cbs: std::collections::HashMap::new(),
             timeline_cmd_buffers: std::collections::HashMap::new(),
             graphics_timeline_cmd_buffers: std::collections::HashMap::new(),
             staging_belt: super::staging::StagingBelt::new(super::staging::DEFAULT_STAGING_CHUNK_SIZE),

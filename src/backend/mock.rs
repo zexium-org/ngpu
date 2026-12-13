@@ -70,10 +70,6 @@ pub(crate) struct MockBackend {
     /// When `Some`, the backend knows to suppress its legacy blanket-acquire barrier and
     /// rely on the scoped prologue that was folded into the command list.
     pub recorded_graph_syncs: Vec<bool>,
-    /// Retained command lists keyed by `(ctx, retention_key)`.
-    pub(crate) retained_graphs: HashMap<(ContextHandle, u64), Vec<GraphCommand>>,
-    /// Count of zero-record resubmits served from `retained_graphs`.
-    pub retained_resubmit_count: usize,
     /// Count of `wait_until` calls (for verifying no CPU waits in unified paths)
     pub wait_until_count: usize,
     /// Count of withdraw staging staging buffer allocations
@@ -215,10 +211,10 @@ struct MockSampler {
     bindless_index: u32,
 }
 
-/// Simulated swapchain depth for present-slot retention keys.
+/// Simulated swapchain depth.
 ///
 /// Real backends rotate a fixed `frame_slot` set (`MAX_FRAMES_IN_FLIGHT`); mock
-/// must do the same so present-aware retention can warm variants and resubmit.
+/// must do the same.
 #[cfg(feature = "graphics")]
 const MOCK_SWAPCHAIN_IMAGES: u32 = 2;
 
@@ -285,8 +281,6 @@ impl MockBackend {
             recorded_host_observed_waits: Vec::new(),
             recorded_deferred_host_writes: Vec::new(),
             recorded_graph_syncs: Vec::new(),
-            retained_graphs: HashMap::new(),
-            retained_resubmit_count: 0,
             wait_until_count: 0,
             readback_alloc_count: 0,
             readback_free_count: 0,
@@ -442,7 +436,6 @@ impl MockBackend {
         self.recorded_graph_syncs.clear();
         self.wait_until_count = 0;
         self.buffer_view_create_count = 0;
-        self.retained_resubmit_count = 0;
     }
 
     fn execute_copy_buffer(
@@ -638,7 +631,7 @@ impl crate::backend::GpuBackendSubmitSession for MockBackend {
         _ctx: ContextHandle,
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
     ) -> std::sync::Arc<dyn crate::backend::ContextSubmitSession> {
-        crate::backend::LockedSubmitSession::with_backend_type(backend, self.backend_type())
+        crate::backend::LockedSubmitSession::new(backend)
     }
 }
 
@@ -1028,11 +1021,6 @@ impl GpuBackend for MockBackend {
             row_pitch,
             footprint_offset: 0,
         })
-    }
-
-    fn texture_copy_retention_tag(&self, texture: TextureHandle) -> u64 {
-        let _ = texture;
-        0
     }
 
     fn alloc_texture_readback_staging(
@@ -1766,30 +1754,6 @@ impl GpuBackend for MockBackend {
             last_tv = self.submit_standalone(ctx, &batch, sync)?;
         }
         Ok(last_tv)
-    }
-
-    fn submit_graph_and_retain(
-        &mut self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&super::SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        self.retained_graphs.insert((ctx, key), commands.to_vec());
-        self.submit_graph(ctx, commands, sync)
-    }
-
-    fn try_resubmit_retained(
-        &mut self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&super::SubmitSync>,
-    ) -> Result<Option<crate::timeline::TimelineValue>> {
-        let Some(commands) = self.retained_graphs.get(&(ctx, key)).cloned() else {
-            return Ok(None);
-        };
-        self.retained_resubmit_count += 1;
-        self.submit_graph(ctx, &commands, sync).map(Some)
     }
 
     #[cfg(feature = "graphics")]

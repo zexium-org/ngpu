@@ -39,20 +39,12 @@ pub const FRAME_TABLE_USER_SLOT_BASE: u32 = 2;
 /// `NGPU_FRAME_TABLE_ROW_STRIDE` in `access.slang`. A submission that needs
 /// more indices than this is a record-time error.
 pub const FRAME_TABLE_ROW_STRIDE: u32 = 32768;
-/// In-flight rows for submissions that are not retained. The ring wraps; a
-/// later submit waits until the GPU has finished with the row it is about to
-/// overwrite.
-pub const FRAME_TABLE_TRANSIENT_ROWS: u32 = 8;
-/// Rows owned by retained command buffers. A retained buffer's bindings do not
-/// change, so its prologue keeps reading the same row and must not share the
-/// transient ring (that ring is only 8 deep, and pinning a ring row evicted the
-/// buffer on the next wrap).
-pub const FRAME_TABLE_PERSISTENT_ROWS: u32 = 512;
-/// Transient ring followed by the persistent retained-buffer rows.
-pub const FRAME_TABLE_MAX_ROWS: u32 = FRAME_TABLE_TRANSIENT_ROWS + FRAME_TABLE_PERSISTENT_ROWS;
+/// In-flight rows. The ring wraps; a later submit waits until the GPU has
+/// finished with the row it is about to overwrite.
+pub const FRAME_TABLE_ROWS: u32 = 8;
 
 /// Total `u32` elements in staging and device-local table buffers.
-pub const FRAME_TABLE_TABLE_U32S: usize = FRAME_TABLE_ROW_STRIDE as usize * FRAME_TABLE_MAX_ROWS as usize;
+pub const FRAME_TABLE_TABLE_U32S: usize = FRAME_TABLE_ROW_STRIDE as usize * FRAME_TABLE_ROWS as usize;
 
 /// Byte size of one device-local table buffer.
 #[cfg_attr(
@@ -65,7 +57,7 @@ pub const FRAME_TABLE_TABLE_BYTES: u64 = (FRAME_TABLE_TABLE_U32S * 4) as u64;
     not(any(feature = "vulkan", all(feature = "dx12", target_os = "windows"),)),
     allow(dead_code)
 )]
-pub const FRAME_TABLE_STAGING_SELECTOR_U32S: usize = FRAME_TABLE_MAX_ROWS as usize;
+pub const FRAME_TABLE_STAGING_SELECTOR_U32S: usize = FRAME_TABLE_ROWS as usize;
 /// Total `u32` elements in CPU upload staging (selectors + row payloads).
 #[cfg_attr(
     not(any(feature = "vulkan", all(feature = "dx12", target_os = "windows"),)),
@@ -97,28 +89,6 @@ pub fn staging_selector_byte_offset(row: u32) -> u64 {
 #[inline]
 pub fn staging_row_payload_byte_offset(row: u32) -> u64 {
     (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + row as u64 * FRAME_TABLE_ROW_STRIDE as u64) * 4
-}
-
-/// Persistent row whose last GPU token is the oldest.
-///
-/// `in_use` is the sentinel a submitter stores while it still owns the row on
-/// the CPU. Those rows lose to any row the GPU has already been given.
-#[cfg_attr(
-    not(any(feature = "vulkan", all(feature = "dx12", target_os = "windows"))),
-    allow(dead_code)
-)]
-pub fn least_recent_persistent_row(tokens: &[std::sync::atomic::AtomicU64], in_use: u64) -> u32 {
-    let mut victim = FRAME_TABLE_TRANSIENT_ROWS;
-    let mut oldest = u64::MAX;
-    for row in FRAME_TABLE_TRANSIENT_ROWS..FRAME_TABLE_MAX_ROWS {
-        let tok = tokens[row as usize].load(std::sync::atomic::Ordering::Acquire);
-        let age = if tok == in_use { u64::MAX - 1 } else { tok };
-        if age < oldest {
-            oldest = age;
-            victim = row;
-        }
-    }
-    victim
 }
 
 /// PushLayout `_reserved[0]` carries the dispatch's base offset within its row.
@@ -378,7 +348,7 @@ mod tests {
 
     #[test]
     fn staging_row_payload_offsets_are_non_overlapping() {
-        for row in 0..FRAME_TABLE_MAX_ROWS {
+        for row in 0..FRAME_TABLE_ROWS {
             let sel = staging_selector_byte_offset(row);
             let payload = staging_row_payload_byte_offset(row);
             assert_eq!(sel, row as u64 * 4);

@@ -191,8 +191,6 @@ pub(super) fn destroy(state: &VulkanState, handle: AccelerationStructureHandle) 
     let Some(ld) = state.devices.get(&accel.device_handle) else {
         return;
     };
-    let slots = ld.descriptors.lock().unwrap().accel_slot_keys(handle);
-    super::compute::evict_retained_graphs_using_slots(state, accel.device_handle, &slots);
     let ctx_h = super::context::destroy_attribution_context(state, accel.device_handle);
     let base = super::context::reclamation_requirements(state, accel.device_handle, ctx_h);
     let requirements = {

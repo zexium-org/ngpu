@@ -512,8 +512,6 @@ pub(super) fn new_tracked_heap(device: &MTLDevice, size: u64, storage: mtl::MTLS
 pub(crate) enum PendingDeletion {
     Buffer {
         buffer: MTLBuffer,
-        /// Bindless slots reclaimed at destroy; MTL object drop waits until pins clear.
-        retained_slots: Vec<MetalSlotKey>,
     },
     Texture {
         texture: MTLTexture,
@@ -548,17 +546,8 @@ impl DeletionQueue {
 
     /// Destroy resources whose `barrier` has been signaled by the GPU (`signaled_value >= barrier`).
     /// The variants are dropped here which releases the MTL objects.
-    #[allow(dead_code)]
     pub fn process_up_to(&mut self, signaled: TimelineValue) {
-        self.process_up_to_gated(signaled, |_| true);
-    }
-
-    /// Like [`Self::process_up_to`], but skips entries for which `can_drop` returns false.
-    pub fn process_up_to_gated<F>(&mut self, signaled: TimelineValue, can_drop: F)
-    where
-        F: Fn(&PendingDeletion) -> bool,
-    {
-        drop(self.inner.drain_up_to_filtered(signaled, can_drop));
+        drop(self.inner.drain_up_to(signaled));
     }
 
     pub fn flush_all(&mut self) {
@@ -669,91 +658,11 @@ pub(crate) struct MetalSubmissionContext {
     /// thread are routed here so they reclaim without blocking on any other context.
     /// See issue #190.
     pub deletion_queue: DeletionQueue,
-    /// Retained graph commands keyed by fingerprint, one entry per retained submission.
-    ///
-    /// Metal cannot re-execute a committed command buffer, so each entry stores the
-    /// original `GraphCommand` slice; resubmit re-records from it. The `Arc` makes
-    /// resubmit clones allocation-free. Multiple schemes can share one context without
-    /// evicting each other because each fingerprint is a distinct map key.
-    pub retained_graphs: std::collections::HashMap<u64, MetalRetainedGraph>,
     /// Context-local residency snapshot slot invalidated by `LogicalDevice::residency`.
     pub residency: super::residency::ContextResidencySlot,
 }
 
-/// Pre-resolved command tape for fast pure-compute retained replay on Metal.
-///
-/// Pre-resolves `ComputePipelineState` handles, `MTLBuffer` handles, `PushLayout` blocks
-/// (with persistent frame-table row offset baked when available), coalesces redundant
-/// pipeline switches within a compute encoder, and flattens wave `ResourceBarrier` lists
-/// into a single contiguous Objective-C `MTLResource` pointer array (`barrier_resources`)
-/// so steady-state replay performs zero `HashMap` lookups and zero heap allocations.
-pub(crate) struct MetalCompiledComputeTape {
-    pub residency_snapshot: std::sync::Weak<super::residency::ResidencyLists>,
-    pub row_baked: bool,
-    pub pipelines: Box<[mtl::ComputePipelineState]>,
-    pub buffers: Box<[MTLBuffer]>,
-    pub _textures: Box<[MTLTexture]>,
-    pub barrier_resources: Box<[usize]>,
-    pub ops: Box<[MetalTapeOp]>,
-}
-
-pub(crate) enum MetalTapeOp {
-    SetPipeline {
-        pipeline_idx: u32,
-    },
-    Dispatch {
-        layout: super::super::shared::PushLayout,
-        has_layout: bool,
-        threadgroups: mtl::MTLSize,
-        threads_per_group: mtl::MTLSize,
-    },
-    DispatchIndirect {
-        layout: super::super::shared::PushLayout,
-        has_layout: bool,
-        buffer_idx: u32,
-        offset: u64,
-        threads_per_group: mtl::MTLSize,
-    },
-    ResourceBarrier {
-        start: u32,
-        count: u32,
-    },
-    ClearBuffer {
-        reopen_blit: bool,
-        buffer_idx: u32,
-        offset: u64,
-        size: u64,
-    },
-    CopyBuffer {
-        reopen_blit: bool,
-        src_idx: u32,
-        src_offset: u64,
-        dst_idx: u32,
-        dst_offset: u64,
-        size: u64,
-    },
-}
-
-/// Retained graph IR plus bindless slots baked at record time.
-pub(crate) struct MetalRetainedGraph {
-    pub commands: std::sync::Arc<[super::super::GraphCommand]>,
-    /// Flat compute slice when the graph contains zero render passes and zero
-    /// staging-belt/texture uploads, enabling fast lock-light replay.
-    pub pure_compute: Option<std::sync::Arc<[crate::backend::GpuCommand]>>,
-    /// Pre-resolved flat tape for `pure_compute`, refreshed if `ResidencyLists` changes.
-    pub compiled_tape: Option<std::sync::Arc<MetalCompiledComputeTape>>,
-    /// Cached `FrameTableStaging` payload when `persistent_row` is `None`.
-    pub staging_data: Option<std::sync::Arc<[u32]>>,
-    /// Dedicated persistent row (`8..520`) in the UMA shared frame table, if allocated.
-    pub persistent_row: Option<u32>,
-    /// Each slot `commands` binds, once.
-    pub used_slots: std::sync::Arc<[MetalSlotKey]>,
-    /// Latest device timeline value submitted by this retained graph; flushed into
-    /// `DescriptorRegistry::slot_last_seen` when the retained graph is evicted or replaced.
-    pub last_submitted_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
-}
-
-/// Bindless slot identity for retained-graph pin tracking and last-use stamping.
+/// Bindless slot identity for last-use stamping.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum MetalSlotKey {
     StorageBuffer(u32),
@@ -823,8 +732,6 @@ pub(crate) struct LogicalDevice {
     pub accel_encoder: Option<ArgumentEncoder>,
     /// Frame-table selector + device table (arg slots 0–1) and N-frame ring guard.
     pub frame_table: Mutex<super::frame_table::MetalFrameTable>,
-    /// Lock-free last-submission tokens for persistent frame-table rows (`8..520`).
-    pub persistent_row_tokens: Arc<[AtomicU64]>,
     /// Registry tracking resource indices in the argument buffer
     pub descriptors: Arc<Mutex<DescriptorRegistry>>,
     /// Runtime-global submission sequence (contexts signal their own shared events).
@@ -867,16 +774,7 @@ impl LogicalDevice {
         completed: u64,
         completed_by_context: Option<&HashMap<super::ContextHandle, u64>>,
     ) {
-        {
-            let registry = self.descriptors.lock().unwrap();
-            self.deletion_queue
-                .lock()
-                .unwrap()
-                .process_up_to_gated(completed, |deletion| match deletion {
-                    PendingDeletion::Buffer { retained_slots, .. } => registry.retained_pins_clear(retained_slots),
-                    _ => true,
-                });
-        }
+        self.deletion_queue.lock().unwrap().process_up_to(completed);
         if let Some(map) = completed_by_context {
             self.descriptors.lock().unwrap().drain_ready_slot_reclamations(map);
         }
@@ -1242,7 +1140,7 @@ impl ResourceRegistry {
         );
     }
 
-    /// Promote pending slots whose GPU barrier has been signaled (no retained-graph pin gate).
+    /// Promote pending slots whose GPU barrier has been signaled.
     #[cfg(test)]
     pub fn drain_pending_slots_up_to_unpinned(&mut self, signaled: TimelineValue) {
         self.drain_pending_slots_up_to(signaled, |_| true);
@@ -1320,16 +1218,13 @@ fn release_slot(
 /// Slot recycling follows the same model as Vulkan/DX12: every submit stamps
 /// referenced slots into `slot_last_seen`, destroy queues a
 /// [`PendingSlotReclamation`], and slots return to the free list only after
-/// each referencing context has retired that epoch (and retained-graph pins
-/// clear). Never recycle from `timeline_scheduled_max` or `TimelineValue::MAX`.
+/// each referencing context has retired that epoch. Never recycle from `timeline_scheduled_max` or `TimelineValue::MAX`.
 pub(crate) struct DescriptorRegistry {
     pub resource_registry: ResourceRegistry,
     /// Maps bindless slot → per-context last-submitted seq that referenced it.
     pub slot_last_seen: HashMap<MetalSlotKey, HashMap<super::ContextHandle, u64>>,
     /// Slots waiting for referencing contexts to retire before free-list return.
     pub pending_slot_reclamations: Vec<PendingSlotReclamation>,
-    /// Retained graphs still baking each bindless slot (incremental refcount).
-    retained_users: HashMap<MetalSlotKey, u32>,
 }
 
 impl DescriptorRegistry {
@@ -1338,38 +1233,7 @@ impl DescriptorRegistry {
             resource_registry: ResourceRegistry::new(),
             slot_last_seen: HashMap::new(),
             pending_slot_reclamations: Vec::new(),
-            retained_users: HashMap::new(),
         }
-    }
-
-    pub(crate) fn pin_retained_slots(&mut self, slots: impl IntoIterator<Item = MetalSlotKey>) {
-        for slot in slots {
-            *self.retained_users.entry(slot).or_insert(0) += 1;
-        }
-    }
-
-    pub(crate) fn unpin_retained_slots(&mut self, slots: impl IntoIterator<Item = MetalSlotKey>) {
-        for slot in slots {
-            if let Some(count) = self.retained_users.get_mut(&slot) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.retained_users.remove(&slot);
-                }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_user_count(&self, slot: MetalSlotKey) -> u32 {
-        self.retained_users.get(&slot).copied().unwrap_or(0)
-    }
-
-    fn slot_pinned(&self, slot: MetalSlotKey) -> bool {
-        self.retained_users.get(&slot).copied().unwrap_or(0) > 0
-    }
-
-    pub(crate) fn retained_pins_clear(&self, slots: &[MetalSlotKey]) -> bool {
-        slots.iter().all(|slot| !self.slot_pinned(*slot))
     }
 
     /// Record that `ctx` submitted `seq` referencing each bindless slot in `slots`.
@@ -1401,14 +1265,11 @@ impl DescriptorRegistry {
     }
 
     /// Reclaim all descriptor slots for a destroyed buffer handle.
-    ///
-    /// Returns the slot keys that were reclaimed (for gating physical GPU free).
-    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) -> Vec<MetalSlotKey> {
+    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) {
         let slots = self.resource_registry.extract_buffer_slots(handle);
-        for slot in slots.iter().copied() {
+        for slot in slots {
             self.queue_slot_reclamation(slot);
         }
-        slots
     }
 
     /// Queue deferred reclamation for a texture / storage-image local index.
@@ -1422,13 +1283,11 @@ impl DescriptorRegistry {
     pub(crate) fn drain_ready_slot_reclamations(&mut self, completed_values: &HashMap<super::ContextHandle, u64>) {
         let mut i = 0;
         while i < self.pending_slot_reclamations.len() {
-            let slot = self.pending_slot_reclamations[i].slot;
             let gpu_ready = self.pending_slot_reclamations[i]
                 .requirements
                 .iter()
                 .all(|(ctx_id, required_seq)| completed_values.get(ctx_id).is_none_or(|&v| v >= *required_seq));
-            let pin_clear = !self.slot_pinned(slot);
-            if gpu_ready && pin_clear {
+            if gpu_ready {
                 let entry = self.pending_slot_reclamations.swap_remove(i);
                 self.resource_registry.free_slot(entry.slot);
             } else {
@@ -1479,11 +1338,6 @@ impl DescriptorRegistry {
 
     pub(crate) fn release_storage_image_slot(&mut self, local_index: u32) {
         self.reclaim_texture_slot(MetalSlotKey::StorageImage(local_index));
-    }
-
-    /// Slot keys for a live buffer handle (for gating physical GPU free).
-    pub(crate) fn buffer_retained_slot_keys(&self, handle: BufferHandle) -> Vec<MetalSlotKey> {
-        self.resource_registry.buffer_slot_keys(handle)
     }
 
     pub(crate) fn reclaim_accel_slots(&mut self, handle: AccelerationStructureHandle) -> Vec<MetalSlotKey> {
@@ -1696,7 +1550,7 @@ pub(crate) struct SurfaceState {
     /// Released back to the device's `ResourceRegistry` free list on surface destroy.
     pub bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT],
     /// Device timeline value of the last present that used each slot's drawable.
-    /// `acquire` must wait for it before re-encoding the slot: retained schemes can
+    /// `acquire` must wait for it before re-encoding the slot: cheap-to-record frames can
     /// put the CPU more than `MAX_FRAMES_IN_FLIGHT` frames ahead of the GPU.
     pub bindless_slot_last_use: [TimelineValue; MAX_FRAMES_IN_FLIGHT],
     /// Current present mode
@@ -1970,46 +1824,9 @@ mod tests {
         );
     }
 
-    /// Retained-graph pin blocks slot promotion even when last-use epochs are met.
+    /// LIFO slot reuse resumes once last-use epochs retire.
     #[test]
-    fn retained_pin_blocks_drain_until_unpin() {
-        let mut dr = DescriptorRegistry::new();
-        let h0: BufferHandle = 1;
-        let i0 = dr.resource_registry.register_storage_buffer(h0);
-        let key = MetalSlotKey::StorageBuffer(i0);
-
-        dr.pin_retained_slots([key]);
-        dr.unregister_buffer(h0);
-        dr.drain_pending_slots();
-        assert_eq!(dr.resource_registry.free_storage_buffer_count(), 0, "pin blocks drain");
-        assert_eq!(dr.retained_user_count(key), 1);
-
-        dr.unpin_retained_slots([key]);
-        dr.drain_pending_slots();
-        assert_eq!(dr.resource_registry.free_storage_buffer_count(), 1);
-    }
-
-    /// Retained-graph pins block reclaim until unpin + drain.
-    #[test]
-    fn retained_pin_blocks_immediate_unregister() {
-        let mut dr = DescriptorRegistry::new();
-        let h0: BufferHandle = 2;
-        let i0 = dr.resource_registry.register_storage_buffer(h0);
-        let key = MetalSlotKey::StorageBuffer(i0);
-
-        dr.pin_retained_slots([key]);
-        dr.unregister_buffer(h0);
-        assert_eq!(dr.resource_registry.free_storage_buffer_count(), 0);
-        assert_eq!(dr.pending_slot_reclamations.len(), 1);
-
-        dr.unpin_retained_slots([key]);
-        dr.drain_pending_slots();
-        assert_eq!(dr.resource_registry.free_storage_buffer_count(), 1);
-    }
-
-    /// After unpin, LIFO slot reuse resumes once last-use epochs retire.
-    #[test]
-    fn retained_pin_unpin_then_lifo_reuse() {
+    fn lifo_slot_reuse_after_last_use_retires() {
         let mut dr = DescriptorRegistry::new();
         let h0: BufferHandle = 3;
         let i0 = dr.resource_registry.register_storage_buffer(h0);
@@ -2017,16 +1834,14 @@ mod tests {
         let ctx = 1u64;
 
         dr.record_slot_usage(ctx, 1, [key]);
-        dr.pin_retained_slots([key]);
         dr.unregister_buffer(h0);
-        dr.unpin_retained_slots([key]);
         let mut completed = HashMap::new();
         completed.insert(ctx, 1);
         dr.drain_ready_slot_reclamations(&completed);
 
         let h1: BufferHandle = 4;
         let i1 = dr.resource_registry.register_storage_buffer(h1);
-        assert_eq!(i1, i0, "LIFO reuse after unpin + drain");
+        assert_eq!(i1, i0, "LIFO reuse after drain");
     }
 
     #[test]

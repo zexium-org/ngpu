@@ -540,16 +540,10 @@ pub(super) fn resize(
     let barrier = logical_device
         .timeline_scheduled_max
         .load(std::sync::atomic::Ordering::Relaxed);
-    let retained_slots = logical_device
-        .descriptors
-        .lock()
-        .unwrap()
-        .buffer_retained_slot_keys(buffer_handle);
     logical_device.deletion_queue.lock().unwrap().queue(
         barrier,
         super::types::PendingDeletion::Buffer {
             buffer: old_state.buffer,
-            retained_slots,
         },
     );
 
@@ -626,26 +620,17 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
             .map(|h| vec![(h, base_barrier)])
             .unwrap_or_default();
 
-        let (retained_slots, barrier) = if let Some(device) = state.devices.get(&device_handle) {
-            let slots = {
-                let registry = device.descriptors.lock().unwrap();
-                registry.buffer_retained_slot_keys(buffer_handle)
-            };
-            super::compute::evict_retained_graphs_using_slots(state, device_handle, &slots);
-
+        let barrier = if let Some(device) = state.devices.get(&device_handle) {
             let mut registry = device.descriptors.lock().unwrap();
             let requirements = registry.bindless_retirement_requirements_for_buffer(buffer_handle, base);
             let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
-            let retained_slots = registry.reclaim_buffer_slots(buffer_handle);
-            (retained_slots, barrier)
+            registry.reclaim_buffer_slots(buffer_handle);
+            barrier
         } else {
-            (Vec::new(), base_barrier)
+            base_barrier
         };
 
-        let deletion = super::types::PendingDeletion::Buffer {
-            buffer: buffer.buffer,
-            retained_slots,
-        };
+        let deletion = super::types::PendingDeletion::Buffer { buffer: buffer.buffer };
         if let Some(h) = ctx_h {
             if let Some(sc_arc) = state.contexts.get(&h) {
                 sc_arc.lock().unwrap().deletion_queue.queue(barrier, deletion);

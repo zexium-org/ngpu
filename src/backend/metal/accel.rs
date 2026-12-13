@@ -116,11 +116,6 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
         .map(|h| vec![(h, base_barrier)])
         .unwrap_or_default();
     let barrier = if let Some(device) = state.devices.get(&device_handle) {
-        let slots = {
-            let registry = device.descriptors.lock().unwrap();
-            registry.resource_registry.accel_slot_keys(handle)
-        };
-        super::compute::evict_retained_graphs_using_slots(state, device_handle, &slots);
         let mut registry = device.descriptors.lock().unwrap();
         let requirements = registry.bindless_retirement_requirements_for_accel(handle, base);
         let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);

@@ -51,24 +51,10 @@ pub(in crate::backend::metal) fn gpu_is_idle(state: &MetalState) -> bool {
 }
 
 pub(in crate::backend::metal) fn drain_context_deletion_queue_up_to(
-    ld: &types::LogicalDevice,
     sc: &mut types::MetalSubmissionContext,
     signaled: crate::timeline::TimelineValue,
 ) {
-    let pending_before = sc.deletion_queue.pending_len();
-    {
-        let registry = ld.descriptors.lock().unwrap();
-        sc.deletion_queue
-            .process_up_to_gated(signaled, |deletion| match deletion {
-                types::PendingDeletion::Buffer { retained_slots, .. } => registry.retained_pins_clear(retained_slots),
-                _ => true,
-            });
-    }
-    if sc.deletion_queue.pending_len() < pending_before {
-        for rg in sc.retained_graphs.values_mut() {
-            rg.compiled_tape = None;
-        }
-    }
+    sc.deletion_queue.process_up_to(signaled);
 }
 
 /// Process device deletion queue and reclaim bindless slots whose last-use epochs have retired.
@@ -333,11 +319,11 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         }
         let _dz = crate::tracy_zone!("mtl.wait_until.deletion_queue");
         let retired = context::device_retired(&self.state, device);
-        if let Some(ld) = self.state.devices.get(&device) {
+        if self.state.devices.contains_key(&device) {
             if let Some(sc_arc) = self.state.contexts.get(&ctx) {
                 let mut sc = sc_arc.lock().unwrap();
                 drain_completed_cbs(&mut sc);
-                drain_context_deletion_queue_up_to(ld, &mut sc, value);
+                drain_context_deletion_queue_up_to(&mut sc, value);
             }
             process_device_deletions_up_to(&self.state, device, value.min(retired));
         }
@@ -603,11 +589,6 @@ impl GpuBackend for MetalBackend {
         format: crate::types::TextureFormat,
     ) -> Result<crate::backend::TextureCopyFootprint> {
         Ok(buffer::query_texture_copy_footprint(width, height, format))
-    }
-
-    fn texture_copy_retention_tag(&self, texture: TextureHandle) -> u64 {
-        let _ = texture;
-        0
     }
 
     fn alloc_texture_readback_staging(
@@ -991,30 +972,7 @@ impl GpuBackend for MetalBackend {
         commands: &[GraphCommand],
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit_graph(&mut self.state, ctx, commands, None, sync)
-    }
-
-    fn submit_graph_and_retain(
-        &mut self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit_graph_and_retain(&mut self.state, ctx, commands, key, sync)
-    }
-
-    fn try_resubmit_retained(
-        &mut self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<crate::timeline::TimelineValue>> {
-        compute::try_resubmit_retained(&mut self.state, ctx, key, sync)
-    }
-
-    fn evict_retained(&mut self, ctx: ContextHandle, key: u64) {
-        compute::evict_retained(&mut self.state, ctx, key);
+        compute::submit_graph(&mut self.state, ctx, commands, sync)
     }
 
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
@@ -1129,7 +1087,7 @@ impl crate::backend::GpuBackendSubmitSession for MetalBackend {
         _ctx: ContextHandle,
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
     ) -> std::sync::Arc<dyn crate::backend::ContextSubmitSession> {
-        crate::backend::LockedSubmitSession::with_backend_type(backend, BackendType::Metal)
+        crate::backend::LockedSubmitSession::new(backend)
     }
 }
 
@@ -1292,7 +1250,7 @@ impl crate::backend::ContextDeferredDeletionFlush for MetalContextDeferredDeleti
             .load(std::sync::atomic::Ordering::Relaxed)
             .max(ctx_signaled);
         if let Ok(mut sc) = self.sc.lock() {
-            drain_context_deletion_queue_up_to(&self.ld, &mut sc, ctx_signaled);
+            drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
         }
         self.ld.process_deletion_queue_up_to(device_retired, None);
     }

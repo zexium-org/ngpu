@@ -678,7 +678,7 @@ fn find_recyclable_allocator_slot(pool: &[ComputeAllocatorSlot], start: usize, c
     for offset in 0..len {
         let idx = (start + offset) % len;
         let slot = &pool[idx];
-        if completed >= slot.fence_value && !slot.retained && !slot.in_recording {
+        if completed >= slot.fence_value && !slot.in_recording {
             return Some(idx);
         }
     }
@@ -725,7 +725,7 @@ pub(super) fn pre_reset_retired_compute_slots(
     let _tz = tracy_zone!("dx12.submit_worker.pre_reset_slots");
     let completed = unsafe { ctx_fence.GetCompletedValue() };
     for slot in &mut sc.compute_allocator_pool {
-        if slot.retained || slot.pre_reset || slot.in_recording || slot.fence_value == 0 {
+        if slot.pre_reset || slot.in_recording || slot.fence_value == 0 {
             continue;
         }
         if completed >= slot.fence_value {
@@ -816,7 +816,6 @@ fn acquire_allocator_slot(scope: &Dx12SubmitScope<'_>) -> Result<(ID3D12Graphics
             allocator: new_allocator,
             fence_value: 0,
             command_list: Some(new_list.clone()),
-            retained: false,
             pre_reset: false,
             in_recording: true,
         });
@@ -829,15 +828,13 @@ fn acquire_allocator_slot(scope: &Dx12SubmitScope<'_>) -> Result<(ID3D12Graphics
 
 /// Acquire (or create) a device DIRECT allocator slot for render partitions.
 ///
-/// Returns `(command_list, slot_idx)`. Retained slots are skipped until
-/// `evict_retained` clears their `retained` bit — same contract as
-/// [`acquire_allocator_slot`].
+/// Returns `(command_list, slot_idx)`.
 fn acquire_device_direct_slot(scope: &Dx12SubmitScope<'_>) -> Result<(ID3D12GraphicsCommandList, usize)> {
     let logical_device = scope.ld();
     let completed = unsafe { logical_device.fence.GetCompletedValue() };
     let list_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     let mut pool = logical_device.device_direct_pool.lock().unwrap();
-    let slot_idx = pool.iter().position(|s| completed >= s.fence_value && !s.retained);
+    let slot_idx = pool.iter().position(|s| completed >= s.fence_value);
     let (cmd_list, slot_idx) = if let Some(idx) = slot_idx {
         let slot = &mut pool[idx];
         unsafe { slot.allocator.Reset() }.context("Failed to reset device render allocator")?;
@@ -857,28 +854,10 @@ fn acquire_device_direct_slot(scope: &Dx12SubmitScope<'_>) -> Result<(ID3D12Grap
             allocator: new_allocator,
             command_list: new_list.clone(),
             fence_value: 0,
-            retained: false,
         });
         (new_list, pool.len() - 1)
     };
     Ok((cmd_list, slot_idx))
-}
-
-/// Clear the `retained` bit on the allocator slot backing `old`.
-fn clear_retained_allocator_flag(
-    sc: &mut types::Dx12SubmissionContext,
-    ld: &types::LogicalDevice,
-    old: &types::RetainedGraph,
-) {
-    if old.on_device_queue {
-        if let Some(slot) = ld.device_direct_pool.lock().unwrap().get_mut(old.slot_idx) {
-            slot.retained = false;
-        }
-    } else if let Some(slot) = sc.compute_allocator_pool.get_mut(old.slot_idx) {
-        slot.retained = false;
-        slot.pre_reset = false;
-        slot.in_recording = false;
-    }
 }
 
 /// Mutable state threaded through the per-command recording loop.
@@ -896,9 +875,6 @@ struct CmdCtx<'a> {
     current_compute_pipeline: Option<ComputePipelineHandle>,
     current_rt: Option<RayTracingPipelineHandle>,
     pending_deletions: Vec<super::types::PendingDeletion>,
-    /// The list is retained for replay, so it may not reference a resource in
-    /// `pending_deletions`: those are freed once its first execution completes.
-    retained: bool,
     /// Frame table row chosen at prologue record time (stable under concurrent submits).
     frame_table_row: Option<u32>,
     /// CPU `pGeometryDescs` must remain valid until `Close()` (DXR spec).
@@ -909,7 +885,7 @@ struct CmdCtx<'a> {
 /// Emit one `GpuCommand` onto the open command list in `ctx`.
 ///
 /// Some arms take `textures.write()` to update [`TextureState::last_layout`]. That is
-/// safe without per-context layout tracking: parcel exclusivity prevents two contexts
+/// safe without per-context layout tracking: resource exclusivity prevents two contexts
 /// from recording against the same texture concurrently (see the field doc on
 /// `last_layout`).
 #[allow(clippy::too_many_lines)]
@@ -932,7 +908,6 @@ fn record_gpu_command(
                 &scope.buffers().read().unwrap().entries,
                 cl7,
                 data,
-                ctx.retained,
             )?;
             ctx.frame_table_row = Some(row);
         }
@@ -1135,10 +1110,7 @@ fn record_gpu_command(
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base) };
             }
 
-            let batch_sig = logical_device
-                .compute_batch_dispatch_signature
-                .clone()
-                .filter(|_| !ctx.retained);
+            let batch_sig = logical_device.compute_batch_dispatch_signature.clone();
             if let Some(batch_sig) = batch_sig {
                 let buf_size = arg_data.len() as u64;
                 let arg_buf_desc = D3D12_RESOURCE_DESC {
@@ -1841,9 +1813,7 @@ struct SubmitFinish {
     ctx: ContextHandle,
     device_handle: DeviceHandle,
     slot_idx: usize,
-    retain_key: Option<u64>,
     used_slots: Vec<DeferredSlot>,
-    frame_table_staging: Option<std::sync::Arc<[u32]>>,
     frame_table_row: Option<u32>,
     pending_deletions: Vec<super::types::PendingDeletion>,
 }
@@ -1855,29 +1825,6 @@ struct StagingFinish {
 }
 
 /// Close the command list, execute, signal, update the pool slot, and finish staging.
-///
-/// `retain_key`: when `Some(k)`, stores the closed command list in
-/// `Dx12SubmissionContext::retained_graphs` for zero-cost re-execution via
-/// [`try_resubmit_retained`].
-///
-/// # Abandoned optimizations
-///
-/// Two approaches were attempted here to reduce per-frame CPU recording cost and were
-/// reverted due to the reasons noted:
-///
-/// 1. **CBV binding table + fingerprint-based CL reuse**: replaced 128-byte root constants
-///    with a persistently-mapped UPLOAD buffer (CBV at root param 1) and slot indices
-///    (1-DWORD root param 0).  The binding table allowed resubmitting the same closed
-///    command list across frames when `compute_retention_fingerprint` was stable.
-///    Reverted: the required `wait_for_fence` after every `ExecuteCommandLists` to prevent
-///    CPU/GPU races on the shared binding-table buffer cut throughput from ~2500 FPS to
-///    ~1200 FPS — a net regression for the common case. Note: this may be obsolete, as
-///    it was observed in an earlier design for binding tables.
-///
-/// 2. **CBV binding table + bind groups**: same binding-table layout as above, with
-///    per-pipeline bind groups (descriptor-table caching) to amortise heap binding cost.
-///    Reverted: DX12 bundles do not support `Dispatch`, and a descriptor-table approach
-///    without bundles did not provide a clean enough win to justify the complexity.
 fn execute_signal_and_finish(
     scope: &Dx12SubmitScope<'_>,
     command_list: &ID3D12GraphicsCommandList,
@@ -1890,9 +1837,7 @@ fn execute_signal_and_finish(
         ctx,
         device_handle,
         slot_idx,
-        retain_key,
         used_slots,
-        frame_table_staging,
         frame_table_row,
         pending_deletions,
     } = submit;
@@ -1953,52 +1898,8 @@ fn execute_signal_and_finish(
         }
     }
 
-    {
-        let mut sc = scope.sc.lock().unwrap();
-        let mut unpin_slots: Vec<super::types::DeferredSlot> = Vec::new();
-        let mut pin_slots: Vec<super::types::DeferredSlot> = Vec::new();
-        if let Some(slot) = sc.compute_allocator_pool.get_mut(slot_idx) {
-            slot.fence_value = fence_value;
-        }
-        if let Some(key) = retain_key {
-            if let Some(old) = sc.retained_graphs.remove(&key) {
-                unpin_slots = old.used_slots.iter().copied().collect();
-                if let Some(row) = old.frame_table_row {
-                    super::frame_table::unpin_row(scope.frame_table(), row);
-                }
-                clear_retained_allocator_flag(&mut sc, logical_device, &old);
-            }
-            let pin_row_index = frame_table_staging.is_some().then_some(frame_table_row).flatten();
-            if let Some(row) = pin_row_index {
-                super::frame_table::pin_row(scope.frame_table(), row)?;
-            }
-            if let Some(cl) = sc
-                .compute_allocator_pool
-                .get(slot_idx)
-                .and_then(|s| s.command_list.clone())
-            {
-                sc.compute_allocator_pool[slot_idx].retained = true;
-                sc.compute_allocator_pool[slot_idx].pre_reset = false;
-                pin_slots = used_slots.clone();
-                sc.retained_graphs.insert(
-                    key,
-                    types::RetainedGraph {
-                        command_list: cl,
-                        slot_idx,
-                        on_device_queue: false,
-                        used_slots: std::sync::Arc::from(used_slots),
-                        frame_table_staging,
-                        frame_table_row: pin_row_index,
-                    },
-                );
-            }
-        }
-        drop(sc);
-        if !unpin_slots.is_empty() || !pin_slots.is_empty() {
-            let mut registry = scope.ld().descriptors.lock().unwrap();
-            registry.unpin_retained_slots(unpin_slots);
-            registry.pin_retained_slots(pin_slots);
-        }
+    if let Some(slot) = scope.sc.lock().unwrap().compute_allocator_pool.get_mut(slot_idx) {
+        slot.fence_value = fence_value;
     }
 
     {
@@ -2063,9 +1964,6 @@ fn execute_signal_and_finish(
 
 /// Close, execute on the device DIRECT queue, and signal [`LogicalDevice::fence`].
 ///
-/// When `retain_key` is `Some`, the closed list is stored in the submitting
-/// context's `retained_graphs` with `on_device_queue: true` so
-/// [`try_resubmit_retained_with_scope`] can re-Execute it on the device queue.
 #[allow(clippy::too_many_arguments)]
 fn execute_signal_and_finish_device(
     scope: &Dx12SubmitScope<'_>,
@@ -2073,9 +1971,7 @@ fn execute_signal_and_finish_device(
     device_handle: DeviceHandle,
     stamp_ctx: ContextHandle,
     slot_idx: usize,
-    retain_key: Option<u64>,
     used_slots: Vec<super::types::DeferredSlot>,
-    frame_table_staging: Option<std::sync::Arc<[u32]>>,
     frame_table_row: Option<u32>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
@@ -2121,56 +2017,15 @@ fn execute_signal_and_finish_device(
         })?;
     }
 
-    {
-        let mut sc = scope.sc.lock().unwrap();
-        let mut unpin_slots: Vec<super::types::DeferredSlot> = Vec::new();
-        let mut pin_slots: Vec<super::types::DeferredSlot> = Vec::new();
-        if let Some(slot) = logical_device.device_direct_pool.lock().unwrap().get_mut(slot_idx) {
-            slot.fence_value = fence_value;
-        }
-        if let Some(key) = retain_key {
-            if let Some(old) = sc.retained_graphs.remove(&key) {
-                unpin_slots = old.used_slots.iter().copied().collect();
-                if let Some(row) = old.frame_table_row {
-                    super::frame_table::unpin_row(scope.frame_table(), row);
-                }
-                clear_retained_allocator_flag(&mut sc, logical_device, &old);
-            }
-            let pin_row_index = frame_table_staging.is_some().then_some(frame_table_row).flatten();
-            if let Some(row) = pin_row_index {
-                super::frame_table::pin_row(scope.frame_table(), row)?;
-            }
-            let cl = {
-                let pool = logical_device.device_direct_pool.lock().unwrap();
-                pool.get(slot_idx).map(|s| s.command_list.clone())
-            };
-            if let Some(cl) = cl {
-                if let Some(slot) = logical_device.device_direct_pool.lock().unwrap().get_mut(slot_idx) {
-                    slot.retained = true;
-                }
-                pin_slots = used_slots.clone();
-                sc.retained_graphs.insert(
-                    key,
-                    types::RetainedGraph {
-                        command_list: cl,
-                        slot_idx,
-                        on_device_queue: true,
-                        used_slots: std::sync::Arc::from(used_slots.clone()),
-                        frame_table_staging,
-                        frame_table_row: pin_row_index,
-                    },
-                );
-            }
-        }
-        sc.last_submitted_seq
-            .store(fence_value, std::sync::atomic::Ordering::Relaxed);
-        drop(sc);
-        if !unpin_slots.is_empty() || !pin_slots.is_empty() {
-            let mut registry = scope.ld().descriptors.lock().unwrap();
-            registry.unpin_retained_slots(unpin_slots);
-            registry.pin_retained_slots(pin_slots);
-        }
+    if let Some(slot) = logical_device.device_direct_pool.lock().unwrap().get_mut(slot_idx) {
+        slot.fence_value = fence_value;
     }
+    scope
+        .sc
+        .lock()
+        .unwrap()
+        .last_submitted_seq
+        .store(fence_value, std::sync::atomic::Ordering::Relaxed);
 
     scope
         .ld()
@@ -2203,7 +2058,6 @@ pub(super) fn submit_with_scope(
 ) -> Result<TimelineValue> {
     let mut commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut commands);
-    let frame_table_staging = super::frame_table::extract_staging_from_commands(&commands);
     let device_handle = scope.device_handle;
     let _tz = tracy_zone!("dx12.submit");
     let route_device = commands.iter().any(|c| {
@@ -2390,7 +2244,6 @@ pub(super) fn submit_with_scope(
             current_compute_pipeline: None,
             current_rt: None,
             pending_deletions: Vec::new(),
-            retained: false,
             frame_table_row: None,
             rt_geom_descs: Vec::new(),
         };
@@ -2441,9 +2294,7 @@ pub(super) fn submit_with_scope(
             device_handle,
             stamp_ctx,
             slot_idx,
-            None,
             used_slots,
-            frame_table_staging,
             frame_table_row,
             sync,
         )?
@@ -2456,9 +2307,7 @@ pub(super) fn submit_with_scope(
                 ctx,
                 device_handle,
                 slot_idx,
-                retain_key: None,
                 used_slots,
-                frame_table_staging,
                 frame_table_row,
                 pending_deletions,
             },
@@ -2488,18 +2337,12 @@ pub(super) fn submit(
 /// Eliminates CPU waits between compute and render segments by recording
 /// everything into one `ID3D12GraphicsCommandList7` and performing a single
 /// `ExecuteCommandLists` + `Signal(fence)` at the end.
-///
-/// When `retain_key` is `Some(k)`, the closed command list is stored in
-/// `Dx12SubmissionContext::retained_graphs` keyed by `k` for future zero-cost re-execution
-/// via [`try_resubmit_retained`].  Any previously retained graph for the same key is evicted first.
 pub(super) fn submit_graph_with_scope(
     scope: &Dx12SubmitScope<'_>,
     ctx: ContextHandle,
     commands: &[GraphCommand],
-    retain_key: Option<u64>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    let frame_table_staging = super::frame_table::extract_staging_from_graph(commands);
     let device_handle = scope.device_handle;
     let _tz = tracy_zone!("dx12.submit_graph");
     let has_render = commands.iter().any(|c| matches!(c, GraphCommand::Render { .. }));
@@ -2691,7 +2534,6 @@ pub(super) fn submit_graph_with_scope(
             current_compute_pipeline: None,
             current_rt: None,
             pending_deletions: Vec::new(),
-            retained: retain_key.is_some(),
             frame_table_row: None,
             rt_geom_descs: Vec::new(),
         };
@@ -2744,7 +2586,6 @@ pub(super) fn submit_graph_with_scope(
                         render_cmds,
                         &command_list7,
                         frame_table_prologue_in_cb,
-                        retain_key.is_some(),
                         cmd_ctx.frame_table_row,
                     )?;
                     if let Some(row) = prologue_row {
@@ -2814,9 +2655,7 @@ pub(super) fn submit_graph_with_scope(
             device_handle,
             stamp_ctx,
             slot_idx,
-            retain_key,
             used_slots,
-            frame_table_staging,
             frame_table_row,
             sync,
         )?
@@ -2829,9 +2668,7 @@ pub(super) fn submit_graph_with_scope(
                 ctx,
                 device_handle,
                 slot_idx,
-                retain_key,
                 used_slots,
-                frame_table_staging,
                 frame_table_row,
                 pending_deletions,
             },
@@ -2851,301 +2688,9 @@ pub(super) fn submit_graph(
     state: &mut Dx12State,
     ctx: ContextHandle,
     commands: &[GraphCommand],
-    retain_key: Option<u64>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    submit_graph_with_scope(&scope_from_state(state, ctx)?, ctx, commands, retain_key, sync)
-}
-
-/// Re-execute a previously retained command list without re-recording.
-///
-/// Calls `ExecuteCommandLists` on the closed list stored by a prior
-/// `submit_graph(..., Some(key))` call, then signals the appropriate fence.
-/// Returns `Ok(Some(tv))` on success, `Ok(None)` if no retained list matches `key`.
-///
-/// Compute-retained lists re-execute on the context COMPUTE queue; device-queue
-/// render lists re-execute synchronously on [`LogicalDevice::command_queue`]. The
-/// retained slot's allocator is not reset while in flight (`acquire_*_slot` skips
-/// retained slots). Unlike Vulkan's `SIMULTANEOUS_USE`, DXGI does not allow
-/// re-executing a closed list while a prior execution from the same slot is still
-/// in flight — compute-retained retires that signal via a submission-worker HostWait;
-/// device-retained retires it on the render thread before Execute (worker is compute-only).
-pub(super) fn try_resubmit_retained_with_scope(
-    scope: &Dx12SubmitScope<'_>,
-    ctx: ContextHandle,
-    key: u64,
-    sync: Option<&SubmitSync>,
-) -> Result<Option<TimelineValue>> {
-    let _tz = tracy_zone!("dx12.resubmit_retained");
-    let _device_handle = scope.device_handle;
-    let retained = {
-        let _tz_lookup = tracy_zone!("dx12.resubmit_retained.lookup");
-        let sc = scope.sc.lock().unwrap();
-        sc.retained_graphs.get(&key).map(|r| {
-            (
-                r.command_list.clone(),
-                r.slot_idx,
-                r.on_device_queue,
-                r.used_slots.clone(),
-                r.frame_table_staging.clone(),
-                r.frame_table_row,
-            )
-        })
-    };
-
-    let Some((command_list, slot_idx, on_device_queue, used_slots, _frame_table_staging, frame_table_row)) = retained
-    else {
-        return Ok(None);
-    };
-
-    let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast retained command list")?;
-
-    let ctx_fence = {
-        let _tz_fence = tracy_zone!("dx12.resubmit_retained.ctx_fence");
-        scope.ctx_fence.clone()
-    };
-    let logical_device = scope.ld();
-
-    let fence_value = if on_device_queue {
-        let prior_signal = {
-            let _tz = tracy_zone!("dx12.resubmit_retained.prior_signal");
-            logical_device
-                .device_direct_pool
-                .lock()
-                .unwrap()
-                .get(slot_idx)
-                .map(|s| s.fence_value)
-                .unwrap_or(0)
-        };
-        if prior_signal > 0 {
-            let _tz = tracy_zone!("dx12.resubmit_retained.prior_wait");
-            let completed = unsafe { logical_device.fence.GetCompletedValue() };
-            if completed < prior_signal {
-                super::utils::wait_for_fence(&logical_device.fence, prior_signal)?;
-            }
-        }
-        let waits = {
-            let _tz_sync = tracy_zone!("dx12.resubmit_retained.cross_sync");
-            resolve_epoch_waits(scope, sync)?
-        };
-        let _tz_exec = tracy_zone!("dx12.resubmit_retained.execute_and_signal");
-        let fence_value =
-            super::utils::execute_with_waits_and_signal_device(logical_device, &waits, &[Some(cmd_list)])?;
-        if super::api_log::com_identity(&ctx_fence) != super::api_log::com_identity(&logical_device.fence) {
-            super::utils::with_queue_lock(logical_device, || -> Result<()> {
-                unsafe { logical_device.command_queue.Signal(&ctx_fence, fence_value) }
-                    .context("Failed to signal submitting context fence after device render resubmit")?;
-                Ok(())
-            })?;
-        }
-        if let Some(slot) = logical_device.device_direct_pool.lock().unwrap().get_mut(slot_idx) {
-            slot.fence_value = fence_value;
-        }
-        {
-            let sc = scope.sc.lock().unwrap();
-            sc.last_submitted_seq
-                .store(fence_value, std::sync::atomic::Ordering::Relaxed);
-        }
-        let stamp_ctx = scope
-            .device_owner
-            .context("device owner handle missing for device-queue render resubmit")?;
-        {
-            let _tz_slots = tracy_zone!("dx12.resubmit_retained.slot_usage");
-            logical_device.descriptors.lock().unwrap().record_slot_usage(
-                stamp_ctx,
-                fence_value,
-                used_slots.iter().copied(),
-            );
-        }
-        logical_device
-            .submission_worker
-            .record_synchronous_submit(fence_value)?;
-        fence_value
-    } else {
-        let (queue, queue_lock, prior_signal) = {
-            let _tz = tracy_zone!("dx12.resubmit_retained.acquire_queue");
-            let sc = scope.sc.lock().unwrap();
-            let prior_signal = sc
-                .compute_allocator_pool
-                .get(slot_idx)
-                .map(|s| s.fence_value)
-                .unwrap_or(0);
-            (
-                sc.command_queue.clone(),
-                std::sync::Arc::clone(&sc.queue_lock),
-                prior_signal,
-            )
-        };
-        let prior_wait = (prior_signal > 0).then(|| super::host_wait::HostWait::Fence {
-            fence: ctx_fence.clone(),
-            value: prior_signal,
-        });
-        let fence_value = {
-            let _tz = tracy_zone!("dx12.resubmit_retained.alloc_timeline");
-            allocate_timeline_value(&logical_device.timeline_next)
-        };
-
-        {
-            let _tz_slots = tracy_zone!("dx12.resubmit_retained.slot_usage");
-            logical_device
-                .descriptors
-                .lock()
-                .unwrap()
-                .record_slot_usage(ctx, fence_value, used_slots.iter().copied());
-        }
-
-        {
-            let _tz_book = tracy_zone!("dx12.resubmit_retained.bookkeeping");
-            let mut sc = scope.sc.lock().unwrap();
-            if let Some(slot) = sc.compute_allocator_pool.get_mut(slot_idx) {
-                slot.fence_value = fence_value;
-            }
-        }
-
-        {
-            let _tz = crate::tracy_zone!("ngpu.submit.dx12.deletion_drain");
-            let ctx_completed = unsafe { ctx_fence.GetCompletedValue() };
-            super::context::drain_context_deletion_queue_up_to(
-                logical_device,
-                &mut scope.sc.lock().unwrap(),
-                ctx_completed,
-            );
-        }
-
-        {
-            let _tz = tracy_zone!("dx12.resubmit_retained.enqueue");
-            super::pending_submit::enqueue_retained_resubmit(
-                logical_device,
-                scope.context_fences,
-                scope.buffers(),
-                queue,
-                queue_lock,
-                ctx_fence,
-                vec![Some(cmd_list)],
-                sync,
-                prior_wait,
-                fence_value,
-            )?;
-        }
-        scope
-            .sc
-            .lock()
-            .unwrap()
-            .last_submitted_seq
-            .store(fence_value, std::sync::atomic::Ordering::Relaxed);
-
-        fence_value
-    };
-
-    if let Some(row) = frame_table_row {
-        super::frame_table::record_submission(scope.frame_table(), row, fence_value);
-    }
-
-    Ok(Some(fence_value))
-}
-
-pub(super) fn try_resubmit_retained(
-    state: &mut Dx12State,
-    ctx: ContextHandle,
-    key: u64,
-    sync: Option<&SubmitSync>,
-) -> Result<Option<TimelineValue>> {
-    try_resubmit_retained_with_scope(&scope_from_state(state, ctx)?, ctx, key, sync)
-}
-
-fn evict_retained_on_context(
-    contexts: &types::SharedContextMap,
-    frame_table: &super::frame_table::ContextFrameTable,
-    descriptors: &types::SharedLogicalDevice,
-    ctx: ContextHandle,
-    key: u64,
-) {
-    let removed = if let Some(sc_arc) = contexts.read().unwrap().get(&ctx) {
-        let mut sc = sc_arc.lock().unwrap();
-        sc.retained_graphs.remove(&key)
-    } else {
-        None
-    };
-    if let Some(old) = removed {
-        descriptors
-            .descriptors
-            .lock()
-            .unwrap()
-            .unpin_retained_slots(old.used_slots.iter().copied());
-        if let Some(row) = old.frame_table_row {
-            super::frame_table::unpin_row(frame_table, row);
-        }
-        if let Some(sc_arc) = contexts.read().unwrap().get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
-            clear_retained_allocator_flag(&mut sc, descriptors, &old);
-        }
-    }
-}
-
-pub(super) fn evict_retained_pinning_row_for_context(
-    contexts: &types::SharedContextMap,
-    frame_table: &super::frame_table::ContextFrameTable,
-    descriptors: &types::SharedLogicalDevice,
-    ctx: ContextHandle,
-    row: u32,
-) {
-    let keys: Vec<u64> = {
-        let contexts_read = contexts.read().unwrap();
-        let Some(sc_arc) = contexts_read.get(&ctx) else {
-            return;
-        };
-        let sc = sc_arc.lock().unwrap();
-        sc.retained_graphs
-            .iter()
-            .filter(|(_, g)| g.frame_table_row == Some(row))
-            .map(|(k, _)| *k)
-            .collect()
-    };
-    for key in keys {
-        evict_retained_on_context(contexts, frame_table, descriptors, ctx, key);
-    }
-}
-
-pub(super) fn evict_retained_with_scope(scope: &Dx12SubmitScope<'_>, ctx: ContextHandle, key: u64) {
-    evict_retained_on_context(scope.contexts(), scope.frame_table(), scope.ld(), ctx, key);
-}
-
-/// Drop the retained command list for `key`, marking its pool slot as reusable.
-pub(super) fn evict_retained(state: &Dx12State, ctx: ContextHandle, key: u64) {
-    if let Ok(scope) = scope_from_state(state, ctx) {
-        evict_retained_with_scope(&scope, ctx, key);
-    }
-}
-
-/// Evict retained graphs on `device` whose baked bindless slots intersect `slots`.
-pub(super) fn evict_retained_graphs_using_slots(
-    state: &Dx12State,
-    device: DeviceHandle,
-    slots: &[super::types::DeferredSlot],
-) {
-    if slots.is_empty() {
-        return;
-    }
-    let slot_set: std::collections::HashSet<_> = slots.iter().copied().collect();
-    let to_evict: Vec<(ContextHandle, u64)> = {
-        let contexts = state.contexts.read().unwrap();
-        let mut out = Vec::new();
-        for (&ctx, sc_arc) in contexts.iter() {
-            if super::context::context_device(state, ctx) != device {
-                continue;
-            }
-            let sc = sc_arc.lock().unwrap();
-            for (&key, graph) in &sc.retained_graphs {
-                if graph.used_slots.iter().any(|s| slot_set.contains(s)) {
-                    out.push((ctx, key));
-                }
-            }
-        }
-        out
-    };
-    for (ctx, key) in to_evict {
-        evict_retained(state, ctx, key);
-    }
+    submit_graph_with_scope(&scope_from_state(state, ctx)?, ctx, commands, sync)
 }
 
 /// Check if the fence for the given token has signaled.

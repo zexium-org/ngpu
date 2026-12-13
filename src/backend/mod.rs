@@ -346,7 +346,7 @@ pub(crate) struct FrameToken {
     pub context: ContextHandle,
     /// In-flight slot index for the compute/scratch texture bound this frame.
     ///
-    /// Used for present-lease retention keys: must match the physical backing that
+    /// Must match the physical backing that
     /// shader dispatches and copies target, not necessarily [`Self::image`].
     /// On Vulkan this is `current_frame`; on native DX12 it equals the swapchain
     /// image index; on CUDA+DX12 it is the depth-3 imported scratch ring slot
@@ -885,18 +885,6 @@ pub(crate) trait ContextSubmitSession: Send + Sync {
         None
     }
 
-    fn retains_present_partitions(&self) -> bool;
-
-    /// When true, a cache miss that re-records must wait until the previous
-    /// retained command storage for that partition has retired on the GPU
-    /// (DX12/Vulkan/CUDA native command lists and CUDA graphs).
-    ///
-    /// Metal and WebGPU re-record into a fresh encoder each time, so this is
-    /// `false` and the task graph may record frame N+1 while N is still in flight.
-    fn requires_retained_storage_retirement(&self) -> bool {
-        true
-    }
-
     fn submit_standalone(
         &self,
         ctx: ContextHandle,
@@ -909,28 +897,6 @@ pub(crate) trait ContextSubmitSession: Send + Sync {
         commands: &[GraphCommand],
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue>;
-    fn submit_graph_and_retain(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue>;
-    fn try_resubmit_retained(
-        &self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<crate::timeline::TimelineValue>>;
-    fn evict_retained(&self, ctx: ContextHandle, key: u64);
-
-    /// Retained command buffers this context has dropped to reuse a frame-table row.
-    ///
-    /// Context total for diagnostics.
-    #[allow(dead_code)]
-    fn retained_evictions(&self, _ctx: ContextHandle) -> u64 {
-        0
-    }
 }
 
 /// Clone a per-context submit session at [`crate::Context::new`].
@@ -948,28 +914,18 @@ pub(crate) trait GpuBackendSubmitSession {
 /// submit call. Used by Metal (until lock-free recording lands) and [`mock::MockBackend`].
 pub(crate) struct LockedSubmitSession {
     backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
-    backend_type: BackendType,
 }
 
 impl LockedSubmitSession {
     /// Build a session while the global backend lock is already held (must not re-lock).
-    pub fn with_backend_type(
+    pub fn new(
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
-        backend_type: BackendType,
     ) -> std::sync::Arc<dyn ContextSubmitSession> {
-        std::sync::Arc::new(Self { backend, backend_type })
+        std::sync::Arc::new(Self { backend })
     }
 }
 
 impl ContextSubmitSession for LockedSubmitSession {
-    fn retains_present_partitions(&self) -> bool {
-        self.backend_type != crate::types::BackendType::Metal
-    }
-
-    fn requires_retained_storage_retirement(&self) -> bool {
-        self.backend_type != crate::types::BackendType::Metal
-    }
-
     fn submit_standalone(
         &self,
         ctx: ContextHandle,
@@ -998,39 +954,6 @@ impl ContextSubmitSession for LockedSubmitSession {
         };
         let _tz = crate::tracy_zone!("ngpu.submit_session.submit_graph");
         guard.submit_graph(ctx, commands, sync)
-    }
-
-    fn submit_graph_and_retain(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        let mut guard = {
-            let _tz = crate::tracy_zone!("ngpu.submit_session.lock");
-            self.backend.lock().unwrap()
-        };
-        let _tz = crate::tracy_zone!("ngpu.submit_session.submit_graph_and_retain");
-        guard.submit_graph_and_retain(ctx, commands, key, sync)
-    }
-
-    fn try_resubmit_retained(
-        &self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<crate::timeline::TimelineValue>> {
-        let mut guard = {
-            let _tz = crate::tracy_zone!("ngpu.submit_session.lock");
-            self.backend.lock().unwrap()
-        };
-        let _tz = crate::tracy_zone!("ngpu.submit_session.try_resubmit_retained");
-        guard.try_resubmit_retained(ctx, key, sync)
-    }
-
-    fn evict_retained(&self, ctx: ContextHandle, key: u64) {
-        self.backend.lock().unwrap().evict_retained(ctx, key);
     }
 }
 
@@ -1244,13 +1167,6 @@ pub(crate) trait GpuBackend:
         layout: TextureCopyFootprint,
         output: &mut [u8],
     ) -> Result<()>;
-
-    /// Barrier-layout tag for retained [`GpuCommand::CopyBufferToTexture`] fingerprinting.
-    ///
-    /// Must change when the texture's copy-source barrier state changes such that a
-    /// retained command buffer's baked barriers would be invalid (typically once,
-    /// COMMON → shader-read after the first upload).
-    fn texture_copy_retention_tag(&self, texture: TextureHandle) -> u64;
 
     /// Mock-backend withdraw staging allocation counter (tests only).
     #[doc(hidden)]
@@ -1612,47 +1528,6 @@ pub(crate) trait GpuBackend:
 
     /// Resolve the logical device for a submission context.
     fn context_device(&self, ctx: ContextHandle) -> DeviceHandle;
-
-    /// Submit commands and retain the closed command list for potential reuse on the next
-    /// cache-hit frame.
-    ///
-    /// When `key` matches the key passed on the previous call AND the GPU resources
-    /// referenced by those commands have stable bindless handles, callers may call
-    /// [`Self::try_resubmit_retained`] instead of re-recording.
-    ///
-    /// The DX12 backend implements this by keeping the closed `ID3D12GraphicsCommandList`
-    /// alive (without `Reset`) and re-executing it via `ExecuteCommandLists`. Metal and
-    /// WebGPU keep a command snapshot and re-record a fresh encoder on resubmit. Other
-    /// backends default to a normal [`Self::submit_graph`] (safe fallback, no caching).
-    fn submit_graph_and_retain(
-        &mut self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        let _ = key;
-        self.submit_graph(ctx, commands, sync)
-    }
-
-    /// Re-execute a previously retained command list without re-recording.
-    ///
-    /// Returns `Ok(Some(tv))` if the retained list for `key` was found and resubmitted.
-    /// Returns `Ok(None)` if no matching retained list exists (caller should fall back to
-    /// a full [`Self::submit_graph_and_retain`]).  Returns `Err` on a backend error.
-    fn try_resubmit_retained(
-        &mut self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<crate::timeline::TimelineValue>> {
-        let _ = (ctx, key, sync);
-        Ok(None)
-    }
-
-    /// Drop the retained command list associated with `key`, marking its allocator slot
-    /// as available for re-use.  No-op if no retained list exists.
-    fn evict_retained(&mut self, _ctx: ContextHandle, _key: u64) {}
 
     /// Acquire the next swapchain image and begin a frame bracket.
     ///

@@ -69,8 +69,6 @@ pub(crate) struct DescriptorRegistry {
     pub slot_last_seen: FxHashMap<SlotKey, SmallContextMap<u64>>,
     /// Slots waiting for referencing contexts to retire before returning to free lists.
     pub pending_slot_reclamations: Vec<PendingSlotReclamation>,
-    /// Retained command buffers still baking each bindless slot (incremental refcount).
-    retained_users: HashMap<SlotKey, u32>,
 }
 
 impl DescriptorRegistry {
@@ -79,39 +77,7 @@ impl DescriptorRegistry {
             resource_registry: ResourceRegistry::new(),
             slot_last_seen: FxHashMap::default(),
             pending_slot_reclamations: Vec::new(),
-            retained_users: HashMap::new(),
         }
-    }
-
-    /// Increment pin count for each slot baked into a newly retained command buffer.
-    pub(crate) fn pin_retained_slots(&mut self, slots: impl IntoIterator<Item = SlotKey>) {
-        for slot in slots {
-            *self.retained_users.entry(slot).or_insert(0) += 1;
-        }
-    }
-
-    /// Decrement pin count when a retained CB is evicted or a context is destroyed.
-    pub(crate) fn unpin_retained_slots(&mut self, slots: impl IntoIterator<Item = SlotKey>) {
-        for slot in slots {
-            if let Some(count) = self.retained_users.get_mut(&slot) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.retained_users.remove(&slot);
-                }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_user_count(&self, slot: SlotKey) -> u32 {
-        self.retained_users.get(&slot).copied().unwrap_or(0)
-    }
-
-    /// True when no retained command buffer still bakes any of `slots`.
-    pub(crate) fn retained_pins_clear(&self, slots: &[SlotKey]) -> bool {
-        slots
-            .iter()
-            .all(|slot| self.retained_users.get(slot).copied().unwrap_or(0) == 0)
     }
 
     /// Record that `ctx` submitted `seq` referencing each bindless slot in `slots`.
@@ -138,24 +104,11 @@ impl DescriptorRegistry {
     }
 
     /// Reclaim all descriptor slots for a destroyed buffer handle.
-    ///
-    /// Returns the slot keys that were reclaimed (for gating physical GPU free).
-    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) -> Vec<SlotKey> {
+    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) {
         let slots = self.resource_registry.extract_buffer_slots(handle);
-        for slot in slots.iter().copied() {
+        for slot in slots {
             self.queue_slot_reclamation(slot);
         }
-        slots
-    }
-
-    /// Bindless slots currently assigned to `handle` (without reclaiming).
-    pub(crate) fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<SlotKey> {
-        self.resource_registry.buffer_slot_keys(handle)
-    }
-
-    /// Bindless slots currently assigned to a texture handle (without reclaiming).
-    pub(crate) fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<SlotKey> {
-        self.resource_registry.texture_slot_keys(handle)
     }
 
     /// Reclaim all descriptor slots for a destroyed texture handle.
@@ -182,10 +135,6 @@ impl DescriptorRegistry {
         }
     }
 
-    pub(crate) fn accel_slot_keys(&self, handle: AccelerationStructureHandle) -> Vec<SlotKey> {
-        self.resource_registry.accel_slot_keys(handle)
-    }
-
     /// Same as [`Self::bindless_retirement_requirements_for_buffer`] but for an AS handle.
     pub(crate) fn bindless_retirement_requirements_for_accel(
         &self,
@@ -205,13 +154,11 @@ impl DescriptorRegistry {
     pub(crate) fn drain_ready_slot_reclamations(&mut self, completed_values: &HashMap<super::ContextHandle, u64>) {
         let mut i = 0;
         while i < self.pending_slot_reclamations.len() {
-            let slot = self.pending_slot_reclamations[i].slot;
             let gpu_ready = self.pending_slot_reclamations[i]
                 .requirements
                 .iter()
                 .all(|(ctx_id, required_seq)| completed_values.get(ctx_id).is_none_or(|&v| v >= *required_seq));
-            let pin_clear = self.retained_users.get(&slot).copied().unwrap_or(0) == 0;
-            if gpu_ready && pin_clear {
+            if gpu_ready {
                 let entry = self.pending_slot_reclamations.swap_remove(i);
                 self.resource_registry.free_slot(entry.slot);
             } else {
@@ -732,83 +679,6 @@ mod registry_tests {
         drain_pending(&retired, &mut reg, &mut pending);
         assert_eq!(reg.storage_buffer.free_count(), 1);
     }
-
-    /// Retained-graph pin blocks slot free even when GPU requirements are met.
-    #[test]
-    fn retained_pin_blocks_slot_free_until_unpin() {
-        use crate::backend::ContextHandle;
-        let mut dr = DescriptorRegistry::new();
-        let handle = 3u64 as BufferHandle;
-        let slot = dr.resource_registry.register_buffer(handle, true);
-        let slot_key = SlotKey::StorageBuffer(slot);
-
-        dr.pin_retained_slots([slot_key]);
-        dr.queue_slot_reclamation(slot_key);
-        dr.resource_registry.extract_buffer_slots(handle);
-
-        let completed: HashMap<ContextHandle, u64> = HashMap::new();
-        dr.drain_ready_slot_reclamations(&completed);
-        assert_eq!(dr.resource_registry.storage_buffer.free_count(), 0, "pin blocks free");
-        assert_eq!(dr.retained_user_count(slot_key), 1);
-
-        dr.unpin_retained_slots([slot_key]);
-        dr.drain_ready_slot_reclamations(&completed);
-        assert_eq!(
-            dr.resource_registry.storage_buffer.free_count(),
-            1,
-            "unpin then drain frees"
-        );
-    }
-
-    /// Two retained graphs sharing a slot: free only after both unpinned.
-    #[test]
-    fn retained_pin_shared_slot_needs_two_unpins() {
-        use crate::backend::ContextHandle;
-        let mut dr = DescriptorRegistry::new();
-        let handle = 4u64 as BufferHandle;
-        let slot = dr.resource_registry.register_buffer(handle, true);
-        let slot_key = SlotKey::StorageBuffer(slot);
-
-        dr.pin_retained_slots([slot_key]);
-        dr.pin_retained_slots([slot_key]);
-        dr.queue_slot_reclamation(slot_key);
-        dr.resource_registry.extract_buffer_slots(handle);
-
-        let completed: HashMap<ContextHandle, u64> = HashMap::new();
-        dr.unpin_retained_slots([slot_key]);
-        dr.drain_ready_slot_reclamations(&completed);
-        assert_eq!(dr.resource_registry.storage_buffer.free_count(), 0, "one pin remains");
-
-        dr.unpin_retained_slots([slot_key]);
-        dr.drain_ready_slot_reclamations(&completed);
-        assert_eq!(dr.resource_registry.storage_buffer.free_count(), 1);
-    }
-
-    /// Replacing a retained graph: unpin old-only slots, new slots stay pinned.
-    #[test]
-    fn retained_pin_replace_frees_old_only_slots() {
-        use crate::backend::ContextHandle;
-        let mut dr = DescriptorRegistry::new();
-        let slot_old = dr.resource_registry.register_buffer(5, true);
-        let slot_new = dr.resource_registry.register_buffer(6, true);
-        let old_key = SlotKey::StorageBuffer(slot_old);
-        let new_key = SlotKey::StorageBuffer(slot_new);
-
-        dr.pin_retained_slots([old_key]);
-        dr.pin_retained_slots([new_key]);
-        dr.unpin_retained_slots([old_key]);
-
-        dr.queue_slot_reclamation(old_key);
-        dr.queue_slot_reclamation(new_key);
-        dr.resource_registry.buffer_indices.remove(&5);
-        dr.resource_registry.buffer_indices.remove(&6);
-
-        let completed: HashMap<ContextHandle, u64> = HashMap::new();
-        dr.drain_ready_slot_reclamations(&completed);
-        assert_eq!(dr.resource_registry.storage_buffer.free_count(), 1, "old slot freed");
-        assert_eq!(dr.retained_user_count(new_key), 1);
-        assert_eq!(dr.retained_user_count(old_key), 0);
-    }
 }
 
 /// Information about a physical Vulkan device.
@@ -858,8 +728,6 @@ pub(crate) struct SubmissionContext {
     pub fence_thread: Option<std::thread::JoinHandle<()>>,
     pub command_pool: vk::CommandPool,
     pub free_cmd_buffers: Vec<vk::CommandBuffer>,
-    /// Retained dispatch CBs keyed by scheme fingerprint for zero-recording-cost re-submission.
-    pub retained_compute_cbs: HashMap<u64, RetainedVkCb>,
     /// Command buffers to free once this context's timeline reaches the key.
     pub timeline_cmd_buffers: std::collections::HashMap<u64, Vec<vk::CommandBuffer>>,
     /// Runtime-queue render CBs (from [`LogicalDevice::command_pool`]) keyed by timeline value.
@@ -968,7 +836,7 @@ pub(crate) struct LogicalDevice {
     /// Deferred deletion queue for bindless-tracked buffer/texture destroys that may
     /// span more than one context. Keyed by per-context requirement snapshots.
     pub deletion_queue: Mutex<DeviceDeletionQueue>,
-    /// Deferred Vk buffer frees after fence requirements and retained-graph pins clear.
+    /// Deferred Vk buffer frees, run after the descriptor registry lock is dropped.
     pub pending_buffer_gpu_releases: Mutex<Vec<PendingBufferGpuRelease>>,
     /// Runtime-global submission sequence (shared value space; contexts signal their own semaphores).
     /// `Arc` allows submit paths to clone the counter out before dropping device/state borrows
@@ -1002,21 +870,6 @@ pub(crate) struct LogicalDevice {
     pub legacy_frame_table: Mutex<Option<SharedContextFrameTable>>,
     /// Async FIFO worker for `vkQueueSubmit2` (render thread enqueues, worker runs).
     pub submission_worker: Arc<super::super::submission_worker::SubmissionWorker>,
-}
-
-/// A Vulkan command buffer retained for resubmission.
-pub(crate) struct RetainedVkCb {
-    /// The retained `VkCommandBuffer` (in executable state when GPU has completed).
-    pub command_buffer: vk::CommandBuffer,
-    /// Bindless slots baked into this command buffer (for slot retirement on resubmit).
-    pub used_slots: Vec<SlotKey>,
-    /// Frame-table staging row pinned while this CB may re-copy from upload staging.
-    pub frame_table_row: Option<u32>,
-    /// Timeline value signalled by the most recent submission of this CB.
-    /// Used to defer free-listing until the GPU has retired the CB.
-    pub last_signal_value: u64,
-    /// When true, resubmit on [`LogicalDevice::queue`] under [`LogicalDevice::queue_lock`].
-    pub on_graphics_queue: bool,
 }
 
 impl LogicalDevice {
@@ -1552,9 +1405,8 @@ pub(crate) struct PendingBuffer {
     pub offset: u64,
 }
 
-/// GPU buffer objects held until retained-graph pins on reclaimed slots clear.
+/// GPU buffer objects released after the descriptor registry lock is dropped.
 pub(crate) struct PendingBufferGpuRelease {
-    pub retained_slots: Vec<SlotKey>,
     pub buffer: vk::Buffer,
     pub memory: vk::DeviceMemory,
     pub staging_buffer: Option<vk::Buffer>,
@@ -1713,12 +1565,11 @@ pub(crate) fn destroy_pending_deletion(
             staging_memory,
             sparse_teardown,
         } => {
-            let retained_slots = registry.reclaim_buffer_slots(buffer_handle);
+            registry.reclaim_buffer_slots(buffer_handle);
             ld.pending_buffer_gpu_releases
                 .lock()
                 .unwrap()
                 .push(PendingBufferGpuRelease {
-                    retained_slots,
                     buffer,
                     memory,
                     staging_buffer,
@@ -1846,7 +1697,6 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
 
 fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelease) {
     let PendingBufferGpuRelease {
-        retained_slots: _,
         buffer,
         memory,
         staging_buffer,
@@ -1918,27 +1768,10 @@ impl LogicalDevice {
                 destroy_pending_deletion(self, &mut registry, r);
             }
         }
-        let ready = {
-            let registry = self.descriptors.lock().unwrap();
-            self.take_ready_buffer_gpu_releases(&registry)
-        };
-        for entry in ready {
+        let pending = std::mem::take(&mut *self.pending_buffer_gpu_releases.lock().unwrap());
+        for entry in pending {
             release_buffer_gpu_resources(self, entry);
         }
-    }
-
-    pub(crate) fn take_ready_buffer_gpu_releases(&self, registry: &DescriptorRegistry) -> Vec<PendingBufferGpuRelease> {
-        let mut pending = self.pending_buffer_gpu_releases.lock().unwrap();
-        let mut ready = Vec::new();
-        let mut i = 0;
-        while i < pending.len() {
-            if registry.retained_pins_clear(&pending[i].retained_slots) {
-                ready.push(pending.swap_remove(i));
-            } else {
-                i += 1;
-            }
-        }
-        ready
     }
 
     /// Snapshot live context semaphores and drain the device deletion queue.

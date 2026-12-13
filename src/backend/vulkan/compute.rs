@@ -1011,7 +1011,6 @@ pub(super) fn submit_with_scope(
                             on_graphics_queue: false,
                         },
                         data,
-                        false,
                     )?;
                     row_guard.set(row);
                 }
@@ -1740,27 +1739,18 @@ pub(super) fn submit_graph(
         &super::submit_session::scope_from_state(state, ctx)?,
         ctx,
         commands,
-        None,
         sync,
     )
 }
 
-/// Inner implementation shared by `submit_graph` and `submit_graph_and_retain`.
+/// Record and submit mixed compute + render graph commands.
 ///
-/// When `retain_key` is `Some(key)`:
-/// - the CB is recorded without `ONE_TIME_SUBMIT` (driver keeps it executable)
-/// - after a successful submit the CB is stored in `SubmissionContext::retained_compute_cbs`
-///   rather than `timeline_cmd_buffers` (so it is not freed by the normal reap cycle)
-/// - any WriteBuffer / WriteTexture commands cause a fallback to normal (non-retained) submit
-///
-/// When `retain_key` is `None` (normal path):
-/// - the CB is recorded with `ONE_TIME_SUBMIT`
-/// - after submit it is stored in `timeline_cmd_buffers` and freed once the GPU retires it
+/// The command buffer is recorded with `ONE_TIME_SUBMIT`, stored in `timeline_cmd_buffers`
+/// after submit, and freed once the GPU retires it.
 pub(super) fn submit_graph_with_scope(
     scope: &VulkanSubmitScope<'_>,
     ctx: super::ContextHandle,
     commands: &[GraphCommand],
-    retain_key: Option<u64>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     scope.assert_ctx(ctx);
@@ -1944,12 +1934,7 @@ pub(super) fn submit_graph_with_scope(
 
     let cmd = {
         let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
-        let flags = if retain_key.is_none() {
-            vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-        } else {
-            vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
-        };
-        let begin_info = vk::CommandBufferBeginInfo::default().flags(flags);
+        let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         if route_device {
             let cb = ld.acquire_device_cmd_buffer()?;
             if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
@@ -2034,7 +2019,6 @@ pub(super) fn submit_graph_with_scope(
                             on_graphics_queue: route_device,
                         },
                         data,
-                        retain_key.is_some(),
                     )?;
                     frame_table_row = Some(row);
                     row_guard.set(row);
@@ -2679,7 +2663,6 @@ pub(super) fn submit_graph_with_scope(
                                 on_graphics_queue: route_device,
                             },
                             &staging_data,
-                            retain_key.is_some(),
                         )?;
                         frame_table_row = Some(row);
                         row_guard.set(row);
@@ -2772,20 +2755,6 @@ pub(super) fn submit_graph_with_scope(
         context_queue_target(scope)
     };
 
-    let retain_plan = if let Some(key) = retain_key {
-        let ft = &scope.frame_table;
-        let pin_row_index = super::frame_table::extract_staging_from_graph(commands)
-            .is_some()
-            .then_some(frame_table_row)
-            .flatten();
-        if let Some(row) = pin_row_index {
-            super::frame_table::pin_row(ft, row)?;
-        }
-        Some((key, pin_row_index))
-    } else {
-        None
-    };
-
     let signal_value = {
         let _queue_guard = queue_lock.lock().unwrap();
         if route_device {
@@ -2809,31 +2778,7 @@ pub(super) fn submit_graph_with_scope(
     super::accel::queue_uploads(scope, signal_value, accel_uploads);
     {
         let mut sc = scope.sc.lock().unwrap();
-        if let Some((key, frame_table_row)) = retain_plan {
-            let pin_slots = used_slots.clone();
-            let replaced = sc.retained_compute_cbs.insert(
-                key,
-                super::types::RetainedVkCb {
-                    command_buffer: cmd,
-                    used_slots,
-                    frame_table_row,
-                    last_signal_value: signal_value,
-                    on_graphics_queue: route_device,
-                },
-            );
-            let unpin_slots = replaced.map(|old| old.used_slots).unwrap_or_default();
-            drop(sc);
-            if !unpin_slots.is_empty() || !pin_slots.is_empty() {
-                let ld = scope
-                    .view
-                    .devices
-                    .get(&scope.device_handle)
-                    .expect("submit scope device handle must exist");
-                let mut registry = ld.descriptors.lock().unwrap();
-                registry.unpin_retained_slots(unpin_slots);
-                registry.pin_retained_slots(pin_slots);
-            }
-        } else if route_device {
+        if route_device {
             sc.graphics_timeline_cmd_buffers
                 .entry(signal_value)
                 .or_default()
@@ -2863,231 +2808,6 @@ pub(super) fn submit_graph_with_scope(
     )?;
 
     Ok(signal_value)
-}
-
-/// Record, submit, and retain a dispatch command buffer keyed by `key`.
-///
-/// The CB is recorded with `SIMULTANEOUS_USE` so a still-pending retained CB may be
-/// resubmitted without a CPU wait (VUID-vkQueueSubmit2-commandBuffer-03875).
-/// Stored in `SubmissionContext::retained_compute_cbs` rather than `timeline_cmd_buffers`.
-/// On subsequent frames call [`try_resubmit_retained`] to re-execute without re-recording.
-/// If commands contain any WriteBuffer/WriteTexture nodes the call falls back to a normal
-/// (non-retained) submit via [`submit_graph`].
-pub(super) fn submit_graph_and_retain(
-    state: &super::types::VulkanState,
-    ctx: super::ContextHandle,
-    commands: &[GraphCommand],
-    key: u64,
-    sync: Option<&SubmitSync>,
-) -> Result<TimelineValue> {
-    let scope = super::submit_session::scope_from_state(state, ctx)?;
-    evict_retained_with_scope(&scope, ctx, key);
-    submit_graph_with_scope(&scope, ctx, commands, Some(key), sync)
-}
-
-/// Re-execute the retained dispatch CB without re-recording.
-pub(super) fn try_resubmit_retained(
-    state: &super::types::VulkanState,
-    ctx: super::ContextHandle,
-    key: u64,
-    sync: Option<&SubmitSync>,
-) -> Result<Option<TimelineValue>> {
-    try_resubmit_retained_with_scope(&super::submit_session::scope_from_state(state, ctx)?, ctx, key, sync)
-}
-
-/// Re-execute the retained dispatch CB without re-recording.
-pub(super) fn try_resubmit_retained_with_scope(
-    scope: &VulkanSubmitScope<'_>,
-    ctx: super::ContextHandle,
-    key: u64,
-    sync: Option<&SubmitSync>,
-) -> Result<Option<TimelineValue>> {
-    scope.assert_ctx(ctx);
-    let view = &scope.view;
-    let device_handle = scope.device_handle;
-    let retained = {
-        let sc = scope.sc.lock().unwrap();
-        sc.retained_compute_cbs.get(&key).map(|r| {
-            (
-                r.command_buffer,
-                r.used_slots.clone(),
-                r.frame_table_row,
-                r.on_graphics_queue,
-            )
-        })
-    };
-
-    let Some((cmd, used_slots, frame_table_row, on_graphics_queue)) = retained else {
-        return Ok(None);
-    };
-
-    let submit_device = view.devices.get(&device_handle).context("Invalid device handle")?;
-    let (queue, queue_lock) = if on_graphics_queue {
-        device_graphics_queue_target(submit_device)
-    } else {
-        context_queue_target(scope)
-    };
-
-    let (signal_value, signal_infos) = {
-        let _tz = tracy_zone!("vk.resubmit_retained");
-        let _queue_guard = queue_lock.lock().unwrap();
-        let signal_value = if on_graphics_queue {
-            super::context::reserve_device_owner_timeline_locked(submit_device)
-        } else {
-            let value = submit_device.timeline_next.fetch_add(1, Ordering::Relaxed);
-            register_submit_timeline(submit_device, value, false, ctx);
-            value
-        };
-        let signal_infos = build_submit_signal_infos(scope, on_graphics_queue, signal_value)?;
-        (signal_value, signal_infos)
-    };
-
-    record_last_submitted(scope, on_graphics_queue, signal_value);
-
-    submit_device
-        .descriptors
-        .lock()
-        .unwrap()
-        .record_slot_usage(ctx, signal_value, used_slots);
-
-    {
-        let mut sc = scope.sc.lock().unwrap();
-        if let Some(retained) = sc
-            .retained_compute_cbs
-            .get_mut(&key)
-            .filter(|r| r.command_buffer == cmd)
-        {
-            retained.last_signal_value = signal_value;
-        } else if let Some(retained) = sc.retained_compute_cbs.values_mut().find(|r| r.command_buffer == cmd) {
-            retained.last_signal_value = signal_value;
-        }
-    }
-
-    if let Some(row) = frame_table_row {
-        super::frame_table::record_submission(&scope.frame_table, row, signal_value);
-    }
-
-    let timeline_sem = scope.sc.lock().unwrap().timeline_semaphore;
-    enqueue_vulkan_compute_with_housekeeping(
-        scope,
-        device_handle,
-        queue,
-        queue_lock,
-        timeline_sem,
-        signal_value,
-        signal_infos,
-        Some(cmd),
-        sync,
-        false,
-        Vec::new(),
-        None,
-    )?;
-
-    Ok(Some(signal_value))
-}
-
-fn evict_retained_on_context(
-    frame_table: &super::frame_table::ContextFrameTable,
-    ld: &super::types::LogicalDevice,
-    ctx: super::ContextHandle,
-    key: u64,
-    contexts: &super::types::SharedContextMap,
-) {
-    let removed = if let Some(sc_arc) = contexts.read().unwrap().get(&ctx) {
-        let mut sc = sc_arc.lock().unwrap();
-        sc.retained_compute_cbs.remove(&key)
-    } else {
-        None
-    };
-    if let Some(old) = removed {
-        ld.descriptors.lock().unwrap().unpin_retained_slots(old.used_slots);
-        if let Some(row) = old.frame_table_row {
-            super::frame_table::unpin_row(frame_table, row);
-        }
-        if let Some(sc_arc) = contexts.read().unwrap().get(&ctx) {
-            let mut sc = sc_arc.lock().unwrap();
-            let target = if old.on_graphics_queue {
-                sc.graphics_timeline_cmd_buffers
-                    .entry(old.last_signal_value)
-                    .or_default()
-            } else {
-                sc.timeline_cmd_buffers.entry(old.last_signal_value).or_default()
-            };
-            target.push(old.command_buffer);
-        }
-    }
-}
-
-pub(super) fn evict_retained_pinning_row_for_context(
-    contexts: &super::types::SharedContextMap,
-    frame_table: &super::frame_table::ContextFrameTable,
-    ld: &super::types::LogicalDevice,
-    ctx: super::ContextHandle,
-    row: u32,
-) {
-    let keys: Vec<u64> = {
-        let contexts_read = contexts.read().unwrap();
-        let Some(sc_arc) = contexts_read.get(&ctx) else {
-            return;
-        };
-        let sc = sc_arc.lock().unwrap();
-        sc.retained_compute_cbs
-            .iter()
-            .filter(|(_, g)| g.frame_table_row == Some(row))
-            .map(|(k, _)| *k)
-            .collect()
-    };
-    for key in keys {
-        evict_retained_on_context(frame_table, ld, ctx, key, contexts);
-    }
-}
-
-/// Evict the retained dispatch CB for `key`, returning the `VkCommandBuffer` to `free_cmd_buffers`.
-pub(super) fn evict_retained_with_scope(scope: &VulkanSubmitScope<'_>, ctx: super::ContextHandle, key: u64) {
-    scope.assert_ctx(ctx);
-    let ld = scope
-        .view
-        .devices
-        .get(&scope.device_handle)
-        .expect("submit scope device handle must exist");
-    evict_retained_on_context(&scope.frame_table, ld, ctx, key, scope.view.contexts);
-}
-
-pub(super) fn evict_retained(state: &super::types::VulkanState, ctx: super::ContextHandle, key: u64) {
-    if let Ok(scope) = super::submit_session::scope_from_state(state, ctx) {
-        evict_retained_with_scope(&scope, ctx, key);
-    }
-}
-
-/// Evict retained CBs on `device` whose baked bindless slots intersect `slots`.
-pub(super) fn evict_retained_graphs_using_slots(
-    state: &super::types::VulkanState,
-    device: super::DeviceHandle,
-    slots: &[super::types::SlotKey],
-) {
-    if slots.is_empty() {
-        return;
-    }
-    let slot_set: std::collections::HashSet<_> = slots.iter().copied().collect();
-    let to_evict: Vec<(super::ContextHandle, u64)> = {
-        let contexts = state.contexts.read().unwrap();
-        let mut out = Vec::new();
-        for (&ctx, sc_arc) in contexts.iter() {
-            if super::context::context_device(state, ctx) != device {
-                continue;
-            }
-            let sc = sc_arc.lock().unwrap();
-            for (&key, retained) in &sc.retained_compute_cbs {
-                if retained.used_slots.iter().any(|s| slot_set.contains(s)) {
-                    out.push((ctx, key));
-                }
-            }
-        }
-        out
-    };
-    for (ctx, key) in to_evict {
-        evict_retained(state, ctx, key);
-    }
 }
 
 fn reap_timeline_cmd_buffers_up_to_with_view(

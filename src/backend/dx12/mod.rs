@@ -852,17 +852,6 @@ impl GpuBackend for Dx12Backend {
         texture::query_texture_copy_footprint(&self.state, device, width, height, format)
     }
 
-    fn texture_copy_retention_tag(&self, texture: TextureHandle) -> u64 {
-        self.state
-            .textures
-            .read()
-            .unwrap()
-            .entries
-            .get(&texture)
-            .map(|t| t.last_layout.0 as u64)
-            .unwrap_or(0)
-    }
-
     fn alloc_texture_readback_staging(
         &mut self,
         device: DeviceHandle,
@@ -1124,31 +1113,7 @@ impl GpuBackend for Dx12Backend {
         commands: &[GraphCommand],
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit_graph(&mut self.state, ctx, commands, None, sync)
-    }
-
-    fn submit_graph_and_retain(
-        &mut self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        compute::evict_retained(&self.state, ctx, key);
-        compute::submit_graph(&mut self.state, ctx, commands, Some(key), sync)
-    }
-
-    fn try_resubmit_retained(
-        &mut self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<crate::timeline::TimelineValue>> {
-        compute::try_resubmit_retained(&mut self.state, ctx, key, sync)
-    }
-
-    fn evict_retained(&mut self, ctx: ContextHandle, key: u64) {
-        compute::evict_retained(&self.state, ctx, key);
+        compute::submit_graph(&mut self.state, ctx, commands, sync)
     }
 
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {

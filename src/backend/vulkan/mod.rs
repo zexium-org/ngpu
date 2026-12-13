@@ -852,17 +852,6 @@ impl GpuBackend for VulkanBackend {
         Ok(buffer::query_texture_copy_footprint(width, height, format))
     }
 
-    fn texture_copy_retention_tag(&self, texture: TextureHandle) -> u64 {
-        self.state
-            .textures
-            .read()
-            .unwrap()
-            .entries
-            .get(&texture)
-            .map(|t| t.image_layout().as_raw() as u64)
-            .unwrap_or(0)
-    }
-
     fn alloc_texture_readback_staging(
         &mut self,
         device: DeviceHandle,
@@ -1558,29 +1547,6 @@ impl GpuBackend for VulkanBackend {
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         self.with_validation_errors(compute::submit_graph(&self.state, ctx, commands, sync))
-    }
-
-    fn submit_graph_and_retain(
-        &mut self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        self.with_validation_errors(compute::submit_graph_and_retain(&self.state, ctx, commands, key, sync))
-    }
-
-    fn try_resubmit_retained(
-        &mut self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<crate::timeline::TimelineValue>> {
-        self.with_validation_errors(compute::try_resubmit_retained(&self.state, ctx, key, sync))
-    }
-
-    fn evict_retained(&mut self, ctx: ContextHandle, key: u64) {
-        compute::evict_retained(&self.state, ctx, key);
     }
 
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {

@@ -295,14 +295,6 @@ impl crate::backend::ContextSubmitSession for Dx12SubmitSession {
         self.device_owner_handle
     }
 
-    fn retains_present_partitions(&self) -> bool {
-        true
-    }
-
-    fn requires_retained_storage_retirement(&self) -> bool {
-        true
-    }
-
     fn submit_standalone(
         &self,
         ctx: ContextHandle,
@@ -322,43 +314,6 @@ impl crate::backend::ContextSubmitSession for Dx12SubmitSession {
     ) -> Result<TimelineValue> {
         let scope = self.scope();
         scope.assert_ctx(ctx);
-        compute::submit_graph_with_scope(&scope, scope.ctx, commands, None, sync)
-    }
-
-    fn submit_graph_and_retain(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<TimelineValue> {
-        let scope = self.scope();
-        scope.assert_ctx(ctx);
-        compute::evict_retained_with_scope(&scope, scope.ctx, key);
-        compute::submit_graph_with_scope(&scope, scope.ctx, commands, Some(key), sync)
-    }
-
-    fn try_resubmit_retained(
-        &self,
-        ctx: ContextHandle,
-        key: u64,
-        sync: Option<&SubmitSync>,
-    ) -> Result<Option<TimelineValue>> {
-        let scope = self.scope();
-        scope.assert_ctx(ctx);
-        compute::try_resubmit_retained_with_scope(&scope, scope.ctx, key, sync)
-    }
-
-    fn evict_retained(&self, ctx: ContextHandle, key: u64) {
-        let scope = self.scope();
-        scope.assert_ctx(ctx);
-        compute::evict_retained_with_scope(&scope, scope.ctx, key);
-    }
-
-    fn retained_evictions(&self, ctx: ContextHandle) -> u64 {
-        let _ = ctx;
-        self.frame_table
-            .retained_evictions
-            .load(std::sync::atomic::Ordering::Relaxed)
+        compute::submit_graph_with_scope(&scope, scope.ctx, commands, sync)
     }
 }

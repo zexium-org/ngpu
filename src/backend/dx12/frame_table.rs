@@ -2,10 +2,9 @@
 
 use super::BufferHandle;
 use super::types::{BufferState, Dx12State, LogicalDevice, SharedContextFrameTable};
-use crate::backend::GpuCommand;
 use crate::frame_table::{
-    FRAME_TABLE_MAX_ROWS, FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
-    FRAME_TABLE_TRANSIENT_ROWS, FRAME_TABLE_USER_SLOT_BASE,
+    FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
+    FRAME_TABLE_USER_SLOT_BASE,
 };
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -29,16 +28,12 @@ pub(crate) struct ContextFrameTable {
     pub staging: ID3D12Resource,
     pub staging_mapped: usize,
     pub submission_counter: AtomicU32,
-    /// Per-row pin count. Nonzero means a retained command list still reads this row.
-    pub pin_count: [AtomicU32; FRAME_TABLE_MAX_ROWS as usize],
-    /// Times a retained command list was dropped to reuse a frame-table row.
-    pub retained_evictions: AtomicU64,
     /// Last GPU timeline value that used each upload row (`0` = free/unused,
     /// [`ROW_IN_USE`] = reserved by a submitter that has not yet recorded).
     ///
     /// Reuse waits for this value on the context (or device) fence — backpressure
     /// when CPU submission outruns GPU consumption of the finite ring.
-    pub last_token_for_row: [AtomicU64; FRAME_TABLE_MAX_ROWS as usize],
+    pub last_token_for_row: [AtomicU64; FRAME_TABLE_ROWS as usize],
 }
 
 /// Reserve user bindless slots once per device (low protocol slots stay unused).
@@ -104,8 +99,6 @@ pub(crate) fn init_context(
         staging,
         staging_mapped,
         submission_counter: AtomicU32::new(0),
-        pin_count: std::array::from_fn(|_| AtomicU32::new(0)),
-        retained_evictions: AtomicU64::new(0),
         last_token_for_row: std::array::from_fn(|_| AtomicU64::new(0)),
     });
 
@@ -395,25 +388,6 @@ fn transition_buffer(
     }
 }
 
-/// Pin a staging row so retained command-list prologue copies keep valid source bytes.
-///
-/// A persistent row claimed for a retained list is already pinned; pinning it
-/// again is a no-op.
-pub(crate) fn pin_row(ft: &ContextFrameTable, row: u32) -> Result<()> {
-    let slot = &ft.pin_count[row as usize];
-    match slot.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => Ok(()),
-        Err(1) if row >= FRAME_TABLE_TRANSIENT_ROWS => Ok(()),
-        Err(_) => anyhow::bail!("frame table row {row} is already pinned"),
-    }
-}
-
-/// Release a row pinned by [`pin_row`].
-pub(crate) fn unpin_row(ft: &ContextFrameTable, row: u32) {
-    let prev = ft.pin_count[row as usize].fetch_sub(1, Ordering::AcqRel);
-    debug_assert!(prev >= 1, "frame table row {row} was not pinned");
-}
-
 /// Record the GPU timeline value that owns `row` after Signal (or `0` to abort a reservation).
 pub(crate) fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     debug_assert!(
@@ -459,24 +433,6 @@ impl Drop for RowReservation<'_> {
             record_submission(self.ft, row, 0);
         }
     }
-}
-
-fn assert_not_pinned(ft: &ContextFrameTable, row: u32) -> Result<()> {
-    if ft.pin_count[row as usize].load(Ordering::Acquire) != 0 {
-        anyhow::bail!(
-            "frame table row {row} is still pinned after evicting retained graphs; \
-             retained command list lifecycle bug"
-        );
-    }
-    Ok(())
-}
-
-fn try_claim_persistent_row(ft: &ContextFrameTable) -> Option<u32> {
-    (FRAME_TABLE_TRANSIENT_ROWS..FRAME_TABLE_MAX_ROWS).find(|&row| {
-        ft.pin_count[row as usize]
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    })
 }
 
 /// Wait until `fence` has reached `token`, then claim the row with [`ROW_IN_USE`].
@@ -529,8 +485,7 @@ pub(crate) fn write_staging_for_submission(
     data: &[u32],
 ) -> Result<u32> {
     let sub = frame_table.submission_counter.fetch_add(1, Ordering::Relaxed);
-    let row = sub % FRAME_TABLE_TRANSIENT_ROWS;
-    assert_not_pinned(frame_table, row)?;
+    let row = sub % FRAME_TABLE_ROWS;
     let fence = {
         let contexts_read = contexts.read().unwrap();
         let sc_arc = contexts_read
@@ -609,8 +564,7 @@ pub(crate) fn sync_table_row_to_device(
 /// CPU staging write for legacy standalone render (no context eviction).
 fn write_staging_standalone(frame_table: &ContextFrameTable, fence: &ID3D12Fence, data: &[u32]) -> Result<u32> {
     let sub = frame_table.submission_counter.fetch_add(1, Ordering::Relaxed);
-    let row = sub % FRAME_TABLE_TRANSIENT_ROWS;
-    assert_not_pinned(frame_table, row)?;
+    let row = sub % FRAME_TABLE_ROWS;
     reserve_row_with_backpressure(frame_table, row, fence)?;
     write_row_payload(frame_table, data, row);
     Ok(row)
@@ -703,39 +657,6 @@ pub(crate) fn record_prologue_legacy(
 /// assumes every submission for the context runs on the same FIFO queue so
 /// command lists retire in submit order and a later prologue cannot clobber the
 /// selector while an earlier list's dispatches are still executing.
-fn write_staging_persistent(
-    contexts: &super::types::SharedContextMap,
-    ld: &super::types::SharedLogicalDevice,
-    ctx: super::ContextHandle,
-    frame_table: &ContextFrameTable,
-    data: &[u32],
-) -> Result<u32> {
-    let row = if let Some(row) = try_claim_persistent_row(frame_table) {
-        row
-    } else {
-        frame_table.retained_evictions.fetch_add(1, Ordering::Relaxed);
-        let victim = crate::frame_table::least_recent_persistent_row(&frame_table.last_token_for_row, ROW_IN_USE);
-        super::compute::evict_retained_pinning_row_for_context(contexts, frame_table, ld, ctx, victim);
-        assert_not_pinned(frame_table, victim)?;
-        pin_row(frame_table, victim)?;
-        victim
-    };
-    let sc_arc = {
-        let contexts_read = contexts.read().unwrap();
-        contexts_read
-            .get(&ctx)
-            .with_context(|| format!("frame table staging: invalid context {ctx}"))?
-            .clone()
-    };
-    let fence = sc_arc.lock().unwrap().fence.clone();
-    if let Err(err) = reserve_row_with_backpressure(frame_table, row, &fence) {
-        unpin_row(frame_table, row);
-        return Err(err);
-    }
-    write_row_payload(frame_table, data, row);
-    Ok(row)
-}
-
 pub(crate) fn record_prologue(
     contexts: &super::types::SharedContextMap,
     ld: &super::types::SharedLogicalDevice,
@@ -744,31 +665,10 @@ pub(crate) fn record_prologue(
     buffers: &HashMap<BufferHandle, BufferState>,
     cl: &ID3D12GraphicsCommandList7,
     data: &[u32],
-    persistent: bool,
 ) -> Result<u32> {
-    let row = if persistent {
-        write_staging_persistent(contexts, ld, ctx, frame_table, data)?
-    } else {
-        write_staging_for_submission(contexts, ld, ctx, frame_table, data)?
-    };
+    let row = write_staging_for_submission(contexts, ld, ctx, frame_table, data)?;
     record_prologue_gpu_copies(frame_table, buffers, cl, data, row)?;
     Ok(row)
-}
-
-pub(crate) fn extract_staging_from_commands(commands: &[GpuCommand]) -> Option<std::sync::Arc<[u32]>> {
-    commands.iter().find_map(|c| match c {
-        GpuCommand::FrameTableStaging { data } => Some(std::sync::Arc::clone(data)),
-        _ => None,
-    })
-}
-
-pub(crate) fn extract_staging_from_graph(commands: &[crate::backend::GraphCommand]) -> Option<std::sync::Arc<[u32]>> {
-    commands.iter().find_map(|c| match c {
-        crate::backend::GraphCommand::Compute(GpuCommand::FrameTableStaging { data }) => {
-            Some(std::sync::Arc::clone(data))
-        }
-        _ => None,
-    })
 }
 
 /// Lower render commands and build staging for standalone render passes (not graph submit).
@@ -845,7 +745,7 @@ mod tests {
     use super::*;
 
     /// Minimal stand-in so we can exercise token bookkeeping without a GPU.
-    fn empty_tokens() -> [AtomicU64; FRAME_TABLE_MAX_ROWS as usize] {
+    fn empty_tokens() -> [AtomicU64; FRAME_TABLE_ROWS as usize] {
         std::array::from_fn(|_| AtomicU64::new(0))
     }
 
