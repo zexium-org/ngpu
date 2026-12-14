@@ -96,6 +96,7 @@ impl GpuTimingAccumulator {
         }
         #[cfg(not(all(target_os = "macos", feature = "metal")))]
         {
+            let _ = self;
             ContextGpuTiming::default()
         }
     }

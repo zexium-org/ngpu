@@ -371,12 +371,12 @@ pub(super) fn drain_pending_gpu_profiles_up_to(
     }
 }
 
-pub(super) fn context_device(state: &Dx12State, ctx: ContextHandle) -> DeviceHandle {
-    state
+pub(super) fn context_device(state: &Dx12State, ctx: ContextHandle) -> Result<DeviceHandle> {
+    Ok(state
         .contexts
         .read_unpoisoned()
         .get(&ctx)
-        .expect("invalid context handle")
+        .context("invalid context handle")?
         .lock_unpoisoned()
-        .device
+        .device)
 }

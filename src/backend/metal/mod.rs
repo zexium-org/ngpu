@@ -247,7 +247,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         if self.gpu_progress(ctx) >= value {
             return Ok(None);
         }
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         let Some(ld) = self.state.devices.get(&device) else {
             return Ok(None);
         };
@@ -312,7 +312,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
 
     fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
         use std::sync::atomic::Ordering;
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         if let Some(ld) = self.state.devices.get(&device) {
             let _ = ld.submission_worker.flush();
             ld.submission_worker.check_error()?;
@@ -453,7 +453,7 @@ impl GpuBackend for MetalBackend {
         std::sync::Arc::new(crate::backend::NoOpReclamationScope)
     }
 
-    fn context_device(&self, ctx: ContextHandle) -> DeviceHandle {
+    fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle> {
         context::context_device(&self.state, ctx)
     }
 
@@ -832,7 +832,9 @@ impl GpuBackend for MetalBackend {
         ctx: ContextHandle,
         _progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
-        let device = self.context_device(ctx);
+        let Ok(device) = self.context_device(ctx) else {
+            return Vec::new();
+        };
         let sc_arc = match self.state.contexts.get(&ctx) {
             Some(sc) => sc.clone(),
             None => return Vec::new(),

@@ -144,7 +144,7 @@ pub(super) fn create(
     let rtp = logical_device
         .rtp_khr
         .as_ref()
-        .filter(|_| logical_device.ray_tracing_pipelines)
+        .filter(|_| logical_device.rt_mesh.ray_tracing.pipelines)
         .context("Vulkan device has no ray tracing pipelines")?;
     let layout = logical_device
         .bindless_pipeline_layout

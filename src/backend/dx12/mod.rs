@@ -439,7 +439,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         if self.gpu_progress(ctx) >= value {
             return Ok(None);
         }
-        let device_handle = context::context_device(&self.state, ctx);
+        let device_handle = context::context_device(&self.state, ctx)?;
         let Some(ld) = self.state.devices.get(&device_handle) else {
             return Ok(None);
         };
@@ -474,7 +474,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
     }
 
     fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
-        let device_handle = self.context_device(ctx);
+        let device_handle = self.context_device(ctx)?;
         if let Some(ld) = self.state.devices.get(&device_handle) {
             ld.submission_worker.flush()?;
         }
@@ -616,7 +616,7 @@ impl GpuBackend for Dx12Backend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextDeferredDeletionFlush>> {
-        let device_handle = self.context_device(ctx);
+        let device_handle = self.context_device(ctx).ok()?;
         Some(std::sync::Arc::new(Dx12ContextDeferredDeletionFlush {
             ctx,
             sc: std::sync::Arc::clone(self.state.contexts.read_unpoisoned().get(&ctx)?),
@@ -648,7 +648,7 @@ impl GpuBackend for Dx12Backend {
         std::sync::Arc::new(crate::backend::NoOpReclamationScope)
     }
 
-    fn context_device(&self, ctx: ContextHandle) -> DeviceHandle {
+    fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle> {
         context::context_device(&self.state, ctx)
     }
 
@@ -932,7 +932,9 @@ impl GpuBackend for Dx12Backend {
         ctx: ContextHandle,
         progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
-        let device_handle = self.context_device(ctx);
+        let Ok(device_handle) = self.context_device(ctx) else {
+            return Vec::new();
+        };
         let signal_queue = self
             .state
             .contexts

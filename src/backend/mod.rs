@@ -1327,7 +1327,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
                             self.wait_until(ctx, last_tv)?;
                             batch.clear();
                         }
-                        let device = self.context_device(ctx);
+                        let device = self.context_device(ctx)?;
                         self.render_to_target(device, *target, *color_load, render_cmds)?;
                         last_tv = self.submit_standalone(ctx, &[], sync)?;
                     }
@@ -1346,7 +1346,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     }
 
     /// Resolve the logical device for a submission context.
-    fn context_device(&self, ctx: ContextHandle) -> DeviceHandle;
+    fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle>;
 
     /// Acquire the next swapchain image and begin a frame bracket.
     ///

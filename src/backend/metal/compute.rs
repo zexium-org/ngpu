@@ -1492,7 +1492,7 @@ fn submit_inner(
         );
     }
 
-    let device_handle = super::context::context_device(state, ctx);
+    let device_handle = super::context::context_device(state, ctx)?;
 
     let completed = state
         .contexts
@@ -1660,7 +1660,7 @@ fn submit_graph_inner(
         );
     }
 
-    let device_handle = super::context::context_device(state, ctx);
+    let device_handle = super::context::context_device(state, ctx)?;
 
     let completed = state
         .contexts

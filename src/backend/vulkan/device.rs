@@ -50,9 +50,21 @@ pub(super) fn enumerate(physical_devices: &[PhysicalDeviceInfo]) -> Vec<AdapterI
 
 /// Hardware RT / mesh flags queried from device extensions + `VkPhysicalDeviceFeatures2`.
 #[derive(Clone, Copy, Default)]
-pub(super) struct RtMeshFeatures {
+pub struct RtMeshFeatures {
+    pub ray_tracing: RayTracingFeatures,
+    pub mesh: MeshFeatures,
+}
+
+/// Ray-tracing flags of [`RtMeshFeatures`].
+#[derive(Clone, Copy, Default)]
+pub struct RayTracingFeatures {
     pub ray_query: bool,
-    pub ray_tracing_pipelines: bool,
+    pub pipelines: bool,
+}
+
+/// Mesh-shading flags of [`RtMeshFeatures`].
+#[derive(Clone, Copy, Default)]
+pub struct MeshFeatures {
     pub mesh_shaders: bool,
     pub amplification_shaders: bool,
 }
@@ -103,10 +115,14 @@ pub(super) fn query_rt_mesh_features(instance: &ash::Instance, handle: vk::Physi
         && as_feat.acceleration_structure == vk::TRUE
         && as_feat.descriptor_binding_acceleration_structure_update_after_bind == vk::TRUE;
     RtMeshFeatures {
-        ray_query: accel && has_rq && rq_feat.ray_query == vk::TRUE,
-        ray_tracing_pipelines: accel && has_rtp && rtp_feat.ray_tracing_pipeline == vk::TRUE,
-        mesh_shaders: has_mesh && mesh_feat.mesh_shader == vk::TRUE,
-        amplification_shaders: has_mesh && mesh_feat.task_shader == vk::TRUE,
+        ray_tracing: RayTracingFeatures {
+            ray_query: accel && has_rq && rq_feat.ray_query == vk::TRUE,
+            pipelines: accel && has_rtp && rtp_feat.ray_tracing_pipeline == vk::TRUE,
+        },
+        mesh: MeshFeatures {
+            mesh_shaders: has_mesh && mesh_feat.mesh_shader == vk::TRUE,
+            amplification_shaders: has_mesh && mesh_feat.task_shader == vk::TRUE,
+        },
     }
 }
 
@@ -127,10 +143,10 @@ pub(super) fn adapter_capabilities(
         caps.buffer_page_size = 64 * 1024;
         caps.buffer_decommit_supported = true;
     }
-    caps.ray_query = dev.ray_query;
-    caps.ray_tracing_pipelines = dev.ray_tracing_pipelines;
-    caps.mesh_shaders = dev.mesh_shaders;
-    caps.amplification_shaders = dev.amplification_shaders;
+    caps.ray_query = dev.rt_mesh.ray_tracing.ray_query;
+    caps.ray_tracing_pipelines = dev.rt_mesh.ray_tracing.pipelines;
+    caps.mesh_shaders = dev.rt_mesh.mesh.mesh_shaders;
+    caps.amplification_shaders = dev.rt_mesh.mesh.amplification_shaders;
     caps.subgroup_width = dev.subgroup_width;
     caps.storage_binding_range = u64::from(dev.properties.limits.max_storage_buffer_range);
     caps
@@ -292,10 +308,10 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         .shader_float16(shader_float16)
         .shader_int8(shader_int8);
 
-    let enable_ray_query = physical_device.ray_query;
-    let enable_rtp = physical_device.ray_tracing_pipelines;
-    let enable_mesh = physical_device.mesh_shaders;
-    let enable_amp = physical_device.amplification_shaders;
+    let enable_ray_query = physical_device.rt_mesh.ray_tracing.ray_query;
+    let enable_rtp = physical_device.rt_mesh.ray_tracing.pipelines;
+    let enable_mesh = physical_device.rt_mesh.mesh.mesh_shaders;
+    let enable_amp = physical_device.rt_mesh.mesh.amplification_shaders;
     let enable_accel = enable_ray_query || enable_rtp;
     if enable_accel {
         vulkan_12_features = vulkan_12_features.buffer_device_address(true);
@@ -726,11 +742,9 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             command_pool,
             has_swapchain: available_device_exts.contains("VK_KHR_swapchain"),
             map_memory2: map_memory2_loader,
-            ray_query: enable_ray_query,
-            ray_tracing_pipelines: enable_rtp,
+            rt_mesh: physical_device.rt_mesh,
             accel_khr,
             rtp_khr,
-            mesh_shaders: enable_mesh,
             mesh_ext,
             rt_shader_group_handle_size,
             rt_shader_group_handle_alignment,

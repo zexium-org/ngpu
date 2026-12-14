@@ -356,7 +356,7 @@ pub(super) fn create_mesh(
 ) -> Result<PipelineHandle> {
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
     anyhow::ensure!(
-        logical_device.mesh_shaders && logical_device.mesh_ext.is_some(),
+        logical_device.rt_mesh.mesh.mesh_shaders && logical_device.mesh_ext.is_some(),
         "mesh shaders were not enabled on this Vulkan device"
     );
 

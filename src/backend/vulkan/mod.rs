@@ -167,10 +167,12 @@ impl Drop for VulkanBackend {
             );
         }
 
-        if !std::thread::panicking()
-            && let Err(e) = debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref())
-        {
-            panic!("{e:#}");
+        if !std::thread::panicking() {
+            let outcome = debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref());
+            if let Err(e) = &outcome {
+                tracing::error!("{e:#}");
+            }
+            debug_assert!(outcome.is_ok(), "{outcome:?}");
         }
     }
 }
@@ -345,10 +347,10 @@ fn enumerate_compatible_physical_devices(instance: &ash::Instance) -> Result<Vec
                     properties.device_type,
                     major,
                     minor,
-                    rt_mesh.ray_query,
-                    rt_mesh.ray_tracing_pipelines,
-                    rt_mesh.mesh_shaders,
-                    rt_mesh.amplification_shaders
+                    rt_mesh.ray_tracing.ray_query,
+                    rt_mesh.ray_tracing.pipelines,
+                    rt_mesh.mesh.mesh_shaders,
+                    rt_mesh.mesh.amplification_shaders
                 );
                 Some(PhysicalDeviceInfo {
                     handle,
@@ -357,10 +359,7 @@ fn enumerate_compatible_physical_devices(instance: &ash::Instance) -> Result<Vec
                     supports_sparse_buffer: supports_sparse,
                     vk_timestamp_compute_and_graphics: properties.limits.timestamp_compute_and_graphics != 0,
                     vk_timestamp_period_ns: properties.limits.timestamp_period,
-                    ray_query: rt_mesh.ray_query,
-                    ray_tracing_pipelines: rt_mesh.ray_tracing_pipelines,
-                    mesh_shaders: rt_mesh.mesh_shaders,
-                    amplification_shaders: rt_mesh.amplification_shaders,
+                    rt_mesh,
                     subgroup_width: device::query_subgroup_width(instance, handle),
                 })
             } else {
@@ -386,6 +385,16 @@ fn enumerate_compatible_physical_devices(instance: &ash::Instance) -> Result<Vec
 }
 
 impl VulkanBackend {
+    /// Destroys the backend and reports validation errors collected under `NGPU_VALIDATION_FATAL`.
+    ///
+    /// Errors are drained here, so the drop that follows has nothing left to report.
+    ///
+    /// # Errors
+    /// Returns the collected fatal validation messages.
+    pub fn finish(self) -> Result<()> {
+        debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref())
+    }
+
     /// Create a new Vulkan backend that runs the checks in `validation`.
     pub fn with_validation(validation: crate::Validation) -> Result<Self> {
         tracing::info!("Initializing Vulkan backend");
@@ -473,7 +482,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
         if self.gpu_progress(ctx) >= value {
             return Ok(None);
         }
-        let device_handle = self.context_device(ctx);
+        let device_handle = self.context_device(ctx)?;
         let Some(ld) = self.state.devices.get(&device_handle) else {
             return Ok(None);
         };
@@ -496,7 +505,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
         if self.gpu_progress(ctx) >= value {
             return Ok(None);
         }
-        let device_handle = self.context_device(ctx);
+        let device_handle = self.context_device(ctx)?;
         let sem = self
             .state
             .contexts
@@ -515,7 +524,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
     }
 
     fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
-        let device_handle = self.context_device(ctx);
+        let device_handle = self.context_device(ctx)?;
         if let Some(ld) = self.state.devices.get(&device_handle) {
             ld.submission_worker.flush()?;
         }
@@ -683,7 +692,7 @@ impl GpuBackend for VulkanBackend {
         Some(std::sync::Arc::new(VulkanContextGpuProgress { sc, ld }))
     }
 
-    fn context_device(&self, ctx: ContextHandle) -> DeviceHandle {
+    fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle> {
         context::context_device(&self.state, ctx)
     }
 
@@ -1361,7 +1370,9 @@ impl GpuBackend for VulkanBackend {
         ctx: ContextHandle,
         progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
-        let device_handle = self.context_device(ctx);
+        let Ok(device_handle) = self.context_device(ctx) else {
+            return Vec::new();
+        };
         let signal_queue = self
             .state
             .contexts

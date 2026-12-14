@@ -14,7 +14,7 @@ use crate::types::{
     BackendType, BufferFlags, BufferKind, DepthFormat, DepthStencilState, DeviceType, PrimitiveTopology, SamplerDesc,
     TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -302,14 +302,15 @@ impl MockBackend {
         }
     }
 
-    fn context_state(&self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
-        self.contexts
+    fn context_state(&self, ctx: ContextHandle) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
+        Ok(self
+            .contexts
             .get(&ctx)
-            .expect("invalid context handle")
-            .lock_unpoisoned()
+            .context("invalid context handle")?
+            .lock_unpoisoned())
     }
 
-    fn context_state_mut(&self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
+    fn context_state_mut(&self, ctx: ContextHandle) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
         self.context_state(ctx)
     }
 
@@ -343,7 +344,9 @@ impl MockBackend {
 
     #[cfg(feature = "graphics")]
     fn push_context_signal(&self, ctx: ContextHandle, signal: crate::signal::Signal) {
-        self.context_state(ctx).signal_queue.push(signal);
+        if let Ok(state) = self.context_state(ctx) {
+            state.signal_queue.push(signal);
+        }
     }
 
     fn mock_pending_submit(ctx: ContextHandle, tv: u64, backend: &Self) -> Result<MockPendingSubmit> {
@@ -359,7 +362,7 @@ impl MockBackend {
     /// Present-at-submit path: enqueue on the FIFO worker so ordering matches real backends.
     #[cfg(feature = "graphics")]
     fn enqueue_mock_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         let dev = self
             .devices
             .get(&device)
@@ -371,7 +374,7 @@ impl MockBackend {
 
     /// Compute/transfer path: run synchronously on the caller thread (no worker mutex wait).
     fn execute_mock_submit_immediately(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         let dev = self
             .devices
             .get(&device)
@@ -382,7 +385,7 @@ impl MockBackend {
 
     /// Block until the worker has executed a mock submit (uses condvar, not spin-wait).
     fn await_mock_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         let dev = self
             .devices
             .get(&device)
@@ -519,7 +522,7 @@ impl crate::backend::GpuBackendTimelineWait for MockBackend {
         if self.gpu_progress(ctx) >= value {
             return Ok(None);
         }
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         let Some(dev) = self.devices.get(&device) else {
             return Ok(None);
         };
@@ -543,7 +546,7 @@ impl crate::backend::GpuBackendTimelineWait for MockBackend {
     }
 
     fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         if let Some(dev) = self.devices.get(&device) {
             dev.submission_worker.flush()?;
             let horizon = self.mock_scheduled_horizon(device);
@@ -552,7 +555,7 @@ impl crate::backend::GpuBackendTimelineWait for MockBackend {
         self.wait_until_count += 1;
         let cur = self.gpu_progress(ctx);
         if value > cur {
-            self.context_state_mut(ctx).completed = value;
+            self.context_state_mut(ctx)?.completed = value;
         }
         Ok(())
     }
@@ -601,7 +604,7 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
             .get(&device)
             .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
         let tv = crate::backend::submission_worker::allocate_timeline_value(&dev.timeline_next);
-        self.context_state_mut(finish.frame.context).last_submitted_seq = tv;
+        self.context_state_mut(finish.frame.context)?.last_submitted_seq = tv;
         self.enqueue_mock_submit(finish.frame.context, tv)?;
         self.await_mock_submit(finish.frame.context, tv)?;
         Ok(tv)
@@ -783,8 +786,8 @@ impl GpuBackend for MockBackend {
         }))
     }
 
-    fn context_device(&self, ctx: ContextHandle) -> DeviceHandle {
-        self.context_state(ctx).device
+    fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle> {
+        Ok(self.context_state(ctx)?.device)
     }
 
     fn create_buffer(
@@ -1430,7 +1433,7 @@ impl GpuBackend for MockBackend {
     }
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
-        self.context_state(ctx).completed
+        self.context_state(ctx).map_or(0, |state| state.completed)
     }
 
     fn poll_signals(
@@ -1438,7 +1441,9 @@ impl GpuBackend for MockBackend {
         ctx: ContextHandle,
         _progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
-        crate::signal::drain_all_queued_signals(&self.context_state(ctx).signal_queue)
+        self.context_state(ctx)
+            .map(|state| crate::signal::drain_all_queued_signals(&state.signal_queue))
+            .unwrap_or_default()
     }
 
     fn submit_standalone(
@@ -1447,7 +1452,7 @@ impl GpuBackend for MockBackend {
         commands: &[GpuCommand],
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
@@ -1482,7 +1487,7 @@ impl GpuBackend for MockBackend {
             .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
         let tv = crate::backend::submission_worker::allocate_timeline_value(&dev.timeline_next);
         {
-            let mut state = self.context_state_mut(ctx);
+            let mut state = self.context_state_mut(ctx)?;
             state.last_submitted_seq = tv;
         }
         self.execute_mock_submit_immediately(ctx, tv)?;
@@ -1496,7 +1501,7 @@ impl GpuBackend for MockBackend {
         commands: &[GraphCommand],
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        let device = self.context_device(ctx);
+        let device = self.context_device(ctx)?;
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
@@ -1565,7 +1570,7 @@ impl GpuBackend for MockBackend {
             .get(&device)
             .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
         let tv = crate::backend::submission_worker::allocate_timeline_value(&dev.timeline_next);
-        self.context_state_mut(frame.context).last_submitted_seq = tv;
+        self.context_state_mut(frame.context)?.last_submitted_seq = tv;
         self.enqueue_mock_submit(frame.context, tv)?;
         self.await_mock_submit(frame.context, tv)?;
         Ok(tv)
@@ -2314,7 +2319,7 @@ mod tests {
         let device = backend.create_device(0).unwrap();
         let ctx = backend.create_context(device).unwrap();
         {
-            let mut state = backend.context_state_mut(ctx);
+            let mut state = backend.context_state_mut(ctx).expect("context exists");
             state.completed = 7;
             state.last_submitted_seq = 10;
         }

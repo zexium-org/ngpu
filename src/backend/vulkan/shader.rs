@@ -227,7 +227,7 @@ pub(super) fn ensure_stage_compiled(
         extra_defines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     if (devices
         .get(&device_handle)
-        .is_some_and(|ld| ld.ray_query || ld.ray_tracing_pipelines))
+        .is_some_and(|ld| ld.rt_mesh.ray_tracing.ray_query || ld.rt_mesh.ray_tracing.pipelines))
         && extra_define_refs.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY")
     {
         extra_define_refs.push(("NGPU_RAY_QUERY", "1"));

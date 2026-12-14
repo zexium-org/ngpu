@@ -416,14 +416,14 @@ fn lookup_timeline_wait_target(ld: &super::types::LogicalDevice, seq: u64) -> Op
     ld.timeline_wait_targets.lock_unpoisoned().get(&seq).copied()
 }
 
-pub(super) fn context_device(state: &VulkanState, ctx: ContextHandle) -> DeviceHandle {
-    state
+pub(super) fn context_device(state: &VulkanState, ctx: ContextHandle) -> Result<DeviceHandle> {
+    Ok(state
         .contexts
         .read_unpoisoned()
         .get(&ctx)
-        .expect("invalid context handle")
+        .context("invalid context handle")?
         .lock_unpoisoned()
-        .device
+        .device)
 }
 
 fn contexts_on_device(state: &VulkanState, device: DeviceHandle) -> Vec<ContextHandle> {

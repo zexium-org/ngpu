@@ -682,14 +682,9 @@ pub struct PhysicalDeviceInfo {
     /// From [`vk::PhysicalDeviceLimits::timestamp_compute_and_graphics`].
     pub vk_timestamp_compute_and_graphics: bool,
     pub vk_timestamp_period_ns: f32,
-    /// `VK_KHR_ray_query` + acceleration structures with feature bits enabled.
-    pub ray_query: bool,
-    /// `VK_KHR_ray_tracing_pipeline` + acceleration structures with feature bits enabled.
-    pub ray_tracing_pipelines: bool,
-    /// `VK_EXT_mesh_shader` `meshShader` feature.
-    pub mesh_shaders: bool,
-    /// `VK_EXT_mesh_shader` `taskShader` feature.
-    pub amplification_shaders: bool,
+    /// Ray-tracing (`VK_KHR_ray_query`, `VK_KHR_ray_tracing_pipeline` + acceleration structures)
+    /// and mesh-shading (`VK_EXT_mesh_shader` `meshShader` / `taskShader`) feature bits.
+    pub rt_mesh: super::device::RtMeshFeatures,
     /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
     pub subgroup_width: Option<u32>,
 }
@@ -788,12 +783,10 @@ pub struct LogicalDevice {
     pub has_swapchain: bool,
 
     pub map_memory2: ash::khr::map_memory2::Device,
-    /// Inline ray query + acceleration structures (optional).
-    pub ray_query: bool,
-    pub ray_tracing_pipelines: bool,
+    /// Ray-tracing and mesh-shading features enabled on this device (optional).
+    pub rt_mesh: super::device::RtMeshFeatures,
     pub accel_khr: Option<ash::khr::acceleration_structure::Device>,
     pub rtp_khr: Option<ash::khr::ray_tracing_pipeline::Device>,
-    pub mesh_shaders: bool,
     pub mesh_ext: Option<ash::ext::mesh_shader::Device>,
     pub rt_shader_group_handle_size: u32,
     pub rt_shader_group_handle_alignment: u32,

@@ -271,8 +271,8 @@ struct BuildCtx<'a> {
     ld: &'a LogicalDevice,
     accel_khr: &'a ash::khr::acceleration_structure::Device,
     cmd: vk::CommandBuffer,
-    buffers: &'a types::BufferTable,
-    accels: &'a types::AccelTable,
+    buffers: std::sync::RwLockReadGuard<'a, types::BufferTable>,
+    accels: std::sync::RwLockReadGuard<'a, types::AccelTable>,
 }
 
 /// `AccelBuildCommand::BlasTriangles` のフィールド束。
@@ -406,14 +406,12 @@ pub(super) fn record_build(
 ) -> Result<()> {
     let ld = view.devices.get(&device_handle).context("Invalid device")?;
     let accel_khr = ld.accel_khr.as_ref().context("no acceleration_structure loader")?;
-    let buffers = view.buffers.read_unpoisoned();
-    let accels = view.accels.read_unpoisoned();
     let ctx = BuildCtx {
         ld,
         accel_khr,
         cmd,
-        buffers: &buffers,
-        accels: &accels,
+        buffers: view.buffers.read_unpoisoned(),
+        accels: view.accels.read_unpoisoned(),
     };
     match build {
         AccelBuildCommand::BlasTriangles {

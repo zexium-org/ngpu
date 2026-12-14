@@ -161,13 +161,13 @@ fn finish_destroy(work: Box<MetalContextDestroyWork>) {
     let _ = device;
 }
 
-pub(super) fn context_device(state: &MetalState, ctx: ContextHandle) -> DeviceHandle {
-    state
+pub(super) fn context_device(state: &MetalState, ctx: ContextHandle) -> Result<DeviceHandle> {
+    Ok(state
         .contexts
         .get(&ctx)
-        .expect("invalid context handle")
+        .context("invalid context handle")?
         .lock_unpoisoned()
-        .device
+        .device)
 }
 
 /// Block until the device-global submission sequence `seq` has retired.
