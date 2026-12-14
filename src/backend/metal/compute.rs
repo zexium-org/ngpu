@@ -999,7 +999,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         if prologue_row.is_some() {
                             let mut patched = PushLayout::default();
                             bytemuck::bytes_of_mut(&mut patched).copy_from_slice(layout_slice);
-                            patched._reserved[0] = patched._reserved[0].wrapping_add(row_offset);
+                            patched.reserved[0] = patched.reserved[0].wrapping_add(row_offset);
                             shared::set_frame_table_slots(
                                 &mut patched,
                                 crate::frame_table::FRAME_TABLE_SELECTOR_SLOT,

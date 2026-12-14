@@ -926,20 +926,17 @@ pub(super) fn resize(
     }
 
     {
-        let old_tex_handles = surfaces
-            .get_mut(&surface_handle)
-            .map(|s| {
-                s.current_texture_handle = None;
-                for cbs in [
-                    std::mem::take(&mut s.swapchain_prep_command_buffers),
-                    std::mem::take(&mut s.swapchain_compute_present_command_buffers),
-                    std::mem::take(&mut s.swapchain_render_present_command_buffers),
-                ] {
-                    logical_device.free_device_cmd_buffers_now(&cbs);
-                }
-                std::mem::take(&mut s.swapchain_texture_handles)
-            })
-            .unwrap_or_default();
+        let old_tex_handles = surfaces.get_mut(&surface_handle).map_or_else(Vec::new, |s| {
+            s.current_texture_handle = None;
+            for cbs in [
+                std::mem::take(&mut s.swapchain_prep_command_buffers),
+                std::mem::take(&mut s.swapchain_compute_present_command_buffers),
+                std::mem::take(&mut s.swapchain_render_present_command_buffers),
+            ] {
+                logical_device.free_device_cmd_buffers_now(&cbs);
+            }
+            std::mem::take(&mut s.swapchain_texture_handles)
+        });
         for th in old_tex_handles {
             unregister_swapchain_texture(devices, textures, th);
         }
@@ -1533,7 +1530,7 @@ fn unregister_swapchain_texture(
 
 /// Kept for compatibility with the `destroy()` path which unregisters via the
 /// same name used before the rename.  Delegates to `unregister_swapchain_texture`.
-#[inline(always)]
+#[inline]
 fn unregister_surface_texture(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,

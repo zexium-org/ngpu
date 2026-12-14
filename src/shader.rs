@@ -120,7 +120,7 @@ fn with_device_defines(device: &Runtime, defines: Arc<[(String, String)]>) -> Ar
 
 /// A compiled shader module.
 pub struct ShaderModule {
-    _device: Runtime,
+    device: Runtime,
     backend: Arc<Mutex<Box<dyn GpuBackend>>>,
     pub(crate) handle: ShaderHandle,
     /// Everything needed to compile this module again (or a variant of it).
@@ -392,7 +392,7 @@ impl ShaderModule {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn variant(&self, extra_defines: &[(&str, &str)]) -> Result<Self> {
-        Self::from_provenance(&self._device, &self.provenance, extra_defines)
+        Self::from_provenance(&self.device, &self.provenance, extra_defines)
     }
 
     /// Compile a module from another module's retained inputs plus `extra_defines`.
@@ -449,7 +449,7 @@ impl ShaderModule {
         tracing::debug!("Shader module created");
 
         Ok(Self {
-            _device: device.clone(),
+            device: device.clone(),
             backend: Arc::clone(&device.inner.backend),
             handle,
             provenance: Arc::new(ShaderProvenance::new(

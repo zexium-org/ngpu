@@ -201,7 +201,7 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
     /// Deliver `event` only to slots subscribed to `scope`.
     pub(crate) fn emit(&self, scope: &S, event: &E) {
         let mut buckets = self.buckets.lock_unpoisoned();
-        let empty = buckets.get_mut(scope).map_or(false, |slots| {
+        let empty = buckets.get_mut(scope).is_some_and(|slots| {
             retain_and_emit(slots, event);
             slots.is_empty()
         });
@@ -407,7 +407,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
             }
         }
         let mut scoped = self.scoped_slots.lock_unpoisoned();
-        let empty = scoped.get_mut(scope).map_or(false, |slots| {
+        let empty = scoped.get_mut(scope).is_some_and(|slots| {
             retain_and_emit_table(slots, event);
             slots.is_empty()
         });

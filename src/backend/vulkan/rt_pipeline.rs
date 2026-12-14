@@ -63,11 +63,11 @@ pub(super) fn create(
     shader_debug_name: String,
 ) -> Result<RayTracingPipelineHandle> {
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
-    anyhow::ensure!(
-        logical_device.ray_tracing_pipelines && logical_device.rtp_khr.is_some(),
-        "Vulkan device has no ray tracing pipelines"
-    );
-    let rtp = logical_device.rtp_khr.as_ref().unwrap();
+    let rtp = logical_device
+        .rtp_khr
+        .as_ref()
+        .filter(|_| logical_device.ray_tracing_pipelines)
+        .context("Vulkan device has no ray tracing pipelines")?;
     let layout = logical_device
         .bindless_pipeline_layout
         .context("Bindless pipeline layout required")?;

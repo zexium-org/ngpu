@@ -81,7 +81,7 @@ pub fn dump_totals(label: &str) {
     eprintln!("NGPU_SHADER_TIMING TOTALS {label}");
     for (phase, ns) in &t.ns {
         let n = t.n.get(phase).copied().unwrap_or(0);
-        let ms = *ns as f64 / 1_000_000.0;
+        let ms = crate::checked::f64_from_u64(*ns) / 1_000_000.0;
         eprintln!("NGPU_SHADER_TIMING SUM {phase} n={n} {ms:.3}ms");
     }
     drop(t);

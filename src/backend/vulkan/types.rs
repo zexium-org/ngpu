@@ -358,28 +358,26 @@ impl ResourceRegistry {
     pub fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<SlotKey> {
         self.buffer_indices
             .get(&handle)
-            .map(|&(index, is_storage)| {
+            .map_or_else(Vec::new, |&(index, is_storage)| {
                 vec![if is_storage {
                     SlotKey::StorageBuffer(index)
                 } else {
                     SlotKey::UniformBuffer(index)
                 }]
             })
-            .unwrap_or_default()
     }
 
     /// Bindless slot keys for `handle` without removing the registry entry.
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<SlotKey> {
         self.texture_indices
             .get(&handle)
-            .map(|&(index, is_storage_image)| {
+            .map_or_else(Vec::new, |&(index, is_storage_image)| {
                 vec![if is_storage_image {
                     SlotKey::StorageImage(index)
                 } else {
                     SlotKey::SampledTexture(index)
                 }]
             })
-            .unwrap_or_default()
     }
 
     /// Remove a buffer's handle mapping and return its slot key without recycling.
@@ -992,7 +990,8 @@ impl LogicalDevice {
     /// `vkFreeCommandBuffers` on the shared device pool (Vulkan external sync).
     pub(crate) fn acquire_device_cmd_buffer(&self) -> anyhow::Result<vk::CommandBuffer> {
         let mut out = self.allocate_device_cmd_buffers(1)?;
-        Ok(out.pop().unwrap())
+        out.pop()
+            .ok_or_else(|| anyhow::anyhow!("command buffer allocation returned no buffer"))
     }
 
     /// Acquire `count` primary command buffers from [`Self::command_pool`].

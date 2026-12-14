@@ -3,10 +3,18 @@
 //! This backend validates command sequences without requiring GPU hardware,
 //! enabling unit tests to run in CI environments.
 
-use super::*;
+use super::{
+    AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle, ContextDeferredDeletionFlush,
+    ContextDestroyHandle, ContextGpuProgress, ContextHandle, DeviceHandle, FrameToken, GpuAccelCreate, GpuBackend,
+    GpuCommand, GraphCommand, PipelineHandle, RenderCommand, RenderTargetHandle, SamplerHandle, ShaderHandle,
+    SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
+};
 use crate::checked::{CheckedAt, CheckedSpan, unorm8};
 use crate::sync::MutexExt;
-use crate::types::*;
+use crate::types::{
+    BackendType, BufferFlags, BufferKind, DepthFormat, DepthStencilState, DeviceType, PrimitiveTopology, SamplerDesc,
+    TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
+};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -302,7 +310,7 @@ impl MockBackend {
             .lock_unpoisoned()
     }
 
-    fn context_state_mut(&mut self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
+    fn context_state_mut(&self, ctx: ContextHandle) -> std::sync::MutexGuard<'_, MockContextState> {
         self.context_state(ctx)
     }
 
@@ -324,7 +332,7 @@ impl MockBackend {
     }
 
     /// Runtime-scoped idle: advance every context on `device` to the scheduled horizon.
-    fn complete_device_seq_on_all_contexts(&mut self, device: DeviceHandle, seq: u64) {
+    fn complete_device_seq_on_all_contexts(&self, device: DeviceHandle, seq: u64) {
         for ctx in self.contexts.values() {
             let mut state = ctx.lock_unpoisoned();
             if state.device == device {

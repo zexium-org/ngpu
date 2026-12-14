@@ -81,7 +81,7 @@ pub fn f64_from_u64(value: u64) -> f64 {
     let [b0, b1, b2, b3, b4, b5, b6, b7] = value.to_le_bytes();
     let low = u32::from_le_bytes([b0, b1, b2, b3]);
     let high = u32::from_le_bytes([b4, b5, b6, b7]);
-    f64::from(high) * 4_294_967_296.0 + f64::from(low)
+    f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
 }
 
 /// Native-endian `u32` at `offset`.

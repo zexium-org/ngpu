@@ -967,7 +967,10 @@ pub fn refine_payload_link(
 
 /// Names in the merged contract that a pass-level named binding set is missing.
 #[must_use]
-pub fn missing_required_bindings(contract: &PipelineResourceContract, provided: &HashSet<&str>) -> Vec<String> {
+pub fn missing_required_bindings<S: std::hash::BuildHasher>(
+    contract: &PipelineResourceContract,
+    provided: &HashSet<&str, S>,
+) -> Vec<String> {
     contract
         .resources
         .iter()
@@ -1208,7 +1211,7 @@ float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
             missing_required_bindings(contract, &provided),
             [] as [std::string::String; 0]
         );
-        let missing = missing_required_bindings(contract, &std::iter::once("tex").collect());
+        let missing = missing_required_bindings(contract, &std::iter::once("tex").collect::<HashSet<_>>());
         assert!(missing.iter().any(|n| n == "smp" || n == "scene"), "{missing:?}");
     }
 

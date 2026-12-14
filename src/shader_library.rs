@@ -192,13 +192,19 @@ impl ShaderLibrary {
             let path = entry.path();
 
             if path.is_file() && path.extension().is_some_and(|e| e == "slang") {
-                let stem = path.file_stem().unwrap().to_string_lossy();
+                let stem = path
+                    .file_stem()
+                    .with_context(|| format!("Path has no file_stem: {}", path.display()))?
+                    .to_string_lossy();
                 let module_name = format!("{prefix}/{stem}");
                 let source = std::fs::read_to_string(&path)
                     .with_context(|| format!("Failed to read module: {}", path.display()))?;
                 modules.insert(module_name, source);
             } else if path.is_dir() {
-                let dir_name = path.file_name().unwrap().to_string_lossy();
+                let dir_name = path
+                    .file_name()
+                    .with_context(|| format!("Path has no file_name: {}", path.display()))?
+                    .to_string_lossy();
                 let new_prefix = format!("{prefix}/{dir_name}");
                 Self::read_submodules(modules, &new_prefix, &path)?;
             }

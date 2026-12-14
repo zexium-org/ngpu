@@ -3,12 +3,12 @@
 use crate::backend::RenderTargetHandle;
 use crate::runtime::Runtime;
 use crate::sync::MutexExt;
-use crate::types::*;
+use crate::types::{DepthFormat, TextureFormat};
 use anyhow::Result;
 
 /// GPU render target.
 pub struct RenderTarget {
-    _device: Runtime,
+    device: Runtime,
     handle: RenderTargetHandle,
     width: u32,
     height: u32,
@@ -36,7 +36,7 @@ impl RenderTarget {
         };
 
         Ok(Self {
-            _device: device.clone(),
+            device: device.clone(),
             handle,
             width,
             height,
@@ -65,7 +65,7 @@ impl RenderTarget {
 
 impl Drop for RenderTarget {
     fn drop(&mut self) {
-        if let Ok(mut backend) = self._device.inner.backend.lock() {
+        if let Ok(mut backend) = self.device.inner.backend.lock() {
             backend.destroy_render_target(self.handle);
         }
     }

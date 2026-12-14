@@ -546,6 +546,9 @@ impl VertexBufferLayout {
     /// assert_eq!(layout.stride, 24);
     /// assert_eq!(layout.attributes.len(), 3);
     /// ```
+    ///
+    /// # Panics
+    /// Panics when the total size of `formats` differs from `size_of::<T>()`.
     #[must_use]
     pub fn from_formats<T>(formats: &[VertexFormat]) -> Self {
         let mut offset = 0u32;

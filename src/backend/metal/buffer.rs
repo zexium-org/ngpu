@@ -53,7 +53,7 @@ fn allocate_mtl_storage_buffer(
         }
     };
 
-    if !placement.from_heap() {
+    if !placement.is_from_heap() {
         let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
         let buf = logical_device.device.new_buffer(allocation_size, options);
         debug_assert_not_managed(&buf);

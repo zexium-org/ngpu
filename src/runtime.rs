@@ -12,7 +12,7 @@ use crate::handles::DeviceHandle;
 use crate::shader_library::ShaderLibrary;
 use crate::slang::{ShaderTarget, SlangCompiler, StructLayout};
 use crate::sync::MutexExt;
-use crate::types::*;
+use crate::types::{BackendType, BufferResizeCost, DeviceType, ResourceCategory, TextureFormat};
 use crate::validation_env::Validation;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -434,15 +434,13 @@ fn select_compute_partition_split(
     let Some(value) = env else {
         return fallback;
     };
-    if let Some(split) = ComputePartitionSplit::parse(value) {
-        split
-    } else {
+    ComputePartitionSplit::parse(value).unwrap_or_else(|| {
         tracing::warn!(
             %value,
             "unrecognized NGPU_PARTITION_SPLIT; using the runtime's partition split"
         );
         fallback
-    }
+    })
 }
 
 /// Runtime capabilities and format preferences.
@@ -693,7 +691,10 @@ impl ShaderLibraryRegistry {
         }
 
         if self.dirty {
-            let temp_dir = self.temp_dir.as_ref().unwrap();
+            let temp_dir = self
+                .temp_dir
+                .as_ref()
+                .context("shader library temp directory missing")?;
 
             for library in self.libraries.values() {
                 for (module_path, source) in library.modules() {
@@ -715,7 +716,8 @@ impl ShaderLibraryRegistry {
             self.dirty = false;
         }
 
-        Ok(vec![self.temp_dir.clone().unwrap()])
+        let temp_dir = self.temp_dir.clone().context("shader library temp directory missing")?;
+        Ok(vec![temp_dir])
     }
 }
 
@@ -1219,7 +1221,7 @@ mod tests {
 
         let device = test_device();
         let ctx = device.create_context().unwrap();
-        let (api, _queue) = crate::api::Device::new(device.clone()).unwrap();
+        let (api, queue) = crate::api::Device::new(device.clone()).unwrap();
         let buffer = api
             .create_buffer_init(&crate::api::BufferInitDesc {
                 label: None,
@@ -1239,7 +1241,7 @@ mod tests {
 
         drop(buffer);
         drop(api);
-        drop(_queue);
+        drop(queue);
         drop(ctx);
         drop(device);
     }

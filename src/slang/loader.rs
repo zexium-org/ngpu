@@ -9,7 +9,28 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Once;
 
-use super::ffi::*;
+use super::ffi::{
+    FnSlangCreateGlobalSession2, FnSpAddCodeGenTarget, FnSpAddEntryPoint, FnSpAddPreprocessorDefine, FnSpAddSearchPath,
+    FnSpAddTranslationUnit, FnSpAddTranslationUnitSourceString, FnSpCompile, FnSpCreateCompileRequest,
+    FnSpCreateSession, FnSpDestroyCompileRequest, FnSpDestroySession, FnSpFindProfile, FnSpGetContainerCode,
+    FnSpGetDiagnosticOutput, FnSpGetEntryPointCodeBlob, FnSpGetReflection, FnSpGetTargetCodeBlob,
+    FnSpProcessCommandLineArguments, FnSpReflectionEntryPointGetName, FnSpReflectionEntryPointGetParameterByIndex,
+    FnSpReflectionEntryPointGetParameterCount, FnSpReflectionEntryPointGetResultVarLayout,
+    FnSpReflectionEntryPointGetStage, FnSpReflectionFindTypeByName, FnSpReflectionGetEntryPointByIndex,
+    FnSpReflectionGetEntryPointCount, FnSpReflectionGetParameterByIndex, FnSpReflectionGetParameterCount,
+    FnSpReflectionGetTypeLayout, FnSpReflectionParameterGetBindingIndex, FnSpReflectionParameterGetBindingSpace,
+    FnSpReflectionParameterGetTypeLayout, FnSpReflectionTypeGetColumnCount, FnSpReflectionTypeGetElementType,
+    FnSpReflectionTypeGetFieldByIndex, FnSpReflectionTypeGetFieldCount, FnSpReflectionTypeGetKind,
+    FnSpReflectionTypeGetName, FnSpReflectionTypeGetScalarType, FnSpReflectionTypeLayoutGetAlignment,
+    FnSpReflectionTypeLayoutGetBindingType, FnSpReflectionTypeLayoutGetCategory,
+    FnSpReflectionTypeLayoutGetElementTypeLayout, FnSpReflectionTypeLayoutGetFieldByIndex,
+    FnSpReflectionTypeLayoutGetFieldCount, FnSpReflectionTypeLayoutGetSize, FnSpReflectionTypeLayoutGetStride,
+    FnSpReflectionTypeLayoutGetType, FnSpReflectionVariableGetName, FnSpReflectionVariableGetType,
+    FnSpReflectionVariableLayoutGetOffset, FnSpReflectionVariableLayoutGetSemanticIndex,
+    FnSpReflectionVariableLayoutGetSemanticName, FnSpReflectionVariableLayoutGetTypeLayout,
+    FnSpReflectionVariableLayoutGetVariable, FnSpSetOptimizationLevel, FnSpSetOutputContainerFormat,
+    FnSpSetTargetFlags, FnSpSetTargetFloatingPointMode, FnSpSetTargetProfile,
+};
 use crate::{ngpu_event, ngpu_span};
 
 // Include the generated embedded module from build.rs

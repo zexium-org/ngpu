@@ -71,7 +71,7 @@ fn write_accel_descriptor(ld: &LogicalDevice, as_handle: vk::AccelerationStructu
 }
 
 pub(super) fn create(
-    state: &mut VulkanState,
+    state: &VulkanState,
     device_handle: DeviceHandle,
     desc: &GpuAccelCreate,
 ) -> Result<AccelerationStructureHandle> {
@@ -80,8 +80,10 @@ pub(super) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
-    anyhow::ensure!(ld.accel_khr.is_some(), "Vulkan device has no acceleration structures");
-    let accel_khr = ld.accel_khr.as_ref().unwrap();
+    let accel_khr = ld
+        .accel_khr
+        .as_ref()
+        .context("Vulkan device has no acceleration structures")?;
 
     let (ty, geom, max_primitives) = match *desc {
         GpuAccelCreate::BlasTriangles {
@@ -471,7 +473,7 @@ fn record_build_inner(
 
 /// `vk::AccelerationStructureInstanceKHR` is not `Pod`; convert via raw bytes.
 mod instance_bytes {
-    use super::*;
+    use super::vk;
     pub const fn instance_to_bytes(i: &vk::AccelerationStructureInstanceKHR) -> [u8; 64] {
         const _: () = assert!(std::mem::size_of::<vk::AccelerationStructureInstanceKHR>() == 64);
         unsafe { std::mem::transmute_copy(i) }

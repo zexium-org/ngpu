@@ -125,7 +125,7 @@ impl MetalFrameTable {
     /// CPU prologue: pick ring row, wait if needed, memcpy row payload into the table.
     ///
     /// The row number is returned so the record path can embed the absolute table
-    /// offset (`row * ROW_STRIDE + dispatch_base`) directly into `_reserved[0]`.
+    /// offset (`row * ROW_STRIDE + dispatch_base`) directly into `reserved[0]`.
     /// The selector buffer (slot 0) is intentionally left unwritten on Metal:
     /// `ngpu_frame_table_index` on Metal bypasses the selector read entirely and
     /// uses `dispatch_base` as the absolute offset, avoiding the shared-mutable-
@@ -506,14 +506,14 @@ mod tests {
     #[test]
     fn dispatch_batch_patch_row_zero_is_noop() {
         let mut layout = crate::backend::shared::PushLayout::default();
-        layout._reserved[0] = 7;
-        let before = layout._reserved[0];
+        layout.reserved[0] = 7;
+        let before = layout.reserved[0];
         let row_offset: u32 = 0 * FRAME_TABLE_ROW_STRIDE;
-        layout._reserved[0] = layout._reserved[0].wrapping_add(row_offset);
-        assert_eq!(layout._reserved[0], before, "patching row 0 (offset 0) must be a no-op");
+        layout.reserved[0] = layout.reserved[0].wrapping_add(row_offset);
+        assert_eq!(layout.reserved[0], before, "patching row 0 (offset 0) must be a no-op");
     }
 
-    /// For ring row N > 0, patching `_reserved[0]` must add the correct absolute
+    /// For ring row N > 0, patching `reserved[0]` must add the correct absolute
     /// byte stride.  The shader reads `dispatch_base` as an absolute index into
     /// the flat frame-table `u32` array.
     #[test]
@@ -521,14 +521,14 @@ mod tests {
         for row in 1u32..FRAME_TABLE_ROWS {
             let mut layout = crate::backend::shared::PushLayout::default();
             let within_row_base: u32 = 3;
-            layout._reserved[0] = within_row_base;
+            layout.reserved[0] = within_row_base;
 
             let row_offset = row * FRAME_TABLE_ROW_STRIDE;
-            layout._reserved[0] = layout._reserved[0].wrapping_add(row_offset);
+            layout.reserved[0] = layout.reserved[0].wrapping_add(row_offset);
 
             let expected = within_row_base + row * FRAME_TABLE_ROW_STRIDE;
             assert_eq!(
-                layout._reserved[0], expected,
+                layout.reserved[0], expected,
                 "row {row}: absolute table index should be {expected}"
             );
         }

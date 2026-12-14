@@ -91,7 +91,7 @@ pub fn log_dispatch_timings(backend: &str, timeline: u64, dispatches: &[Dispatch
     }
     let mut total_ns = 0u64;
     for d in dispatches {
-        let ms = d.gpu_ns as f64 / 1_000_000.0;
+        let ms = crate::checked::f64_from_u64(d.gpu_ns) / 1_000_000.0;
         total_ns = total_ns.saturating_add(d.gpu_ns);
         tracing::info!(
             "[GPU] backend={backend} timeline={timeline} dispatch={:?} gpu={ms:.3}ms",
@@ -99,7 +99,7 @@ pub fn log_dispatch_timings(backend: &str, timeline: u64, dispatches: &[Dispatch
         );
         chrome_record_complete(backend, timeline, Some(&d.label), ms * 1_000_000.0);
     }
-    let total_millis = total_ns as f64 / 1_000_000.0;
+    let total_millis = crate::checked::f64_from_u64(total_ns) / 1_000_000.0;
     tracing::info!("[GPU] backend={backend} timeline={timeline} total_dispatch_gpu={total_millis:.3}ms");
 }
 

@@ -87,7 +87,7 @@ impl MetalBufferPlacement {
         matches!(self, Self::SharedHeap | Self::SharedDevice)
     }
 
-    pub const fn from_heap(self) -> bool {
+    pub const fn is_from_heap(self) -> bool {
         matches!(self, Self::SharedHeap | Self::PrivateHeap)
     }
 }

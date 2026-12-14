@@ -309,7 +309,7 @@ impl ShaderBytecodeDiskCache {
     }
 
     #[must_use]
-    pub(crate) fn get(&mut self, key: u64) -> Option<Result<CompiledShaderWithReflection>> {
+    pub(crate) fn get(&self, key: u64) -> Option<Result<CompiledShaderWithReflection>> {
         self.map.get(&key).map(decode_cached)
     }
 
@@ -347,9 +347,9 @@ impl ShaderBytecodeDiskCache {
         }
 
         let mut uncompressed = Vec::new();
-        let _ = uncompressed.write_all(NGPU_SHADER_CACHE_MAGIC.as_slice());
-        uncompressed.write_all(NGPU_CACHE_VERSION.as_bytes()).unwrap();
-        uncompressed.write_all(b"\n").unwrap();
+        uncompressed.extend_from_slice(NGPU_SHADER_CACHE_MAGIC.as_slice());
+        uncompressed.extend_from_slice(NGPU_CACHE_VERSION.as_bytes());
+        uncompressed.push(b'\n');
         if flatten_map_to_disk(&mut uncompressed, &self.map).is_ok() {
             match zstd::encode_all(uncompressed.as_slice(), 10) {
                 Ok(z) => {
@@ -448,10 +448,9 @@ fn parse_flat_map(body: &[u8]) -> Result<HashMap<u64, ArchiveBlob>> {
 fn flatten_map_to_disk(dest: &mut Vec<u8>, map: &HashMap<u64, ArchiveBlob>) -> Result<()> {
     let n_u64 = u64::try_from(map.len())?;
     dest.write_all(&n_u64.to_le_bytes())?;
-    let mut keys: Vec<u64> = map.keys().copied().collect();
-    keys.sort_unstable();
-    for k in keys {
-        let blob = map.get(&k).expect("key from map iteration");
+    let mut entries: Vec<_> = map.iter().collect();
+    entries.sort_unstable_by_key(|&(&k, _)| k);
+    for (k, blob) in entries {
         dest.write_all(&k.to_le_bytes())?;
         let len_u32 = u32::try_from(blob.len()).map_err(|_| anyhow::anyhow!("shader cache blob too large"))?;
         dest.write_all(&len_u32.to_le_bytes())?;
@@ -707,7 +706,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
             c.insert(3, &v).unwrap();
             c.flush_to_disk_best_effort();
         }
-        let mut c = ShaderBytecodeDiskCache::new_at_path(path);
+        let c = ShaderBytecodeDiskCache::new_at_path(path);
         let got = c.get(3).unwrap().unwrap();
         assert_eq!(got.entry_point(1).unwrap().data, b"fs_main_wgsl");
         assert_eq!(got.entry_point(1).unwrap().target, ShaderTarget::Wgsl);
@@ -770,7 +769,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
             c.insert(42, &v).unwrap();
             c.flush_to_disk_best_effort();
         }
-        let mut c2 = ShaderBytecodeDiskCache::new_at_path(path);
+        let c2 = ShaderBytecodeDiskCache::new_at_path(path);
         assert!(c2.version_ok_on_disk(), "fresh load should decode version");
         let got = c2.get(42).unwrap().unwrap();
         assert_eq!(got.shader.data, v.shader.data);
@@ -819,7 +818,6 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
                     fragment_outputs: vec![io_field],
                     ..StageInterface::default()
                 }],
-                ..ShaderReflection::default()
             },
             extra_entry_points: vec![CompiledShader {
                 data: vec![1, 2, 3],
@@ -838,7 +836,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
             c.insert(9, &value).unwrap();
             c.flush_to_disk_best_effort();
         }
-        let mut reloaded = ShaderBytecodeDiskCache::new_at_path(path);
+        let reloaded = ShaderBytecodeDiskCache::new_at_path(path);
         let got = reloaded.get(9).unwrap().unwrap();
         assert_eq!(format!("{got:?}"), format!("{value:?}"));
     }

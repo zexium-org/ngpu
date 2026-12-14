@@ -92,7 +92,7 @@ pub fn staging_row_payload_byte_offset(row: u32) -> u64 {
     (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE)) * 4
 }
 
-/// `PushLayout` `_reserved[0]` carries the dispatch's base offset within its row.
+/// `PushLayout` `reserved[0]` carries the dispatch's base offset within its row.
 #[inline]
 pub const fn dispatch_table_base_word_index() -> usize {
     0

@@ -742,15 +742,7 @@ pub(super) fn allocate_compute_texture_staging(
         .context("allocate_compute_texture_staging: invalid texture")?;
 
     if x + width > tex_width || y + height > tex_height {
-        anyhow::bail!(
-            "Region out of bounds: {}x{} at ({},{}) exceeds {}x{} texture",
-            width,
-            height,
-            x,
-            y,
-            tex_width,
-            tex_height
-        );
+        anyhow::bail!("Region out of bounds: {width}x{height} at ({x},{y}) exceeds {tex_width}x{tex_height} texture");
     }
     let expected_size = (width * height * bytes_per_pixel) as usize;
     if data.len() != expected_size {

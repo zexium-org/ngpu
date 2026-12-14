@@ -16,7 +16,15 @@ use std::sync::{Arc, Mutex};
 /// call `create_global_session` and `global_session_release` concurrently and SIGSEGV.
 static SLANG_PROCESS_LOCK: Mutex<()> = Mutex::new(());
 
-use super::ffi::*;
+use super::ffi::{
+    IGlobalSession, ISession, ISlangBlob, PreprocessorMacroDesc, SLANG_FLOATING_POINT_MODE_PRECISE,
+    SLANG_OPTIMIZATION_LEVEL_HIGH, SLANG_OPTIMIZATION_LEVEL_MAXIMAL, SLANG_OPTIMIZATION_LEVEL_NONE, SessionDesc,
+    SlangBindingType, SlangCompileRequest, SlangCompileTarget, SlangGlobalSessionDesc, SlangLayoutRules,
+    SlangParameterCategory, SlangReflection, SlangReflectionParameter, SlangReflectionType, SlangReflectionTypeLayout,
+    SlangSourceLanguage, SlangStage, SlangTypeKind, blob_get_data, blob_release, global_session_create_session,
+    global_session_find_profile, global_session_release, session_create_compile_request, session_release,
+    slang_succeeded,
+};
 use super::loader::SlangLibrary;
 use super::virtual_main::effective_slang_source_for_compile;
 use crate::types::{OptimizationLevel, ResourceCategory};
@@ -367,16 +375,13 @@ fn entry_point_code_blob(
 pub fn builtin_type_stride(name: &str) -> Option<u32> {
     match name {
         "half" | "float16_t" => Some(2),
-        "double" | "uint64_t" | "int64_t" => Some(8),
-        "uint2" | "int2" | "float2" => Some(8),
+        "double" | "uint64_t" | "int64_t" | "uint2" | "int2" | "float2" | "half4" => Some(8),
         "uint" | "int" | "float" | "bool" | "dword" | "half2" => Some(4),
-        "uint3" | "int3" | "float3" => Some(12),
+        "uint3" | "int3" | "float3" | "DispatchShape" => Some(12),
         "half3" => Some(6),
         "uint4" | "int4" | "float4" | "float2x2" => Some(16),
-        "half4" => Some(8),
         "float3x3" => Some(36),
         "float4x4" => Some(64),
-        "DispatchShape" => Some(12),
         _ => {
             // `Interlocked<T>` is a 4-byte atomic cell (see ngpu_std). Default Slang
             // layout treats the wrapper struct as uniform-padded (~16B/field).
@@ -561,8 +566,14 @@ impl SlangCompiler {
         let _guard = SLANG_PROCESS_LOCK.lock_unpoisoned();
 
         // Create session with session-level preprocessor macros.
-        let define_names: Vec<CString> = defines.iter().map(|(k, _)| CString::new(*k).unwrap()).collect();
-        let define_values: Vec<CString> = defines.iter().map(|(_, v)| CString::new(*v).unwrap()).collect();
+        let define_names = defines
+            .iter()
+            .map(|(k, _)| CString::new(*k))
+            .collect::<Result<Vec<_>, _>>()?;
+        let define_values = defines
+            .iter()
+            .map(|(_, v)| CString::new(*v))
+            .collect::<Result<Vec<_>, _>>()?;
         let macro_descs: Vec<PreprocessorMacroDesc> = define_names
             .iter()
             .zip(define_values.iter())
@@ -572,17 +583,20 @@ impl SlangCompiler {
             })
             .collect();
 
-        let search_path_cstrings: Vec<CString> = search_paths.iter().map(|p| CString::new(*p).unwrap()).collect();
+        let search_path_cstrings = search_paths
+            .iter()
+            .map(|p| CString::new(*p))
+            .collect::<Result<Vec<_>, _>>()?;
         let search_path_ptrs: Vec<*const c_char> = search_path_cstrings.iter().map(|s| s.as_ptr()).collect();
 
         let mut session_desc = SessionDesc::default();
         if !search_path_ptrs.is_empty() {
             session_desc.search_paths = search_path_ptrs.as_ptr();
-            session_desc.search_path_count = search_path_ptrs.len() as i64;
+            session_desc.search_path_count = i64::try_from(search_path_ptrs.len())?;
         }
         if !macro_descs.is_empty() {
             session_desc.preprocessor_macros = macro_descs.as_ptr();
-            session_desc.preprocessor_macro_count = macro_descs.len() as i64;
+            session_desc.preprocessor_macro_count = i64::try_from(macro_descs.len())?;
         }
         tracing::debug!(
             "Creating session with {} macros, SessionDesc size: {}",
@@ -621,7 +635,7 @@ impl SlangCompiler {
         }
 
         if target == ShaderTarget::Dxil {
-            let profile_name = CString::new("sm_6_6").unwrap();
+            let profile_name = CString::new("sm_6_6")?;
             let profile_id = unsafe { global_session_find_profile(self.global_session, profile_name.as_ptr()) };
             if profile_id > 0 {
                 unsafe {
@@ -635,7 +649,7 @@ impl SlangCompiler {
                 (self.library.set_target_floating_point_mode)(request, target_index, SLANG_FLOATING_POINT_MODE_PRECISE);
             }
         }
-        let unit_name = CString::new("shader").unwrap();
+        let unit_name = CString::new("shader")?;
         let translation_unit = unsafe {
             (self.library.add_translation_unit)(request, SlangSourceLanguage::Slang as i32, unit_name.as_ptr())
         };
@@ -643,7 +657,7 @@ impl SlangCompiler {
             anyhow::bail!("Failed to add translation unit");
         }
 
-        let source_path = CString::new("shader.slang").unwrap();
+        let source_path = CString::new("shader.slang")?;
         let source_cstr = CString::new(source).context("Source contains null bytes")?;
         unsafe {
             (self.library.add_translation_unit_source_string)(
@@ -1206,15 +1220,15 @@ impl SlangCompiler {
             }
 
             let variable = unsafe { (self.library.reflection_variable_layout_get_variable)(field_var) };
-            let name = if !variable.is_null() {
+            let name = if variable.is_null() {
+                format!("field_{i}")
+            } else {
                 let name_ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
                 if name_ptr.is_null() {
                     format!("field_{i}")
                 } else {
                     unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 }
-            } else {
-                format!("field_{i}")
             };
 
             let field_type_layout = unsafe { (self.library.reflection_variable_layout_get_type_layout)(field_var) };
@@ -1226,15 +1240,15 @@ impl SlangCompiler {
             let fsize = unsafe { (self.library.reflection_type_layout_get_size)(field_type_layout, cat) };
 
             let field_type = unsafe { (self.library.reflection_type_layout_get_type)(field_type_layout) };
-            let type_name = if !field_type.is_null() {
+            let type_name = if field_type.is_null() {
+                String::new()
+            } else {
                 let type_name_ptr = unsafe { (self.library.reflection_type_get_name)(field_type) };
                 if type_name_ptr.is_null() {
                     String::new()
                 } else {
                     unsafe { CStr::from_ptr(type_name_ptr) }.to_string_lossy().into_owned()
                 }
-            } else {
-                String::new()
             };
 
             fields.push(StructFieldLayout {
@@ -1275,15 +1289,15 @@ impl SlangCompiler {
 
             // Get parameter name (parameter -> variable -> name)
             let variable = unsafe { (self.library.reflection_variable_layout_get_variable)(param) };
-            let name = if !variable.is_null() {
+            let name = if variable.is_null() {
+                format!("param_{i}")
+            } else {
                 let name_ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
                 if name_ptr.is_null() {
                     format!("param_{i}")
                 } else {
                     unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 }
-            } else {
-                format!("param_{i}")
             };
 
             // Get type layout
@@ -1723,15 +1737,15 @@ impl SlangCompiler {
 
             // Get field name (variable layout -> variable -> name)
             let variable = unsafe { (self.library.reflection_variable_layout_get_variable)(field_var) };
-            let name = if !variable.is_null() {
+            let name = if variable.is_null() {
+                format!("field_{i}")
+            } else {
                 let name_ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
                 if name_ptr.is_null() {
                     format!("field_{i}")
                 } else {
                     unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
                 }
-            } else {
-                format!("field_{i}")
             };
 
             // Get field type layout
@@ -1742,15 +1756,15 @@ impl SlangCompiler {
 
             // Get type name
             let field_type = unsafe { (self.library.reflection_type_layout_get_type)(field_type_layout) };
-            let type_name = if !field_type.is_null() {
+            let type_name = if field_type.is_null() {
+                String::new()
+            } else {
                 let type_name_ptr = unsafe { (self.library.reflection_type_get_name)(field_type) };
                 if type_name_ptr.is_null() {
                     String::new()
                 } else {
                     unsafe { CStr::from_ptr(type_name_ptr) }.to_string_lossy().into_owned()
                 }
-            } else {
-                String::new()
             };
 
             let resource_kind = self.determine_resource_kind(field_type_layout, &type_name);

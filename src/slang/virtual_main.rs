@@ -1934,7 +1934,7 @@ pub(crate) fn find_all_entries(source: &str) -> Vec<EntryDef> {
         for &(token, stage) in NGPU_STAGES {
             let needle = format!("[{token}]");
             if let Some(pos) = find_substr(source, search_from, &needle)
-                && (found.is_none() || pos < found.unwrap().0)
+                && found.is_none_or(|(first, ..)| pos < first)
             {
                 found = Some((pos, pos + needle.len(), stage));
             }
@@ -2363,7 +2363,7 @@ fn reclassify_passthrough(params: &mut [ParamItem], stage: Stage) {
             let last_pt = params
                 .iter()
                 .rposition(|item| matches!(item, ParamItem::Single(p) if p.kind == ParamKind::PassThrough));
-            last_pt.map_or(None, |idx| {
+            last_pt.and_then(|idx| {
                 let has_sv_after = params
                     .iter()
                     .skip(idx + 1)
@@ -2492,10 +2492,10 @@ pub(crate) fn classify_type(ty: &str) -> ParamKind {
 
 /// Mutable index counters shared while emitting a wrapper (`emit_wrapper`).
 struct WrapperIndices<'a> {
-    bindless_idx: &'a mut u32,
-    user_idx: &'a mut u32,
-    sv_idx: &'a mut u32,
-    pt_idx: &'a mut u32,
+    bindless: &'a mut u32,
+    user: &'a mut u32,
+    sv: &'a mut u32,
+    pt: &'a mut u32,
 }
 
 /// Accumulates the three parallel output streams needed to build a generated
@@ -2662,10 +2662,10 @@ impl WrapperBuilder {
         else_params: &[Param],
         idx: &mut WrapperIndices<'_>,
     ) {
-        let start_bindless = *idx.bindless_idx;
-        let start_user = *idx.user_idx;
-        let start_sv = *idx.sv_idx;
-        let start_pt = *idx.pt_idx;
+        let start_bindless = *idx.bindless;
+        let start_user = *idx.user;
+        let start_sv = *idx.sv;
+        let start_pt = *idx.pt;
 
         // Process then-branch with a fresh builder starting at the same indices.
         let mut t_bindless = start_bindless;
@@ -2692,10 +2692,10 @@ impl WrapperBuilder {
         }
 
         // Advance shared indices to the maximum reached by either branch.
-        *idx.bindless_idx = t_bindless.max(e_bindless);
-        *idx.user_idx = t_user.max(e_user);
-        *idx.sv_idx = t_sv.max(e_sv);
-        *idx.pt_idx = t_pt.max(e_pt);
+        *idx.bindless = t_bindless.max(e_bindless);
+        *idx.user = t_user.max(e_user);
+        *idx.sv = t_sv.max(e_sv);
+        *idx.pt = t_pt.max(e_pt);
 
         // --- Conditional signature block ---
         // Add a leading comma before `#ifdef` if a previous param was emitted.
@@ -2782,8 +2782,8 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     wb.entry_name.clone_from(&entry.fn_name);
 
     // Always emit all 8 user words (_uw0.._uw7), frame-table dispatch base
-    // (_rs0 = PushLayout._reserved[0]), and the
-    // per-context frame-table slots (_rs1/_rs2 = _reserved[1]/_reserved[2]) so
+    // (_rs0 = PushLayout.reserved[0]), and the
+    // per-context frame-table slots (_rs1/_rs2 = reserved[1]/reserved[2]) so
     // that push constant offsets are fixed regardless of how many params are used.
     // Slang places ray-tracing entry `uniform` parameters in the SBT shader record, not in
     // push constants. On SPIR-V those stages read the same words from `ngpu_rt_push` instead.
@@ -2824,10 +2824,10 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
                 else_params,
             } => {
                 let mut idx = WrapperIndices {
-                    bindless_idx: &mut bindless_idx,
-                    user_idx: &mut user_idx,
-                    sv_idx: &mut sv_idx,
-                    pt_idx: &mut pt_idx,
+                    bindless: &mut bindless_idx,
+                    user: &mut user_idx,
+                    sv: &mut sv_idx,
+                    pt: &mut pt_idx,
                 };
                 wb.process_conditional(condition, then_params, else_params, &mut idx);
             }
@@ -2895,7 +2895,11 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
 /// Guarded so several entries of one source share the declaration. Field order matches the
 /// leading words of `PushLayout`: user words, then the frame-table routing words.
 fn rt_push_prelude(word_names: &[String]) -> String {
-    let fields: String = word_names.iter().map(|n| format!(" uint {n};")).collect();
+    let fields: String = word_names
+        .iter()
+        .map(|n| format!(" uint {n};"))
+        .collect::<Vec<_>>()
+        .concat();
     format!(
         "#ifdef __SPIRV__\n#ifndef _NGPU_RT_PUSH\n#define _NGPU_RT_PUSH\nstruct NgpuRtPush {{{fields} }};\n[[vk::push_constant]] ConstantBuffer<NgpuRtPush> ngpu_rt_push;\n#endif\n#endif\n"
     )
@@ -3333,8 +3337,7 @@ fn parse_outputtopology(s: &str) -> Option<String> {
 
 /// Parse `numthreads(X, Y, Z)` from the inner content of `[numthreads(...)]`.
 pub(crate) fn parse_numthreads(s: &str) -> Option<(u32, u32, u32)> {
-    let [x, y, z] = super::parse_numthreads(s)?;
-    Some((x, y, z))
+    super::parse_numthreads(s).map(<(u32, u32, u32)>::from)
 }
 
 // ---------------------------------------------------------------------------

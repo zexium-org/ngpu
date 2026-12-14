@@ -290,7 +290,7 @@ fn create_upload_table_buffer(
 }
 
 fn create_scattered_u32_buffer_registered(
-    state: &mut VulkanState,
+    state: &VulkanState,
     instance: &ash::Instance,
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
@@ -532,14 +532,13 @@ fn reserve_row_with_backpressure(
         if prev > 0 {
             wait_for_timeline(device, semaphore, prev)?;
         }
-        match ft.last_token_for_row.at(row as usize)?.compare_exchange(
-            prev,
-            ROW_IN_USE,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return Ok(()),
-            Err(_) => {}
+        if ft
+            .last_token_for_row
+            .at(row as usize)?
+            .compare_exchange(prev, ROW_IN_USE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return Ok(());
         }
     }
 }
@@ -556,14 +555,13 @@ fn reserve_row_legacy(ft: &ContextFrameTable, row: u32, ld: &LogicalDevice) -> R
             let _guard = ld.queue_lock.lock_unpoisoned();
             unsafe { ld.device.queue_wait_idle(ld.queue) }.context("frame table legacy row wait")?;
         }
-        match ft.last_token_for_row.at(row as usize)?.compare_exchange(
-            prev,
-            ROW_IN_USE,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return Ok(()),
-            Err(_) => {}
+        if ft
+            .last_token_for_row
+            .at(row as usize)?
+            .compare_exchange(prev, ROW_IN_USE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return Ok(());
         }
     }
 }
@@ -794,6 +792,15 @@ pub fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> 
     merged
 }
 
+pub fn extract_staging_from_graph(commands: &[crate::backend::GraphCommand]) -> Option<std::sync::Arc<[u32]>> {
+    commands.iter().find_map(|c| match c {
+        crate::backend::GraphCommand::Compute(GpuCommand::FrameTableStaging { data }) => {
+            Some(std::sync::Arc::clone(data))
+        }
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,13 +813,4 @@ mod tests {
         assert_eq!(merged[0], 7);
         assert_eq!(merged[1], 42);
     }
-}
-
-pub fn extract_staging_from_graph(commands: &[crate::backend::GraphCommand]) -> Option<std::sync::Arc<[u32]>> {
-    commands.iter().find_map(|c| match c {
-        crate::backend::GraphCommand::Compute(GpuCommand::FrameTableStaging { data }) => {
-            Some(std::sync::Arc::clone(data))
-        }
-        _ => None,
-    })
 }

@@ -249,11 +249,17 @@ fn wait_for_submitted_epoch(
             }
             match deadline {
                 None => {
-                    guard = wait_notify.1.wait(guard).unwrap();
+                    guard = wait_notify
+                        .1
+                        .wait(guard)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
                 Some(d) => {
                     let remaining = d.saturating_duration_since(Instant::now());
-                    let (g, timeout) = wait_notify.1.wait_timeout(guard, remaining).unwrap();
+                    let (g, timeout) = wait_notify
+                        .1
+                        .wait_timeout(guard, remaining)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard = g;
                     if timeout.timed_out() && submitted_epoch.load(Ordering::Acquire) < tv && Instant::now() >= d {
                         drop(guard);
@@ -314,10 +320,7 @@ fn worker_loop(
             }
             WorkerMessage::Flush { done } => {
                 let _flush = crate::tracy_zone!("ngpu.submit_worker.flush");
-                let res = latched_error
-                    .lock_unpoisoned()
-                    .take()
-                    .map_or_else(|| Ok(()), |e| Err(e));
+                let res = latched_error.lock_unpoisoned().take().map_or(Ok(()), Err);
                 let _ = done.send(res);
             }
             WorkerMessage::Shutdown => break,

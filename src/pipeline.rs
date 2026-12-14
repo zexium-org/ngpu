@@ -9,7 +9,7 @@ use crate::slang::graphics_link::{
 };
 use crate::slang::virtual_main::Stage;
 use crate::sync::MutexExt;
-use crate::types::*;
+use crate::types::{DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -481,13 +481,12 @@ fn apply_stage_remap(
     let local_names: Vec<String> = crate::slang::virtual_main::find_all_entries(shader.source())
         .into_iter()
         .find(|e| e.stage == vm_stage)
-        .map(|e| {
+        .map_or_else(Vec::new, |e| {
             crate::slang::virtual_main::flatten_bindless_params(&e.params)
                 .into_iter()
                 .map(|p| p.name)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     if remap_is_identity(&local_names, remap) {
         backend.set_shader_stage_slot_remap(shader.handle, slang_stage, HashMap::new());
         return;

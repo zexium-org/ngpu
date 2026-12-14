@@ -41,9 +41,18 @@ mod utils;
 use crate::checked::sat_u32;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
-use types::*;
+use types::{
+    AccelTable, BufferTable, ComputePipelineTable, PhysicalDeviceInfo, PipelineTable, RayTracingPipelineTable,
+    RenderTargetTable, SamplerTable, ShaderState, ShaderTable, TextureTable, VulkanState,
+};
 
-use super::*;
+use super::{
+    AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind, ComputePipelineHandle,
+    ContextDeferredDeletionFlush, ContextGpuProgress, ContextHandle, DeviceHandle, FrameToken, GpuBackend, GpuCommand,
+    GraphCommand, PipelineHandle, PrimitiveTopology, RayTracingPipelineHandle, RenderCommand, RenderTargetHandle,
+    SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureFlags, TextureFormat,
+    TextureHandle, TextureKind, VertexBufferLayout,
+};
 use anyhow::{Context, Result};
 use ash::{khr, vk};
 use std::collections::{HashMap, HashSet};
@@ -405,7 +414,7 @@ impl VulkanBackend {
 
     /// Compile a shader for a specific stage on demand.
     fn ensure_shader_stage_compiled(
-        &mut self,
+        &self,
         shader_handle: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Result<vk::ShaderModule> {
@@ -1379,16 +1388,12 @@ impl GpuBackend for VulkanBackend {
     }
 
     fn available_bindless_slots(&self, device_handle: DeviceHandle, category: crate::types::ResourceCategory) -> u32 {
-        self.state
-            .devices
-            .get(&device_handle)
-            .map(|ld| {
-                ld.descriptors
-                    .lock_unpoisoned()
-                    .resource_registry
-                    .available_slots(category)
-            })
-            .unwrap_or(0)
+        self.state.devices.get(&device_handle).map_or(0, |ld| {
+            ld.descriptors
+                .lock_unpoisoned()
+                .resource_registry
+                .available_slots(category)
+        })
     }
 
     fn max_bindless_slots_per_category(
