@@ -74,12 +74,12 @@ impl AccelerationStructure {
     /// Returns an error if the operation fails.
     pub fn blas_triangles(device: &Runtime, max_triangles: u32, max_vertices: u32, vertex_stride: u32) -> Result<Self> {
         anyhow::ensure!(
-            device.capabilities().ray_query || device.capabilities().ray_tracing_pipelines,
+            device.capabilities().features.intersects(crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
             "this adapter does not support acceleration structures \
-             (RuntimeCapabilities::ray_query and ray_tracing_pipelines are both false). \
+             (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
-             Query device.capabilities().ray_query."
+             Query device.capabilities().features."
         );
         anyhow::ensure!(
             max_triangles > 0 && max_vertices > 0 && vertex_stride >= 12,
@@ -119,12 +119,12 @@ impl AccelerationStructure {
     /// Returns an error if the operation fails.
     pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
         anyhow::ensure!(
-            device.capabilities().ray_query || device.capabilities().ray_tracing_pipelines,
+            device.capabilities().features.intersects(crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
             "this adapter does not support acceleration structures \
-             (RuntimeCapabilities::ray_query and ray_tracing_pipelines are both false). \
+             (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
-             Query device.capabilities().ray_query."
+             Query device.capabilities().features."
         );
         anyhow::ensure!(max_instances > 0, "TLAS max_instances must be > 0");
         let (handle, bindless) = {

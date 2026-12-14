@@ -277,7 +277,7 @@ pub struct MeshPipelineDesc<'a> {
 }
 
 impl MeshPipeline {
-    /// Create a mesh pipeline when [`crate::RuntimeCapabilities::mesh_shaders`] is set.
+    /// Create a mesh pipeline when [`crate::RuntimeFeatures::MESH_SHADERS`] is set.
     ///
     /// # Errors
     /// Returns an error if the operation fails.
@@ -384,19 +384,19 @@ impl<'a> MeshPipelineBuilder<'a> {
             .fragment
             .ok_or_else(|| anyhow::anyhow!("MeshPipeline::builder requires .fragment(&shader)"))?;
         anyhow::ensure!(
-            self.device.capabilities().mesh_shaders,
-            "this adapter does not support mesh shaders (RuntimeCapabilities::mesh_shaders is false). \
+            self.device.capabilities().features.contains(crate::RuntimeFeatures::MESH_SHADERS),
+            "this adapter does not support mesh shaders (RuntimeFeatures::MESH_SHADERS is clear). \
              hint: skip MeshPipeline::new, or pick an adapter with mesh shaders \
              (Vulkan VK_EXT_mesh_shader, DX12 mesh tier 1, Metal Apple7 / Mac2). \
-             Query device.capabilities().mesh_shaders."
+             Query device.capabilities().features."
         );
         if self.amplification.is_some() {
             anyhow::ensure!(
-                self.device.capabilities().amplification_shaders,
+                self.device.capabilities().features.contains(crate::RuntimeFeatures::AMPLIFICATION_SHADERS),
                 "this adapter does not support amplification/task shaders \
-                 (RuntimeCapabilities::amplification_shaders is false). \
+                 (RuntimeFeatures::AMPLIFICATION_SHADERS is clear). \
                  hint: set MeshPipelineDesc::amplification to None, or pick an adapter that \
-                 reports amplification_shaders."
+                 sets AMPLIFICATION_SHADERS."
             );
         }
         tracing::debug!(?self.label, "Creating mesh pipeline");

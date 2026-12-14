@@ -159,7 +159,7 @@ impl MetalBackend {
         api_log::init();
 
         METAL_VALIDATION_INIT.call_once(|| {
-            if validation.gpu_api && std::env::var_os("MTL_SHADER_VALIDATION").is_none() {
+            if validation.contains(crate::Validation::GPU_API) && std::env::var_os("MTL_SHADER_VALIDATION").is_none() {
                 unsafe { std::env::set_var("MTL_SHADER_VALIDATION", "1") };
                 tracing::info!("Set MTL_SHADER_VALIDATION=1 (NGPU_VALIDATION api)");
             }
@@ -169,7 +169,7 @@ impl MetalBackend {
             }
         });
         let shader_validation = std::env::var_os("MTL_SHADER_VALIDATION").is_some_and(|v| v != "0");
-        if shader_validation != validation.gpu_api {
+        if shader_validation != validation.contains(crate::Validation::GPU_API) {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(
@@ -177,7 +177,7 @@ impl MetalBackend {
                     "Metal shader validation is {} for the whole process (MTL_SHADER_VALIDATION), \
                      but this backend requested GPU API validation {}",
                     if shader_validation { "on" } else { "off" },
-                    if validation.gpu_api { "on" } else { "off" },
+                    if validation.contains(crate::Validation::GPU_API) { "on" } else { "off" },
                 );
             });
         }

@@ -146,23 +146,21 @@ pub(super) fn adapter_capabilities(
     adapters: &[DxgiAdapterInfo],
     adapter_id: u32,
 ) -> crate::runtime::RuntimeCapabilities {
-    let mut caps = crate::runtime::RuntimeCapabilities {
-        has_zero_copy_storage_readback: false,
-        host_sidecar_on_submit_worker: true,
-        ..Default::default()
-    };
+    let mut caps = crate::runtime::RuntimeCapabilities::default();
+    caps.features.remove(crate::runtime::RuntimeFeatures::ZERO_COPY_STORAGE_READBACK);
+    caps.features.insert(crate::runtime::RuntimeFeatures::HOST_SIDECAR_ON_SUBMIT_WORKER);
     let Some(adapter) = adapters.iter().find(|a| a.adapter_id == adapter_id) else {
         return caps;
     };
     if adapter.supports_reserved_buffers && !super::env_disable_reserved_buffers() {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
         caps.buffer_page_size = 64 * 1024;
-        caps.buffer_decommit_supported = true;
+        caps.features.insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
     }
-    caps.ray_query = adapter.ray_query;
-    caps.ray_tracing_pipelines = adapter.ray_tracing_pipelines;
-    caps.mesh_shaders = adapter.mesh_shaders;
-    caps.amplification_shaders = adapter.amplification_shaders;
+    caps.features.set(crate::runtime::RuntimeFeatures::RAY_QUERY, adapter.ray_query);
+    caps.features.set(crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES, adapter.ray_tracing_pipelines);
+    caps.features.set(crate::runtime::RuntimeFeatures::MESH_SHADERS, adapter.mesh_shaders);
+    caps.features.set(crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS, adapter.amplification_shaders);
     caps.subgroup_width = adapter.subgroup_width;
     caps
 }

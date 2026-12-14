@@ -36,14 +36,8 @@ pub(super) fn enumerate(adapters: &[MetalAdapterInfo]) -> Vec<AdapterInfo> {
             let facts = device_facts(&entry.device);
             if let Some(reason) = facts.floor_rejection() {
                 eprintln!(
-                    "ngpu: skipping Metal adapter '{}' ({reason}; apple={} metal3={} tier2={} rw_tier2={} os={} paravirtual={})",
+                    "ngpu: skipping Metal adapter '{}' ({reason}; {facts:?})",
                     entry.device.name(),
-                    facts.apple_family,
-                    facts.metal3,
-                    facts.argument_buffers_tier2,
-                    facts.read_write_texture_tier2,
-                    facts.os_major,
-                    facts.paravirtual,
                 );
                 false
             } else {
@@ -76,13 +70,13 @@ pub(super) fn adapter_capabilities(
     adapter_id: u32,
 ) -> crate::runtime::RuntimeCapabilities {
     let mut caps = crate::runtime::RuntimeCapabilities {
-        has_zero_copy_storage_readback: true,
+        features: crate::runtime::RuntimeFeatures::ZERO_COPY_STORAGE_READBACK
+            | crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT
+            | crate::runtime::RuntimeFeatures::HOST_SIDECAR_ON_SUBMIT_WORKER
+            | crate::runtime::RuntimeFeatures::FUSE_UPLOAD_WITH_COMPUTE_PARTITIONS,
         buffer_resize_cost: crate::types::BufferResizeCost::Constant,
         buffer_page_size: 16 * 1024,
-        buffer_decommit_supported: true,
-        host_sidecar_on_submit_worker: true,
         compute_partition_split: crate::runtime::ComputePartitionSplit::None,
-        fuse_upload_with_compute_partitions: true,
         ..crate::runtime::RuntimeCapabilities::default()
     };
     if let Some(entry) = adapters.iter().find(|a| a.adapter_id == adapter_id) {
@@ -91,15 +85,13 @@ pub(super) fn adapter_capabilities(
         let plan = facts.memory_features().plan();
         if plan.discrete {
             caps.buffer_resize_cost = crate::types::BufferResizeCost::Copy;
-            caps.buffer_decommit_supported = false;
+            caps.features.remove(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
             caps.buffer_page_size = host_page_size();
         }
         let rt = device.supports_raytracing();
-        caps.ray_query = rt;
-        caps.ray_tracing_pipelines = false;
-        caps.mesh_shaders = facts.mesh_shaders();
-        caps.amplification_shaders = facts.mesh_shaders();
-        if facts.apple_family && (device.supports_family(mtl::MTLGPUFamily::Apple6) || facts.mac2_family) {
+        caps.features.set(crate::runtime::RuntimeFeatures::RAY_QUERY, rt);
+        caps.features.set(crate::runtime::RuntimeFeatures::MESH_SHADERS | crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS, facts.mesh_shaders());
+        if facts.memory.apple_family && (device.supports_family(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family) {
             caps.subgroup_width = Some(32);
         }
     }
@@ -134,14 +126,9 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
     let facts = device_facts(&device);
     if let Some(reason) = facts.floor_rejection() {
         anyhow::bail!(
-            "{reason} ({}; apple_family={}, metal3={}, tier2={}, rw_texture_tier2={}, os_major={}). \
+            "{reason} ({}; {facts:?}). \
              Intel and AMD Mac support is best-effort and untested on hardware.",
             device.name(),
-            facts.apple_family,
-            facts.metal3,
-            facts.argument_buffers_tier2,
-            facts.read_write_texture_tier2,
-            facts.os_major,
         );
     }
 
@@ -228,17 +215,27 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
 }
 
 fn device_facts(device: &MTLDevice) -> crate::backend::metal_storage::MetalDeviceFacts {
-    use crate::backend::metal_storage::MetalDeviceFacts;
+    use crate::backend::metal_storage::{MetalDeviceFacts, MetalDeviceTraits, MetalMemoryFeatures};
+    let mut traits = MetalDeviceTraits::empty();
+    traits.set(MetalDeviceTraits::APPLE7, device.supports_family(mtl::MTLGPUFamily::Apple7));
+    traits.set(MetalDeviceTraits::METAL3, device.supports_family(mtl::MTLGPUFamily::Metal3));
+    traits.set(
+        MetalDeviceTraits::ARGUMENT_BUFFERS_TIER2,
+        device.argument_buffers_support() == mtl::MTLArgumentBuffersTier::Tier2,
+    );
+    traits.set(
+        MetalDeviceTraits::READ_WRITE_TEXTURE_TIER2,
+        device.read_write_texture_support() == mtl::MTLReadWriteTextureTier::Tier2,
+    );
+    traits.set(MetalDeviceTraits::PARAVIRTUAL, device.name().to_lowercase().contains("paravirtual"));
     MetalDeviceFacts {
-        has_unified_memory: device.has_unified_memory(),
-        apple_family: device.supports_family(mtl::MTLGPUFamily::Apple1),
-        apple7: device.supports_family(mtl::MTLGPUFamily::Apple7),
-        mac2_family: device.supports_family(mtl::MTLGPUFamily::Mac2),
-        metal3: device.supports_family(mtl::MTLGPUFamily::Metal3),
-        argument_buffers_tier2: device.argument_buffers_support() == mtl::MTLArgumentBuffersTier::Tier2,
-        read_write_texture_tier2: device.read_write_texture_support() == mtl::MTLReadWriteTextureTier::Tier2,
+        memory: MetalMemoryFeatures {
+            has_unified_memory: device.has_unified_memory(),
+            apple_family: device.supports_family(mtl::MTLGPUFamily::Apple1),
+            mac2_family: device.supports_family(mtl::MTLGPUFamily::Mac2),
+        },
+        traits,
         os_major: host_os_major(),
-        paravirtual: device.name().to_lowercase().contains("paravirtual"),
     }
 }
 

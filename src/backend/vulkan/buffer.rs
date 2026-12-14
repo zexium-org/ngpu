@@ -1,7 +1,7 @@
 //! Buffer management logic.
 
 use super::sparse;
-use super::types::{self, BufferState, SharedBufferTable};
+use super::types::{self, BufferState, BufferStateFlags, SharedBufferTable};
 use super::utils::{find_memory_type, with_buffer_sharing};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
@@ -284,18 +284,14 @@ pub(super) fn create(
             size: logical_size,
             allocation_size,
             bindless_index,
-            is_storage,
+            state: BufferStateFlags::owned(is_storage),
             element_stride,
             staging_buffer,
             staging_memory,
-            is_view: false,
             host_mapped,
             flags,
-            transient_heap_suballoc: false,
-            is_sparse: false,
             sparse_block_size: 0,
             sparse_pages: Vec::new(),
-            is_withdraw_staging: false,
             texture_copy_footprint: None,
         },
     );
@@ -323,13 +319,13 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
             registry.bindless_retirement_requirements_for_buffer(buffer_handle, base)
         };
 
-        if buffer.is_view {
+        if buffer.state.contains(BufferStateFlags::VIEW) {
             let deletion = types::PendingDeletion::BufferView { buffer_handle };
             queue_pending_deletion(device, requirements, deletion);
             return;
         }
 
-        if buffer.transient_heap_suballoc {
+        if buffer.state.contains(BufferStateFlags::TRANSIENT_HEAP_SUBALLOC) {
             device.descriptors.lock_unpoisoned().reclaim_buffer_slots(buffer_handle);
             unsafe {
                 device.device.destroy_buffer(buffer.buffer, None);
@@ -337,12 +333,12 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
             return;
         }
         if buffer.host_mapped.is_some()
-            && !buffer.is_sparse
+            && !buffer.state.contains(BufferStateFlags::SPARSE)
             && let Err(e) = unsafe { device.unmap_memory2(buffer.memory) }
         {
             tracing::warn!(?e, "unmap_memory2 failed for CPU_READABLE buffer on destroy");
         }
-        let sparse_teardown = if buffer.is_sparse {
+        let sparse_teardown = if buffer.state.contains(BufferStateFlags::SPARSE) {
             Some(types::SparseBufferTeardown {
                 allocation_size: buffer.allocation_size,
                 block_size: buffer.sparse_block_size,
@@ -354,7 +350,7 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
         let deletion = types::PendingDeletion::Buffer {
             buffer_handle,
             buffer: buffer.buffer,
-            memory: if buffer.is_sparse {
+            memory: if buffer.state.contains(BufferStateFlags::SPARSE) {
                 vk::DeviceMemory::null()
             } else {
                 buffer.memory
@@ -399,7 +395,7 @@ pub(super) fn ensure_staging(
         .entries
         .get(&buffer_handle)
         .map(|buffer| {
-            let needs = buffer.is_storage
+            let needs = buffer.state.contains(BufferStateFlags::STORAGE)
                 && buffer.staging_buffer.is_none()
                 && !buffer.flags.contains(BufferFlags::CPU_READABLE);
             (buffer.size, buffer.device_handle, needs)
@@ -600,18 +596,14 @@ pub(super) fn alloc_readback_buffer(
             size,
             allocation_size: size,
             bindless_index: None,
-            is_storage: false,
+            state: BufferStateFlags::WITHDRAW_STAGING,
             element_stride: None,
             staging_buffer: None,
             staging_memory: None,
-            is_view: false,
             host_mapped,
             flags: BufferFlags::empty(),
-            transient_heap_suballoc: false,
-            is_sparse: false,
             sparse_block_size: 0,
             sparse_pages: Vec::new(),
-            is_withdraw_staging: true,
             texture_copy_footprint: None,
         },
     );
@@ -664,7 +656,7 @@ pub(super) fn read_texture_readback_staging(
         .entries
         .get(&buffer_handle)
         .context("Invalid buffer handle")?;
-    if !buffer.is_withdraw_staging {
+    if !buffer.state.contains(BufferStateFlags::WITHDRAW_STAGING) {
         anyhow::bail!("read_texture_readback_staging requires a withdraw staging buffer");
     }
     let base = buffer
@@ -695,7 +687,7 @@ pub(super) fn read_readback_buffer(
         .entries
         .get(&buffer_handle)
         .context("Invalid buffer handle")?;
-    if !buffer.is_withdraw_staging {
+    if !buffer.state.contains(BufferStateFlags::WITHDRAW_STAGING) {
         anyhow::bail!("read_readback_buffer requires a withdraw staging buffer");
     }
     let base = buffer.host_mapped.context("withdraw staging buffer not mapped")?;

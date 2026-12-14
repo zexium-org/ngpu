@@ -97,7 +97,7 @@ const VULKAN_TARGET_API: u32 = vk::make_api_version(0, 1, 4, 0);
 /// Khronos instance validation when `validation` requests GPU API checks, or when the loader
 /// forces `VK_LAYER_KHRONOS_validation` via `VK_INSTANCE_LAYERS`.
 fn vulkan_instance_validation_enabled(validation: crate::Validation) -> bool {
-    if validation.gpu_api {
+    if validation.contains(crate::Validation::GPU_API) {
         return true;
     }
     std::env::var("VK_INSTANCE_LAYERS").is_ok_and(|layers| layers.contains("VK_LAYER_KHRONOS_validation"))
@@ -273,7 +273,7 @@ fn create_vulkan_instance(
         enabled_layers.push(layer);
     }
 
-    let validation_sink = enable_validation.then(|| Arc::new(debug_utils::ValidationSink::new(validation.fatal)));
+    let validation_sink = enable_validation.then(|| Arc::new(debug_utils::ValidationSink::new(validation.contains(crate::Validation::FATAL))));
     let mut debug_ci = validation_sink
         .as_ref()
         .map(|sink| debug_utils::messenger_create_info(debug_utils::sink_user_data(sink)));
@@ -385,16 +385,6 @@ fn enumerate_compatible_physical_devices(instance: &ash::Instance) -> Result<Vec
 }
 
 impl VulkanBackend {
-    /// Destroys the backend and reports validation errors collected under `NGPU_VALIDATION_FATAL`.
-    ///
-    /// Errors are drained here, so the drop that follows has nothing left to report.
-    ///
-    /// # Errors
-    /// Returns the collected fatal validation messages.
-    pub fn finish(self) -> Result<()> {
-        debug_utils::fail_if_validation_fatal(self.state.validation_sink.as_ref())
-    }
-
     /// Create a new Vulkan backend that runs the checks in `validation`.
     pub fn with_validation(validation: crate::Validation) -> Result<Self> {
         tracing::info!("Initializing Vulkan backend");
@@ -410,7 +400,7 @@ impl VulkanBackend {
         tracing::info!("Vulkan loader version: {}.{}", major, minor);
 
         let enable_validation = vulkan_instance_validation_enabled(validation);
-        if enable_validation && !validation.gpu_api {
+        if enable_validation && !validation.contains(crate::Validation::GPU_API) {
             warn_ambient_validation_layers();
         }
 

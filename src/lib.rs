@@ -66,7 +66,7 @@ pub use compute::ComputePipeline;
 pub use context::Context;
 pub use runtime::{
     Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, Instance, PowerPreference, RequestAdapterOptions,
-    Runtime, RuntimeCapabilities, RuntimeDescriptor, TextureHeapStats, VideoMemoryInfo,
+    Runtime, RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures, TextureHeapStats, VideoMemoryInfo,
 };
 
 #[doc(hidden)]

@@ -46,10 +46,10 @@ fn buffer_stride_for_bindless_index(
             continue;
         }
         match cat {
-            crate::types::ResourceCategory::Scattered if b.is_storage && b.bindless_index == Some(index) => {
+            crate::types::ResourceCategory::Scattered if b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) => {
                 return b.element_stride;
             }
-            crate::types::ResourceCategory::Broadcast if !b.is_storage && b.bindless_index == Some(index) => {
+            crate::types::ResourceCategory::Broadcast if !b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) => {
                 return b.element_stride;
             }
             _ => {}
@@ -792,7 +792,7 @@ pub(super) fn submit_with_scope(
                     .read_unpoisoned()
                     .entries
                     .get(buf_handle)
-                    .map(|buf| (buf.host_mapped, buf.is_storage, buf.device_handle, buf.memory))
+                    .map(|buf| (buf.host_mapped, buf.state.contains(super::types::BufferStateFlags::STORAGE), buf.device_handle, buf.memory))
                     .context("WriteBuffer: invalid buffer handle")?;
                 if let Some(base) = host_mapped {
                     let p = base as *mut u8;
@@ -1293,7 +1293,7 @@ pub(super) fn submit_with_scope(
                         .read_unpoisoned()
                         .entries
                         .get(buf_handle)
-                        .map(|bs| (bs.is_storage, bs.host_mapped, bs.buffer))
+                        .map(|bs| (bs.state.contains(super::types::BufferStateFlags::STORAGE), bs.host_mapped, bs.buffer))
                         .context("WriteBuffer: invalid buffer handle")?;
                     if is_storage && host_mapped.is_none() {
                         let (stg, stg_off) = belt_slices
@@ -1822,7 +1822,7 @@ pub(super) fn submit_graph_with_scope(
                             .read_unpoisoned()
                             .entries
                             .get(buf_handle)
-                            .map(|buf| (buf.host_mapped, buf.is_storage, buf.device_handle, buf.memory))
+                            .map(|buf| (buf.host_mapped, buf.state.contains(super::types::BufferStateFlags::STORAGE), buf.device_handle, buf.memory))
                             .context("WriteBuffer: invalid buffer handle")?;
                         if let Some(base) = host_mapped {
                             let p = base as *mut u8;
@@ -2291,7 +2291,7 @@ pub(super) fn submit_graph_with_scope(
                         .read_unpoisoned()
                         .entries
                         .get(buf_handle)
-                        .map(|bs| (bs.is_storage, bs.host_mapped, bs.buffer))
+                        .map(|bs| (bs.state.contains(super::types::BufferStateFlags::STORAGE), bs.host_mapped, bs.buffer))
                         .context("WriteBuffer: invalid buffer handle")?;
                     if is_storage && host_mapped.is_none() {
                         let (stg, stg_off) = belt_slices

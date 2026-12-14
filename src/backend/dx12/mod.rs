@@ -209,7 +209,7 @@ impl Dx12Backend {
 
         let shared = process_shared::process_shared()?;
         install_debug_layer_exception_handler();
-        if validation.gpu_api && !is_debug_mode() {
+        if validation.contains(crate::Validation::GPU_API) && !is_debug_mode() {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(

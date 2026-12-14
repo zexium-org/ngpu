@@ -1036,6 +1036,31 @@ impl LogicalDevice {
     }
 }
 
+bitflags::bitflags! {
+    /// Role and backing of a [`BufferState`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct BufferStateFlags: u8 {
+        /// Storage buffer (vs uniform buffer).
+        const STORAGE = 1 << 0;
+        /// View into another buffer; the `VkBuffer` and memory are not freed on destroy.
+        const VIEW = 1 << 1;
+        /// Sub-allocated from [`crate::backend::GpuBackend::create_transient_heap`]; `memory` is shared.
+        const TRANSIENT_HEAP_SUBALLOC = 1 << 2;
+        /// Device-local storage using sparse binding (`VkBuffer` sparse flags; no single `memory`).
+        const SPARSE = 1 << 3;
+        /// Grant-read staging buffer (host-visible, persistently mapped; no bindless slot).
+        const WITHDRAW_STAGING = 1 << 4;
+    }
+}
+
+impl BufferStateFlags {
+    /// Flags of an owned buffer: [`Self::STORAGE`] when `is_storage`, otherwise empty.
+    #[must_use]
+    pub const fn owned(is_storage: bool) -> Self {
+        if is_storage { Self::STORAGE } else { Self::empty() }
+    }
+}
+
 /// GPU buffer state.
 #[derive(Clone)]
 pub struct BufferState {
@@ -1048,15 +1073,13 @@ pub struct BufferState {
     pub allocation_size: u64,
     /// Index in the global bindless descriptor set (if bindless enabled)
     pub bindless_index: Option<u32>,
-    /// Whether this is a storage buffer (vs uniform buffer)
-    pub is_storage: bool,
+    /// Role and backing of the buffer.
+    pub state: BufferStateFlags,
     /// Structured-buffer / uniform element stride from buffer creation (retained for future validation).
     pub element_stride: Option<u32>,
     /// `HOST_VISIBLE` staging buffer for `DEVICE_LOCAL` storage buffers (CPU upload/readback)
     pub staging_buffer: Option<vk::Buffer>,
     pub staging_memory: Option<vk::DeviceMemory>,
-    /// If true, this is a view into another buffer — don't free the VkBuffer/memory on destroy.
-    pub is_view: bool,
     /// Set when the buffer was created with [`crate::types::BufferFlags::CPU_READABLE`]:
     /// persistent host mapping of the entire buffer for CPU read/write.
     /// Opaque address of the persistent `map_memory2` region for `CPU_READABLE` storage.
@@ -1065,16 +1088,10 @@ pub struct BufferState {
     pub host_mapped: Option<usize>,
     /// Mirror of create-time flags.
     pub flags: crate::types::BufferFlags,
-    /// Sub-allocated from [`crate::backend::GpuBackend::create_transient_heap`]; `memory` is shared.
-    pub transient_heap_suballoc: bool,
-    /// `true` for device-local storage using sparse binding (`VkBuffer` sparse flags; no single `memory`).
-    pub is_sparse: bool,
-    /// Alignment from [`vk::MemoryRequirements::alignment`] when [`Self::is_sparse`]; `0` otherwise.
+    /// Alignment from [`vk::MemoryRequirements::alignment`] when [`BufferStateFlags::SPARSE`]; `0` otherwise.
     pub sparse_block_size: u64,
     /// Per sparse page: physical backing from the page pool (`None` = unbound tile).
     pub sparse_pages: Vec<Option<(vk::DeviceMemory, vk::DeviceSize)>>,
-    /// Grant-read staging buffer (host-visible, persistently mapped; no bindless slot).
-    pub is_withdraw_staging: bool,
     pub texture_copy_footprint: Option<crate::backend::TextureCopyFootprint>,
 }
 

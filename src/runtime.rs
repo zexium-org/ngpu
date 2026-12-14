@@ -15,6 +15,7 @@ use crate::sync::MutexExt;
 use crate::types::{BackendType, BufferResizeCost, DeviceType, ResourceCategory, TextureFormat};
 use crate::validation_env::Validation;
 use anyhow::{Context, Result};
+use bitflags::bitflags;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -443,6 +444,57 @@ fn select_compute_partition_split(
     })
 }
 
+bitflags! {
+    /// Boolean adapter capabilities reported by [`RuntimeCapabilities::features`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct RuntimeFeatures: u8 {
+        /// [`crate::types::BufferFlags::CPU_READABLE`] scattered buffers can be read from CPU
+        /// without a GPU copy.
+        ///
+        /// Set on Vulkan (`HOST_VISIBLE` storage) and Metal (Shared storage). Clear on Direct3D 12
+        /// (requires GPU copy to a READBACK heap).
+        const ZERO_COPY_STORAGE_READBACK = 1 << 0;
+        /// `hint_unused_above` on backing buffer allocations can return physical memory to the system.
+        const BUFFER_DECOMMIT = 1 << 1;
+        /// Deferred host writes / host-observed waits are applied before GPU execute (DX12,
+        /// Vulkan, and Metal submission workers; WebGPU at enqueue on the caller thread via
+        /// queue-ordered `Queue::write_buffer`).
+        ///
+        /// When set, callers may use nonblocking resource reuse (timeline epochs) instead of a
+        /// coarse `begin_frame` GPU wait. When clear, callers must keep synchronous host
+        /// writes and render-thread reuse gates.
+        const HOST_SIDECAR_ON_SUBMIT_WORKER = 1 << 2;
+        /// The submit path may fuse an upload-only partition with the immediately following
+        /// compute partition into one command buffer.
+        ///
+        /// Set on Metal so blit uploads and compute dispatches share one `MTLCommandBuffer`
+        /// (blit encoder → compute encoder). Clear elsewhere: upload and compute partitions
+        /// remain separate submissions.
+        const FUSE_UPLOAD_WITH_COMPUTE_PARTITIONS = 1 << 3;
+        /// Inline ray queries (Vulkan `VK_KHR_ray_query` + acceleration structures, DXR tier 1.1,
+        /// Metal `supportsRaytracing`).
+        ///
+        /// When set, [`crate::AccelerationStructure`] create/build and `Accel` shader
+        /// parameters are available. WebGPU clears this until WGSL inline ray query is wired
+        /// through Slang.
+        const RAY_QUERY = 1 << 4;
+        /// Ray-tracing pipelines (Vulkan `VK_KHR_ray_tracing_pipeline`, DXR tier 1.0+). Metal
+        /// clears this (use [`Self::RAY_QUERY`] instead).
+        ///
+        /// When set, [`crate::RayTracingPipeline`] and [`crate::api::RayTracingPass::trace_rays`] are available.
+        const RAY_TRACING_PIPELINES = 1 << 5;
+        /// Mesh shaders (Vulkan `VK_EXT_mesh_shader`, DX12 mesh-shader tier 1, Metal Apple7 /
+        /// Mac2 / Metal3).
+        ///
+        /// When set, [`crate::MeshPipeline`] and mesh dispatch are available on Vulkan, DX12, and Metal.
+        const MESH_SHADERS = 1 << 6;
+        /// Amplification / task / object shaders alongside mesh shaders.
+        ///
+        /// When set, [`crate::MeshPipelineDesc::amplification`] may be set.
+        const AMPLIFICATION_SHADERS = 1 << 7;
+    }
+}
+
 /// Runtime capabilities and format preferences.
 ///
 /// Use this to query the optimal formats and limits for your use case.
@@ -462,30 +514,14 @@ pub struct RuntimeCapabilities {
     /// Formats supported for render targets.
     pub supported_render_target_formats: Vec<TextureFormat>,
 
-    /// Whether [`crate::types::BufferFlags::CPU_READABLE`] scattered buffers can be read from CPU
-    /// without a GPU copy.
-    ///
-    /// `true` on Vulkan (`HOST_VISIBLE` storage) and Metal (Shared storage). `false` on Direct3D 12
-    /// (requires GPU copy to a READBACK heap).
-    pub has_zero_copy_storage_readback: bool,
+    /// Boolean adapter capabilities; see [`RuntimeFeatures`].
+    pub features: RuntimeFeatures,
 
     /// How costly in-place buffer resize (`resize_to`) is on this device.
     pub buffer_resize_cost: BufferResizeCost,
 
     /// Sparse / tile page size when applicable; informational for aligning resize hints.
     pub buffer_page_size: u64,
-
-    /// Whether `hint_unused_above` on backing buffer allocations can return physical memory to the system.
-    pub buffer_decommit_supported: bool,
-
-    /// Whether Deferred host writes / host-observed waits are applied before
-    /// GPU execute (DX12, Vulkan, and Metal submission workers; WebGPU at enqueue on the
-    /// caller thread via queue-ordered `Queue::write_buffer`).
-    ///
-    /// When `true`, callers may use nonblocking resource reuse (timeline epochs) instead of a
-    /// coarse `begin_frame` GPU wait. When `false`, callers must keep synchronous host
-    /// writes and render-thread reuse gates.
-    pub host_sidecar_on_submit_worker: bool,
 
     /// How large pure-compute partitions are subdivided into separate submissions.
     ///
@@ -495,40 +531,6 @@ pub struct RuntimeCapabilities {
     /// [`RuntimeDescriptor::compute_partition_split`], then `NGPU_PARTITION_SPLIT`
     /// when the variable parses.
     pub compute_partition_split: ComputePartitionSplit,
-
-    /// Whether the submit path may fuse an upload-only partition with
-    /// the immediately following compute partition into one command buffer.
-    ///
-    /// Enabled on Metal so blit uploads and compute dispatches share one
-    /// `MTLCommandBuffer` (blit encoder → compute encoder). Disabled elsewhere:
-    /// upload and compute partitions remain separate submissions.
-    pub fuse_upload_with_compute_partitions: bool,
-
-    /// Adapter exposes inline ray queries (Vulkan `VK_KHR_ray_query` + acceleration
-    /// structures, DXR tier 1.1, Metal `supportsRaytracing`).
-    ///
-    /// When `true`, [`crate::AccelerationStructure`] create/build and `Accel` shader
-    /// parameters are available. WebGPU reports `false` until WGSL inline ray query
-    /// is wired through Slang.
-    pub ray_query: bool,
-
-    /// Adapter exposes ray-tracing pipelines (Vulkan `VK_KHR_ray_tracing_pipeline`,
-    /// DXR tier 1.0+). Metal reports this as `false` (use [`Self::ray_query`] instead).
-    ///
-    /// When `true`, [`crate::RayTracingPipeline`] and [`crate::api::RayTracingPass::trace_rays`] are available.
-    pub ray_tracing_pipelines: bool,
-
-    /// Adapter exposes mesh shaders (Vulkan `VK_EXT_mesh_shader`, DX12 mesh-shader
-    /// tier 1, Metal Apple7 / Mac2 / Metal3).
-    ///
-    /// When `true`, [`crate::MeshPipeline`] and mesh dispatch
-    /// are available on Vulkan, DX12, and Metal.
-    pub mesh_shaders: bool,
-
-    /// Adapter exposes amplification / task / object shaders with mesh shaders.
-    ///
-    /// When `true`, [`crate::MeshPipelineDesc::amplification`] may be set.
-    pub amplification_shaders: bool,
 
     /// Threads per subgroup (warp, wave) of a compute workgroup, when every subgroup
     /// has exactly this many and holds consecutive local invocations of a
@@ -557,17 +559,10 @@ impl Default for RuntimeCapabilities {
                 TextureFormat::Rgba16Float,
                 TextureFormat::Rgba32Float,
             ],
-            has_zero_copy_storage_readback: true,
+            features: RuntimeFeatures::ZERO_COPY_STORAGE_READBACK,
             buffer_resize_cost: BufferResizeCost::Copy,
             buffer_page_size: 64 * 1024,
-            buffer_decommit_supported: false,
-            host_sidecar_on_submit_worker: false,
             compute_partition_split: ComputePartitionSplit::BarrierCost,
-            fuse_upload_with_compute_partitions: false,
-            ray_query: false,
-            ray_tracing_pipelines: false,
-            mesh_shaders: false,
-            amplification_shaders: false,
             subgroup_width: None,
             storage_binding_range: u64::MAX,
         }
@@ -886,7 +881,7 @@ impl Runtime {
     ///
     /// println!("Surface format: {:?}", caps.preferred_surface_format);
     /// println!("RenderTarget format: {:?}", caps.preferred_render_target_format);
-    /// println!("Zero-copy CPU storage readback: {}", caps.has_zero_copy_storage_readback);
+    /// println!("Zero-copy CPU storage readback: {}", caps.features.contains(RuntimeFeatures::ZERO_COPY_STORAGE_READBACK));
     /// # Ok::<(), anyhow::Error>(())
     /// ```
     #[must_use]

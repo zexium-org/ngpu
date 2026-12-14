@@ -663,13 +663,18 @@ impl GpuBackend for MockBackend {
 
     fn adapter_capabilities(&self, _adapter_id: u32) -> crate::runtime::RuntimeCapabilities {
         crate::runtime::RuntimeCapabilities {
-            host_sidecar_on_submit_worker: true,
-            fuse_upload_with_compute_partitions: self.fuse_upload_with_compute_partitions,
+            features: crate::runtime::RuntimeCapabilities::default().features
+                | crate::runtime::RuntimeFeatures::HOST_SIDECAR_ON_SUBMIT_WORKER
+                | crate::runtime::RuntimeFeatures::MESH_SHADERS
+                | crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS
+                | crate::runtime::RuntimeFeatures::RAY_QUERY
+                | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES
+                | if self.fuse_upload_with_compute_partitions {
+                    crate::runtime::RuntimeFeatures::FUSE_UPLOAD_WITH_COMPUTE_PARTITIONS
+                } else {
+                    crate::runtime::RuntimeFeatures::empty()
+                },
             subgroup_width: self.subgroup_width,
-            mesh_shaders: true,
-            amplification_shaders: true,
-            ray_query: true,
-            ray_tracing_pipelines: true,
             ..crate::runtime::RuntimeCapabilities::default()
         }
     }
@@ -1442,8 +1447,7 @@ impl GpuBackend for MockBackend {
         _progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
         self.context_state(ctx)
-            .map(|state| crate::signal::drain_all_queued_signals(&state.signal_queue))
-            .unwrap_or_default()
+            .map_or_else(|_| Vec::new(), |state| crate::signal::drain_all_queued_signals(&state.signal_queue))
     }
 
     fn submit_standalone(

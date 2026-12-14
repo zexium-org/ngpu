@@ -340,7 +340,7 @@ impl ShaderModule {
             effective_source.as_str()
         };
 
-        let validate_authored = device.validation().layout && !layout_checks.is_empty();
+        let validate_authored = device.validation().contains(crate::Validation::LAYOUT) && !layout_checks.is_empty();
         let validate = validate_authored || !generated_checks.is_empty();
 
         tracing::debug!(

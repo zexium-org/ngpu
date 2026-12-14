@@ -140,7 +140,7 @@ fn read_hits(gpu: &Gpu, hits: &Buffer) -> Result<Vec<u32>> {
 
 /// ray query カーネルを 1 回走らせ、レイごとの命中フラグを返す。`None` はアダプター非対応。
 fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<Option<Vec<u32>>> {
-    if !gpu.device.runtime().capabilities().ray_query {
+    if !gpu.device.runtime().capabilities().features.contains(ngpu::RuntimeFeatures::RAY_QUERY) {
         return Ok(None);
     }
     let scene = build_scene(gpu, instance_mask)?;
@@ -204,7 +204,7 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
-    if !gpu.device.runtime().capabilities().ray_tracing_pipelines {
+    if !gpu.device.runtime().capabilities().features.contains(ngpu::RuntimeFeatures::RAY_TRACING_PIPELINES) {
         return Ok(());
     }
     let scene = build_scene(&gpu, OPEN_MASK)?;

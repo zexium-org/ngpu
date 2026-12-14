@@ -426,7 +426,7 @@ bitflags! {
         /// medium host-coherent so a read is a timeline wait plus a mapped pointer. Semantics are
         /// identical without the flag (a staged copy). This is not a public readback API by itself.
         ///
-        /// Query [`crate::runtime::RuntimeCapabilities::has_zero_copy_storage_readback`] to
+        /// Query [`crate::runtime::RuntimeFeatures::ZERO_COPY_STORAGE_READBACK`] to
         /// see whether this backend honors the hint with a mapped `take()`.
         const CPU_READABLE = 1 << 2;
         /// GPU-local storage (Metal: [`MTLStorageMode::Private`]), no CPU mapping.

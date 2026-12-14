@@ -738,7 +738,7 @@ fn wait_frame_slot_timelines(
     current_frame: usize,
 ) -> Result<()> {
     let _wz = crate::tracy_zone!("vk.surface.wait_compute");
-    let timeline_checks = state.validation.timeline;
+    let timeline_checks = state.validation.contains(crate::Validation::TIMELINE);
     let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
     let slot_copy = surface_state
         .frame_sync

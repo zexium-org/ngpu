@@ -131,22 +131,20 @@ pub(super) fn adapter_capabilities(
     physical_devices: &[PhysicalDeviceInfo],
     adapter_id: u32,
 ) -> crate::runtime::RuntimeCapabilities {
-    let mut caps = crate::runtime::RuntimeCapabilities {
-        host_sidecar_on_submit_worker: true,
-        ..Default::default()
-    };
+    let mut caps = crate::runtime::RuntimeCapabilities::default();
+    caps.features.insert(crate::runtime::RuntimeFeatures::HOST_SIDECAR_ON_SUBMIT_WORKER);
     let Some(dev) = physical_devices.iter().find(|d| d.adapter_id == adapter_id) else {
         return caps;
     };
     if dev.supports_sparse_buffer {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
         caps.buffer_page_size = 64 * 1024;
-        caps.buffer_decommit_supported = true;
+        caps.features.insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
     }
-    caps.ray_query = dev.rt_mesh.ray_tracing.ray_query;
-    caps.ray_tracing_pipelines = dev.rt_mesh.ray_tracing.pipelines;
-    caps.mesh_shaders = dev.rt_mesh.mesh.mesh_shaders;
-    caps.amplification_shaders = dev.rt_mesh.mesh.amplification_shaders;
+    caps.features.set(crate::runtime::RuntimeFeatures::RAY_QUERY, dev.rt_mesh.ray_tracing.ray_query);
+    caps.features.set(crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES, dev.rt_mesh.ray_tracing.pipelines);
+    caps.features.set(crate::runtime::RuntimeFeatures::MESH_SHADERS, dev.rt_mesh.mesh.mesh_shaders);
+    caps.features.set(crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS, dev.rt_mesh.mesh.amplification_shaders);
     caps.subgroup_width = dev.subgroup_width;
     caps.storage_binding_range = u64::from(dev.properties.limits.max_storage_buffer_range);
     caps
@@ -954,7 +952,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             for handle in buffer_handles {
                 if let Some(buffer) = state.buffers.write_unpoisoned().entries.remove(&handle)
-                    && !buffer.is_view
+                    && !buffer.state.contains(super::types::BufferStateFlags::VIEW)
                 {
                     logical_device.device.destroy_buffer(buffer.buffer, None);
                     logical_device.device.free_memory(buffer.memory, None);

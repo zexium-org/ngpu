@@ -146,8 +146,8 @@ impl App {
         let runtime = Instance::new()?
             .request_adapter(&RequestAdapterOptions::default())?
             .request_runtime(&RuntimeDescriptor::default())?;
-        if !runtime.capabilities().ray_query {
-            println!("skip: RuntimeCapabilities::ray_query is false on this adapter");
+        if !runtime.capabilities().features.contains(ngpu::RuntimeFeatures::RAY_QUERY) {
+            println!("skip: RuntimeFeatures::RAY_QUERY is clear on this adapter");
             std::process::exit(0);
         }
         let (device, queue) = Device::new(runtime)?;

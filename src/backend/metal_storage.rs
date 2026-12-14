@@ -126,27 +126,34 @@ pub const fn buffer_is_host_visible(
     }
 }
 
+bitflags::bitflags! {
+    /// Device traits the floor and mesh checks read, beyond [`MetalMemoryFeatures`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct MetalDeviceTraits: u8 {
+        /// `supportsFamily(MTLGPUFamilyApple7)`.
+        const APPLE7 = 1 << 0;
+        /// `supportsFamily(MTLGPUFamilyMetal3)`.
+        const METAL3 = 1 << 1;
+        /// `argumentBuffersSupport == Tier2`.
+        const ARGUMENT_BUFFERS_TIER2 = 1 << 2;
+        /// `readWriteTextureSupport == Tier2`.
+        const READ_WRITE_TEXTURE_TIER2 = 1 << 3;
+        /// Device name contains `paravirtual`.
+        const PARAVIRTUAL = 1 << 4;
+    }
+}
+
 /// Facts the floor and mesh checks need. Pure so profiles can be tested off-device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetalDeviceFacts {
-    pub apple_family: bool,
-    pub apple7: bool,
-    pub mac2_family: bool,
-    pub metal3: bool,
-    pub has_unified_memory: bool,
-    pub argument_buffers_tier2: bool,
-    pub read_write_texture_tier2: bool,
+    pub memory: MetalMemoryFeatures,
+    pub traits: MetalDeviceTraits,
     pub os_major: u32,
-    pub paravirtual: bool,
 }
 
 impl MetalDeviceFacts {
     pub const fn memory_features(self) -> MetalMemoryFeatures {
-        MetalMemoryFeatures {
-            has_unified_memory: self.has_unified_memory,
-            apple_family: self.apple_family,
-            mac2_family: self.mac2_family,
-        }
+        self.memory
     }
 
     /// `None` when the device meets the floor. The string is a clean error, not a panic.
@@ -154,13 +161,13 @@ impl MetalDeviceFacts {
         if self.os_major > 0 && self.os_major < 13 {
             return Some("Ngpu Metal requires macOS 13 or newer (C-layout argument buffers)");
         }
-        if !self.apple_family && !self.metal3 {
+        if !self.memory.apple_family && !self.traits.contains(MetalDeviceTraits::METAL3) {
             return Some("Ngpu Metal requires a Metal 3 GPU (Polaris and older are outside the floor)");
         }
-        if !self.argument_buffers_tier2 {
+        if !self.traits.contains(MetalDeviceTraits::ARGUMENT_BUFFERS_TIER2) {
             return Some("Ngpu Metal requires Argument Buffers Tier 2");
         }
-        if !self.apple_family && !self.read_write_texture_tier2 {
+        if !self.memory.apple_family && !self.traits.contains(MetalDeviceTraits::READ_WRITE_TEXTURE_TIER2) {
             return Some("Ngpu Metal requires read-write texture tier 2");
         }
         None
@@ -173,7 +180,9 @@ impl MetalDeviceFacts {
     /// Mesh shaders need Metal 3 and Apple7 or Mac2, and not a paravirtual device.
     /// Polaris is Mac2 but not Metal 3, so it does not advertise mesh shaders.
     pub const fn mesh_shaders(self) -> bool {
-        !self.paravirtual && self.metal3 && (self.apple7 || self.mac2_family)
+        !self.traits.contains(MetalDeviceTraits::PARAVIRTUAL)
+            && self.traits.contains(MetalDeviceTraits::METAL3)
+            && (self.traits.contains(MetalDeviceTraits::APPLE7) || self.memory.mac2_family)
     }
 }
 
@@ -302,15 +311,28 @@ mod tests {
 
     fn base_ok() -> MetalDeviceFacts {
         MetalDeviceFacts {
-            apple_family: false,
-            apple7: false,
-            mac2_family: true,
-            metal3: true,
-            has_unified_memory: false,
-            argument_buffers_tier2: true,
-            read_write_texture_tier2: true,
+            memory: features(false, false, true),
+            traits: MetalDeviceTraits::METAL3
+                | MetalDeviceTraits::ARGUMENT_BUFFERS_TIER2
+                | MetalDeviceTraits::READ_WRITE_TEXTURE_TIER2,
             os_major: 14,
-            paravirtual: false,
+        }
+    }
+
+    fn unified(facts: MetalDeviceFacts) -> MetalDeviceFacts {
+        MetalDeviceFacts {
+            memory: MetalMemoryFeatures {
+                has_unified_memory: true,
+                ..facts.memory
+            },
+            ..facts
+        }
+    }
+
+    fn without(facts: MetalDeviceFacts, removed: MetalDeviceTraits) -> MetalDeviceFacts {
+        MetalDeviceFacts {
+            traits: facts.traits - removed,
+            ..facts
         }
     }
 
@@ -319,9 +341,8 @@ mod tests {
         use crate::types::{BufferFlags, BufferKind};
 
         let m1 = MetalDeviceFacts {
-            apple_family: true,
-            apple7: true,
-            has_unified_memory: true,
+            memory: features(true, true, true),
+            traits: base_ok().traits | MetalDeviceTraits::APPLE7,
             ..base_ok()
         };
         assert!(m1.meets_floor());
@@ -333,10 +354,7 @@ mod tests {
             false
         ));
 
-        let uhd630 = MetalDeviceFacts {
-            has_unified_memory: true,
-            ..base_ok()
-        };
+        let uhd630 = unified(base_ok());
         assert!(uhd630.meets_floor());
         assert!(uhd630.memory_features().plan_with(false).discrete);
         assert!(!buffer_is_host_visible(
@@ -360,10 +378,7 @@ mod tests {
             true
         ));
 
-        let iris = MetalDeviceFacts {
-            has_unified_memory: true,
-            ..base_ok()
-        };
+        let iris = unified(base_ok());
         assert!(iris.meets_floor());
 
         let amd_5500 = base_ok();
@@ -374,10 +389,7 @@ mod tests {
         let w6800 = base_ok();
         assert!(w6800.meets_floor());
 
-        let polaris = MetalDeviceFacts {
-            metal3: false,
-            ..base_ok()
-        };
+        let polaris = without(base_ok(), MetalDeviceTraits::METAL3);
         assert_eq!(
             polaris.floor_rejection(),
             Some("Ngpu Metal requires a Metal 3 GPU (Polaris and older are outside the floor)")
@@ -385,21 +397,16 @@ mod tests {
         assert!(!polaris.mesh_shaders());
 
         let para_arm = MetalDeviceFacts {
-            apple_family: true,
-            apple7: false,
-            has_unified_memory: true,
-            metal3: false,
-            paravirtual: true,
+            memory: features(true, true, true),
+            traits: (base_ok().traits - MetalDeviceTraits::METAL3) | MetalDeviceTraits::PARAVIRTUAL,
             ..base_ok()
         };
         assert!(para_arm.meets_floor());
         assert!(!para_arm.mesh_shaders());
 
         let para_x86 = MetalDeviceFacts {
-            metal3: false,
-            mac2_family: false,
-            argument_buffers_tier2: false,
-            read_write_texture_tier2: false,
+            memory: features(false, false, false),
+            traits: MetalDeviceTraits::empty(),
             ..base_ok()
         };
         assert!(para_x86.floor_rejection().is_some());
