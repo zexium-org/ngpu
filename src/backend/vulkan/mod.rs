@@ -221,6 +221,170 @@ fn push_advertised_surface_extensions(extensions: &mut Vec<*const c_char>, avail
     }
 }
 
+/// Instance plus the validation plumbing created alongside it.
+struct CreatedInstance {
+    instance: ash::Instance,
+    surface_extensions: bool,
+    validation_sink: Option<Arc<debug_utils::ValidationSink>>,
+    debug_utils: Option<ash::ext::debug_utils::Instance>,
+    debug_messenger: vk::DebugUtilsMessengerEXT,
+}
+
+/// Warns once when the environment forces validation layers on instances that did not request GPU API validation.
+fn warn_ambient_validation_layers() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            target: "ngpu::validation",
+            "VK_INSTANCE_LAYERS enables VK_LAYER_KHRONOS_validation for every Vulkan \
+             instance, including ones created without GPU API validation"
+        );
+    });
+}
+
+/// Creates the instance with the surface extensions the loader advertises and, when
+/// `enable_validation` is set, the validation layer and debug messenger.
+fn create_vulkan_instance(
+    entry: &ash::Entry,
+    validation: crate::Validation,
+    enable_validation: bool,
+) -> Result<CreatedInstance> {
+    let app_info = vk::ApplicationInfo::default()
+        .application_name(c"ngpu")
+        .application_version(vk::make_api_version(0, 0, 1, 0))
+        .engine_name(c"ngpu")
+        .engine_version(vk::make_api_version(0, 0, 1, 0))
+        .api_version(instance_api_version(entry, enable_validation));
+
+    let advertised = instance_extension_names(entry)?;
+    let mut extensions: Vec<*const c_char> = Vec::new();
+    let surface_extensions = push_advertised_surface_extensions(&mut extensions, &advertised);
+
+    let mut enabled_layers: Vec<*const c_char> = Vec::new();
+    if enable_validation {
+        tracing::info!("Vulkan validation layers ENABLED");
+        extensions.push(ash::ext::debug_utils::NAME.as_ptr());
+        enabled_layers.push(c"VK_LAYER_KHRONOS_validation".as_ptr());
+    }
+
+    if let Some(layer) = api_log::configure_and_layer(entry) {
+        enabled_layers.push(layer);
+    }
+
+    let validation_sink = enable_validation.then(|| Arc::new(debug_utils::ValidationSink::new(validation.fatal)));
+    let mut debug_ci = validation_sink
+        .as_ref()
+        .map(|sink| debug_utils::messenger_create_info(debug_utils::sink_user_data(sink)));
+
+    let mut create_info = vk::InstanceCreateInfo::default()
+        .application_info(&app_info)
+        .enabled_extension_names(&extensions)
+        .enabled_layer_names(&enabled_layers);
+    if let Some(debug_ci) = debug_ci.as_mut() {
+        create_info = create_info.push_next(debug_ci);
+    }
+
+    let instance = {
+        let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
+        unsafe { entry.create_instance(&create_info, None) }.context("Failed to create Vulkan instance")?
+    };
+
+    let (debug_utils, debug_messenger) = if let Some(debug_ci) = debug_ci.as_ref() {
+        let loader = ash::ext::debug_utils::Instance::new(entry, &instance);
+        match unsafe { loader.create_debug_utils_messenger(debug_ci, None) } {
+            Ok(messenger) => {
+                tracing::info!("Vulkan instance created with validation layers + debug messenger");
+                (Some(loader), messenger)
+            }
+            Err(e) => {
+                let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
+                unsafe {
+                    instance.destroy_instance(None);
+                }
+                return Err(e).context("vkCreateDebugUtilsMessengerEXT");
+            }
+        }
+    } else {
+        (None, vk::DebugUtilsMessengerEXT::null())
+    };
+
+    Ok(CreatedInstance {
+        instance,
+        surface_extensions,
+        validation_sink,
+        debug_utils,
+        debug_messenger,
+    })
+}
+
+/// Lists the Vulkan 1.4+ physical devices; fails when none qualifies.
+fn enumerate_compatible_physical_devices(instance: &ash::Instance) -> Result<Vec<PhysicalDeviceInfo>> {
+    let physical_devices_raw =
+        unsafe { instance.enumerate_physical_devices() }.context("Failed to enumerate physical devices")?;
+
+    let mut adapter_id = 0u32;
+    let mut rejected: Vec<String> = Vec::new();
+    let physical_devices: Vec<PhysicalDeviceInfo> = physical_devices_raw
+        .into_iter()
+        .filter_map(|handle| {
+            let properties = unsafe { instance.get_physical_device_properties(handle) };
+            let major = vk::api_version_major(properties.api_version);
+            let minor = vk::api_version_minor(properties.api_version);
+            let name = unsafe { CStr::from_ptr(properties.device_name.as_ptr()) };
+
+            if major > 1 || (major == 1 && minor >= 4) {
+                let id = adapter_id;
+                adapter_id += 1;
+                let pdev_features = unsafe { instance.get_physical_device_features(handle) };
+                let supports_sparse = pdev_features.sparse_binding != 0 && pdev_features.sparse_residency_buffer != 0;
+                let rt_mesh = device::query_rt_mesh_features(instance, handle);
+                tracing::info!(
+                    "  [{}] {} ({:?}) - Vulkan {}.{}; ray_query={} rt_pipe={} mesh={} task={}",
+                    id,
+                    name.to_string_lossy(),
+                    properties.device_type,
+                    major,
+                    minor,
+                    rt_mesh.ray_query,
+                    rt_mesh.ray_tracing_pipelines,
+                    rt_mesh.mesh_shaders,
+                    rt_mesh.amplification_shaders
+                );
+                Some(PhysicalDeviceInfo {
+                    handle,
+                    properties,
+                    adapter_id: id,
+                    supports_sparse_buffer: supports_sparse,
+                    vk_timestamp_compute_and_graphics: properties.limits.timestamp_compute_and_graphics != 0,
+                    vk_timestamp_period_ns: properties.limits.timestamp_period,
+                    ray_query: rt_mesh.ray_query,
+                    ray_tracing_pipelines: rt_mesh.ray_tracing_pipelines,
+                    mesh_shaders: rt_mesh.mesh_shaders,
+                    amplification_shaders: rt_mesh.amplification_shaders,
+                    subgroup_width: device::query_subgroup_width(instance, handle),
+                })
+            } else {
+                rejected.push(format!("{}: {}.{}", name.to_string_lossy(), major, minor));
+                None
+            }
+        })
+        .collect();
+
+    if !rejected.is_empty() {
+        tracing::info!("Skipped sub-1.4 devices: [{}]", rejected.join(", "));
+    }
+
+    tracing::info!("Found {} Vulkan 1.4+ physical devices", physical_devices.len());
+
+    if physical_devices.is_empty() {
+        anyhow::bail!(
+            "Ngpu requires Vulkan 1.4+, but no compatible devices found. Rejected: [{}]",
+            rejected.join(", ")
+        );
+    }
+    Ok(physical_devices)
+}
+
 impl VulkanBackend {
     /// Create a new Vulkan backend that runs the checks in `validation`.
     pub fn with_validation(validation: crate::Validation) -> Result<Self> {
@@ -238,145 +402,18 @@ impl VulkanBackend {
 
         let enable_validation = vulkan_instance_validation_enabled(validation);
         if enable_validation && !validation.gpu_api {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    target: "ngpu::validation",
-                    "VK_INSTANCE_LAYERS enables VK_LAYER_KHRONOS_validation for every Vulkan \
-                     instance, including ones created without GPU API validation"
-                );
-            });
-        }
-        let app_info = vk::ApplicationInfo::default()
-            .application_name(c"ngpu")
-            .application_version(vk::make_api_version(0, 0, 1, 0))
-            .engine_name(c"ngpu")
-            .engine_version(vk::make_api_version(0, 0, 1, 0))
-            .api_version(instance_api_version(&entry, enable_validation));
-
-        let advertised = instance_extension_names(&entry)?;
-        let mut extensions: Vec<*const c_char> = Vec::new();
-        let surface_extensions = push_advertised_surface_extensions(&mut extensions, &advertised);
-
-        let mut enabled_layers: Vec<*const c_char> = Vec::new();
-        if enable_validation {
-            tracing::info!("Vulkan validation layers ENABLED");
-            extensions.push(ash::ext::debug_utils::NAME.as_ptr());
-            enabled_layers.push(c"VK_LAYER_KHRONOS_validation".as_ptr());
+            warn_ambient_validation_layers();
         }
 
-        if let Some(layer) = api_log::configure_and_layer(&entry) {
-            enabled_layers.push(layer);
-        }
-
-        let validation_sink = enable_validation.then(|| Arc::new(debug_utils::ValidationSink::new(validation.fatal)));
-        let mut debug_ci = validation_sink
-            .as_ref()
-            .map(|sink| debug_utils::messenger_create_info(debug_utils::sink_user_data(sink)));
-
-        let mut create_info = vk::InstanceCreateInfo::default()
-            .application_info(&app_info)
-            .enabled_extension_names(&extensions)
-            .enabled_layer_names(&enabled_layers);
-        if let Some(debug_ci) = debug_ci.as_mut() {
-            create_info = create_info.push_next(debug_ci);
-        }
-
-        let instance = {
-            let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
-            unsafe { entry.create_instance(&create_info, None) }.context("Failed to create Vulkan instance")?
-        };
-
-        let (debug_utils_loader, debug_messenger) = if let Some(debug_ci) = debug_ci.as_ref() {
-            let loader = ash::ext::debug_utils::Instance::new(&entry, &instance);
-            match unsafe { loader.create_debug_utils_messenger(debug_ci, None) } {
-                Ok(messenger) => {
-                    tracing::info!("Vulkan instance created with validation layers + debug messenger");
-                    (Some(loader), messenger)
-                }
-                Err(e) => {
-                    let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
-                    unsafe {
-                        instance.destroy_instance(None);
-                    }
-                    return Err(e).context("vkCreateDebugUtilsMessengerEXT");
-                }
-            }
-        } else {
-            (None, vk::DebugUtilsMessengerEXT::null())
-        };
-
-        let physical_devices_raw =
-            unsafe { instance.enumerate_physical_devices() }.context("Failed to enumerate physical devices")?;
-
-        let mut adapter_id = 0u32;
-        let mut rejected: Vec<String> = Vec::new();
-        let physical_devices: Vec<PhysicalDeviceInfo> = physical_devices_raw
-            .into_iter()
-            .filter_map(|handle| {
-                let properties = unsafe { instance.get_physical_device_properties(handle) };
-                let major = vk::api_version_major(properties.api_version);
-                let minor = vk::api_version_minor(properties.api_version);
-                let name = unsafe { CStr::from_ptr(properties.device_name.as_ptr()) };
-
-                if major > 1 || (major == 1 && minor >= 4) {
-                    let id = adapter_id;
-                    adapter_id += 1;
-                    let pdev_features = unsafe { instance.get_physical_device_features(handle) };
-                    let supports_sparse =
-                        pdev_features.sparse_binding != 0 && pdev_features.sparse_residency_buffer != 0;
-                    let rt_mesh = device::query_rt_mesh_features(&instance, handle);
-                    tracing::info!(
-                        "  [{}] {} ({:?}) - Vulkan {}.{}; ray_query={} rt_pipe={} mesh={} task={}",
-                        id,
-                        name.to_string_lossy(),
-                        properties.device_type,
-                        major,
-                        minor,
-                        rt_mesh.ray_query,
-                        rt_mesh.ray_tracing_pipelines,
-                        rt_mesh.mesh_shaders,
-                        rt_mesh.amplification_shaders
-                    );
-                    Some(PhysicalDeviceInfo {
-                        handle,
-                        properties,
-                        adapter_id: id,
-                        supports_sparse_buffer: supports_sparse,
-                        vk_timestamp_compute_and_graphics: properties.limits.timestamp_compute_and_graphics != 0,
-                        vk_timestamp_period_ns: properties.limits.timestamp_period,
-                        ray_query: rt_mesh.ray_query,
-                        ray_tracing_pipelines: rt_mesh.ray_tracing_pipelines,
-                        mesh_shaders: rt_mesh.mesh_shaders,
-                        amplification_shaders: rt_mesh.amplification_shaders,
-                        subgroup_width: device::query_subgroup_width(&instance, handle),
-                    })
-                } else {
-                    rejected.push(format!("{}: {}.{}", name.to_string_lossy(), major, minor));
-                    None
-                }
-            })
-            .collect();
-
-        if !rejected.is_empty() {
-            tracing::info!("Skipped sub-1.4 devices: [{}]", rejected.join(", "));
-        }
-
-        tracing::info!("Found {} Vulkan 1.4+ physical devices", physical_devices.len());
-
-        if physical_devices.is_empty() {
-            anyhow::bail!(
-                "Ngpu requires Vulkan 1.4+, but no compatible devices found. Rejected: [{}]",
-                rejected.join(", ")
-            );
-        }
+        let created = create_vulkan_instance(&entry, validation, enable_validation)?;
+        let physical_devices = enumerate_compatible_physical_devices(&created.instance)?;
 
         let slang_compiler = crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
 
         let state = VulkanState {
             validation,
             entry,
-            instance,
+            instance: created.instance,
             physical_devices,
             devices: HashMap::new(),
             next_device_handle: 1,
@@ -398,10 +435,10 @@ impl VulkanBackend {
             compute_fence_pool: Arc::new(Mutex::new(HashMap::new())),
             device_lost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             enable_validation,
-            debug_utils: debug_utils_loader,
-            debug_messenger,
-            validation_sink,
-            surface_extensions,
+            debug_utils: created.debug_utils,
+            debug_messenger: created.debug_messenger,
+            validation_sink: created.validation_sink,
+            surface_extensions: created.surface_extensions,
         };
 
         Ok(Self { state })

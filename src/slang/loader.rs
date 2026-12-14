@@ -60,9 +60,11 @@ fn set_dll_directory_for_slang_dependencies(lib_path: &std::path::Path) -> std::
     Ok(())
 }
 
-/// Loaded Slang library with function pointers.
-pub struct SlangLibrary {
-    _library: Library,
+/// Function pointers exported by the Slang shared library.
+///
+/// Each pointer stays valid only while the [`Library`] it was resolved from remains loaded.
+/// [`SlangLibrary`] owns that library next to this table and exposes the table only by reference.
+pub struct SlangSymbols {
     // Core session management (deprecated C API)
     pub create_session: FnSpCreateSession,
     pub destroy_session: FnSpDestroySession,
@@ -134,6 +136,113 @@ pub struct SlangLibrary {
     pub reflection_variable_get_type: FnSpReflectionVariableGetType,
 }
 
+/// Loaded Slang library with function pointers.
+pub struct SlangLibrary {
+    /// Keeps the shared object mapped for as long as `symbols` is reachable.
+    _library: Library,
+    symbols: SlangSymbols,
+}
+
+impl std::ops::Deref for SlangLibrary {
+    type Target = SlangSymbols;
+
+    fn deref(&self) -> &SlangSymbols {
+        &self.symbols
+    }
+}
+
+/// Resolves the NUL-terminated symbol `name` from `library` as the function pointer type `T`.
+///
+/// # Safety
+/// `T` must be the `extern "C"` function pointer type that matches the exported symbol's signature.
+/// The returned pointer is valid only while `library` stays loaded.
+unsafe fn load_symbol<T: Copy>(library: &Library, name: &'static [u8]) -> Result<T> {
+    // SAFETY: the caller guarantees that `T` matches the symbol's signature.
+    let symbol = unsafe { library.get::<T>(name) }.with_context(|| {
+        format!(
+            "Failed to load {}",
+            String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name))
+        )
+    })?;
+    Ok(*symbol)
+}
+
+impl SlangSymbols {
+    /// Resolves every Slang entry point from `library`.
+    ///
+    /// # Safety
+    /// `library` must be the Slang shared library, exporting each symbol with the C ABI signature
+    /// declared by the matching field type, and must outlive every use of the returned pointers.
+    unsafe fn load(library: &Library) -> Result<Self> {
+        // SAFETY: field types are the `extern "C"` signatures of the symbols named beside them.
+        unsafe {
+            Ok(Self {
+                create_session: load_symbol(library, b"spCreateSession\0")?,
+                destroy_session: load_symbol(library, b"spDestroySession\0")?,
+                create_global_session: load_symbol(library, b"slang_createGlobalSession2\0")?,
+                create_compile_request: load_symbol(library, b"spCreateCompileRequest\0")?,
+                destroy_compile_request: load_symbol(library, b"spDestroyCompileRequest\0")?,
+                add_code_gen_target: load_symbol(library, b"spAddCodeGenTarget\0")?,
+                set_target_profile: load_symbol(library, b"spSetTargetProfile\0")?,
+                set_target_flags: load_symbol(library, b"spSetTargetFlags\0")?,
+                set_target_floating_point_mode: load_symbol(library, b"spSetTargetFloatingPointMode\0")?,
+                find_profile: load_symbol(library, b"spFindProfile\0")?,
+                add_translation_unit: load_symbol(library, b"spAddTranslationUnit\0")?,
+                add_translation_unit_source_string: load_symbol(library, b"spAddTranslationUnitSourceString\0")?,
+                add_entry_point: load_symbol(library, b"spAddEntryPoint\0")?,
+                add_search_path: load_symbol(library, b"spAddSearchPath\0")?,
+                add_preprocessor_define: load_symbol(library, b"spAddPreprocessorDefine\0")?,
+                set_optimization_level: load_symbol(library, b"spSetOptimizationLevel\0")?,
+                compile: load_symbol(library, b"spCompile\0")?,
+                get_diagnostic_output: load_symbol(library, b"spGetDiagnosticOutput\0")?,
+                get_entry_point_code_blob: load_symbol(library, b"spGetEntryPointCodeBlob\0")?,
+                get_target_code_blob: load_symbol(library, b"spGetTargetCodeBlob\0")?,
+                set_output_container_format: load_symbol(library, b"spSetOutputContainerFormat\0")?,
+                get_container_code: load_symbol(library, b"spGetContainerCode\0")?,
+                process_command_line_arguments: load_symbol(library, b"spProcessCommandLineArguments\0")?,
+                get_reflection: load_symbol(library, b"spGetReflection\0")?,
+                reflection_find_type_by_name: load_symbol(library, b"spReflection_FindTypeByName\0")?,
+                reflection_get_type_layout: load_symbol(library, b"spReflection_GetTypeLayout\0")?,
+                reflection_get_parameter_count: load_symbol(library, b"spReflection_GetParameterCount\0")?,
+                reflection_get_parameter_by_index: load_symbol(library, b"spReflection_GetParameterByIndex\0")?,
+                reflection_parameter_get_type_layout: load_symbol(library, b"spReflectionVariableLayout_GetTypeLayout\0")?,
+                reflection_variable_layout_get_variable: load_symbol(library, b"spReflectionVariableLayout_GetVariable\0")?,
+                reflection_variable_get_name: load_symbol(library, b"spReflectionVariable_GetName\0")?,
+                reflection_parameter_get_binding_index: load_symbol(library, b"spReflectionParameter_GetBindingIndex\0")?,
+                reflection_parameter_get_binding_space: load_symbol(library, b"spReflectionParameter_GetBindingSpace\0")?,
+                reflection_type_layout_get_size: load_symbol(library, b"spReflectionTypeLayout_GetSize\0")?,
+                reflection_type_layout_get_stride: load_symbol(library, b"spReflectionTypeLayout_GetStride\0")?,
+                reflection_type_layout_get_alignment: load_symbol(library, b"spReflectionTypeLayout_getAlignment\0")?,
+                reflection_type_layout_get_field_count: load_symbol(library, b"spReflectionTypeLayout_GetFieldCount\0")?,
+                reflection_type_layout_get_field_by_index: load_symbol(library, b"spReflectionTypeLayout_GetFieldByIndex\0")?,
+                reflection_type_layout_get_type: load_symbol(library, b"spReflectionTypeLayout_GetType\0")?,
+                reflection_type_get_kind: load_symbol(library, b"spReflectionType_GetKind\0")?,
+                reflection_type_get_name: load_symbol(library, b"spReflectionType_GetName\0")?,
+                reflection_type_layout_get_element_type_layout: load_symbol(library, b"spReflectionTypeLayout_GetElementTypeLayout\0")?,
+                reflection_variable_layout_get_type_layout: load_symbol(library, b"spReflectionVariableLayout_GetTypeLayout\0")?,
+                reflection_variable_layout_get_offset: load_symbol(library, b"spReflectionVariableLayout_GetOffset\0")?,
+                reflection_type_layout_get_binding_type: load_symbol(library, b"spReflectionTypeLayout_getDescriptorSetDescriptorRangeType\0")?,
+                reflection_type_layout_get_category: load_symbol(library, b"spReflectionTypeLayout_GetParameterCategory\0")?,
+                reflection_get_entry_point_count: load_symbol(library, b"spReflection_getEntryPointCount\0")?,
+                reflection_get_entry_point_by_index: load_symbol(library, b"spReflection_getEntryPointByIndex\0")?,
+                reflection_entry_point_get_name: load_symbol(library, b"spReflectionEntryPoint_getName\0")?,
+                reflection_entry_point_get_parameter_count: load_symbol(library, b"spReflectionEntryPoint_getParameterCount\0")?,
+                reflection_entry_point_get_parameter_by_index: load_symbol(library, b"spReflectionEntryPoint_getParameterByIndex\0")?,
+                reflection_entry_point_get_result_var_layout: load_symbol(library, b"spReflectionEntryPoint_getResultVarLayout\0")?,
+                reflection_entry_point_get_stage: load_symbol(library, b"spReflectionEntryPoint_getStage\0")?,
+                reflection_variable_layout_get_semantic_name: load_symbol(library, b"spReflectionVariableLayout_GetSemanticName\0")?,
+                reflection_variable_layout_get_semantic_index: load_symbol(library, b"spReflectionVariableLayout_GetSemanticIndex\0")?,
+                reflection_type_get_element_type: load_symbol(library, b"spReflectionType_GetElementType\0")?,
+                reflection_type_get_column_count: load_symbol(library, b"spReflectionType_GetColumnCount\0")?,
+                reflection_type_get_scalar_type: load_symbol(library, b"spReflectionType_GetScalarType\0")?,
+                reflection_type_get_field_count: load_symbol(library, b"spReflectionType_GetFieldCount\0")?,
+                reflection_type_get_field_by_index: load_symbol(library, b"spReflectionType_GetFieldByIndex\0")?,
+                reflection_variable_get_type: load_symbol(library, b"spReflectionVariable_GetType\0")?,
+            })
+        }
+    }
+}
+
 impl SlangLibrary {
     /// Load the Slang library.
     ///
@@ -168,267 +277,15 @@ impl SlangLibrary {
             success = true
         );
 
-        // Load function pointers
-        // Safety: These are all C functions with stable ABI from the Slang library
-        unsafe {
-            let create_session: FnSpCreateSession = *library
-                .get(b"spCreateSession\0")
-                .context("Failed to load spCreateSession")?;
-            let destroy_session: FnSpDestroySession = *library
-                .get(b"spDestroySession\0")
-                .context("Failed to load spDestroySession")?;
-            let create_global_session: FnSlangCreateGlobalSession2 = *library
-                .get(b"slang_createGlobalSession2\0")
-                .context("Failed to load slang_createGlobalSession2")?;
-            let create_compile_request: FnSpCreateCompileRequest = *library
-                .get(b"spCreateCompileRequest\0")
-                .context("Failed to load spCreateCompileRequest")?;
-            let destroy_compile_request: FnSpDestroyCompileRequest = *library
-                .get(b"spDestroyCompileRequest\0")
-                .context("Failed to load spDestroyCompileRequest")?;
-            let add_code_gen_target: FnSpAddCodeGenTarget = *library
-                .get(b"spAddCodeGenTarget\0")
-                .context("Failed to load spAddCodeGenTarget")?;
-            let set_target_profile: FnSpSetTargetProfile = *library
-                .get(b"spSetTargetProfile\0")
-                .context("Failed to load spSetTargetProfile")?;
-            let set_target_flags: FnSpSetTargetFlags = *library
-                .get(b"spSetTargetFlags\0")
-                .context("Failed to load spSetTargetFlags")?;
-            let set_target_floating_point_mode: FnSpSetTargetFloatingPointMode = *library
-                .get(b"spSetTargetFloatingPointMode\0")
-                .context("Failed to load spSetTargetFloatingPointMode")?;
-            let find_profile: FnSpFindProfile = *library
-                .get(b"spFindProfile\0")
-                .context("Failed to load spFindProfile")?;
-            let add_translation_unit: FnSpAddTranslationUnit = *library
-                .get(b"spAddTranslationUnit\0")
-                .context("Failed to load spAddTranslationUnit")?;
-            let add_translation_unit_source_string: FnSpAddTranslationUnitSourceString = *library
-                .get(b"spAddTranslationUnitSourceString\0")
-                .context("Failed to load spAddTranslationUnitSourceString")?;
-            let add_entry_point: FnSpAddEntryPoint = *library
-                .get(b"spAddEntryPoint\0")
-                .context("Failed to load spAddEntryPoint")?;
-            let add_search_path: FnSpAddSearchPath = *library
-                .get(b"spAddSearchPath\0")
-                .context("Failed to load spAddSearchPath")?;
-            let add_preprocessor_define: FnSpAddPreprocessorDefine = *library
-                .get(b"spAddPreprocessorDefine\0")
-                .context("Failed to load spAddPreprocessorDefine")?;
-            let set_optimization_level: FnSpSetOptimizationLevel = *library
-                .get(b"spSetOptimizationLevel\0")
-                .context("Failed to load spSetOptimizationLevel")?;
-            let compile: FnSpCompile = *library.get(b"spCompile\0").context("Failed to load spCompile")?;
-            let get_diagnostic_output: FnSpGetDiagnosticOutput = *library
-                .get(b"spGetDiagnosticOutput\0")
-                .context("Failed to load spGetDiagnosticOutput")?;
-            let get_entry_point_code_blob: FnSpGetEntryPointCodeBlob = *library
-                .get(b"spGetEntryPointCodeBlob\0")
-                .context("Failed to load spGetEntryPointCodeBlob")?;
-            let get_target_code_blob: FnSpGetTargetCodeBlob = *library
-                .get(b"spGetTargetCodeBlob\0")
-                .context("Failed to load spGetTargetCodeBlob")?;
-            let set_output_container_format: FnSpSetOutputContainerFormat = *library
-                .get(b"spSetOutputContainerFormat\0")
-                .context("Failed to load spSetOutputContainerFormat")?;
-            let get_container_code: FnSpGetContainerCode = *library
-                .get(b"spGetContainerCode\0")
-                .context("Failed to load spGetContainerCode")?;
-            let process_command_line_arguments: FnSpProcessCommandLineArguments = *library
-                .get(b"spProcessCommandLineArguments\0")
-                .context("Failed to load spProcessCommandLineArguments")?;
+        // SAFETY: `SlangSymbols::load` resolves every symbol from `library`, which is moved into the
+        // returned value and therefore outlives all copied function pointers.
+        let symbols = unsafe { SlangSymbols::load(&library) }?;
+        ngpu_event!("slang.ffi.symbols", loaded = true);
 
-            ngpu_event!("slang.ffi.core_symbols", loaded = true);
-
-            // Reflection API
-            let get_reflection: FnSpGetReflection = *library
-                .get(b"spGetReflection\0")
-                .context("Failed to load spGetReflection")?;
-            let reflection_find_type_by_name: FnSpReflectionFindTypeByName = *library
-                .get(b"spReflection_FindTypeByName\0")
-                .context("Failed to load spReflection_FindTypeByName")?;
-            let reflection_get_type_layout: FnSpReflectionGetTypeLayout = *library
-                .get(b"spReflection_GetTypeLayout\0")
-                .context("Failed to load spReflection_GetTypeLayout")?;
-            let reflection_get_parameter_count: FnSpReflectionGetParameterCount = *library
-                .get(b"spReflection_GetParameterCount\0")
-                .context("Failed to load spReflection_GetParameterCount")?;
-            let reflection_get_parameter_by_index: FnSpReflectionGetParameterByIndex = *library
-                .get(b"spReflection_GetParameterByIndex\0")
-                .context("Failed to load spReflection_GetParameterByIndex")?;
-            let reflection_parameter_get_type_layout: FnSpReflectionParameterGetTypeLayout = *library
-                .get(b"spReflectionVariableLayout_GetTypeLayout\0")
-                .context("Failed to load spReflectionVariableLayout_GetTypeLayout")?;
-            let reflection_variable_layout_get_variable: FnSpReflectionVariableLayoutGetVariable = *library
-                .get(b"spReflectionVariableLayout_GetVariable\0")
-                .context("Failed to load spReflectionVariableLayout_GetVariable")?;
-            let reflection_variable_get_name: FnSpReflectionVariableGetName = *library
-                .get(b"spReflectionVariable_GetName\0")
-                .context("Failed to load spReflectionVariable_GetName")?;
-
-            let reflection_parameter_get_binding_index: FnSpReflectionParameterGetBindingIndex = *library
-                .get(b"spReflectionParameter_GetBindingIndex\0")
-                .context("Failed to load spReflectionParameter_GetBindingIndex")?;
-            let reflection_parameter_get_binding_space: FnSpReflectionParameterGetBindingSpace = *library
-                .get(b"spReflectionParameter_GetBindingSpace\0")
-                .context("Failed to load spReflectionParameter_GetBindingSpace")?;
-            let reflection_type_layout_get_size: FnSpReflectionTypeLayoutGetSize = *library
-                .get(b"spReflectionTypeLayout_GetSize\0")
-                .context("Failed to load spReflectionTypeLayout_GetSize")?;
-            let reflection_type_layout_get_stride: FnSpReflectionTypeLayoutGetStride = *library
-                .get(b"spReflectionTypeLayout_GetStride\0")
-                .context("Failed to load spReflectionTypeLayout_GetStride")?;
-            let reflection_type_layout_get_alignment: FnSpReflectionTypeLayoutGetAlignment = *library
-                .get(b"spReflectionTypeLayout_getAlignment\0")
-                .context("Failed to load spReflectionTypeLayout_getAlignment")?;
-
-            let reflection_type_layout_get_field_count: FnSpReflectionTypeLayoutGetFieldCount = *library
-                .get(b"spReflectionTypeLayout_GetFieldCount\0")
-                .context("Failed to load spReflectionTypeLayout_GetFieldCount")?;
-            let reflection_type_layout_get_field_by_index: FnSpReflectionTypeLayoutGetFieldByIndex = *library
-                .get(b"spReflectionTypeLayout_GetFieldByIndex\0")
-                .context("Failed to load spReflectionTypeLayout_GetFieldByIndex")?;
-            let reflection_type_layout_get_type: FnSpReflectionTypeLayoutGetType = *library
-                .get(b"spReflectionTypeLayout_GetType\0")
-                .context("Failed to load spReflectionTypeLayout_GetType")?;
-            let reflection_type_get_kind: FnSpReflectionTypeGetKind = *library
-                .get(b"spReflectionType_GetKind\0")
-                .context("Failed to load spReflectionType_GetKind")?;
-            let reflection_type_get_name: FnSpReflectionTypeGetName = *library
-                .get(b"spReflectionType_GetName\0")
-                .context("Failed to load spReflectionType_GetName")?;
-            let reflection_type_layout_get_element_type_layout: FnSpReflectionTypeLayoutGetElementTypeLayout = *library
-                .get(b"spReflectionTypeLayout_GetElementTypeLayout\0")
-                .context("Failed to load spReflectionTypeLayout_GetElementTypeLayout")?;
-            let reflection_variable_layout_get_type_layout: FnSpReflectionVariableLayoutGetTypeLayout = *library
-                .get(b"spReflectionVariableLayout_GetTypeLayout\0")
-                .context("Failed to load spReflectionVariableLayout_GetTypeLayout")?;
-            let reflection_variable_layout_get_offset: FnSpReflectionVariableLayoutGetOffset = *library
-                .get(b"spReflectionVariableLayout_GetOffset\0")
-                .context("Failed to load spReflectionVariableLayout_GetOffset")?;
-
-            let reflection_type_layout_get_binding_type: FnSpReflectionTypeLayoutGetBindingType = *library
-                .get(b"spReflectionTypeLayout_getDescriptorSetDescriptorRangeType\0")
-                .context("Failed to load spReflectionTypeLayout_getDescriptorSetDescriptorRangeType")?;
-
-            let reflection_type_layout_get_category: FnSpReflectionTypeLayoutGetCategory = *library
-                .get(b"spReflectionTypeLayout_GetParameterCategory\0")
-                .context("Failed to load spReflectionTypeLayout_GetParameterCategory")?;
-            let reflection_get_entry_point_count: FnSpReflectionGetEntryPointCount = *library
-                .get(b"spReflection_getEntryPointCount\0")
-                .context("Failed to load spReflection_getEntryPointCount")?;
-            let reflection_get_entry_point_by_index: FnSpReflectionGetEntryPointByIndex = *library
-                .get(b"spReflection_getEntryPointByIndex\0")
-                .context("Failed to load spReflection_getEntryPointByIndex")?;
-            let reflection_entry_point_get_name: FnSpReflectionEntryPointGetName = *library
-                .get(b"spReflectionEntryPoint_getName\0")
-                .context("Failed to load spReflectionEntryPoint_getName")?;
-            let reflection_entry_point_get_parameter_count: FnSpReflectionEntryPointGetParameterCount = *library
-                .get(b"spReflectionEntryPoint_getParameterCount\0")
-                .context("Failed to load spReflectionEntryPoint_getParameterCount")?;
-            let reflection_entry_point_get_parameter_by_index: FnSpReflectionEntryPointGetParameterByIndex = *library
-                .get(b"spReflectionEntryPoint_getParameterByIndex\0")
-                .context("Failed to load spReflectionEntryPoint_getParameterByIndex")?;
-            let reflection_entry_point_get_result_var_layout: FnSpReflectionEntryPointGetResultVarLayout = *library
-                .get(b"spReflectionEntryPoint_getResultVarLayout\0")
-                .context("Failed to load spReflectionEntryPoint_getResultVarLayout")?;
-            let reflection_entry_point_get_stage: FnSpReflectionEntryPointGetStage = *library
-                .get(b"spReflectionEntryPoint_getStage\0")
-                .context("Failed to load spReflectionEntryPoint_getStage")?;
-            let reflection_variable_layout_get_semantic_name: FnSpReflectionVariableLayoutGetSemanticName = *library
-                .get(b"spReflectionVariableLayout_GetSemanticName\0")
-                .context("Failed to load spReflectionVariableLayout_GetSemanticName")?;
-            let reflection_variable_layout_get_semantic_index: FnSpReflectionVariableLayoutGetSemanticIndex = *library
-                .get(b"spReflectionVariableLayout_GetSemanticIndex\0")
-                .context("Failed to load spReflectionVariableLayout_GetSemanticIndex")?;
-            let reflection_type_get_element_type: FnSpReflectionTypeGetElementType = *library
-                .get(b"spReflectionType_GetElementType\0")
-                .context("Failed to load spReflectionType_GetElementType")?;
-            let reflection_type_get_column_count: FnSpReflectionTypeGetColumnCount = *library
-                .get(b"spReflectionType_GetColumnCount\0")
-                .context("Failed to load spReflectionType_GetColumnCount")?;
-            let reflection_type_get_scalar_type: FnSpReflectionTypeGetScalarType = *library
-                .get(b"spReflectionType_GetScalarType\0")
-                .context("Failed to load spReflectionType_GetScalarType")?;
-            let reflection_type_get_field_count: FnSpReflectionTypeGetFieldCount = *library
-                .get(b"spReflectionType_GetFieldCount\0")
-                .context("Failed to load spReflectionType_GetFieldCount")?;
-            let reflection_type_get_field_by_index: FnSpReflectionTypeGetFieldByIndex = *library
-                .get(b"spReflectionType_GetFieldByIndex\0")
-                .context("Failed to load spReflectionType_GetFieldByIndex")?;
-            let reflection_variable_get_type: FnSpReflectionVariableGetType = *library
-                .get(b"spReflectionVariable_GetType\0")
-                .context("Failed to load spReflectionVariable_GetType")?;
-
-            ngpu_event!("slang.ffi.reflection_symbols", loaded = true);
-
-            Ok(Self {
-                _library: library,
-                create_session,
-                destroy_session,
-                create_global_session,
-                create_compile_request,
-                destroy_compile_request,
-                add_code_gen_target,
-                set_target_profile,
-                set_target_flags,
-                set_target_floating_point_mode,
-                find_profile,
-                add_translation_unit,
-                add_translation_unit_source_string,
-                add_entry_point,
-                add_search_path,
-                add_preprocessor_define,
-                set_optimization_level,
-                compile,
-                get_diagnostic_output,
-                get_entry_point_code_blob,
-                get_target_code_blob,
-                set_output_container_format,
-                get_container_code,
-                process_command_line_arguments,
-                // Reflection API
-                get_reflection,
-                reflection_find_type_by_name,
-                reflection_get_type_layout,
-                reflection_get_parameter_count,
-                reflection_get_parameter_by_index,
-                reflection_parameter_get_type_layout,
-                reflection_variable_layout_get_variable,
-                reflection_variable_get_name,
-                reflection_parameter_get_binding_index,
-                reflection_parameter_get_binding_space,
-                reflection_type_layout_get_size,
-                reflection_type_layout_get_stride,
-                reflection_type_layout_get_alignment,
-                reflection_type_layout_get_field_count,
-                reflection_type_layout_get_field_by_index,
-                reflection_type_layout_get_type,
-                reflection_type_get_kind,
-                reflection_type_get_name,
-                reflection_type_layout_get_element_type_layout,
-                reflection_variable_layout_get_type_layout,
-                reflection_variable_layout_get_offset,
-                reflection_type_layout_get_binding_type,
-                reflection_type_layout_get_category,
-                reflection_get_entry_point_count,
-                reflection_get_entry_point_by_index,
-                reflection_entry_point_get_name,
-                reflection_entry_point_get_parameter_count,
-                reflection_entry_point_get_parameter_by_index,
-                reflection_entry_point_get_result_var_layout,
-                reflection_entry_point_get_stage,
-                reflection_variable_layout_get_semantic_name,
-                reflection_variable_layout_get_semantic_index,
-                reflection_type_get_element_type,
-                reflection_type_get_column_count,
-                reflection_type_get_scalar_type,
-                reflection_type_get_field_count,
-                reflection_type_get_field_by_index,
-                reflection_variable_get_type,
-            })
-        }
+        Ok(Self {
+            _library: library,
+            symbols,
+        })
     }
 
     /// Find the Slang library path.

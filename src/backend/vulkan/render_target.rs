@@ -23,7 +23,7 @@ struct AttachmentSpec {
     aspect: vk::ImageAspectFlags,
 }
 
-/// DEVICE_LOCAL メモリへ束縛した 2D アタッチメント画像とそのビューを生成する。
+/// `DEVICE_LOCAL` メモリへ束縛した 2D アタッチメント画像とそのビューを生成する。
 fn create_attachment(
     instance: &Instance,
     ld: &LogicalDevice,

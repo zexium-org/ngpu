@@ -363,11 +363,11 @@ fn pack_tlas_instances(c: &BuildCtx<'_>, instances: &[AccelInstanceRecord]) -> R
 fn record_tlas(
     c: &BuildCtx<'_>,
     view: &super::submit_session::VulkanSubmitView<'_>,
-    dest: &AccelerationStructureHandle,
+    dest: AccelerationStructureHandle,
     instances: &[AccelInstanceRecord],
     uploads: &mut Vec<AccelUpload>,
 ) -> Result<()> {
-    let dest_as = c.accels.entries.get(dest).context("invalid TLAS handle")?;
+    let dest_as = c.accels.entries.get(&dest).context("invalid TLAS handle")?;
     anyhow::ensure!(
         dest_as.kind == vk::AccelerationStructureTypeKHR::TOP_LEVEL,
         "build_tlas destination is not a TLAS"
@@ -438,7 +438,7 @@ pub(super) fn record_build(
                 index_count,
             },
         ),
-        AccelBuildCommand::Tlas { dest, instances } => record_tlas(&ctx, view, dest, instances, uploads),
+        AccelBuildCommand::Tlas { dest, instances } => record_tlas(&ctx, view, *dest, instances, uploads),
     }
 }
 

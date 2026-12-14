@@ -3,7 +3,6 @@
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{create_view_2d, find_memory_type, format_to_vk, with_buffer_sharing, with_image_sharing};
 use super::{DeviceHandle, TextureHandle};
-use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
@@ -36,7 +35,7 @@ fn image_usage(access: TextureKind, flags: TextureFlags) -> vk::ImageUsageFlags 
     usage
 }
 
-/// 2D 画像を生成し DEVICE_LOCAL メモリへ束縛する。確保失敗時は `Oversubscribed` を発行する。
+/// 2D 画像を生成し `DEVICE_LOCAL` メモリへ束縛する。確保失敗時は `Oversubscribed` を発行する。
 fn create_image_with_memory(
     instance: &ash::Instance,
     ld: &types::LogicalDevice,
@@ -111,7 +110,7 @@ fn write_bindless_image(
 /// bindless レジストリへテクスチャを登録し、ディスクリプタを書き込む。
 ///
 /// 戻り値は (主インデックス, デュアルアクセス時のみの sampled インデックス)。
-/// storage 画像は GENERAL、sampled 画像は SHADER_READ_ONLY_OPTIMAL で主スロットに書く。
+/// storage 画像は GENERAL、sampled 画像は `SHADER_READ_ONLY_OPTIMAL` で主スロットに書く。
 fn register_bindless(
     ld: &types::LogicalDevice,
     handle: TextureHandle,
@@ -395,12 +394,14 @@ pub(super) fn write_region(
                 data.len()
             );
         }
-        (
+        let target = (
             texture.device_handle,
             texture.image,
             texture.image_layout(),
             texture.settled_shader_read_layout(),
-        )
+        );
+        drop(guard);
+        target
     };
 
     let ld = devices.get(&device_handle).context("Invalid device handle")?;

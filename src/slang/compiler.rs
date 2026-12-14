@@ -565,42 +565,28 @@ impl SlangCompiler {
     ) -> Result<R> {
         let _guard = SLANG_PROCESS_LOCK.lock_unpoisoned();
 
-        // Create session with session-level preprocessor macros.
-        let define_names = defines
-            .iter()
-            .map(|(k, _)| CString::new(*k))
-            .collect::<Result<Vec<_>, _>>()?;
-        let define_values = defines
-            .iter()
-            .map(|(_, v)| CString::new(*v))
-            .collect::<Result<Vec<_>, _>>()?;
-        let macro_descs: Vec<PreprocessorMacroDesc> = define_names
-            .iter()
-            .zip(define_values.iter())
-            .map(|(name, value)| PreprocessorMacroDesc {
-                name: name.as_ptr(),
-                value: value.as_ptr(),
-            })
-            .collect();
+        // `desc_inputs` owns the strings referenced by the session descriptor and outlives the session.
+        let desc_inputs = SessionDescInputs::new(search_paths, defines)?;
+        let session = self.create_session(&desc_inputs)?;
+        let request = self.create_compile_request(*session)?;
 
-        let search_path_cstrings = search_paths
-            .iter()
-            .map(|p| CString::new(*p))
-            .collect::<Result<Vec<_>, _>>()?;
-        let search_path_ptrs: Vec<*const c_char> = search_path_cstrings.iter().map(|s| s.as_ptr()).collect();
+        let target_index = self.add_codegen_target(*request, target)?;
+        self.add_source_and_entry_points(*request, source, entry_points)?;
+        self.apply_optimization_level(*request, optimization_level);
+        self.run_compile(*request)?;
 
-        let mut session_desc = SessionDesc::default();
-        if !search_path_ptrs.is_empty() {
-            session_desc.search_paths = search_path_ptrs.as_ptr();
-            session_desc.search_path_count = i64::try_from(search_path_ptrs.len())?;
-        }
-        if !macro_descs.is_empty() {
-            session_desc.preprocessor_macros = macro_descs.as_ptr();
-            session_desc.preprocessor_macro_count = i64::try_from(macro_descs.len())?;
-        }
+        f(self, *request, target_index)
+    }
+
+    /// Creates a session from `desc_inputs`; the guard releases the session when dropped.
+    fn create_session(
+        &self,
+        desc_inputs: &SessionDescInputs,
+    ) -> Result<scopeguard::ScopeGuard<*mut ISession, impl FnOnce(*mut ISession)>> {
+        let session_desc = desc_inputs.session_desc()?;
         tracing::debug!(
             "Creating session with {} macros, SessionDesc size: {}",
-            macro_descs.len(),
+            desc_inputs.macros.len(),
             std::mem::size_of::<SessionDesc>()
         );
         let mut session: *mut ISession = ptr::null_mut();
@@ -613,10 +599,18 @@ impl SlangCompiler {
         }
         tracing::debug!("Session with defines created: {:?}", session);
 
-        let _session_guard = scopeguard::guard(session, |s| {
+        Ok(scopeguard::guard(session, |s| {
             unsafe { session_release(s) };
-        });
+        }))
+    }
 
+    /// Creates a compile request on `session`; the guard destroys the request when dropped.
+    ///
+    /// The request must not outlive `session`.
+    fn create_compile_request(
+        &self,
+        session: *mut ISession,
+    ) -> Result<scopeguard::ScopeGuard<*mut SlangCompileRequest, impl FnOnce(*mut SlangCompileRequest)>> {
         let mut request: *mut SlangCompileRequest = ptr::null_mut();
         let result = unsafe { session_create_compile_request(session, &raw mut request) };
         if !slang_succeeded(result) || request.is_null() {
@@ -625,30 +619,43 @@ impl SlangCompiler {
         tracing::debug!("Compile request created: {:?}", request);
 
         let library = self.library.clone();
-        let _guard = scopeguard::guard(request, |req| {
+        Ok(scopeguard::guard(request, move |req| {
             unsafe { (library.destroy_compile_request)(req) };
-        });
+        }))
+    }
 
+    /// Adds the code generation target (with the DXIL profile and precise FP mode when needed).
+    fn add_codegen_target(&self, request: *mut SlangCompileRequest, target: ShaderTarget) -> Result<i32> {
         let target_index = unsafe { (self.library.add_code_gen_target)(request, target.to_slang_target() as i32) };
         if target_index < 0 {
             anyhow::bail!("Failed to add code generation target");
         }
-
-        if target == ShaderTarget::Dxil {
-            let profile_name = CString::new("sm_6_6")?;
-            let profile_id = unsafe { global_session_find_profile(self.global_session, profile_name.as_ptr()) };
-            if profile_id > 0 {
-                unsafe {
-                    (self.library.set_target_profile)(request, target_index, profile_id);
-                }
-                tracing::debug!("Set DXIL target profile to sm_6_6 (id={})", profile_id);
-            } else {
-                tracing::warn!("Could not find sm_6_6 profile, using default");
-            }
-            unsafe {
-                (self.library.set_target_floating_point_mode)(request, target_index, SLANG_FLOATING_POINT_MODE_PRECISE);
-            }
+        if target != ShaderTarget::Dxil {
+            return Ok(target_index);
         }
+
+        let profile_name = CString::new("sm_6_6")?;
+        let profile_id = unsafe { global_session_find_profile(self.global_session, profile_name.as_ptr()) };
+        if profile_id > 0 {
+            unsafe {
+                (self.library.set_target_profile)(request, target_index, profile_id);
+            }
+            tracing::debug!("Set DXIL target profile to sm_6_6 (id={})", profile_id);
+        } else {
+            tracing::warn!("Could not find sm_6_6 profile, using default");
+        }
+        unsafe {
+            (self.library.set_target_floating_point_mode)(request, target_index, SLANG_FLOATING_POINT_MODE_PRECISE);
+        }
+        Ok(target_index)
+    }
+
+    fn add_source_and_entry_points(
+        &self,
+        request: *mut SlangCompileRequest,
+        source: &str,
+        entry_points: &[(&str, SlangStage)],
+    ) -> Result<()> {
         let unit_name = CString::new("shader")?;
         let translation_unit = unsafe {
             (self.library.add_translation_unit)(request, SlangSourceLanguage::Slang as i32, unit_name.as_ptr())
@@ -676,30 +683,32 @@ impl SlangCompiler {
                 anyhow::bail!("Failed to add entry point: {name}");
             }
         }
+        Ok(())
+    }
 
+    fn apply_optimization_level(&self, request: *mut SlangCompileRequest, optimization_level: OptimizationLevel) {
         let ffi_level = match optimization_level {
-            OptimizationLevel::Default => None,
-            OptimizationLevel::None => Some(SLANG_OPTIMIZATION_LEVEL_NONE),
-            OptimizationLevel::High => Some(SLANG_OPTIMIZATION_LEVEL_HIGH),
-            OptimizationLevel::Maximal => Some(SLANG_OPTIMIZATION_LEVEL_MAXIMAL),
+            OptimizationLevel::Default => return,
+            OptimizationLevel::None => SLANG_OPTIMIZATION_LEVEL_NONE,
+            OptimizationLevel::High => SLANG_OPTIMIZATION_LEVEL_HIGH,
+            OptimizationLevel::Maximal => SLANG_OPTIMIZATION_LEVEL_MAXIMAL,
         };
-        if let Some(ffi_level) = ffi_level {
-            unsafe { (self.library.set_optimization_level)(request, ffi_level) };
-            tracing::info!("Slang optimization level set to {:?}", optimization_level);
-        }
+        unsafe { (self.library.set_optimization_level)(request, ffi_level) };
+        tracing::info!("Slang optimization level set to {:?}", optimization_level);
+    }
 
+    fn run_compile(&self, request: *mut SlangCompileRequest) -> Result<()> {
         let result = unsafe { (self.library.compile)(request) };
-        if !slang_succeeded(result) {
-            let diag_ptr = unsafe { (self.library.get_diagnostic_output)(request) };
-            let diagnostic = if diag_ptr.is_null() {
-                "Unknown compilation error".to_string()
-            } else {
-                unsafe { CStr::from_ptr(diag_ptr) }.to_string_lossy().into_owned()
-            };
-            anyhow::bail!("Slang compilation failed:\n{diagnostic}");
+        if slang_succeeded(result) {
+            return Ok(());
         }
-
-        f(self, request, target_index)
+        let diag_ptr = unsafe { (self.library.get_diagnostic_output)(request) };
+        let diagnostic = if diag_ptr.is_null() {
+            "Unknown compilation error".to_string()
+        } else {
+            unsafe { CStr::from_ptr(diag_ptr) }.to_string_lossy().into_owned()
+        };
+        anyhow::bail!("Slang compilation failed:\n{diagnostic}");
     }
 
     /// Compile with reflection data.
@@ -837,7 +846,7 @@ impl SlangCompiler {
                 let data = blobs.remove(0);
                 let extra_entry_points = blobs.into_iter().map(|data| CompiledShader { data, target }).collect();
 
-                let mut reflection = slf.extract_reflection(request)?;
+                let mut reflection = slf.extract_reflection(request);
 
                 if !layout_checks.is_empty() {
                     slf.validate_owned_layout_checks(request, layout_checks)?;
@@ -1266,12 +1275,12 @@ impl SlangCompiler {
     }
 
     /// Extract reflection data from a compiled request.
-    fn extract_reflection(&self, request: *mut SlangCompileRequest) -> Result<ShaderReflection> {
+    fn extract_reflection(&self, request: *mut SlangCompileRequest) -> ShaderReflection {
         let _span = ngpu_span!("slang.reflection.extract").entered();
 
         let reflection_ptr = unsafe { (self.library.get_reflection)(request) };
         if reflection_ptr.is_null() {
-            return Ok(ShaderReflection::default());
+            return ShaderReflection::default();
         }
 
         let mut parameter_blocks = Vec::new();
@@ -1325,14 +1334,14 @@ impl SlangCompiler {
             total_fields = parameter_blocks.iter().map(|pb| pb.fields.len()).sum::<usize>()
         );
 
-        Ok(ShaderReflection {
+        ShaderReflection {
             parameter_blocks,
             push_constant_categories: Vec::new(),
             #[cfg(all(feature = "dx12", target_os = "windows"))]
             push_constant_slot_kinds: Vec::new(),
             binding_element_strides: Vec::new(),
             stage_interfaces: self.extract_stage_interfaces(reflection_ptr),
-        })
+        }
     }
 
     fn extract_stage_interfaces(
@@ -1430,6 +1439,54 @@ impl SlangCompiler {
         out
     }
 
+    /// Visits every field of `layout`, naming each after `parent_struct`.
+    ///
+    /// Returns whether `layout` has any field.
+    fn collect_layout_fields(
+        &self,
+        layout: *mut super::ffi::SlangReflectionTypeLayout,
+        parent_struct: &str,
+        out: &mut Vec<crate::slang::graphics_link::StageIoField>,
+    ) -> bool {
+        let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(layout) };
+        for i in 0..field_count {
+            let field = unsafe { (self.library.reflection_type_layout_get_field_by_index)(layout, i) };
+            if !field.is_null() {
+                self.collect_io_fields(field, parent_struct, out);
+            }
+        }
+        field_count > 0
+    }
+
+    /// Flattens an array of structs into the element's fields.
+    ///
+    /// Returns `false` when the layout is not an array of structs; nothing is collected then.
+    fn collect_struct_array_io_fields(
+        &self,
+        type_layout: *mut super::ffi::SlangReflectionTypeLayout,
+        field_name: &str,
+        out: &mut Vec<crate::slang::graphics_link::StageIoField>,
+    ) -> bool {
+        use crate::slang::ffi::SlangTypeKind;
+
+        let elem_layout = unsafe { (self.library.reflection_type_layout_get_element_type_layout)(type_layout) };
+        if elem_layout.is_null() {
+            return false;
+        }
+        let elem_ty = unsafe { (self.library.reflection_type_layout_get_type)(elem_layout) };
+        if elem_ty.is_null() {
+            return false;
+        }
+        let elem_kind = unsafe { (self.library.reflection_type_get_kind)(elem_ty) };
+        if elem_kind != SlangTypeKind::Struct as i32 {
+            return false;
+        }
+        let elem_name = unsafe { optional_lossy_string((self.library.reflection_type_get_name)(elem_ty)) }
+            .unwrap_or_else(|| field_name.to_owned());
+        self.collect_layout_fields(elem_layout, &elem_name, out);
+        true
+    }
+
     fn collect_io_fields(
         &self,
         var_layout: *mut super::ffi::SlangReflectionVariableLayout,
@@ -1443,12 +1500,8 @@ impl SlangCompiler {
         let field_name = if variable.is_null() {
             String::new()
         } else {
-            let ptr = unsafe { (self.library.reflection_variable_get_name)(variable) };
-            if ptr.is_null() {
-                String::new()
-            } else {
-                unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
-            }
+            unsafe { optional_lossy_string((self.library.reflection_variable_get_name)(variable)) }
+                .unwrap_or_default()
         };
 
         let type_layout = unsafe { (self.library.reflection_variable_layout_get_type_layout)(var_layout) };
@@ -1460,64 +1513,23 @@ impl SlangCompiler {
             return;
         }
         let kind = unsafe { (self.library.reflection_type_get_kind)(type_ptr) };
-        let type_name = unsafe {
-            let ptr = (self.library.reflection_type_get_name)(type_ptr);
-            if ptr.is_null() {
-                String::new()
-            } else {
-                CStr::from_ptr(ptr).to_string_lossy().into_owned()
-            }
-        };
+        let type_name = unsafe { optional_lossy_string((self.library.reflection_type_get_name)(type_ptr)) }
+            .unwrap_or_default();
 
         if kind == SlangTypeKind::Struct as i32 {
-            let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
-            if field_count > 0 {
-                let struct_name = if type_name.is_empty() { field_name } else { type_name };
-                for i in 0..field_count {
-                    let field = unsafe { (self.library.reflection_type_layout_get_field_by_index)(type_layout, i) };
-                    if !field.is_null() {
-                        self.collect_io_fields(field, &struct_name, out);
-                    }
-                }
+            let struct_name = if type_name.is_empty() { &field_name } else { &type_name };
+            if self.collect_layout_fields(type_layout, struct_name, out) {
                 return;
             }
         }
-
-        if kind == SlangTypeKind::Array as i32 {
-            let elem_layout = unsafe { (self.library.reflection_type_layout_get_element_type_layout)(type_layout) };
-            if !elem_layout.is_null() {
-                let elem_ty = unsafe { (self.library.reflection_type_layout_get_type)(elem_layout) };
-                if !elem_ty.is_null() {
-                    let elem_kind = unsafe { (self.library.reflection_type_get_kind)(elem_ty) };
-                    if elem_kind == SlangTypeKind::Struct as i32 {
-                        let elem_name = unsafe {
-                            let ptr = (self.library.reflection_type_get_name)(elem_ty);
-                            if ptr.is_null() {
-                                field_name
-                            } else {
-                                CStr::from_ptr(ptr).to_string_lossy().into_owned()
-                            }
-                        };
-                        let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(elem_layout) };
-                        for i in 0..field_count {
-                            let field =
-                                unsafe { (self.library.reflection_type_layout_get_field_by_index)(elem_layout, i) };
-                            if !field.is_null() {
-                                self.collect_io_fields(field, &elem_name, out);
-                            }
-                        }
-                        return;
-                    }
-                }
-            }
+        if kind == SlangTypeKind::Array as i32 && self.collect_struct_array_io_fields(type_layout, &field_name, out) {
+            return;
         }
 
-        let semantic_ptr = unsafe { (self.library.reflection_variable_layout_get_semantic_name)(var_layout) };
-        let semantic_raw = if semantic_ptr.is_null() {
-            String::new()
-        } else {
-            unsafe { CStr::from_ptr(semantic_ptr) }.to_string_lossy().into_owned()
-        };
+        let semantic_raw = unsafe {
+            optional_lossy_string((self.library.reflection_variable_layout_get_semantic_name)(var_layout))
+        }
+        .unwrap_or_default();
         if semantic_raw.is_empty() && kind == SlangTypeKind::Struct as i32 {
             return;
         }
@@ -1526,8 +1538,7 @@ impl SlangCompiler {
         let (semantic, parsed_index) = if semantic_raw.is_empty() {
             (field_name.to_ascii_uppercase(), 0)
         } else {
-            let (n, i) = parse_semantic(&semantic_raw);
-            (n, i)
+            parse_semantic(&semantic_raw)
         };
         let semantic_index = if parsed_index != 0 {
             parsed_index
@@ -1550,6 +1561,82 @@ impl SlangCompiler {
             vector_size,
             interpolation: InterpolationMode::Perspective,
         });
+    }
+}
+
+/// Copies a NUL-terminated reflection string; `None` for a null pointer.
+///
+/// # Safety
+/// `ptr` must be null or point to a NUL-terminated string that stays valid for the duration of the call.
+unsafe fn optional_lossy_string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `ptr` is non-null and NUL-terminated per the function contract.
+    Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+}
+
+/// C strings and descriptor arrays backing a [`SessionDesc`].
+///
+/// The descriptor built by [`Self::session_desc`] points into these buffers, so the value must
+/// outlive every use of that descriptor.
+struct SessionDescInputs {
+    _macro_names: Vec<CString>,
+    _macro_values: Vec<CString>,
+    _search_paths: Vec<CString>,
+    macros: Vec<PreprocessorMacroDesc>,
+    search_path_ptrs: Vec<*const c_char>,
+}
+
+impl SessionDescInputs {
+    fn new(search_paths: &[&str], defines: &[(&str, &str)]) -> Result<Self> {
+        let macro_names = defines
+            .iter()
+            .map(|(k, _)| CString::new(*k))
+            .collect::<Result<Vec<_>, _>>()?;
+        let macro_values = defines
+            .iter()
+            .map(|(_, v)| CString::new(*v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let macros = macro_names
+            .iter()
+            .zip(macro_values.iter())
+            .map(|(name, value)| PreprocessorMacroDesc {
+                name: name.as_ptr(),
+                value: value.as_ptr(),
+            })
+            .collect();
+
+        let search_path_cstrings = search_paths
+            .iter()
+            .map(|p| CString::new(*p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let search_path_ptrs = search_path_cstrings.iter().map(|s| s.as_ptr()).collect();
+
+        Ok(Self {
+            _macro_names: macro_names,
+            _macro_values: macro_values,
+            _search_paths: search_path_cstrings,
+            macros,
+            search_path_ptrs,
+        })
+    }
+
+    /// Descriptor referencing the buffers of `self`.
+    ///
+    /// The returned pointers are valid while `self` is alive and unmodified: each points into a
+    /// heap allocation owned by a `Vec` of `self` that is never resized after construction.
+    fn session_desc(&self) -> Result<SessionDesc> {
+        let mut session_desc = SessionDesc::default();
+        if !self.search_path_ptrs.is_empty() {
+            session_desc.search_paths = self.search_path_ptrs.as_ptr();
+            session_desc.search_path_count = i64::try_from(self.search_path_ptrs.len())?;
+        }
+        if !self.macros.is_empty() {
+            session_desc.preprocessor_macros = self.macros.as_ptr();
+            session_desc.preprocessor_macro_count = i64::try_from(self.macros.len())?;
+        }
+        Ok(session_desc)
     }
 }
 

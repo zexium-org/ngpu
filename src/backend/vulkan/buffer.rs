@@ -159,7 +159,7 @@ fn write_bindless_buffer(
     }
 }
 
-/// VkBuffer を生成し、要件に合うメモリを確保して束縛する。
+/// `VkBuffer` を生成し、要件に合うメモリを確保して束縛する。
 /// 失敗時は `Oversubscribed` シグナルを発行する（メモリ確保失敗のみ）。
 fn create_bound_buffer(
     instance: &ash::Instance,
