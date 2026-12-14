@@ -246,8 +246,8 @@ impl ShaderBytecodeDiskCache {
     #[must_use]
     pub fn new_at_path(path: PathBuf) -> Self {
         let Ok(bytes) = std::fs::read(&path) else {
-                return empty_shader_cache_shell(Some(path));
-            };
+            return empty_shader_cache_shell(Some(path));
+        };
 
         let decompressed = match zstd::decode_all(std::io::Cursor::new(&bytes)).map_err(|e| anyhow::anyhow!(e)) {
             Ok(d) => d,
@@ -269,7 +269,9 @@ impl ShaderBytecodeDiskCache {
             return empty_shader_cache_shell(Some(path));
         };
 
-        let ver = if let Ok(v) = std::str::from_utf8(header) { v.to_string() } else {
+        let ver = if let Ok(v) = std::str::from_utf8(header) {
+            v.to_string()
+        } else {
             tracing::warn!("shader cache version not utf-8 — ignoring");
             return empty_shader_cache_shell(Some(path));
         };

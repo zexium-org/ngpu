@@ -449,8 +449,7 @@ impl SlangCompiler {
         let result = unsafe { (library.create_global_session)(&raw const global_desc, &raw mut global_session) };
 
         if !slang_succeeded(result) || global_session.is_null() {
-            anyhow::bail!(
-                "Failed to create Slang global session (result={result}, ptr={global_session:?})");
+            anyhow::bail!("Failed to create Slang global session (result={result}, ptr={global_session:?})");
         }
         tracing::debug!("Global session created: {:?}", global_session);
 
@@ -591,10 +590,12 @@ impl SlangCompiler {
             std::mem::size_of::<SessionDesc>()
         );
         let mut session: *mut ISession = ptr::null_mut();
-        let result = unsafe { global_session_create_session(self.global_session, &raw const session_desc, &raw mut session) };
+        let result =
+            unsafe { global_session_create_session(self.global_session, &raw const session_desc, &raw mut session) };
         if !slang_succeeded(result) || session.is_null() {
             anyhow::bail!(
-                "Failed to create Slang session with preprocessor defines (result={result}, ptr={session:?})");
+                "Failed to create Slang session with preprocessor defines (result={result}, ptr={session:?})"
+            );
         }
         tracing::debug!("Session with defines created: {:?}", session);
 
@@ -605,8 +606,7 @@ impl SlangCompiler {
         let mut request: *mut SlangCompileRequest = ptr::null_mut();
         let result = unsafe { session_create_compile_request(session, &raw mut request) };
         if !slang_succeeded(result) || request.is_null() {
-            anyhow::bail!(
-                "Failed to create Slang compile request (result={result}, ptr={request:?})");
+            anyhow::bail!("Failed to create Slang compile request (result={result}, ptr={request:?})");
         }
         tracing::debug!("Compile request created: {:?}", request);
 
@@ -1460,11 +1460,7 @@ impl SlangCompiler {
         if kind == SlangTypeKind::Struct as i32 {
             let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
             if field_count > 0 {
-                let struct_name = if type_name.is_empty() {
-                    field_name
-                } else {
-                    type_name
-                };
+                let struct_name = if type_name.is_empty() { field_name } else { type_name };
                 for i in 0..field_count {
                     let field = unsafe { (self.library.reflection_type_layout_get_field_by_index)(type_layout, i) };
                     if !field.is_null() {
@@ -1658,7 +1654,6 @@ impl SlangCompiler {
 
         // Get the element type layout (the T in ParameterBlock<T>)
         let element_type_layout = unsafe { (self.library.reflection_type_layout_get_element_type_layout)(type_layout) };
-
 
         let (mut size, alignment, fields) = if element_type_layout.is_null() {
             // Fallback: use the type_layout directly

@@ -314,7 +314,10 @@ fn worker_loop(
             }
             WorkerMessage::Flush { done } => {
                 let _flush = crate::tracy_zone!("ngpu.submit_worker.flush");
-                let res = latched_error.lock_unpoisoned().take().map_or_else(|| Ok(()), |e| Err(e));
+                let res = latched_error
+                    .lock_unpoisoned()
+                    .take()
+                    .map_or_else(|| Ok(()), |e| Err(e));
                 let _ = done.send(res);
             }
             WorkerMessage::Shutdown => break,

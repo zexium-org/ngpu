@@ -682,4 +682,3 @@ pub(super) fn read_readback_buffer(
     drop(buffers_guard);
     Ok(())
 }
-

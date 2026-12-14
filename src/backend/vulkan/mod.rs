@@ -75,7 +75,10 @@ fn render_reflection_data(
         .and_then(|s| s.reflection.as_ref())
         .filter(|r| !r.push_constant_categories.is_empty())
         .or_else(|| shaders.get(&vertex_shader).and_then(|s| s.reflection.as_ref()));
-    preferred.map_or_else(|| (Vec::new(), Vec::new()), |r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
+    preferred.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()),
+    )
 }
 
 /// Highest instance API Ngpu is designed to use. Physical devices are still
@@ -849,8 +852,6 @@ impl GpuBackend for VulkanBackend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Option<crate::slang::graphics_link::StageInterface> {
-        let shaders = self.state.shaders.read_unpoisoned();
-        let reflection = shaders.entries.get(&shader)?.reflection.as_ref()?;
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
             crate::slang::SlangStage::Fragment => "fragment",
@@ -858,7 +859,18 @@ impl GpuBackend for VulkanBackend {
             crate::slang::SlangStage::Amplification => "amplification",
             _ => return None,
         };
-        reflection.stage_interfaces.iter().find(|s| s.stage == want).cloned()
+        let shaders = self.state.shaders.read_unpoisoned();
+        let found = shaders
+            .entries
+            .get(&shader)?
+            .reflection
+            .as_ref()?
+            .stage_interfaces
+            .iter()
+            .find(|s| s.stage == want)
+            .cloned();
+        drop(shaders);
+        found
     }
 
     fn apply_graphics_resource_contract(

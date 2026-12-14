@@ -99,6 +99,7 @@ fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[De
                 w.buffer
             );
         }
+        drop(buffers_read);
     }
     Ok(())
 }

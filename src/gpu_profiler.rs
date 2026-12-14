@@ -9,12 +9,12 @@
 #![allow(dead_code)]
 
 use crate::sync::MutexExt;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::fmt::Write as _;
 
 /// Parsed configuration from [`std::env::var`] `"NGPU_GPU_PROFILE"`.
 #[derive(Clone, Debug)]
@@ -131,7 +131,10 @@ fn chrome_record_complete(backend: &str, timeline: u64, dispatch_label: Option<&
     let Some(path) = GPU_PROFILE_CONFIG.chrome_path.clone() else {
         return;
     };
-    let name = dispatch_label.map_or_else(|| format!("ngpu-{backend}-cmdbuf-timeline-{timeline}"), |l| format!("ngpu-{backend}-{l}"));
+    let name = dispatch_label.map_or_else(
+        || format!("ngpu-{backend}-cmdbuf-timeline-{timeline}"),
+        |l| format!("ngpu-{backend}-{l}"),
+    );
     let ts_us = wall_ts_us();
     let tid = format!("ngpu-{backend}");
 

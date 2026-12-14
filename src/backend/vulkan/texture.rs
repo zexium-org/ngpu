@@ -277,8 +277,7 @@ pub(super) fn write_region(
     let settled_layout = texture.settled_shader_read_layout();
 
     if x + width > tex_width || y + height > tex_height {
-        anyhow::bail!(
-            "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {tex_width}x{tex_height} texture");
+        anyhow::bail!("Region out of bounds: {width}x{height} at ({x},{y}) exceeds {tex_width}x{tex_height} texture");
     }
 
     let bytes_per_pixel = texture.format.bytes_per_pixel();

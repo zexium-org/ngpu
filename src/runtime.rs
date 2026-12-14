@@ -434,7 +434,9 @@ fn select_compute_partition_split(
     let Some(value) = env else {
         return fallback;
     };
-    if let Some(split) = ComputePartitionSplit::parse(value) { split } else {
+    if let Some(split) = ComputePartitionSplit::parse(value) {
+        split
+    } else {
         tracing::warn!(
             %value,
             "unrecognized NGPU_PARTITION_SPLIT; using the runtime's partition split"
@@ -1088,13 +1090,16 @@ impl Runtime {
         let backend = Arc::new(Mutex::new(backend));
         let adapter_info = {
             let b = backend.lock_unpoisoned();
-            b.enumerate_adapters().into_iter().next().unwrap_or_else(|| AdapterInfo {
-                id: 0,
-                name: "Test GPU".to_string(),
-                vendor: "Ngpu Test".to_string(),
-                backend: BackendType::Vulkan,
-                device_type: DeviceType::Other,
-            })
+            b.enumerate_adapters()
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| AdapterInfo {
+                    id: 0,
+                    name: "Test GPU".to_string(),
+                    vendor: "Ngpu Test".to_string(),
+                    backend: BackendType::Vulkan,
+                    device_type: DeviceType::Other,
+                })
         };
         let caps = backend.lock_unpoisoned().adapter_capabilities(adapter_info.id);
         let compute_partition_split = resolve_compute_partition_split(caps.compute_partition_split, None);
@@ -1136,9 +1141,10 @@ impl Runtime {
             .as_any_mut()
             .downcast_mut::<crate::backend::mock::MockBackend>()
             .expect("Runtime::with_mock_backend: backend is not MockBackend");
-        f(mock)
+        let result = f(mock);
+        drop(guard);
+        result
     }
-
 }
 
 impl Drop for DeviceInner {
@@ -1312,8 +1318,6 @@ mod tests {
         assert!(ngpu_file.exists(), "ngpu_std.slang should exist at {ngpu_file:?}");
 
         let math_file = paths[0].join("ngpu_std/math.slang");
-        assert!(
-            math_file.exists(),
-            "ngpu_std/math.slang should exist at {math_file:?}");
+        assert!(math_file.exists(), "ngpu_std/math.slang should exist at {math_file:?}");
     }
 }

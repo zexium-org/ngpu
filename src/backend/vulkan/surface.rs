@@ -1215,8 +1215,7 @@ fn pick_vk_present_mode(
         }
     };
     if !present_modes.contains(&vk_target) {
-        anyhow::bail!(
-            "Requested present mode {requested:?} is not supported by this surface");
+        anyhow::bail!("Requested present mode {requested:?} is not supported by this surface");
     }
     Ok(vk_target)
 }

@@ -421,7 +421,9 @@ impl ResourceRegistry {
 
     /// Remove a sampler's handle mapping and return its slot key without recycling.
     pub fn extract_sampler_slots(&mut self, handle: SamplerHandle) -> Vec<SlotKey> {
-        self.sampler_indices.remove(&handle).map_or_else(Vec::new, |index| vec![SlotKey::Sampler(index)])
+        self.sampler_indices
+            .remove(&handle)
+            .map_or_else(Vec::new, |index| vec![SlotKey::Sampler(index)])
     }
 
     #[cfg(test)]

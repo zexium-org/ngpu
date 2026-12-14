@@ -669,10 +669,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[0] = 1; }
     fn compute_pipeline_new_on_mock_does_not_need_slang_target() {
         let device = mock_runtime();
         let shader = ShaderModule::from_slang(&device, "void main() {}").expect("shader");
-        {
-            let backend = device.inner.backend.lock_unpoisoned();
-            assert!(backend.compute_shader_target().is_none());
-        }
+        assert!(device.inner.backend.lock_unpoisoned().compute_shader_target().is_none());
         ComputePipeline::new(&device, &shader).expect("mock compute pipeline");
     }
 }

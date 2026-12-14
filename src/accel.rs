@@ -157,11 +157,9 @@ impl AccelerationStructure {
             .map(|index| ResourceHandle::new(ResourceCategory::Accel, index))
     }
 
-
     pub(crate) fn mark_gpu_built(&self) {
         self.inner.gpu_built.store(true, Ordering::Release);
     }
-
 
     /// Keep the BLASes referenced by this TLAS alive for as long as `self` lives.
     pub(crate) fn retain_blases(&self, instances: &[AccelInstance<'_>]) {

@@ -5,8 +5,7 @@ use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use crate::slang::ffi::SlangStage;
 use crate::slang::graphics_link::{
-    GraphicsPipelineInterface, LinkedMeshPipeline, LinkedRasterPipeline, SlotRemap,
-    remap_is_identity,
+    GraphicsPipelineInterface, LinkedMeshPipeline, LinkedRasterPipeline, SlotRemap, remap_is_identity,
 };
 use crate::slang::virtual_main::Stage;
 use crate::sync::MutexExt;

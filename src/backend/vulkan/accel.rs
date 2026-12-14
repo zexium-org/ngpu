@@ -361,6 +361,8 @@ pub(super) fn record_build(
             uploads.push((inst_buf, inst_mem));
         }
     }
+    drop(buffers);
+    drop(accels);
     Ok(())
 }
 

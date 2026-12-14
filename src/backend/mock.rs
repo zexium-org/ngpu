@@ -2234,7 +2234,10 @@ mod tests {
         let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
 
         let (frame, _tex) = backend.begin_frame(surface, ctx_a).unwrap();
-        assert_eq!(backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)), [] as [crate::signal::QueuedSignal; 0]);
+        assert_eq!(
+            backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)),
+            [] as [crate::signal::QueuedSignal; 0]
+        );
 
         let tv = backend.submit_frame(&frame).unwrap();
         assert_eq!(backend.gpu_progress(ctx_a), tv);
@@ -2248,7 +2251,10 @@ mod tests {
                 crate::signal::QueuedSignal::Client(crate::signal::Signal::SwapchainReturned { .. })
             )
         }));
-        assert_eq!(backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)), [] as [crate::signal::QueuedSignal; 0]);
+        assert_eq!(
+            backend.poll_signals(ctx_b, backend.gpu_progress(ctx_b)),
+            [] as [crate::signal::QueuedSignal; 0]
+        );
     }
 
     #[cfg(feature = "graphics")]

@@ -84,6 +84,7 @@ pub fn dump_totals(label: &str) {
         let ms = *ns as f64 / 1_000_000.0;
         eprintln!("NGPU_SHADER_TIMING SUM {phase} n={n} {ms:.3}ms");
     }
+    drop(t);
 }
 
 /// Clear accumulators so sequential `NgpuRenderer::new` calls can be compared.

@@ -242,22 +242,26 @@ where
 {
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
-    let render_targets_guard = render_targets.read_unpoisoned();
-    let render_target = render_targets_guard
+    // Field copies only: the read guard drops at the end of this statement, before `record_commands_fn` runs.
+    let &RenderTargetState {
+        device_handle: owner,
+        width,
+        height,
+        image,
+        image_view,
+        depth_image,
+        depth_view,
+        depth_format,
+        ..
+    } = render_targets
+        .read_unpoisoned()
         .entries
         .get(&target)
         .context("Invalid render target handle")?;
 
-    if render_target.device_handle != device_handle {
+    if owner != device_handle {
         anyhow::bail!("Render target belongs to a different device");
     }
-
-    let width = render_target.width;
-    let height = render_target.height;
-    let image = render_target.image;
-    let image_view = render_target.image_view;
-    let depth_view = render_target.depth_view;
-    let depth_format = render_target.depth_format;
 
     let clear_depth = commands
         .iter()
@@ -299,7 +303,7 @@ where
 
     let mut barriers = vec![color_barrier];
 
-    if let (Some(depth_img), Some(df)) = (render_target.depth_image, depth_format) {
+    if let (Some(depth_img), Some(df)) = (depth_image, depth_format) {
         let depth_barrier = vk::ImageMemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
             .src_access_mask(vk::AccessFlags2::NONE)

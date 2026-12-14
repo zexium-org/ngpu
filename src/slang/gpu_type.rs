@@ -351,11 +351,14 @@ impl GpuType<'_> {
                 reflected_fields.push((by.clone(), packed_field.storage_offset + 4, 4));
                 reflected_fields.push((bz.clone(), packed_field.storage_offset + 8, 4));
                 let vec_ty = field.ty.slang_name();
-                let _ = write!(properties, "    property {name} : {vec_ty} {{\n\
+                let _ = write!(
+                    properties,
+                    "    property {name} : {vec_ty} {{\n\
                          get {{ return {vec_ty}({bx}, {by}, {bz}); }}\n\
                          set(newValue) {{ {bx} = newValue.x; {by} = newValue.y; {bz} = newValue.z; }}\n\
                      }}\n",
-                    name = field.name);
+                    name = field.name
+                );
             } else {
                 let _ = writeln!(source, "    {} {};", field.ty.slang_name(), field.name);
                 reflected_fields.push((field.name.to_string(), packed_field.storage_offset, packed_field.size));
@@ -926,7 +929,9 @@ mod tests {
 
     fn spirv_array_strides(spirv: &[u8]) -> Vec<u32> {
         let words: Vec<u32> = spirv
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
         if words.first().copied() != Some(0x0723_0203) {

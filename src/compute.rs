@@ -92,7 +92,9 @@ impl ComputePipeline {
             let _st = crate::shader_timing::scope("compute.slang_unlocked", label.unwrap_or(""));
             compile_compute_stage_unlocked(device, compute_shader)?
         };
-        let prepared = if seeded.is_some() { None } else {
+        let prepared = if seeded.is_some() {
+            None
+        } else {
             let job = device
                 .inner
                 .backend
@@ -127,7 +129,6 @@ impl ComputePipeline {
             }),
         })
     }
-
 }
 
 /// Compile the compute stage without holding `device.inner.backend`.
@@ -147,7 +148,9 @@ fn compile_compute_stage_unlocked(
         return Ok(None);
     };
 
-    let compiler = if let Some(compiler) = device.inner.slang.get() { Arc::clone(compiler) } else {
+    let compiler = if let Some(compiler) = device.inner.slang.get() {
+        Arc::clone(compiler)
+    } else {
         let created = match crate::slang::SlangCompiler::new() {
             Ok(compiler) => Arc::new(compiler),
             Err(err) => {

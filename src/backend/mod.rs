@@ -60,8 +60,8 @@ pub mod signal_fence;
 
 use crate::sync::MutexExt;
 use crate::types::{
-    BackendType, BufferFlags, BufferKind, IndexFormat, ResourceHandle, SamplerDesc, TextureFlags,
-    TextureFormat, TextureKind,
+    BackendType, BufferFlags, BufferKind, IndexFormat, ResourceHandle, SamplerDesc, TextureFlags, TextureFormat,
+    TextureKind,
 };
 #[cfg(feature = "graphics")]
 use crate::types::{DepthFormat, DepthStencilState, PresentMode, PrimitiveTopology, VertexBufferLayout};
@@ -1598,9 +1598,7 @@ pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn G
             "vulkan" | "vk" => BackendType::Vulkan,
             "dx12" | "d3d12" | "directx" => BackendType::Dx12,
             "metal" | "mtl" => BackendType::Metal,
-            other => anyhow::bail!(
-                "Unknown NGPU_BACKEND value '{other}'. Valid options: vulkan, dx12, metal"
-            ),
+            other => anyhow::bail!("Unknown NGPU_BACKEND value '{other}'. Valid options: vulkan, dx12, metal"),
         };
         tracing::info!("Using backend from NGPU_BACKEND env var: {:?}", backend_type);
         return create_backend(backend_type, validation);

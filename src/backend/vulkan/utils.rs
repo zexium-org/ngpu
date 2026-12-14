@@ -80,7 +80,10 @@ pub fn with_buffer_sharing<'a>(
     info: vk::BufferCreateInfo<'a>,
     families: Option<&'a [u32; 2]>,
 ) -> vk::BufferCreateInfo<'a> {
-    families.map_or_else(|| info.sharing_mode(vk::SharingMode::EXCLUSIVE), |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f))
+    families.map_or_else(
+        || info.sharing_mode(vk::SharingMode::EXCLUSIVE),
+        |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f),
+    )
 }
 
 /// Like [`with_buffer_sharing`] for images.
@@ -88,7 +91,10 @@ pub fn with_image_sharing<'a>(
     info: vk::ImageCreateInfo<'a>,
     families: Option<&'a [u32; 2]>,
 ) -> vk::ImageCreateInfo<'a> {
-    families.map_or_else(|| info.sharing_mode(vk::SharingMode::EXCLUSIVE), |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f))
+    families.map_or_else(
+        || info.sharing_mode(vk::SharingMode::EXCLUSIVE),
+        |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f),
+    )
 }
 
 /// Find a suitable memory type for allocation.

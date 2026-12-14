@@ -787,14 +787,13 @@ pub(super) fn submit_with_scope(
                 data,
             } = command
             {
-                let (host_mapped, is_storage, buf_device, buf_memory) = {
-                    let buffers_read = view.buffers.read_unpoisoned();
-                    let buf = buffers_read
-                        .entries
-                        .get(buf_handle)
-                        .context("WriteBuffer: invalid buffer handle")?;
-                    (buf.host_mapped, buf.is_storage, buf.device_handle, buf.memory)
-                };
+                let (host_mapped, is_storage, buf_device, buf_memory) = view
+                    .buffers
+                    .read_unpoisoned()
+                    .entries
+                    .get(buf_handle)
+                    .map(|buf| (buf.host_mapped, buf.is_storage, buf.device_handle, buf.memory))
+                    .context("WriteBuffer: invalid buffer handle")?;
                 if let Some(base) = host_mapped {
                     let p = base as *mut u8;
                     unsafe {
@@ -857,20 +856,19 @@ pub(super) fn submit_with_scope(
                 width,
                 height,
             } => {
-                let mut sc_guard = scope.sc.lock_unpoisoned();
-                let pool = &mut sc_guard.texture_staging_pool;
-                texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
+                let scratch = super::texture::allocate_compute_texture_staging(
                     view.instance,
                     view.devices,
                     view.textures,
-                    pool,
+                    &mut scope.sc.lock_unpoisoned().texture_staging_pool,
                     *texture,
                     data,
                     0,
                     0,
                     *width,
                     *height,
-                )?);
+                )?;
+                texture_upload_scratch.push(scratch);
             }
             GpuCommand::WriteTextureRegion {
                 texture,
@@ -880,20 +878,19 @@ pub(super) fn submit_with_scope(
                 height,
                 data,
             } => {
-                let mut sc_guard = scope.sc.lock_unpoisoned();
-                let pool = &mut sc_guard.texture_staging_pool;
-                texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
+                let scratch = super::texture::allocate_compute_texture_staging(
                     view.instance,
                     view.devices,
                     view.textures,
-                    pool,
+                    &mut scope.sc.lock_unpoisoned().texture_staging_pool,
                     *texture,
                     data,
                     *x,
                     *y,
                     *width,
                     *height,
-                )?);
+                )?;
+                texture_upload_scratch.push(scratch);
             }
             GpuCommand::CopyBufferToTexture {
                 src,
@@ -1258,14 +1255,12 @@ pub(super) fn submit_with_scope(
                 }
                 GpuCommand::ClearBuffer { buffer, offset, size } => {
                     let _tz = tracy_zone!("vk.clear_buffer");
-                    let (vk_buf, buf_size) = {
-                        let buffers_guard = buffers.read_unpoisoned();
-                        let bs = buffers_guard
-                            .entries
-                            .get(buffer)
-                            .context("ClearBuffer: invalid buffer handle")?;
-                        (bs.buffer, bs.size)
-                    };
+                    let (vk_buf, buf_size) = buffers
+                        .read_unpoisoned()
+                        .entries
+                        .get(buffer)
+                        .map(|bs| (bs.buffer, bs.size))
+                        .context("ClearBuffer: invalid buffer handle")?;
                     let clear_size = if *size == 0 {
                         buf_size.saturating_sub(*offset)
                     } else {
@@ -1294,14 +1289,12 @@ pub(super) fn submit_with_scope(
                     data,
                 } => {
                     let _tz = tracy_zone!("vk.write_buffer");
-                    let (is_storage, host_mapped, vk_buf) = {
-                        let buffers_guard = buffers.read_unpoisoned();
-                        let bs = buffers_guard
-                            .entries
-                            .get(buf_handle)
-                            .context("WriteBuffer: invalid buffer handle")?;
-                        (bs.is_storage, bs.host_mapped, bs.buffer)
-                    };
+                    let (is_storage, host_mapped, vk_buf) = buffers
+                        .read_unpoisoned()
+                        .entries
+                        .get(buf_handle)
+                        .map(|bs| (bs.is_storage, bs.host_mapped, bs.buffer))
+                        .context("WriteBuffer: invalid buffer handle")?;
                     if is_storage && host_mapped.is_none() {
                         let (stg, stg_off) = belt_slices
                             .get(belt_idx)
@@ -1351,7 +1344,9 @@ pub(super) fn submit_with_scope(
                             .get(dst)
                             .context("CopyTexture: dst texture not found")?
                             .image;
-                        (ts.image, ts.width, ts.height, dst_image)
+                        let copied = (ts.image, ts.width, ts.height, dst_image);
+                        drop(textures_read);
+                        copied
                     };
 
                     unsafe {
@@ -1428,7 +1423,9 @@ pub(super) fn submit_with_scope(
                             .get(dst)
                             .context("CopyTextureRegion: dst texture not found")?
                             .image;
-                        (ts.image, dst_image)
+                        let copied = (ts.image, dst_image);
+                        drop(textures_read);
+                        copied
                     };
 
                     unsafe {
@@ -1508,7 +1505,9 @@ pub(super) fn submit_with_scope(
                         {
                             anyhow::bail!("CopyBuffer: size exceeds buffer bounds");
                         }
-                        (src_state.buffer, dst_state.buffer)
+                        let copied = (src_state.buffer, dst_state.buffer);
+                        drop(buffers_read);
+                        copied
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
@@ -1566,7 +1565,9 @@ pub(super) fn submit_with_scope(
                             .context("CopyRenderTarget: dst texture not found")?
                             .image;
                         drop(textures_read);
-                        (rt.image, rt.width, rt.height, dst_image)
+                        let copied = (rt.image, rt.width, rt.height, dst_image);
+                        drop(render_targets_read);
+                        copied
                     };
 
                     unsafe {
@@ -1816,14 +1817,13 @@ pub(super) fn submit_graph_with_scope(
                         offset,
                         data,
                     } => {
-                        let (host_mapped, is_storage, buf_device, buf_memory) = {
-                            let buffers_read = view.buffers.read_unpoisoned();
-                            let buf = buffers_read
-                                .entries
-                                .get(buf_handle)
-                                .context("WriteBuffer: invalid buffer handle")?;
-                            (buf.host_mapped, buf.is_storage, buf.device_handle, buf.memory)
-                        };
+                        let (host_mapped, is_storage, buf_device, buf_memory) = view
+                            .buffers
+                            .read_unpoisoned()
+                            .entries
+                            .get(buf_handle)
+                            .map(|buf| (buf.host_mapped, buf.is_storage, buf.device_handle, buf.memory))
+                            .context("WriteBuffer: invalid buffer handle")?;
                         if let Some(base) = host_mapped {
                             let p = base as *mut u8;
                             unsafe {
@@ -1856,20 +1856,19 @@ pub(super) fn submit_graph_with_scope(
                         width,
                         height,
                     } => {
-                        let mut sc_guard = scope.sc.lock_unpoisoned();
-                        let pool = &mut sc_guard.texture_staging_pool;
-                        texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
+                        let scratch = super::texture::allocate_compute_texture_staging(
                             view.instance,
                             view.devices,
                             view.textures,
-                            pool,
+                            &mut scope.sc.lock_unpoisoned().texture_staging_pool,
                             *texture,
                             data,
                             0,
                             0,
                             *width,
                             *height,
-                        )?);
+                        )?;
+                        texture_upload_scratch.push(scratch);
                     }
                     GpuCommand::WriteTextureRegion {
                         texture,
@@ -1879,20 +1878,19 @@ pub(super) fn submit_graph_with_scope(
                         height,
                         data,
                     } => {
-                        let mut sc_guard = scope.sc.lock_unpoisoned();
-                        let pool = &mut sc_guard.texture_staging_pool;
-                        texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
+                        let scratch = super::texture::allocate_compute_texture_staging(
                             view.instance,
                             view.devices,
                             view.textures,
-                            pool,
+                            &mut scope.sc.lock_unpoisoned().texture_staging_pool,
                             *texture,
                             data,
                             *x,
                             *y,
                             *width,
                             *height,
-                        )?);
+                        )?;
+                        texture_upload_scratch.push(scratch);
                     }
                     GpuCommand::CopyBufferToTexture {
                         src,
@@ -2256,14 +2254,12 @@ pub(super) fn submit_graph_with_scope(
                 }
                 GpuCommand::ClearBuffer { buffer, offset, size } => {
                     let _tz = tracy_zone!("vk.clear_buffer");
-                    let (vk_buf, buf_size) = {
-                        let buffers_guard = buffers.read_unpoisoned();
-                        let bs = buffers_guard
-                            .entries
-                            .get(buffer)
-                            .context("ClearBuffer: invalid buffer handle")?;
-                        (bs.buffer, bs.size)
-                    };
+                    let (vk_buf, buf_size) = buffers
+                        .read_unpoisoned()
+                        .entries
+                        .get(buffer)
+                        .map(|bs| (bs.buffer, bs.size))
+                        .context("ClearBuffer: invalid buffer handle")?;
                     let clear_size = if *size == 0 {
                         buf_size.saturating_sub(*offset)
                     } else {
@@ -2291,14 +2287,12 @@ pub(super) fn submit_graph_with_scope(
                     data,
                 } => {
                     let _tz = tracy_zone!("vk.write_buffer");
-                    let (is_storage, host_mapped, vk_buf) = {
-                        let buffers_guard = buffers.read_unpoisoned();
-                        let bs = buffers_guard
-                            .entries
-                            .get(buf_handle)
-                            .context("WriteBuffer: invalid buffer handle")?;
-                        (bs.is_storage, bs.host_mapped, bs.buffer)
-                    };
+                    let (is_storage, host_mapped, vk_buf) = buffers
+                        .read_unpoisoned()
+                        .entries
+                        .get(buf_handle)
+                        .map(|bs| (bs.is_storage, bs.host_mapped, bs.buffer))
+                        .context("WriteBuffer: invalid buffer handle")?;
                     if is_storage && host_mapped.is_none() {
                         let (stg, stg_off) = belt_slices
                             .get(belt_idx)
@@ -2347,7 +2341,9 @@ pub(super) fn submit_graph_with_scope(
                             .get(dst)
                             .context("CopyTexture: dst texture not found")?
                             .image;
-                        (ts.image, ts.width, ts.height, dst_image)
+                        let copied = (ts.image, ts.width, ts.height, dst_image);
+                        drop(textures_read);
+                        copied
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
@@ -2421,7 +2417,9 @@ pub(super) fn submit_graph_with_scope(
                             .get(dst)
                             .context("CopyTextureRegion: dst texture not found")?
                             .image;
-                        (ts.image, dst_image)
+                        let copied = (ts.image, dst_image);
+                        drop(textures_read);
+                        copied
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
@@ -2498,7 +2496,9 @@ pub(super) fn submit_graph_with_scope(
                         {
                             anyhow::bail!("CopyBuffer: size exceeds buffer bounds");
                         }
-                        (src_state.buffer, dst_state.buffer)
+                        let copied = (src_state.buffer, dst_state.buffer);
+                        drop(buffers_read);
+                        copied
                     };
                     unsafe {
                         let mem_barrier = vk::MemoryBarrier2::default()
@@ -2556,7 +2556,9 @@ pub(super) fn submit_graph_with_scope(
                             .context("CopyRenderTarget: dst texture not found")?
                             .image;
                         drop(textures_read);
-                        (rt.image, rt.width, rt.height, dst_image)
+                        let copied = (rt.image, rt.width, rt.height, dst_image);
+                        drop(render_targets_read);
+                        copied
                     };
 
                     unsafe {
@@ -2818,7 +2820,9 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
     max_completed_value: u64,
 ) {
     let (device, _ctx_pool, ctx_keys, gfx_keys): (DeviceHandle, vk::CommandPool, Vec<u64>, Vec<u64>) = {
-        let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else { return };
+        let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else {
+            return;
+        };
         let sc = sc_arc.lock_unpoisoned();
         if sc.timeline_cmd_buffers.is_empty() && sc.graphics_timeline_cmd_buffers.is_empty() {
             return;
@@ -2838,7 +2842,9 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
         (sc.device, sc.command_pool, ctx_keys, gfx_keys)
     };
     let (ctx_cbs, gfx_cbs): (Vec<vk::CommandBuffer>, Vec<vk::CommandBuffer>) = {
-        let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else { return };
+        let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else {
+            return;
+        };
         let mut sc = sc_arc.lock_unpoisoned();
         let mut ctx_cbs = Vec::new();
         let mut gfx_cbs = Vec::new();

@@ -490,4 +490,3 @@ pub(super) fn read_readback_buffer(state: &MetalState, buffer_handle: BufferHand
     }
     Ok(())
 }
-

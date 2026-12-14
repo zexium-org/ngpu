@@ -479,7 +479,10 @@ pub(super) fn reclamation_requirements(
     device: DeviceHandle,
     ctx_h: Option<ContextHandle>,
 ) -> Vec<(ContextHandle, u64)> {
-    ctx_h.map_or_else(|| reclamation_requirements_all_contexts(state, device), |ctx| vec![(ctx, reclamation_barrier_for_context(state, ctx))])
+    ctx_h.map_or_else(
+        || reclamation_requirements_all_contexts(state, device),
+        |ctx| vec![(ctx, reclamation_barrier_for_context(state, ctx))],
+    )
 }
 
 /// Timeline barrier for deferred buffer destruction on `device` (legacy scalar helper).

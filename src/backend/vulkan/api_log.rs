@@ -19,7 +19,8 @@ pub(super) fn configure_and_layer(entry: &Entry) -> Option<*const c_char> {
 
     if !std::path::Path::new(&path)
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
         tracing::warn!("NGPU_API_LOG for Vulkan requires a `.json` path (got {path:?}); skipping api_dump");
         return None;
     }

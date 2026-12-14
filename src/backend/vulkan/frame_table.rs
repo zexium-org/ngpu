@@ -450,6 +450,7 @@ fn record_table_copies(
         }
     }
     prologue_post_copy_barrier(&ld.device, cmd, on_graphics_queue);
+    drop(buffers_read);
     Ok(())
 }
 
@@ -538,7 +539,7 @@ fn reserve_row_with_backpressure(
             Ordering::Acquire,
         ) {
             Ok(_) => return Ok(()),
-            Err(_) => {},
+            Err(_) => {}
         }
     }
 }
@@ -562,7 +563,7 @@ fn reserve_row_legacy(ft: &ContextFrameTable, row: u32, ld: &LogicalDevice) -> R
             Ordering::Acquire,
         ) {
             Ok(_) => return Ok(()),
-            Err(_) => {},
+            Err(_) => {}
         }
     }
 }
@@ -592,14 +593,13 @@ fn write_staging_for_submission(
 ) -> Result<u32> {
     let sub = ft.submission_counter.fetch_add(1, Ordering::Relaxed);
     let row = sub % FRAME_TABLE_ROWS;
-    let (device, semaphore) = {
-        let contexts_read = contexts.read_unpoisoned();
-        let sc_arc = contexts_read
-            .get(&ctx)
-            .with_context(|| format!("frame table staging: invalid context {ctx}"))?;
-        let sc = sc_arc.lock_unpoisoned();
-        (ld.device.clone(), sc.timeline_semaphore)
-    };
+    let sc_arc = contexts
+        .read_unpoisoned()
+        .get(&ctx)
+        .cloned()
+        .with_context(|| format!("frame table staging: invalid context {ctx}"))?;
+    let semaphore = sc_arc.lock_unpoisoned().timeline_semaphore;
+    let device = ld.device.clone();
     reserve_row_with_backpressure(ft, row, &device, semaphore)?;
     write_row_payload(ft, data, row);
     Ok(row)

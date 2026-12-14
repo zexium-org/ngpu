@@ -37,7 +37,9 @@ impl InterpolationMode {
     const fn is_compatible_with(self, other: Self) -> bool {
         match (self, other) {
             (Self::NoInterpolation, Self::NoInterpolation) | (Self::NoPerspective, Self::NoPerspective) => true,
-            (Self::NoInterpolation | Self::NoPerspective, _) | (_, Self::NoInterpolation | Self::NoPerspective) => false,
+            (Self::NoInterpolation | Self::NoPerspective, _) | (_, Self::NoInterpolation | Self::NoPerspective) => {
+                false
+            }
             _ => true,
         }
     }
@@ -512,7 +514,9 @@ fn parse_one_field(line: &str, struct_name: &str) -> Option<StageIoField> {
     let after_ty = after_ty.trim_start();
     let (name, after_name) = split_ident(after_ty)?;
     let after_name = after_name.trim_start();
-    let (semantic, semantic_index) = after_name.strip_prefix(':').map_or_else(|| (name.to_ascii_uppercase(), 0), |sem| parse_semantic(sem.trim()));
+    let (semantic, semantic_index) = after_name
+        .strip_prefix(':')
+        .map_or_else(|| (name.to_ascii_uppercase(), 0), |sem| parse_semantic(sem.trim()));
     let (scalar_type, vector_size) = parse_value_shape(ty);
     Some(StageIoField {
         field_name: name.to_string(),
@@ -667,7 +671,10 @@ fn format_shape(field: &StageIoField) -> String {
 fn vertex_format_compatible(format: VertexFormat, field: &StageIoField) -> bool {
     let scalar = field.scalar_type.as_str();
     match (format, field.vector_size) {
-        (VertexFormat::Float32, 1) | (VertexFormat::Float32x2, 2) | (VertexFormat::Float32x3, 3) | (VertexFormat::Float32x4, 4) => scalar == "float",
+        (VertexFormat::Float32, 1)
+        | (VertexFormat::Float32x2, 2)
+        | (VertexFormat::Float32x3, 3)
+        | (VertexFormat::Float32x4, 4) => scalar == "float",
         (VertexFormat::Uint32, 1) => scalar == "uint",
         (VertexFormat::Sint32, 1) => scalar == "int",
         (VertexFormat::Uint8x4 | VertexFormat::Unorm8x4, 4) => scalar == "float" || scalar == "uint" || scalar == "int",
@@ -766,7 +773,8 @@ fn fragment_outputs_for(entry: &EntryDef) -> Vec<StageIoField> {
     let (scalar_type, vector_size) = parse_value_shape(ty);
     let (semantic, semantic_index) = entry
         .return_semantic
-        .as_deref().map_or_else(|| ("SV_TARGET".to_string(), 0), parse_semantic);
+        .as_deref()
+        .map_or_else(|| ("SV_TARGET".to_string(), 0), parse_semantic);
     vec![StageIoField {
         field_name: "color".into(),
         struct_name: ty.to_string(),
@@ -1196,7 +1204,10 @@ float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
         let linked = link_raster_pipeline(VS_FS, VS_FS, None).unwrap().unwrap();
         let contract = &linked.interface.resources;
         let provided: HashSet<&str> = ["tex", "smp", "scene", "unused_extra"].into_iter().collect();
-        assert_eq!(missing_required_bindings(contract, &provided), [] as [std::string::String; 0]);
+        assert_eq!(
+            missing_required_bindings(contract, &provided),
+            [] as [std::string::String; 0]
+        );
         let missing = missing_required_bindings(contract, &std::iter::once("tex").collect());
         assert!(missing.iter().any(|n| n == "smp" || n == "scene"), "{missing:?}");
     }
