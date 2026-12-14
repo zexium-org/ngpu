@@ -368,16 +368,17 @@ pub(super) fn ensure_staging(
     buffers: &SharedBufferTable,
     buffer_handle: BufferHandle,
 ) -> Result<()> {
-    let (size, device_handle, needs_staging) = {
-        let buffers_guard = buffers.read_unpoisoned();
-        let buffer = buffers_guard
-            .entries
-            .get(&buffer_handle)
-            .context("Invalid buffer handle")?;
-        let needs =
-            buffer.is_storage && buffer.staging_buffer.is_none() && !buffer.flags.contains(BufferFlags::CPU_READABLE);
-        (buffer.size, buffer.device_handle, needs)
-    };
+    let (size, device_handle, needs_staging) = buffers
+        .read_unpoisoned()
+        .entries
+        .get(&buffer_handle)
+        .map(|buffer| {
+            let needs = buffer.is_storage
+                && buffer.staging_buffer.is_none()
+                && !buffer.flags.contains(BufferFlags::CPU_READABLE);
+            (buffer.size, buffer.device_handle, needs)
+        })
+        .context("Invalid buffer handle")?;
     if !needs_staging {
         return Ok(());
     }
@@ -417,6 +418,7 @@ pub(super) fn ensure_staging(
     let buf = buffers_write.entries.require_mut(&buffer_handle)?;
     buf.staging_buffer = Some(stg_buf);
     buf.staging_memory = Some(stg_mem);
+    drop(buffers_write);
     Ok(())
 }
 
@@ -427,27 +429,19 @@ pub(super) fn cpu_writable_flat_slice(
     offset: u64,
     len: usize,
 ) -> Result<&[u8]> {
-    let (host_mapped, size, flags) = {
-        let buffers_guard = buffers.read_unpoisoned();
-        let buffer = buffers_guard
-            .entries
-            .get(&buffer_handle)
-            .context("cpu_writable_flat_slice: invalid buffer handle")?;
-        if !buffer.flags.contains(BufferFlags::CPU_WRITABLE) {
-            anyhow::bail!("cpu_writable_flat_slice: buffer is not CPU_WRITABLE");
-        }
-        if offset + len as u64 > buffer.size {
-            anyhow::bail!("cpu_writable_flat_slice: slice exceeds buffer bounds");
-        }
-        (
-            buffer
-                .host_mapped
-                .context("cpu_writable_flat_slice: missing host mapping")?,
-            buffer.size,
-            buffer.flags,
-        )
-    };
-    let _ = (size, flags);
+    let (host_mapped, size, flags) = buffers
+        .read_unpoisoned()
+        .entries
+        .get(&buffer_handle)
+        .map(|buffer| (buffer.host_mapped, buffer.size, buffer.flags))
+        .context("cpu_writable_flat_slice: invalid buffer handle")?;
+    if !flags.contains(BufferFlags::CPU_WRITABLE) {
+        anyhow::bail!("cpu_writable_flat_slice: buffer is not CPU_WRITABLE");
+    }
+    if offset + len as u64 > size {
+        anyhow::bail!("cpu_writable_flat_slice: slice exceeds buffer bounds");
+    }
+    let host_mapped = host_mapped.context("cpu_writable_flat_slice: missing host mapping")?;
     Ok(unsafe { std::slice::from_raw_parts((host_mapped as *const u8).add(usize::try_from(offset)?), len) })
 }
 
@@ -467,30 +461,21 @@ pub(super) fn write(
         return Ok(());
     }
 
-    {
-        let buffers_guard = buffers.read_unpoisoned();
-        let buffer = buffers_guard
-            .entries
-            .get(&buffer_handle)
-            .context("Invalid buffer handle")?;
-        if offset + data.len() as u64 > buffer.size {
-            anyhow::bail!("Write would exceed buffer bounds");
-        }
+    let (size, host_mapped) = buffers
+        .read_unpoisoned()
+        .entries
+        .get(&buffer_handle)
+        .map(|buffer| (buffer.size, buffer.host_mapped))
+        .context("Invalid buffer handle")?;
+    if offset + data.len() as u64 > size {
+        anyhow::bail!("Write would exceed buffer bounds");
     }
-
-    {
-        let buffers_guard = buffers.read_unpoisoned();
-        let buffer = buffers_guard
-            .entries
-            .get(&buffer_handle)
-            .context("Invalid buffer handle")?;
-        if let Some(base) = buffer.host_mapped {
-            let p = base as *mut u8;
-            unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(usize::try_from(offset)?), data.len());
-            }
-            return Ok(());
+    if let Some(base) = host_mapped {
+        let p = base as *mut u8;
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(usize::try_from(offset)?), data.len());
         }
+        return Ok(());
     }
     ensure_staging(instance, devices, buffers, buffer_handle)?;
 
@@ -528,6 +513,7 @@ pub(super) fn write(
         }
     }
 
+    drop(buffers_guard);
     Ok(())
 }
 
@@ -668,6 +654,7 @@ pub(super) fn read_texture_readback_staging(
             std::ptr::copy_nonoverlapping(p.add(src_offset), output.as_mut_ptr().add(dst_offset), row_bytes);
         }
     }
+    drop(buffers_guard);
     Ok(())
 }
 
@@ -692,6 +679,7 @@ pub(super) fn read_readback_buffer(
     unsafe {
         std::ptr::copy_nonoverlapping(base as *const u8, output.as_mut_ptr(), output.len());
     }
+    drop(buffers_guard);
     Ok(())
 }
 

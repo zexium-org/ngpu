@@ -76,6 +76,24 @@ pub fn sat_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
+/// Exact-to-nearest `u64 → f64` without `as` casts.
+pub fn f64_from_u64(value: u64) -> f64 {
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = value.to_le_bytes();
+    let low = u32::from_le_bytes([b0, b1, b2, b3]);
+    let high = u32::from_le_bytes([b4, b5, b6, b7]);
+    f64::from(high) * 4_294_967_296.0 + f64::from(low)
+}
+
+/// Native-endian `u32` at `offset`.
+///
+/// # Errors
+/// Fails when fewer than 4 bytes remain at `offset`.
+pub fn read_u32_ne(bytes: &[u8], offset: usize) -> Result<u32> {
+    let end = offset.checked_add(4).ok_or_else(|| anyhow!("u32 offset overflow"))?;
+    let word = <[u8; 4]>::try_from(bytes.span(offset..end)?).map_err(|e| anyhow!("u32 slice length: {e}"))?;
+    Ok(u32::from_ne_bytes(word))
+}
+
 /// `f64 → u64`, truncating toward zero; NaN and values `<= 0` map to 0, values `>= 2^64` to `u64::MAX`.
 pub fn sat_u64_from_f64(value: f64) -> u64 {
     const LIMIT: f64 = 18_446_744_073_709_551_616.0;

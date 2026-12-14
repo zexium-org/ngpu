@@ -1289,8 +1289,7 @@ impl GpuBackend for VulkanBackend {
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
         let _tz = crate::tracy_zone!("vk.gpu_progress");
-        let contexts = self.state.contexts.read_unpoisoned();
-        let Some(sc_arc) = contexts.get(&ctx).cloned() else {
+        let Some(sc_arc) = self.state.contexts.read_unpoisoned().get(&ctx).cloned() else {
             return 0;
         };
         let sc = sc_arc.lock_unpoisoned();

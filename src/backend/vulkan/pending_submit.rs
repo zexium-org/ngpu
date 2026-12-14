@@ -129,9 +129,10 @@ pub(super) fn vulkan_post_signal_cleanup(
     let ctx_batch = sc.lock_unpoisoned().deletion_queue.drain_up_to(completed_hint);
     if ctx_batch.is_empty() {
         let descriptors_arc = Arc::clone(&ld.descriptors);
-        let mut registry = descriptors_arc.lock_unpoisoned();
         let completed_values = types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
-        registry.drain_ready_slot_reclamations(&completed_values);
+        descriptors_arc
+            .lock_unpoisoned()
+            .drain_ready_slot_reclamations(&completed_values);
         return;
     }
     let descriptors_arc = Arc::clone(&ld.descriptors);
@@ -168,7 +169,7 @@ pub(super) fn vulkan_drain_pending_gpu_profiles_up_to(
     let (ready, pending): (Vec<_>, Vec<_>) = sc.pending_gpu_profiles.drain(..).partition(|(tv, _)| *tv <= completed);
     sc.pending_gpu_profiles = pending;
     for (tv, prof) in ready {
-        if let Err(e) = unsafe { super::compute::vulkan_readback_gpu_profile(&ld.device, tv, prof.prof) } {
+        if let Err(e) = unsafe { super::compute::vulkan_readback_gpu_profile(&ld.device, tv, &prof.prof) } {
             tracing::warn!("NGPU_GPU_PROFILE: Vulkan readback failed: {e}");
         }
         let _ = (prof.ctx, prof.cmd);

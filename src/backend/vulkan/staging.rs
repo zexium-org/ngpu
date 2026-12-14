@@ -78,10 +78,10 @@ impl StagingBelt {
         devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
         completed_timeline: u64,
     ) -> Result<()> {
-        let fence_pool = compute_fence_pool.lock_unpoisoned();
         let mut i = 0;
         while i < self.core.in_flight.len() {
             let (token, _) = self.core.in_flight.at(i)?;
+            let fence_pool = compute_fence_pool.lock_unpoisoned();
             let done = if let Some((device_handle, fence, _)) = fence_pool.get(token) {
                 let logical_device = devices
                     .get(device_handle)
@@ -97,6 +97,7 @@ impl StagingBelt {
             } else {
                 *token <= completed_timeline
             };
+            drop(fence_pool);
             if done {
                 let (_, mut chunks) = self.core.in_flight.remove(i);
                 for ch in &mut chunks {

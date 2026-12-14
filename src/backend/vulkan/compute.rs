@@ -12,7 +12,7 @@ use crate::backend::submission_worker::allocate_timeline_value;
 use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
 use crate::barrier::{Access, Stage, Usage};
-use crate::checked::{CheckedAt, CheckedSpan, sat_u32, sat_u64_from_f64};
+use crate::checked::{CheckedAt, CheckedSpan, f64_from_u64, read_u32_ne, sat_u32, sat_u64_from_f64};
 use crate::gpu_profiler::{self, DispatchGpuNs};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
@@ -23,15 +23,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-const fn slot_key_from_category(cat: crate::types::ResourceCategory, index: u32) -> Option<SlotKey> {
+const fn slot_key_from_category(cat: crate::types::ResourceCategory, index: u32) -> SlotKey {
     use crate::types::ResourceCategory;
     match cat {
-        ResourceCategory::Scattered => Some(SlotKey::StorageBuffer(index)),
-        ResourceCategory::Broadcast => Some(SlotKey::UniformBuffer(index)),
-        ResourceCategory::Texture => Some(SlotKey::SampledTexture(index)),
-        ResourceCategory::StorageImage => Some(SlotKey::StorageImage(index)),
-        ResourceCategory::Sampler => Some(SlotKey::Sampler(index)),
-        ResourceCategory::Accel => Some(SlotKey::Accel(index)),
+        ResourceCategory::Scattered => SlotKey::StorageBuffer(index),
+        ResourceCategory::Broadcast => SlotKey::UniformBuffer(index),
+        ResourceCategory::Texture => SlotKey::SampledTexture(index),
+        ResourceCategory::StorageImage => SlotKey::StorageImage(index),
+        ResourceCategory::Sampler => SlotKey::Sampler(index),
+        ResourceCategory::Accel => SlotKey::Accel(index),
     }
 }
 
@@ -61,10 +61,8 @@ fn buffer_stride_for_bindless_index(
 fn collect_slots_from_raw_bind(indices: &[u32], categories: &[Option<crate::types::ResourceCategory>]) -> Vec<SlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
-        if let Some(Some(cat)) = categories.get(i)
-            && let Some(key) = slot_key_from_category(*cat, idx)
-        {
-            slots.push(key);
+        if let Some(Some(cat)) = categories.get(i) {
+            slots.push(slot_key_from_category(*cat, idx));
         }
     }
     slots
@@ -105,6 +103,7 @@ fn collect_slot_keys_from_gpu_commands(
             _ => {}
         }
     }
+    drop(rt_read);
     slots
 }
 
@@ -171,9 +170,7 @@ fn collect_slot_keys_from_graph_commands(
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
                             for h in handles {
-                                if let Some(key) = slot_key_from_category(h.category(), h.index()) {
-                                    slots.push(key);
-                                }
+                                slots.push(slot_key_from_category(h.category(), h.index()));
                             }
                         }
                         _ => {}
@@ -182,6 +179,7 @@ fn collect_slot_keys_from_graph_commands(
             }
         }
     }
+    drop(rt_read);
     slots
 }
 
@@ -346,6 +344,8 @@ fn record_resource_barriers(
             }
         }
     }
+    drop(buffers);
+    drop(textures);
     let dependency = vk::DependencyInfo::default()
         .buffer_memory_barriers(&buffer_barriers)
         .image_memory_barriers(&image_barriers);
@@ -437,9 +437,9 @@ pub(super) struct VulkanGpuProfilePool {
     valid_bits: u32,
 }
 
-fn push_profile_slots(labels: &mut Vec<Option<std::sync::Arc<str>>>, label: &Option<std::sync::Arc<str>>, n: u32) {
+fn push_profile_slots(labels: &mut Vec<Option<std::sync::Arc<str>>>, label: Option<&std::sync::Arc<str>>, n: u32) {
     for _ in 0..n {
-        labels.push(label.clone());
+        labels.push(label.cloned());
     }
 }
 
@@ -448,10 +448,10 @@ fn collect_dispatch_labels_compute(commands: &[GpuCommand]) -> (usize, Vec<Optio
     for c in commands {
         match c {
             GpuCommand::Dispatch { label, .. } | GpuCommand::DispatchIndirect { label, .. } => {
-                push_profile_slots(&mut labels, label, 1);
+                push_profile_slots(&mut labels, label.as_ref(), 1);
             }
             GpuCommand::DispatchBatch { label, count, .. } => {
-                push_profile_slots(&mut labels, label, *count);
+                push_profile_slots(&mut labels, label.as_ref(), *count);
             }
             _ => {}
         }
@@ -466,10 +466,10 @@ fn collect_dispatch_labels_graph(commands: &[GraphCommand]) -> (usize, Vec<Optio
         if let GraphCommand::Compute(cmd) = gc {
             match cmd {
                 GpuCommand::Dispatch { label, .. } | GpuCommand::DispatchIndirect { label, .. } => {
-                    push_profile_slots(&mut labels, label, 1);
+                    push_profile_slots(&mut labels, label.as_ref(), 1);
                 }
                 GpuCommand::DispatchBatch { label, count, .. } => {
-                    push_profile_slots(&mut labels, label, *count);
+                    push_profile_slots(&mut labels, label.as_ref(), *count);
                 }
                 _ => {}
             }
@@ -516,13 +516,13 @@ fn vulkan_decode_duration_ns(start: u64, end: u64, valid_bits: u32, period_ns: f
     let a = start & mask;
     let b = end & mask;
     let delta = b.wrapping_sub(a);
-    sat_u64_from_f64((delta as f64) * f64::from(period_ns))
+    sat_u64_from_f64(f64_from_u64(delta) * f64::from(period_ns))
 }
 
 pub(super) unsafe fn vulkan_readback_gpu_profile(
     device: &ash::Device,
     signal_value: TimelineValue,
-    profile: VulkanGpuProfilePool,
+    profile: &VulkanGpuProfilePool,
 ) -> Result<()> {
     unsafe {
         let mut raw = vec![0u64; profile.query_count as usize];
@@ -537,7 +537,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
         }
 
         let cb_ns = vulkan_decode_duration_ns(*raw.at(0)?, *raw.at(1)?, profile.valid_bits, profile.period_ns);
-        gpu_profiler::log_cb_timing("vulkan", signal_value, cb_ns as f64 / 1_000_000.0);
+        gpu_profiler::log_cb_timing("vulkan", signal_value, f64_from_u64(cb_ns) / 1_000_000.0);
 
         let n = profile.dispatch_labels.len();
         if n > 0 {
@@ -1157,9 +1157,9 @@ pub(super) fn submit_with_scope(
                         let base = i * stride;
                         let layout_bytes = patched_args.span(base..base + push_size)?;
                         let wg_off = base + push_size;
-                        let wg_x = u32::from_ne_bytes(arg_data.span(wg_off..wg_off + 4)?.try_into().unwrap());
-                        let wg_y = u32::from_ne_bytes(arg_data.span(wg_off + 4..wg_off + 8)?.try_into().unwrap());
-                        let wg_z = u32::from_ne_bytes(arg_data.span(wg_off + 8..wg_off + 12)?.try_into().unwrap());
+                        let wg_x = read_u32_ne(arg_data, wg_off)?;
+                        let wg_y = read_u32_ne(arg_data, wg_off + 4)?;
+                        let wg_z = read_u32_ne(arg_data, wg_off + 8)?;
                         unsafe {
                             if let Some(layout) = pipeline_layout {
                                 logical_device.device.cmd_push_constants(
@@ -1645,8 +1645,7 @@ pub(super) fn submit_with_scope(
         }
 
         if let Err(e) = unsafe { logical_device.device.end_command_buffer(cmd) } {
-            let mut sc = scope.sc.lock_unpoisoned();
-            sc.free_cmd_buffers.push(cmd);
+            scope.sc.lock_unpoisoned().free_cmd_buffers.push(cmd);
             return Err(anyhow::anyhow!("Failed to end command buffer: {e:?}"));
         }
 
@@ -2156,9 +2155,9 @@ pub(super) fn submit_graph_with_scope(
                         let base = i * stride;
                         let layout_bytes = patched_args.span(base..base + push_size)?;
                         let wg_off = base + push_size;
-                        let wg_x = u32::from_ne_bytes(arg_data.span(wg_off..wg_off + 4)?.try_into().unwrap());
-                        let wg_y = u32::from_ne_bytes(arg_data.span(wg_off + 4..wg_off + 8)?.try_into().unwrap());
-                        let wg_z = u32::from_ne_bytes(arg_data.span(wg_off + 8..wg_off + 12)?.try_into().unwrap());
+                        let wg_x = read_u32_ne(arg_data, wg_off)?;
+                        let wg_y = read_u32_ne(arg_data, wg_off + 4)?;
+                        let wg_z = read_u32_ne(arg_data, wg_off + 8)?;
                         unsafe {
                             if let Some(layout) = pipeline_layout {
                                 logical_device.device.cmd_push_constants(
@@ -2652,7 +2651,7 @@ pub(super) fn submit_graph_with_scope(
                             logical_device,
                             cmd,
                             &sync_data,
-                            frame_table_row.expect("frame-table prologue row"),
+                            frame_table_row.context("frame-table prologue row")?,
                             route_device,
                         )?;
                     } else {
@@ -2819,8 +2818,7 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
     max_completed_value: u64,
 ) {
     let (device, _ctx_pool, ctx_keys, gfx_keys): (DeviceHandle, vk::CommandPool, Vec<u64>, Vec<u64>) = {
-        let contexts = view.contexts.read_unpoisoned();
-        let Some(sc_arc) = contexts.get(&ctx) else { return };
+        let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else { return };
         let sc = sc_arc.lock_unpoisoned();
         if sc.timeline_cmd_buffers.is_empty() && sc.graphics_timeline_cmd_buffers.is_empty() {
             return;
@@ -2840,8 +2838,7 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
         (sc.device, sc.command_pool, ctx_keys, gfx_keys)
     };
     let (ctx_cbs, gfx_cbs): (Vec<vk::CommandBuffer>, Vec<vk::CommandBuffer>) = {
-        let contexts = view.contexts.read_unpoisoned();
-        let sc_arc = contexts.get(&ctx).expect("context");
+        let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else { return };
         let mut sc = sc_arc.lock_unpoisoned();
         let mut ctx_cbs = Vec::new();
         let mut gfx_cbs = Vec::new();
