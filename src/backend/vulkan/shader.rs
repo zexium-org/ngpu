@@ -103,7 +103,12 @@ fn cached_stage_module(
 }
 
 /// コンパイル済みモジュールを対応スロットへ格納する。
-fn store_stage_module(shader: &mut ShaderState, stage: crate::slang::SlangStage, module: vk::ShaderModule, remap_fp: u64) {
+fn store_stage_module(
+    shader: &mut ShaderState,
+    stage: crate::slang::SlangStage,
+    module: vk::ShaderModule,
+    remap_fp: u64,
+) {
     use crate::slang::SlangStage as S;
     if remap_fp != 0 {
         shader.remapped_modules.insert((stage as u32, remap_fp), module);

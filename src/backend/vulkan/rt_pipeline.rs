@@ -94,12 +94,14 @@ fn shader_groups() -> [vk::RayTracingShaderGroupCreateInfoKHR<'static>; 3] {
 /// raygen / miss / hit の 3 グループハンドルを SBT メモリへ `region` 間隔で書き込む。
 ///
 /// `handles` は 3 グループ分（`handle_size * 3` バイト）の連続列。
-fn write_sbt(ld: &LogicalDevice, sbt_memory: vk::DeviceMemory, sbt_size: u64, region: u64, handles: &[u8]) -> Result<()> {
+fn write_sbt(
+    ld: &LogicalDevice,
+    sbt_memory: vk::DeviceMemory,
+    sbt_size: u64,
+    region: u64,
+    handles: &[u8],
+) -> Result<()> {
     let handle_size = ld.rt_shader_group_handle_size as usize;
-    // SAFETY: `sbt_memory` は HOST_VISIBLE かつ `sbt_size` バイト以上で確保済み・未マップ。
-    // `bytes` は `map_memory` が返した `sbt_size` バイトの排他的領域を指し、`unmap_memory` までの
-    // 関数内でのみ生存する。以降の書き込みは `span_mut` の境界検査を通る。エラー経路でも
-    // マップは残るが、メモリ自体が後続の destroy で解放されるため参照は残らない。
     unsafe {
         let ptr = ld
             .device

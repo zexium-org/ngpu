@@ -71,7 +71,13 @@ fn write_accel_descriptor(ld: &LogicalDevice, as_handle: vk::AccelerationStructu
 }
 
 /// 作成記述子から AS 種別・ジオメトリ・最大プリミティブ数を導出する。
-fn create_geometry(desc: &GpuAccelCreate) -> (vk::AccelerationStructureTypeKHR, vk::AccelerationStructureGeometryKHR<'static>, u32) {
+fn create_geometry(
+    desc: &GpuAccelCreate,
+) -> (
+    vk::AccelerationStructureTypeKHR,
+    vk::AccelerationStructureGeometryKHR<'static>,
+    u32,
+) {
     match *desc {
         GpuAccelCreate::BlasTriangles {
             max_triangles,
@@ -334,10 +340,7 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
 }
 
 /// TLAS インスタンス配列を GPU 配置バイト列へ直列化する。
-fn pack_tlas_instances(
-    c: &BuildCtx<'_>,
-    instances: &[AccelInstanceRecord],
-) -> Result<Vec<u8>> {
+fn pack_tlas_instances(c: &BuildCtx<'_>, instances: &[AccelInstanceRecord]) -> Result<Vec<u8>> {
     let cull_disable = u8::try_from(vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw())?;
     let mut packed = Vec::with_capacity(instances.len() * 64);
     for inst in instances {

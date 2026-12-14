@@ -126,9 +126,15 @@ fn register_bindless(
             .register_texture(handle, as_storage);
         if let Some(descriptor_set) = ld.bindless_descriptor_set {
             let (binding, descriptor_type) = if as_storage {
-                (types::bindless_bindings::STORAGE_IMAGES, vk::DescriptorType::STORAGE_IMAGE)
+                (
+                    types::bindless_bindings::STORAGE_IMAGES,
+                    vk::DescriptorType::STORAGE_IMAGE,
+                )
             } else {
-                (types::bindless_bindings::SAMPLED_IMAGES, vk::DescriptorType::SAMPLED_IMAGE)
+                (
+                    types::bindless_bindings::SAMPLED_IMAGES,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                )
             };
             write_bindless_image(ld, descriptor_set, view, index, (binding, descriptor_type, layout));
         }
@@ -185,12 +191,8 @@ pub(super) fn create(
     let is_storage_image = matches!(access, TextureKind::Direct | TextureKind::DirectInterpolated);
     let is_dual_access = matches!(access, TextureKind::DirectInterpolated);
 
-    let (bindless_index, sampled_bindless_index) = register_bindless(
-        logical_device,
-        handle,
-        view,
-        (is_storage_image, is_dual_access),
-    );
+    let (bindless_index, sampled_bindless_index) =
+        register_bindless(logical_device, handle, view, (is_storage_image, is_dual_access));
 
     let initial_layout = if is_storage_image {
         transition_image_layout(
@@ -263,11 +265,9 @@ fn create_staging_with_data(
     let alloc_info = vk::MemoryAllocateInfo::default()
         .allocation_size(reqs.size)
         .memory_type_index(memory_type);
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("Failed to allocate staging memory")?;
+    let memory =
+        unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("Failed to allocate staging memory")?;
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("Failed to bind staging memory")?;
-    // SAFETY: `memory` は HOST_VISIBLE かつ直前に確保した `size` バイト以上の領域で、
-    // 未マップ。`ptr` は unmap までの間のみ有効で、`data` と非重複な新規確保領域のため
-    // `copy_nonoverlapping` の前提（有効・非重複・`data.len()` 以上）を満たす。
     unsafe {
         let ptr = ld
             .map_memory2(memory, 0, size)
@@ -430,8 +430,7 @@ pub(super) fn write_region(
         let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_buffers);
         ld.synchronized_queue_submit(&[submit_info], vk::Fence::null())
             .context("Failed to submit command buffer")?;
-        ld.synchronized_queue_wait_idle()
-            .context("Failed to wait for queue")?;
+        ld.synchronized_queue_wait_idle().context("Failed to wait for queue")?;
         ld.recycle_device_cmd_buffer(cmd_buffer);
         ld.device.destroy_buffer(staging_buffer, None);
         ld.device.free_memory(staging_memory, None);

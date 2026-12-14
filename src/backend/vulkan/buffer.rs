@@ -138,9 +138,15 @@ fn write_bindless_buffer(
         .offset(0)
         .range(descriptor_range(ld, is_storage, logical_size));
     let (binding, descriptor_type) = if is_storage {
-        (types::bindless_bindings::STORAGE_BUFFERS, vk::DescriptorType::STORAGE_BUFFER)
+        (
+            types::bindless_bindings::STORAGE_BUFFERS,
+            vk::DescriptorType::STORAGE_BUFFER,
+        )
     } else {
-        (types::bindless_bindings::UNIFORM_BUFFERS, vk::DescriptorType::UNIFORM_BUFFER)
+        (
+            types::bindless_bindings::UNIFORM_BUFFERS,
+            vk::DescriptorType::UNIFORM_BUFFER,
+        )
     };
     let write = vk::WriteDescriptorSet::default()
         .dst_set(descriptor_set)

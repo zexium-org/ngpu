@@ -351,7 +351,6 @@ where
 {
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
-    // Field copies only: the read guard drops at the end of this statement, before `record_commands_fn` runs.
     let &RenderTargetState {
         device_handle: owner,
         width,
