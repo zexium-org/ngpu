@@ -1183,7 +1183,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle>;
-    fn write_texture(&mut self, texture: TextureHandle, data: &[u8], width: u32, height: u32) -> Result<()>;
     /// Write pixel data to a subregion of the texture.
     /// The data must match width*height*bpp for the texture's format.
     fn write_texture_region(

@@ -264,7 +264,7 @@ impl Output {
 
     /// Window output; `queue` must be the queue that submits its frames.
     pub fn window(device: &Device, queue: &Queue, window: &Window) -> anyhow::Result<Self> {
-        let surface = Surface::new(device, queue, window, SurfaceConfig::default())?;
+        let surface = Surface::new(device, queue, window, &SurfaceConfig::default())?;
         let target = Self::target_for(device, surface.format()?, surface.size()?, None)?;
         Ok(Self {
             sink: Sink::Window(surface),

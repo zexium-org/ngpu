@@ -712,10 +712,6 @@ impl GpuBackend for MetalBackend {
         texture::create(&mut self.state, device, width, height, format, access, flags)
     }
 
-    fn write_texture(&mut self, texture: TextureHandle, data: &[u8], width: u32, height: u32) -> Result<()> {
-        texture::write(&mut self.state, texture, data, width, height)
-    }
-
     fn write_texture_region(
         &mut self,
         texture: TextureHandle,

@@ -643,31 +643,6 @@ pub(super) fn record_staged_texture_upload(
     Ok(())
 }
 
-/// Write data to a texture (synchronous: submits immediately and waits).
-pub(super) fn write(
-    state: &mut Dx12State,
-    texture_handle: TextureHandle,
-    data: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<()> {
-    let staged = {
-        let mut pool = super::staging::TextureStagingPool::new();
-        stage_texture_upload_full(
-            &state.devices,
-            &state.textures.read_unpoisoned().entries,
-            &mut pool,
-            texture_handle,
-            data,
-            width,
-            height,
-        )?
-    };
-    execute_staged_uploads_sync(state, vec![staged])?;
-    tracing::debug!("Wrote {}x{} texture (sync upload)", width, height);
-    Ok(())
-}
-
 /// Write data to a subregion of a texture (synchronous).
 #[allow(dead_code)]
 pub(super) fn write_region(

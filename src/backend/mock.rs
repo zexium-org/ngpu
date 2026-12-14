@@ -1310,31 +1310,6 @@ impl GpuBackend for MockBackend {
         Ok(handle)
     }
 
-    fn write_texture(&mut self, texture: TextureHandle, data: &[u8], width: u32, height: u32) -> Result<()> {
-        let tex = self
-            .textures
-            .get_mut(&texture)
-            .ok_or_else(|| anyhow::anyhow!("Invalid texture handle"))?;
-
-        if tex.width != width || tex.height != height {
-            anyhow::bail!(
-                "Texture dimensions mismatch: expected {}x{}, got {}x{}",
-                tex.width,
-                tex.height,
-                width,
-                height
-            );
-        }
-
-        let expected_size = (width * height * tex.format.bytes_per_pixel()) as usize;
-        if data.len() != expected_size {
-            anyhow::bail!("Data size mismatch: expected {}, got {}", expected_size, data.len());
-        }
-
-        tex.data.copy_from_slice(data);
-        Ok(())
-    }
-
     fn write_texture_region(
         &mut self,
         texture: TextureHandle,

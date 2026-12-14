@@ -1036,10 +1036,6 @@ impl GpuBackend for Dx12Backend {
         texture::create(&mut self.state, device_handle, width, height, format, access, flags)
     }
 
-    fn write_texture(&mut self, texture_handle: TextureHandle, data: &[u8], width: u32, height: u32) -> Result<()> {
-        texture::write(&mut self.state, texture_handle, data, width, height)
-    }
-
     fn write_texture_region(
         &mut self,
         texture_handle: TextureHandle,

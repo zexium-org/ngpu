@@ -233,55 +233,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Write data to a texture (synchronous: staging buffer + blit, then wait).
-pub(super) fn write(
-    state: &mut MetalState,
-    texture_handle: TextureHandle,
-    data: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<()> {
-    let device_handle = state
-        .textures
-        .get(&texture_handle)
-        .context("Invalid texture handle")?
-        .device_handle;
-    let texture = state.textures.get(&texture_handle).context("Invalid texture handle")?;
-    let bytes_per_pixel = texture.format.bytes_per_pixel();
-    let expected = (width as usize) * (height as usize) * (bytes_per_pixel as usize);
-    anyhow::ensure!(
-        data.len() == expected,
-        "WriteTexture: expected {} bytes for {}x{}, got {}",
-        expected,
-        width,
-        height,
-        data.len()
-    );
-    anyhow::ensure!(
-        width == texture.width && height == texture.height,
-        "WriteTexture: dimension mismatch"
-    );
-
-    submit_texture_upload_sync(
-        state,
-        device_handle,
-        GpuCommand::WriteTexture {
-            texture: texture_handle,
-            data: Arc::from(data),
-            width,
-            height,
-        },
-    )?;
-
-    tracing::debug!(
-        "Wrote {}x{} texture data ({} bytes, sync blit upload)",
-        width,
-        height,
-        data.len()
-    );
-    Ok(())
-}
-
 /// Write data to a subregion of a texture (synchronous: staging buffer + blit, then wait).
 #[allow(dead_code)]
 pub(super) fn write_region(

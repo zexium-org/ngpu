@@ -1119,18 +1119,6 @@ impl GpuBackend for VulkanBackend {
         )
     }
 
-    fn write_texture(&mut self, texture_handle: TextureHandle, data: &[u8], width: u32, height: u32) -> Result<()> {
-        texture::write(
-            &self.state.instance,
-            &self.state.devices,
-            &self.state.textures,
-            texture_handle,
-            data,
-            width,
-            height,
-        )
-    }
-
     fn write_texture_region(
         &mut self,
         texture_handle: TextureHandle,

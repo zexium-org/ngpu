@@ -81,7 +81,7 @@ pub const LAUNCH_WORD_BASE: usize = 3;
 /// Launch words a dispatch can carry after the three frame-table routing words.
 pub const MAX_LAUNCH_WORDS: usize = 16 - LAUNCH_WORD_BASE;
 
-/// `(user words, launch words)` of a [`pack_bind_words`] encoding.
+/// `(user words, launch words)` of a user words padded to [`MAX_USER_SLOTS`] followed by launch words.
 ///
 /// When launch words are present the user slice is padded to [`MAX_USER_SLOTS`].
 pub const fn split_bind_words(words: &[u32]) -> (&[u32], &[u32]) {
@@ -95,7 +95,7 @@ pub const fn split_bind_words(words: &[u32]) -> (&[u32], &[u32]) {
 /// Fill push layout for frame-table routing: indices live in the staging/table;
 /// `_reserved[0]` carries the dispatch base offset within the row.
 ///
-/// `user` is a [`pack_bind_words`] encoding; its launch words land after routing.
+/// `user` follows the [`split_bind_words`] layout; its launch words land after routing.
 #[inline]
 pub fn fill_frame_table_dispatch(layout: &mut PushLayout, dispatch_base: u32, user: &[u32]) {
     if let Some(word) = layout
@@ -492,7 +492,9 @@ mod tests {
         assert_eq!(DISPATCH_BATCH_STRIDE, 108);
 
         let mut layout = PushLayout::default();
-        let words = pack_bind_words(&[11, 12], &[21, 22]);
+        let mut words = vec![0u32; MAX_USER_SLOTS];
+        words[..2].copy_from_slice(&[11, 12]);
+        words.extend([21, 22]);
         fill_frame_table_dispatch(&mut layout, 7, &words);
         set_frame_table_slots(&mut layout, 8, 9);
         assert_eq!(&layout.user[..2], &[11, 12]);

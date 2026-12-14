@@ -9,7 +9,7 @@ use crate::runtime::Runtime;
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use std::sync::Arc;
-#[cfg(any(test, all(feature = "metal", target_os = "macos")))]
+#[cfg(all(feature = "metal", target_os = "macos"))]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 

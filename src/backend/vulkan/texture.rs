@@ -250,27 +250,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Write data covering the whole texture.
-pub(super) fn write(
-    instance: &ash::Instance,
-    devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
-    textures: &SharedTextureTable,
-    texture_handle: TextureHandle,
-    data: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<()> {
-    let (tex_width, tex_height) = {
-        let guard = textures.read_unpoisoned();
-        let texture = guard.entries.get(&texture_handle).context("Invalid texture handle")?;
-        (texture.width, texture.height)
-    };
-    if (tex_width, tex_height) != (width, height) {
-        anyhow::bail!("Texture dimensions mismatch: expected {tex_width}x{tex_height}, got {width}x{height}");
-    }
-    write_region(instance, devices, textures, texture_handle, 0, 0, width, height, data)
-}
-
 /// Write data to a subregion of a texture.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn write_region(

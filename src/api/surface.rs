@@ -21,7 +21,7 @@ impl Surface {
     ///
     /// # Errors
     /// バックエンドがサーフェスを作れない場合。
-    pub fn new<W>(device: &Device, queue: &Queue, window: &W, config: SurfaceConfig) -> Result<Self>
+    pub fn new<W>(device: &Device, queue: &Queue, window: &W, config: &SurfaceConfig) -> Result<Self>
     where
         W: HasWindowHandle + HasDisplayHandle,
     {
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn creates_resizes_and_presents_on_mock() -> Result<()> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-        let surface = Surface::new(&device, &queue, &MockWindow, SurfaceConfig::default())?;
+        let surface = Surface::new(&device, &queue, &MockWindow, &SurfaceConfig::default())?;
         assert_eq!(surface.size()?, (800, 600));
         surface.resize(640, 480)?;
         assert_eq!(surface.size()?, (640, 480));
