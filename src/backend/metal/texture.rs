@@ -214,7 +214,7 @@ pub(super) fn create(
     }
 
     state.textures.insert(
-        handle,
+        &handle,
         TextureState {
             device_handle,
             width,

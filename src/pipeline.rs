@@ -223,12 +223,13 @@ impl<'a> RenderPipelineBuilder<'a> {
             )?
         };
 
-        let mut interface = GraphicsPipelineInterface::default();
-        if let Some(link) = linked {
+        let interface = if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
             drop(backend);
-            interface = link.interface;
-        }
+            link.interface
+        } else {
+            GraphicsPipelineInterface::default()
+        };
 
         tracing::debug!("Render pipeline created");
 
@@ -447,12 +448,13 @@ impl<'a> MeshPipelineBuilder<'a> {
             self.depth_stencil.as_ref(),
             self.label,
         )?;
-        let mut interface = GraphicsPipelineInterface::default();
-        if let Some(link) = linked {
+        let interface = if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
             drop(backend);
-            interface = link.interface;
-        }
+            link.interface
+        } else {
+            GraphicsPipelineInterface::default()
+        };
         Ok(MeshPipeline {
             _device: self.device.clone(),
             backend: Arc::clone(&self.device.inner.backend),
@@ -571,6 +573,7 @@ fn looks_like_interpolated_payload(fields: &[crate::slang::graphics_link::StageI
 mod tests {
     use super::*;
     use crate::backend::mock::MockBackend;
+    use crate::types::{CompareFunction, DepthFormat};
 
     fn create_test_device() -> Runtime {
         Runtime::from_backend(Box::new(MockBackend::new())).unwrap()

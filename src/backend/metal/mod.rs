@@ -978,8 +978,8 @@ impl crate::backend::GpuBackendSubmitSession for MetalBackend {
         &self,
         _ctx: ContextHandle,
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
-    ) -> std::sync::Arc<dyn crate::backend::ContextSubmitSession> {
-        crate::backend::LockedSubmitSession::new(backend)
+    ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
+        Ok(crate::backend::LockedSubmitSession::shared(backend))
     }
 }
 

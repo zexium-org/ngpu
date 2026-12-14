@@ -417,16 +417,17 @@ pub(super) fn create_mesh(
     let color_format = format_to_vk(raster_desc.target_format);
     let mut rendering_info =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(std::slice::from_ref(&color_format));
-    let mut depth_stencil_state = vk::PipelineDepthStencilStateCreateInfo::default();
     if let Some(ds) = depth_stencil {
         rendering_info = rendering_info.depth_attachment_format(depth_format_to_vk(ds.format));
-        depth_stencil_state = vk::PipelineDepthStencilStateCreateInfo::default()
+    }
+    let depth_stencil_state = depth_stencil.map_or_else(vk::PipelineDepthStencilStateCreateInfo::default, |ds| {
+        vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(true)
             .depth_write_enable(ds.depth_write_enabled)
             .depth_compare_op(compare_to_vk(ds.depth_compare))
             .depth_bounds_test_enable(false)
-            .stencil_test_enable(false);
-    }
+            .stencil_test_enable(false)
+    });
 
     let mut robustness = vk::PipelineRobustnessCreateInfoEXT::default()
         .storage_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)

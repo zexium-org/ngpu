@@ -757,7 +757,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             legacy_frame_table: Mutex::new(None),
             submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
                 crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-            )),
+            )?),
         }),
     );
 

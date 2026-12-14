@@ -49,7 +49,7 @@ pub(super) fn prepare_present_work(
             .scratch_texture_slots
             .at(present_slot)?
             .as_ref()
-            .expect("scratch texture slot not initialized before present");
+            .context("scratch texture slot not initialized before present")?;
         (
             s.frame_sync.at(present_slot)?.copy_command_buffer,
             scratch.image,
@@ -81,7 +81,7 @@ pub(super) fn prepare_present_work(
     }))
 }
 
-pub(super) fn finish_present(state: &mut VulkanState, finish: crate::backend::PresentFinishState) -> Result<u64> {
+pub(super) fn finish_present(state: &mut VulkanState, finish: &crate::backend::PresentFinishState) -> Result<u64> {
     let surface_handle = finish.frame.surface;
     let present_slot = finish.frame.present_slot as usize;
     let ctx = finish.frame.context;

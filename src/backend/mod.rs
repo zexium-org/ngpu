@@ -459,17 +459,8 @@ impl SubmitSync {
     ///
     /// Submits that pass `Some(SubmitSync)` must not also emit the blanket acquire.
     #[cfg_attr(not(any(test, feature = "vulkan")), allow(dead_code))]
-    pub const fn use_legacy_acquire(&self) -> bool {
-        false
-    }
-
-    /// Whether `sync` selects the legacy blanket acquire path.
-    #[cfg_attr(not(any(test, feature = "vulkan")), allow(dead_code))]
     pub const fn use_legacy_acquire_from(sync: Option<&Self>) -> bool {
-        match sync {
-            None => true,
-            Some(s) => s.use_legacy_acquire(),
-        }
+        sync.is_none()
     }
 }
 
@@ -871,7 +862,7 @@ pub trait GpuBackendSubmitSession {
         &self,
         ctx: ContextHandle,
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
-    ) -> std::sync::Arc<dyn ContextSubmitSession>;
+    ) -> Result<std::sync::Arc<dyn ContextSubmitSession>>;
 }
 
 /// Per-context submit session that acquires the global backend mutex around every
@@ -882,7 +873,7 @@ pub struct LockedSubmitSession {
 
 impl LockedSubmitSession {
     /// Build a session while the global backend lock is already held (must not re-lock).
-    pub fn new(
+    pub fn shared(
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
     ) -> std::sync::Arc<dyn ContextSubmitSession> {
         std::sync::Arc::new(Self { backend })

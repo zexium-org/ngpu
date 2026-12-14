@@ -784,11 +784,8 @@ impl Runtime {
     }
 
     /// GPU progress for a live context on this device.
-    pub(crate) fn context_gpu_progress(
-        &self,
-        ctx: crate::backend::ContextHandle,
-    ) -> Option<crate::timeline::TimelineValue> {
-        Some(self.inner.backend.lock_unpoisoned().gpu_progress(ctx))
+    pub(crate) fn context_gpu_progress(&self, ctx: crate::backend::ContextHandle) -> crate::timeline::TimelineValue {
+        self.inner.backend.lock_unpoisoned().gpu_progress(ctx)
     }
 
     /// Returns `true` if the device has been permanently lost.
@@ -1135,17 +1132,19 @@ impl Runtime {
         })
     }
 
+    /// # Errors
+    /// Fails when the backend is not `MockBackend`.
     #[doc(hidden)]
-    pub fn with_mock_backend<R>(&self, f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R) -> R {
+    pub fn with_mock_backend<R>(&self, f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R) -> Result<R> {
         let mut guard = self.inner.backend.lock_unpoisoned();
         let mock = guard
             .as_mut()
             .as_any_mut()
             .downcast_mut::<crate::backend::mock::MockBackend>()
-            .expect("Runtime::with_mock_backend: backend is not MockBackend");
+            .context("Runtime::with_mock_backend: backend is not MockBackend")?;
         let result = f(mock);
         drop(guard);
-        result
+        Ok(result)
     }
 }
 

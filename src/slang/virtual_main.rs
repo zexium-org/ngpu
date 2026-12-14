@@ -123,11 +123,6 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
         }
         names
     }
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Vec::new();
-    }
-
     fn type_name_for_param(param: &Param) -> Option<String> {
         match &param.kind {
             ParamKind::Resource => {
@@ -147,6 +142,11 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
             ParamKind::Broadcast => Some(param.ty.clone()),
             _ => None,
         }
+    }
+
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Vec::new();
     }
 
     let mut fragment_names: Option<Vec<Option<String>>> = None;
@@ -368,12 +368,12 @@ pub fn transform_virtual_main(source: &str) -> String {
     transform_virtual_main_with_remaps(source, None)
 }
 
+/// Per-stage map from a local resource name to its push-constant slot.
+pub type StageRemaps = HashMap<Stage, HashMap<String, u32>>;
+
 /// [`transform_virtual_main`] with per-stage local-name → pipeline-slot remaps.
 #[must_use]
-pub fn transform_virtual_main_with_remaps(
-    source: &str,
-    remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
-) -> String {
+pub fn transform_virtual_main_with_remaps(source: &str, remaps: Option<&StageRemaps>) -> String {
     let entries = find_all_entries(source);
     if entries.is_empty() {
         return source.to_string();
@@ -556,7 +556,7 @@ pub fn extract_webgpu_graphics_layout(source: &str) -> Result<WgpuComputeLayout,
 /// Returns an error if the operation fails.
 pub fn extract_webgpu_graphics_layout_with_remaps(
     source: &str,
-    remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
+    remaps: Option<&StageRemaps>,
 ) -> Result<WgpuComputeLayout, String> {
     fn resource_kind(param: &Param) -> Result<WgpuComputeResourceKind, String> {
         let ty = param.ty.trim();
@@ -834,7 +834,7 @@ pub fn transform_virtual_main_webgpu_graphics(source: &str) -> Result<String, St
 /// Returns an error if the operation fails.
 pub fn transform_virtual_main_webgpu_graphics_with_remaps(
     source: &str,
-    remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
+    remaps: Option<&StageRemaps>,
 ) -> Result<String, String> {
     fn resource_decl(param: &Param, binding: u32, name: &str) -> Result<String, String> {
         let ty = param.ty.trim();
@@ -1707,7 +1707,7 @@ pub fn effective_slang_source_for_compile(source: &str) -> Cow<'_, str> {
 #[must_use]
 pub fn effective_slang_source_for_compile_with_remaps<'a>(
     source: &'a str,
-    remaps: Option<&HashMap<Stage, HashMap<String, u32>>>,
+    remaps: Option<&StageRemaps>,
 ) -> Cow<'a, str> {
     if remaps.is_none() {
         return effective_slang_source_for_compile(source);
@@ -2235,25 +2235,14 @@ fn parse_single_param(s: &str) -> Option<Param> {
     }
 
     // Skip `uniform` / `inout` / `in` / `out` keywords.
-    let (qualifier, s) = s.strip_prefix("inout").map_or_else(
-        || {
-            if let Some(rest) = s.strip_prefix("out") {
-                ("out", rest.trim_start())
-            } else if let Some(rest) = s.strip_prefix("in") {
-                // Avoid stripping `int` / `Interpolated`.
-                if rest.starts_with(|c: char| c.is_whitespace()) {
-                    ("in", rest.trim_start())
-                } else {
-                    ("", s)
-                }
-            } else if let Some(rest) = s.strip_prefix("uniform") {
-                ("", rest.trim_start())
-            } else {
-                ("", s)
-            }
-        },
-        |rest| ("inout", rest.trim_start()),
-    );
+    let (qualifier, s) = [("inout", "inout"), ("out", "out"), ("in", "in"), ("uniform", "")]
+        .into_iter()
+        .find_map(|(keyword, qualifier)| {
+            let rest = s.strip_prefix(keyword)?;
+            // `in` needs a following space: `int` / `Interpolated` are type names.
+            (keyword != "in" || rest.starts_with(char::is_whitespace)).then(|| (qualifier, rest.trim_start()))
+        })
+        .unwrap_or(("", s));
 
     // Find the split point between type and name: the last "whitespace gap"
     // that is not inside angle brackets or parentheses.

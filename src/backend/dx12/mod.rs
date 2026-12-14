@@ -1277,9 +1277,9 @@ impl crate::backend::GpuBackendSubmitSession for Dx12Backend {
         &self,
         ctx: ContextHandle,
         _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
-    ) -> std::sync::Arc<dyn crate::backend::ContextSubmitSession> {
-        submit_session::Dx12SubmitSession::clone_from_state(&self.state, ctx)
-            .unwrap_or_else(|e| panic!("clone_context_submit_session({ctx}): {e:#}"))
+    ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
+        let session = submit_session::Dx12SubmitSession::clone_from_state(&self.state, ctx)?;
+        Ok(session)
     }
 }
 

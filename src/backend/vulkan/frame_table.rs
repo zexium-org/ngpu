@@ -74,7 +74,7 @@ pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
 /// execute time is needed. The slot indices reach shaders via push constants
 /// (`_rs1`/`_rs2`).
 pub fn init_context(
-    state: &mut VulkanState,
+    state: &VulkanState,
     instance: &ash::Instance,
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
@@ -90,20 +90,15 @@ pub fn init_context(
         release_registered_buffers(state, ld, &[selector, device_table]);
     })?;
 
-    state
-        .buffers
-        .write_unpoisoned()
-        .entries
-        .get_mut(&selector)
-        .unwrap()
-        .element_stride = Some(4);
-    state
-        .buffers
-        .write_unpoisoned()
-        .entries
-        .get_mut(&device_table)
-        .unwrap()
-        .element_stride = Some(4);
+    for handle in [selector, device_table] {
+        state
+            .buffers
+            .write_unpoisoned()
+            .entries
+            .get_mut(&handle)
+            .context("frame table buffer missing from registry")?
+            .element_stride = Some(4);
+    }
 
     let ft = SharedContextFrameTable::new(ContextFrameTable {
         selector,
@@ -129,7 +124,7 @@ pub fn init_context(
 
 /// Lazy-init the device-owned frame table used by legacy `render_to_target`.
 pub fn ensure_legacy_frame_table(
-    state: &mut VulkanState,
+    state: &VulkanState,
     instance: &ash::Instance,
     device_handle: super::DeviceHandle,
 ) -> Result<SharedContextFrameTable> {
@@ -163,14 +158,14 @@ pub fn bind_to_bindless_heap(
     };
     let selector = buffers.get(&ft.selector).context("frame table selector")?;
     let device_table = buffers.get(&ft.device_table).context("frame table device table")?;
-    write_storage_at_slot(&ld.device, descriptor_set, ft.selector_slot, selector.buffer, 4)?;
+    write_storage_at_slot(&ld.device, descriptor_set, ft.selector_slot, selector.buffer, 4);
     write_storage_at_slot(
         &ld.device,
         descriptor_set,
         ft.table_slot,
         device_table.buffer,
         (FRAME_TABLE_TABLE_U32S * 4) as u64,
-    )?;
+    );
     Ok(())
 }
 
@@ -180,7 +175,7 @@ fn write_storage_at_slot(
     bindless_slot: u32,
     buffer: vk::Buffer,
     range: u64,
-) -> Result<()> {
+) {
     let buffer_info = vk::DescriptorBufferInfo::default()
         .buffer(buffer)
         .offset(0)
@@ -194,7 +189,6 @@ fn write_storage_at_slot(
     unsafe {
         device.update_descriptor_sets(std::slice::from_ref(&write), &[]);
     }
-    Ok(())
 }
 
 /// Destroy per-context frame-table resources: staging, the selector and table
@@ -396,6 +390,7 @@ fn prologue_post_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_g
     }
 }
 
+#[derive(Clone, Copy)]
 struct TableCopyParams {
     row: u32,
     copy_u32s: usize,
@@ -639,6 +634,7 @@ pub fn record_prologue_legacy(
 }
 
 /// GPU resources used when recording a frame-table prologue into a command buffer.
+#[derive(Clone, Copy)]
 pub struct PrologueRecording<'a> {
     pub frame_table: &'a ContextFrameTable,
     pub buffers: &'a SharedBufferTable,

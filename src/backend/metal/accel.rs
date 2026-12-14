@@ -92,7 +92,7 @@ pub(super) fn create(
     write_bindless(&ld, &accel, local);
 
     state.accels.insert(
-        handle,
+        &handle,
         AccelState {
             device_handle,
             is_tlas,

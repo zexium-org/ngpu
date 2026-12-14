@@ -399,8 +399,8 @@ fn merge_named_resources(
 
     let resources: Vec<PipelineResource> = order
         .iter()
-        .map(|n| by_name.remove(n).expect("resource recorded in order"))
-        .collect();
+        .map(|n| by_name.remove(n).context("resource recorded in order"))
+        .collect::<Result<_>>()?;
 
     let mut remaps: HashMap<Stage, SlotRemap> = HashMap::new();
     for (stage, _, stage_res) in stages {
@@ -410,7 +410,7 @@ fn merge_named_resources(
                 resources
                     .iter()
                     .position(|r| r.name == res.name)
-                    .expect("merged resource present"),
+                    .context("merged resource present")?,
             );
             map.insert(res.name.clone(), slot);
         }

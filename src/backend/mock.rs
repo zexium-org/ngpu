@@ -4,10 +4,9 @@
 //! enabling unit tests to run in CI environments.
 
 use super::{
-    AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle, ContextDeferredDeletionFlush,
-    ContextDestroyHandle, ContextGpuProgress, ContextHandle, DeviceHandle, FrameToken, GpuAccelCreate, GpuBackend,
-    GpuCommand, GraphCommand, PipelineHandle, RenderCommand, RenderTargetHandle, SamplerHandle, ShaderHandle,
-    SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
+    AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle, ContextDestroyHandle, ContextHandle,
+    DeviceHandle, FrameToken, GpuAccelCreate, GpuBackend, GpuCommand, GraphCommand, PipelineHandle, RenderCommand,
+    RenderTargetHandle, SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
 };
 use crate::checked::{CheckedAt, CheckedSpan, unorm8};
 use crate::sync::MutexExt;
@@ -637,8 +636,8 @@ impl crate::backend::GpuBackendSubmitSession for MockBackend {
         &self,
         _ctx: ContextHandle,
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
-    ) -> std::sync::Arc<dyn crate::backend::ContextSubmitSession> {
-        crate::backend::LockedSubmitSession::new(backend)
+    ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
+        Ok(crate::backend::LockedSubmitSession::shared(backend))
     }
 }
 
@@ -687,7 +686,7 @@ impl GpuBackend for MockBackend {
                 timeline_next: Arc::new(std::sync::atomic::AtomicU64::new(1)),
                 submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
                     crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-                )),
+                )?),
             },
         );
         self.device_retired_floor
@@ -1601,6 +1600,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "graphics")]
     use crate::backend::GpuBackendPresentSplit;
+    use crate::types::Color;
 
     #[cfg(feature = "graphics")]
     fn mock_pending_acquire(backend: &MockBackend, surface: SurfaceHandle) -> u32 {

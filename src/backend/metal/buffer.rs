@@ -178,7 +178,7 @@ fn insert_buffer_common(
     }
 
     state.buffers.insert(
-        handle,
+        &handle,
         BufferState {
             device_handle,
             buffer,
@@ -396,7 +396,7 @@ pub(super) fn alloc_readback_buffer(
     let handle = state.next_buffer_handle;
     state.next_buffer_handle += 1;
     state.buffers.insert(
-        handle,
+        &handle,
         BufferState {
             device_handle,
             buffer,

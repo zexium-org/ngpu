@@ -6,6 +6,7 @@ use super::types::{LogicalDevice, RenderTargetState, SharedRenderTargetTable};
 use super::utils::{depth_aspect_mask, depth_format_to_vk, format_to_vk, with_image_sharing};
 use super::{DeviceHandle, PipelineHandle, RenderTargetHandle};
 use crate::backend::RenderCommand;
+use crate::checked::f32_from_u32;
 use crate::sync::RwLockExt;
 use crate::types::{Color, TargetLoad, TextureFormat};
 use anyhow::{Context, Result};
@@ -370,9 +371,9 @@ where
 
     let viewport = vk::Viewport {
         x: 0.0,
-        y: height as f32,
-        width: width as f32,
-        height: -(height as f32),
+        y: f32_from_u32(height),
+        width: f32_from_u32(width),
+        height: -f32_from_u32(height),
         min_depth: 0.0,
         max_depth: 1.0,
     };
@@ -419,6 +420,7 @@ where
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct RenderToResources<'a> {
     pub(super) devices: &'a HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     pub(super) frame_table: &'a super::types::SharedContextFrameTable,

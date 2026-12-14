@@ -767,7 +767,7 @@ fn register_surface_texture(
     };
 
     state.textures.insert(
-        handle,
+        &handle,
         TextureState {
             device_handle,
             width,

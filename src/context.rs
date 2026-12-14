@@ -166,7 +166,9 @@ impl Context {
         let (submit_session, gpu_progress, gpu_timing) = {
             let backend = device.inner.backend.lock_unpoisoned();
             (
-                backend.clone_context_submit_session(handle, Arc::clone(&device.inner.backend)),
+                backend
+                    .clone_context_submit_session(handle, Arc::clone(&device.inner.backend))
+                    .map_err(NgpuError::Backend)?,
                 backend.clone_context_gpu_progress(handle),
                 backend.clone_context_gpu_timing(handle),
             )
@@ -205,8 +207,11 @@ impl Context {
         self.inner.handle
     }
 
-    pub(crate) fn submit_session(&self) -> &dyn crate::backend::ContextSubmitSession {
-        self.inner.submit_session.as_ref().expect("submit session").as_ref()
+    pub(crate) fn submit_session(&self) -> Result<&dyn crate::backend::ContextSubmitSession, NgpuError> {
+        self.inner
+            .submit_session
+            .as_deref()
+            .ok_or_else(|| NgpuError::Backend(anyhow::anyhow!("context submit session already released")))
     }
 
     pub(crate) fn classify(&self, e: anyhow::Error) -> NgpuError {
@@ -242,7 +247,7 @@ impl Context {
         let already_complete = if ctx == self.inner.handle {
             progress >= value
         } else {
-            self.inner.device.context_gpu_progress(ctx).is_some_and(|p| p >= value)
+            self.inner.device.context_gpu_progress(ctx) >= value
         };
         let backend_mutex = &self.inner.device.inner.backend;
         if !already_complete {

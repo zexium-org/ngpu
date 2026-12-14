@@ -18,7 +18,7 @@ exclude = [".github/", "AGENTS.md"]
 
 [dependencies]
 ash = { version = "0.38", optional = true }
-libloading = "0.9"
+libloading = "0.8"
 anyhow = "1.0"
 thiserror = "2.0.18"
 

@@ -98,7 +98,7 @@ impl Queue {
         lower_compute_bindings(&mut commands)?;
         let value = self
             .context
-            .submit_session()
+            .submit_session()?
             .submit_graph(self.context.backend_handle(), &commands, None)
             .map_err(|error| self.context.classify(error))?;
         self.context.advance_high_water_timeline(value);

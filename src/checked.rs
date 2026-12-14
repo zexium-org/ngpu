@@ -84,6 +84,14 @@ pub fn f64_from_u64(value: u64) -> f64 {
     f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
 }
 
+/// Nearest `u32 → f32` without `as` casts.
+pub fn f32_from_u32(value: u32) -> f32 {
+    let [b0, b1, b2, b3] = value.to_le_bytes();
+    let low = u16::from_le_bytes([b0, b1]);
+    let high = u16::from_le_bytes([b2, b3]);
+    f32::from(high).mul_add(65_536.0, f32::from(low))
+}
+
 /// Native-endian `u32` at `offset`.
 ///
 /// # Errors

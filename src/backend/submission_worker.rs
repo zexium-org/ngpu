@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 pub trait PendingSubmit: Send {
     fn execute(self: Box<Self>) -> Result<()>;
@@ -59,7 +59,9 @@ pub struct SubmissionWorker {
 }
 
 impl SubmissionWorker {
-    pub fn new(capacity: usize) -> Self {
+    /// # Errors
+    /// Fails when the OS refuses to spawn the worker thread.
+    pub fn new(capacity: usize) -> Result<Self> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(capacity.max(1));
         let submitted_epoch = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(AtomicU64::new(0));
@@ -71,16 +73,18 @@ impl SubmissionWorker {
         let notify_worker = Arc::clone(&wait_notify);
         let thread = thread::Builder::new()
             .name("ngpu-submit".into())
-            .spawn(move || worker_loop(receiver, epoch_worker, pending_worker, err_worker, notify_worker))
-            .expect("spawn ngpu submission worker");
-        Self {
+            .spawn(move || {
+                worker_loop(&receiver, &epoch_worker, &pending_worker, &err_worker, &notify_worker);
+            })
+            .context("spawn ngpu submission worker")?;
+        Ok(Self {
             submitted_epoch,
             pending,
             latched_error,
             wait_notify,
             sender,
             thread: Mutex::new(Some(thread)),
-        }
+        })
     }
 
     /// Whether every submit enqueued so far has executed. A submit run on the calling
@@ -274,11 +278,11 @@ fn wait_for_submitted_epoch(
 }
 
 fn worker_loop(
-    receiver: std::sync::mpsc::Receiver<WorkerMessage>,
-    submitted_epoch: Arc<AtomicU64>,
-    pending: Arc<AtomicU64>,
-    latched_error: Arc<Mutex<Option<anyhow::Error>>>,
-    wait_notify: Arc<(Mutex<()>, Condvar)>,
+    receiver: &std::sync::mpsc::Receiver<WorkerMessage>,
+    submitted_epoch: &Arc<AtomicU64>,
+    pending: &Arc<AtomicU64>,
+    latched_error: &Arc<Mutex<Option<anyhow::Error>>>,
+    wait_notify: &Arc<(Mutex<()>, Condvar)>,
 ) {
     #[cfg(feature = "tracy")]
     crate::_tracy_client::set_thread_name!("ngpu-submit");
@@ -296,10 +300,10 @@ fn worker_loop(
                 let _exec = crate::tracy_zone!("ngpu.submit_worker.execute");
                 match work.execute() {
                     Ok(()) => {
-                        advance_submitted_epoch(&submitted_epoch, &wait_notify, tv);
+                        advance_submitted_epoch(submitted_epoch, wait_notify, tv);
                     }
                     Err(e) => {
-                        advance_submitted_epoch(&submitted_epoch, &wait_notify, tv);
+                        advance_submitted_epoch(submitted_epoch, wait_notify, tv);
                         let mut slot = latched_error.lock_unpoisoned();
                         if slot.is_none() {
                             if tracing::enabled!(target: "ngpu::submit", tracing::Level::WARN) {
@@ -313,7 +317,7 @@ fn worker_loop(
                             *slot = Some(e);
                             drop(slot);
                         }
-                        notify_waiters(&wait_notify);
+                        notify_waiters(wait_notify);
                     }
                 }
                 pending.fetch_sub(1, Ordering::Release);

@@ -72,7 +72,7 @@ pub(super) fn create_platform_surface(
     entry: &Entry,
     instance: &Instance,
     window: &dyn raw_window_handle::HasWindowHandle,
-    _display: &dyn raw_window_handle::HasDisplayHandle,
+    display: &dyn raw_window_handle::HasDisplayHandle,
 ) -> Result<vk::SurfaceKHR> {
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
     let window_handle = window
@@ -98,9 +98,12 @@ pub(super) fn create_platform_surface(
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
+    let _ = display;
+
     #[cfg(target_os = "linux")]
     {
-        let display_handle = _display
+        let display_handle = display
             .display_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get display handle: {e:?}"))?;
 
@@ -415,6 +418,7 @@ pub(super) fn create(
     Ok(handle)
 }
 
+#[derive(Clone, Copy)]
 enum DestroyDeviceRef<'a> {
     Owned(&'a types::LogicalDevice),
     Map(&'a HashMap<DeviceHandle, types::SharedLogicalDevice>),

@@ -214,8 +214,9 @@ impl ContextDestroyHandle for VulkanContextDestroyWork {
 pub(super) fn detach_for_destroy(state: &VulkanState, ctx: ContextHandle) -> Option<VulkanContextDestroyWork> {
     let sc_arc = state.contexts.write_unpoisoned().remove(&ctx)?;
     let sc_mutex = std::sync::Arc::try_unwrap(sc_arc)
-        .unwrap_or_else(|_| panic!("context {ctx} Arc still has extra owners at destroy"));
-    let sc = sc_mutex.into_inner().expect("context Mutex poisoned");
+        .map_err(|_| tracing::error!("context {ctx} Arc still has extra owners at destroy; leaking"))
+        .ok()?;
+    let sc = sc_mutex.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let device = sc.device;
     let ld = state.devices.get(&device)?.clone();
     Some(VulkanContextDestroyWork {
@@ -315,10 +316,11 @@ pub(super) fn destroy_device_owner(state: &VulkanState, ld: &super::types::Share
     let Some(sc_arc) = state.contexts.write_unpoisoned().remove(&owner) else {
         return;
     };
-    let sc = std::sync::Arc::try_unwrap(sc_arc)
-        .unwrap_or_else(|_| panic!("device-owner context {owner} still has extra Arc owners at device destroy"))
-        .into_inner()
-        .expect("device-owner context Mutex poisoned");
+    let Ok(sc_mutex) = std::sync::Arc::try_unwrap(sc_arc) else {
+        tracing::error!("device-owner context {owner} still has extra Arc owners at device destroy; leaking");
+        return;
+    };
+    let sc = sc_mutex.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     teardown_submission_context(owner, sc, ld, &state.buffers);
 }
 

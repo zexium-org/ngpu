@@ -48,10 +48,9 @@ use types::{
 
 use super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind, ComputePipelineHandle,
-    ContextDeferredDeletionFlush, ContextGpuProgress, ContextHandle, DeviceHandle, FrameToken, GpuBackend, GpuCommand,
-    GraphCommand, PipelineHandle, PrimitiveTopology, RayTracingPipelineHandle, RenderCommand, RenderTargetHandle,
-    SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureFlags, TextureFormat,
-    TextureHandle, TextureKind, VertexBufferLayout,
+    ContextHandle, DeviceHandle, FrameToken, GpuBackend, GpuCommand, GraphCommand, PipelineHandle, PrimitiveTopology,
+    RayTracingPipelineHandle, RenderCommand, RenderTargetHandle, SamplerHandle, ShaderHandle, SubmitSync,
+    SurfaceHandle, SwapchainImageHandle, TextureFlags, TextureFormat, TextureHandle, TextureKind, VertexBufferLayout,
 };
 use anyhow::{Context, Result};
 use ash::{khr, vk};
@@ -529,7 +528,7 @@ impl crate::backend::GpuBackendPresentSplit for VulkanBackend {
         finish: crate::backend::PresentFinishState,
         _submit_tv: crate::timeline::TimelineValue,
     ) -> Result<crate::timeline::TimelineValue> {
-        present_split::finish_present(&mut self.state, finish)
+        present_split::finish_present(&mut self.state, &finish)
     }
 }
 
@@ -903,7 +902,7 @@ impl GpuBackend for VulkanBackend {
         commands: &[RenderCommand],
     ) -> Result<()> {
         let instance = self.state.instance.clone();
-        let frame_table = frame_table::ensure_legacy_frame_table(&mut self.state, &instance, device_handle)?;
+        let frame_table = frame_table::ensure_legacy_frame_table(&self.state, &instance, device_handle)?;
         let render_resources = render_target::RenderToResources {
             devices: &self.state.devices,
             frame_table: &frame_table,
@@ -1208,7 +1207,7 @@ impl GpuBackend for VulkanBackend {
         device: DeviceHandle,
         desc: &crate::backend::GpuAccelCreate,
     ) -> Result<AccelerationStructureHandle> {
-        accel::create(&mut self.state, device, desc)
+        accel::create(&self.state, device, desc)
     }
 
     fn destroy_acceleration_structure(&mut self, accel: AccelerationStructureHandle) {
@@ -1501,9 +1500,9 @@ impl crate::backend::GpuBackendSubmitSession for VulkanBackend {
         &self,
         ctx: ContextHandle,
         _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
-    ) -> std::sync::Arc<dyn crate::backend::ContextSubmitSession> {
-        submit_session::VulkanSubmitSession::clone_from_state(&self.state, ctx)
-            .unwrap_or_else(|e| panic!("clone_context_submit_session({ctx}): {e:#}"))
+    ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
+        let session = submit_session::VulkanSubmitSession::clone_from_state(&self.state, ctx)?;
+        Ok(session)
     }
 }
 

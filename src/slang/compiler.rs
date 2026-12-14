@@ -677,13 +677,13 @@ impl SlangCompiler {
             }
         }
 
-        if optimization_level != OptimizationLevel::Default {
-            let ffi_level = match optimization_level {
-                OptimizationLevel::None => SLANG_OPTIMIZATION_LEVEL_NONE,
-                OptimizationLevel::Default => unreachable!(),
-                OptimizationLevel::High => SLANG_OPTIMIZATION_LEVEL_HIGH,
-                OptimizationLevel::Maximal => SLANG_OPTIMIZATION_LEVEL_MAXIMAL,
-            };
+        let ffi_level = match optimization_level {
+            OptimizationLevel::Default => None,
+            OptimizationLevel::None => Some(SLANG_OPTIMIZATION_LEVEL_NONE),
+            OptimizationLevel::High => Some(SLANG_OPTIMIZATION_LEVEL_HIGH),
+            OptimizationLevel::Maximal => Some(SLANG_OPTIMIZATION_LEVEL_MAXIMAL),
+        };
+        if let Some(ffi_level) = ffi_level {
             unsafe { (self.library.set_optimization_level)(request, ffi_level) };
             tracing::info!("Slang optimization level set to {:?}", optimization_level);
         }
@@ -800,7 +800,7 @@ impl SlangCompiler {
 
         {
             let t2 = std::time::Instant::now();
-            let mut disk = self
+            let disk = self
                 .shader_disk_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -940,7 +940,7 @@ impl SlangCompiler {
             anyhow::bail!("Slang reflection: failed to get layout for `{type_name}`");
         }
 
-        self.extract_struct_layout_uniform(layout_ptr, type_name)
+        Ok(self.extract_struct_layout_uniform(layout_ptr, type_name))
     }
 
     /// Query the per-element byte stride for a bindless slot's element type.
@@ -960,11 +960,10 @@ impl SlangCompiler {
         // with Uniform returns the cbuffer-padded whole-struct size (e.g. 16 for a
         // single-float struct), which does not match the buffer's element_stride set
         // at allocation time.
-        if matches!(category, Some(ResourceCategory::Broadcast)) {
-            return self.reflect_struct_storage_stride(request, type_name, SlangParameterCategory::Uniform);
-        }
-
         let layout_cat = match category {
+            Some(ResourceCategory::Broadcast) => {
+                return self.reflect_struct_storage_stride(request, type_name, SlangParameterCategory::Uniform);
+            }
             Some(ResourceCategory::StorageImage) => SlangParameterCategory::UnorderedAccess,
             Some(
                 ResourceCategory::Scattered
@@ -973,7 +972,6 @@ impl SlangCompiler {
                 | ResourceCategory::Accel,
             )
             | None => SlangParameterCategory::ShaderResource,
-            Some(ResourceCategory::Broadcast) => unreachable!("handled above"),
         };
 
         // Default Slang type layout is uniform/cbuffer. Nested `Interlocked<T>`
@@ -1205,7 +1203,7 @@ impl SlangCompiler {
         &self,
         type_layout: *mut SlangReflectionTypeLayout,
         struct_name: &str,
-    ) -> Result<StructLayout> {
+    ) -> StructLayout {
         let cat = SlangParameterCategory::Uniform as i32;
         let size = unsafe { (self.library.reflection_type_layout_get_size)(type_layout, cat) };
         let alignment = unsafe { (self.library.reflection_type_layout_get_alignment)(type_layout, cat) };
@@ -1259,12 +1257,12 @@ impl SlangCompiler {
             });
         }
 
-        Ok(StructLayout {
+        StructLayout {
             name: struct_name.to_string(),
             size,
             alignment,
             fields,
-        })
+        }
     }
 
     /// Extract reflection data from a compiled request.
@@ -1316,7 +1314,7 @@ impl SlangCompiler {
 
             // Check if this is a ParameterBlock
             if type_kind == SlangTypeKind::ParameterBlock as i32 {
-                let block_layout = self.extract_parameter_block_layout(param, type_layout, &name)?;
+                let block_layout = self.extract_parameter_block_layout(param, type_layout, &name);
                 parameter_blocks.push(block_layout);
             }
         }
@@ -1658,7 +1656,7 @@ impl SlangCompiler {
         param: *mut SlangReflectionParameter,
         type_layout: *mut SlangReflectionTypeLayout,
         name: &str,
-    ) -> Result<ParameterBlockLayout> {
+    ) -> ParameterBlockLayout {
         // Get size, alignment, and fields from the element type
         // Note: Slang returns slot counts, not byte sizes. Each slot = 8 bytes.
         const SLOT_SIZE_BYTES: usize = 8;
@@ -1692,7 +1690,7 @@ impl SlangCompiler {
                     SlangParameterCategory::MetalArgumentBufferElement as i32,
                 )
             };
-            let fields = self.extract_struct_fields(element_type_layout)?;
+            let fields = self.extract_struct_fields(element_type_layout);
             // Convert slots to bytes
             let size = size_slots * SLOT_SIZE_BYTES;
             (size, alignment, fields)
@@ -1711,18 +1709,18 @@ impl SlangCompiler {
             SLOT_SIZE_BYTES // Default to 8-byte alignment
         };
 
-        Ok(ParameterBlockLayout {
+        ParameterBlockLayout {
             name: name.to_string(),
             binding_slot,
             binding_space,
             size,
             alignment: alignment_bytes,
             fields,
-        })
+        }
     }
 
     /// Extract field layouts from a struct type (used for `ParameterBlock` element types).
-    fn extract_struct_fields(&self, type_layout: *mut SlangReflectionTypeLayout) -> Result<Vec<FieldLayout>> {
+    fn extract_struct_fields(&self, type_layout: *mut SlangReflectionTypeLayout) -> Vec<FieldLayout> {
         let mut fields = Vec::new();
 
         let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
@@ -1812,7 +1810,7 @@ impl SlangCompiler {
             });
         }
 
-        Ok(fields)
+        fields
     }
 
     /// Determine the resource kind from a type layout.

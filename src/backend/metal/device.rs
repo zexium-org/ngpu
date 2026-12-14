@@ -217,7 +217,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         queue_lock: Arc::new(Mutex::new(())),
         submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
             crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-        )),
+        )?),
         residency: super::residency::DeviceResidency::connect(handle, &state.buffers, &state.textures, &state.accels),
     });
 

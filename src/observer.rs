@@ -417,22 +417,24 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     }
 
     /// Insert `value` under `key`, emitting [`TableEvent::Inserted`] or [`TableEvent::Replaced`].
-    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+    pub(crate) fn insert(&mut self, key: &K, value: V) -> Option<V> {
         let old = self.inner.insert(key.clone(), value);
-        let new_ref = self.inner.get(&key).expect("just inserted");
+        let Some(new_ref) = self.inner.get(key) else {
+            return old;
+        };
         let new_scope = (self.scope_of)(new_ref);
         match &old {
             Some(old_val) => {
                 let old_scope = (self.scope_of)(old_val);
                 if old_scope == new_scope {
-                    self.emit_for_scope(&new_scope, &FnEmit::Replaced(&key, old_val, new_ref));
+                    self.emit_for_scope(&new_scope, &FnEmit::Replaced(key, old_val, new_ref));
                 } else {
-                    self.emit_for_scope(&old_scope, &FnEmit::Removed(&key, old_val));
-                    self.emit_for_scope(&new_scope, &FnEmit::Inserted(&key, new_ref));
+                    self.emit_for_scope(&old_scope, &FnEmit::Removed(key, old_val));
+                    self.emit_for_scope(&new_scope, &FnEmit::Inserted(key, new_ref));
                 }
             }
             None => {
-                self.emit_for_scope(&new_scope, &FnEmit::Inserted(&key, new_ref));
+                self.emit_for_scope(&new_scope, &FnEmit::Inserted(key, new_ref));
             }
         }
         old
@@ -446,7 +448,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
             return false;
         };
         let next = f(current);
-        let _ = self.insert(key.clone(), next);
+        let _ = self.insert(key, next);
         true
     }
 
@@ -506,7 +508,7 @@ impl<T: Eq + Hash + Copy> RefCountedSet<T> {
     /// Add one reference to `item`. Returns `true` iff `item` was newly added to `as_slice()`.
     pub(crate) fn insert(&mut self, item: T) -> bool {
         if let Some((count, _)) = self.index.get_mut(&item) {
-            *count = count.checked_add(1).expect("RefCountedSet reference count overflow");
+            *count = count.saturating_add(1);
             return false;
         }
         let dense_idx = self.dense.len();
@@ -651,21 +653,21 @@ mod tests {
         };
 
         table.insert(
-            10,
+            &10,
             Entry {
                 device: 1,
                 backing: 0x100,
             },
         );
         table.insert(
-            20,
+            &20,
             Entry {
                 device: 2,
                 backing: 0x200,
             },
         );
         table.insert(
-            21,
+            &21,
             Entry {
                 device: 2,
                 backing: 0x201,
@@ -765,7 +767,7 @@ mod tests {
             .connect_weak(&dirty_flag_b, |dirty, ()| dirty.store(true, Ordering::Release));
 
         buffers.insert(
-            1,
+            &1,
             Buf {
                 device: 1,
                 ptr: 0x1000,
@@ -776,7 +778,7 @@ mod tests {
         assert!(dirty_flag_b.swap(false, Ordering::AcqRel));
 
         buffers.insert(
-            2,
+            &2,
             Buf {
                 device: 1,
                 ptr: 0x1000,
@@ -791,7 +793,7 @@ mod tests {
         assert!(!ctx_a_dirty.load(Ordering::Acquire));
 
         buffers.insert(
-            3,
+            &3,
             Buf {
                 device: 1,
                 ptr: 0x9000,
@@ -802,7 +804,7 @@ mod tests {
         assert!(!ctx_a_dirty.load(Ordering::Acquire));
 
         buffers.insert(
-            4,
+            &4,
             Buf {
                 device: 2,
                 ptr: 0x2000,
