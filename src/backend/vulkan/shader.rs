@@ -113,6 +113,7 @@ pub(super) fn ensure_stage_compiled(
                 return Ok(module);
             }
         }
+        drop(shaders_read);
         fp
     };
 
@@ -128,14 +129,16 @@ pub(super) fn ensure_stage_compiled(
         let remap = shader.stage_slot_remaps.get(&stage);
         let source =
             crate::backend::shared::shader_source_with_stage_remap(&shader.slang_source, stage, remap).into_owned();
-        (
+        let snapshot = (
             source,
             shader.search_paths.clone(),
             shader.defines.clone(),
             shader.device_handle,
             shader.optimization_level,
             shader.layout_checks.clone(),
-        )
+        );
+        drop(shaders_read);
+        snapshot
     };
 
     let search_path_refs: Vec<&str> = search_paths.iter().map(std::string::String::as_str).collect();
@@ -245,6 +248,7 @@ pub(super) fn ensure_stage_compiled(
                 shader.reflection = reflection;
             }
         }
+        drop(shaders_write);
     }
 
     Ok(module)
@@ -258,15 +262,14 @@ pub(super) fn seed_compute_stage(
     bytecode: &[u8],
     reflection: crate::slang::ShaderReflection,
 ) -> Result<()> {
-    {
-        let shaders_read = shaders.read_unpoisoned();
-        let shader = shaders_read
-            .entries
-            .get(&shader_handle)
-            .context("Invalid shader handle")?;
-        if shader.compute_module.is_some() {
-            return Ok(());
-        }
+    let already_seeded = shaders
+        .read_unpoisoned()
+        .entries
+        .get(&shader_handle)
+        .map(|shader| shader.compute_module.is_some())
+        .context("Invalid shader handle")?;
+    if already_seeded {
+        return Ok(());
     }
 
     let device_handle = {
@@ -311,6 +314,7 @@ pub(super) fn seed_compute_stage(
     shader.compute_module = Some(module);
     shader.layout_checks.clear();
     merge_compute_reflection(shader, reflection);
+    drop(shaders_write);
     Ok(())
 }
 

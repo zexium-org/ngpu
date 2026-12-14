@@ -464,6 +464,7 @@ pub(super) fn write_region(
         y,
         data.len()
     );
+    drop(textures_guard);
     Ok(())
 }
 
@@ -476,14 +477,12 @@ pub(super) fn record_copy_texture_to_readback(
     src: TextureHandle,
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<()> {
-    let (image, old_layout) = {
-        let textures_guard = textures.read_unpoisoned();
-        let texture = textures_guard
-            .entries
-            .get(&src)
-            .context("CopyTextureToReadback: src texture not found")?;
-        (texture.image, texture.image_layout())
-    };
+    let (image, old_layout) = textures
+        .read_unpoisoned()
+        .entries
+        .get(&src)
+        .map(|texture| (texture.image, texture.image_layout()))
+        .context("CopyTextureToReadback: src texture not found")?;
     unsafe {
         let (src_stage, src_access) = match old_layout {
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
@@ -729,24 +728,32 @@ pub(super) fn allocate_compute_texture_staging(
     width: u32,
     height: u32,
 ) -> Result<ComputeTextureScratch> {
-    let textures_guard = textures.read_unpoisoned();
-    let texture = textures_guard
+    let (tex_width, tex_height, bytes_per_pixel, device_handle) = textures
+        .read_unpoisoned()
         .entries
         .get(&texture_handle)
+        .map(|texture| {
+            (
+                texture.width,
+                texture.height,
+                texture.format.bytes_per_pixel(),
+                texture.device_handle,
+            )
+        })
         .context("allocate_compute_texture_staging: invalid texture")?;
 
-    if x + width > texture.width || y + height > texture.height {
+    if x + width > tex_width || y + height > tex_height {
         anyhow::bail!(
             "Region out of bounds: {}x{} at ({},{}) exceeds {}x{} texture",
             width,
             height,
             x,
             y,
-            texture.width,
-            texture.height
+            tex_width,
+            tex_height
         );
     }
-    let expected_size = (width * height * texture.format.bytes_per_pixel()) as usize;
+    let expected_size = (width * height * bytes_per_pixel) as usize;
     if data.len() != expected_size {
         anyhow::bail!(
             "Data size mismatch: expected {} bytes, got {}",
@@ -755,7 +762,6 @@ pub(super) fn allocate_compute_texture_staging(
         );
     }
 
-    let device_handle = texture.device_handle;
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
     let buffer_size = data.len() as u64;
@@ -789,14 +795,12 @@ pub(super) fn copy_buffer_to_texture_flat_bytes(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>> {
-    let bpp = {
-        let textures_guard = textures.read_unpoisoned();
-        let texture = textures_guard
-            .entries
-            .get(&texture_handle)
-            .context("copy_buffer_to_texture_flat_bytes: invalid texture")?;
-        texture.format.bytes_per_pixel()
-    };
+    let bpp = textures
+        .read_unpoisoned()
+        .entries
+        .get(&texture_handle)
+        .map(|texture| texture.format.bytes_per_pixel())
+        .context("copy_buffer_to_texture_flat_bytes: invalid texture")?;
     let flat_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|h| h.checked_mul(bpp as usize))
@@ -812,22 +816,22 @@ pub(super) fn record_compute_texture_upload(
     cmd: vk::CommandBuffer,
     scratch: &ComputeTextureScratch,
 ) -> Result<()> {
-    let (device_handle, width, height, format, image, old_layout, settled_layout) = {
-        let textures_guard = textures.read_unpoisoned();
-        let texture = textures_guard
-            .entries
-            .get(&scratch.texture_handle)
-            .context("record_compute_texture_upload: invalid texture")?;
-        (
-            texture.device_handle,
-            texture.width,
-            texture.height,
-            texture.format,
-            texture.image,
-            texture.image_layout(),
-            texture.settled_shader_read_layout(),
-        )
-    };
+    let (device_handle, width, height, format, image, old_layout, settled_layout) = textures
+        .read_unpoisoned()
+        .entries
+        .get(&scratch.texture_handle)
+        .map(|texture| {
+            (
+                texture.device_handle,
+                texture.width,
+                texture.height,
+                texture.format,
+                texture.image,
+                texture.image_layout(),
+                texture.settled_shader_read_layout(),
+            )
+        })
+        .context("record_compute_texture_upload: invalid texture")?;
 
     if scratch.x + scratch.width > width || scratch.y + scratch.height > height {
         anyhow::bail!("record_compute_texture_upload: scratch region out of bounds");
@@ -952,13 +956,11 @@ pub(super) fn set_debug_name(
     handle: TextureHandle,
     name: &str,
 ) {
-    let (device_handle, image) = {
-        let textures_read = textures.read_unpoisoned();
-        let Some(ts) = textures_read.entries.get(&handle) else {
-            return;
-        };
+    let Some((device_handle, image)) = textures.read_unpoisoned().entries.get(&handle).map(|ts| {
         *ts.debug_name.lock_unpoisoned() = Some(name.to_owned());
         (ts.device_handle, ts.image)
+    }) else {
+        return;
     };
     let Some(ld) = devices.get(&device_handle) else {
         return;
