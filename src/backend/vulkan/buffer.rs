@@ -86,6 +86,116 @@ fn submit_copy(
     Ok(())
 }
 
+/// `BufferKind` と論理サイズから Vulkan 使用フラグと storage 判定を導出する。
+fn usage_for_kind(access: BufferKind, logical_size: u64, flags: BufferFlags) -> (vk::BufferUsageFlags, bool) {
+    let mut usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+    let is_storage = match access {
+        BufferKind::Scattered => {
+            usage |= vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::VERTEX_BUFFER
+                | vk::BufferUsageFlags::INDEX_BUFFER;
+            if logical_size >= 12 {
+                usage |= vk::BufferUsageFlags::INDIRECT_BUFFER;
+            }
+            true
+        }
+        BufferKind::Broadcast => {
+            usage |= vk::BufferUsageFlags::UNIFORM_BUFFER;
+            false
+        }
+    };
+    apply_accel_input_usage(&mut usage, flags);
+    (usage, is_storage)
+}
+
+/// CPU アクセスフラグと buffer 種別の組み合わせを検証する。
+fn validate_cpu_flags(flags: BufferFlags, is_storage: bool) -> Result<()> {
+    let readable = flags.contains(BufferFlags::CPU_READABLE);
+    let writable = flags.contains(BufferFlags::CPU_WRITABLE);
+    if readable && !is_storage {
+        anyhow::bail!("BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers");
+    }
+    if writable && !is_storage {
+        anyhow::bail!("BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers");
+    }
+    if writable && (readable || flags.contains(BufferFlags::GPU_ONLY)) {
+        anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE or GPU_ONLY");
+    }
+    Ok(())
+}
+
+/// bindless ディスクリプタセットへ buffer を書き込む。
+fn write_bindless_buffer(
+    ld: &types::LogicalDevice,
+    descriptor_set: vk::DescriptorSet,
+    buffer: vk::Buffer,
+    index: u32,
+    is_storage: bool,
+    logical_size: u64,
+) {
+    let info = vk::DescriptorBufferInfo::default()
+        .buffer(buffer)
+        .offset(0)
+        .range(descriptor_range(ld, is_storage, logical_size));
+    let (binding, descriptor_type) = if is_storage {
+        (types::bindless_bindings::STORAGE_BUFFERS, vk::DescriptorType::STORAGE_BUFFER)
+    } else {
+        (types::bindless_bindings::UNIFORM_BUFFERS, vk::DescriptorType::UNIFORM_BUFFER)
+    };
+    let write = vk::WriteDescriptorSet::default()
+        .dst_set(descriptor_set)
+        .dst_binding(binding)
+        .dst_array_element(index)
+        .descriptor_type(descriptor_type)
+        .buffer_info(std::slice::from_ref(&info));
+    unsafe {
+        ld.device.update_descriptor_sets(std::slice::from_ref(&write), &[]);
+    }
+}
+
+/// VkBuffer を生成し、要件に合うメモリを確保して束縛する。
+/// 失敗時は `Oversubscribed` シグナルを発行する（メモリ確保失敗のみ）。
+fn create_bound_buffer(
+    instance: &ash::Instance,
+    ld: &types::LogicalDevice,
+    allocation_size: u64,
+    usage: vk::BufferUsageFlags,
+    is_storage: bool,
+    cpu_accessible: bool,
+    accel_input: bool,
+) -> Result<(vk::Buffer, vk::DeviceMemory)> {
+    let qf = ld.concurrent_queue_families();
+    let buffer_info = with_buffer_sharing(
+        vk::BufferCreateInfo::default().size(allocation_size).usage(usage),
+        qf.as_ref(),
+    );
+    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }.context("Failed to create buffer")?;
+    let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
+
+    let desired_flags = if is_storage && !cpu_accessible {
+        vk::MemoryPropertyFlags::DEVICE_LOCAL
+    } else {
+        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
+    };
+    let memory_type = find_memory_type(
+        instance,
+        ld.physical_device,
+        mem_requirements.memory_type_bits,
+        desired_flags,
+    )
+    .context("Failed to find suitable memory type")?;
+    let memory = allocate_buffer_memory(ld, mem_requirements, memory_type, accel_input)
+        .inspect_err(|_e| {
+            crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
+                reason: crate::signal::OversubscribedReason::BufferHeap,
+                size_hint: mem_requirements.size,
+            });
+        })
+        .context("Failed to allocate buffer memory")?;
+    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("Failed to bind buffer memory")?;
+    Ok((buffer, memory))
+}
+
 /// Create a buffer with the given size and access pattern.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
@@ -102,83 +212,22 @@ pub(super) fn create(
     assert!(logical_size <= allocation_size);
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
-    let mut vk_usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
-
-    let is_storage = match access {
-        BufferKind::Scattered => {
-            vk_usage |= vk::BufferUsageFlags::STORAGE_BUFFER
-                | vk::BufferUsageFlags::VERTEX_BUFFER
-                | vk::BufferUsageFlags::INDEX_BUFFER;
-            if logical_size >= 12 {
-                vk_usage |= vk::BufferUsageFlags::INDIRECT_BUFFER;
-            }
-            true
-        }
-        BufferKind::Broadcast => {
-            vk_usage |= vk::BufferUsageFlags::UNIFORM_BUFFER;
-            false
-        }
-    };
-    apply_accel_input_usage(&mut vk_usage, flags);
-
+    let (vk_usage, is_storage) = usage_for_kind(access, logical_size, flags);
     let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
     let cpu_writable = flags.contains(BufferFlags::CPU_WRITABLE);
-    if cpu_readable && !is_storage {
-        anyhow::bail!("BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers");
-    }
-    if cpu_writable && !is_storage {
-        anyhow::bail!("BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers");
-    }
-    if cpu_writable && (cpu_readable || flags.contains(BufferFlags::GPU_ONLY)) {
-        anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE or GPU_ONLY");
-    }
+    validate_cpu_flags(flags, is_storage)?;
 
     let bindless_descriptor_set = logical_device.bindless_descriptor_set;
 
-    let qf = logical_device.concurrent_queue_families();
-    let buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default().size(allocation_size).usage(vk_usage),
-        qf.as_ref(),
-    );
-
-    let buffer =
-        unsafe { logical_device.device.create_buffer(&buffer_info, None) }.context("Failed to create buffer")?;
-
-    let mem_requirements = unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
-
-    let desired_flags = if is_storage {
-        if cpu_readable || cpu_writable {
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-        } else {
-            vk::MemoryPropertyFlags::DEVICE_LOCAL
-        }
-    } else {
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-    };
-
-    let memory_type = find_memory_type(
+    let (buffer, memory) = create_bound_buffer(
         instance,
-        logical_device.physical_device,
-        mem_requirements.memory_type_bits,
-        desired_flags,
-    )
-    .context("Failed to find suitable memory type")?;
-
-    let memory = allocate_buffer_memory(
         logical_device,
-        mem_requirements,
-        memory_type,
+        allocation_size,
+        vk_usage,
+        is_storage,
+        cpu_readable || cpu_writable,
         flags.contains(BufferFlags::ACCEL_INPUT),
-    )
-    .inspect_err(|_e| {
-        crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
-            reason: crate::signal::OversubscribedReason::BufferHeap,
-            size_hint: mem_requirements.size,
-        });
-    })
-    .context("Failed to allocate buffer memory")?;
-
-    unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }.context("Failed to bind buffer memory")?;
+    )?;
 
     let (staging_buffer, staging_memory) = (None, None);
 
@@ -208,36 +257,7 @@ pub(super) fn create(
             .register_buffer(handle, is_storage);
 
         if let Some(descriptor_set) = bindless_descriptor_set {
-            let buffer_info = vk::DescriptorBufferInfo::default()
-                .buffer(buffer)
-                .offset(0)
-                .range(descriptor_range(logical_device, is_storage, logical_size));
-
-            let binding = if is_storage {
-                types::bindless_bindings::STORAGE_BUFFERS
-            } else {
-                types::bindless_bindings::UNIFORM_BUFFERS
-            };
-
-            let descriptor_type = if is_storage {
-                vk::DescriptorType::STORAGE_BUFFER
-            } else {
-                vk::DescriptorType::UNIFORM_BUFFER
-            };
-
-            let write = vk::WriteDescriptorSet::default()
-                .dst_set(descriptor_set)
-                .dst_binding(binding)
-                .dst_array_element(index)
-                .descriptor_type(descriptor_type)
-                .buffer_info(std::slice::from_ref(&buffer_info));
-
-            unsafe {
-                logical_device
-                    .device
-                    .update_descriptor_sets(std::slice::from_ref(&write), &[]);
-            }
-
+            write_bindless_buffer(logical_device, descriptor_set, buffer, index, is_storage, logical_size);
             tracing::trace!(
                 "Registered buffer {} at bindless index {} (storage={})",
                 handle,

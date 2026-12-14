@@ -51,6 +51,82 @@ fn create_sbt_buffer(
     Ok((buffer, memory, addr))
 }
 
+fn pipeline_stages(
+    rgen: vk::ShaderModule,
+    rmiss: vk::ShaderModule,
+    rchit: vk::ShaderModule,
+) -> [vk::PipelineShaderStageCreateInfo<'static>; 3] {
+    let stage = |stage: vk::ShaderStageFlags, module: vk::ShaderModule| {
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(stage)
+            .module(module)
+            .name(c"main")
+    };
+    [
+        stage(vk::ShaderStageFlags::RAYGEN_KHR, rgen),
+        stage(vk::ShaderStageFlags::MISS_KHR, rmiss),
+        stage(vk::ShaderStageFlags::CLOSEST_HIT_KHR, rchit),
+    ]
+}
+
+/// グループ 0 = raygen、1 = miss、2 = triangles hit group（`pipeline_stages` の添字に対応）。
+fn shader_groups() -> [vk::RayTracingShaderGroupCreateInfoKHR<'static>; 3] {
+    let general = |shader: u32| {
+        vk::RayTracingShaderGroupCreateInfoKHR::default()
+            .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
+            .general_shader(shader)
+            .closest_hit_shader(vk::SHADER_UNUSED_KHR)
+            .any_hit_shader(vk::SHADER_UNUSED_KHR)
+            .intersection_shader(vk::SHADER_UNUSED_KHR)
+    };
+    [
+        general(0),
+        general(1),
+        vk::RayTracingShaderGroupCreateInfoKHR::default()
+            .ty(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP)
+            .general_shader(vk::SHADER_UNUSED_KHR)
+            .closest_hit_shader(2)
+            .any_hit_shader(vk::SHADER_UNUSED_KHR)
+            .intersection_shader(vk::SHADER_UNUSED_KHR),
+    ]
+}
+
+/// raygen / miss / hit の 3 グループハンドルを SBT メモリへ `region` 間隔で書き込む。
+///
+/// `handles` は 3 グループ分（`handle_size * 3` バイト）の連続列。
+fn write_sbt(ld: &LogicalDevice, sbt_memory: vk::DeviceMemory, sbt_size: u64, region: u64, handles: &[u8]) -> Result<()> {
+    let handle_size = ld.rt_shader_group_handle_size as usize;
+    // SAFETY: `sbt_memory` は HOST_VISIBLE かつ `sbt_size` バイト以上で確保済み・未マップ。
+    // `bytes` は `map_memory` が返した `sbt_size` バイトの排他的領域を指し、`unmap_memory` までの
+    // 関数内でのみ生存する。以降の書き込みは `span_mut` の境界検査を通る。エラー経路でも
+    // マップは残るが、メモリ自体が後続の destroy で解放されるため参照は残らない。
+    unsafe {
+        let ptr = ld
+            .device
+            .map_memory(sbt_memory, 0, sbt_size, vk::MemoryMapFlags::empty())
+            .context("map RT SBT")?;
+        let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), usize::try_from(sbt_size)?);
+        bytes.fill(0);
+        for group in 0..3usize {
+            let dst = usize::try_from(region)? * group;
+            bytes
+                .span_mut(dst..dst + handle_size)?
+                .copy_from_slice(handles.span(handle_size * group..handle_size * (group + 1))?);
+        }
+        ld.device.unmap_memory(sbt_memory);
+    }
+    Ok(())
+}
+
+/// SBT 先頭アドレスから raygen / miss / hit の各リージョンを導出する。
+fn sbt_regions(base: u64, region: u64) -> [vk::StridedDeviceAddressRegionKHR; 3] {
+    [0, 1, 2].map(|group| vk::StridedDeviceAddressRegionKHR {
+        device_address: base + region * group,
+        stride: region,
+        size: region,
+    })
+}
+
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     instance: &ash::Instance,
@@ -72,40 +148,8 @@ pub(super) fn create(
         .bindless_pipeline_layout
         .context("Bindless pipeline layout required")?;
 
-    let stages = [
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::RAYGEN_KHR)
-            .module(rgen)
-            .name(c"main"),
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::MISS_KHR)
-            .module(rmiss)
-            .name(c"main"),
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::CLOSEST_HIT_KHR)
-            .module(rchit)
-            .name(c"main"),
-    ];
-    let groups = [
-        vk::RayTracingShaderGroupCreateInfoKHR::default()
-            .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
-            .general_shader(0)
-            .closest_hit_shader(vk::SHADER_UNUSED_KHR)
-            .any_hit_shader(vk::SHADER_UNUSED_KHR)
-            .intersection_shader(vk::SHADER_UNUSED_KHR),
-        vk::RayTracingShaderGroupCreateInfoKHR::default()
-            .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
-            .general_shader(1)
-            .closest_hit_shader(vk::SHADER_UNUSED_KHR)
-            .any_hit_shader(vk::SHADER_UNUSED_KHR)
-            .intersection_shader(vk::SHADER_UNUSED_KHR),
-        vk::RayTracingShaderGroupCreateInfoKHR::default()
-            .ty(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP)
-            .general_shader(vk::SHADER_UNUSED_KHR)
-            .closest_hit_shader(2)
-            .any_hit_shader(vk::SHADER_UNUSED_KHR)
-            .intersection_shader(vk::SHADER_UNUSED_KHR),
-    ];
+    let stages = pipeline_stages(rgen, rmiss, rchit);
+    let groups = shader_groups();
 
     let create_info = vk::RayTracingPipelineCreateInfoKHR::default()
         .stages(&stages)
@@ -136,42 +180,8 @@ pub(super) fn create(
     let sbt_size = region * 3;
     let (sbt_buffer, sbt_memory, sbt_addr) = create_sbt_buffer(instance, logical_device, sbt_size)?;
 
-    unsafe {
-        let ptr = logical_device
-            .device
-            .map_memory(sbt_memory, 0, sbt_size, vk::MemoryMapFlags::empty())
-            .context("map RT SBT")?;
-        let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), usize::try_from(sbt_size)?);
-        bytes.fill(0);
-        bytes
-            .span_mut(..handle_size)?
-            .copy_from_slice(handles.span(..handle_size)?);
-        let miss_off = usize::try_from(region)?;
-        bytes
-            .span_mut(miss_off..miss_off + handle_size)?
-            .copy_from_slice(handles.span(handle_size..handle_size * 2)?);
-        let hit_off = usize::try_from(region * 2)?;
-        bytes
-            .span_mut(hit_off..hit_off + handle_size)?
-            .copy_from_slice(handles.span(handle_size * 2..)?);
-        logical_device.device.unmap_memory(sbt_memory);
-    }
-
-    let raygen = vk::StridedDeviceAddressRegionKHR {
-        device_address: sbt_addr,
-        stride: region,
-        size: region,
-    };
-    let miss = vk::StridedDeviceAddressRegionKHR {
-        device_address: sbt_addr + region,
-        stride: region,
-        size: region,
-    };
-    let hit = vk::StridedDeviceAddressRegionKHR {
-        device_address: sbt_addr + region * 2,
-        stride: region,
-        size: region,
-    };
+    write_sbt(logical_device, sbt_memory, sbt_size, region, &handles)?;
+    let [raygen, miss, hit] = sbt_regions(sbt_addr, region);
     let callable = vk::StridedDeviceAddressRegionKHR::default();
 
     let handle = rt_pipelines.write_unpoisoned().alloc_handle();

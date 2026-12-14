@@ -10,6 +10,88 @@ use super::{BufferHandle, PipelineHandle, RenderCommand};
 use anyhow::Context;
 use ash::vk;
 
+/// コマンド記録に必要な読み取り専用コンテキスト。
+struct Recorder<'a> {
+    cmd: vk::CommandBuffer,
+    ld: &'a types::LogicalDevice,
+    pipelines: &'a std::collections::HashMap<PipelineHandle, types::PipelineState>,
+    buffers: &'a std::collections::HashMap<BufferHandle, types::BufferState>,
+    frame_table_slots: (u32, u32),
+}
+
+impl Recorder<'_> {
+    fn bind_pipeline(&self, handle: PipelineHandle) {
+        let Some(pipeline) = self.pipelines.get(&handle) else {
+            return;
+        };
+        unsafe {
+            self.ld
+                .device
+                .cmd_bind_pipeline(self.cmd, vk::PipelineBindPoint::GRAPHICS, pipeline.pipeline);
+            if let Some(bindless_set) = self.ld.bindless_descriptor_set {
+                self.ld.device.cmd_bind_descriptor_sets(
+                    self.cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.layout,
+                    0,
+                    std::slice::from_ref(&bindless_set),
+                    &[],
+                );
+            }
+        }
+    }
+
+    fn set_vertex_buffer(&self, slot: u32, buffer: BufferHandle, offset: u64) {
+        let Some(buf_state) = self.buffers.get(&buffer) else {
+            return;
+        };
+        unsafe {
+            self.ld.device.cmd_bind_vertex_buffers(
+                self.cmd,
+                slot,
+                std::slice::from_ref(&buf_state.buffer),
+                std::slice::from_ref(&offset),
+            );
+        }
+    }
+
+    fn set_index_buffer(&self, buffer: BufferHandle, offset: u64, format: crate::types::IndexFormat) {
+        let Some(buf_state) = self.buffers.get(&buffer) else {
+            return;
+        };
+        unsafe {
+            self.ld
+                .device
+                .cmd_bind_index_buffer(self.cmd, buf_state.buffer, offset, index_format_to_vk(format));
+        }
+    }
+
+    fn push_frame_table(&self, pipeline: &types::PipelineState, frame_table_base: u32, user: &[u32]) {
+        let mut layout = PushLayout::default();
+        shared::fill_frame_table_dispatch(&mut layout, frame_table_base, user);
+        shared::set_frame_table_slots(&mut layout, self.frame_table_slots.0, self.frame_table_slots.1);
+        unsafe {
+            self.ld.device.cmd_push_constants(
+                self.cmd,
+                pipeline.layout,
+                vk::ShaderStageFlags::ALL,
+                0,
+                layout.as_bytes(),
+            );
+        }
+    }
+
+    fn dispatch_mesh(&self, x: u32, y: u32, z: u32) -> anyhow::Result<()> {
+        let mesh = self
+            .ld
+            .mesh_ext
+            .as_ref()
+            .context("DispatchMesh: VK_EXT_mesh_shader was not enabled")?;
+        unsafe { mesh.cmd_draw_mesh_tasks(self.cmd, x, y, z) };
+        Ok(())
+    }
+}
+
 /// Record render commands into a command buffer.
 /// This is shared between `render_to_target` and `surface_render` to avoid duplication.
 pub(super) fn record(
@@ -21,44 +103,22 @@ pub(super) fn record(
     current_pipeline: &mut Option<PipelineHandle>,
     frame_table_slots: (u32, u32),
 ) -> anyhow::Result<()> {
+    let rec = Recorder {
+        cmd,
+        ld: logical_device,
+        pipelines,
+        buffers,
+        frame_table_slots,
+    };
+    let device = &logical_device.device;
     for command in commands {
         match command {
             RenderCommand::ClearDepth(_) => {}
-            RenderCommand::SetPipeline(pipeline_handle) | RenderCommand::SetMeshPipeline(pipeline_handle) => {
-                *current_pipeline = Some(*pipeline_handle);
-                if let Some(pipeline) = pipelines.get(pipeline_handle) {
-                    unsafe {
-                        logical_device.device.cmd_bind_pipeline(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            pipeline.pipeline,
-                        );
-
-                        if let Some(bindless_set) = logical_device.bindless_descriptor_set {
-                            logical_device.device.cmd_bind_descriptor_sets(
-                                cmd,
-                                vk::PipelineBindPoint::GRAPHICS,
-                                pipeline.layout,
-                                0,
-                                std::slice::from_ref(&bindless_set),
-                                &[],
-                            );
-                        }
-                    }
-                }
+            RenderCommand::SetPipeline(handle) | RenderCommand::SetMeshPipeline(handle) => {
+                *current_pipeline = Some(*handle);
+                rec.bind_pipeline(*handle);
             }
-            RenderCommand::SetVertexBuffer { slot, buffer, offset } => {
-                if let Some(buf_state) = buffers.get(buffer) {
-                    unsafe {
-                        logical_device.device.cmd_bind_vertex_buffers(
-                            cmd,
-                            *slot,
-                            std::slice::from_ref(&buf_state.buffer),
-                            std::slice::from_ref(offset),
-                        );
-                    }
-                }
-            }
+            RenderCommand::SetVertexBuffer { slot, buffer, offset } => rec.set_vertex_buffer(*slot, *buffer, *offset),
             RenderCommand::BindResources { .. } => {
                 anyhow::bail!(
                     "RenderCommand::BindResources must be lowered before Vulkan record; \
@@ -67,22 +127,11 @@ pub(super) fn record(
             }
             RenderCommand::BindResourcesRaw {
                 indices: _raw_indices,
-                user: raw_user,
+                user,
                 frame_table_base,
             } => {
                 if let Some(pipeline) = current_pipeline.and_then(|p| pipelines.get(&p)) {
-                    let mut layout = PushLayout::default();
-                    shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
-                    shared::set_frame_table_slots(&mut layout, frame_table_slots.0, frame_table_slots.1);
-                    unsafe {
-                        logical_device.device.cmd_push_constants(
-                            cmd,
-                            pipeline.layout,
-                            vk::ShaderStageFlags::ALL,
-                            0,
-                            layout.as_bytes(),
-                        );
-                    }
+                    rec.push_frame_table(pipeline, *frame_table_base, user);
                 }
             }
             RenderCommand::BindResourcesTyped { handles: typed_handles } => {
@@ -98,27 +147,14 @@ pub(super) fn record(
                      use frame_table::lower_render_pass_commands or prepare_render_commands"
                 );
             }
-            RenderCommand::SetIndexBuffer { buffer, offset, format } => {
-                if let Some(buf_state) = buffers.get(buffer) {
-                    unsafe {
-                        logical_device.device.cmd_bind_index_buffer(
-                            cmd,
-                            buf_state.buffer,
-                            *offset,
-                            index_format_to_vk(*format),
-                        );
-                    }
-                }
-            }
+            RenderCommand::SetIndexBuffer { buffer, offset, format } => rec.set_index_buffer(*buffer, *offset, *format),
             RenderCommand::Draw {
                 vertex_count,
                 instance_count,
                 first_vertex,
                 first_instance,
             } => unsafe {
-                logical_device
-                    .device
-                    .cmd_draw(cmd, *vertex_count, *instance_count, *first_vertex, *first_instance);
+                device.cmd_draw(cmd, *vertex_count, *instance_count, *first_vertex, *first_instance);
             },
             RenderCommand::DrawIndexed {
                 index_count,
@@ -127,7 +163,7 @@ pub(super) fn record(
                 base_vertex,
                 first_instance,
             } => unsafe {
-                logical_device.device.cmd_draw_indexed(
+                device.cmd_draw_indexed(
                     cmd,
                     *index_count,
                     *instance_count,
@@ -136,13 +172,7 @@ pub(super) fn record(
                     *first_instance,
                 );
             },
-            RenderCommand::DispatchMesh { x, y, z } => {
-                let mesh = logical_device
-                    .mesh_ext
-                    .as_ref()
-                    .context("DispatchMesh: VK_EXT_mesh_shader was not enabled")?;
-                unsafe { mesh.cmd_draw_mesh_tasks(cmd, *x, *y, *z) };
-            }
+            RenderCommand::DispatchMesh { x, y, z } => rec.dispatch_mesh(*x, *y, *z)?,
         }
     }
     Ok(())

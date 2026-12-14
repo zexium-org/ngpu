@@ -74,6 +74,102 @@ pub(super) fn destroy(
     }
 }
 
+/// キャッシュ済みモジュールを返す。`remap_fp != 0` はスロット再マップ版、0 は通常ステージ版。
+///
+/// 通常ステージ版で未対応ステージは `Err`、キャッシュ無しは `Ok(None)`。
+fn cached_stage_module(
+    shader: &ShaderState,
+    stage: crate::slang::SlangStage,
+    remap_fp: u64,
+) -> Result<Option<vk::ShaderModule>> {
+    use crate::slang::SlangStage as S;
+    if remap_fp != 0 {
+        return Ok(shader.remapped_modules.get(&(stage as u32, remap_fp)).copied());
+    }
+    Ok(match stage {
+        S::Vertex => shader.vertex_module,
+        S::Fragment => shader.fragment_module,
+        S::Compute => shader.compute_module,
+        S::RayGeneration
+        | S::Intersection
+        | S::AnyHit
+        | S::ClosestHit
+        | S::Miss
+        | S::Callable
+        | S::Mesh
+        | S::Amplification => shader.extra_modules.get(&stage).copied(),
+        other => anyhow::bail!("Unsupported shader stage: {other:?}"),
+    })
+}
+
+/// コンパイル済みモジュールを対応スロットへ格納する。
+fn store_stage_module(shader: &mut ShaderState, stage: crate::slang::SlangStage, module: vk::ShaderModule, remap_fp: u64) {
+    use crate::slang::SlangStage as S;
+    if remap_fp != 0 {
+        shader.remapped_modules.insert((stage as u32, remap_fp), module);
+        return;
+    }
+    match stage {
+        S::Vertex => shader.vertex_module = Some(module),
+        S::Fragment => shader.fragment_module = Some(module),
+        S::Compute => shader.compute_module = Some(module),
+        S::RayGeneration
+        | S::Intersection
+        | S::AnyHit
+        | S::ClosestHit
+        | S::Miss
+        | S::Callable
+        | S::Mesh
+        | S::Amplification => {
+            shader.extra_modules.insert(stage, module);
+        }
+        _ => {}
+    }
+}
+
+/// 新規リフレクションを既存へ加算マージする（既存が無ければ置換）。
+fn merge_reflection(shader: &mut ShaderState, new: crate::slang::ShaderReflection) {
+    let Some(existing) = shader.reflection.as_mut() else {
+        shader.reflection = Some(new);
+        return;
+    };
+    for pb in &new.parameter_blocks {
+        if !existing.parameter_blocks.iter().any(|p| p.name == pb.name) {
+            existing.parameter_blocks.push(pb.clone());
+        }
+    }
+    if existing.push_constant_categories.is_empty() {
+        existing.push_constant_categories = new.push_constant_categories;
+    }
+    if existing.binding_element_strides.is_empty() {
+        existing.binding_element_strides = new.binding_element_strides;
+    }
+    for iface in new.stage_interfaces {
+        if !existing
+            .stage_interfaces
+            .iter()
+            .any(|s| s.entry_name == iface.entry_name && s.stage == iface.stage)
+        {
+            existing.stage_interfaces.push(iface);
+        }
+    }
+}
+
+/// `NGPU_DUMP_SHADERS` 指定時のみ SPIR-V をファイルへ書き出す（失敗は無視）。
+fn dump_spirv_if_requested(entry_point_name: &str, shader_handle: ShaderHandle, spirv: &[u32]) {
+    use std::io::Write;
+    let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") else {
+        return;
+    };
+    let dir = std::path::Path::new(&dump_dir);
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join(format!("{entry_point_name}_h{shader_handle}_vulkan.spv"));
+    if let Ok(mut file) = std::fs::File::create(&path) {
+        let _ = file.write_all(bytemuck::cast_slice(spirv));
+        tracing::info!("Dumped SPIR-V bytecode to {}", path.display());
+    }
+}
+
 /// Compile a shader for a specific stage on demand.
 pub(super) fn ensure_stage_compiled(
     slang_compiler: &crate::slang::SlangCompiler,
@@ -90,28 +186,8 @@ pub(super) fn ensure_stage_compiled(
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
         let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
-        if fp != 0 {
-            if let Some(module) = shader.remapped_modules.get(&(stage as u32, fp)).copied() {
-                return Ok(module);
-            }
-        } else {
-            let cached_module = match stage {
-                crate::slang::SlangStage::Vertex => shader.vertex_module,
-                crate::slang::SlangStage::Fragment => shader.fragment_module,
-                crate::slang::SlangStage::Compute => shader.compute_module,
-                crate::slang::SlangStage::RayGeneration
-                | crate::slang::SlangStage::Intersection
-                | crate::slang::SlangStage::AnyHit
-                | crate::slang::SlangStage::ClosestHit
-                | crate::slang::SlangStage::Miss
-                | crate::slang::SlangStage::Callable
-                | crate::slang::SlangStage::Mesh
-                | crate::slang::SlangStage::Amplification => shader.extra_modules.get(&stage).copied(),
-                other => anyhow::bail!("Unsupported shader stage: {other:?}"),
-            };
-            if let Some(module) = cached_module {
-                return Ok(module);
-            }
+        if let Some(module) = cached_stage_module(shader, stage, fp)? {
+            return Ok(module);
         }
         drop(shaders_read);
         fp
@@ -170,7 +246,7 @@ pub(super) fn ensure_stage_compiled(
         if r.push_constant_categories.is_empty() {
             r.push_constant_categories = crate::slang::virtual_main::extract_push_constant_categories(&slang_source);
         }
-        Some(r)
+        r
     };
 
     let logical_device = devices.get(&device_handle).context("Shader's device no longer valid")?;
@@ -182,72 +258,18 @@ pub(super) fn ensure_stage_compiled(
 
     tracing::debug!("Compiled {} ({} SPIR-V words)", entry_point_name, spirv_u32.len());
 
-    if let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") {
-        use std::io::Write;
-        let dir = std::path::Path::new(&dump_dir);
-        let _ = std::fs::create_dir_all(dir);
-        let path = dir.join(format!("{entry_point_name}_h{shader_handle}_vulkan.spv"));
-        if let Ok(mut file) = std::fs::File::create(&path) {
-            let spirv_bytes: &[u8] = bytemuck::cast_slice(spirv_u32);
-            let _ = file.write_all(spirv_bytes);
-            tracing::info!("Dumped SPIR-V bytecode to {}", path.display());
-        }
-    }
+    dump_spirv_if_requested(entry_point_name, shader_handle, spirv_u32);
 
     {
         let mut shaders_write = shaders.write_unpoisoned();
         let shader = shaders_write.entries.require_mut(&shader_handle)?;
-        if remap_fp != 0 {
-            shader.remapped_modules.insert((stage as u32, remap_fp), module);
-        } else {
-            match stage {
-                crate::slang::SlangStage::Vertex => shader.vertex_module = Some(module),
-                crate::slang::SlangStage::Fragment => shader.fragment_module = Some(module),
-                crate::slang::SlangStage::Compute => shader.compute_module = Some(module),
-                crate::slang::SlangStage::RayGeneration
-                | crate::slang::SlangStage::Intersection
-                | crate::slang::SlangStage::AnyHit
-                | crate::slang::SlangStage::ClosestHit
-                | crate::slang::SlangStage::Miss
-                | crate::slang::SlangStage::Callable
-                | crate::slang::SlangStage::Mesh
-                | crate::slang::SlangStage::Amplification => {
-                    shader.extra_modules.insert(stage, module);
-                }
-                _ => {}
-            }
-        }
+        store_stage_module(shader, stage, module, remap_fp);
 
         if !layout_checks_snapshot.is_empty() {
             shader.layout_checks.clear();
         }
 
-        if let Some(ref new_reflection) = reflection {
-            if let Some(ref mut existing) = shader.reflection {
-                for pb in &new_reflection.parameter_blocks {
-                    if !existing.parameter_blocks.iter().any(|p| p.name == pb.name) {
-                        existing.parameter_blocks.push(pb.clone());
-                    }
-                }
-                if existing.push_constant_categories.is_empty() {
-                    existing.push_constant_categories = new_reflection.push_constant_categories.clone();
-                }
-                if existing.binding_element_strides.is_empty() {
-                    existing.binding_element_strides = new_reflection.binding_element_strides.clone();
-                }
-                for iface in &new_reflection.stage_interfaces {
-                    if !existing
-                        .stage_interfaces
-                        .iter()
-                        .any(|s| s.entry_name == iface.entry_name && s.stage == iface.stage)
-                    {
-                        existing.stage_interfaces.push(iface.clone());
-                    }
-                }
-            } else {
-                shader.reflection = reflection;
-            }
-        }
+        merge_reflection(shader, reflection);
         drop(shaders_write);
     }
 

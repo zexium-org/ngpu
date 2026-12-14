@@ -2,7 +2,7 @@
 
 use super::types::{self, AccelState, LogicalDevice, VulkanState};
 use super::{AccelerationStructureHandle, DeviceHandle};
-use crate::backend::{AccelBuildCommand, GpuAccelCreate};
+use crate::backend::{AccelBuildCommand, AccelInstanceRecord, BufferHandle, GpuAccelCreate};
 use crate::checked::sat_u32;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
@@ -70,22 +70,9 @@ fn write_accel_descriptor(ld: &LogicalDevice, as_handle: vk::AccelerationStructu
     }
 }
 
-pub(super) fn create(
-    state: &VulkanState,
-    device_handle: DeviceHandle,
-    desc: &GpuAccelCreate,
-) -> Result<AccelerationStructureHandle> {
-    let ld = state
-        .devices
-        .get(&device_handle)
-        .context("Invalid device handle")?
-        .clone();
-    let accel_khr = ld
-        .accel_khr
-        .as_ref()
-        .context("Vulkan device has no acceleration structures")?;
-
-    let (ty, geom, max_primitives) = match *desc {
+/// 作成記述子から AS 種別・ジオメトリ・最大プリミティブ数を導出する。
+fn create_geometry(desc: &GpuAccelCreate) -> (vk::AccelerationStructureTypeKHR, vk::AccelerationStructureGeometryKHR<'static>, u32) {
+    match *desc {
         GpuAccelCreate::BlasTriangles {
             max_triangles,
             max_vertices,
@@ -109,8 +96,16 @@ pub(super) fn create(
                 .geometry(vk::AccelerationStructureGeometryDataKHR { instances });
             (vk::AccelerationStructureTypeKHR::TOP_LEVEL, geom, max_instances)
         }
-    };
+    }
+}
 
+/// AS 本体と構築スクラッチに必要なサイズを問い合わせる。
+fn query_build_sizes(
+    accel_khr: &ash::khr::acceleration_structure::Device,
+    ty: vk::AccelerationStructureTypeKHR,
+    geom: vk::AccelerationStructureGeometryKHR<'_>,
+    max_primitives: u32,
+) -> vk::AccelerationStructureBuildSizesInfoKHR<'static> {
     let geoms = [geom];
     let max_prim = [max_primitives];
     let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
@@ -118,7 +113,6 @@ pub(super) fn create(
         .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
         .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
         .geometries(&geoms);
-
     let mut size_info = vk::AccelerationStructureBuildSizesInfoKHR::default();
     unsafe {
         accel_khr.get_acceleration_structure_build_sizes(
@@ -128,6 +122,26 @@ pub(super) fn create(
             &mut size_info,
         );
     }
+    size_info
+}
+
+pub(super) fn create(
+    state: &VulkanState,
+    device_handle: DeviceHandle,
+    desc: &GpuAccelCreate,
+) -> Result<AccelerationStructureHandle> {
+    let ld = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?
+        .clone();
+    let accel_khr = ld
+        .accel_khr
+        .as_ref()
+        .context("Vulkan device has no acceleration structures")?;
+
+    let (ty, geom, max_primitives) = create_geometry(desc);
+    let size_info = query_build_sizes(accel_khr, ty, geom, max_primitives);
 
     let as_size = size_info.acceleration_structure_size.max(256);
     let scratch_size = size_info.build_scratch_size.max(256);
@@ -153,21 +167,16 @@ pub(super) fn create(
     let as_handle = unsafe { accel_khr.create_acceleration_structure(&create_info, None) }
         .context("vkCreateAccelerationStructureKHR")?;
 
-    let handle = {
-        let mut table = state.accels.write_unpoisoned();
-        table.alloc_handle()
-    };
-    let bindless_index = if ty == vk::AccelerationStructureTypeKHR::TOP_LEVEL {
+    let handle = state.accels.write_unpoisoned().alloc_handle();
+    let bindless_index = (ty == vk::AccelerationStructureTypeKHR::TOP_LEVEL).then(|| {
         let index = ld
             .descriptors
             .lock_unpoisoned()
             .resource_registry
             .register_accel(handle);
         write_accel_descriptor(&ld, as_handle, index);
-        Some(index)
-    } else {
-        None
-    };
+        index
+    });
 
     let device_address = {
         let info = vk::AccelerationStructureDeviceAddressInfoKHR::default().acceleration_structure(as_handle);
@@ -251,6 +260,140 @@ pub(super) fn queue_uploads(
     }
 }
 
+/// `record_build` が共有する読み取りロック済みテーブルと記録先。
+struct BuildCtx<'a> {
+    ld: &'a LogicalDevice,
+    accel_khr: &'a ash::khr::acceleration_structure::Device,
+    cmd: vk::CommandBuffer,
+    buffers: &'a types::BufferTable,
+    accels: &'a types::AccelTable,
+}
+
+/// `AccelBuildCommand::BlasTriangles` のフィールド束。
+struct BlasInput<'a> {
+    dest: &'a AccelerationStructureHandle,
+    vertex_buffer: &'a BufferHandle,
+    vertex_offset: &'a u64,
+    vertex_count: &'a u32,
+    vertex_stride: &'a u32,
+    index_buffer: &'a Option<BufferHandle>,
+    index_offset: &'a u64,
+    index_count: &'a u32,
+}
+
+fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> {
+    let BlasInput {
+        dest,
+        vertex_buffer,
+        vertex_offset,
+        vertex_count,
+        vertex_stride,
+        index_buffer,
+        index_offset,
+        index_count,
+    } = *input;
+    let dest_as = c.accels.entries.get(dest).context("invalid BLAS handle")?;
+    anyhow::ensure!(
+        dest_as.kind == vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
+        "build_blas destination is not a BLAS"
+    );
+    let vb = c.buffers.entries.get(vertex_buffer).context("invalid vertex buffer")?;
+    let vaddr = buffer_device_address(&c.ld.device, vb.buffer) + vertex_offset;
+    let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+        .vertex_format(vk::Format::R32G32B32_SFLOAT)
+        .vertex_data(vk::DeviceOrHostAddressConstKHR { device_address: vaddr })
+        .vertex_stride(u64::from(*vertex_stride))
+        .max_vertex(vertex_count.saturating_sub(1));
+    if let Some(ib) = index_buffer {
+        let idx = c.buffers.entries.get(ib).context("invalid index buffer")?;
+        let iaddr = buffer_device_address(&c.ld.device, idx.buffer) + index_offset;
+        triangles = triangles
+            .index_type(vk::IndexType::UINT32)
+            .index_data(vk::DeviceOrHostAddressConstKHR { device_address: iaddr });
+    } else {
+        triangles = triangles.index_type(vk::IndexType::NONE_KHR);
+    }
+    let geom = vk::AccelerationStructureGeometryKHR::default()
+        .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+        .geometry(vk::AccelerationStructureGeometryDataKHR { triangles })
+        .flags(vk::GeometryFlagsKHR::OPAQUE);
+    let primitive_count = if *index_count > 0 {
+        *index_count / 3
+    } else {
+        *vertex_count / 3
+    };
+    record_build_inner(
+        c.ld,
+        c.accel_khr,
+        c.cmd,
+        dest_as,
+        vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
+        geom,
+        primitive_count,
+    )
+}
+
+/// TLAS インスタンス配列を GPU 配置バイト列へ直列化する。
+fn pack_tlas_instances(
+    c: &BuildCtx<'_>,
+    instances: &[AccelInstanceRecord],
+) -> Result<Vec<u8>> {
+    let cull_disable = u8::try_from(vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw())?;
+    let mut packed = Vec::with_capacity(instances.len() * 64);
+    for inst in instances {
+        let blas = c.accels.entries.get(&inst.blas).context("invalid instance BLAS")?;
+        let mut transform = vk::TransformMatrixKHR { matrix: [0.0; 12] };
+        transform.matrix.copy_from_slice(&inst.transform);
+        let vk_inst = vk::AccelerationStructureInstanceKHR {
+            transform,
+            instance_custom_index_and_mask: vk::Packed24_8::new(inst.custom_index, inst.mask),
+            instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(0, cull_disable),
+            acceleration_structure_reference: vk::AccelerationStructureReferenceKHR {
+                device_handle: blas.device_address,
+            },
+        };
+        packed.extend_from_slice(&instance_bytes::instance_to_bytes(&vk_inst));
+    }
+    Ok(packed)
+}
+
+fn record_tlas(
+    c: &BuildCtx<'_>,
+    view: &super::submit_session::VulkanSubmitView<'_>,
+    dest: &AccelerationStructureHandle,
+    instances: &[AccelInstanceRecord],
+    uploads: &mut Vec<AccelUpload>,
+) -> Result<()> {
+    let dest_as = c.accels.entries.get(dest).context("invalid TLAS handle")?;
+    anyhow::ensure!(
+        dest_as.kind == vk::AccelerationStructureTypeKHR::TOP_LEVEL,
+        "build_tlas destination is not a TLAS"
+    );
+    let packed = pack_tlas_instances(c, instances)?;
+    let (inst_buf, inst_mem) = create_host_upload(view.instance, c.ld, &packed)?;
+    uploads.push((inst_buf, inst_mem));
+    let inst_addr = buffer_device_address(&c.ld.device, inst_buf);
+    let instances_data = vk::AccelerationStructureGeometryInstancesDataKHR::default()
+        .array_of_pointers(false)
+        .data(vk::DeviceOrHostAddressConstKHR {
+            device_address: inst_addr,
+        });
+    let geom = vk::AccelerationStructureGeometryKHR::default()
+        .geometry_type(vk::GeometryTypeKHR::INSTANCES)
+        .geometry(vk::AccelerationStructureGeometryDataKHR {
+            instances: instances_data,
+        });
+    record_build_inner(
+        c.ld,
+        c.accel_khr,
+        c.cmd,
+        dest_as,
+        vk::AccelerationStructureTypeKHR::TOP_LEVEL,
+        geom,
+        sat_u32(instances.len()),
+    )
+}
+
 pub(super) fn record_build(
     view: &super::submit_session::VulkanSubmitView<'_>,
     cmd: vk::CommandBuffer,
@@ -262,7 +405,13 @@ pub(super) fn record_build(
     let accel_khr = ld.accel_khr.as_ref().context("no acceleration_structure loader")?;
     let buffers = view.buffers.read_unpoisoned();
     let accels = view.accels.read_unpoisoned();
-
+    let ctx = BuildCtx {
+        ld,
+        accel_khr,
+        cmd,
+        buffers: &buffers,
+        accels: &accels,
+    };
     match build {
         AccelBuildCommand::BlasTriangles {
             dest,
@@ -273,99 +422,21 @@ pub(super) fn record_build(
             index_buffer,
             index_offset,
             index_count,
-        } => {
-            let dest_as = accels.entries.get(dest).context("invalid BLAS handle")?;
-            anyhow::ensure!(
-                dest_as.kind == vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
-                "build_blas destination is not a BLAS"
-            );
-            let vb = buffers.entries.get(vertex_buffer).context("invalid vertex buffer")?;
-            let vaddr = buffer_device_address(&ld.device, vb.buffer) + vertex_offset;
-            let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
-                .vertex_format(vk::Format::R32G32B32_SFLOAT)
-                .vertex_data(vk::DeviceOrHostAddressConstKHR { device_address: vaddr })
-                .vertex_stride(u64::from(*vertex_stride))
-                .max_vertex(vertex_count.saturating_sub(1));
-            if let Some(ib) = index_buffer {
-                let idx = buffers.entries.get(ib).context("invalid index buffer")?;
-                let iaddr = buffer_device_address(&ld.device, idx.buffer) + index_offset;
-                triangles = triangles
-                    .index_type(vk::IndexType::UINT32)
-                    .index_data(vk::DeviceOrHostAddressConstKHR { device_address: iaddr });
-            } else {
-                triangles = triangles.index_type(vk::IndexType::NONE_KHR);
-            }
-            let geom = vk::AccelerationStructureGeometryKHR::default()
-                .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-                .geometry(vk::AccelerationStructureGeometryDataKHR { triangles })
-                .flags(vk::GeometryFlagsKHR::OPAQUE);
-            let primitive_count = if *index_count > 0 {
-                *index_count / 3
-            } else {
-                *vertex_count / 3
-            };
-            record_build_inner(
-                ld,
-                accel_khr,
-                cmd,
-                dest_as,
-                vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
-                geom,
-                primitive_count,
-            )?;
-        }
-        AccelBuildCommand::Tlas { dest, instances } => {
-            let dest_as = accels.entries.get(dest).context("invalid TLAS handle")?;
-            anyhow::ensure!(
-                dest_as.kind == vk::AccelerationStructureTypeKHR::TOP_LEVEL,
-                "build_tlas destination is not a TLAS"
-            );
-            let mut vk_instances = Vec::with_capacity(instances.len());
-            for inst in instances.iter() {
-                let blas = accels.entries.get(&inst.blas).context("invalid instance BLAS")?;
-                let mut transform = vk::TransformMatrixKHR { matrix: [0.0; 12] };
-                transform.matrix.copy_from_slice(&inst.transform);
-                let cull_disable = u8::try_from(vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw())?;
-                vk_instances.push(vk::AccelerationStructureInstanceKHR {
-                    transform,
-                    instance_custom_index_and_mask: vk::Packed24_8::new(inst.custom_index, inst.mask),
-                    instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(0, cull_disable),
-                    acceleration_structure_reference: vk::AccelerationStructureReferenceKHR {
-                        device_handle: blas.device_address,
-                    },
-                });
-            }
-            let mut packed = Vec::with_capacity(vk_instances.len() * 64);
-            for inst in &vk_instances {
-                packed.extend_from_slice(&instance_bytes::instance_to_bytes(inst));
-            }
-            let (inst_buf, inst_mem) = create_host_upload(view.instance, ld, &packed)?;
-            let inst_addr = buffer_device_address(&ld.device, inst_buf);
-            let instances_data = vk::AccelerationStructureGeometryInstancesDataKHR::default()
-                .array_of_pointers(false)
-                .data(vk::DeviceOrHostAddressConstKHR {
-                    device_address: inst_addr,
-                });
-            let geom = vk::AccelerationStructureGeometryKHR::default()
-                .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-                .geometry(vk::AccelerationStructureGeometryDataKHR {
-                    instances: instances_data,
-                });
-            record_build_inner(
-                ld,
-                accel_khr,
-                cmd,
-                dest_as,
-                vk::AccelerationStructureTypeKHR::TOP_LEVEL,
-                geom,
-                sat_u32(instances.len()),
-            )?;
-            uploads.push((inst_buf, inst_mem));
-        }
+        } => record_blas_triangles(
+            &ctx,
+            &BlasInput {
+                dest,
+                vertex_buffer,
+                vertex_offset,
+                vertex_count,
+                vertex_stride,
+                index_buffer,
+                index_offset,
+                index_count,
+            },
+        ),
+        AccelBuildCommand::Tlas { dest, instances } => record_tlas(&ctx, view, dest, instances, uploads),
     }
-    drop(buffers);
-    drop(accels);
-    Ok(())
 }
 
 fn create_host_upload(

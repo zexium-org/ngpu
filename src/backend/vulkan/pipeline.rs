@@ -22,6 +22,143 @@ pub(super) struct VulkanGraphicsPipelineCreateBundle<'a> {
     pub shader_debug_name: String,
 }
 
+const DYNAMIC_STATES: [vk::DynamicState; 2] = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+
+fn shader_stage(stage: vk::ShaderStageFlags, module: vk::ShaderModule) -> vk::PipelineShaderStageCreateInfo<'static> {
+    vk::PipelineShaderStageCreateInfo::default()
+        .stage(stage)
+        .module(module)
+        .name(c"main")
+}
+
+fn robustness_info() -> vk::PipelineRobustnessCreateInfoEXT<'static> {
+    vk::PipelineRobustnessCreateInfoEXT::default()
+        .storage_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
+        .uniform_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
+        .vertex_inputs(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
+        .images(vk::PipelineRobustnessImageBehaviorEXT::ROBUST_IMAGE_ACCESS_2)
+}
+
+fn rasterization_state() -> vk::PipelineRasterizationStateCreateInfo<'static> {
+    vk::PipelineRasterizationStateCreateInfo::default()
+        .depth_clamp_enable(false)
+        .rasterizer_discard_enable(false)
+        .polygon_mode(vk::PolygonMode::FILL)
+        .line_width(1.0)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .depth_bias_enable(false)
+}
+
+fn multisample_state() -> vk::PipelineMultisampleStateCreateInfo<'static> {
+    vk::PipelineMultisampleStateCreateInfo::default()
+        .sample_shading_enable(false)
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1)
+}
+
+fn viewport_state() -> vk::PipelineViewportStateCreateInfo<'static> {
+    vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1)
+}
+
+fn opaque_blend_attachment() -> vk::PipelineColorBlendAttachmentState {
+    vk::PipelineColorBlendAttachmentState::default()
+        .color_write_mask(vk::ColorComponentFlags::RGBA)
+        .blend_enable(false)
+}
+
+/// 頂点レイアウトから binding 0 の入力記述を生成する。属性が空なら binding も空。
+fn vertex_input_descs(
+    raster_desc: &crate::backend::shared::PipelineDesc<'_>,
+) -> (
+    Vec<vk::VertexInputBindingDescription>,
+    Vec<vk::VertexInputAttributeDescription>,
+) {
+    let layout = &raster_desc.vertex_layout;
+    let bindings = if layout.attributes.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            vk::VertexInputBindingDescription::default()
+                .binding(0)
+                .stride(layout.stride)
+                .input_rate(vk::VertexInputRate::VERTEX),
+        ]
+    };
+    let attributes = layout
+        .attributes
+        .iter()
+        .map(|attr| {
+            vk::VertexInputAttributeDescription::default()
+                .binding(0)
+                .location(attr.location)
+                .format(vertex_format_to_vk(attr.format))
+                .offset(attr.offset)
+        })
+        .collect();
+    (bindings, attributes)
+}
+
+/// 単一のグラフィクスパイプラインを生成する。`what` はエラー文言用。
+fn submit_pipeline(
+    ld: &types::LogicalDevice,
+    info: &vk::GraphicsPipelineCreateInfo<'_>,
+    what: &str,
+) -> Result<vk::Pipeline> {
+    let created = unsafe {
+        ld.device
+            .create_graphics_pipelines(ld.pipeline_cache, std::slice::from_ref(info), None)
+    }
+    .map_err(|e| anyhow::anyhow!("Failed to create {what}: {:?}", e.1))?;
+    Ok(*created.at(0)?)
+}
+
+/// bindless セットレイアウトと全ステージ共通 push constant 範囲から、所有権付きレイアウトを生成する。
+/// 呼び出し側は `PipelineState::owns_layout = true` で登録し、破棄時に解放する。
+fn create_owned_bindless_layout(ld: &types::LogicalDevice) -> Result<vk::PipelineLayout> {
+    let set_layouts = [ld
+        .bindless_descriptor_set_layout
+        .context("Bindless descriptor set layout required")?];
+    let slot_range = vk::PushConstantRange {
+        stage_flags: vk::ShaderStageFlags::ALL,
+        offset: 0,
+        size: sat_u32(types::TOTAL_PUSH_BYTES),
+    };
+    let layout_info = vk::PipelineLayoutCreateInfo::default()
+        .set_layouts(&set_layouts)
+        .push_constant_ranges(std::slice::from_ref(&slot_range));
+    unsafe { ld.device.create_pipeline_layout(&layout_info, None) }.context("Failed to create bindless pipeline layout")
+}
+
+fn depth_state_for(
+    depth_stencil: Option<&crate::types::DepthStencilState>,
+) -> vk::PipelineDepthStencilStateCreateInfo<'static> {
+    depth_stencil.map_or_else(
+        || {
+            vk::PipelineDepthStencilStateCreateInfo::default()
+                .depth_test_enable(false)
+                .depth_write_enable(false)
+                .depth_compare_op(vk::CompareOp::ALWAYS)
+        },
+        |ds| {
+            vk::PipelineDepthStencilStateCreateInfo::default()
+                .depth_test_enable(ds.depth_write_enabled || ds.depth_compare != CompareFunction::Always)
+                .depth_write_enable(ds.depth_write_enabled)
+                .depth_compare_op(compare_to_vk(ds.depth_compare))
+                .depth_bounds_test_enable(false)
+                .stencil_test_enable(false)
+        },
+    )
+}
+
+fn register_pipeline(pipelines: &SharedPipelineTable, state: PipelineState) -> PipelineHandle {
+    let mut table = pipelines.write_unpoisoned();
+    let handle = table.alloc_handle();
+    table.entries.insert(handle, state);
+    handle
+}
+
 /// Create a graphics pipeline without depth testing.
 pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<PipelineHandle> {
     let VulkanGraphicsPipelineCreateBundle {
@@ -36,41 +173,12 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
 
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
-    let vs_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::VERTEX)
-        .module(vs_module)
-        .name(c"main");
+    let shader_stages = [
+        shader_stage(vk::ShaderStageFlags::VERTEX, vs_module),
+        shader_stage(vk::ShaderStageFlags::FRAGMENT, fs_module),
+    ];
 
-    let fs_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::FRAGMENT)
-        .module(fs_module)
-        .name(c"main");
-
-    let shader_stages = [vs_stage, fs_stage];
-
-    let binding_descs: Vec<vk::VertexInputBindingDescription> = if raster_desc.vertex_layout.attributes.is_empty() {
-        Vec::new()
-    } else {
-        vec![
-            vk::VertexInputBindingDescription::default()
-                .binding(0)
-                .stride(raster_desc.vertex_layout.stride)
-                .input_rate(vk::VertexInputRate::VERTEX),
-        ]
-    };
-
-    let attribute_descs: Vec<_> = raster_desc
-        .vertex_layout
-        .attributes
-        .iter()
-        .map(|attr| {
-            vk::VertexInputAttributeDescription::default()
-                .binding(0)
-                .location(attr.location)
-                .format(vertex_format_to_vk(attr.format))
-                .offset(attr.offset)
-        })
-        .collect();
+    let (binding_descs, attribute_descs) = vertex_input_descs(raster_desc);
 
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding_descs)
@@ -80,33 +188,19 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
         .topology(topology_to_vk(raster_desc.topology))
         .primitive_restart_enable(false);
 
-    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-        .viewport_count(1)
-        .scissor_count(1);
+    let viewport_state = viewport_state();
 
-    let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-        .depth_clamp_enable(false)
-        .rasterizer_discard_enable(false)
-        .polygon_mode(vk::PolygonMode::FILL)
-        .line_width(1.0)
-        .cull_mode(vk::CullModeFlags::NONE)
-        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-        .depth_bias_enable(false);
+    let rasterization = rasterization_state();
 
-    let multisampling = vk::PipelineMultisampleStateCreateInfo::default()
-        .sample_shading_enable(false)
-        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let multisampling = multisample_state();
 
-    let color_blend_attachment = vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(vk::ColorComponentFlags::RGBA)
-        .blend_enable(false);
+    let color_blend_attachment = opaque_blend_attachment();
 
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(std::slice::from_ref(&color_blend_attachment));
 
-    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-    let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
 
     let layout = logical_device
         .bindless_pipeline_layout
@@ -117,11 +211,7 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
     let mut rendering_info =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(std::slice::from_ref(&color_format));
 
-    let mut robustness = vk::PipelineRobustnessCreateInfoEXT::default()
-        .storage_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .uniform_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .vertex_inputs(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .images(vk::PipelineRobustnessImageBehaviorEXT::ROBUST_IMAGE_ACCESS_2);
+    let mut robustness = robustness_info();
 
     let pipeline_info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&shader_stages)
@@ -136,24 +226,15 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
         .push_next(&mut rendering_info)
         .push_next(&mut robustness);
 
-    let vk_pipelines = unsafe {
-        logical_device.device.create_graphics_pipelines(
-            logical_device.pipeline_cache,
-            std::slice::from_ref(&pipeline_info),
-            None,
-        )
-    }
-    .map_err(|e| anyhow::anyhow!("Failed to create pipeline: {:?}", e.1))?;
+    let pipeline = submit_pipeline(logical_device, &pipeline_info, "pipeline")?;
 
-    let handle = pipelines.write_unpoisoned().alloc_handle();
-
-    pipelines.write_unpoisoned().entries.insert(
-        handle,
+    let handle = register_pipeline(
+        pipelines,
         PipelineState {
             device_handle,
-            pipeline: *vk_pipelines.at(0)?,
+            pipeline,
             layout,
-            owns_layout,
+            owns_layout: owns_layout,
             parameter_block_layouts: Vec::new(),
             push_constant_categories: Vec::new(),
             binding_element_strides: Vec::new(),
@@ -180,41 +261,12 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
 
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
-    let vs_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::VERTEX)
-        .module(vs_module)
-        .name(c"main");
+    let shader_stages = [
+        shader_stage(vk::ShaderStageFlags::VERTEX, vs_module),
+        shader_stage(vk::ShaderStageFlags::FRAGMENT, fs_module),
+    ];
 
-    let fs_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::FRAGMENT)
-        .module(fs_module)
-        .name(c"main");
-
-    let shader_stages = [vs_stage, fs_stage];
-
-    let binding_descs: Vec<vk::VertexInputBindingDescription> = if raster_desc.vertex_layout.attributes.is_empty() {
-        Vec::new()
-    } else {
-        vec![
-            vk::VertexInputBindingDescription::default()
-                .binding(0)
-                .stride(raster_desc.vertex_layout.stride)
-                .input_rate(vk::VertexInputRate::VERTEX),
-        ]
-    };
-
-    let attribute_descs: Vec<_> = raster_desc
-        .vertex_layout
-        .attributes
-        .iter()
-        .map(|attr| {
-            vk::VertexInputAttributeDescription::default()
-                .binding(0)
-                .location(attr.location)
-                .format(vertex_format_to_vk(attr.format))
-                .offset(attr.offset)
-        })
-        .collect();
+    let (binding_descs, attribute_descs) = vertex_input_descs(raster_desc);
 
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding_descs)
@@ -224,69 +276,23 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
         .topology(topology_to_vk(raster_desc.topology))
         .primitive_restart_enable(false);
 
-    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-        .viewport_count(1)
-        .scissor_count(1);
+    let viewport_state = viewport_state();
 
-    let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-        .depth_clamp_enable(false)
-        .rasterizer_discard_enable(false)
-        .polygon_mode(vk::PolygonMode::FILL)
-        .line_width(1.0)
-        .cull_mode(vk::CullModeFlags::NONE)
-        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-        .depth_bias_enable(false);
+    let rasterization = rasterization_state();
 
-    let multisampling = vk::PipelineMultisampleStateCreateInfo::default()
-        .sample_shading_enable(false)
-        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let multisampling = multisample_state();
 
-    let depth_stencil_state = raster_desc.depth_stencil.map_or_else(
-        || {
-            vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(false)
-                .depth_write_enable(false)
-                .depth_compare_op(vk::CompareOp::ALWAYS)
-        },
-        |ds| {
-            vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(ds.depth_write_enabled || ds.depth_compare != CompareFunction::Always)
-                .depth_write_enable(ds.depth_write_enabled)
-                .depth_compare_op(compare_to_vk(ds.depth_compare))
-                .depth_bounds_test_enable(false)
-                .stencil_test_enable(false)
-        },
-    );
+    let depth_stencil_state = depth_state_for(raster_desc.depth_stencil);
 
-    let color_blend_attachment = vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(vk::ColorComponentFlags::RGBA)
-        .blend_enable(false);
+    let color_blend_attachment = opaque_blend_attachment();
 
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(std::slice::from_ref(&color_blend_attachment));
 
-    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-    let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
 
-    let bindless_set_layout = logical_device
-        .bindless_descriptor_set_layout
-        .context("Bindless descriptor set layout required")?;
-
-    let all_layouts = vec![bindless_set_layout];
-
-    let slot_range = vk::PushConstantRange {
-        stage_flags: vk::ShaderStageFlags::ALL,
-        offset: 0,
-        size: sat_u32(types::TOTAL_PUSH_BYTES),
-    };
-
-    let layout_info = vk::PipelineLayoutCreateInfo::default()
-        .set_layouts(&all_layouts)
-        .push_constant_ranges(std::slice::from_ref(&slot_range));
-
-    let layout = unsafe { logical_device.device.create_pipeline_layout(&layout_info, None) }
-        .context("Failed to create bindless pipeline layout")?;
+    let layout = create_owned_bindless_layout(logical_device)?;
     let owns_layout = true;
 
     let color_format = format_to_vk(raster_desc.target_format);
@@ -298,11 +304,7 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
         .color_attachment_formats(std::slice::from_ref(&color_format))
         .depth_attachment_format(depth_format_vk);
 
-    let mut robustness = vk::PipelineRobustnessCreateInfoEXT::default()
-        .storage_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .uniform_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .vertex_inputs(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .images(vk::PipelineRobustnessImageBehaviorEXT::ROBUST_IMAGE_ACCESS_2);
+    let mut robustness = robustness_info();
 
     let pipeline_info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&shader_stages)
@@ -318,24 +320,15 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
         .push_next(&mut rendering_info)
         .push_next(&mut robustness);
 
-    let vk_pipelines = unsafe {
-        logical_device.device.create_graphics_pipelines(
-            logical_device.pipeline_cache,
-            std::slice::from_ref(&pipeline_info),
-            None,
-        )
-    }
-    .map_err(|e| anyhow::anyhow!("Failed to create pipeline: {:?}", e.1))?;
+    let pipeline = submit_pipeline(logical_device, &pipeline_info, "pipeline")?;
 
-    let handle = pipelines.write_unpoisoned().alloc_handle();
-
-    pipelines.write_unpoisoned().entries.insert(
-        handle,
+    let handle = register_pipeline(
+        pipelines,
         PipelineState {
             device_handle,
-            pipeline: *vk_pipelines.at(0)?,
+            pipeline,
             layout,
-            owns_layout,
+            owns_layout: owns_layout,
             parameter_block_layouts: Vec::new(),
             push_constant_categories: Vec::new(),
             binding_element_strides: Vec::new(),
@@ -367,49 +360,23 @@ pub(super) fn create_mesh(
         "mesh shaders were not enabled on this Vulkan device"
     );
 
-    let mesh_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::MESH_EXT)
-        .module(mesh_module)
-        .name(c"main");
-    let fs_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::FRAGMENT)
-        .module(fs_module)
-        .name(c"main");
-    let task_stage = task_module.map(|module| {
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::TASK_EXT)
-            .module(module)
-            .name(c"main")
-    });
-    let mut shader_stages = Vec::with_capacity(3);
-    if let Some(ts) = task_stage {
-        shader_stages.push(ts);
-    }
-    shader_stages.push(mesh_stage);
-    shader_stages.push(fs_stage);
+    let shader_stages: Vec<_> = task_module
+        .map(|module| shader_stage(vk::ShaderStageFlags::TASK_EXT, module))
+        .into_iter()
+        .chain([
+            shader_stage(vk::ShaderStageFlags::MESH_EXT, mesh_module),
+            shader_stage(vk::ShaderStageFlags::FRAGMENT, fs_module),
+        ])
+        .collect();
 
-    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-        .viewport_count(1)
-        .scissor_count(1);
-    let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-        .depth_clamp_enable(false)
-        .rasterizer_discard_enable(false)
-        .polygon_mode(vk::PolygonMode::FILL)
-        .line_width(1.0)
-        .cull_mode(vk::CullModeFlags::NONE)
-        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-        .depth_bias_enable(false);
-    let multisampling = vk::PipelineMultisampleStateCreateInfo::default()
-        .sample_shading_enable(false)
-        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-    let color_blend_attachment = vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(vk::ColorComponentFlags::RGBA)
-        .blend_enable(false);
+    let viewport_state = viewport_state();
+    let rasterization = rasterization_state();
+    let multisampling = multisample_state();
+    let color_blend_attachment = opaque_blend_attachment();
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(std::slice::from_ref(&color_blend_attachment));
-    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-    let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
 
     let layout = logical_device
         .bindless_pipeline_layout
@@ -429,11 +396,7 @@ pub(super) fn create_mesh(
             .stencil_test_enable(false)
     });
 
-    let mut robustness = vk::PipelineRobustnessCreateInfoEXT::default()
-        .storage_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .uniform_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .vertex_inputs(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .images(vk::PipelineRobustnessImageBehaviorEXT::ROBUST_IMAGE_ACCESS_2);
+    let mut robustness = robustness_info();
 
     let mut pipeline_info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&shader_stages)
@@ -449,21 +412,13 @@ pub(super) fn create_mesh(
         pipeline_info = pipeline_info.depth_stencil_state(&depth_stencil_state);
     }
 
-    let vk_pipelines = unsafe {
-        logical_device.device.create_graphics_pipelines(
-            logical_device.pipeline_cache,
-            std::slice::from_ref(&pipeline_info),
-            None,
-        )
-    }
-    .map_err(|e| anyhow::anyhow!("Failed to create mesh pipeline: {:?}", e.1))?;
+    let pipeline = submit_pipeline(logical_device, &pipeline_info, "mesh pipeline")?;
 
-    let handle = pipelines.write_unpoisoned().alloc_handle();
-    pipelines.write_unpoisoned().entries.insert(
-        handle,
+    let handle = register_pipeline(
+        pipelines,
         PipelineState {
             device_handle,
-            pipeline: *vk_pipelines.at(0)?,
+            pipeline,
             layout,
             owns_layout: false,
             parameter_block_layouts: Vec::new(),

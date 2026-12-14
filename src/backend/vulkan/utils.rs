@@ -172,3 +172,26 @@ pub const fn mipmap_mode_to_vk(mode: FilterMode) -> vk::SamplerMipmapMode {
         FilterMode::Linear => vk::SamplerMipmapMode::LINEAR,
     }
 }
+
+/// 単一ミップ・単一レイヤの 2D 画像ビューを生成する。`label` はエラー文言用。
+pub(super) fn create_view_2d(
+    device: &ash::Device,
+    image: vk::Image,
+    format: vk::Format,
+    aspect_mask: vk::ImageAspectFlags,
+    label: &str,
+) -> anyhow::Result<vk::ImageView> {
+    use anyhow::Context as _;
+    let view_info = vk::ImageViewCreateInfo::default()
+        .image(image)
+        .view_type(vk::ImageViewType::TYPE_2D)
+        .format(format)
+        .subresource_range(vk::ImageSubresourceRange {
+            aspect_mask,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        });
+    unsafe { device.create_image_view(&view_info, None) }.with_context(|| format!("Failed to create {label} view"))
+}
