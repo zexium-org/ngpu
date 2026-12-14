@@ -10,7 +10,7 @@ use super::types::{
     SharedLogicalDevice, SharedPipelineTable, SharedRenderTargetTable, SharedSamplerTable, SharedShaderTable,
     SharedSubmissionContext, SharedTextureTable,
 };
-use super::{ContextHandle, DeviceHandle, GpuCommand, GraphCommand, SubmitSync};
+use super::{ContextHandle, DeviceHandle, GraphCommand, SubmitSync};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
@@ -284,25 +284,6 @@ impl Dx12SubmitSession {
 }
 
 impl crate::backend::ContextSubmitSession for Dx12SubmitSession {
-    fn separate_graphics_queue(&self) -> bool {
-        true
-    }
-
-    fn device_queue_owner(&self, _ctx: ContextHandle) -> Option<ContextHandle> {
-        self.device_owner_handle
-    }
-
-    fn submit_standalone(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GpuCommand],
-        sync: Option<&SubmitSync>,
-    ) -> Result<TimelineValue> {
-        let scope = self.scope();
-        scope.assert_ctx(ctx);
-        compute::submit_with_scope(&scope, scope.ctx, commands, sync)
-    }
-
     fn submit_graph(
         &self,
         ctx: ContextHandle,

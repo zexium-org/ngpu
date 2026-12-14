@@ -9,7 +9,7 @@ use super::types::{
     SharedContextMap, SharedLogicalDevice, SharedPipelineTable, SharedRayTracingPipelineTable, SharedRenderTargetTable,
     SharedSubmissionContext, SharedTextureTable, VulkanState,
 };
-use super::{ContextHandle, DeviceHandle, GpuCommand, GraphCommand, SubmitSync};
+use super::{ContextHandle, DeviceHandle, GraphCommand, SubmitSync};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
@@ -194,27 +194,6 @@ pub fn scope_from_state(state: &VulkanState, ctx: ContextHandle) -> Result<Vulka
 }
 
 impl crate::backend::ContextSubmitSession for VulkanSubmitSession {
-    fn separate_graphics_queue(&self) -> bool {
-        true
-    }
-
-    fn device_queue_owner(&self, _ctx: ContextHandle) -> Option<ContextHandle> {
-        self.device_owner_handle
-    }
-
-    fn submit_standalone(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GpuCommand],
-        sync: Option<&SubmitSync>,
-    ) -> Result<TimelineValue> {
-        let scope = self.dispatch_scope(ctx);
-        super::debug_utils::combine_validation(
-            self.validation_sink.as_ref(),
-            compute::submit_with_scope(&scope, scope.ctx, commands, sync),
-        )
-    }
-
     fn submit_graph(
         &self,
         ctx: ContextHandle,

@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Internal compile marker for a kernel whose dispatch boundaries are observable
 /// floating-point rounding points.
+#[cfg(any(test, all(target_os = "macos", feature = "metal")))]
 pub(crate) const PRECISE_MATH_DEFINE: &str = "_NGPU_PRECISE_MATH";
 
 /// Define carrying the device subgroup width, unless the caller already set it.

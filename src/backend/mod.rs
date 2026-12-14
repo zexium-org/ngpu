@@ -60,7 +60,7 @@ pub mod signal_fence;
 
 use crate::sync::MutexExt;
 use crate::types::{
-    BackendType, BufferFlags, BufferKind, IndexFormat, ResourceAccess, ResourceHandle, SamplerDesc, TextureFlags,
+    BackendType, BufferFlags, BufferKind, IndexFormat, ResourceHandle, SamplerDesc, TextureFlags,
     TextureFormat, TextureKind,
 };
 #[cfg(feature = "graphics")]
@@ -488,16 +488,6 @@ mod submit_sync_tests {
     }
 }
 
-/// Persistent host mapping of a GPU buffer for a host read.
-#[derive(Clone, Copy, Debug)]
-pub struct HostMapping {
-    pub ptr: *const u8,
-    pub len: u64,
-}
-
-unsafe impl Send for HostMapping {}
-unsafe impl Sync for HostMapping {}
-
 /// Resource targeted by a [`ResourceBarrier`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarrierResource {
@@ -751,12 +741,6 @@ pub enum GraphCommand {
 /// [`TimelineBlockingWait::block`] can run without holding it.
 pub trait TimelineBlockingWait: Send {
     fn block(self: Box<Self>) -> Result<()>;
-
-    /// Like [`Self::block`] but returns `Ok(false)` on timeout instead of blocking forever.
-    fn block_timeout(self: Box<Self>, _timeout_ms: u32) -> Result<bool> {
-        self.block()?;
-        Ok(true)
-    }
 }
 
 /// Context teardown detached from live lookup tables. [`Self::wait`] and [`Self::finish`]
@@ -871,22 +855,6 @@ pub trait PresentGpuWork: Send {
 /// tables so IR lowering + command recording + queue submit can run without the global
 /// backend mutex. Resource create/destroy still takes the global lock (write access).
 pub trait ContextSubmitSession: Send + Sync {
-    /// When true, compute and render partitions use separate GPU queues and must not merge.
-    fn separate_graphics_queue(&self) -> bool {
-        false
-    }
-
-    /// Synthetic context handle for device-queue producer epochs (DX12 compute style).
-    fn device_queue_owner(&self, _ctx: ContextHandle) -> Option<ContextHandle> {
-        None
-    }
-
-    fn submit_standalone(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GpuCommand],
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue>;
     fn submit_graph(
         &self,
         ctx: ContextHandle,
@@ -922,22 +890,6 @@ impl LockedSubmitSession {
 }
 
 impl ContextSubmitSession for LockedSubmitSession {
-    fn submit_standalone(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GpuCommand],
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        let mut guard = {
-            let _tz = crate::tracy_zone!("ngpu.submit_session.lock");
-            self.backend.lock_unpoisoned()
-        };
-        let _tz = crate::tracy_zone!("ngpu.submit_session.submit_standalone");
-        let tv = guard.submit_standalone(ctx, commands, sync)?;
-        drop(guard);
-        Ok(tv)
-    }
-
     fn submit_graph(
         &self,
         ctx: ContextHandle,
@@ -1101,22 +1053,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         flags: BufferFlags,
     ) -> Result<BufferHandle>;
 
-    /// Create a buffer with a reserved byte capacity (`capacity >= initial_size`).
-    /// Returns `(handle, actual_allocated_bytes)`. Default ignores `capacity` beyond `initial_size`.
-    fn create_buffer_with_capacity(
-        &mut self,
-        device: DeviceHandle,
-        initial_size: u64,
-        capacity: u64,
-        access: BufferKind,
-        element_stride: Option<u32>,
-        flags: BufferFlags,
-    ) -> Result<(BufferHandle, u64)> {
-        let _ = capacity;
-        let handle = self.create_buffer(device, initial_size, access, element_stride, flags)?;
-        Ok((handle, initial_size))
-    }
-
     fn destroy_buffer(&mut self, buffer: BufferHandle);
     fn write_buffer(&mut self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()>;
     /// Allocate a persistently mapped READBACK staging buffer for host-read staging (no bindless slot).
@@ -1125,21 +1061,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()>;
     /// Release a host-read staging buffer.
     fn free_readback_buffer(&mut self, buffer: BufferHandle);
-    /// Persistent host mapping of a staging buffer created by [`Self::alloc_readback_buffer`].
-    fn readback_mapping(&self, buffer: BufferHandle) -> Option<HostMapping> {
-        let _ = buffer;
-        None
-    }
-    /// Persistent host mapping of a buffer, if the medium is host-coherent.
-    fn host_read_mapping(&self, buffer: BufferHandle) -> Option<HostMapping> {
-        let _ = buffer;
-        None
-    }
-    /// Persistent mapping of a dedicated READBACK twin (DX12 `CPU_READABLE`), if any.
-    fn host_read_twin_mapping(&self, buffer: BufferHandle) -> Option<HostMapping> {
-        let _ = buffer;
-        None
-    }
     /// Query copy/readback layout for a 2D texture grant (uncompressed formats only in v1).
     fn query_texture_copy_footprint(
         &self,
@@ -1162,52 +1083,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         output: &mut [u8],
     ) -> Result<()>;
 
-    /// Mock-backend withdraw staging allocation counter (tests only).
-    #[doc(hidden)]
-    #[cfg(test)]
-    fn test_readback_alloc_count(&self) -> usize {
-        let _ = self;
-        0
-    }
-
-    /// Mock-backend withdraw staging free counter (tests only).
-    #[doc(hidden)]
-    #[cfg(test)]
-    fn test_readback_free_count(&self) -> usize {
-        let _ = self;
-        0
-    }
-
-    /// Mock-backend surface present counter (tests only).
-    #[doc(hidden)]
-    #[cfg(all(test, feature = "graphics"))]
-    fn test_surface_present_count(&self) -> usize {
-        let _ = self;
-        0
-    }
-
-    /// Fill buffer region with zeros. If size is 0, clears from offset to end of buffer.
-    fn clear_buffer(&mut self, device: DeviceHandle, buffer: BufferHandle, offset: u64, size: u64) -> Result<()>;
-    fn buffer_size(&self, buffer: BufferHandle) -> u64;
-
-    /// Bytes reserved for this buffer (>= [`Self::buffer_size`]). Used for oversize reservations.
-    fn buffer_capacity(&self, buffer: BufferHandle) -> u64 {
-        self.buffer_size(buffer)
-    }
-
-    /// Update logical size without changing physical storage (must be `<= buffer_capacity()`).
-    fn set_buffer_logical_size(
-        &mut self,
-        device: DeviceHandle,
-        buffer: BufferHandle,
-        new_logical_size: u64,
-    ) -> Result<()>;
-
-    /// Hint that bytes at and above `offset` may be discarded by the system (see `hint_unused_above` on the backing allocation).
-    fn hint_buffer_unused_above(&mut self, buffer: BufferHandle, offset: u64) {
-        let _ = (buffer, offset);
-    }
-
     /// Get the buffer's index in the global bindless descriptor set.
     /// Returns None if the buffer is not registered.
     fn buffer_bindless_index(&self, buffer: BufferHandle) -> Option<u32>;
@@ -1216,31 +1091,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// Returns the SRV index for use with `StructuredBuffer<T>` / `ngpu_buf_ro`.
     /// Falls back to the primary bindless index on backends with unified descriptors.
     fn buffer_bindless_srv_index(&self, buffer: BufferHandle) -> Option<u32>;
-
-    /// Create a view into a sub-region of an existing buffer.
-    ///
-    /// The view gets its own bindless descriptor pointing at `[offset, offset+size)` of the
-    /// parent buffer. The shader sees the sub-region as a zero-based buffer. The view does not
-    /// own the underlying memory — dropping it unregisters its descriptor but does not free
-    /// the parent's allocation.
-    ///
-    /// `element_stride` determines the structured buffer stride for the view's descriptor.
-    fn create_buffer_view(
-        &mut self,
-        parent: BufferHandle,
-        offset: u64,
-        size: u64,
-        element_stride: Option<u32>,
-    ) -> Result<BufferHandle>;
-
-    /// Resize buffer storage in place. Logical handle and bindless offsets stay stable.
-    fn resize_buffer(
-        &mut self,
-        device: DeviceHandle,
-        buffer: BufferHandle,
-        new_size: u64,
-        preserve_contents: bool,
-    ) -> Result<()>;
 
     fn create_shader_with_paths(
         &mut self,
@@ -1428,20 +1278,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// `gpu_progress() >= value`).
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue;
 
-    /// Latest device-global submission sequence retired on the GPU (shared queue / seq space).
-    ///
-    /// `value` is done when `device_timeline_retired() >= value`. This is the highest
-    /// contiguous prefix of attributed timeline values whose owning semaphore has completed,
-    /// floored by post-destroy retirement — not a max over independent context queues.
-    fn device_timeline_retired(&self, device: DeviceHandle) -> crate::timeline::TimelineValue;
-
-    /// Block until the device-global timeline has retired at least `value`.
-    ///
-    /// Unlike [`Self::wait_until`] (which is per-context), this waits on the native semaphore
-    /// that was signalled for `value` at submit time. Use this when the `TimelineValue` was
-    /// produced by an arbitrary context so you don't need a matching `ContextHandle`.
-    fn device_wait_until(&mut self, device: DeviceHandle, value: crate::timeline::TimelineValue) -> Result<()>;
-
     /// Drain pending backend signals for this context (async queue + synchronous oversubscribed).
     ///
     /// `progress` is the caller's lock-free [`Context::gpu_progress`](crate::Context::gpu_progress)
@@ -1553,20 +1389,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// Destroy a compute pipeline.
     fn destroy_compute_pipeline(&mut self, pipeline: ComputePipelineHandle);
 
-    /// Whether a compute pipeline's binding layout is fixed by its shader signature.
-    ///
-    /// A specialization pass may swap a dispatch's pipeline for a
-    /// variant with scalar params baked in. That is only transparent when the variant
-    /// binds exactly like the original, which holds when the layout follows the
-    /// signature (Vulkan/DX12/Metal/CUDA pipeline layouts, mock). WebGPU derives bind
-    /// group layouts from what the compiled WGSL actually *uses*, so a variant that
-    /// dead-strips a binding changes the layout and the recorded bind groups no longer
-    /// match; it returns `false` until it builds explicit layouts. Backends that return
-    /// `false` never see the predictor run.
-    fn compute_pipeline_layout_follows_signature(&self) -> bool {
-        true
-    }
-
     /// Slang target for compute-stage compilation performed *outside* the backend mutex.
     ///
     /// `None` (the default) means the frontend must not compile: the mock backend reports
@@ -1607,20 +1429,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         Ok(())
     }
 
-    /// Per push-constant resource slot (in shader-signature order), the descriptor
-    /// access the shader *signature* requires — independent of the graph access used
-    /// for barriers.
-    ///
-    /// `Some(ResourceAccess::Read)` for read-only SRV params (`BufRO<T>`),
-    /// `Some(ResourceAccess::ReadWrite)` for storage UAV params (`Scattered<T>`),
-    /// and `None` for slots with no reflected preference (callers fall back to the
-    /// graph access). The default returns an empty vec, meaning "no reflection
-    /// available"; backends where the read/write descriptor split is irrelevant
-    /// (e.g. Metal argument buffers) can leave it unimplemented.
-    fn compute_pipeline_slot_access(&self, _pipeline: ComputePipelineHandle) -> Vec<Option<ResourceAccess>> {
-        Vec::new()
-    }
-
     /// Create a ray-tracing pipeline and an internal shader-binding table (one raygen, miss, hit).
     fn create_ray_tracing_pipeline(
         &mut self,
@@ -1636,10 +1444,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         let _ = pipeline;
     }
 
-    fn ray_tracing_pipeline_slot_access(&self, _pipeline: RayTracingPipelineHandle) -> Vec<Option<ResourceAccess>> {
-        Vec::new()
-    }
-
     /// Create a mesh (+ optional amplification) graphics pipeline.
     #[cfg(feature = "graphics")]
     fn create_mesh_pipeline(
@@ -1652,12 +1456,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     ) -> Result<PipelineHandle> {
         let _ = (device, desc, raster, depth_stencil, debug_name);
         anyhow::bail!("mesh pipelines are not supported on this backend")
-    }
-
-    /// Like [`Self::compute_pipeline_slot_access`] but for a graphics pipeline.
-    #[cfg(feature = "graphics")]
-    fn render_pipeline_slot_access(&self, _pipeline: PipelineHandle) -> Vec<Option<ResourceAccess>> {
-        Vec::new()
     }
 
     /// Record a per-stage local-name → pipeline-slot remap used when this shader stage is compiled.
@@ -1734,12 +1532,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     ///
     /// Returns `u32::MAX` by default (unlimited / not tracked).
     fn max_bindless_slots_per_category(&self, _device: DeviceHandle, _category: crate::types::ResourceCategory) -> u32 {
-        u32::MAX
-    }
-
-    /// Storage buffers one shader stage may bind. WebGPU reports the device limit;
-    /// other backends are not bound by a small spec default.
-    fn max_shader_storage_buffers(&self, _device: DeviceHandle) -> u32 {
         u32::MAX
     }
 

@@ -1083,7 +1083,7 @@ impl Runtime {
     }
 
     /// Create a device from a backend for testing purposes.
-    #[doc(hidden)]
+    #[cfg(test)]
     pub(crate) fn from_backend(backend: Box<dyn GpuBackend>) -> anyhow::Result<Self> {
         let backend = Arc::new(Mutex::new(backend));
         let adapter_info = {

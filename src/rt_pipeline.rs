@@ -27,7 +27,6 @@ pub struct RayTracingPipeline {
     _device: Runtime,
     backend: Arc<Mutex<Box<dyn GpuBackend>>>,
     pub(crate) handle: RayTracingPipelineHandle,
-    pub(crate) slot_access: Vec<Option<crate::types::ResourceAccess>>,
 }
 
 /// Shader modules for [`RayTracingPipeline::new`].
@@ -76,13 +75,11 @@ impl RayTracingPipeline {
             },
             label,
         )?;
-        let slot_access = backend.ray_tracing_pipeline_slot_access(handle);
         drop(backend);
         Ok(Self {
             _device: device.clone(),
             backend: Arc::clone(&device.inner.backend),
             handle,
-            slot_access,
         })
     }
 }

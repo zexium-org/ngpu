@@ -351,7 +351,6 @@ fn create_scattered_u32_buffer_registered(
             host_mapped: None,
             flags: crate::types::BufferFlags::empty(),
             transient_heap_suballoc: false,
-            view_byte_offset: None,
             is_sparse: false,
             sparse_block_size: 0,
             sparse_pages: Vec::new(),

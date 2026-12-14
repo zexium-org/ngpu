@@ -30,10 +30,10 @@ pub struct ContextGpuTiming {
 
 /// Maximum disjoint intervals retained for out-of-order completion callbacks before
 /// retiring the oldest interval into `settled_busy_ns`.
-#[cfg(any(all(target_os = "macos", feature = "metal"), test))]
+#[cfg(all(target_os = "macos", feature = "metal"))]
 const GPU_TIMING_REORDER_WINDOW: usize = 64;
 
-#[cfg(any(all(target_os = "macos", feature = "metal"), test))]
+#[cfg(all(target_os = "macos", feature = "metal"))]
 #[derive(Default)]
 struct GpuTimingState {
     base_time_s: Option<f64>,
@@ -45,12 +45,12 @@ struct GpuTimingState {
 
 #[derive(Default)]
 pub(crate) struct GpuTimingAccumulator {
-    #[cfg(any(all(target_os = "macos", feature = "metal"), test))]
+    #[cfg(all(target_os = "macos", feature = "metal"))]
     state: Mutex<GpuTimingState>,
 }
 
 impl GpuTimingAccumulator {
-    #[cfg(any(all(target_os = "macos", feature = "metal"), test))]
+    #[cfg(all(target_os = "macos", feature = "metal"))]
     pub(crate) fn record_interval_secs(&self, start_s: f64, end_s: f64) {
         let mut st = self.state.lock_unpoisoned();
         st.completed_cbs = st.completed_cbs.saturating_add(1);
@@ -85,7 +85,7 @@ impl GpuTimingAccumulator {
     }
 
     pub(crate) fn snapshot(&self) -> ContextGpuTiming {
-        #[cfg(any(all(target_os = "macos", feature = "metal"), test))]
+        #[cfg(all(target_os = "macos", feature = "metal"))]
         {
             let st = self.state.lock_unpoisoned();
             let window_ns: u64 = st.window.iter().map(|&(s, e)| e - s).sum();
@@ -94,7 +94,7 @@ impl GpuTimingAccumulator {
                 completed_command_buffers: st.completed_cbs,
             }
         }
-        #[cfg(not(any(all(target_os = "macos", feature = "metal"), test)))]
+        #[cfg(not(all(target_os = "macos", feature = "metal")))]
         {
             ContextGpuTiming::default()
         }

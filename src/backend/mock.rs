@@ -5,10 +5,9 @@
 
 use super::*;
 use crate::checked::{CheckedAt, CheckedSpan, unorm8};
-use crate::handle_map::HandleMapExt;
 use crate::sync::MutexExt;
 use crate::types::*;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -307,8 +306,8 @@ impl MockBackend {
         self.context_state(ctx)
     }
 
-
     /// Max completed over live contexts on `device`, floored by `retired_floor`.
+    #[cfg(test)]
     fn device_retired(&self, device: DeviceHandle) -> u64 {
         let floor = self
             .device_retired_floor
@@ -816,43 +815,6 @@ impl GpuBackend for MockBackend {
         Ok(handle)
     }
 
-    fn create_buffer_with_capacity(
-        &mut self,
-        device: DeviceHandle,
-        initial_size: u64,
-        capacity: u64,
-        _access: BufferKind,
-        _element_stride: Option<u32>,
-        flags: BufferFlags,
-    ) -> Result<(BufferHandle, u64)> {
-        if !self.devices.contains_key(&device) {
-            anyhow::bail!("Invalid device handle");
-        }
-
-        let handle = self.next_buffer_handle;
-        self.next_buffer_handle += 1;
-
-        let bindless_index = self.next_bindless_index;
-        self.next_bindless_index += 1;
-
-        let cap = capacity.max(initial_size);
-        self.buffers.insert(
-            handle,
-            MockBuffer {
-                device_handle: device,
-                size: initial_size,
-                alloc_size: cap,
-                data: vec![0u8; usize::try_from(cap)?],
-                bindless_index,
-                flags,
-                is_withdraw_staging: false,
-                texture_copy_footprint: None,
-            },
-        );
-
-        Ok((handle, cap))
-    }
-
     fn destroy_buffer(&mut self, buffer: BufferHandle) {
         self.buffers.remove(&buffer);
     }
@@ -873,101 +835,12 @@ impl GpuBackend for MockBackend {
         Ok(())
     }
 
-    fn buffer_size(&self, buffer: BufferHandle) -> u64 {
-        self.buffers.get(&buffer).map_or(0, |b| b.size)
-    }
-
-    fn buffer_capacity(&self, buffer: BufferHandle) -> u64 {
-        self.buffers.get(&buffer).map_or(0, |b| b.alloc_size)
-    }
-
-    fn set_buffer_logical_size(
-        &mut self,
-        _device: DeviceHandle,
-        buffer: BufferHandle,
-        new_logical_size: u64,
-    ) -> Result<()> {
-        let buf = self
-            .buffers
-            .get_mut(&buffer)
-            .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
-        if new_logical_size > buf.alloc_size {
-            anyhow::bail!("logical size exceeds allocation");
-        }
-        if new_logical_size == 0 {
-            anyhow::bail!("buffer size must be non-zero");
-        }
-        buf.size = new_logical_size;
-        Ok(())
-    }
-
     fn buffer_bindless_index(&self, buffer: BufferHandle) -> Option<u32> {
         self.buffers.get(&buffer).map(|b| b.bindless_index)
     }
 
     fn buffer_bindless_srv_index(&self, buffer: BufferHandle) -> Option<u32> {
         self.buffers.get(&buffer).map(|b| b.bindless_index)
-    }
-
-    fn create_buffer_view(
-        &mut self,
-        parent: BufferHandle,
-        offset: u64,
-        size: u64,
-        _element_stride: Option<u32>,
-    ) -> Result<BufferHandle> {
-        self.buffer_view_create_count += 1;
-        let parent_buf = self.buffers.get(&parent).context("Invalid parent buffer handle")?;
-        if offset + size > parent_buf.size {
-            anyhow::bail!("View exceeds parent buffer size");
-        }
-        let device_handle = parent_buf.device_handle;
-
-        let handle = self.next_buffer_handle;
-        self.next_buffer_handle += 1;
-        let index = self.next_bindless_index;
-        self.next_bindless_index += 1;
-
-        self.buffers.insert(
-            handle,
-            MockBuffer {
-                device_handle,
-                size,
-                alloc_size: size,
-                data: vec![0; usize::try_from(size)?],
-                bindless_index: index,
-                flags: BufferFlags::empty(),
-                is_withdraw_staging: false,
-                texture_copy_footprint: None,
-            },
-        );
-
-        Ok(handle)
-    }
-
-    fn resize_buffer(
-        &mut self,
-        device: DeviceHandle,
-        buffer: BufferHandle,
-        new_size: u64,
-        preserve_contents: bool,
-    ) -> Result<()> {
-        let buf = self
-            .buffers
-            .get_mut(&buffer)
-            .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
-        if buf.device_handle != device {
-            anyhow::bail!("Buffer belongs to a different device");
-        }
-        let new_len = usize::try_from(new_size)?;
-        if preserve_contents {
-            buf.data.resize(new_len, 0);
-        } else {
-            buf.data = vec![0u8; new_len];
-        }
-        buf.size = new_size;
-        buf.alloc_size = new_size;
-        Ok(())
     }
 
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle> {
@@ -991,17 +864,6 @@ impl GpuBackend for MockBackend {
             },
         );
         Ok(handle)
-    }
-
-    fn host_read_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        let buf = self.buffers.get(&buffer)?;
-        if !buf.flags.contains(BufferFlags::CPU_READABLE) {
-            return None;
-        }
-        Some(crate::backend::HostMapping {
-            ptr: buf.data.as_ptr(),
-            len: buf.data.len() as u64,
-        })
     }
 
     fn query_texture_copy_footprint(
@@ -1099,40 +961,6 @@ impl GpuBackend for MockBackend {
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
         self.buffers.remove(&buffer);
         self.readback_free_count += 1;
-    }
-
-    #[cfg(test)]
-    fn test_readback_alloc_count(&self) -> usize {
-        self.readback_alloc_count
-    }
-
-    #[cfg(test)]
-    fn test_readback_free_count(&self) -> usize {
-        self.readback_free_count
-    }
-
-    #[cfg(test)]
-    #[cfg(feature = "graphics")]
-    fn test_surface_present_count(&self) -> usize {
-        self.surface_present_count
-    }
-
-    fn clear_buffer(&mut self, _device: DeviceHandle, buffer: BufferHandle, offset: u64, size: u64) -> Result<()> {
-        let buf = self
-            .buffers
-            .get_mut(&buffer)
-            .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
-
-        let clear_size = if size == 0 {
-            usize::try_from(buf.size.saturating_sub(offset))?
-        } else {
-            usize::try_from(size)?
-        };
-
-        let start = usize::try_from(offset)?;
-        let end = (start + clear_size).min(usize::try_from(buf.size)?);
-        buf.data.span_mut(start..end)?.fill(0);
-        Ok(())
     }
 
     fn create_shader_with_paths(
@@ -1623,32 +1451,6 @@ impl GpuBackend for MockBackend {
         self.context_state(ctx).completed
     }
 
-    fn device_timeline_retired(&self, device: DeviceHandle) -> crate::timeline::TimelineValue {
-        self.device_retired(device)
-    }
-
-    fn device_wait_until(&mut self, device: DeviceHandle, value: crate::timeline::TimelineValue) -> anyhow::Result<()> {
-        if let Some(dev) = self.devices.get(&device) {
-            dev.submission_worker.flush()?;
-            let horizon = self.mock_scheduled_horizon(device);
-            dev.submission_worker.wait_submitted_if_scheduled(value, horizon)?;
-        }
-        let ctx_ids: Vec<_> = self
-            .contexts
-            .iter()
-            .filter(|(_, c)| c.lock_unpoisoned().device == device)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ctx_ids {
-            let ctx = self.contexts.require(&id)?;
-            let mut state = ctx.lock_unpoisoned();
-            if state.completed < value {
-                state.completed = value;
-            }
-        }
-        Ok(())
-    }
-
     fn poll_signals(
         &mut self,
         ctx: ContextHandle,
@@ -2051,7 +1853,6 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
 
-
         let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
 
         assert_eq!(backend.surface_format(surface), TextureFormat::Bgra8UnormSrgb);
@@ -2085,7 +1886,6 @@ mod tests {
 
         let device = backend.create_device(0).unwrap();
 
-
         let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
 
         assert_eq!(backend.surface_format(surface), TextureFormat::Rgba8Unorm);
@@ -2115,7 +1915,6 @@ mod tests {
         struct MockWindow;
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
-
 
         let surface1 = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
         assert_eq!(backend.surface_format(surface1), TextureFormat::Bgra8UnormSrgb);

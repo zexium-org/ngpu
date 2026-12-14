@@ -484,47 +484,6 @@ impl GpuBackend for MetalBackend {
         buffer::write(&self.state, buffer, offset, data)
     }
 
-    fn buffer_size(&self, buffer: BufferHandle) -> u64 {
-        buffer::size(&self.state, buffer)
-    }
-
-    fn buffer_capacity(&self, buffer: BufferHandle) -> u64 {
-        buffer::buffer_capacity(&self.state, buffer)
-    }
-
-    fn create_buffer_with_capacity(
-        &mut self,
-        device: DeviceHandle,
-        initial_size: u64,
-        capacity: u64,
-        access: BufferKind,
-        element_stride: Option<u32>,
-        flags: crate::types::BufferFlags,
-    ) -> Result<(BufferHandle, u64)> {
-        buffer::create_with_capacity(
-            &mut self.state,
-            device,
-            initial_size,
-            capacity,
-            access,
-            element_stride,
-            flags,
-        )
-    }
-
-    fn set_buffer_logical_size(
-        &mut self,
-        device: DeviceHandle,
-        buffer: BufferHandle,
-        new_logical_size: u64,
-    ) -> Result<()> {
-        buffer::set_logical_size(&mut self.state, device, buffer, new_logical_size)
-    }
-
-    fn hint_buffer_unused_above(&mut self, buffer: BufferHandle, offset: u64) {
-        buffer::hint_unused_above(&mut self.state, buffer, offset);
-    }
-
     fn buffer_bindless_index(&self, buffer: BufferHandle) -> Option<u32> {
         buffer::bindless_index(&self.state, buffer)
     }
@@ -533,40 +492,8 @@ impl GpuBackend for MetalBackend {
         buffer::bindless_index(&self.state, buffer)
     }
 
-    fn create_buffer_view(
-        &mut self,
-        parent: BufferHandle,
-        offset: u64,
-        size: u64,
-        element_stride: Option<u32>,
-    ) -> Result<BufferHandle> {
-        buffer::create_view(&mut self.state, parent, offset, size, element_stride)
-    }
-
-    fn resize_buffer(
-        &mut self,
-        device: DeviceHandle,
-        buffer: BufferHandle,
-        new_size: u64,
-        preserve_contents: bool,
-    ) -> Result<()> {
-        buffer::resize(&mut self.state, device, buffer, new_size, preserve_contents)
-    }
-
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle> {
         buffer::alloc_readback_buffer(&mut self.state, device, size)
-    }
-
-    fn host_read_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        let buf = self.state.buffers.get(&buffer)?;
-        if !buf.placement.host_mapped() {
-            return None;
-        }
-        let ptr = buf.buffer.contents() as *const u8;
-        if ptr.is_null() {
-            return None;
-        }
-        Some(crate::backend::HostMapping { ptr, len: buf.size })
     }
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
@@ -575,10 +502,6 @@ impl GpuBackend for MetalBackend {
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
         buffer::destroy(&mut self.state, buffer);
-    }
-
-    fn readback_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        buffer::readback_mapping(&self.state, buffer)
     }
 
     fn query_texture_copy_footprint(
@@ -606,10 +529,6 @@ impl GpuBackend for MetalBackend {
         output: &mut [u8],
     ) -> Result<()> {
         buffer::read_texture_readback_staging(&self.state, buffer, layout, output)
-    }
-
-    fn clear_buffer(&mut self, device: DeviceHandle, buffer: BufferHandle, offset: u64, size: u64) -> Result<()> {
-        buffer::clear(&self.state, device, buffer, offset, size)
     }
 
     fn create_shader_with_paths(
@@ -912,27 +831,6 @@ impl GpuBackend for MetalBackend {
             .unwrap_or(0)
     }
 
-    fn device_timeline_retired(&self, device: DeviceHandle) -> crate::timeline::TimelineValue {
-        context::device_retired(&self.state, device)
-    }
-
-    fn device_wait_until(&mut self, device: DeviceHandle, value: crate::timeline::TimelineValue) -> anyhow::Result<()> {
-        let ld = self
-            .state
-            .devices
-            .get(&device)
-            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        ld.submission_worker.flush()?;
-        let horizon = ld.timeline_scheduled_max.load(std::sync::atomic::Ordering::Acquire);
-        ld.submission_worker.wait_submitted_if_scheduled(value, horizon)?;
-        let timeout = std::time::Duration::from_secs(60);
-        if context::wait_until_device_seq_at_least(&self.state, device, value, timeout) {
-            Ok(())
-        } else {
-            anyhow::bail!("device_wait_until: timed out after 60 s waiting for timeline value {value}")
-        }
-    }
-
     fn poll_signals(
         &mut self,
         ctx: ContextHandle,
@@ -1165,19 +1063,6 @@ impl crate::backend::TimelineBlockingWait for MetalCommandBufferBlockingWait {
         self.estimate_ns.store(took, Ordering::Relaxed);
         Ok(())
     }
-
-    fn block_timeout(self: Box<Self>, timeout_ms: u32) -> Result<bool> {
-        use mtl::MTLCommandBufferStatus;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout_ms));
-        loop {
-            match self.cb.status() {
-                MTLCommandBufferStatus::Completed => return Ok(true),
-                MTLCommandBufferStatus::Error => anyhow::bail!("Metal command buffer failed"),
-                _ if std::time::Instant::now() >= deadline => return Ok(false),
-                _ => std::thread::sleep(std::time::Duration::from_millis(1)),
-            }
-        }
-    }
 }
 
 struct MetalWaiterBlockingWait {
@@ -1201,22 +1086,6 @@ impl crate::backend::TimelineBlockingWait for MetalWaiterBlockingWait {
             anyhow::bail!("wait_until exceeded 300s");
         }
         Ok(())
-    }
-
-    fn block_timeout(self: Box<Self>, timeout_ms: u32) -> Result<bool> {
-        use std::sync::atomic::Ordering;
-        let timeout = std::time::Duration::from_millis(u64::from(timeout_ms));
-        let reached = {
-            let _wz = crate::tracy_zone!("mtl.wait_until.condvar_fallback");
-            self.waiter.wait_until(self.value, timeout)
-        };
-        if !reached {
-            if self.device_lost.load(Ordering::Relaxed) {
-                anyhow::bail!("Metal device lost");
-            }
-            return Ok(false);
-        }
-        Ok(true)
     }
 }
 
@@ -1530,8 +1399,6 @@ mod tests {
                 crate::types::BufferFlags::empty(),
             )
             .unwrap();
-
-        assert_eq!(backend.buffer_size(buffer), 256);
 
         let data = [1u8, 2, 3, 4, 5, 6, 7, 8];
         backend.write_buffer(buffer, 0, &data).unwrap();

@@ -5,7 +5,7 @@ use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use crate::slang::ffi::SlangStage;
 use crate::slang::graphics_link::{
-    GraphicsPipelineInterface, LinkedMeshPipeline, LinkedRasterPipeline, PipelineResourceContract, SlotRemap,
+    GraphicsPipelineInterface, LinkedMeshPipeline, LinkedRasterPipeline, SlotRemap,
     remap_is_identity,
 };
 use crate::slang::virtual_main::Stage;
@@ -68,9 +68,6 @@ pub struct RenderPipeline {
     _device: Runtime,
     backend: Arc<Mutex<Box<dyn GpuBackend>>>,
     pub(crate) handle: PipelineHandle,
-    /// Per push-constant resource slot (merged pipeline contract order).
-    pub(crate) slot_access: Vec<Option<crate::types::ResourceAccess>>,
-    pub(crate) resource_contract: PipelineResourceContract,
     interface: GraphicsPipelineInterface,
 }
 
@@ -113,10 +110,6 @@ impl RenderPipeline {
     #[must_use]
     pub const fn interface(&self) -> &GraphicsPipelineInterface {
         &self.interface
-    }
-
-    pub(crate) const fn resource_contract(&self) -> &PipelineResourceContract {
-        &self.resource_contract
     }
 }
 
@@ -231,14 +224,10 @@ impl<'a> RenderPipelineBuilder<'a> {
             )?
         };
 
-        let mut slot_access = backend.render_pipeline_slot_access(handle);
         let mut interface = GraphicsPipelineInterface::default();
-        let mut resource_contract = PipelineResourceContract::default();
         if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
             drop(backend);
-            slot_access = link.interface.resources.slot_access();
-            resource_contract = link.interface.resources.clone();
             interface = link.interface;
         }
 
@@ -248,8 +237,6 @@ impl<'a> RenderPipelineBuilder<'a> {
             _device: self.device.clone(),
             backend: Arc::clone(&self.device.inner.backend),
             handle,
-            slot_access,
-            resource_contract,
             interface,
         })
     }
@@ -272,8 +259,6 @@ pub struct MeshPipeline {
     _device: Runtime,
     backend: Arc<Mutex<Box<dyn GpuBackend>>>,
     pub(crate) handle: PipelineHandle,
-    pub(crate) slot_access: Vec<Option<crate::types::ResourceAccess>>,
-    pub(crate) resource_contract: PipelineResourceContract,
     interface: GraphicsPipelineInterface,
 }
 
@@ -338,10 +323,6 @@ impl MeshPipeline {
     #[must_use]
     pub const fn interface(&self) -> &GraphicsPipelineInterface {
         &self.interface
-    }
-
-    pub(crate) const fn resource_contract(&self) -> &PipelineResourceContract {
-        &self.resource_contract
     }
 }
 
@@ -467,22 +448,16 @@ impl<'a> MeshPipelineBuilder<'a> {
             self.depth_stencil.as_ref(),
             self.label,
         )?;
-        let mut slot_access = backend.render_pipeline_slot_access(handle);
         let mut interface = GraphicsPipelineInterface::default();
-        let mut resource_contract = PipelineResourceContract::default();
         if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
             drop(backend);
-            slot_access = link.interface.resources.slot_access();
-            resource_contract = link.interface.resources.clone();
             interface = link.interface;
         }
         Ok(MeshPipeline {
             _device: self.device.clone(),
             backend: Arc::clone(&self.device.inner.backend),
             handle,
-            slot_access,
-            resource_contract,
             interface,
         })
     }

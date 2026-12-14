@@ -683,120 +683,12 @@ impl GpuBackend for VulkanBackend {
         )
     }
 
-    fn buffer_size(&self, buffer_handle: BufferHandle) -> u64 {
-        buffer::size(&self.state.buffers, buffer_handle)
-    }
-
-    fn buffer_capacity(&self, buffer_handle: BufferHandle) -> u64 {
-        buffer::capacity(&self.state.buffers, buffer_handle)
-    }
-
-    fn create_buffer_with_capacity(
-        &mut self,
-        device_handle: DeviceHandle,
-        initial_size: u64,
-        capacity: u64,
-        access: BufferKind,
-        element_stride: Option<u32>,
-        flags: crate::types::BufferFlags,
-    ) -> Result<(BufferHandle, u64)> {
-        let cap = capacity.max(initial_size);
-        let use_sparse = self.state.devices.get(&device_handle).is_some_and(|d| {
-            d.supports_sparse_buffer
-                && cap > initial_size
-                && access == BufferKind::Scattered
-                && !flags.contains(crate::types::BufferFlags::CPU_READABLE)
-        });
-        if use_sparse {
-            let handle = buffer::create_sparse_with_capacity(
-                &self.state.instance,
-                &self.state.devices,
-                &self.state.buffers,
-                device_handle,
-                initial_size,
-                cap,
-                element_stride,
-                flags,
-            )?;
-            let cap_out = buffer::capacity(&self.state.buffers, handle);
-            return Ok((handle, cap_out));
-        }
-        let handle = buffer::create(
-            &self.state.devices,
-            &self.state.buffers,
-            &self.state.instance,
-            device_handle,
-            initial_size,
-            cap,
-            access,
-            element_stride,
-            flags,
-        )?;
-        Ok((handle, cap))
-    }
-
-    fn set_buffer_logical_size(
-        &mut self,
-        device_handle: DeviceHandle,
-        buffer_handle: BufferHandle,
-        new_logical_size: u64,
-    ) -> Result<()> {
-        buffer::set_logical_size(
-            &self.state,
-            &self.state.devices,
-            &self.state.buffers,
-            device_handle,
-            buffer_handle,
-            new_logical_size,
-        )
-    }
-
-    fn hint_buffer_unused_above(&mut self, buffer_handle: BufferHandle, offset: u64) {
-        buffer::hint_unused_above(&self.state.devices, &self.state.buffers, buffer_handle, offset);
-    }
-
     fn buffer_bindless_index(&self, buffer_handle: BufferHandle) -> Option<u32> {
         buffer::bindless_index(&self.state.buffers, buffer_handle)
     }
 
     fn buffer_bindless_srv_index(&self, buffer_handle: BufferHandle) -> Option<u32> {
         buffer::bindless_index(&self.state.buffers, buffer_handle)
-    }
-
-    fn create_buffer_view(
-        &mut self,
-        parent: BufferHandle,
-        offset: u64,
-        size: u64,
-        element_stride: Option<u32>,
-    ) -> Result<BufferHandle> {
-        buffer::create_view(
-            &self.state.devices,
-            &self.state.buffers,
-            parent,
-            offset,
-            size,
-            element_stride,
-        )
-    }
-
-    fn resize_buffer(
-        &mut self,
-        device_handle: DeviceHandle,
-        buffer_handle: BufferHandle,
-        new_size: u64,
-        preserve_contents: bool,
-    ) -> Result<()> {
-        buffer::resize(
-            &self.state,
-            &self.state.instance,
-            &self.state.devices,
-            &self.state.buffers,
-            device_handle,
-            buffer_handle,
-            new_size,
-            preserve_contents,
-        )
     }
 
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle> {
@@ -809,29 +701,12 @@ impl GpuBackend for VulkanBackend {
         )
     }
 
-    fn host_read_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        let buffers = self.state.buffers.read_unpoisoned();
-        let buf = buffers.entries.get(&buffer)?;
-        if !buf.flags.contains(crate::types::BufferFlags::CPU_READABLE) {
-            return None;
-        }
-        let ptr = buf.host_mapped?;
-        Some(crate::backend::HostMapping {
-            ptr: ptr as *const u8,
-            len: buf.size,
-        })
-    }
-
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
         buffer::read_readback_buffer(&self.state.buffers, buffer, output)
     }
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
         buffer::destroy(&self.state, buffer);
-    }
-
-    fn readback_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        buffer::readback_mapping(&self.state.buffers, buffer)
     }
 
     fn query_texture_copy_footprint(
@@ -865,23 +740,6 @@ impl GpuBackend for VulkanBackend {
         output: &mut [u8],
     ) -> Result<()> {
         buffer::read_texture_readback_staging(&self.state.buffers, buffer, layout, output)
-    }
-
-    fn clear_buffer(
-        &mut self,
-        device_handle: DeviceHandle,
-        buffer_handle: BufferHandle,
-        offset: u64,
-        size: u64,
-    ) -> Result<()> {
-        buffer::clear(
-            &self.state.devices,
-            &self.state.buffers,
-            device_handle,
-            buffer_handle,
-            offset,
-            size,
-        )
     }
 
     fn create_shader_with_paths(
@@ -1441,27 +1299,6 @@ impl GpuBackend for VulkanBackend {
         rt_pipeline::destroy(&self.state.devices, &self.state.rt_pipelines, pipeline_handle);
     }
 
-    fn ray_tracing_pipeline_slot_access(
-        &self,
-        pipeline: RayTracingPipelineHandle,
-    ) -> Vec<Option<crate::types::ResourceAccess>> {
-        let read = self.state.rt_pipelines.read_unpoisoned();
-        let Some(ps) = read.entries.get(&pipeline) else {
-            return Vec::new();
-        };
-        ps.push_constant_categories
-            .iter()
-            .map(|cat| {
-                cat.map(|c| match c {
-                    crate::types::ResourceCategory::Scattered | crate::types::ResourceCategory::StorageImage => {
-                        crate::types::ResourceAccess::ReadWrite
-                    }
-                    _ => crate::types::ResourceAccess::Read,
-                })
-            })
-            .collect()
-    }
-
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
         let _tz = crate::tracy_zone!("vk.gpu_progress");
         let contexts = self.state.contexts.read_unpoisoned();
@@ -1473,22 +1310,6 @@ impl GpuBackend for VulkanBackend {
             return 0;
         };
         unsafe { ld.device.get_semaphore_counter_value(sc.timeline_semaphore) }.unwrap_or(0)
-    }
-
-    fn device_timeline_retired(&self, device: DeviceHandle) -> crate::timeline::TimelineValue {
-        context::device_retired(&self.state, device)
-    }
-
-    fn device_wait_until(&mut self, device: DeviceHandle, value: crate::timeline::TimelineValue) -> anyhow::Result<()> {
-        if let Some(ld) = self.state.devices.get(&device) {
-            ld.submission_worker.flush()?;
-            let horizon = crate::backend::submission_worker::submission_horizon(&ld.timeline_next);
-            if value <= horizon {
-                ld.submission_worker.wait_submitted(value)?;
-            }
-        }
-        context::wait_until_device_seq_at_least(&self.state, device, value);
-        self.with_validation_errors(Ok(()))
     }
 
     fn poll_signals(
@@ -1630,24 +1451,6 @@ impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
             anyhow::bail!("wait_semaphores: {e:?}");
         }
         Ok(())
-    }
-
-    fn block_timeout(self: Box<Self>, timeout_ms: u32) -> Result<bool> {
-        let _wait = crate::tracy_zone!("vk.wait_until.wait_semaphores");
-        let wait = vk::SemaphoreWaitInfo::default()
-            .semaphores(std::slice::from_ref(&self.semaphore))
-            .values(std::slice::from_ref(&self.value));
-        let wait_ns = u64::from(timeout_ms).saturating_mul(1_000_000);
-        match unsafe { self.device.wait_semaphores(&wait, wait_ns) } {
-            Ok(()) => Ok(true),
-            Err(vk::Result::TIMEOUT) => Ok(false),
-            Err(e) => {
-                if e == vk::Result::ERROR_DEVICE_LOST {
-                    self.device_lost.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                Err(anyhow::anyhow!("wait_semaphores: {e:?}"))
-            }
-        }
     }
 }
 

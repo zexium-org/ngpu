@@ -250,7 +250,7 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Write data to a texture, uploading via a staging buffer.
+/// Write data covering the whole texture.
 pub(super) fn write(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -260,195 +260,15 @@ pub(super) fn write(
     width: u32,
     height: u32,
 ) -> Result<()> {
-    let textures_guard = textures.read_unpoisoned();
-    let texture = textures_guard
-        .entries
-        .get(&texture_handle)
-        .context("Invalid texture handle")?;
-
-    let device_handle = texture.device_handle;
-    let old_layout = texture.image_layout();
-    let image = texture.image;
-    let tex_width = texture.width;
-    let tex_height = texture.height;
-    let settled_layout = texture.settled_shader_read_layout();
-
-    if width != tex_width || height != tex_height {
-        anyhow::bail!(
-            "Texture dimensions mismatch: expected {tex_width}x{tex_height}, got {width}x{height}");
-    }
-
-    let physical_device = {
-        let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
-        logical_device.physical_device
+    let (tex_width, tex_height) = {
+        let guard = textures.read_unpoisoned();
+        let texture = guard.entries.get(&texture_handle).context("Invalid texture handle")?;
+        (texture.width, texture.height)
     };
-
-    let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
-
-    let find_mem_type = |type_filter: u32, properties: vk::MemoryPropertyFlags| -> Option<u32> {
-        (0..mem_props.memory_type_count).find(|&i| {
-            (type_filter & (1 << i)) != 0
-                && mem_props
-                    .memory_types
-                    .get(i as usize)
-                    .is_some_and(|t| t.property_flags.contains(properties))
-        })
-    };
-
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
-
-    let buffer_size = data.len() as u64;
-    let qf = logical_device.concurrent_queue_families();
-    let staging_buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(buffer_size)
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC),
-        qf.as_ref(),
-    );
-
-    let staging_buffer = unsafe { logical_device.device.create_buffer(&staging_buffer_info, None) }
-        .context("Failed to create staging buffer")?;
-
-    let staging_mem_reqs = unsafe { logical_device.device.get_buffer_memory_requirements(staging_buffer) };
-    let staging_memory_type = find_mem_type(
-        staging_mem_reqs.memory_type_bits,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-    )
-    .context("Failed to find memory type for staging buffer")?;
-
-    let staging_alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(staging_mem_reqs.size)
-        .memory_type_index(staging_memory_type);
-
-    let staging_memory = unsafe { logical_device.device.allocate_memory(&staging_alloc_info, None) }
-        .context("Failed to allocate staging memory")?;
-
-    unsafe {
-        logical_device
-            .device
-            .bind_buffer_memory(staging_buffer, staging_memory, 0)
+    if (tex_width, tex_height) != (width, height) {
+        anyhow::bail!("Texture dimensions mismatch: expected {tex_width}x{tex_height}, got {width}x{height}");
     }
-    .context("Failed to bind staging memory")?;
-
-    unsafe {
-        let ptr = logical_device
-            .map_memory2(staging_memory, 0, buffer_size)
-            .context("Failed to map staging memory")?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
-        logical_device
-            .unmap_memory2(staging_memory)
-            .context("Failed to unmap staging memory")?;
-    }
-
-    let cmd_buffer = logical_device.acquire_device_cmd_buffer()?;
-
-    let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-
-    unsafe {
-        logical_device
-            .device
-            .begin_command_buffer(cmd_buffer, &begin_info)
-            .context("Failed to begin command buffer")?;
-
-        let (src_stage, src_access) = match old_layout {
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-                vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
-                vk::AccessFlags2::SHADER_READ,
-            ),
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL => {
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE)
-            }
-            _ => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
-        };
-        let barrier = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(src_stage)
-            .src_access_mask(src_access)
-            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-            .old_layout(old_layout)
-            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .image(image)
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            });
-
-        let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
-        logical_device.device.cmd_pipeline_barrier2(cmd_buffer, &dep_info);
-
-        let region = vk::BufferImageCopy::default()
-            .buffer_offset(0)
-            .buffer_row_length(0)
-            .buffer_image_height(0)
-            .image_subresource(vk::ImageSubresourceLayers {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                mip_level: 0,
-                base_array_layer: 0,
-                layer_count: 1,
-            })
-            .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-            .image_extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            });
-
-        logical_device.device.cmd_copy_buffer_to_image(
-            cmd_buffer,
-            staging_buffer,
-            image,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            &[region],
-        );
-
-        let barrier = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .dst_access_mask(vk::AccessFlags2::SHADER_READ)
-            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .new_layout(settled_layout)
-            .image(image)
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            });
-
-        let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
-        logical_device.device.cmd_pipeline_barrier2(cmd_buffer, &dep_info);
-
-        logical_device
-            .device
-            .end_command_buffer(cmd_buffer)
-            .context("Failed to end command buffer")?;
-
-        let cmd_buffers = [cmd_buffer];
-        let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_buffers);
-
-        logical_device
-            .synchronized_queue_submit(&[submit_info], vk::Fence::null())
-            .context("Failed to submit command buffer")?;
-        logical_device
-            .synchronized_queue_wait_idle()
-            .context("Failed to wait for queue")?;
-
-        logical_device.recycle_device_cmd_buffer(cmd_buffer);
-        logical_device.device.destroy_buffer(staging_buffer, None);
-        logical_device.device.free_memory(staging_memory, None);
-    }
-
-    if let Some(tex) = textures.read_unpoisoned().entries.get(&texture_handle) {
-        tex.set_image_layout(settled_layout);
-    }
-
-    tracing::debug!("Wrote {}x{} texture data ({} bytes)", width, height, data.len());
-    Ok(())
+    write_region(instance, devices, textures, texture_handle, 0, 0, width, height, data)
 }
 
 /// Write data to a subregion of a texture.

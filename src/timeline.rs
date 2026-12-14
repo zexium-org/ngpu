@@ -21,7 +21,7 @@ const SMALL_CONTEXT_INLINE_CAP: usize = 4;
 ///
 /// Cross-submit sync typically touches 1–3 contexts; this avoids
 /// heap allocation and `SipHash` overhead of `HashMap` at that scale. Spills to a `Vec`
-/// when more than [`SmallContextMap::INLINE_CAP`] distinct contexts are recorded.
+/// when more than `SMALL_CONTEXT_INLINE_CAP` distinct contexts are recorded.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SmallContextMap<T: Copy + Default> {
     inline: [(ContextHandle, T); SMALL_CONTEXT_INLINE_CAP],
@@ -30,28 +30,11 @@ pub struct SmallContextMap<T: Copy + Default> {
 }
 
 impl<T: Copy + Default> SmallContextMap<T> {
-    pub const INLINE_CAP: usize = SMALL_CONTEXT_INLINE_CAP;
-
     pub fn new() -> Self {
         Self {
             inline: std::array::from_fn(|_| (0, T::default())),
             inline_len: 0,
             spill: Vec::new(),
-        }
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.inline_len == 0 && self.spill.is_empty()
-    }
-
-    pub fn get(&self, key: ContextHandle) -> Option<T> {
-        self.iter().find(|&(ctx, _)| ctx == key).map(|(_, value)| value)
-    }
-
-    pub fn insert(&mut self, key: ContextHandle, value: T) {
-        match self.get_mut(key) {
-            Some(slot) => *slot = value,
-            None => self.push(key, value),
         }
     }
 
@@ -70,10 +53,6 @@ impl<T: Copy + Default> SmallContextMap<T> {
             .take(usize::from(self.inline_len))
             .chain(&self.spill)
             .copied()
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = ContextHandle> + '_ {
-        self.iter().map(|(ctx, _)| ctx)
     }
 
     fn push(&mut self, key: ContextHandle, value: T) {

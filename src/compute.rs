@@ -62,12 +62,8 @@ impl Drop for ComputePipelineGpu {
 pub struct ComputePipeline {
     _device: Runtime,
     pub(crate) handle: ComputePipelineHandle,
-    /// Per push-constant resource slot (shader-signature order), the descriptor
-    /// access the shader signature requires. Used by [`crate::api::CommandEncoder`] recording to
-    /// pick the correct SRV/UAV descriptor independent of the graph access (which
-    /// only drives barriers). Empty when the backend reports no reflection.
-    pub(crate) slot_access: Vec<Option<crate::types::ResourceAccess>>,
-    gpu: Arc<ComputePipelineGpu>,
+    /// Owns the backend pipeline; destroys it on last drop.
+    _gpu: Arc<ComputePipelineGpu>,
 }
 
 impl ComputePipeline {
@@ -120,14 +116,12 @@ impl ComputePipeline {
 
         tracing::debug!("Compute pipeline created");
 
-        let slot_access = backend.compute_pipeline_slot_access(handle);
         drop(backend);
 
         Ok(Self {
             _device: device.clone(),
             handle,
-            slot_access,
-            gpu: Arc::new(ComputePipelineGpu {
+            _gpu: Arc::new(ComputePipelineGpu {
                 backend: Arc::clone(&device.inner.backend),
                 handle,
             }),

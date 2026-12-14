@@ -508,15 +508,9 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         vk::Queue::default()
     };
 
-    let (sparse_buffer_block_size, sparse_memory_type_index, sparse_page_pool) = if supports_sparse {
-        let bs = super::sparse::query_sparse_buffer_block_size(&device).context("query_sparse_buffer_block_size")?;
-        let (mt_idx, _) = super::sparse::sparse_storage_memory_type(&state.instance, physical_device_handle, &device)
-            .context("sparse_storage_memory_type")?;
-        (bs, mt_idx, Some(super::sparse::SparsePagePool::new(bs, mt_idx)))
-    } else {
-        (0u64, 0u32, None)
-    };
     if supports_sparse {
+        let sparse_buffer_block_size =
+            super::sparse::query_sparse_buffer_block_size(&device).context("query_sparse_buffer_block_size")?;
         debug_assert_eq!(
             sparse_buffer_block_size,
             64 * 1024,
@@ -730,11 +724,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             free_device_cmd_buffers: Mutex::new(Vec::new()),
             sparse_binding_queue,
             command_pool,
-            supports_sparse_buffer: supports_sparse,
             has_swapchain: available_device_exts.contains("VK_KHR_swapchain"),
-            sparse_buffer_block_size,
-            sparse_memory_type_index,
-            sparse_page_pool: Mutex::new(sparse_page_pool),
             map_memory2: map_memory2_loader,
             ray_query: enable_ray_query,
             ray_tracing_pipelines: enable_rtp,
@@ -1187,11 +1177,6 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             logical_device
                 .device
                 .destroy_command_pool(logical_device.command_pool, None);
-
-            let value = logical_device.sparse_page_pool.lock_unpoisoned().take();
-            if let Some(pool) = value {
-                pool.destroy(&logical_device.device);
-            }
 
             logical_device.device.destroy_device(None);
         }

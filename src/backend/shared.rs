@@ -81,22 +81,6 @@ pub const LAUNCH_WORD_BASE: usize = 3;
 /// Launch words a dispatch can carry after the three frame-table routing words.
 pub const MAX_LAUNCH_WORDS: usize = 16 - LAUNCH_WORD_BASE;
 
-/// `BindResourcesRaw.user` for a dispatch's scalar words and launch words.
-///
-/// Without launch words this is `user` unchanged. With them, the scalars are padded to
-/// [`MAX_USER_SLOTS`] and the launch words follow, so word `MAX_USER_SLOTS + k` is launch
-/// word `k`. [`split_bind_words`] reverses it.
-pub fn pack_bind_words(user: &[u32], launch: &[u32]) -> Vec<u32> {
-    debug_assert!(user.len() <= MAX_USER_SLOTS && launch.len() <= MAX_LAUNCH_WORDS);
-    if launch.is_empty() {
-        return user.to_vec();
-    }
-    let mut words = user.to_vec();
-    words.resize(MAX_USER_SLOTS, 0);
-    words.extend_from_slice(launch);
-    words
-}
-
 /// `(user words, launch words)` of a [`pack_bind_words`] encoding.
 ///
 /// When launch words are present the user slice is padded to [`MAX_USER_SLOTS`].
@@ -636,19 +620,6 @@ mod tests {
         assert!(!alloc_called.get(), "free chunk must be reused, not a fresh allocation");
         assert_eq!(core.free.len(), 0, "free list drained");
         assert_eq!(core.active.len(), 1);
-    }
-}
-
-/// Resolve the effective byte count for a `clear_buffer` call.
-///
-/// A `size` of `0` is the sentinel for "clear to end of buffer"; in that case
-/// the function returns `buffer_size.saturating_sub(offset)`.
-#[inline]
-pub const fn resolve_clear_size(buffer_size: u64, offset: u64, size: u64) -> u64 {
-    if size == 0 {
-        buffer_size.saturating_sub(offset)
-    } else {
-        size
     }
 }
 

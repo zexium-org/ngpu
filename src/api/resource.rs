@@ -384,7 +384,7 @@ pub struct ShaderDesc<'a> {
 }
 
 struct SamplerShared {
-    owned: Owned,
+    _owned: Owned,
     id: Option<u32>,
 }
 
@@ -402,7 +402,7 @@ impl Sampler {
         drop(backend);
         Ok(Self {
             shared: Arc::new(SamplerShared {
-                owned: Owned::new(runtime, handle, |backend, handle| backend.destroy_sampler(handle)),
+                _owned: Owned::new(runtime, handle, |backend, handle| backend.destroy_sampler(handle)),
                 id,
             }),
         })

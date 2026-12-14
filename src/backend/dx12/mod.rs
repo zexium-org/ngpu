@@ -430,21 +430,6 @@ impl Drop for Dx12Backend {
     }
 }
 
-#[cfg(all(feature = "dx12", target_os = "windows"))]
-fn slot_access_from_push_constant_slot_kinds(
-    kinds: &[Option<crate::types::BindlessSlotKind>],
-) -> Vec<Option<crate::types::ResourceAccess>> {
-    use crate::types::{BindlessSlotKind, ResourceAccess};
-    kinds
-        .iter()
-        .map(|kind| match kind {
-            Some(BindlessSlotKind::StorageUav) => Some(ResourceAccess::ReadWrite),
-            Some(BindlessSlotKind::ReadOnlySrv) => Some(ResourceAccess::Read),
-            Some(BindlessSlotKind::UniformCbv) | None => None,
-        })
-        .collect()
-}
-
 impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
     fn take_timeline_submission_epoch_wait(
         &self,
@@ -739,47 +724,6 @@ impl GpuBackend for Dx12Backend {
         buffer::write(&mut self.state, buffer_handle, offset, data)
     }
 
-    fn buffer_size(&self, buffer_handle: BufferHandle) -> u64 {
-        buffer::size(&self.state, buffer_handle)
-    }
-
-    fn buffer_capacity(&self, buffer_handle: BufferHandle) -> u64 {
-        buffer::capacity(&self.state, buffer_handle)
-    }
-
-    fn create_buffer_with_capacity(
-        &mut self,
-        device_handle: DeviceHandle,
-        initial_size: u64,
-        capacity: u64,
-        access: crate::backend::BufferKind,
-        element_stride: Option<u32>,
-        flags: crate::types::BufferFlags,
-    ) -> Result<(BufferHandle, u64)> {
-        buffer::create_with_capacity(
-            &mut self.state,
-            device_handle,
-            initial_size,
-            capacity,
-            access,
-            element_stride,
-            flags,
-        )
-    }
-
-    fn set_buffer_logical_size(
-        &mut self,
-        device_handle: DeviceHandle,
-        buffer_handle: BufferHandle,
-        new_logical_size: u64,
-    ) -> Result<()> {
-        buffer::set_logical_size(&mut self.state, device_handle, buffer_handle, new_logical_size)
-    }
-
-    fn hint_buffer_unused_above(&mut self, buffer_handle: BufferHandle, offset: u64) {
-        buffer::hint_unused_above(&mut self.state, buffer_handle, offset);
-    }
-
     fn buffer_bindless_index(&self, buffer_handle: BufferHandle) -> Option<u32> {
         buffer::bindless_index(&self.state, buffer_handle)
     }
@@ -788,38 +732,8 @@ impl GpuBackend for Dx12Backend {
         buffer::bindless_srv_index(&self.state, buffer_handle)
     }
 
-    fn create_buffer_view(
-        &mut self,
-        parent: BufferHandle,
-        offset: u64,
-        size: u64,
-        element_stride: Option<u32>,
-    ) -> Result<BufferHandle> {
-        buffer::create_view(&mut self.state, parent, offset, size, element_stride)
-    }
-
-    fn resize_buffer(
-        &mut self,
-        device: DeviceHandle,
-        buffer: BufferHandle,
-        new_size: u64,
-        preserve_contents: bool,
-    ) -> Result<()> {
-        buffer::resize(&mut self.state, device, buffer, new_size, preserve_contents)
-    }
-
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle> {
         buffer::alloc_readback_buffer(&mut self.state, device, size)
-    }
-
-    fn host_read_twin_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        let buffers = self.state.buffers.read_unpoisoned();
-        let buf = buffers.entries.get(&buffer)?;
-        let ptr = buf.coherent_readback_mapped?;
-        Some(crate::backend::HostMapping {
-            ptr: ptr as *const u8,
-            len: buf.size,
-        })
     }
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
@@ -828,10 +742,6 @@ impl GpuBackend for Dx12Backend {
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
         buffer::destroy(&mut self.state, buffer);
-    }
-
-    fn readback_mapping(&self, buffer: BufferHandle) -> Option<crate::backend::HostMapping> {
-        buffer::readback_mapping(&self.state.buffers.read_unpoisoned().entries, buffer)
     }
 
     fn query_texture_copy_footprint(
@@ -859,10 +769,6 @@ impl GpuBackend for Dx12Backend {
         output: &mut [u8],
     ) -> Result<()> {
         buffer::read_texture_readback_staging(&self.state.buffers.read_unpoisoned().entries, buffer, layout, output)
-    }
-
-    fn clear_buffer(&mut self, device: DeviceHandle, buffer: BufferHandle, offset: u64, size: u64) -> Result<()> {
-        buffer::clear(&mut self.state, device, buffer, offset, size)
     }
 
     fn create_shader_with_paths(
@@ -1019,41 +925,6 @@ impl GpuBackend for Dx12Backend {
             .get(&ctx)
             .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
             .unwrap_or(0)
-    }
-
-    fn device_timeline_retired(&self, device: DeviceHandle) -> crate::timeline::TimelineValue {
-        context::device_retired(&self.state, device)
-    }
-
-    fn device_wait_until(&mut self, device: DeviceHandle, value: crate::timeline::TimelineValue) -> anyhow::Result<()> {
-        if context::device_retired(&self.state, device) >= value {
-            return Ok(());
-        }
-        if let Some(ld) = self.state.devices.get(&device) {
-            ld.submission_worker.flush()?;
-            let horizon = crate::backend::submission_worker::submission_horizon(&ld.timeline_next);
-            if value <= horizon {
-                ld.submission_worker.wait_submitted(value)?;
-            }
-        }
-        let fence = {
-            let fences = self.state.context_fences.read_unpoisoned();
-            fences.iter().find_map(|(_, (dev, fence, seq))| {
-                if *dev == device && seq.load(std::sync::atomic::Ordering::Relaxed) >= value {
-                    Some(fence.clone())
-                } else {
-                    None
-                }
-            })
-        };
-        if let Some(fence) = fence {
-            utils::wait_for_fence(&fence, value)?;
-        } else if context::device_retired(&self.state, device) < value {
-            if let Some(ld) = self.state.devices.get(&device) {
-                utils::wait_for_fence(&ld.fence, value)?;
-            }
-        }
-        Ok(())
     }
 
     fn poll_signals(
@@ -1308,36 +1179,6 @@ impl GpuBackend for Dx12Backend {
         rt_pipeline::destroy(&self.state, pipeline_handle);
     }
 
-    fn ray_tracing_pipeline_slot_access(
-        &self,
-        pipeline: RayTracingPipelineHandle,
-    ) -> Vec<Option<crate::types::ResourceAccess>> {
-        let read = self.state.rt_pipelines.read_unpoisoned();
-        let Some(ps) = read.entries.get(&pipeline) else {
-            return Vec::new();
-        };
-        slot_access_from_push_constant_slot_kinds(&ps.push_constant_slot_kinds)
-    }
-
-    fn compute_pipeline_slot_access(
-        &self,
-        pipeline: ComputePipelineHandle,
-    ) -> Vec<Option<crate::types::ResourceAccess>> {
-        let compute_pipelines_read = self.state.compute_pipelines.read_unpoisoned();
-        let Some(ps) = compute_pipelines_read.entries.get(&pipeline) else {
-            return Vec::new();
-        };
-        slot_access_from_push_constant_slot_kinds(&ps.push_constant_slot_kinds)
-    }
-
-    fn render_pipeline_slot_access(&self, pipeline: PipelineHandle) -> Vec<Option<crate::types::ResourceAccess>> {
-        let pipelines_read = self.state.pipelines.read_unpoisoned();
-        let Some(ps) = pipelines_read.entries.get(&pipeline) else {
-            return Vec::new();
-        };
-        slot_access_from_push_constant_slot_kinds(&ps.push_constant_slot_kinds)
-    }
-
     fn set_shader_stage_slot_remap(
         &mut self,
         shader: ShaderHandle,
@@ -1454,10 +1295,6 @@ struct Dx12TimelineBlockingWait {
 impl crate::backend::TimelineBlockingWait for Dx12TimelineBlockingWait {
     fn block(self: Box<Self>) -> Result<()> {
         utils::wait_for_fence(&self.fence, self.value)
-    }
-
-    fn block_timeout(self: Box<Self>, timeout_ms: u32) -> Result<bool> {
-        utils::wait_for_fence_timeout(&self.fence, self.value, timeout_ms)
     }
 }
 

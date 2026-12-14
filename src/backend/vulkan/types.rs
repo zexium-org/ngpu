@@ -784,17 +784,8 @@ pub struct LogicalDevice {
     /// [`Self::free_device_cmd_buffers`] for allocate / free / recycle.
     pub command_pool: vk::CommandPool,
 
-    /// Host-visible oversize pools use dense allocations; device-local oversize may use sparse binding.
-    pub supports_sparse_buffer: bool,
     /// `VK_KHR_swapchain` was enabled. Presentation is refused when this is false.
     pub has_swapchain: bool,
-    /// Sparse **buffer** binding alignment from [`vk::MemoryRequirements::alignment`] (typically 64 KiB).
-    pub sparse_buffer_block_size: u64,
-    #[expect(dead_code)]
-    pub sparse_memory_type_index: u32,
-    /// Sub-allocated `DEVICE_LOCAL` pages for [`super::sparse::SparsePagePool`].
-    /// `Mutex` so `LogicalDevice` can be `Arc`-wrapped (Phase 5a).
-    pub sparse_page_pool: Mutex<Option<super::sparse::SparsePagePool>>,
 
     pub map_memory2: ash::khr::map_memory2::Device,
     /// Inline ray query + acceleration structures (optional).
@@ -919,12 +910,11 @@ impl LogicalDevice {
             locks.sort_by_key(|l| Arc::as_ptr(l) as usize);
             locks
         };
-        let mut compute_guards = Vec::with_capacity(arcs.len());
-        for arc in &arcs {
-            if !Arc::ptr_eq(arc, &self.queue_lock) {
-                compute_guards.push(arc.lock_unpoisoned());
-            }
-        }
+        let _compute_guards: Vec<_> = arcs
+            .iter()
+            .filter(|arc| !Arc::ptr_eq(arc, &self.queue_lock))
+            .map(|arc| arc.lock_unpoisoned())
+            .collect();
         unsafe { self.device.device_wait_idle() }
     }
 
@@ -939,12 +929,11 @@ impl LogicalDevice {
             locks.sort_by_key(|l| Arc::as_ptr(l) as usize);
             locks
         };
-        let mut compute_guards = Vec::with_capacity(arcs.len());
-        for arc in &arcs {
-            if !Arc::ptr_eq(arc, &self.queue_lock) {
-                compute_guards.push(arc.lock_unpoisoned());
-            }
-        }
+        let _compute_guards: Vec<_> = arcs
+            .iter()
+            .filter(|arc| !Arc::ptr_eq(arc, &self.queue_lock))
+            .map(|arc| arc.lock_unpoisoned())
+            .collect();
         unsafe {
             self.device.queue_wait_idle(self.queue)?;
             for &q in &self.compute_queues {
@@ -1084,8 +1073,6 @@ pub struct BufferState {
     pub flags: crate::types::BufferFlags,
     /// Sub-allocated from [`crate::backend::GpuBackend::create_transient_heap`]; `memory` is shared.
     pub transient_heap_suballoc: bool,
-    /// Byte offset in parent for buffer views; [`None`] for root buffers.
-    pub view_byte_offset: Option<u64>,
     /// `true` for device-local storage using sparse binding (`VkBuffer` sparse flags; no single `memory`).
     pub is_sparse: bool,
     /// Alignment from [`vk::MemoryRequirements::alignment`] when [`Self::is_sparse`]; `0` otherwise.
@@ -1581,7 +1568,6 @@ pub fn destroy_pending_deletion(ld: &LogicalDevice, registry: &mut DescriptorReg
 fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
     let device = &ld.device;
     let bind_queue = ld.sparse_binding_queue;
-    let mut pool_guard = ld.sparse_page_pool.lock_unpoisoned();
 
     unsafe {
         match resource {
@@ -1625,11 +1611,6 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                         super::sparse::queue_bind_sparse_sync(device, &ld.queue_lock, bind_queue, buffer, &sparse_binds)
                     {
                         tracing::warn!(?e, "sparse unbind on replaced buffer failed");
-                    }
-                    for (_res_off, mem, mem_off) in &binds {
-                        if let Some(pool) = pool_guard.as_mut() {
-                            pool.free_page(*mem, *mem_off);
-                        }
                     }
                 }
                 device.destroy_buffer(buffer, None);
@@ -1691,7 +1672,6 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
     } = entry;
     let device = &ld.device;
     let bind_queue = ld.sparse_binding_queue;
-    let mut pool_guard = ld.sparse_page_pool.lock_unpoisoned();
 
     unsafe {
         if let Some(td) = sparse_teardown {
@@ -1711,11 +1691,6 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
                     super::sparse::queue_bind_sparse_sync(device, &ld.queue_lock, bind_queue, buffer, &sparse_binds)
                 {
                     tracing::warn!(?e, "sparse unbind on buffer destroy failed");
-                }
-                for (_res_off, mem, mem_off) in &td.binds {
-                    if let Some(pool) = pool_guard.as_mut() {
-                        pool.free_page(*mem, *mem_off);
-                    }
                 }
             }
             device.destroy_buffer(buffer, None);
