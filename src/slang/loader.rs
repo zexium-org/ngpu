@@ -443,8 +443,7 @@ impl SlangLibrary {
             "Could not find or extract Slang library. Options:\n\
              1. Ensure slang is bundled next to the executable\n\
              2. Set NGPU_SLANG_PATH environment variable\n\
-             3. Slang version {} may not be embedded",
-            SLANG_VERSION
+             3. Slang version {SLANG_VERSION} may not be embedded"
         )
     }
 

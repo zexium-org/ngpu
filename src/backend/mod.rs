@@ -1808,8 +1808,7 @@ pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn G
             "dx12" | "d3d12" | "directx" => BackendType::Dx12,
             "metal" | "mtl" => BackendType::Metal,
             other => anyhow::bail!(
-                "Unknown NGPU_BACKEND value '{}'. Valid options: vulkan, dx12, metal",
-                other
+                "Unknown NGPU_BACKEND value '{other}'. Valid options: vulkan, dx12, metal"
             ),
         };
         tracing::info!("Using backend from NGPU_BACKEND env var: {:?}", backend_type);

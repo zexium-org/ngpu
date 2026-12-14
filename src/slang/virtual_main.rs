@@ -1060,9 +1060,8 @@ impl CudaStorageTextureSpec {
             ("float4", TextureFormat::Rgba8Unorm) => Ok(Self::Float4Rgba8Unorm),
             ("float4", TextureFormat::Bgra8Unorm) => Ok(Self::Float4Bgra8Unorm),
             _ => Err(format!(
-                "DirectSpatial<{element}> cannot access {:?}; \
-                 supported: float4↔Rgba32Float|Rgba8Unorm|Bgra8Unorm (packed), half4↔Rgba16Float, uint8_t4↔Rgba8Unorm",
-                format
+                "DirectSpatial<{element}> cannot access {format:?}; \
+                 supported: float4↔Rgba32Float|Rgba8Unorm|Bgra8Unorm (packed), half4↔Rgba16Float, uint8_t4↔Rgba8Unorm"
             )),
         }
     }
@@ -4670,7 +4669,8 @@ float4 fs_main(VSOutput input) : SV_Target {
     #[cfg(feature = "graphics")]
     #[test]
     fn webgpu_graphics_example_render_shaders_use_readonly_storage() {
-        for (name, src) in [("particle_render", include_str!("../../shaders/particle_render.slang"))] {
+        {
+            let (name, src) = ("particle_render", include_str!("../../shaders/particle_render.slang"));
             let layout = extract_webgpu_graphics_layout(src).unwrap_or_else(|e| panic!("{name}: {e}"));
             let kinds = layout
                 .resources

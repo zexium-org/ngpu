@@ -35,13 +35,11 @@ mod tests {
         for (name, source) in shaders {
             assert!(
                 source.contains("[ngpu_vertex]"),
-                "{} missing vertex shader entry point",
-                name
+                "{name} missing vertex shader entry point"
             );
             assert!(
                 source.contains("[ngpu_fragment]"),
-                "{} missing fragment shader entry point",
-                name
+                "{name} missing fragment shader entry point"
             );
         }
     }
