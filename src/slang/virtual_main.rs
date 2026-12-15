@@ -2657,7 +2657,6 @@ impl WrapperBuilder {
             ParamKind::SystemValue(sv) => {
                 if let Some(helper) = sv.ngpu_intrinsic() {
                     self.push_body_stmt(&format!("    {} {} = {}({});", param.ty, param.name, param.ty, helper));
-                    self.push_call(&param.name);
                 } else {
                     let gn = format!("_sv{}", *sv_idx);
                     *sv_idx += 1;
