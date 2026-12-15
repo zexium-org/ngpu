@@ -846,6 +846,7 @@ impl GpuBackend for VulkanBackend {
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
         target_format: TextureFormat,
+        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle> {
         let vs_module = self.ensure_shader_stage_compiled(vertex_shader, crate::slang::SlangStage::Vertex)?;
         let fs_module = self.ensure_shader_stage_compiled(fragment_shader, crate::slang::SlangStage::Fragment)?;
@@ -857,7 +858,8 @@ impl GpuBackend for VulkanBackend {
         );
         let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
+            .with_blend(blend);
         let handle = pipeline::create(pipeline::VulkanGraphicsPipelineCreateBundle {
             devices: &self.state.devices,
             pipelines: &self.state.pipelines,
@@ -1075,6 +1077,7 @@ impl GpuBackend for VulkanBackend {
         topology: PrimitiveTopology,
         target_format: TextureFormat,
         depth_stencil: Option<&crate::types::DepthStencilState>,
+        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle> {
         let vs_module = self.ensure_shader_stage_compiled(vertex_shader, crate::slang::SlangStage::Vertex)?;
         let fs_module = self.ensure_shader_stage_compiled(fragment_shader, crate::slang::SlangStage::Fragment)?;
@@ -1088,7 +1091,8 @@ impl GpuBackend for VulkanBackend {
         );
 
         let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_depth_stencil(depth_stencil);
+            .with_depth_stencil(depth_stencil)
+            .with_blend(blend);
         let handle = pipeline::create_with_depth(pipeline::VulkanGraphicsPipelineCreateBundle {
             devices: &self.state.devices,
             pipelines: &self.state.pipelines,

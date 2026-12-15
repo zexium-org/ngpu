@@ -3,10 +3,28 @@
 use super::super::shared::GraphicsPipelineCreateDesc;
 use super::super::{DeviceHandle, PipelineHandle, ShaderHandle};
 use super::types::{MetalState, PipelineState};
-use super::utils::{compare_to_mtl, depth_format_to_mtl, format_to_mtl, topology_to_mtl, vertex_format_to_mtl};
+use super::utils::{
+    blend_factor_to_mtl, blend_op_to_mtl, compare_to_mtl, depth_format_to_mtl, format_to_mtl, topology_to_mtl,
+    vertex_format_to_mtl,
+};
 use crate::slang::SlangStage;
+use crate::types::BlendState;
 use ::metal as mtl;
 use anyhow::{Context, Result};
+
+/// Enable blending on `attachment` per `blend`. `None` keeps Metal's default (blending disabled).
+fn apply_blend(attachment: &mtl::RenderPipelineColorAttachmentDescriptorRef, blend: Option<BlendState>) {
+    let Some(blend) = blend else {
+        return;
+    };
+    attachment.set_blending_enabled(true);
+    attachment.set_source_rgb_blend_factor(blend_factor_to_mtl(blend.color.src_factor));
+    attachment.set_destination_rgb_blend_factor(blend_factor_to_mtl(blend.color.dst_factor));
+    attachment.set_rgb_blend_operation(blend_op_to_mtl(blend.color.op));
+    attachment.set_source_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.src_factor));
+    attachment.set_destination_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.dst_factor));
+    attachment.set_alpha_blend_operation(blend_op_to_mtl(blend.alpha.op));
+}
 
 /// Create a graphics pipeline (with optional depth stencil).
 pub(super) fn create_with_depth(
@@ -50,6 +68,7 @@ pub(super) fn create_with_depth(
         .object_at(0)
         .expect("Metal render pipeline descriptor must have at least one color attachment");
     color_attachment.set_pixel_format(format_to_mtl(target_format));
+    apply_blend(color_attachment, desc.raster.blend);
 
     if !vertex_layout.attributes.is_empty() {
         let vertex_descriptor = mtl::VertexDescriptor::new();
@@ -210,6 +229,7 @@ pub(super) fn create_mesh(
         .object_at(0)
         .expect("Metal mesh render pipeline descriptor must have at least one color attachment");
     color_attachment.set_pixel_format(format_to_mtl(raster.target_format));
+    apply_blend(color_attachment, raster.blend);
 
     let depth_stencil_state = if let Some(ds) = depth_stencil {
         descriptor.set_depth_attachment_pixel_format(depth_format_to_mtl(ds.format));

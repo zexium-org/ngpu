@@ -9,7 +9,7 @@ use crate::slang::graphics_link::{
 };
 use crate::slang::virtual_main::Stage;
 use crate::sync::MutexExt;
-use crate::types::{DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout};
+use crate::types::{BlendState, DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -45,6 +45,8 @@ pub struct RenderPipelineDesc {
     pub target_format: TextureFormat,
     /// Depth/stencil state (optional, None = no depth testing).
     pub depth_stencil: Option<DepthStencilState>,
+    /// Color blend state (optional, None = fragment output replaces the target).
+    pub blend: Option<BlendState>,
 }
 
 impl Default for VertexBufferLayout {
@@ -91,6 +93,7 @@ impl RenderPipeline {
             .topology(desc.topology)
             .target_format(desc.target_format)
             .depth_stencil(desc.depth_stencil.clone())
+            .blend(desc.blend)
             .build()
     }
 
@@ -157,6 +160,12 @@ impl<'a> RenderPipelineBuilder<'a> {
         self
     }
 
+    #[must_use]
+    pub const fn blend(mut self, blend: Option<BlendState>) -> Self {
+        self.desc.blend = blend;
+        self
+    }
+
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn build(self) -> Result<RenderPipeline> {
@@ -172,6 +181,7 @@ impl<'a> RenderPipelineBuilder<'a> {
             target_format = ?desc.target_format,
             topology = ?desc.topology,
             has_depth = desc.depth_stencil.is_some(),
+            has_blend = desc.blend.is_some(),
             "Creating render pipeline"
         );
 
@@ -211,6 +221,7 @@ impl<'a> RenderPipelineBuilder<'a> {
                 desc.topology,
                 desc.target_format,
                 desc.depth_stencil.as_ref(),
+                desc.blend,
             )?
         } else {
             backend.create_pipeline(
@@ -220,6 +231,7 @@ impl<'a> RenderPipelineBuilder<'a> {
                 &desc.vertex_layout,
                 desc.topology,
                 desc.target_format,
+                desc.blend,
             )?
         };
 
@@ -617,6 +629,28 @@ mod tests {
         let pipeline = RenderPipeline::new(&device, &shader, &shader, &RenderPipelineDesc::default()).unwrap();
 
         assert!(pipeline.handle > 0);
+    }
+
+    #[test]
+    fn test_pipeline_with_blend() {
+        let device = create_test_device();
+        let shader = create_test_shader(&device);
+
+        for depth_stencil in [None, Some(DepthStencilState::default())] {
+            let pipeline = RenderPipeline::new(
+                &device,
+                &shader,
+                &shader,
+                &RenderPipelineDesc {
+                    depth_stencil,
+                    blend: Some(BlendState::ALPHA),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            assert!(pipeline.handle > 0);
+        }
     }
 
     #[test]

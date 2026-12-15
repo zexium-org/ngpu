@@ -191,6 +191,7 @@ impl App {
             topology: PrimitiveTopology::TriangleList,
             target_format: output.format(),
             depth_stencil: None,
+            blend: None,
         })?;
 
         let vertex_buffer = device.create_buffer(&BufferDesc {

@@ -14,7 +14,8 @@ use windows::Win32::{
 };
 
 use crate::types::{
-    AddressMode, CompareFunction, DepthFormat, FilterMode, IndexFormat, PrimitiveTopology, TextureFormat, VertexFormat,
+    AddressMode, BlendFactor, BlendOp, BlendState, CompareFunction, DepthFormat, FilterMode, IndexFormat,
+    PrimitiveTopology, TextureFormat, VertexFormat,
 };
 use windows::Win32::Graphics::{Direct3D, Direct3D12, Dxgi};
 
@@ -122,6 +123,78 @@ pub fn depth_format_to_dxgi(format: DepthFormat) -> Dxgi::Common::DXGI_FORMAT {
         DepthFormat::Depth24PlusStencil8 => Dxgi::Common::DXGI_FORMAT_D24_UNORM_S8_UINT,
         DepthFormat::Depth32Float => Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
         DepthFormat::Depth32FloatStencil8 => Dxgi::Common::DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+    }
+}
+
+/// Convert ngpu BlendFactor to D3D12 blend. D3D12 rejects color factors on the alpha channel,
+/// so `alpha` maps them to their alpha counterparts.
+pub fn blend_factor_to_d3d12(factor: BlendFactor, alpha: bool) -> Direct3D12::D3D12_BLEND {
+    match (factor, alpha) {
+        (BlendFactor::Zero, _) => Direct3D12::D3D12_BLEND_ZERO,
+        (BlendFactor::One, _) => Direct3D12::D3D12_BLEND_ONE,
+        (BlendFactor::SrcColor, false) => Direct3D12::D3D12_BLEND_SRC_COLOR,
+        (BlendFactor::OneMinusSrcColor, false) => Direct3D12::D3D12_BLEND_INV_SRC_COLOR,
+        (BlendFactor::DstColor, false) => Direct3D12::D3D12_BLEND_DEST_COLOR,
+        (BlendFactor::OneMinusDstColor, false) => Direct3D12::D3D12_BLEND_INV_DEST_COLOR,
+        (BlendFactor::SrcAlpha | BlendFactor::SrcColor, _) => Direct3D12::D3D12_BLEND_SRC_ALPHA,
+        (BlendFactor::OneMinusSrcAlpha | BlendFactor::OneMinusSrcColor, _) => Direct3D12::D3D12_BLEND_INV_SRC_ALPHA,
+        (BlendFactor::DstAlpha | BlendFactor::DstColor, _) => Direct3D12::D3D12_BLEND_DEST_ALPHA,
+        (BlendFactor::OneMinusDstAlpha | BlendFactor::OneMinusDstColor, _) => Direct3D12::D3D12_BLEND_INV_DEST_ALPHA,
+        (BlendFactor::SrcAlphaSaturated, _) => Direct3D12::D3D12_BLEND_SRC_ALPHA_SAT,
+    }
+}
+
+/// Convert ngpu BlendOp to D3D12 blend op.
+pub fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
+    match op {
+        BlendOp::Add => Direct3D12::D3D12_BLEND_OP_ADD,
+        BlendOp::Subtract => Direct3D12::D3D12_BLEND_OP_SUBTRACT,
+        BlendOp::ReverseSubtract => Direct3D12::D3D12_BLEND_OP_REV_SUBTRACT,
+        BlendOp::Min => Direct3D12::D3D12_BLEND_OP_MIN,
+        BlendOp::Max => Direct3D12::D3D12_BLEND_OP_MAX,
+    }
+}
+
+/// Render target 0 blend description. `None` writes the fragment output unmodified.
+///
+/// `Min` / `Max` ignore factors in the API contract; D3D12 requires `ONE` for them.
+pub fn render_target_blend_desc(blend: Option<BlendState>) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
+    let opaque = Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: false.into(),
+        LogicOpEnable: false.into(),
+        SrcBlend: Direct3D12::D3D12_BLEND_ONE,
+        DestBlend: Direct3D12::D3D12_BLEND_ZERO,
+        BlendOp: Direct3D12::D3D12_BLEND_OP_ADD,
+        SrcBlendAlpha: Direct3D12::D3D12_BLEND_ONE,
+        DestBlendAlpha: Direct3D12::D3D12_BLEND_ZERO,
+        BlendOpAlpha: Direct3D12::D3D12_BLEND_OP_ADD,
+        LogicOp: Direct3D12::D3D12_LOGIC_OP_NOOP,
+        RenderTargetWriteMask: Direct3D12::D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+    };
+    let Some(blend) = blend else {
+        return opaque;
+    };
+    let factors = |component: crate::types::BlendComponent, alpha: bool| {
+        if matches!(component.op, BlendOp::Min | BlendOp::Max) {
+            (Direct3D12::D3D12_BLEND_ONE, Direct3D12::D3D12_BLEND_ONE)
+        } else {
+            (
+                blend_factor_to_d3d12(component.src_factor, alpha),
+                blend_factor_to_d3d12(component.dst_factor, alpha),
+            )
+        }
+    };
+    let (src_color, dst_color) = factors(blend.color, false);
+    let (src_alpha, dst_alpha) = factors(blend.alpha, true);
+    Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: true.into(),
+        SrcBlend: src_color,
+        DestBlend: dst_color,
+        BlendOp: blend_op_to_d3d12(blend.color.op),
+        SrcBlendAlpha: src_alpha,
+        DestBlendAlpha: dst_alpha,
+        BlendOpAlpha: blend_op_to_d3d12(blend.alpha.op),
+        ..opaque
     }
 }
 

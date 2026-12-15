@@ -108,6 +108,7 @@ impl App {
             topology: PrimitiveTopology::TriangleList,
             target_format: output.format(),
             depth_stencil: None,
+            blend: None,
         })?;
 
         self.gpu = Some(Gpu {

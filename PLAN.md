@@ -55,6 +55,8 @@
 
 ### S2 Blend 状態
 
+状態: 実装済み（mock、Vulkan、DX12、Metal）。`ColorWrites` は消費側（S3 の `ColorTargetState.write_mask`）で追加します。`shader_cache.rs` のキーは Slang バイトコード入力のみで blend に依存しないため変更しません。DX12 の `pso_cache.rs` キーに blend を含めます。実機検証は `tests/render_blend.rs` を GPU 環境で実行してください。
+
 - **型**
   - `BlendFactor`、`BlendOp`、`BlendComponent`、`BlendState { color, alpha }`、`ColorWrites` を追加します。
   - プリセットは `ALPHA`、`PREMULTIPLIED`、`ADDITIVE` とします。

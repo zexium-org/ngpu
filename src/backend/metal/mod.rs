@@ -572,8 +572,10 @@ impl GpuBackend for MetalBackend {
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
         target_format: TextureFormat,
+        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle> {
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
+            .with_blend(blend);
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle: device,
             vertex_shader,
@@ -592,9 +594,11 @@ impl GpuBackend for MetalBackend {
         topology: PrimitiveTopology,
         target_format: TextureFormat,
         depth_stencil: Option<&DepthStencilState>,
+        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle> {
         let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_depth_stencil(depth_stencil);
+            .with_depth_stencil(depth_stencil)
+            .with_blend(blend);
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle: device,
             vertex_shader,

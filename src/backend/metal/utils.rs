@@ -3,12 +3,13 @@
 //! Format conversion and helper functions for Metal types.
 
 use crate::types::{
-    AddressMode, CompareFunction, DepthFormat, FilterMode, IndexFormat, PrimitiveTopology, TextureFormat, VertexFormat,
+    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
+    PrimitiveTopology, TextureFormat, VertexFormat,
 };
 use ::metal as mtl;
 use mtl::{
-    MTLCompareFunction, MTLIndexType, MTLPixelFormat, MTLPrimitiveType, MTLSamplerAddressMode, MTLSamplerMinMagFilter,
-    MTLVertexFormat,
+    MTLBlendFactor, MTLBlendOperation, MTLCompareFunction, MTLIndexType, MTLPixelFormat, MTLPrimitiveType,
+    MTLSamplerAddressMode, MTLSamplerMinMagFilter, MTLVertexFormat,
 };
 
 /// Convert ngpu TextureFormat to Metal MTLPixelFormat.
@@ -66,6 +67,34 @@ pub fn index_format_to_mtl(format: IndexFormat) -> MTLIndexType {
     match format {
         IndexFormat::Uint16 => MTLIndexType::UInt16,
         IndexFormat::Uint32 => MTLIndexType::UInt32,
+    }
+}
+
+/// Convert ngpu BlendFactor to Metal MTLBlendFactor.
+pub fn blend_factor_to_mtl(factor: BlendFactor) -> MTLBlendFactor {
+    match factor {
+        BlendFactor::Zero => MTLBlendFactor::Zero,
+        BlendFactor::One => MTLBlendFactor::One,
+        BlendFactor::SrcColor => MTLBlendFactor::SourceColor,
+        BlendFactor::OneMinusSrcColor => MTLBlendFactor::OneMinusSourceColor,
+        BlendFactor::SrcAlpha => MTLBlendFactor::SourceAlpha,
+        BlendFactor::OneMinusSrcAlpha => MTLBlendFactor::OneMinusSourceAlpha,
+        BlendFactor::DstColor => MTLBlendFactor::DestinationColor,
+        BlendFactor::OneMinusDstColor => MTLBlendFactor::OneMinusDestinationColor,
+        BlendFactor::DstAlpha => MTLBlendFactor::DestinationAlpha,
+        BlendFactor::OneMinusDstAlpha => MTLBlendFactor::OneMinusDestinationAlpha,
+        BlendFactor::SrcAlphaSaturated => MTLBlendFactor::SourceAlphaSaturated,
+    }
+}
+
+/// Convert ngpu BlendOp to Metal MTLBlendOperation.
+pub fn blend_op_to_mtl(op: BlendOp) -> MTLBlendOperation {
+    match op {
+        BlendOp::Add => MTLBlendOperation::Add,
+        BlendOp::Subtract => MTLBlendOperation::Subtract,
+        BlendOp::ReverseSubtract => MTLBlendOperation::ReverseSubtract,
+        BlendOp::Min => MTLBlendOperation::Min,
+        BlendOp::Max => MTLBlendOperation::Max,
     }
 }
 

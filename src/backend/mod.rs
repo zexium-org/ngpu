@@ -1119,6 +1119,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     fn destroy_shader(&mut self, shader: ShaderHandle);
 
     #[cfg(feature = "graphics")]
+    #[expect(clippy::too_many_arguments)]
     fn create_pipeline(
         &mut self,
         device: DeviceHandle,
@@ -1127,6 +1128,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
         target_format: TextureFormat,
+        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle>;
     #[cfg(feature = "graphics")]
     fn destroy_pipeline(&mut self, pipeline: PipelineHandle);
@@ -1142,6 +1144,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         topology: PrimitiveTopology,
         target_format: TextureFormat,
         depth_stencil: Option<&DepthStencilState>,
+        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle>;
 
     /// Create a render target with an optional depth buffer.

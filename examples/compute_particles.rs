@@ -170,6 +170,7 @@ impl RenderState {
             topology: PrimitiveTopology::TriangleList,
             target_format: output.format(),
             depth_stencil: None,
+            blend: None,
         })?;
 
         println!("Created compute particles example with {NUM_PARTICLES} particles");

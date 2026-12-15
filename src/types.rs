@@ -798,6 +798,116 @@ pub enum CompareFunction {
     Always,
 }
 
+/// Multiplier applied to the source or destination term of a blend equation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlendFactor {
+    /// `0`.
+    Zero,
+    /// `1`.
+    One,
+    /// Source color. On the alpha channel this is the source alpha on DX12.
+    SrcColor,
+    /// `1 - source color`. On the alpha channel this is `1 - source alpha` on DX12.
+    OneMinusSrcColor,
+    /// Source alpha.
+    SrcAlpha,
+    /// `1 - source alpha`.
+    OneMinusSrcAlpha,
+    /// Destination color. On the alpha channel this is the destination alpha on DX12.
+    DstColor,
+    /// `1 - destination color`. On the alpha channel this is `1 - destination alpha` on DX12.
+    OneMinusDstColor,
+    /// Destination alpha.
+    DstAlpha,
+    /// `1 - destination alpha`.
+    OneMinusDstAlpha,
+    /// `min(source alpha, 1 - destination alpha)`.
+    SrcAlphaSaturated,
+}
+
+/// Operator combining the weighted source and destination terms.
+///
+/// `Min` and `Max` ignore both factors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlendOp {
+    /// `src + dst`.
+    Add,
+    /// `src - dst`.
+    Subtract,
+    /// `dst - src`.
+    ReverseSubtract,
+    /// `min(src, dst)`.
+    Min,
+    /// `max(src, dst)`.
+    Max,
+}
+
+/// Blend equation of one channel group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlendComponent {
+    /// Source multiplier.
+    pub src_factor: BlendFactor,
+    /// Destination multiplier.
+    pub dst_factor: BlendFactor,
+    /// Combining operator.
+    pub op: BlendOp,
+}
+
+/// Blend equations for the color and alpha channels of the render target.
+///
+/// `None` in [`crate::RenderPipelineDesc::blend`] writes the fragment output unmodified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlendState {
+    /// RGB equation.
+    pub color: BlendComponent,
+    /// Alpha equation.
+    pub alpha: BlendComponent,
+}
+
+impl BlendState {
+    /// Straight-alpha "over": `src * a + dst * (1 - a)`.
+    pub const ALPHA: Self = Self {
+        color: BlendComponent {
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            op: BlendOp::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            op: BlendOp::Add,
+        },
+    };
+
+    /// Premultiplied-alpha "over": `src + dst * (1 - a)`.
+    pub const PREMULTIPLIED: Self = Self {
+        color: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            op: BlendOp::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            op: BlendOp::Add,
+        },
+    };
+
+    /// Additive: `src * a + dst`.
+    pub const ADDITIVE: Self = Self {
+        color: BlendComponent {
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::One,
+            op: BlendOp::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            op: BlendOp::Add,
+        },
+    };
+}
+
 /// Depth/stencil state for render pipelines.
 #[derive(Debug, Clone)]
 pub struct DepthStencilState {

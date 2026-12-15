@@ -11,8 +11,8 @@ use super::{
 use crate::checked::{CheckedAt, CheckedSpan, unorm8};
 use crate::sync::MutexExt;
 use crate::types::{
-    BackendType, BufferFlags, BufferKind, DepthFormat, DepthStencilState, DeviceType, PrimitiveTopology, SamplerDesc,
-    TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
+    BackendType, BlendState, BufferFlags, BufferKind, DepthFormat, DepthStencilState, DeviceType, PrimitiveTopology,
+    SamplerDesc, TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
 };
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;
@@ -1022,6 +1022,7 @@ impl GpuBackend for MockBackend {
         _vertex_layout: &VertexBufferLayout,
         _topology: PrimitiveTopology,
         _target_format: TextureFormat,
+        _blend: Option<BlendState>,
     ) -> Result<PipelineHandle> {
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
@@ -1050,6 +1051,7 @@ impl GpuBackend for MockBackend {
         topology: PrimitiveTopology,
         target_format: TextureFormat,
         _depth_stencil: Option<&DepthStencilState>,
+        blend: Option<BlendState>,
     ) -> Result<PipelineHandle> {
         self.create_pipeline(
             device,
@@ -1058,6 +1060,7 @@ impl GpuBackend for MockBackend {
             vertex_layout,
             topology,
             target_format,
+            blend,
         )
     }
 
@@ -1077,6 +1080,7 @@ impl GpuBackend for MockBackend {
             raster.vertex_layout,
             raster.topology,
             raster.target_format,
+            raster.blend,
         )
     }
 

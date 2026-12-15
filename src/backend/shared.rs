@@ -17,7 +17,9 @@
 
 use crate::checked::sat_u32;
 use crate::slang::OwnedLayoutCheck;
-use crate::types::{DepthStencilState, OptimizationLevel, PrimitiveTopology, TextureFormat, VertexBufferLayout};
+use crate::types::{
+    BlendState, DepthStencilState, OptimizationLevel, PrimitiveTopology, TextureFormat, VertexBufferLayout,
+};
 use anyhow::Result;
 
 use super::DeviceHandle;
@@ -682,6 +684,7 @@ pub struct PipelineDesc<'a> {
     pub topology: PrimitiveTopology,
     pub target_format: TextureFormat,
     pub depth_stencil: Option<&'a DepthStencilState>,
+    pub blend: Option<BlendState>,
 }
 
 impl<'a> PipelineDesc<'a> {
@@ -696,7 +699,14 @@ impl<'a> PipelineDesc<'a> {
             topology,
             target_format,
             depth_stencil: None,
+            blend: None,
         }
+    }
+
+    #[inline]
+    pub const fn with_blend(mut self, blend: Option<BlendState>) -> Self {
+        self.blend = blend;
+        self
     }
 
     #[inline]

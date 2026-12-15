@@ -6,7 +6,7 @@
 //! driver generation share a 24-byte prefix (header GUID plus driver id), so a
 //! single rejection drops that whole generation instead of failing every PSO.
 
-use crate::types::{DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout};
+use crate::types::{BlendState, DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::io::Write;
@@ -172,6 +172,7 @@ pub(super) fn graphics_pso_key(
     topology: PrimitiveTopology,
     target_format: TextureFormat,
     depth_stencil: Option<&DepthStencilState>,
+    blend: Option<BlendState>,
 ) -> u64 {
     let mut buf = Vec::new();
 
@@ -198,6 +199,17 @@ pub(super) fn graphics_pso_key(
         buf.extend_from_slice(&(utils::depth_format_to_dxgi(ds.format).0.to_le_bytes()));
         buf.push(if ds.depth_write_enabled { 1 } else { 0 });
         buf.extend_from_slice(&(utils::compare_to_d3d12(ds.depth_compare).0.to_le_bytes()));
+    } else {
+        buf.push(0);
+    }
+    buf.push(0x06);
+    if let Some(blend) = blend {
+        buf.push(1);
+        for component in [blend.color, blend.alpha] {
+            buf.extend_from_slice(&utils::blend_factor_to_d3d12(component.src_factor, false).0.to_le_bytes());
+            buf.extend_from_slice(&utils::blend_factor_to_d3d12(component.dst_factor, false).0.to_le_bytes());
+            buf.extend_from_slice(&utils::blend_op_to_d3d12(component.op).0.to_le_bytes());
+        }
     } else {
         buf.push(0);
     }
@@ -425,15 +437,15 @@ mod tests {
     #[test]
     fn graphics_pso_key_sensitive_to_vs() {
         let (_, fs, vl, topo, tf, ds) = base_gfx_key_args();
-        let k0 = graphics_pso_key(b"vs_a", fs, &vl, topo, tf, ds.as_ref());
-        assert_ne!(k0, graphics_pso_key(b"vs_b", fs, &vl, topo, tf, ds.as_ref()),);
+        let k0 = graphics_pso_key(b"vs_a", fs, &vl, topo, tf, ds.as_ref(), None);
+        assert_ne!(k0, graphics_pso_key(b"vs_b", fs, &vl, topo, tf, ds.as_ref(), None),);
     }
 
     #[test]
     fn graphics_pso_key_sensitive_to_fs() {
         let (vs, _, vl, topo, tf, ds) = base_gfx_key_args();
-        let k0 = graphics_pso_key(vs, b"fs_a", &vl, topo, tf, ds.as_ref());
-        assert_ne!(k0, graphics_pso_key(vs, b"fs_b", &vl, topo, tf, ds.as_ref()),);
+        let k0 = graphics_pso_key(vs, b"fs_a", &vl, topo, tf, ds.as_ref(), None);
+        assert_ne!(k0, graphics_pso_key(vs, b"fs_b", &vl, topo, tf, ds.as_ref(), None),);
     }
 
     #[test]
@@ -442,8 +454,8 @@ mod tests {
         let line = PrimitiveTopology::LineList;
         let tri = PrimitiveTopology::TriangleList;
         assert_ne!(
-            graphics_pso_key(vs, fs, &vl, tri, tf, ds.as_ref()),
-            graphics_pso_key(vs, fs, &vl, line, tf, ds.as_ref()),
+            graphics_pso_key(vs, fs, &vl, tri, tf, ds.as_ref(), None),
+            graphics_pso_key(vs, fs, &vl, line, tf, ds.as_ref(), None),
         );
     }
 
@@ -451,8 +463,8 @@ mod tests {
     fn graphics_pso_key_sensitive_to_target_format() {
         let (vs, fs, vl, topo, _, ds) = base_gfx_key_args();
         assert_ne!(
-            graphics_pso_key(vs, fs, &vl, topo, TextureFormat::R8Unorm, ds.as_ref()),
-            graphics_pso_key(vs, fs, &vl, topo, TextureFormat::Rgba32Float, ds.as_ref(),),
+            graphics_pso_key(vs, fs, &vl, topo, TextureFormat::R8Unorm, ds.as_ref(), None),
+            graphics_pso_key(vs, fs, &vl, topo, TextureFormat::Rgba32Float, ds.as_ref(), None),
         );
     }
 
@@ -465,9 +477,19 @@ mod tests {
             depth_compare: CompareFunction::Always,
         };
         assert_ne!(
-            graphics_pso_key(vs, fs, &vl, topo, tf, None),
-            graphics_pso_key(vs, fs, &vl, topo, tf, Some(&ds)),
+            graphics_pso_key(vs, fs, &vl, topo, tf, None, None),
+            graphics_pso_key(vs, fs, &vl, topo, tf, Some(&ds), None),
         );
+    }
+
+    #[test]
+    fn graphics_pso_key_sensitive_to_blend() {
+        let (vs, fs, vl, topo, tf, ds) = base_gfx_key_args();
+        let opaque = graphics_pso_key(vs, fs, &vl, topo, tf, ds.as_ref(), None);
+        let alpha = graphics_pso_key(vs, fs, &vl, topo, tf, ds.as_ref(), Some(BlendState::ALPHA));
+        let additive = graphics_pso_key(vs, fs, &vl, topo, tf, ds.as_ref(), Some(BlendState::ADDITIVE));
+        assert_ne!(opaque, alpha);
+        assert_ne!(alpha, additive);
     }
 
     #[test]

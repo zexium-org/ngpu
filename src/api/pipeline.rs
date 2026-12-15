@@ -73,6 +73,8 @@ pub struct RenderPipelineDesc<'a> {
     pub target_format: crate::types::TextureFormat,
     /// 深度ステンシル状態。`None` で深度テストなし。
     pub depth_stencil: Option<crate::types::DepthStencilState>,
+    /// ブレンド状態。`None` でフラグメント出力が描画先を置き換える。
+    pub blend: Option<crate::types::BlendState>,
 }
 
 /// レンダーパイプライン。複製は同一パイプラインへの参照。
@@ -92,6 +94,7 @@ impl RenderPipeline {
             .topology(desc.topology)
             .target_format(desc.target_format)
             .depth_stencil(desc.depth_stencil.clone())
+            .blend(desc.blend)
             .build()?;
         Ok(Self { inner: Arc::new(inner) })
     }

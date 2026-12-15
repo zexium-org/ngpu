@@ -1,11 +1,14 @@
 //! Graphics pipeline management logic.
 
 use super::types::{self, PipelineState, SharedPipelineTable};
-use super::utils::{compare_to_vk, depth_format_to_vk, format_to_vk, topology_to_vk, vertex_format_to_vk};
+use super::utils::{
+    blend_factor_to_vk, blend_op_to_vk, compare_to_vk, depth_format_to_vk, format_to_vk, topology_to_vk,
+    vertex_format_to_vk,
+};
 use super::{DeviceHandle, PipelineHandle};
 use crate::checked::{CheckedAt, sat_u32};
 use crate::sync::RwLockExt;
-use crate::types::CompareFunction;
+use crate::types::{BlendState, CompareFunction};
 use anyhow::{Context, Result};
 use ash::vk;
 use std::collections::HashMap;
@@ -62,10 +65,20 @@ fn viewport_state() -> vk::PipelineViewportStateCreateInfo<'static> {
         .scissor_count(1)
 }
 
-fn opaque_blend_attachment() -> vk::PipelineColorBlendAttachmentState {
-    vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(vk::ColorComponentFlags::RGBA)
-        .blend_enable(false)
+/// `None` writes the fragment output unmodified.
+fn blend_attachment(blend: Option<BlendState>) -> vk::PipelineColorBlendAttachmentState {
+    let attachment = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA);
+    let Some(blend) = blend else {
+        return attachment.blend_enable(false);
+    };
+    attachment
+        .blend_enable(true)
+        .src_color_blend_factor(blend_factor_to_vk(blend.color.src_factor))
+        .dst_color_blend_factor(blend_factor_to_vk(blend.color.dst_factor))
+        .color_blend_op(blend_op_to_vk(blend.color.op))
+        .src_alpha_blend_factor(blend_factor_to_vk(blend.alpha.src_factor))
+        .dst_alpha_blend_factor(blend_factor_to_vk(blend.alpha.dst_factor))
+        .alpha_blend_op(blend_op_to_vk(blend.alpha.op))
 }
 
 /// 頂点レイアウトから binding 0 の入力記述を生成する。属性が空なら binding も空。
@@ -194,7 +207,7 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
 
     let multisampling = multisample_state();
 
-    let color_blend_attachment = opaque_blend_attachment();
+    let color_blend_attachment = blend_attachment(raster_desc.blend);
 
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
@@ -284,7 +297,7 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
 
     let depth_stencil_state = depth_state_for(raster_desc.depth_stencil);
 
-    let color_blend_attachment = opaque_blend_attachment();
+    let color_blend_attachment = blend_attachment(raster_desc.blend);
 
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
@@ -372,7 +385,7 @@ pub(super) fn create_mesh(
     let viewport_state = viewport_state();
     let rasterization = rasterization_state();
     let multisampling = multisample_state();
-    let color_blend_attachment = opaque_blend_attachment();
+    let color_blend_attachment = blend_attachment(raster_desc.blend);
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(std::slice::from_ref(&color_blend_attachment));

@@ -212,6 +212,7 @@ impl RenderState {
             topology: PrimitiveTopology::TriangleList,
             target_format: output.format(),
             depth_stencil: None,
+            blend: None,
         })?;
 
         println!("Game of Life initialized: {GRID_WIDTH}x{GRID_HEIGHT} grid");

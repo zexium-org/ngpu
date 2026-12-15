@@ -22,7 +22,15 @@ pub(super) fn create(
 
     let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
-    let key = pso_cache::graphics_pso_key(&vs_bytecode, &fs_bytecode, vertex_layout, topology, target_format, None);
+    let key = pso_cache::graphics_pso_key(
+        &vs_bytecode,
+        &fs_bytecode,
+        vertex_layout,
+        topology,
+        target_format,
+        None,
+        desc.raster.blend,
+    );
 
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
 
@@ -92,18 +100,7 @@ pub(super) fn create(
             AlphaToCoverageEnable: false.into(),
             IndependentBlendEnable: false.into(),
             RenderTarget: [
-                D3D12_RENDER_TARGET_BLEND_DESC {
-                    BlendEnable: false.into(),
-                    LogicOpEnable: false.into(),
-                    SrcBlend: D3D12_BLEND_ONE,
-                    DestBlend: D3D12_BLEND_ZERO,
-                    BlendOp: D3D12_BLEND_OP_ADD,
-                    SrcBlendAlpha: D3D12_BLEND_ONE,
-                    DestBlendAlpha: D3D12_BLEND_ZERO,
-                    BlendOpAlpha: D3D12_BLEND_OP_ADD,
-                    LogicOp: D3D12_LOGIC_OP_NOOP,
-                    RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
-                },
+                utils::render_target_blend_desc(desc.raster.blend),
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -257,6 +254,7 @@ pub(super) fn create_with_depth(
         topology,
         target_format,
         depth_stencil,
+        desc.raster.blend,
     );
 
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
@@ -347,18 +345,7 @@ pub(super) fn create_with_depth(
             AlphaToCoverageEnable: false.into(),
             IndependentBlendEnable: false.into(),
             RenderTarget: [
-                D3D12_RENDER_TARGET_BLEND_DESC {
-                    BlendEnable: false.into(),
-                    LogicOpEnable: false.into(),
-                    SrcBlend: D3D12_BLEND_ONE,
-                    DestBlend: D3D12_BLEND_ZERO,
-                    BlendOp: D3D12_BLEND_OP_ADD,
-                    SrcBlendAlpha: D3D12_BLEND_ONE,
-                    DestBlendAlpha: D3D12_BLEND_ZERO,
-                    BlendOpAlpha: D3D12_BLEND_OP_ADD,
-                    LogicOp: D3D12_LOGIC_OP_NOOP,
-                    RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
-                },
+                utils::render_target_blend_desc(desc.raster.blend),
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -646,18 +633,7 @@ pub(super) fn create_mesh(
         AlphaToCoverageEnable: false.into(),
         IndependentBlendEnable: false.into(),
         RenderTarget: [
-            D3D12_RENDER_TARGET_BLEND_DESC {
-                BlendEnable: false.into(),
-                LogicOpEnable: false.into(),
-                SrcBlend: D3D12_BLEND_ONE,
-                DestBlend: D3D12_BLEND_ZERO,
-                BlendOp: D3D12_BLEND_OP_ADD,
-                SrcBlendAlpha: D3D12_BLEND_ONE,
-                DestBlendAlpha: D3D12_BLEND_ZERO,
-                BlendOpAlpha: D3D12_BLEND_OP_ADD,
-                LogicOp: D3D12_LOGIC_OP_NOOP,
-                RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
-            },
+            utils::render_target_blend_desc(raster.blend),
             Default::default(),
             Default::default(),
             Default::default(),
