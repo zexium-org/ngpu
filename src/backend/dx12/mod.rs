@@ -871,9 +871,9 @@ impl GpuBackend for Dx12Backend {
         device_handle: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        depth_format: Option<crate::types::DepthFormat>,
+        config: &crate::types::SurfaceConfig,
     ) -> Result<SurfaceHandle> {
-        surface::create(&mut self.state, device_handle, window, display, depth_format)
+        surface::create(&mut self.state, device_handle, window, display, config)
     }
     fn destroy_surface(&mut self, surface_handle: SurfaceHandle) {
         surface::destroy(&mut self.state, surface_handle);
@@ -908,6 +908,10 @@ impl GpuBackend for Dx12Backend {
 
     fn surface_format(&self, surface_handle: SurfaceHandle) -> TextureFormat {
         surface::format(&self.state, surface_handle)
+    }
+
+    fn surface_capabilities(&self, surface_handle: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+        surface::capabilities(&self.state, surface_handle)
     }
 
     fn surface_set_present_mode(

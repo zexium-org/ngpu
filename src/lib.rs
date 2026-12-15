@@ -57,7 +57,7 @@ pub mod rt_pipeline;
 pub mod signal;
 pub(crate) mod timeline;
 pub use context::ContextGpuTiming;
-pub use error::NgpuError;
+pub use error::{NgpuError, SurfaceError};
 pub use shader_timing::{dump_totals, reset_totals};
 
 pub use accel::{AccelInstance, AccelKind, AccelerationStructure};

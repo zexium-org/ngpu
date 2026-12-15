@@ -1234,14 +1234,16 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
 
     /// Create a surface for presenting to a window.
     /// The window handle is platform-specific (HWND on Windows, `wl_surface` on Wayland, `NSView` on macOS).
-    /// When `depth_format` is `Some`, a depth buffer is created for depth testing (e.g. 3D rendering).
+    /// `config.depth_format` of `Some` creates a depth buffer for depth testing (e.g. 3D rendering).
+    /// `config.format_preference` falls back to the backend default when unmet;
+    /// an unsupported explicit `config.alpha_mode` is an error.
     #[cfg(feature = "graphics")]
     fn create_surface(
         &mut self,
         device: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        depth_format: Option<DepthFormat>,
+        config: &crate::types::SurfaceConfig,
     ) -> Result<SurfaceHandle>;
 
     /// Destroy a surface.
@@ -1260,6 +1262,16 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// Use this to ensure your render pipeline matches the surface format.
     #[cfg(feature = "graphics")]
     fn surface_format(&self, surface: SurfaceHandle) -> TextureFormat;
+
+    /// Formats, present modes and alpha modes the surface supports.
+    #[cfg(feature = "graphics")]
+    fn surface_capabilities(&self, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities>;
+
+    /// Whether the last acquired frame reported a suboptimal swapchain. Clears the flag.
+    #[cfg(feature = "graphics")]
+    fn surface_take_suboptimal(&mut self, _surface: SurfaceHandle) -> bool {
+        false
+    }
 
     /// Set the present mode for a surface.
     /// Returns an error if the mode is not supported by the backend.
@@ -1356,6 +1368,8 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     ///
     /// `ctx` is the submission context that owns this surface's timeline; frame
     /// submit/present and swapchain signals are routed through it.
+    ///
+    /// Recoverable failures carry a [`crate::SurfaceError`] inside the returned error.
     #[cfg(feature = "graphics")]
     fn begin_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<(FrameToken, TextureHandle)>;
 

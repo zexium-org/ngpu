@@ -376,6 +376,49 @@ pub enum PresentMode {
     Auto,
 }
 
+/// Preferred swapchain pixel format class.
+///
+/// A preference, not a requirement: when the surface reports no matching format, creation
+/// falls back to [`Self::Auto`]. Read the outcome with `Surface::format`.
+#[cfg(feature = "graphics")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SurfaceFormatPreference {
+    /// First 8-bit RGBA/BGRA format the surface reports (sRGB or UNORM).
+    #[default]
+    Auto,
+    /// 8-bit UNORM: shaders write display-encoded values unchanged.
+    NonSrgb,
+    /// 8-bit sRGB: hardware encodes on write.
+    Srgb,
+    /// 16-bit float in extended-range linear sRGB.
+    Hdr,
+}
+
+/// How the window compositor treats the alpha channel of presented frames.
+#[cfg(feature = "graphics")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SurfaceAlphaMode {
+    /// Opaque when supported, otherwise the first supported mode.
+    #[default]
+    Auto,
+    /// Alpha ignored.
+    Opaque,
+    /// Color channels are premultiplied by alpha.
+    PreMultiplied,
+}
+
+/// Formats, present modes and alpha modes a surface supports.
+#[cfg(feature = "graphics")]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SurfaceCapabilities {
+    /// Swapchain formats expressible as [`TextureFormat`], without duplicates.
+    pub formats: Vec<TextureFormat>,
+    /// Concrete present modes ([`PresentMode::Auto`] is never listed).
+    pub present_modes: Vec<PresentMode>,
+    /// Concrete alpha modes ([`SurfaceAlphaMode::Auto`] is never listed).
+    pub alpha_modes: Vec<SurfaceAlphaMode>,
+}
+
 /// Configuration for surface creation.
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Default)]
@@ -384,6 +427,10 @@ pub struct SurfaceConfig {
     pub present_mode: PresentMode,
     /// Optional depth buffer for 3D rendering.
     pub depth_format: Option<DepthFormat>,
+    /// Preferred swapchain format class.
+    pub format_preference: SurfaceFormatPreference,
+    /// Compositor alpha handling. An unsupported explicit mode fails surface creation.
+    pub alpha_mode: SurfaceAlphaMode,
 }
 
 /// Texture kind / spatial access pattern for textures and images.

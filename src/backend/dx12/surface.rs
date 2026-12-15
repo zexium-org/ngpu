@@ -36,7 +36,7 @@ use super::utils::{
 use super::{DeviceHandle, Dx12State, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use crate::backend::FrameToken;
 use crate::sync::{MutexExt, RwLockExt};
-use crate::types::{DepthFormat, TextureFlags, TextureFormat, TextureKind};
+use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use raw_window_handle::RawWindowHandle;
 use windows::{
@@ -53,15 +53,23 @@ use windows::{
 };
 
 /// Create a surface from a window handle.
-/// When `depth_format` is `Some`, a depth buffer is created for 3D rendering.
+/// When `config.depth_format` is `Some`, a depth buffer is created for 3D rendering.
+///
+/// The swapchain is `B8G8R8A8_UNORM` with an opaque alpha mode: other format preferences fall
+/// back to it, and `SurfaceAlphaMode::PreMultiplied` is rejected (it needs a composition swapchain).
 #[allow(clippy::too_many_lines)]
 pub(super) fn create(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
     window: &dyn raw_window_handle::HasWindowHandle,
     _display: &dyn raw_window_handle::HasDisplayHandle,
-    depth_format: Option<DepthFormat>,
+    config: &crate::types::SurfaceConfig,
 ) -> Result<SurfaceHandle> {
+    let depth_format = config.depth_format;
+    anyhow::ensure!(
+        config.alpha_mode != crate::types::SurfaceAlphaMode::PreMultiplied,
+        "DX12 surfaces support only opaque composite alpha"
+    );
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
 
     let window_handle = window
@@ -939,6 +947,24 @@ pub(super) fn format(state: &Dx12State, surface_handle: SurfaceHandle) -> Textur
         .get(&surface_handle)
         .and_then(|s| dxgi_to_format(s.format))
         .unwrap_or(TextureFormat::Bgra8Unorm)
+}
+
+/// Formats, present modes and alpha modes the swapchain supports.
+pub(super) fn capabilities(
+    state: &Dx12State,
+    surface_handle: SurfaceHandle,
+) -> Result<crate::types::SurfaceCapabilities> {
+    use crate::types::{PresentMode, SurfaceAlphaMode, SurfaceCapabilities};
+    let surface = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let mut present_modes = vec![PresentMode::Fifo];
+    if state.allow_tearing {
+        present_modes.push(PresentMode::Immediate);
+    }
+    Ok(SurfaceCapabilities {
+        formats: dxgi_to_format(surface.format).into_iter().collect(),
+        present_modes,
+        alpha_modes: vec![SurfaceAlphaMode::Opaque],
+    })
 }
 
 fn wait_for_fence(fence: &ID3D12Fence, value: u64) -> Result<()> {

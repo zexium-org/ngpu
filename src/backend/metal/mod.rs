@@ -769,9 +769,9 @@ impl GpuBackend for MetalBackend {
         device: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        depth_format: Option<DepthFormat>,
+        config: &crate::types::SurfaceConfig,
     ) -> Result<SurfaceHandle> {
-        surface::create(&mut self.state, device, window, display, depth_format)
+        surface::create(&mut self.state, device, window, display, config)
     }
 
     fn destroy_surface(&mut self, surface: SurfaceHandle) {
@@ -804,6 +804,10 @@ impl GpuBackend for MetalBackend {
 
     fn surface_format(&self, surface: SurfaceHandle) -> TextureFormat {
         surface::format(&self.state, surface)
+    }
+
+    fn surface_capabilities(&self, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+        surface::capabilities(&self.state, surface)
     }
 
     fn surface_set_present_mode(&mut self, surface: SurfaceHandle, mode: crate::types::PresentMode) -> Result<()> {

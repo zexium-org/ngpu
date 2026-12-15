@@ -1348,6 +1348,12 @@ pub struct SurfaceState {
     pub width: u32,
     pub height: u32,
     pub format: vk::Format,
+    /// Color space paired with `format`; reused when the swapchain is recreated.
+    pub color_space: vk::ColorSpaceKHR,
+    /// Composite alpha chosen at creation; reused when the swapchain is recreated.
+    pub composite_alpha: vk::CompositeAlphaFlagsKHR,
+    /// Set when the last acquire reported `SUBOPTIMAL_KHR`; cleared by `surface_take_suboptimal`.
+    pub suboptimal: bool,
     /// Desired present mode. When changed by `set_present_mode`, `present_mode_dirty`
     /// is set so `resize()` knows to recreate the swapchain even if dimensions match.
     pub present_mode: vk::PresentModeKHR,

@@ -978,7 +978,7 @@ impl GpuBackend for VulkanBackend {
         device_handle: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        depth_format: Option<crate::types::DepthFormat>,
+        config: &crate::types::SurfaceConfig,
     ) -> Result<SurfaceHandle> {
         if !self.state.surface_extensions {
             anyhow::bail!("this Vulkan instance has no surface extension; presentation is unavailable");
@@ -1001,7 +1001,7 @@ impl GpuBackend for VulkanBackend {
             device_handle,
             window,
             display,
-            depth_format,
+            config,
         )
     }
 
@@ -1048,6 +1048,14 @@ impl GpuBackend for VulkanBackend {
 
     fn surface_format(&self, surface_handle: SurfaceHandle) -> TextureFormat {
         surface::format(&self.state.surfaces, surface_handle)
+    }
+
+    fn surface_capabilities(&self, surface_handle: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+        surface::capabilities(&self.state, surface_handle)
+    }
+
+    fn surface_take_suboptimal(&mut self, surface_handle: SurfaceHandle) -> bool {
+        surface::take_suboptimal(&mut self.state.surfaces, surface_handle)
     }
 
     fn surface_set_present_mode(

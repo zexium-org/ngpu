@@ -1,3 +1,22 @@
+/// Recoverable swapchain acquisition failure.
+///
+/// Backends raise it inside an `anyhow::Error`; [`NgpuError::from_backend`] restores the type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SurfaceError {
+    /// The swapchain no longer matches the window. Resize, then acquire again.
+    #[error("surface out of date: resize and acquire again")]
+    Outdated,
+    /// The surface is gone. Recreate it.
+    #[error("surface lost: recreate the surface")]
+    Lost,
+    /// No frame became available in time. Skip this frame.
+    #[error("surface acquire timed out: skip this frame")]
+    Timeout,
+    /// The window is not visible (minimized or zero-sized). Skip this frame.
+    #[error("surface occluded: skip this frame")]
+    Occluded,
+}
+
 /// Typed error variants for the ngpu public API.
 ///
 /// Returned by [`crate::api`] submit and wait calls so callers can distinguish recoverable conditions (timeout)
@@ -33,12 +52,25 @@ pub enum NgpuError {
     #[error("{0}")]
     Validation(String),
 
+    /// Swapchain acquisition failed in a recoverable way.
+    #[error(transparent)]
+    Surface(#[from] SurfaceError),
+
     /// An unexpected backend error that does not map to the typed variants above.
     #[error(transparent)]
     Backend(#[from] anyhow::Error),
 }
 
 impl NgpuError {
+    /// Converts a backend error, restoring a [`SurfaceError`] raised inside it.
+    #[must_use]
+    pub fn from_backend(error: anyhow::Error) -> Self {
+        match error.downcast::<SurfaceError>() {
+            Ok(surface) => Self::Surface(surface),
+            Err(other) => Self::Backend(other),
+        }
+    }
+
     /// Full error text for logging, including anyhow context chains on backend failures.
     #[must_use]
     pub fn detail(&self) -> String {
@@ -47,5 +79,31 @@ impl NgpuError {
             Self::Validation(s) => s.clone(),
             _ => self.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_backend_restores_each_surface_error() {
+        for expected in [
+            SurfaceError::Outdated,
+            SurfaceError::Lost,
+            SurfaceError::Timeout,
+            SurfaceError::Occluded,
+        ] {
+            let wrapped = anyhow::Error::new(expected).context("begin_frame");
+            assert!(matches!(NgpuError::from_backend(wrapped), NgpuError::Surface(e) if e == expected));
+        }
+    }
+
+    #[test]
+    fn from_backend_keeps_other_errors() {
+        assert!(matches!(
+            NgpuError::from_backend(anyhow::anyhow!("other")),
+            NgpuError::Backend(_)
+        ));
     }
 }

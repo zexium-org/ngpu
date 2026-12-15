@@ -51,7 +51,7 @@ use super::types::{
 };
 use super::utils::depth_format_to_mtl;
 use crate::sync::MutexExt;
-use crate::types::{DepthFormat, PresentMode, TextureFormat};
+use crate::types::{PresentMode, TextureFormat};
 use anyhow::{Context, Result};
 use core_graphics_types::geometry::CGSize;
 use foreign_types::{ForeignType, ForeignTypeRef};
@@ -67,14 +67,18 @@ use crate::backend::{PresentFinishState, PresentGpuWork};
 use crate::timeline::TimelineValue;
 
 /// Create a surface for window presentation.
-/// When `depth_format` is `Some`, a depth buffer is created for 3D rendering.
+/// When `config.depth_format` is `Some`, a depth buffer is created for 3D rendering.
+///
+/// The pixel format follows the device (format preferences fall back to it).
+/// `SurfaceAlphaMode::PreMultiplied` makes the layer non-opaque.
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
     window: &dyn HasWindowHandle,
     _display: &dyn HasDisplayHandle,
-    depth_format: Option<DepthFormat>,
+    config: &crate::types::SurfaceConfig,
 ) -> Result<SurfaceHandle> {
+    let depth_format = config.depth_format;
     let logical_device = state.devices.get_mut(&device_handle).context("Invalid device handle")?;
 
     let window_handle = window
@@ -133,6 +137,13 @@ pub(super) fn create(
                 let () = msg_send![existing, addSublayer: layer];
             }
         }
+
+        let opaque = if config.alpha_mode == crate::types::SurfaceAlphaMode::PreMultiplied {
+            NO
+        } else {
+            YES
+        };
+        let () = msg_send![layer, setOpaque: opaque];
 
         let (fw, fh) = {
             #[cfg(target_os = "macos")]
@@ -333,7 +344,7 @@ pub(super) fn acquire(
         }
 
         if drawable == nil {
-            anyhow::bail!("Failed to get next drawable from CAMetalLayer");
+            anyhow::bail!(crate::error::SurfaceError::Timeout);
         }
         unsafe {
             let () = msg_send![drawable, retain];
@@ -609,6 +620,17 @@ impl PresentGpuWork for MetalPresentGpuWork {
             present_ok: true,
         })
     }
+}
+
+/// Formats, present modes and alpha modes the layer supports.
+pub(super) fn capabilities(state: &MetalState, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+    use crate::types::{SurfaceAlphaMode, SurfaceCapabilities};
+    let surface_state = state.surfaces.get(&surface).context("Invalid surface handle")?;
+    Ok(SurfaceCapabilities {
+        formats: vec![surface_state.format],
+        present_modes: vec![PresentMode::Fifo, PresentMode::Immediate],
+        alpha_modes: vec![SurfaceAlphaMode::Opaque, SurfaceAlphaMode::PreMultiplied],
+    })
 }
 
 /// Set the present mode on the CAMetalLayer.

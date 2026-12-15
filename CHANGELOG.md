@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Surface format, alpha mode, capabilities and typed acquire errors** —
+  `SurfaceConfig::format_preference` and `alpha_mode`, `Surface::capabilities`,
+  `SurfaceFrame::suboptimal`. `Surface::begin_frame` reports `NgpuError::Surface(SurfaceError)`
+  (`Outdated`, `Lost`, `Timeout`, `Occluded`); a zero-area `resize` makes it return `Occluded`.
+  `GpuBackend::create_surface` takes `&SurfaceConfig`.
+
 - **Buffers past one storage binding** — `RuntimeCapabilities::storage_binding_range`
   reports how many bytes one storage binding addresses (Vulkan `maxStorageBufferRange`,
   128 MiB on lavapipe; unbounded elsewhere), and `Runtime::storage_binding_range` the

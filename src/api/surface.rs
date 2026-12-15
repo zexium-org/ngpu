@@ -5,15 +5,19 @@ use super::resource::{Texture, lock_backend};
 use super::{Device, Result};
 use crate::backend::FrameToken;
 use crate::context::Context;
+use crate::error::{NgpuError, SurfaceError};
 use crate::runtime::Runtime;
-use crate::types::{PresentMode, SurfaceConfig, TextureFormat};
+use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFormat};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// ウィンドウへ直接表示する GPU サーフェス。`queue` の提出タイムラインに紐付く。
 pub struct Surface {
     runtime: Runtime,
     context: Context,
     handle: u64,
+    /// Set while the window has zero area; `begin_frame` reports [`SurfaceError::Occluded`].
+    occluded: AtomicBool,
 }
 
 impl Surface {
@@ -28,12 +32,13 @@ impl Surface {
         let runtime = device.runtime().clone();
         let handle = {
             let mut backend = lock_backend(&runtime)?;
-            backend.create_surface(runtime.inner.handle, window, window, config.depth_format)
+            backend.create_surface(runtime.inner.handle, window, window, config)
         }?;
         let surface = Self {
             runtime,
             context: queue.context().clone(),
             handle,
+            occluded: AtomicBool::new(false),
         };
         if config.present_mode != PresentMode::Auto {
             surface.set_present_mode(config.present_mode)?;
@@ -44,10 +49,18 @@ impl Surface {
     /// 次のスワップチェーン画像を取得してフレームを開く。
     ///
     /// # Errors
-    /// 画像取得に失敗した場合（サーフェス喪失・リサイズ待ちなど）。
+    /// 回復可能な失敗は [`NgpuError::Surface`]。
+    /// [`SurfaceError::Outdated`] は `resize` 後に再取得、[`SurfaceError::Lost`] はサーフェス再作成、
+    /// [`SurfaceError::Timeout`] と [`SurfaceError::Occluded`] はフレームのスキップで対処する。
     pub fn begin_frame(&self) -> Result<SurfaceFrame> {
+        if self.occluded.load(Ordering::Relaxed) {
+            return Err(SurfaceError::Occluded.into());
+        }
         let mut backend = lock_backend(&self.runtime)?;
-        let (token, texture_handle) = backend.begin_frame(self.handle, self.context.backend_handle())?;
+        let (token, texture_handle) = backend
+            .begin_frame(self.handle, self.context.backend_handle())
+            .map_err(NgpuError::from_backend)?;
+        let suboptimal = backend.surface_take_suboptimal(self.handle);
         let (width, height) = backend.surface_size(self.handle);
         let format = backend.surface_format(self.handle);
         drop(backend);
@@ -57,16 +70,21 @@ impl Surface {
             context: self.context.clone(),
             token,
             texture,
+            suboptimal,
             presented: false,
         })
     }
 
-    /// スワップチェーンを再作成する。0 サイズは無視する。
+    /// スワップチェーンを再作成する。
+    ///
+    /// 幅または高さが 0 の間は再作成せず、`begin_frame` が [`SurfaceError::Occluded`] を返す。
     ///
     /// # Errors
     /// 再作成に失敗した場合。
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
-        if width == 0 || height == 0 {
+        let zero_area = width == 0 || height == 0;
+        self.occluded.store(zero_area, Ordering::Relaxed);
+        if zero_area {
             return Ok(());
         }
         let mut backend = lock_backend(&self.runtime)?;
@@ -87,6 +105,14 @@ impl Surface {
     /// バックエンドのロックに失敗した場合。
     pub fn format(&self) -> Result<TextureFormat> {
         Ok(lock_backend(&self.runtime)?.surface_format(self.handle))
+    }
+
+    /// サーフェスが対応する形式・表示モード・アルファモード。
+    ///
+    /// # Errors
+    /// バックエンドが問い合わせに失敗した場合。
+    pub fn capabilities(&self) -> Result<SurfaceCapabilities> {
+        Ok(lock_backend(&self.runtime)?.surface_capabilities(self.handle)?)
     }
 
     /// 表示モードを変更する。
@@ -113,10 +139,17 @@ pub struct SurfaceFrame {
     context: Context,
     token: FrameToken,
     texture: Texture,
+    suboptimal: bool,
     presented: bool,
 }
 
 impl SurfaceFrame {
+    /// 取得時にスワップチェーンが最適でないと報告された場合 `true`。次のフレームまでに `resize` を推奨する。
+    #[must_use]
+    pub const fn suboptimal(&self) -> bool {
+        self.suboptimal
+    }
+
     /// このフレームの書き込み先テクスチャ（`Direct`、UAV 書き込み可）。present 時にスワップチェーンへコピーされる。
     #[must_use]
     pub const fn texture(&self) -> &Texture {
@@ -196,7 +229,35 @@ mod tests {
 
         let frame = surface.begin_frame()?;
         assert_eq!((frame.texture().width(), frame.texture().height()), (640, 480));
+        assert!(!frame.suboptimal());
         frame.present(None)?;
+        Ok(())
+    }
+
+    #[test]
+    fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let surface = Surface::new(&device, &queue, &MockWindow, &SurfaceConfig::default())?;
+
+        surface.resize(0, 480)?;
+        assert!(matches!(
+            surface.begin_frame(),
+            Err(NgpuError::Surface(SurfaceError::Occluded))
+        ));
+        assert_eq!(surface.size()?, (800, 600));
+
+        surface.resize(640, 480)?;
+        surface.begin_frame()?.present(None)?;
+        Ok(())
+    }
+
+    #[test]
+    fn capabilities_list_the_surface_format() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let surface = Surface::new(&device, &queue, &MockWindow, &SurfaceConfig::default())?;
+        let capabilities = surface.capabilities()?;
+        assert!(capabilities.formats.contains(&surface.format()?));
+        assert!(!capabilities.present_modes.contains(&PresentMode::Auto));
         Ok(())
     }
 }

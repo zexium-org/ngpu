@@ -90,6 +90,9 @@ pub struct MockBackend {
     /// Default format for new surfaces (simulates GPU/display preference)
     #[cfg(feature = "graphics")]
     pub default_surface_format: TextureFormat,
+    /// Error returned by the next `begin_frame` call, then cleared.
+    #[cfg(feature = "graphics")]
+    pub next_acquire_error: Option<crate::error::SurfaceError>,
     /// When true, fresh/replay planners fuse upload partitions with the following compute
     /// partition (Metal submit path tests).
     pub fuse_upload_with_compute_partitions: bool,
@@ -292,6 +295,8 @@ impl MockBackend {
             buffer_view_create_count: 0,
             #[cfg(feature = "graphics")]
             default_surface_format: TextureFormat::Bgra8UnormSrgb,
+            #[cfg(feature = "graphics")]
+            next_acquire_error: None,
             fuse_upload_with_compute_partitions: false,
             subgroup_width: None,
             device_retired_floor: HashMap::new(),
@@ -1167,7 +1172,7 @@ impl GpuBackend for MockBackend {
         device: DeviceHandle,
         _window: &dyn raw_window_handle::HasWindowHandle,
         _display: &dyn raw_window_handle::HasDisplayHandle,
-        _depth_format: Option<DepthFormat>,
+        _config: &crate::types::SurfaceConfig,
     ) -> Result<SurfaceHandle> {
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
@@ -1201,6 +1206,9 @@ impl GpuBackend for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn begin_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<(FrameToken, TextureHandle)> {
+        if let Some(error) = self.next_acquire_error.take() {
+            anyhow::bail!(error);
+        }
         let surf = self
             .surfaces
             .get_mut(&surface)
@@ -1271,6 +1279,16 @@ impl GpuBackend for MockBackend {
     #[cfg(feature = "graphics")]
     fn surface_size(&self, surface: SurfaceHandle) -> (u32, u32) {
         self.surfaces.get(&surface).map_or((0, 0), |s| (s.width, s.height))
+    }
+
+    #[cfg(feature = "graphics")]
+    fn surface_capabilities(&self, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+        let surf = self.surfaces.get(&surface).context("Invalid surface handle")?;
+        Ok(crate::types::SurfaceCapabilities {
+            formats: vec![surf.format],
+            present_modes: vec![crate::types::PresentMode::Fifo],
+            alpha_modes: vec![crate::types::SurfaceAlphaMode::Opaque],
+        })
     }
 
     #[cfg(feature = "graphics")]
@@ -1847,7 +1865,14 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
 
-        let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
+        let surface = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
 
         assert_eq!(backend.surface_format(surface), TextureFormat::Bgra8UnormSrgb);
     }
@@ -1880,9 +1905,63 @@ mod tests {
 
         let device = backend.create_device(0).unwrap();
 
-        let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
+        let surface = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
 
         assert_eq!(backend.surface_format(surface), TextureFormat::Rgba8Unorm);
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn begin_frame_propagates_each_surface_error_once() {
+        impl raw_window_handle::HasDisplayHandle for MockWindow {
+            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+                Ok(unsafe {
+                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
+                        raw_window_handle::WebDisplayHandle::new(),
+                    ))
+                })
+            }
+        }
+        impl raw_window_handle::HasWindowHandle for MockWindow {
+            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+                Ok(unsafe {
+                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
+                        raw_window_handle::WebWindowHandle::new(0),
+                    ))
+                })
+            }
+        }
+        struct MockWindow;
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        let ctx = backend.create_context(device).unwrap();
+        let surface = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
+
+        for expected in [
+            crate::error::SurfaceError::Outdated,
+            crate::error::SurfaceError::Lost,
+            crate::error::SurfaceError::Timeout,
+            crate::error::SurfaceError::Occluded,
+        ] {
+            backend.next_acquire_error = Some(expected);
+            let error = backend.begin_frame(surface, ctx).unwrap_err();
+            assert_eq!(error.downcast_ref::<crate::error::SurfaceError>(), Some(&expected));
+        }
+        assert!(backend.begin_frame(surface, ctx).is_ok());
     }
 
     #[cfg(feature = "graphics")]
@@ -1910,11 +1989,25 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
 
-        let surface1 = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
+        let surface1 = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
         assert_eq!(backend.surface_format(surface1), TextureFormat::Bgra8UnormSrgb);
 
         backend.default_surface_format = TextureFormat::Rgba8UnormSrgb;
-        let surface2 = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
+        let surface2 = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
 
         assert_eq!(backend.surface_format(surface1), TextureFormat::Bgra8UnormSrgb);
         assert_eq!(backend.surface_format(surface2), TextureFormat::Rgba8UnormSrgb);
@@ -2200,7 +2293,14 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let ctx = backend.create_context(device).unwrap();
-        let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
+        let surface = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
 
         let (frame, _tex) = backend.begin_frame(surface, ctx).unwrap();
         assert_eq!(mock_pending_acquire(&backend, surface), 1);
@@ -2250,7 +2350,14 @@ mod tests {
         let device = backend.create_device(0).unwrap();
         let ctx_a = backend.create_context(device).unwrap();
         let ctx_b = backend.create_context(device).unwrap();
-        let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
+        let surface = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
 
         let (frame, _tex) = backend.begin_frame(surface, ctx_a).unwrap();
         assert_eq!(
@@ -2302,7 +2409,14 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let ctx = backend.create_context(device).unwrap();
-        let surface = backend.create_surface(device, &MockWindow, &MockWindow, None).unwrap();
+        let surface = backend
+            .create_surface(
+                device,
+                &MockWindow,
+                &MockWindow,
+                &crate::types::SurfaceConfig::default(),
+            )
+            .unwrap();
 
         let (_frame, _tex) = backend.begin_frame(surface, ctx).unwrap();
         assert_eq!(mock_pending_acquire(&backend, surface), 1);

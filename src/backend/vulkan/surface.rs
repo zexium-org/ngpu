@@ -53,9 +53,13 @@ use super::types::{
 use super::utils::{depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
 use super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use crate::checked::{CheckedAt, sat_u32};
+use crate::error::SurfaceError;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
-use crate::types::{DepthFormat, TextureFormat};
+use crate::types::{
+    DepthFormat, PresentMode, SurfaceAlphaMode, SurfaceCapabilities, SurfaceConfig, SurfaceFormatPreference,
+    TextureFormat,
+};
 use anyhow::{Context, Result};
 use ash::{Entry, Instance, khr, vk};
 use std::collections::HashMap;
@@ -190,22 +194,77 @@ impl RecreatedSwapchain {
     }
 }
 
-/// Prefers 8-bit RGBA/BGRA formats, falling back to the first reported format.
-fn select_surface_format(formats: &[vk::SurfaceFormatKHR]) -> Result<vk::SurfaceFormatKHR> {
+/// Whether `candidate` belongs to the format class `preference` names.
+fn matches_preference(candidate: vk::SurfaceFormatKHR, preference: SurfaceFormatPreference) -> bool {
+    let srgb_encoded = candidate.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR;
+    match preference {
+        SurfaceFormatPreference::Auto => matches!(
+            candidate.format,
+            vk::Format::B8G8R8A8_SRGB
+                | vk::Format::B8G8R8A8_UNORM
+                | vk::Format::R8G8B8A8_SRGB
+                | vk::Format::R8G8B8A8_UNORM
+        ),
+        SurfaceFormatPreference::NonSrgb => {
+            srgb_encoded
+                && matches!(
+                    candidate.format,
+                    vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM
+                )
+        }
+        SurfaceFormatPreference::Srgb => {
+            srgb_encoded && matches!(candidate.format, vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB)
+        }
+        SurfaceFormatPreference::Hdr => {
+            candidate.format == vk::Format::R16G16B16A16_SFLOAT
+                && candidate.color_space == vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT
+        }
+    }
+}
+
+/// Picks the first format matching `preference`, then the first 8-bit RGBA/BGRA format,
+/// then the first reported format.
+fn select_surface_format(
+    formats: &[vk::SurfaceFormatKHR],
+    preference: SurfaceFormatPreference,
+) -> Result<vk::SurfaceFormatKHR> {
     formats
         .iter()
-        .find(|f| {
-            matches!(
-                f.format,
-                vk::Format::B8G8R8A8_SRGB
-                    | vk::Format::B8G8R8A8_UNORM
-                    | vk::Format::R8G8B8A8_SRGB
-                    | vk::Format::R8G8B8A8_UNORM
-            )
+        .find(|f| matches_preference(**f, preference))
+        .or_else(|| {
+            formats
+                .iter()
+                .find(|f| matches_preference(**f, SurfaceFormatPreference::Auto))
         })
         .or_else(|| formats.first())
         .copied()
         .context("No suitable surface format")
+}
+
+/// Composite alpha for `requested`; an explicit mode the surface lacks is an error.
+fn select_composite_alpha(
+    supported: vk::CompositeAlphaFlagsKHR,
+    requested: SurfaceAlphaMode,
+) -> Result<vk::CompositeAlphaFlagsKHR> {
+    let require = |flag: vk::CompositeAlphaFlagsKHR| {
+        supported
+            .contains(flag)
+            .then_some(flag)
+            .with_context(|| format!("surface does not support {requested:?} composite alpha"))
+    };
+    match requested {
+        SurfaceAlphaMode::Opaque => require(vk::CompositeAlphaFlagsKHR::OPAQUE),
+        SurfaceAlphaMode::PreMultiplied => require(vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED),
+        SurfaceAlphaMode::Auto => [
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+        ]
+        .into_iter()
+        .find(|flag| supported.contains(*flag))
+        .context("surface reports no composite alpha mode"),
+    }
 }
 
 /// Extent for a new swapchain: the surface's fixed extent, or 800x600 clamped to the driver limits.
@@ -245,6 +304,7 @@ fn swapchain_create_info(
     format: vk::SurfaceFormatKHR,
     extent: vk::Extent2D,
     present_mode: vk::PresentModeKHR,
+    composite_alpha: vk::CompositeAlphaFlagsKHR,
 ) -> vk::SwapchainCreateInfoKHR<'static> {
     vk::SwapchainCreateInfoKHR::default()
         .surface(surface)
@@ -258,7 +318,7 @@ fn swapchain_create_info(
         )
         .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
         .pre_transform(capabilities.current_transform)
-        .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+        .composite_alpha(composite_alpha)
         .present_mode(present_mode)
         .clipped(true)
 }
@@ -438,8 +498,9 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     window: &dyn raw_window_handle::HasWindowHandle,
     display: &dyn raw_window_handle::HasDisplayHandle,
-    depth_format: Option<DepthFormat>,
+    config: &SurfaceConfig,
 ) -> Result<SurfaceHandle> {
+    let depth_format = config.depth_format;
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
     let physical_device = logical_device.physical_device;
 
@@ -451,10 +512,11 @@ pub(super) fn create(
     let formats = unsafe { surface_loader.get_physical_device_surface_formats(physical_device, surface) }
         .context("Failed to get surface formats")?;
 
-    let format = select_surface_format(&formats)?;
+    let format = select_surface_format(&formats, config.format_preference)?;
+    let composite_alpha = select_composite_alpha(capabilities.supported_composite_alpha, config.alpha_mode)?;
     let present_mode = vk::PresentModeKHR::FIFO;
     let extent = initial_swapchain_extent(&capabilities);
-    let swapchain_info = swapchain_create_info(surface, &capabilities, format, extent, present_mode);
+    let swapchain_info = swapchain_create_info(surface, &capabilities, format, extent, present_mode, composite_alpha);
 
     let swapchain_loader = khr::swapchain::Device::new(instance, &logical_device.device);
     let swapchain =
@@ -496,6 +558,9 @@ pub(super) fn create(
             width: extent.width,
             height: extent.height,
             format: format.format,
+            color_space: format.color_space,
+            composite_alpha,
+            suboptimal: false,
             present_mode,
             present_mode_dirty: false,
             current_frame: 0,
@@ -942,15 +1007,16 @@ pub(super) fn acquire(
                 tracing::debug!("Swapchain suboptimal - consider resizing");
             }
             commit_acquired_image(state, surface_handle, ctx, &frame, image_index)?;
+            state.surfaces.require_mut(&surface_handle)?.suboptimal = suboptimal;
             Ok((image_index as SwapchainImageHandle, sat_u32(current_frame)))
         }
         Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
             tracing::info!("Swapchain out of date - resize required");
-            anyhow::bail!("Surface out of date - call resize() and retry")
+            anyhow::bail!(SurfaceError::Outdated)
         }
         Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
             tracing::error!("Surface lost");
-            anyhow::bail!("Surface lost - recreate surface")
+            anyhow::bail!(SurfaceError::Lost)
         }
         Err(e) => {
             tracing::warn!(
@@ -963,6 +1029,74 @@ pub(super) fn acquire(
             anyhow::bail!("Failed to acquire swapchain image: {e:?}")
         }
     }
+}
+
+/// Formats, present modes and composite alpha modes the platform surface reports.
+pub(super) fn capabilities(
+    state: &super::types::VulkanState,
+    surface_handle: SurfaceHandle,
+) -> Result<SurfaceCapabilities> {
+    let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let physical_device = state
+        .devices
+        .get(&surface_state.device_handle)
+        .context("Surface's device is invalid")?
+        .physical_device;
+    let loader = khr::surface::Instance::new(&state.entry, &state.instance);
+    let (vk_formats, vk_modes, vk_capabilities) = unsafe {
+        (
+            loader.get_physical_device_surface_formats(physical_device, surface_state.surface),
+            loader.get_physical_device_surface_present_modes(physical_device, surface_state.surface),
+            loader.get_physical_device_surface_capabilities(physical_device, surface_state.surface),
+        )
+    };
+    let (vk_formats, vk_modes, vk_capabilities) = (
+        vk_formats.context("Failed to get surface formats")?,
+        vk_modes.context("Failed to get present modes")?,
+        vk_capabilities.context("Failed to get surface capabilities")?,
+    );
+
+    let mut formats = Vec::new();
+    for format in vk_formats.iter().filter_map(|f| super::utils::vk_to_format(f.format)) {
+        if !formats.contains(&format) {
+            formats.push(format);
+        }
+    }
+    let present_modes = vk_modes
+        .iter()
+        .filter_map(|mode| match *mode {
+            vk::PresentModeKHR::FIFO => Some(PresentMode::Fifo),
+            vk::PresentModeKHR::MAILBOX => Some(PresentMode::Mailbox),
+            vk::PresentModeKHR::IMMEDIATE => Some(PresentMode::Immediate),
+            _ => None,
+        })
+        .collect();
+    let alpha_modes = [
+        (vk::CompositeAlphaFlagsKHR::OPAQUE, SurfaceAlphaMode::Opaque),
+        (
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            SurfaceAlphaMode::PreMultiplied,
+        ),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| vk_capabilities.supported_composite_alpha.contains(*flag))
+    .map(|(_, mode)| mode)
+    .collect();
+    Ok(SurfaceCapabilities {
+        formats,
+        present_modes,
+        alpha_modes,
+    })
+}
+
+/// Whether the last acquire was suboptimal. Clears the flag.
+pub(super) fn take_suboptimal(
+    surfaces: &mut HashMap<SurfaceHandle, SurfaceState>,
+    surface_handle: SurfaceHandle,
+) -> bool {
+    surfaces
+        .get_mut(&surface_handle)
+        .is_some_and(|surface_state| std::mem::take(&mut surface_state.suboptimal))
 }
 
 /// Get the texture handle for the currently acquired surface frame.
@@ -1078,7 +1212,7 @@ pub(super) fn resize(
     width: u32,
     height: u32,
 ) -> Result<()> {
-    let (device_handle, surface, old_swapchain, format, depth_fmt, stored_present_mode) = {
+    let (device_handle, surface, old_swapchain, format, depth_fmt, stored_present_mode, color_space, composite_alpha) = {
         let surface_state = surfaces.get(&surface_handle).context("Invalid surface handle")?;
         (
             surface_state.device_handle,
@@ -1087,6 +1221,8 @@ pub(super) fn resize(
             surface_state.format,
             surface_state.depth_format,
             surface_state.present_mode,
+            surface_state.color_space,
+            surface_state.composite_alpha,
         )
     };
 
@@ -1108,12 +1244,16 @@ pub(super) fn resize(
     logical_device.synchronized_device_wait_idle()?;
     release_swapchain_resources(devices, textures, surfaces, surface_handle, device_handle)?;
 
-    let surface_format = vk::SurfaceFormatKHR {
-        format,
-        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
-    };
-    let swapchain_info = swapchain_create_info(surface, &capabilities, surface_format, extent, stored_present_mode)
-        .old_swapchain(old_swapchain);
+    let surface_format = vk::SurfaceFormatKHR { format, color_space };
+    let swapchain_info = swapchain_create_info(
+        surface,
+        &capabilities,
+        surface_format,
+        extent,
+        stored_present_mode,
+        composite_alpha,
+    )
+    .old_swapchain(old_swapchain);
 
     let swapchain_loader = khr::swapchain::Device::new(instance, &logical_device.device);
     let new_swapchain =

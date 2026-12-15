@@ -27,24 +27,26 @@
 
 ### S1 Surface 取り扱い（contixion 最優先）
 
+状態: ngpu 側は実装済み。contixion の移植（`Presenter` と WGSL の Slang 化）は未実施。
+
 - **型の追加**
   - `SurfaceError { Outdated, Lost, Timeout, Occluded }` を追加します。
   - `SurfaceFrame` に `suboptimal` を追加します。
-  - `begin_frame` は `Result<SurfaceFrame, SurfaceError>` とします。
+  - `begin_frame` は `Result<SurfaceFrame>` とし、`NgpuError::Surface(SurfaceError)` で返します（エラー型を 1 種に統一）。
 - **設定の追加（`SurfaceConfig`）**
-  - `format_preference { NonSrgb, Srgb, Hdr }` を追加します（現状は選択関数が固定）。
-  - `alpha_mode { Opaque, PreMultiplied, Auto }` を追加します。
+  - `format_preference { Auto, NonSrgb, Srgb, Hdr }` を追加します。`Auto`（既定）は従来の選択です。未対応の指定は `Auto` へ戻ります。
+    - Hdr は Vulkan のみ実装（`R16G16B16A16_SFLOAT` + 拡張 sRGB リニア）。DX12 と Metal は従来形式です。
+  - `alpha_mode { Auto, Opaque, PreMultiplied }` を追加します。`Auto`（既定）は Opaque です。未対応の明示指定は作成エラーです（DX12 は PreMultiplied 非対応）。
 - **取得 API**
   - `Surface::capabilities()` を追加します（形式、present mode、alpha mode の列挙）。
 - **サイズ**
-  - 0×0 は 1 に切り上げます。最小化は `Occluded` として返します。
+  - 幅または高さが 0 の `resize` はスワップチェーンを再作成せず、`begin_frame` が `Occluded` を返します（0 から 1 への切り上げは行いません）。
 - **変更ファイル**
   - `src/types.rs`、`src/api/surface.rs`
   - `src/backend/{vulkan,dx12,metal}/surface.rs`、`src/backend/mod.rs`
-- **確認が必要な項目**
-  - `SurfaceFrame` を compute の書き込み先、または render の描画先として直接使えるか。
-  - 現状の compute present は scratch の storage 画像を経由しています。
-  - contixion は「描画結果を surface へ転送」のため、この経路で足りるかを最初に確認します。
+- **確認結果**
+  - `SurfaceFrame::texture()` は `Direct`（UAV 書き込み可）で、present 時にスワップチェーンへコピーされます。
+  - contixion の compute 描画結果は、この経路で表示できます。
 - **テスト**
   - mock で各 `SurfaceError` の伝播を検証します。
   - contixion の `Presenter` を ngpu で書き直した結果が既存挙動と一致することを確認します。
