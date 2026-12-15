@@ -8,22 +8,45 @@ use super::utils::{
     vertex_format_to_mtl,
 };
 use crate::slang::SlangStage;
-use crate::types::BlendState;
+use crate::types::{ColorTargetState, ColorWrites};
 use ::metal as mtl;
 use anyhow::{Context, Result};
 
 /// Enable blending on `attachment` per `blend`. `None` keeps Metal's default (blending disabled).
-fn apply_blend(attachment: &mtl::RenderPipelineColorAttachmentDescriptorRef, blend: Option<BlendState>) {
-    let Some(blend) = blend else {
-        return;
-    };
-    attachment.set_blending_enabled(true);
-    attachment.set_source_rgb_blend_factor(blend_factor_to_mtl(blend.color.src_factor));
-    attachment.set_destination_rgb_blend_factor(blend_factor_to_mtl(blend.color.dst_factor));
-    attachment.set_rgb_blend_operation(blend_op_to_mtl(blend.color.op));
-    attachment.set_source_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.src_factor));
-    attachment.set_destination_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.dst_factor));
-    attachment.set_alpha_blend_operation(blend_op_to_mtl(blend.alpha.op));
+fn write_mask_to_mtl(mask: ColorWrites) -> mtl::MTLColorWriteMask {
+    [
+        (ColorWrites::RED, mtl::MTLColorWriteMask::Red),
+        (ColorWrites::GREEN, mtl::MTLColorWriteMask::Green),
+        (ColorWrites::BLUE, mtl::MTLColorWriteMask::Blue),
+        (ColorWrites::ALPHA, mtl::MTLColorWriteMask::Alpha),
+    ]
+    .into_iter()
+    .filter(|(channel, _)| mask.contains(*channel))
+    .fold(mtl::MTLColorWriteMask::empty(), |flags, (_, flag)| flags | flag)
+}
+
+/// Pixel format, blend, and write mask of color attachment `slot` for each target.
+fn apply_color_targets(
+    attachments: &mtl::RenderPipelineColorAttachmentDescriptorArrayRef,
+    targets: &[ColorTargetState],
+) {
+    for (slot, target) in targets.iter().enumerate() {
+        let attachment = attachments
+            .object_at(slot as u64)
+            .expect("Metal render pipeline descriptor must have the requested color attachment");
+        attachment.set_pixel_format(format_to_mtl(target.format));
+        attachment.set_write_mask(write_mask_to_mtl(target.write_mask));
+        let Some(blend) = target.blend else {
+            continue;
+        };
+        attachment.set_blending_enabled(true);
+        attachment.set_source_rgb_blend_factor(blend_factor_to_mtl(blend.color.src_factor));
+        attachment.set_destination_rgb_blend_factor(blend_factor_to_mtl(blend.color.dst_factor));
+        attachment.set_rgb_blend_operation(blend_op_to_mtl(blend.color.op));
+        attachment.set_source_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.src_factor));
+        attachment.set_destination_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.dst_factor));
+        attachment.set_alpha_blend_operation(blend_op_to_mtl(blend.alpha.op));
+    }
 }
 
 /// Create a graphics pipeline (with optional depth stencil).
@@ -36,7 +59,6 @@ pub(super) fn create_with_depth(
     let fragment_shader = desc.fragment_shader;
     let vertex_layout = desc.raster.vertex_layout;
     let topology = desc.raster.topology;
-    let target_format = desc.raster.target_format;
     let depth_stencil = desc.raster.depth_stencil;
     super::shader::ensure_stage_compiled(state, vertex_shader, SlangStage::Vertex)?;
     super::shader::ensure_stage_compiled(state, fragment_shader, SlangStage::Fragment)?;
@@ -63,12 +85,7 @@ pub(super) fn create_with_depth(
     descriptor.set_vertex_function(Some(&vs_function));
     descriptor.set_fragment_function(Some(&fs_function));
 
-    let color_attachment = descriptor
-        .color_attachments()
-        .object_at(0)
-        .expect("Metal render pipeline descriptor must have at least one color attachment");
-    color_attachment.set_pixel_format(format_to_mtl(target_format));
-    apply_blend(color_attachment, desc.raster.blend);
+    apply_color_targets(descriptor.color_attachments(), desc.raster.targets);
 
     if !vertex_layout.attributes.is_empty() {
         let vertex_descriptor = mtl::VertexDescriptor::new();
@@ -224,12 +241,7 @@ pub(super) fn create_mesh(
         descriptor.set_object_function(Some(obj));
     }
 
-    let color_attachment = descriptor
-        .color_attachments()
-        .object_at(0)
-        .expect("Metal mesh render pipeline descriptor must have at least one color attachment");
-    color_attachment.set_pixel_format(format_to_mtl(raster.target_format));
-    apply_blend(color_attachment, raster.blend);
+    apply_color_targets(descriptor.color_attachments(), raster.targets);
 
     let depth_stencil_state = if let Some(ds) = depth_stencil {
         descriptor.set_depth_attachment_pixel_format(depth_format_to_mtl(ds.format));
@@ -242,8 +254,8 @@ pub(super) fn create_mesh(
     };
 
     eprintln!(
-        "[ngpu-mesh] new_mesh_render_pipeline_state target_format={:?} has_object={}",
-        raster.target_format,
+        "[ngpu-mesh] new_mesh_render_pipeline_state targets={:?} has_object={}",
+        raster.targets,
         object_function.is_some()
     );
     let pipeline = super::objc_catch::catch_objc("new_mesh_render_pipeline_state", || {

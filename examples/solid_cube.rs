@@ -4,10 +4,12 @@
 //!
 //! Run with: `cargo run --example solid_cube --features examples`
 
-use ngpu::api::{Buffer, BufferDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc};
+use ngpu::api::{
+    Buffer, BufferDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
+};
 use ngpu::{
-    BufferFlags, BufferKind, Color, IndexFormat, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor,
-    TargetLoad, Vertex2D, shader::builtins,
+    BufferFlags, BufferKind, Color, ColorTargetState, IndexFormat, Instance, LoadOp, PrimitiveTopology,
+    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, shader::builtins,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
@@ -189,9 +191,11 @@ impl App {
             fragment: &shader,
             vertex_layout: Vertex2D::layout(),
             topology: PrimitiveTopology::TriangleList,
-            target_format: output.format(),
+            targets: &[ColorTargetState {
+                format: output.format(),
+                ..Default::default()
+            }],
             depth_stencil: None,
-            blend: None,
         })?;
 
         let vertex_buffer = device.create_buffer(&BufferDesc {
@@ -245,8 +249,12 @@ impl App {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("solid_cube"),
-                target: gpu.output.target(),
-                load: TargetLoad::Clear(BACKGROUND),
+                colors: &[ColorAttachment {
+                    target: gpu.output.target(),
+                    index: 0,
+                    load: LoadOp::Clear(BACKGROUND),
+                    store: StoreOp::Store,
+                }],
                 depth_clear: None,
             });
             pass.set_pipeline(&gpu.pipeline);

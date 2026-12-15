@@ -75,6 +75,8 @@
 
 ### S3 マルチターゲット
 
+状態: 実装済み（mock、Vulkan、DX12、Metal）。ビルドと実機検証は未実施です。色アタッチメントはバックエンドのテクスチャ表に置く sampled テクスチャで、`RenderTarget::texture(index)` が返します（`Result<Texture>`）。`StoreOp::Discard` は Vulkan と Metal のみ反映し、DX12 は無視します。mesh パイプラインは単一ターゲットのままです。
+
 - **現状**
   - `RenderTarget` が色 1 枚と深度を所有します。
   - 結果の取り出しは `copy_render_target_to_texture` のみです。

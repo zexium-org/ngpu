@@ -45,7 +45,7 @@ impl Output {
         Ok(device.create_render_target(&RenderTargetDesc {
             width: width.max(1),
             height: height.max(1),
-            format,
+            color_formats: vec![format],
             depth,
         })?)
     }

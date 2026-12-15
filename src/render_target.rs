@@ -1,10 +1,10 @@
 //! Offscreen render target backing [`crate::api::RenderTarget`].
 
-use crate::backend::RenderTargetHandle;
+use crate::backend::{RenderTargetHandle, TextureHandle};
 use crate::runtime::Runtime;
 use crate::sync::MutexExt;
-use crate::types::{DepthFormat, TextureFormat};
-use anyhow::Result;
+use crate::types::{DepthFormat, MAX_COLOR_TARGETS, RenderTargetSpec, TextureFormat};
+use anyhow::{Context, Result};
 
 /// GPU render target.
 pub struct RenderTarget {
@@ -13,26 +13,39 @@ pub struct RenderTarget {
     width: u32,
     height: u32,
     format: TextureFormat,
+    formats: Vec<TextureFormat>,
 }
 
 impl RenderTarget {
-    /// Create a new render target with an optional depth buffer.
+    /// Create a new render target with 1 to [`MAX_COLOR_TARGETS`] color attachments and an optional depth buffer.
     pub(crate) fn new_with_depth(
         device: &Runtime,
         width: u32,
         height: u32,
-        color_format: TextureFormat,
+        color_formats: &[TextureFormat],
         depth_format: Option<DepthFormat>,
     ) -> Result<Self> {
-        tracing::debug!(
-            width, height,
-            color_format = ?color_format,
-            ?depth_format,
-            "Creating render target"
+        let format = color_formats
+            .first()
+            .copied()
+            .context("RenderTarget requires at least one color format")?;
+        anyhow::ensure!(
+            color_formats.len() <= MAX_COLOR_TARGETS,
+            "RenderTarget requires 1..={MAX_COLOR_TARGETS} color formats, got {}",
+            color_formats.len()
         );
+        tracing::debug!(width, height, ?color_formats, ?depth_format, "Creating render target");
         let handle = {
             let mut backend = device.inner.backend.lock_unpoisoned();
-            backend.create_render_target_with_depth(device.inner.handle, width, height, color_format, depth_format)?
+            backend.create_render_target_with_depth(
+                device.inner.handle,
+                &RenderTargetSpec {
+                    width,
+                    height,
+                    color_formats,
+                    depth: depth_format,
+                },
+            )?
         };
 
         Ok(Self {
@@ -40,8 +53,23 @@ impl RenderTarget {
             handle,
             width,
             height,
-            format: color_format,
+            format,
+            formats: color_formats.to_vec(),
         })
+    }
+
+    pub(crate) const fn runtime(&self) -> &Runtime {
+        &self.device
+    }
+
+    /// Backend texture handle of color attachment `index`; owned by the render target.
+    pub(crate) fn color_texture(&self, index: usize) -> Option<TextureHandle> {
+        let index = u32::try_from(index).ok()?;
+        self.device
+            .inner
+            .backend
+            .lock_unpoisoned()
+            .render_target_texture(self.handle, index)
     }
 
     /// Opaque backend handle for use with mixed compute+render task graphs.
@@ -58,8 +86,13 @@ impl RenderTarget {
         self.height
     }
 
+    /// Format of color attachment 0.
     pub(crate) const fn format(&self) -> TextureFormat {
         self.format
+    }
+
+    pub(crate) fn formats(&self) -> &[TextureFormat] {
+        &self.formats
     }
 }
 
@@ -83,7 +116,7 @@ mod tests {
     #[test]
     fn test_render_target_creation() {
         let device = create_test_device();
-        let target = RenderTarget::new_with_depth(&device, 800, 600, TextureFormat::Rgba8Unorm, None).unwrap();
+        let target = RenderTarget::new_with_depth(&device, 800, 600, &[TextureFormat::Rgba8Unorm], None).unwrap();
 
         assert_eq!(target.width(), 800);
         assert_eq!(target.height(), 600);
@@ -97,7 +130,7 @@ mod tests {
             &device,
             800,
             600,
-            TextureFormat::Rgba8Unorm,
+            &[TextureFormat::Rgba8Unorm],
             Some(DepthFormat::Depth24Plus),
         )
         .unwrap();

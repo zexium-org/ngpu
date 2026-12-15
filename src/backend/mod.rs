@@ -64,7 +64,7 @@ use crate::types::{
     TextureKind,
 };
 #[cfg(feature = "graphics")]
-use crate::types::{DepthFormat, DepthStencilState, PresentMode, PrimitiveTopology, VertexBufferLayout};
+use crate::types::{DepthStencilState, PresentMode, PrimitiveTopology, VertexBufferLayout};
 use anyhow::Result;
 use std::sync::Arc;
 
@@ -727,7 +727,7 @@ pub enum GraphCommand {
     /// Graphics work recorded against a [`RenderTargetHandle`] (offscreen render target).
     Render {
         target: RenderTargetHandle,
-        color_load: crate::types::TargetLoad,
+        colors: Vec<crate::types::ColorPassOps>,
         commands: Vec<RenderCommand>,
     },
 }
@@ -1119,7 +1119,6 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     fn destroy_shader(&mut self, shader: ShaderHandle);
 
     #[cfg(feature = "graphics")]
-    #[expect(clippy::too_many_arguments)]
     fn create_pipeline(
         &mut self,
         device: DeviceHandle,
@@ -1127,8 +1126,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
-        blend: Option<crate::types::BlendState>,
+        targets: &[crate::types::ColorTargetState],
     ) -> Result<PipelineHandle>;
     #[cfg(feature = "graphics")]
     fn destroy_pipeline(&mut self, pipeline: PipelineHandle);
@@ -1142,21 +1140,26 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
+        targets: &[crate::types::ColorTargetState],
         depth_stencil: Option<&DepthStencilState>,
-        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle>;
 
-    /// Create a render target with an optional depth buffer.
+    /// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
+    ///
+    /// Each color attachment is a backend texture (sampled, render target, copy source) owned by the
+    /// render target; see [`Self::render_target_texture`].
     #[cfg(feature = "graphics")]
     fn create_render_target_with_depth(
         &mut self,
         device: DeviceHandle,
-        width: u32,
-        height: u32,
-        color_format: TextureFormat,
-        depth_format: Option<DepthFormat>,
+        spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle>;
+    /// Texture backing color attachment `index`, or `None` when out of range.
+    ///
+    /// The texture stays owned by the render target; callers must not destroy it.
+    /// After a render pass it rests in the sampled layout, so it can be bound as a bindless texture.
+    #[cfg(feature = "graphics")]
+    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle>;
     /// Destroy a render target created by [`Self::create_render_target_with_depth`].
     ///
     /// Must free backend GPU resources and recycle descriptor-heap slots (DX12 RTV/DSV).
@@ -1168,7 +1171,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         &mut self,
         device: DeviceHandle,
         target: RenderTargetHandle,
-        color_load: crate::types::TargetLoad,
+        colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()>;
 
@@ -1336,7 +1339,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
                 GraphCommand::Compute(c) => batch.push(c.clone()),
                 GraphCommand::Render {
                     target,
-                    color_load,
+                    colors,
                     commands: render_cmds,
                 } => {
                     #[cfg(feature = "graphics")]
@@ -1347,12 +1350,12 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
                             batch.clear();
                         }
                         let device = self.context_device(ctx)?;
-                        self.render_to_target(device, *target, *color_load, render_cmds)?;
+                        self.render_to_target(device, *target, colors, render_cmds)?;
                         last_tv = self.submit_standalone(ctx, &[], sync)?;
                     }
                     #[cfg(not(feature = "graphics"))]
                     {
-                        let _ = (target, color_load, render_cmds);
+                        let _ = (target, colors, render_cmds);
                         anyhow::bail!("render graph commands require the `graphics` feature");
                     }
                 }

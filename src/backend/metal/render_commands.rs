@@ -324,40 +324,41 @@ pub(super) fn record(
     Ok(())
 }
 
-/// Create a render pass descriptor for the given texture.
+/// Create a render pass descriptor for the given color attachments (pass slot order).
 /// Returns a reference from the autorelease pool (valid until pool drains).
 pub(super) fn create_render_pass<'a>(
-    texture: &mtl::TextureRef,
+    colors: &[(&mtl::TextureRef, crate::types::ColorPassOps)],
     depth_texture: Option<&mtl::TextureRef>,
-    color_load: crate::types::TargetLoad,
     clear_depth: Option<f32>,
 ) -> &'a mtl::RenderPassDescriptorRef {
+    use crate::types::{LoadOp, StoreOp};
     let descriptor = mtl::RenderPassDescriptor::new();
 
-    let color_attachment = descriptor
-        .color_attachments()
-        .object_at(0)
-        .expect("Metal render pass descriptor must have at least one color attachment");
-    color_attachment.set_texture(Some(texture));
+    for (slot, (texture, ops)) in colors.iter().enumerate() {
+        let color_attachment = descriptor
+            .color_attachments()
+            .object_at(slot as u64)
+            .expect("Metal render pass descriptor must have the requested color attachment");
+        color_attachment.set_texture(Some(texture));
 
-    match color_load {
-        crate::types::TargetLoad::Clear(color) => {
-            color_attachment.set_load_action(mtl::MTLLoadAction::Clear);
-            color_attachment.set_clear_color(mtl::MTLClearColor::new(
-                color.r as f64,
-                color.g as f64,
-                color.b as f64,
-                color.a as f64,
-            ));
+        match ops.load {
+            LoadOp::Clear(color) => {
+                color_attachment.set_load_action(mtl::MTLLoadAction::Clear);
+                color_attachment.set_clear_color(mtl::MTLClearColor::new(
+                    color.r as f64,
+                    color.g as f64,
+                    color.b as f64,
+                    color.a as f64,
+                ));
+            }
+            LoadOp::Load => color_attachment.set_load_action(mtl::MTLLoadAction::Load),
+            LoadOp::Discard => color_attachment.set_load_action(mtl::MTLLoadAction::DontCare),
         }
-        crate::types::TargetLoad::Load => {
-            color_attachment.set_load_action(mtl::MTLLoadAction::Load);
-        }
-        crate::types::TargetLoad::Discard => {
-            color_attachment.set_load_action(mtl::MTLLoadAction::DontCare);
-        }
+        color_attachment.set_store_action(match ops.store {
+            StoreOp::Store => mtl::MTLStoreAction::Store,
+            StoreOp::Discard => mtl::MTLStoreAction::DontCare,
+        });
     }
-    color_attachment.set_store_action(mtl::MTLStoreAction::Store);
 
     if let Some(depth) = depth_texture {
         let depth_attachment = descriptor

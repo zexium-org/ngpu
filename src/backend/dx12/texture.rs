@@ -157,11 +157,14 @@ pub(super) fn create(
         VisibleNodeMask: 0,
     };
 
-    let resource_flags = if is_storage {
+    let mut resource_flags = if is_storage {
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
     } else {
         D3D12_RESOURCE_FLAG_NONE
     };
+    if flags.contains(TextureFlags::RENDER_TARGET) {
+        resource_flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    }
 
     let resource_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -320,8 +323,6 @@ pub(super) fn create(
             transient_placed: false,
         },
     );
-
-    let _ = flags;
 
     tracing::debug!(
         "Created texture {}x{} (handle={}, storage={})",

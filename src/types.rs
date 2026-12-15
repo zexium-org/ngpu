@@ -14,27 +14,64 @@ pub struct Color {
     pub a: f32,
 }
 
-/// Color-target load declared on [`crate::api::RenderPassDesc`].
+/// Attachment load declared on [`crate::api::ColorAttachment`].
 ///
 /// - [`Self::Load`] — preserve prior contents.
-/// - [`Self::Clear`] — clear to a color, then draw.
+/// - [`Self::Clear`] — clear to a value, then draw.
 /// - [`Self::Discard`] — prior contents irrelevant.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum TargetLoad {
-    /// Depend on prior color contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadOp<T> {
+    /// Depend on prior contents.
     Load,
-    /// Clear the color target to this value at pass begin.
-    Clear(Color),
-    /// Discard prior color contents (private-inaugural).
+    /// Clear the attachment to this value at pass begin.
+    Clear(T),
+    /// Discard prior contents (private-inaugural).
     Discard,
 }
 
-impl TargetLoad {
-    /// True when the pass does not depend on prior color contents.
+impl<T> LoadOp<T> {
+    /// True when the pass does not depend on prior contents.
     #[must_use]
-    pub const fn overwrites(self) -> bool {
+    pub const fn overwrites(&self) -> bool {
         matches!(self, Self::Clear(_) | Self::Discard)
     }
+}
+
+/// Attachment store at pass end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoreOp {
+    /// Keep the rendered contents.
+    #[default]
+    Store,
+    /// Contents are undefined after the pass.
+    Discard,
+}
+
+/// Upper bound of color attachments per render target and per pipeline.
+pub const MAX_COLOR_TARGETS: usize = 8;
+
+/// One color attachment of a render pass: render-target attachment `index`, load, store.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorPassOps {
+    /// Attachment index inside the render target.
+    pub index: u32,
+    /// Load operation.
+    pub load: LoadOp<Color>,
+    /// Store operation.
+    pub store: StoreOp,
+}
+
+/// Backend-level render target creation parameters.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderTargetSpec<'a> {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Color attachment formats (1 to [`MAX_COLOR_TARGETS`]).
+    pub color_formats: &'a [TextureFormat],
+    /// Depth format; `None` for no depth buffer.
+    pub depth: Option<DepthFormat>,
 }
 
 impl Color {
@@ -927,6 +964,40 @@ impl Default for DepthStencilState {
             depth_compare: CompareFunction::Less,
         }
     }
+}
+
+bitflags! {
+    /// Channels written to a color target.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct ColorWrites: u8 {
+        /// Red channel.
+        const RED = 1 << 0;
+        /// Green channel.
+        const GREEN = 1 << 1;
+        /// Blue channel.
+        const BLUE = 1 << 2;
+        /// Alpha channel.
+        const ALPHA = 1 << 3;
+        /// All channels.
+        const ALL = Self::RED.bits() | Self::GREEN.bits() | Self::BLUE.bits() | Self::ALPHA.bits();
+    }
+}
+
+impl Default for ColorWrites {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Format, blend, and write mask of one pipeline color target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ColorTargetState {
+    /// Target format; must equal the render-target attachment format.
+    pub format: TextureFormat,
+    /// Blend state; `None` replaces the target.
+    pub blend: Option<BlendState>,
+    /// Written channels.
+    pub write_mask: ColorWrites,
 }
 
 bitflags! {

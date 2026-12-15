@@ -6,11 +6,12 @@
 //! Run with: `cargo run --example depth_quads --features examples`
 
 use ngpu::api::{
-    Buffer, BufferInitDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
+    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
+    ShaderDesc,
 };
 use ngpu::{
-    BufferFlags, BufferKind, Color, CompareFunction, DepthFormat, DepthStencilState, Instance, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StructuredBufferElement, TargetLoad,
+    BufferFlags, BufferKind, Color, ColorTargetState, CompareFunction, DepthFormat, DepthStencilState, Instance,
+    LoadOp, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp, StructuredBufferElement,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
@@ -116,13 +117,15 @@ impl App {
             fragment: &shader,
             vertex_layout: DepthVertex::GPU_TYPE.vertex_buffer_layout()?,
             topology: PrimitiveTopology::TriangleList,
-            target_format: output.format(),
+            targets: &[ColorTargetState {
+                format: output.format(),
+                ..Default::default()
+            }],
             depth_stencil: Some(DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
             }),
-            blend: None,
         })?;
 
         let warm = Self::quad_buffer(&device, "depth_quads_warm", 0.5, WARM)?;
@@ -174,8 +177,12 @@ impl App {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("depth_quads"),
-                target: gpu.output.target(),
-                load: TargetLoad::Clear(Color::BLACK),
+                colors: &[ColorAttachment {
+                    target: gpu.output.target(),
+                    index: 0,
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                }],
                 depth_clear: Some(1.0),
             });
             pass.set_pipeline(&gpu.pipeline);

@@ -1461,8 +1461,9 @@ pub(crate) struct RenderTargetState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
-    /// GPU render target texture
-    pub texture: MTLTexture,
+    /// Color attachments as sampled textures in the texture table, in attachment order.
+    /// Owned by this render target; destroyed with it.
+    pub colors: Vec<TextureHandle>,
     /// Depth buffer (optional)
     pub depth_texture: Option<MTLTexture>,
 }

@@ -1103,9 +1103,9 @@ pub(super) fn submit_graph_with_scope(
             GraphCommand::Compute(gpu_cmd) => recorder.record_gpu_command(gpu_cmd)?,
             GraphCommand::Render {
                 target,
-                color_load,
+                colors,
                 commands: render_cmds,
-            } => recorder.record_render_pass(commands, (target, color_load, render_cmds.as_slice()))?,
+            } => recorder.record_render_pass(commands, (target, colors.as_slice(), render_cmds.as_slice()))?,
         }
     }
     let finished = recorder.finish()?;

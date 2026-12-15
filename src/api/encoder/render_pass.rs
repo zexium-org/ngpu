@@ -3,17 +3,27 @@
 use super::CommandEncoder;
 use crate::api::{BindlessId, Buffer, RenderPipeline, RenderTarget};
 use crate::backend::{GraphCommand, RenderCommand};
-use crate::types::{IndexFormat, TargetLoad};
+use crate::types::{Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, StoreOp, TextureFormat};
 use std::ops::Range;
+
+/// レンダーパスのカラー出力 1 つ。`colors[i]` がパスのスロット `i`（パイプラインの `targets[i]`）に対応する。
+pub struct ColorAttachment<'a> {
+    /// 描画先。全アタッチメントで同一のレンダーターゲットでなければならない。
+    pub target: &'a RenderTarget,
+    /// レンダーターゲット内のアタッチメント番号。
+    pub index: u32,
+    /// ロード方法。
+    pub load: LoadOp<Color>,
+    /// ストア方法。
+    pub store: StoreOp,
+}
 
 /// [`CommandEncoder::begin_render_pass`] の記述子。
 pub struct RenderPassDesc<'a> {
     /// デバッグ名。
     pub label: Option<&'a str>,
-    /// 描画先。
-    pub target: &'a RenderTarget,
-    /// カラーのロード方法。
-    pub load: TargetLoad,
+    /// カラー出力（1〜[`MAX_COLOR_TARGETS`]）。
+    pub colors: &'a [ColorAttachment<'a>],
     /// 深度クリア値。`None` でクリアしない。
     pub depth_clear: Option<f32>,
 }
@@ -22,23 +32,79 @@ pub struct RenderPassDesc<'a> {
 pub struct RenderPass<'a> {
     encoder: &'a mut CommandEncoder,
     target: u64,
-    load: TargetLoad,
+    colors: Vec<ColorPassOps>,
+    slot_formats: Vec<TextureFormat>,
     commands: Vec<RenderCommand>,
     pipeline_bound: bool,
+    valid: bool,
+}
+
+/// 記述子を検証し、共有ターゲットのハンドルと各スロットの形式を返す。
+fn validate_colors(colors: &[ColorAttachment<'_>]) -> Result<(u64, Vec<TextureFormat>), String> {
+    let first = colors
+        .first()
+        .ok_or("render pass requires at least one color attachment")?;
+    if colors.len() > MAX_COLOR_TARGETS {
+        return Err(format!(
+            "render pass supports at most {MAX_COLOR_TARGETS} color attachments"
+        ));
+    }
+    let target = first.target.raw();
+    let mut used = 0_u32;
+    let mut formats = Vec::with_capacity(colors.len());
+    for attachment in colors {
+        if attachment.target.raw() != target {
+            return Err("all color attachments must belong to one render target".to_owned());
+        }
+        let format = usize::try_from(attachment.index)
+            .ok()
+            .and_then(|index| attachment.target.formats().get(index).copied())
+            .ok_or_else(|| format!("color attachment index {} out of range", attachment.index))?;
+        let bit = 1_u32 << attachment.index;
+        if used & bit != 0 {
+            return Err(format!("color attachment index {} used twice", attachment.index));
+        }
+        used |= bit;
+        formats.push(format);
+    }
+    Ok((target, formats))
 }
 
 impl CommandEncoder {
     /// レンダーパスを開始する。`RenderPass` の Drop でパスが確定する。
     pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_>) -> RenderPass<'_> {
         tracing::trace!(label = ?desc.label, "begin render pass");
-        self.hold(desc.target.keepalive());
+        let validated = validate_colors(desc.colors);
+        let (target, slot_formats, valid) = match validated {
+            Ok((target, formats)) => {
+                if let Some(first) = desc.colors.first() {
+                    self.hold(first.target.keepalive());
+                }
+                (target, formats, true)
+            }
+            Err(message) => {
+                self.fail_validation(&message);
+                (0, Vec::new(), false)
+            }
+        };
         let commands = desc.depth_clear.map(RenderCommand::ClearDepth).into_iter().collect();
+        let colors = desc
+            .colors
+            .iter()
+            .map(|attachment| ColorPassOps {
+                index: attachment.index,
+                load: attachment.load,
+                store: attachment.store,
+            })
+            .collect();
         RenderPass {
             encoder: self,
-            target: desc.target.raw(),
-            load: desc.load,
+            target,
+            colors,
+            slot_formats,
             commands,
             pipeline_bound: false,
+            valid,
         }
     }
 }
@@ -62,6 +128,16 @@ impl RenderPass<'_> {
 
     /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        let matches = pipeline.targets().len() == self.slot_formats.len()
+            && pipeline
+                .targets()
+                .iter()
+                .zip(&self.slot_formats)
+                .all(|(target, format)| target.format == *format);
+        if self.valid && !matches {
+            self.encoder
+                .fail_validation("pipeline color targets do not match the pass color attachments");
+        }
         self.encoder.hold(pipeline.keepalive());
         self.commands.push(RenderCommand::SetPipeline(pipeline.raw()));
         self.pipeline_bound = true;
@@ -159,10 +235,13 @@ impl RenderPass<'_> {
 
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
+        if !self.valid {
+            return;
+        }
         let commands = std::mem::take(&mut self.commands);
         self.encoder.commands.push(GraphCommand::Render {
             target: self.target,
-            color_load: self.load,
+            colors: std::mem::take(&mut self.colors),
             commands,
         });
     }

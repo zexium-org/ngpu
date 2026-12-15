@@ -845,8 +845,7 @@ impl GpuBackend for VulkanBackend {
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
-        blend: Option<crate::types::BlendState>,
+        targets: &[crate::types::ColorTargetState],
     ) -> Result<PipelineHandle> {
         let vs_module = self.ensure_shader_stage_compiled(vertex_shader, crate::slang::SlangStage::Vertex)?;
         let fs_module = self.ensure_shader_stage_compiled(fragment_shader, crate::slang::SlangStage::Fragment)?;
@@ -858,8 +857,7 @@ impl GpuBackend for VulkanBackend {
         );
         let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_blend(blend);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets);
         let handle = pipeline::create(pipeline::VulkanGraphicsPipelineCreateBundle {
             devices: &self.state.devices,
             pipelines: &self.state.pipelines,
@@ -940,13 +938,14 @@ impl GpuBackend for VulkanBackend {
         &mut self,
         device_handle: DeviceHandle,
         target: RenderTargetHandle,
-        color_load: crate::types::TargetLoad,
+        colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()> {
         let instance = self.state.instance.clone();
         let frame_table = frame_table::ensure_legacy_frame_table(&self.state, &instance, device_handle)?;
         let render_resources = render_target::RenderToResources {
             devices: &self.state.devices,
+            textures: &self.state.textures,
             frame_table: &frame_table,
             buffers: &self.state.buffers,
             pipelines: &self.state.pipelines,
@@ -957,7 +956,7 @@ impl GpuBackend for VulkanBackend {
             &self.state.render_targets,
             device_handle,
             target,
-            color_load,
+            colors,
             commands,
             |cmd, cmds, logical_device, current_pipeline| {
                 let pipelines_read = self.state.pipelines.read_unpoisoned();
@@ -1075,9 +1074,8 @@ impl GpuBackend for VulkanBackend {
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
+        targets: &[crate::types::ColorTargetState],
         depth_stencil: Option<&crate::types::DepthStencilState>,
-        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle> {
         let vs_module = self.ensure_shader_stage_compiled(vertex_shader, crate::slang::SlangStage::Vertex)?;
         let fs_module = self.ensure_shader_stage_compiled(fragment_shader, crate::slang::SlangStage::Fragment)?;
@@ -1090,9 +1088,8 @@ impl GpuBackend for VulkanBackend {
             fragment_shader,
         );
 
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_depth_stencil(depth_stencil)
-            .with_blend(blend);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets)
+            .with_depth_stencil(depth_stencil);
         let handle = pipeline::create_with_depth(pipeline::VulkanGraphicsPipelineCreateBundle {
             devices: &self.state.devices,
             pipelines: &self.state.pipelines,
@@ -1148,25 +1145,17 @@ impl GpuBackend for VulkanBackend {
     fn create_render_target_with_depth(
         &mut self,
         device_handle: DeviceHandle,
-        width: u32,
-        height: u32,
-        color_format: TextureFormat,
-        depth_format: Option<crate::types::DepthFormat>,
+        spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle> {
-        render_target::create_with_depth(
-            &self.state.instance,
-            &self.state.devices,
-            &self.state.render_targets,
-            device_handle,
-            width,
-            height,
-            color_format,
-            depth_format,
-        )
+        render_target::create_with_depth(&self.state, device_handle, spec)
+    }
+
+    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle> {
+        render_target::color_texture(&self.state.render_targets, target, index)
     }
 
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
-        render_target::destroy(&self.state.devices, &self.state.render_targets, target);
+        render_target::destroy(&self.state, target);
     }
 
     fn create_texture(

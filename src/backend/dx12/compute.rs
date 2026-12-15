@@ -1683,14 +1683,26 @@ fn record_gpu_command(
         }
         GpuCommand::CopyRenderTarget { src, dst } => {
             let _tz = tracy_zone!("dx12.copy_render_target");
-            let src_res = {
+            let src_texture = {
                 let render_targets_read = scope.render_targets().read_unpoisoned();
                 let rt = render_targets_read
                     .entries
                     .get(src)
                     .context("CopyRenderTarget: src render target not found")?;
-                rt.texture.clone()
+                *rt.colors
+                    .first()
+                    .context("CopyRenderTarget: render target has no color attachment")?
             };
+            let (src_res, src_layout) = {
+                let textures_read = scope.textures().read_unpoisoned();
+                let ts = textures_read
+                    .entries
+                    .get(&src_texture)
+                    .context("CopyRenderTarget: src color texture not found")?;
+                (ts.resource.clone(), ts.last_layout)
+            };
+            let (src_sync_before, src_access_before, src_layout_before) =
+                texture_barrier_state_for_layout(src_layout, ctx.on_direct_queue);
             let (dst_res, dst_layout, dst_is_storage) = {
                 let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
@@ -1706,11 +1718,11 @@ fn record_gpu_command(
             let mut pre_barriers = vec![
                 barriers::texture_barrier_full(
                     &src_res,
+                    src_sync_before,
                     D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_SYNC_COPY,
+                    src_access_before,
                     D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                    D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+                    src_layout_before,
                     D3D12_BARRIER_LAYOUT_COPY_SOURCE,
                 ),
                 barriers::texture_barrier_full(
@@ -1740,17 +1752,15 @@ fn record_gpu_command(
                 )
             };
             let mut post_barriers = Vec::with_capacity(2);
-            if ctx.on_direct_queue {
-                post_barriers.push(barriers::texture_barrier_full(
-                    &src_res,
-                    D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_SYNC_RENDER_TARGET,
-                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                    D3D12_BARRIER_ACCESS_RENDER_TARGET,
-                    D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-                    D3D12_BARRIER_LAYOUT_RENDER_TARGET,
-                ));
-            }
+            post_barriers.push(barriers::texture_barrier_full(
+                &src_res,
+                D3D12_BARRIER_SYNC_COPY,
+                src_sync_before,
+                D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                src_access_before,
+                D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+                src_layout_before,
+            ));
             post_barriers.push(barriers::texture_barrier_full(
                 &dst_res,
                 D3D12_BARRIER_SYNC_COPY,
@@ -2549,7 +2559,7 @@ pub(super) fn submit_graph_with_scope(
                 }
                 GraphCommand::Render {
                     target,
-                    color_load,
+                    colors,
                     commands: render_cmds,
                 } => {
                     let _tz = tracy_zone!("dx12.render_pass");
@@ -2579,7 +2589,7 @@ pub(super) fn submit_graph_with_scope(
                         device_handle,
                         Some(ctx),
                         *target,
-                        *color_load,
+                        colors,
                         render_cmds,
                         &command_list7,
                         frame_table_prologue_in_cb,

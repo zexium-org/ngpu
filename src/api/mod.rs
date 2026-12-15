@@ -18,7 +18,7 @@ pub use encoder::{
     TextureCopyRegion, Usage,
 };
 #[cfg(feature = "graphics")]
-pub use encoder::{RenderPass, RenderPassDesc};
+pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};
 pub use pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 #[cfg(feature = "graphics")]
 pub use pipeline::{RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTargetDesc};

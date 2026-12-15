@@ -17,9 +17,7 @@
 
 use crate::checked::sat_u32;
 use crate::slang::OwnedLayoutCheck;
-use crate::types::{
-    BlendState, DepthStencilState, OptimizationLevel, PrimitiveTopology, TextureFormat, VertexBufferLayout,
-};
+use crate::types::{ColorTargetState, DepthStencilState, OptimizationLevel, PrimitiveTopology, VertexBufferLayout};
 use anyhow::Result;
 
 use super::DeviceHandle;
@@ -682,9 +680,9 @@ pub struct ShaderStageCompileDesc<'a> {
 pub struct PipelineDesc<'a> {
     pub vertex_layout: &'a VertexBufferLayout,
     pub topology: PrimitiveTopology,
-    pub target_format: TextureFormat,
+    /// Color targets; `targets[i]` is pass slot `i`.
+    pub targets: &'a [ColorTargetState],
     pub depth_stencil: Option<&'a DepthStencilState>,
-    pub blend: Option<BlendState>,
 }
 
 impl<'a> PipelineDesc<'a> {
@@ -692,21 +690,14 @@ impl<'a> PipelineDesc<'a> {
     pub const fn new(
         vertex_layout: &'a VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
+        targets: &'a [ColorTargetState],
     ) -> Self {
         Self {
             vertex_layout,
             topology,
-            target_format,
+            targets,
             depth_stencil: None,
-            blend: None,
         }
-    }
-
-    #[inline]
-    pub const fn with_blend(mut self, blend: Option<BlendState>) -> Self {
-        self.blend = blend;
-        self
     }
 
     #[inline]

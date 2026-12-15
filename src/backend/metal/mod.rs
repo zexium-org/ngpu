@@ -571,11 +571,9 @@ impl GpuBackend for MetalBackend {
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
-        blend: Option<crate::types::BlendState>,
+        targets: &[crate::types::ColorTargetState],
     ) -> Result<PipelineHandle> {
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_blend(blend);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets);
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle: device,
             vertex_shader,
@@ -592,13 +590,11 @@ impl GpuBackend for MetalBackend {
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
+        targets: &[crate::types::ColorTargetState],
         depth_stencil: Option<&DepthStencilState>,
-        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle> {
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_depth_stencil(depth_stencil)
-            .with_blend(blend);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets)
+            .with_depth_stencil(depth_stencil);
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle: device,
             vertex_shader,
@@ -682,12 +678,14 @@ impl GpuBackend for MetalBackend {
     fn create_render_target_with_depth(
         &mut self,
         device: DeviceHandle,
-        width: u32,
-        height: u32,
-        color_format: TextureFormat,
-        depth_format: Option<DepthFormat>,
+        spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle> {
-        render_target::create_with_depth(&mut self.state, device, width, height, color_format, depth_format)
+        render_target::create_with_depth(&mut self.state, device, spec)
+    }
+
+    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle> {
+        let index = usize::try_from(index).ok()?;
+        self.state.render_targets.get(&target)?.colors.get(index).copied()
     }
 
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
@@ -698,10 +696,10 @@ impl GpuBackend for MetalBackend {
         &mut self,
         device: DeviceHandle,
         target: RenderTargetHandle,
-        color_load: crate::types::TargetLoad,
+        colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()> {
-        render_target::render_to(&mut self.state, device, target, color_load, commands)
+        render_target::render_to(&mut self.state, device, target, colors, commands)
     }
 
     fn create_texture(

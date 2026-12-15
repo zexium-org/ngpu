@@ -3,8 +3,8 @@
 //! Format conversions and memory helpers.
 
 use crate::types::{
-    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
-    PrimitiveTopology, TextureFormat, VertexFormat,
+    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat, PrimitiveTopology,
+    TextureFormat, VertexFormat,
 };
 use ash::vk;
 

@@ -1063,13 +1063,13 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 ensure_blit_tex!(*dst);
                 let src_state = state.textures.get(src).context("CopyTexture: src texture not found")?;
                 let dst_state = state.textures.get(dst).context("CopyTexture: dst texture not found")?;
-                let w = src_state.width as u64;
-                let h = src_state.height as u64;
+                let w = src_rt.width as u64;
+                let h = src_rt.height as u64;
                 if super::api_log::enabled() {
                     super::api_log::log_copy_texture(*src, *dst, w, h);
                 }
                 guard.blit.unwrap().copy_from_texture(
-                    &src_state.texture,
+                    &src_color.texture,
                     0,
                     0,
                     MTLOrigin { x: 0, y: 0, z: 0 },
@@ -1188,10 +1188,15 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
             }
             GpuCommand::CopyRenderTarget { src, dst } => {
                 ensure_blit_tex!(*dst);
-                let src_state = state
+                let src_rt = state
                     .render_targets
                     .get(src)
                     .context("CopyRenderTarget: src render target not found")?;
+                let src_color = src_rt
+                    .colors
+                    .first()
+                    .and_then(|handle| state.textures.get(handle))
+                    .context("CopyRenderTarget: src color texture not found")?;
                 let dst_state = state
                     .textures
                     .get(dst)
@@ -1722,7 +1727,7 @@ fn submit_graph_inner(
                 }
                 GraphCommand::Render {
                     target,
-                    color_load,
+                    colors,
                     commands: render_cmds,
                 } => {
                     if !compute_batch.is_empty() {
@@ -1775,7 +1780,7 @@ fn submit_graph_inner(
                         ld,
                         device_handle,
                         *target,
-                        *color_load,
+                        colors,
                         &lowered_render,
                         prologue_row,
                     )?;
@@ -1867,7 +1872,7 @@ fn record_render_pass_to_buffer(
     logical_device: &super::types::LogicalDevice,
     device_handle: DeviceHandle,
     target: super::super::RenderTargetHandle,
-    color_load: crate::types::TargetLoad,
+    color_ops: &[crate::types::ColorPassOps],
     commands: &[super::super::RenderCommand],
     prologue_row: Option<u32>,
 ) -> Result<()> {
@@ -1878,12 +1883,10 @@ fn record_render_pass_to_buffer(
         _ => None,
     });
 
-    let render_pass = super::render_commands::create_render_pass(
-        &render_target.texture,
-        render_target.depth_texture.as_deref(),
-        color_load,
-        clear_depth,
-    );
+    let color_textures = super::render_target::color_attachments(state, render_target, color_ops)?;
+    let attachments: Vec<_> = color_textures.iter().map(|(texture, ops)| (&**texture, *ops)).collect();
+    let render_pass =
+        super::render_commands::create_render_pass(&attachments, render_target.depth_texture.as_deref(), clear_depth);
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
     if is_mesh {

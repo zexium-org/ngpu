@@ -14,7 +14,7 @@ use windows::Win32::{
 };
 
 use crate::types::{
-    AddressMode, BlendFactor, BlendOp, BlendState, CompareFunction, DepthFormat, FilterMode, IndexFormat,
+    AddressMode, BlendFactor, BlendOp, ColorTargetState, CompareFunction, DepthFormat, FilterMode, IndexFormat,
     PrimitiveTopology, TextureFormat, VertexFormat,
 };
 use windows::Win32::Graphics::{Direct3D, Direct3D12, Dxgi};
@@ -158,7 +158,7 @@ pub fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
 /// Render target 0 blend description. `None` writes the fragment output unmodified.
 ///
 /// `Min` / `Max` ignore factors in the API contract; D3D12 requires `ONE` for them.
-pub fn render_target_blend_desc(blend: Option<BlendState>) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
+pub fn render_target_blend_desc(target: &ColorTargetState) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
     let opaque = Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
         BlendEnable: false.into(),
         LogicOpEnable: false.into(),
@@ -169,9 +169,9 @@ pub fn render_target_blend_desc(blend: Option<BlendState>) -> Direct3D12::D3D12_
         DestBlendAlpha: Direct3D12::D3D12_BLEND_ZERO,
         BlendOpAlpha: Direct3D12::D3D12_BLEND_OP_ADD,
         LogicOp: Direct3D12::D3D12_LOGIC_OP_NOOP,
-        RenderTargetWriteMask: Direct3D12::D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        RenderTargetWriteMask: target.write_mask.bits(),
     };
-    let Some(blend) = blend else {
+    let Some(blend) = target.blend else {
         return opaque;
     };
     let factors = |component: crate::types::BlendComponent, alpha: bool| {
@@ -196,6 +196,28 @@ pub fn render_target_blend_desc(blend: Option<BlendState>) -> Direct3D12::D3D12_
         BlendOpAlpha: blend_op_to_d3d12(blend.alpha.op),
         ..opaque
     }
+}
+
+/// Blend description for all color targets; independent blend is enabled for more than one target.
+pub fn blend_desc_for_targets(targets: &[ColorTargetState]) -> Direct3D12::D3D12_BLEND_DESC {
+    let mut render_target: [Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC; 8] = Default::default();
+    for (slot, target) in render_target.iter_mut().zip(targets) {
+        *slot = render_target_blend_desc(target);
+    }
+    Direct3D12::D3D12_BLEND_DESC {
+        AlphaToCoverageEnable: false.into(),
+        IndependentBlendEnable: (targets.len() > 1).into(),
+        RenderTarget: render_target,
+    }
+}
+
+/// Color target formats padded with `UNKNOWN`, and the target count.
+pub fn rtv_formats_for_targets(targets: &[ColorTargetState]) -> ([Dxgi::Common::DXGI_FORMAT; 8], u32) {
+    let mut formats = [Dxgi::Common::DXGI_FORMAT_UNKNOWN; 8];
+    for (slot, target) in formats.iter_mut().zip(targets) {
+        *slot = format_to_dxgi(target.format);
+    }
+    (formats, u32::try_from(targets.len().min(8)).unwrap_or(8))
 }
 
 /// Convert Ngpu CompareFunction to D3D12 comparison func.

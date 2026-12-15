@@ -16,22 +16,15 @@ pub(super) fn create(
     let fragment_shader = desc.fragment_shader;
     let vertex_layout = desc.raster.vertex_layout;
     let topology = desc.raster.topology;
-    let target_format = desc.raster.target_format;
+    let targets = desc.raster.targets;
     let vs_bytecode = shader::ensure_stage_compiled(state, vertex_shader, crate::slang::SlangStage::Vertex)?;
     let fs_bytecode = shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
 
     let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
-    let key = pso_cache::graphics_pso_key(
-        &vs_bytecode,
-        &fs_bytecode,
-        vertex_layout,
-        topology,
-        target_format,
-        None,
-        desc.raster.blend,
-    );
+    let key = pso_cache::graphics_pso_key(&vs_bytecode, &fs_bytecode, vertex_layout, topology, targets, None);
 
+    let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
 
     let root_signature = logical_device
@@ -96,20 +89,7 @@ pub(super) fn create(
             pShaderBytecode: fs_bytecode.as_ptr() as *const _,
             BytecodeLength: fs_bytecode.len(),
         },
-        BlendState: D3D12_BLEND_DESC {
-            AlphaToCoverageEnable: false.into(),
-            IndependentBlendEnable: false.into(),
-            RenderTarget: [
-                utils::render_target_blend_desc(desc.raster.blend),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-            ],
-        },
+        BlendState: utils::blend_desc_for_targets(targets),
         SampleMask: u32::MAX,
         RasterizerState: D3D12_RASTERIZER_DESC {
             FillMode: D3D12_FILL_MODE_SOLID,
@@ -129,17 +109,8 @@ pub(super) fn create(
             NumElements: input_elements.len() as u32,
         },
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
-        NumRenderTargets: 1,
-        RTVFormats: [
-            utils::format_to_dxgi(target_format),
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-        ],
+        NumRenderTargets: rtv_count,
+        RTVFormats: rtv_formats,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         CachedPSO: cached_pso,
         ..Default::default()
@@ -240,7 +211,7 @@ pub(super) fn create_with_depth(
     let fragment_shader = desc.fragment_shader;
     let vertex_layout = desc.raster.vertex_layout;
     let topology = desc.raster.topology;
-    let target_format = desc.raster.target_format;
+    let targets = desc.raster.targets;
     let depth_stencil = desc.raster.depth_stencil;
     let vs_bytecode = shader::ensure_stage_compiled(state, vertex_shader, crate::slang::SlangStage::Vertex)?;
     let fs_bytecode = shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
@@ -252,11 +223,11 @@ pub(super) fn create_with_depth(
         &fs_bytecode,
         vertex_layout,
         topology,
-        target_format,
+        targets,
         depth_stencil,
-        desc.raster.blend,
     );
 
+    let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
 
     let root_signature = logical_device
@@ -341,20 +312,7 @@ pub(super) fn create_with_depth(
             pShaderBytecode: fs_bytecode.as_ptr() as *const _,
             BytecodeLength: fs_bytecode.len(),
         },
-        BlendState: D3D12_BLEND_DESC {
-            AlphaToCoverageEnable: false.into(),
-            IndependentBlendEnable: false.into(),
-            RenderTarget: [
-                utils::render_target_blend_desc(desc.raster.blend),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-            ],
-        },
+        BlendState: utils::blend_desc_for_targets(targets),
         SampleMask: u32::MAX,
         RasterizerState: D3D12_RASTERIZER_DESC {
             FillMode: D3D12_FILL_MODE_SOLID,
@@ -376,17 +334,8 @@ pub(super) fn create_with_depth(
             NumElements: input_elements.len() as u32,
         },
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
-        NumRenderTargets: 1,
-        RTVFormats: [
-            utils::format_to_dxgi(target_format),
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-            DXGI_FORMAT_UNKNOWN,
-        ],
+        NumRenderTargets: rtv_count,
+        RTVFormats: rtv_formats,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         CachedPSO: cached_pso,
         ..Default::default()
@@ -629,20 +578,7 @@ pub(super) fn create_mesh(
         )
     };
 
-    let blend = D3D12_BLEND_DESC {
-        AlphaToCoverageEnable: false.into(),
-        IndependentBlendEnable: false.into(),
-        RenderTarget: [
-            utils::render_target_blend_desc(raster.blend),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        ],
-    };
+    let blend = utils::blend_desc_for_targets(raster.targets);
     let rasterizer = D3D12_RASTERIZER_DESC {
         FillMode: D3D12_FILL_MODE_SOLID,
         CullMode: D3D12_CULL_MODE_NONE,
@@ -656,11 +592,11 @@ pub(super) fn create_mesh(
         ForcedSampleCount: 0,
         ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
     };
-    let mut rtv = D3D12_RT_FORMAT_ARRAY {
-        NumRenderTargets: 1,
-        RTFormats: [DXGI_FORMAT_UNKNOWN; 8],
+    let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(raster.targets);
+    let rtv = D3D12_RT_FORMAT_ARRAY {
+        NumRenderTargets: rtv_count,
+        RTFormats: rtv_formats,
     };
-    rtv.RTFormats[0] = utils::format_to_dxgi(raster.target_format);
 
     let root = PsoSubobject {
         ty: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,

@@ -6,14 +6,14 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline, ComputePipelineDesc, Device, Maintain,
-    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, SubmissionIndex,
-    Usage,
+    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ColorAttachment, ComputePipeline, ComputePipelineDesc,
+    Device, Maintain, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage,
+    SubmissionIndex, Usage,
 };
 use ngpu::types::ResourceAccess;
 use ngpu::{
-    BufferFlags, BufferKind, Color, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
-    VertexBufferLayout,
+    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
@@ -168,9 +168,11 @@ impl RenderState {
             fragment: &render_shader,
             vertex_layout: VertexBufferLayout::empty(),
             topology: PrimitiveTopology::TriangleList,
-            target_format: output.format(),
+            targets: &[ColorTargetState {
+                format: output.format(),
+                ..Default::default()
+            }],
             depth_stencil: None,
-            blend: None,
         })?;
 
         println!("Created compute particles example with {NUM_PARTICLES} particles");
@@ -232,13 +234,17 @@ impl RenderState {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("particles"),
-                target: self.output.target(),
-                load: TargetLoad::Clear(Color {
-                    r: 0.03,
-                    g: 0.02,
-                    b: 0.08,
-                    a: 1.0,
-                }),
+                colors: &[ColorAttachment {
+                    target: self.output.target(),
+                    index: 0,
+                    load: LoadOp::Clear(Color {
+                        r: 0.03,
+                        g: 0.02,
+                        b: 0.08,
+                        a: 1.0,
+                    }),
+                    store: StoreOp::Store,
+                }],
                 depth_clear: None,
             });
             pass.set_pipeline(&self.render_pipeline);

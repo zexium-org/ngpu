@@ -19,7 +19,7 @@ mod render_pass;
 
 pub use accel::AccelBuild;
 #[cfg(feature = "graphics")]
-pub use render_pass::{RenderPass, RenderPassDesc};
+pub use render_pass::{ColorAttachment, RenderPass, RenderPassDesc};
 
 /// 記録済みコマンドが参照する資源を提出まで生存させる所有権。
 pub(super) type Keepalive = Arc<dyn Any + Send + Sync>;

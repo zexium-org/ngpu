@@ -10,7 +10,7 @@ use super::{
     record_resource_barriers, sat_u32, shared, tracy_zone, vk,
 };
 use crate::backend::{AccelBuildCommand, TextureCopyFootprint};
-use crate::types::TargetLoad;
+use crate::types::ColorPassOps;
 
 /// Command buffer recorded by [`GpuCommandRecorder::finish`] plus the state its submit needs.
 pub(super) struct RecordedCommands<'a> {
@@ -44,6 +44,58 @@ pub(super) struct GpuCommandRecorder<'a, 's, 'u> {
     frame_table_prologue_in_cb: bool,
     frame_table_row: Option<u32>,
     row_guard: super::super::frame_table::RowReservation<'a>,
+}
+
+/// Single-mip, single-layer color subresource: the only shape render-target copies use.
+const COLOR_LAYERS: vk::ImageSubresourceLayers = vk::ImageSubresourceLayers {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    mip_level: 0,
+    base_array_layer: 0,
+    layer_count: 1,
+};
+
+/// Range counterpart of [`COLOR_LAYERS`].
+const COLOR_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    base_mip_level: 0,
+    level_count: 1,
+    base_array_layer: 0,
+    layer_count: 1,
+};
+
+/// Vulkan objects of a render-target color copy, resolved from the resource tables.
+struct RenderTargetCopy {
+    src_image: vk::Image,
+    /// Layout the source rests in outside the copy; restored afterwards.
+    src_layout: vk::ImageLayout,
+    dst_image: vk::Image,
+    extent: vk::Extent3D,
+}
+
+impl RenderTargetCopy {
+    /// Layout transition of the source image.
+    fn src_barrier(&self, old: vk::ImageLayout, new: vk::ImageLayout) -> vk::ImageMemoryBarrier2<'static> {
+        vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
+            .old_layout(old)
+            .new_layout(new)
+            .image(self.src_image)
+            .subresource_range(COLOR_RANGE)
+    }
+
+    /// Whole-image copy region from the origin of the source to the origin of the destination.
+    const fn region(&self) -> vk::ImageCopy {
+        vk::ImageCopy {
+            src_subresource: COLOR_LAYERS,
+            src_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
+            dst_subresource: COLOR_LAYERS,
+            dst_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
+            extent: self.extent,
+        }
+    }
 }
 
 impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
@@ -818,76 +870,92 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
     }
 
     fn copy_render_target(&self, (src, dst): (&RenderTargetHandle, &TextureHandle)) -> Result<()> {
-        let view = &self.scope.view;
-        let logical_device = self.logical_device;
-        let cmd = self.cmd;
         let _tz = tracy_zone!("vk.copy_render_target");
-        let (src_image, width, height, dst_image) = {
-            let render_targets_read = view.render_targets.read_unpoisoned();
-            let rt = render_targets_read
-                .entries
-                .get(src)
-                .context("CopyRenderTarget: src render target not found")?;
-            let textures_read = view.textures.read_unpoisoned();
-            let dst_image = textures_read
-                .entries
-                .get(dst)
-                .context("CopyRenderTarget: dst texture not found")?
-                .image;
-            drop(textures_read);
-            let copied = (rt.image, rt.width, rt.height, dst_image);
-            drop(render_targets_read);
-            copied
+        let copy = self.resolve_render_target_copy(*src, *dst)?;
+        self.record_render_target_copy(&copy);
+        Ok(())
+    }
+
+    /// Resolves the Vulkan images and source layout of a render-target color copy.
+    /// Each table lock is released as soon as its entries are read.
+    fn resolve_render_target_copy(&self, src: RenderTargetHandle, dst: TextureHandle) -> Result<RenderTargetCopy> {
+        let view = &self.scope.view;
+
+        let render_targets = view.render_targets.read_unpoisoned();
+        let rt = render_targets
+            .entries
+            .get(&src)
+            .context("CopyRenderTarget: src render target not found")?;
+        let src_texture = *rt
+            .colors
+            .first()
+            .context("CopyRenderTarget: render target has no color attachment")?;
+        let extent = vk::Extent3D {
+            width: rt.width,
+            height: rt.height,
+            depth: 1,
         };
+        drop(render_targets);
 
+        let textures = view.textures.read_unpoisoned();
+        let src_state = textures
+            .entries
+            .get(&src_texture)
+            .context("CopyRenderTarget: src color texture not found")?;
+        let dst_state = textures
+            .entries
+            .get(&dst)
+            .context("CopyRenderTarget: dst texture not found")?;
+        let copy = RenderTargetCopy {
+            src_image: src_state.image,
+            src_layout: src_state.image_layout(),
+            dst_image: dst_state.image,
+            extent,
+        };
+        drop(textures);
+        Ok(copy)
+    }
+
+    /// Records the copy: source to `TRANSFER_SRC_OPTIMAL`, copy into the `GENERAL` destination,
+    /// compute-visible write barrier, source back to its original layout.
+    fn record_render_target_copy(&self, copy: &RenderTargetCopy) {
+        let to_src = copy.src_barrier(copy.src_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+        let from_src = copy.src_barrier(vk::ImageLayout::TRANSFER_SRC_OPTIMAL, copy.src_layout);
+        let read_before_write = vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_READ)
+            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+        let write_before_use = vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS)
+            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
+        let region = copy.region();
+
+        self.submit_dependency(&vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&to_src)));
+        self.submit_dependency(
+            &vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&read_before_write)),
+        );
         unsafe {
-            let mem_barrier = vk::MemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                .src_access_mask(vk::AccessFlags2::TRANSFER_READ)
-                .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
-            let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
-
-            let region = vk::ImageCopy {
-                src_subresource: vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-                src_offset: vk::Offset3D::default(),
-                dst_subresource: vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-                dst_offset: vk::Offset3D::default(),
-                extent: vk::Extent3D {
-                    width,
-                    height,
-                    depth: 1,
-                },
-            };
-            logical_device.device.cmd_copy_image(
-                cmd,
-                src_image,
+            self.logical_device.device.cmd_copy_image(
+                self.cmd,
+                copy.src_image,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                dst_image,
+                copy.dst_image,
                 vk::ImageLayout::GENERAL,
                 std::slice::from_ref(&region),
             );
-
-            let mem_barrier2 = vk::MemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS)
-                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-            let dep_info2 = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier2));
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2);
         }
-        Ok(())
+        self.submit_dependency(&vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&write_before_use)));
+        self.submit_dependency(&vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&from_src)));
+    }
+
+    /// Records `dependency` into the current command buffer.
+    fn submit_dependency(&self, dependency: &vk::DependencyInfo<'_>) {
+        unsafe {
+            self.logical_device.device.cmd_pipeline_barrier2(self.cmd, dependency);
+        }
     }
 
     /// Orders prior compute/transfer work before the render pass.
@@ -992,7 +1060,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
     pub(super) fn record_render_pass(
         &mut self,
         graph_commands: &[GraphCommand],
-        (target, color_load, render_cmds): (&RenderTargetHandle, &TargetLoad, &[RenderCommand]),
+        (target, color_ops, render_cmds): (&RenderTargetHandle, &[ColorPassOps], &[RenderCommand]),
     ) -> Result<()> {
         let _tz = tracy_zone!("vk.render_pass");
         self.barrier_before_render_pass();
@@ -1004,9 +1072,10 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         super::super::render_target::record_render_pass_to_buffer(
             view.devices,
             view.render_targets,
+            view.textures,
             device_handle,
             *target,
-            *color_load,
+            color_ops,
             &lowered,
             cmd,
             |cb, cmds, ld, cur_pipe| {

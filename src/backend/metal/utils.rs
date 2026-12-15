@@ -3,8 +3,8 @@
 //! Format conversion and helper functions for Metal types.
 
 use crate::types::{
-    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
-    PrimitiveTopology, TextureFormat, VertexFormat,
+    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat, PrimitiveTopology,
+    TextureFormat, VertexFormat,
 };
 use ::metal as mtl;
 use mtl::{

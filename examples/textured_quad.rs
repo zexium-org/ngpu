@@ -7,12 +7,12 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
-    BindlessId, Buffer, BufferInitDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, Sampler,
-    ShaderDesc, Texture, TextureDataLayout, TextureDesc,
+    BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
+    RenderPipelineDesc, Sampler, ShaderDesc, Texture, TextureDataLayout, TextureDesc,
 };
 use ngpu::{
-    BufferFlags, BufferKind, Color, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
-    Vertex2DUv,
+    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, Vertex2DUv,
     types::{AddressMode, FilterMode, ResourceAccess, SamplerDesc, TextureFlags, TextureFormat, TextureKind},
 };
 use ngpu_example_support::{
@@ -176,9 +176,11 @@ impl App {
             fragment: &shader,
             vertex_layout: Vertex2DUv::layout(),
             topology: PrimitiveTopology::TriangleList,
-            target_format: output.format(),
+            targets: &[ColorTargetState {
+                format: output.format(),
+                ..Default::default()
+            }],
             depth_stencil: None,
-            blend: None,
         })?;
 
         let vertex_buffer = device.create_buffer_init(&BufferInitDesc {
@@ -223,13 +225,17 @@ impl App {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("textured_quad"),
-                target: gpu.output.target(),
-                load: TargetLoad::Clear(Color {
-                    r: 0.1,
-                    g: 0.1,
-                    b: 0.15,
-                    a: 1.0,
-                }),
+                colors: &[ColorAttachment {
+                    target: gpu.output.target(),
+                    index: 0,
+                    load: LoadOp::Clear(Color {
+                        r: 0.1,
+                        g: 0.1,
+                        b: 0.15,
+                        a: 1.0,
+                    }),
+                    store: StoreOp::Store,
+                }],
                 depth_clear: None,
             });
             pass.set_pipeline(&gpu.pipeline);

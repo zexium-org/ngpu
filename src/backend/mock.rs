@@ -8,11 +8,11 @@ use super::{
     DeviceHandle, FrameToken, GpuAccelCreate, GpuBackend, GpuCommand, GraphCommand, PipelineHandle, RenderCommand,
     RenderTargetHandle, SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
 };
-use crate::checked::{CheckedAt, CheckedSpan, unorm8};
+use crate::checked::{CheckedSpan, unorm8};
 use crate::sync::MutexExt;
 use crate::types::{
-    BackendType, BlendState, BufferFlags, BufferKind, DepthFormat, DepthStencilState, DeviceType, PrimitiveTopology,
-    SamplerDesc, TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
+    BackendType, BufferFlags, BufferKind, ColorTargetState, DepthFormat, DepthStencilState, DeviceType,
+    PrimitiveTopology, SamplerDesc, TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
 };
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;
@@ -60,6 +60,8 @@ pub struct MockBackend {
     pub targets_created: Vec<(u32, u32, TextureFormat)>,
     /// Targets with depth buffer that were created (for verification)
     pub targets_with_depth_created: Vec<(u32, u32, TextureFormat, Option<DepthFormat>)>,
+    /// Color format list of every render target created, in creation order.
+    pub target_format_lists_created: Vec<Vec<TextureFormat>>,
     /// Count of surface presents performed
     pub surface_present_count: usize,
     /// Count of textures created
@@ -195,10 +197,10 @@ struct MockRenderTarget {
     device_handle: DeviceHandle,
     width: u32,
     height: u32,
-    format: TextureFormat,
+    formats: Vec<TextureFormat>,
     depth_format: Option<DepthFormat>,
-    /// Simulated pixel data (all zeros by default)
-    data: Vec<u8>,
+    /// Color attachments as mock textures (pixel data all zeros by default).
+    textures: Vec<TextureHandle>,
 }
 
 struct MockTexture {
@@ -281,6 +283,7 @@ impl MockBackend {
             recorded_compute_commands: Vec::new(),
             targets_created: Vec::new(),
             targets_with_depth_created: Vec::new(),
+            target_format_lists_created: Vec::new(),
             surface_present_count: 0,
             textures_created: 0,
             samplers_created: 0,
@@ -434,6 +437,7 @@ impl MockBackend {
         self.recorded_compute_commands.clear();
         self.targets_created.clear();
         self.targets_with_depth_created.clear();
+        self.target_format_lists_created.clear();
         self.surface_present_count = 0;
         self.textures_created = 0;
         self.samplers_created = 0;
@@ -1021,8 +1025,7 @@ impl GpuBackend for MockBackend {
         _fragment_shader: ShaderHandle,
         _vertex_layout: &VertexBufferLayout,
         _topology: PrimitiveTopology,
-        _target_format: TextureFormat,
-        _blend: Option<BlendState>,
+        _targets: &[ColorTargetState],
     ) -> Result<PipelineHandle> {
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
@@ -1049,19 +1052,10 @@ impl GpuBackend for MockBackend {
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
+        targets: &[ColorTargetState],
         _depth_stencil: Option<&DepthStencilState>,
-        blend: Option<BlendState>,
     ) -> Result<PipelineHandle> {
-        self.create_pipeline(
-            device,
-            vertex_shader,
-            fragment_shader,
-            vertex_layout,
-            topology,
-            target_format,
-            blend,
-        )
+        self.create_pipeline(device, vertex_shader, fragment_shader, vertex_layout, topology, targets)
     }
 
     #[cfg(feature = "graphics")]
@@ -1079,8 +1073,7 @@ impl GpuBackend for MockBackend {
             desc.fragment,
             raster.vertex_layout,
             raster.topology,
-            raster.target_format,
-            raster.blend,
+            raster.targets,
         )
     }
 
@@ -1088,41 +1081,64 @@ impl GpuBackend for MockBackend {
     fn create_render_target_with_depth(
         &mut self,
         device: DeviceHandle,
-        width: u32,
-        height: u32,
-        color_format: TextureFormat,
-        depth_format: Option<DepthFormat>,
+        spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle> {
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
+        let (width, height) = (spec.width, spec.height);
+        let first_format = *spec
+            .color_formats
+            .first()
+            .context("render target needs a color format")?;
+
+        let mut textures = Vec::with_capacity(spec.color_formats.len());
+        for &format in spec.color_formats {
+            textures.push(self.create_texture(
+                device,
+                width,
+                height,
+                format,
+                TextureKind::Interpolated,
+                TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+            )?);
+        }
 
         let handle = self.next_render_target_handle;
         self.next_render_target_handle += 1;
-
-        let size = (width * height * color_format.bytes_per_pixel()) as usize;
         self.render_targets.insert(
             handle,
             MockRenderTarget {
                 device_handle: device,
                 width,
                 height,
-                format: color_format,
-                depth_format,
-                data: vec![0u8; size],
+                formats: spec.color_formats.to_vec(),
+                depth_format: spec.depth,
+                textures,
             },
         );
 
-        self.targets_created.push((width, height, color_format));
+        self.targets_created.push((width, height, first_format));
         self.targets_with_depth_created
-            .push((width, height, color_format, depth_format));
+            .push((width, height, first_format, spec.depth));
+        self.target_format_lists_created.push(spec.color_formats.to_vec());
 
         Ok(handle)
     }
 
     #[cfg(feature = "graphics")]
+    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle> {
+        let index = usize::try_from(index).ok()?;
+        self.render_targets.get(&target)?.textures.get(index).copied()
+    }
+
+    #[cfg(feature = "graphics")]
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
-        self.render_targets.remove(&target);
+        if let Some(render_target) = self.render_targets.remove(&target) {
+            for texture in render_target.textures {
+                self.textures.remove(&texture);
+            }
+        }
     }
 
     #[cfg(feature = "graphics")]
@@ -1130,7 +1146,7 @@ impl GpuBackend for MockBackend {
         &mut self,
         device: DeviceHandle,
         target: RenderTargetHandle,
-        color_load: crate::types::TargetLoad,
+        colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()> {
         if !self.devices.contains_key(&device) {
@@ -1139,32 +1155,45 @@ impl GpuBackend for MockBackend {
 
         let render_target = self
             .render_targets
-            .get_mut(&target)
+            .get(&target)
             .ok_or_else(|| anyhow::anyhow!("Invalid render target handle"))?;
 
         if render_target.device_handle != device {
             anyhow::bail!("Render target belongs to a different device");
         }
 
+        let attachments = colors
+            .iter()
+            .map(|ops| {
+                let texture = usize::try_from(ops.index)
+                    .ok()
+                    .and_then(|index| render_target.textures.get(index).copied())
+                    .ok_or_else(|| anyhow::anyhow!("Color attachment {} out of range", ops.index))?;
+                Ok((texture, ops.load))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
         self.recorded_commands.push(commands.to_vec());
 
-        match color_load {
-            crate::types::TargetLoad::Clear(clear_color) => {
-                let r = unorm8(clear_color.r);
-                let g = unorm8(clear_color.g);
-                let b = unorm8(clear_color.b);
-                let a = unorm8(clear_color.a);
-
-                for i in (0..render_target.data.len()).step_by(4) {
-                    if i + 3 < render_target.data.len() {
-                        *render_target.data.at_mut(i)? = r;
-                        *render_target.data.at_mut(i + 1)? = g;
-                        *render_target.data.at_mut(i + 2)? = b;
-                        *render_target.data.at_mut(i + 3)? = a;
-                    }
-                }
+        for (texture, load) in attachments {
+            let crate::types::LoadOp::Clear(clear_color) = load else {
+                continue;
+            };
+            let pixel = [
+                unorm8(clear_color.r),
+                unorm8(clear_color.g),
+                unorm8(clear_color.b),
+                unorm8(clear_color.a),
+            ];
+            let data = &mut self
+                .textures
+                .get_mut(&texture)
+                .context("Render target texture missing")?
+                .data;
+            let (chunks, _) = data.as_chunks_mut::<4>();
+            for chunk in chunks {
+                *chunk = pixel;
             }
-            crate::types::TargetLoad::Load | crate::types::TargetLoad::Discard => {}
         }
 
         Ok(())
@@ -1544,7 +1573,7 @@ impl GpuBackend for MockBackend {
                 GraphCommand::Compute(c) => batch.push(c.clone()),
                 GraphCommand::Render {
                     target,
-                    color_load,
+                    colors,
                     commands: render_cmds,
                 } => {
                     #[cfg(feature = "graphics")]
@@ -1556,12 +1585,12 @@ impl GpuBackend for MockBackend {
                             }
                             batch.clear();
                         }
-                        self.render_to_target(device, *target, *color_load, render_cmds)?;
+                        self.render_to_target(device, *target, colors, render_cmds)?;
                         last_tv = self.submit_standalone(ctx, &[], sync)?;
                     }
                     #[cfg(not(feature = "graphics"))]
                     {
-                        let _ = (target, color_load, render_cmds);
+                        let _ = (target, colors, render_cmds);
                         anyhow::bail!("render graph commands require the `graphics` feature");
                     }
                 }
@@ -1633,7 +1662,70 @@ mod tests {
     use super::*;
     #[cfg(feature = "graphics")]
     use crate::backend::GpuBackendPresentSplit;
-    use crate::types::Color;
+    use crate::types::{Color, ColorPassOps, LoadOp, RenderTargetSpec, StoreOp};
+
+    #[cfg(feature = "graphics")]
+    const fn rgba_target(width: u32, height: u32) -> RenderTargetSpec<'static> {
+        RenderTargetSpec {
+            width,
+            height,
+            color_formats: &[TextureFormat::Rgba8Unorm],
+            depth: None,
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    const fn clear0(color: Color) -> [ColorPassOps; 1] {
+        [ColorPassOps {
+            index: 0,
+            load: LoadOp::Clear(color),
+            store: StoreOp::Store,
+        }]
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn test_multi_target_clears_each_attachment_independently() {
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        let formats = [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8Unorm];
+        let target = backend
+            .create_render_target_with_depth(
+                device,
+                &RenderTargetSpec {
+                    width: 2,
+                    height: 2,
+                    color_formats: &formats,
+                    depth: None,
+                },
+            )
+            .unwrap();
+
+        let first = backend.render_target_texture(target, 0).unwrap();
+        let second = backend.render_target_texture(target, 1).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(
+            backend.texture_bindless_index(first),
+            backend.texture_bindless_index(second)
+        );
+        assert!(backend.render_target_texture(target, 2).is_none());
+        assert_eq!(backend.target_format_lists_created, vec![formats.to_vec()]);
+
+        let ops = [ColorPassOps {
+            index: 1,
+            load: LoadOp::Clear(Color::RED),
+            store: StoreOp::Store,
+        }];
+        backend.render_to_target(device, target, &ops, &[]).unwrap();
+        assert!(backend.textures[&first].data.iter().all(|&byte| byte == 0));
+        assert_eq!(&backend.textures[&second].data[..4], &[255, 0, 0, 255]);
+
+        let out_of_range = [ColorPassOps { index: 2, ..ops[0] }];
+        assert!(backend.render_to_target(device, target, &out_of_range, &[]).is_err());
+
+        backend.destroy_render_target(target);
+        assert!(!backend.textures.contains_key(&first));
+    }
 
     #[cfg(feature = "graphics")]
     fn mock_pending_acquire(backend: &MockBackend, surface: SurfaceHandle) -> u32 {
@@ -1671,7 +1763,7 @@ mod tests {
         let device = backend.create_device(0).unwrap();
 
         let _target = backend
-            .create_render_target_with_depth(device, 800, 600, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(800, 600))
             .unwrap();
 
         assert_eq!(backend.targets_created.len(), 1);
@@ -1684,12 +1776,12 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let target = backend
-            .create_render_target_with_depth(device, 100, 100, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(100, 100))
             .unwrap();
 
         let commands: Vec<RenderCommand> = vec![];
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::RED), &commands)
+            .render_to_target(device, target, &clear0(Color::RED), &commands)
             .unwrap();
 
         assert_eq!(backend.recorded_commands.len(), 1);
@@ -1701,17 +1793,17 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let target = backend
-            .create_render_target_with_depth(device, 10, 10, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(10, 10))
             .unwrap();
 
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::RED), &[])
+            .render_to_target(device, target, &clear0(Color::RED), &[])
             .unwrap();
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::GREEN), &[])
+            .render_to_target(device, target, &clear0(Color::GREEN), &[])
             .unwrap();
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::BLUE), &[])
+            .render_to_target(device, target, &clear0(Color::BLUE), &[])
             .unwrap();
 
         assert_eq!(backend.recorded_commands.len(), 3);
@@ -1727,7 +1819,7 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let target = backend
-            .create_render_target_with_depth(device, 100, 100, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(100, 100))
             .unwrap();
 
         let index_buffer = backend
@@ -1755,7 +1847,7 @@ mod tests {
         ];
 
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::BLACK), &commands)
+            .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
         assert_eq!(backend.recorded_commands.len(), 1);
@@ -1796,7 +1888,7 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let target = backend
-            .create_render_target_with_depth(device, 100, 100, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(100, 100))
             .unwrap();
         let index_buffer = backend
             .create_buffer(device, 24, BufferKind::Scattered, None, BufferFlags::empty())
@@ -1818,7 +1910,7 @@ mod tests {
         ];
 
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::BLACK), &commands)
+            .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
         match &backend.recorded_commands[0][0] {
@@ -2127,7 +2219,7 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let target = backend
-            .create_render_target_with_depth(device, 100, 100, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(100, 100))
             .unwrap();
 
         let buffer1 = backend
@@ -2142,7 +2234,7 @@ mod tests {
         }];
 
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::BLACK), &commands)
+            .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
         assert_eq!(backend.recorded_commands.len(), 1);
@@ -2164,7 +2256,7 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let target = backend
-            .create_render_target_with_depth(device, 100, 100, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(100, 100))
             .unwrap();
 
         let commands = vec![RenderCommand::BindResourcesRaw {
@@ -2174,7 +2266,7 @@ mod tests {
         }];
 
         backend
-            .render_to_target(device, target, crate::types::TargetLoad::Clear(Color::BLACK), &commands)
+            .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
         assert_eq!(backend.recorded_commands.len(), 1);
@@ -2237,7 +2329,7 @@ mod tests {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
         let target = backend
-            .create_render_target_with_depth(device, 8, 8, TextureFormat::Rgba8Unorm, None)
+            .create_render_target_with_depth(device, &rgba_target(8, 8))
             .unwrap();
 
         let commands = vec![
@@ -2250,7 +2342,7 @@ mod tests {
             }),
             GraphCommand::Render {
                 target,
-                color_load: crate::types::TargetLoad::Clear(Color::RED),
+                colors: clear0(Color::RED).to_vec(),
                 commands: vec![],
             },
             GraphCommand::Compute(GpuCommand::SetPipeline(0)),

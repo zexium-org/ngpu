@@ -365,6 +365,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         ),
         shader_int16: enable_if_present(pdev_features.shader_int16, "shaderInt16"),
         shader_int64: enable_if_present(pdev_features.shader_int64, "shaderInt64"),
+        independent_blend: enable_if_present(pdev_features.independent_blend, "independentBlend"),
         sparse_binding: if supports_sparse { vk::TRUE } else { vk::FALSE },
         sparse_residency_buffer: if supports_sparse { vk::TRUE } else { vk::FALSE },
         ..Default::default()
@@ -1078,9 +1079,6 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             for handle in target_handles {
                 let value = state.render_targets.write_unpoisoned().entries.remove(&handle);
                 if let Some(target) = value {
-                    logical_device.device.destroy_image_view(target.image_view, None);
-                    logical_device.device.destroy_image(target.image, None);
-                    logical_device.device.free_memory(target.image_memory, None);
                     if let Some(depth_view) = target.depth_view {
                         logical_device.device.destroy_image_view(depth_view, None);
                     }

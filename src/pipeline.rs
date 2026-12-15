@@ -9,7 +9,9 @@ use crate::slang::graphics_link::{
 };
 use crate::slang::virtual_main::Stage;
 use crate::sync::MutexExt;
-use crate::types::{BlendState, DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout};
+use crate::types::{
+    ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, TextureFormat, VertexBufferLayout,
+};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -18,35 +20,43 @@ use std::sync::{Arc, Mutex};
 ///
 /// # Format Matching
 ///
-/// **Important**: `target_format` must match the format of the render target
-/// you will render to. Mismatched formats cause undefined behavior or errors.
+/// **Important**: `targets[i].format` must match the format of attachment `i` of the
+/// render pass you will render to. Mismatched formats cause undefined behavior or errors.
 ///
-/// - For offscreen targets: use [`crate::api::RenderTargetDesc::format`]
+/// - For offscreen targets: use [`crate::api::RenderTargetDesc::color_formats`]
 ///
 /// # Example
 ///
 /// ```rust,no_run
-/// # use ngpu::{RenderPipelineDesc, TextureFormat};
+/// # use ngpu::{ColorTargetState, RenderPipelineDesc, TextureFormat};
 /// let desc = RenderPipelineDesc {
-///     target_format: TextureFormat::Rgba8Unorm,
+///     targets: vec![ColorTargetState { format: TextureFormat::Rgba8Unorm, ..Default::default() }],
 ///     ..Default::default()
 /// };
 /// ```
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Debug)]
 pub struct RenderPipelineDesc {
     /// Vertex buffer layout.
     pub vertex_layout: VertexBufferLayout,
     /// Primitive topology.
     pub topology: PrimitiveTopology,
-    /// Target texture format.
+    /// Color targets (1 to [`MAX_COLOR_TARGETS`]); `targets[i]` is pass slot `i`.
     ///
-    /// **Must match** the format of the swapchain or offscreen render target you render to.
-    /// Use [`crate::api::RenderTargetDesc::format`] for offscreen targets.
-    pub target_format: TextureFormat,
+    /// **Each format must match** the swapchain or offscreen render-target attachment bound to the slot.
+    pub targets: Vec<ColorTargetState>,
     /// Depth/stencil state (optional, None = no depth testing).
     pub depth_stencil: Option<DepthStencilState>,
-    /// Color blend state (optional, None = fragment output replaces the target).
-    pub blend: Option<BlendState>,
+}
+
+impl Default for RenderPipelineDesc {
+    fn default() -> Self {
+        Self {
+            vertex_layout: VertexBufferLayout::default(),
+            topology: PrimitiveTopology::default(),
+            targets: vec![ColorTargetState::default()],
+            depth_stencil: None,
+        }
+    }
 }
 
 impl Default for VertexBufferLayout {
@@ -70,6 +80,7 @@ pub struct RenderPipeline {
     backend: Arc<Mutex<Box<dyn GpuBackend>>>,
     pub(crate) handle: PipelineHandle,
     interface: GraphicsPipelineInterface,
+    targets: Vec<ColorTargetState>,
 }
 
 impl RenderPipeline {
@@ -91,9 +102,8 @@ impl RenderPipeline {
             .fragment(fragment_shader)
             .vertex_layout(desc.vertex_layout.clone())
             .topology(desc.topology)
-            .target_format(desc.target_format)
+            .targets(desc.targets.clone())
             .depth_stencil(desc.depth_stencil.clone())
-            .blend(desc.blend)
             .build()
     }
 
@@ -112,6 +122,12 @@ impl RenderPipeline {
     #[must_use]
     pub const fn interface(&self) -> &GraphicsPipelineInterface {
         &self.interface
+    }
+
+    /// Color targets the pipeline was created with.
+    #[must_use]
+    pub fn targets(&self) -> &[ColorTargetState] {
+        &self.targets
     }
 }
 
@@ -149,20 +165,14 @@ impl<'a> RenderPipelineBuilder<'a> {
     }
 
     #[must_use]
-    pub const fn target_format(mut self, format: TextureFormat) -> Self {
-        self.desc.target_format = format;
+    pub fn targets(mut self, targets: Vec<ColorTargetState>) -> Self {
+        self.desc.targets = targets;
         self
     }
 
     #[must_use]
     pub const fn depth_stencil(mut self, state: Option<DepthStencilState>) -> Self {
         self.desc.depth_stencil = state;
-        self
-    }
-
-    #[must_use]
-    pub const fn blend(mut self, blend: Option<BlendState>) -> Self {
-        self.desc.blend = blend;
         self
     }
 
@@ -176,12 +186,16 @@ impl<'a> RenderPipelineBuilder<'a> {
             .fragment
             .ok_or_else(|| anyhow::anyhow!("RenderPipeline::builder requires .fragment(&shader)"))?;
         let desc = &self.desc;
+        anyhow::ensure!(
+            (1..=MAX_COLOR_TARGETS).contains(&desc.targets.len()),
+            "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
+            desc.targets.len()
+        );
 
         tracing::debug!(
-            target_format = ?desc.target_format,
+            targets = ?desc.targets,
             topology = ?desc.topology,
             has_depth = desc.depth_stencil.is_some(),
-            has_blend = desc.blend.is_some(),
             "Creating render pipeline"
         );
 
@@ -219,9 +233,8 @@ impl<'a> RenderPipelineBuilder<'a> {
                 fragment_shader.handle,
                 &desc.vertex_layout,
                 desc.topology,
-                desc.target_format,
+                &desc.targets,
                 desc.depth_stencil.as_ref(),
-                desc.blend,
             )?
         } else {
             backend.create_pipeline(
@@ -230,8 +243,7 @@ impl<'a> RenderPipelineBuilder<'a> {
                 fragment_shader.handle,
                 &desc.vertex_layout,
                 desc.topology,
-                desc.target_format,
-                desc.blend,
+                &desc.targets,
             )?
         };
 
@@ -250,6 +262,7 @@ impl<'a> RenderPipelineBuilder<'a> {
             backend: Arc::clone(&self.device.inner.backend),
             handle,
             interface,
+            targets: self.desc.targets,
         })
     }
 }
@@ -426,10 +439,14 @@ impl<'a> MeshPipelineBuilder<'a> {
         )?;
 
         let vertex_layout = crate::types::VertexBufferLayout::default();
+        let targets = [ColorTargetState {
+            format: self.target_format,
+            ..Default::default()
+        }];
         let raster = crate::backend::shared::PipelineDesc::new(
             &vertex_layout,
             crate::types::PrimitiveTopology::TriangleList,
-            self.target_format,
+            &targets,
         );
         let mut backend = self.device.inner.backend.lock_unpoisoned();
         if let Some(ref mut link) = linked {
@@ -591,7 +608,7 @@ fn looks_like_interpolated_payload(fields: &[crate::slang::graphics_link::StageI
 mod tests {
     use super::*;
     use crate::backend::mock::MockBackend;
-    use crate::types::{CompareFunction, DepthFormat};
+    use crate::types::{BlendState, CompareFunction, DepthFormat};
 
     fn create_test_device() -> Runtime {
         Runtime::from_backend(Box::new(MockBackend::new())).unwrap()
@@ -605,16 +622,13 @@ mod tests {
     fn test_render_pipeline_desc_default() {
         let desc = RenderPipelineDesc::default();
 
-        assert_eq!(desc.target_format, TextureFormat::Rgba8Unorm);
+        assert_eq!(desc.targets[0].format, TextureFormat::Rgba8Unorm);
         assert!(desc.depth_stencil.is_none());
     }
 
     #[test]
     fn test_render_pipeline_desc_debug() {
-        let desc = RenderPipelineDesc {
-            target_format: TextureFormat::Rgba8Unorm,
-            ..Default::default()
-        };
+        let desc = RenderPipelineDesc::default();
 
         let debug_str = format!("{desc:?}");
         assert!(debug_str.contains("RenderPipelineDesc"));
@@ -643,7 +657,10 @@ mod tests {
                 &shader,
                 &RenderPipelineDesc {
                     depth_stencil,
-                    blend: Some(BlendState::ALPHA),
+                    targets: vec![ColorTargetState {
+                        blend: Some(BlendState::ALPHA),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 },
             )
@@ -663,7 +680,10 @@ mod tests {
             &shader,
             &shader,
             &RenderPipelineDesc {
-                target_format: TextureFormat::Bgra8UnormSrgb,
+                targets: vec![ColorTargetState {
+                    format: TextureFormat::Bgra8UnormSrgb,
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
         )
@@ -757,23 +777,17 @@ mod tests {
         let device = create_test_device();
         let shader = create_test_shader(&device);
 
-        let pipeline1 = RenderPipeline::new(
-            &device,
-            &shader,
-            &shader,
-            &RenderPipelineDesc {
-                target_format: TextureFormat::Rgba8Unorm,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let pipeline1 = RenderPipeline::new(&device, &shader, &shader, &RenderPipelineDesc::default()).unwrap();
 
         let pipeline2 = RenderPipeline::new(
             &device,
             &shader,
             &shader,
             &RenderPipelineDesc {
-                target_format: TextureFormat::Bgra8UnormSrgb,
+                targets: vec![ColorTargetState {
+                    format: TextureFormat::Bgra8UnormSrgb,
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
         )

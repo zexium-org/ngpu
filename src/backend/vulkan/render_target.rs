@@ -2,15 +2,13 @@
 //!
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
-use super::types::{LogicalDevice, RenderTargetState, SharedRenderTargetTable};
-use super::utils::{
-    create_view_2d, depth_aspect_mask, depth_format_to_vk, find_memory_type, format_to_vk, with_image_sharing,
-};
-use super::{DeviceHandle, PipelineHandle, RenderTargetHandle};
+use super::types::{LogicalDevice, RenderTargetState, SharedRenderTargetTable, SharedTextureTable, VulkanState};
+use super::utils::{create_view_2d, depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
+use super::{DeviceHandle, PipelineHandle, RenderTargetHandle, TextureHandle};
 use crate::backend::RenderCommand;
 use crate::checked::f32_from_u32;
 use crate::sync::RwLockExt;
-use crate::types::{Color, TargetLoad, TextureFormat};
+use crate::types::{ColorPassOps, LoadOp, RenderTargetSpec, StoreOp, TextureFlags, TextureKind};
 use anyhow::{Context, Result};
 use ash::{Instance, vk};
 use std::collections::HashMap;
@@ -70,33 +68,42 @@ fn create_attachment(
     Ok((image, memory, view))
 }
 
-#[expect(clippy::too_many_arguments)]
 pub(super) fn create_with_depth(
-    instance: &Instance,
-    devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
-    render_targets: &SharedRenderTargetTable,
+    state: &VulkanState,
     device_handle: DeviceHandle,
-    width: u32,
-    height: u32,
-    color_format: TextureFormat,
-    depth_format: Option<crate::types::DepthFormat>,
+    spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
+    let (instance, devices, render_targets) = (&state.instance, &state.devices, &state.render_targets);
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let (width, height) = (spec.width, spec.height);
     let extent = (width, height);
 
-    let (image, image_memory, image_view) = create_attachment(
-        instance,
-        logical_device,
-        extent,
-        &AttachmentSpec {
-            label: "render target",
-            format: format_to_vk(color_format),
-            usage: vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
-            aspect: vk::ImageAspectFlags::COLOR,
-        },
-    )?;
+    let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
+    for &format in spec.color_formats {
+        let created = super::texture::create(
+            instance,
+            devices,
+            &state.textures,
+            device_handle,
+            width,
+            height,
+            format,
+            TextureKind::Interpolated,
+            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+        );
+        match created {
+            Ok(handle) => colors.push(handle),
+            Err(error) => {
+                for handle in colors {
+                    super::texture::destroy(state, devices, &state.textures, handle);
+                }
+                return Err(error.context("Failed to create render target color attachment"));
+            }
+        }
+    }
 
-    let depth = depth_format
+    let depth = spec
+        .depth
         .map(|df| {
             create_attachment(
                 instance,
@@ -110,12 +117,22 @@ pub(super) fn create_with_depth(
                 },
             )
         })
-        .transpose()?;
+        .transpose();
+    let depth = match depth {
+        Ok(depth) => depth,
+        Err(error) => {
+            for handle in colors {
+                super::texture::destroy(state, devices, &state.textures, handle);
+            }
+            return Err(error);
+        }
+    };
 
     let (depth_image, depth_memory, depth_view) =
         depth.map_or((None, None, None), |(i, m, v)| (Some(i), Some(m), Some(v)));
     let command_buffer = logical_device.acquire_device_cmd_buffer()?;
     let handle = render_targets.write_unpoisoned().alloc_handle();
+    let color_count = colors.len();
 
     render_targets.write_unpoisoned().entries.insert(
         handle,
@@ -123,10 +140,8 @@ pub(super) fn create_with_depth(
             device_handle,
             width,
             height,
-            image,
-            image_memory,
-            image_view,
-            depth_format,
+            colors,
+            depth_format: spec.depth,
             depth_image,
             depth_memory,
             depth_view,
@@ -135,31 +150,44 @@ pub(super) fn create_with_depth(
     );
 
     tracing::debug!(
-        "Created render target {}x{} with depth={:?} (handle={})",
+        "Created render target {}x{} colors={} depth={:?} (handle={})",
         width,
         height,
-        depth_format.is_some(),
+        color_count,
+        spec.depth,
         handle
     );
     Ok(handle)
 }
 
-/// Destroy a Vulkan offscreen render target and free its GPU resources.
-pub(super) fn destroy(
-    devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
+/// Color attachment texture `index` of `target`.
+pub(super) fn color_texture(
     render_targets: &SharedRenderTargetTable,
     target: RenderTargetHandle,
-) {
-    let Some(rt) = render_targets.write_unpoisoned().entries.remove(&target) else {
+    index: u32,
+) -> Option<TextureHandle> {
+    let index = usize::try_from(index).ok()?;
+    render_targets
+        .read_unpoisoned()
+        .entries
+        .get(&target)?
+        .colors
+        .get(index)
+        .copied()
+}
+
+/// Destroy a Vulkan offscreen render target and free its GPU resources.
+pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
+    let Some(rt) = state.render_targets.write_unpoisoned().entries.remove(&target) else {
         return;
     };
-    let Some(logical_device) = devices.get(&rt.device_handle) else {
+    for color in rt.colors {
+        super::texture::destroy(state, &state.devices, &state.textures, color);
+    }
+    let Some(logical_device) = state.devices.get(&rt.device_handle) else {
         return;
     };
     unsafe {
-        logical_device.device.destroy_image_view(rt.image_view, None);
-        logical_device.device.destroy_image(rt.image, None);
-        logical_device.device.free_memory(rt.image_memory, None);
         if let Some(depth_view) = rt.depth_view {
             logical_device.device.destroy_image_view(depth_view, None);
         }
@@ -180,54 +208,84 @@ const COLOR_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     layer_count: 1,
 };
 
-/// `TargetLoad` を load op / クリア色 / 遷移元レイアウトへ展開した値。
-struct ColorLoadParams {
-    op: vk::AttachmentLoadOp,
-    clear_color: Color,
+/// One color attachment resolved to Vulkan objects.
+struct ResolvedColor {
+    image: vk::Image,
+    view: vk::ImageView,
     old_layout: vk::ImageLayout,
+    ops: ColorPassOps,
 }
 
-impl From<TargetLoad> for ColorLoadParams {
-    fn from(load: TargetLoad) -> Self {
-        match load {
-            TargetLoad::Load => Self {
-                op: vk::AttachmentLoadOp::LOAD,
-                clear_color: Color::BLACK,
-                old_layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            },
-            TargetLoad::Clear(color) => Self {
-                op: vk::AttachmentLoadOp::CLEAR,
-                clear_color: color,
-                old_layout: vk::ImageLayout::UNDEFINED,
-            },
-            TargetLoad::Discard => Self {
-                op: vk::AttachmentLoadOp::DONT_CARE,
-                clear_color: Color::BLACK,
-                old_layout: vk::ImageLayout::UNDEFINED,
-            },
-        }
+const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (vk::AttachmentLoadOp, [f32; 4]) {
+    match load {
+        LoadOp::Load => (vk::AttachmentLoadOp::LOAD, [0.0; 4]),
+        LoadOp::Clear(c) => (vk::AttachmentLoadOp::CLEAR, [c.r, c.g, c.b, c.a]),
+        LoadOp::Discard => (vk::AttachmentLoadOp::DONT_CARE, [0.0; 4]),
     }
 }
 
-/// カラー（および存在すれば深度）を描画可能レイアウトへ遷移させるバリアを記録する。
+/// Look up attachment images and the layouts they currently rest in.
+/// Contents are irrelevant (`UNDEFINED`) when the load overwrites them.
+fn resolve_colors(
+    textures: &SharedTextureTable,
+    colors: &[TextureHandle],
+    ops: &[ColorPassOps],
+) -> Result<Vec<ResolvedColor>> {
+    let textures = textures.read_unpoisoned();
+    ops.iter()
+        .map(|ops| {
+            let handle = usize::try_from(ops.index)
+                .ok()
+                .and_then(|index| colors.get(index))
+                .context("Color attachment index out of range")?;
+            let texture = textures
+                .entries
+                .get(handle)
+                .context("Render target color texture missing")?;
+            let old_layout = if ops.load.overwrites() {
+                vk::ImageLayout::UNDEFINED
+            } else {
+                texture.image_layout()
+            };
+            Ok(ResolvedColor {
+                image: texture.image,
+                view: texture.view,
+                old_layout,
+                ops: *ops,
+            })
+        })
+        .collect()
+}
+
+/// Barriers moving every color (and the depth image) into attachment layouts.
 fn record_pre_pass_barriers(
     ld: &LogicalDevice,
     cmd: vk::CommandBuffer,
-    color_image: vk::Image,
-    color_old_layout: vk::ImageLayout,
+    colors: &[ResolvedColor],
     depth: Option<(vk::Image, crate::types::DepthFormat)>,
 ) {
-    let mut barriers = vec![
-        vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
-            .src_access_mask(vk::AccessFlags2::NONE)
-            .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-            .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ)
-            .old_layout(color_old_layout)
-            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .image(color_image)
-            .subresource_range(COLOR_RANGE),
-    ];
+    let mut barriers: Vec<vk::ImageMemoryBarrier2> = colors
+        .iter()
+        .map(|color| {
+            let (src_stage, src_access) = if color.old_layout == vk::ImageLayout::UNDEFINED {
+                (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
+            } else {
+                (
+                    vk::PipelineStageFlags2::ALL_COMMANDS,
+                    vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+                )
+            };
+            vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(src_stage)
+                .src_access_mask(src_access)
+                .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ)
+                .old_layout(color.old_layout)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .image(color.image)
+                .subresource_range(COLOR_RANGE)
+        })
+        .collect();
     if let Some((depth_image, depth_format)) = depth {
         barriers.push(
             vk::ImageMemoryBarrier2::default()
@@ -257,20 +315,27 @@ fn begin_rendering(
     ld: &LogicalDevice,
     cmd: vk::CommandBuffer,
     (width, height): (u32, u32),
-    (color_view, load): (vk::ImageView, &ColorLoadParams),
+    colors: &[ResolvedColor],
     depth: Option<(vk::ImageView, f32)>,
 ) {
-    let clear = load.clear_color;
-    let color_attachment = vk::RenderingAttachmentInfo::default()
-        .image_view(color_view)
-        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .load_op(load.op)
-        .store_op(vk::AttachmentStoreOp::STORE)
-        .clear_value(vk::ClearValue {
-            color: vk::ClearColorValue {
-                float32: [clear.r, clear.g, clear.b, clear.a],
-            },
-        });
+    let color_attachments: Vec<vk::RenderingAttachmentInfo> = colors
+        .iter()
+        .map(|color| {
+            let (load_op, clear) = load_op_to_vk(color.ops.load);
+            let store_op = match color.ops.store {
+                StoreOp::Store => vk::AttachmentStoreOp::STORE,
+                StoreOp::Discard => vk::AttachmentStoreOp::DONT_CARE,
+            };
+            vk::RenderingAttachmentInfo::default()
+                .image_view(color.view)
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(load_op)
+                .store_op(store_op)
+                .clear_value(vk::ClearValue {
+                    color: vk::ClearColorValue { float32: clear },
+                })
+        })
+        .collect();
     let depth_attachment = depth.map(|(view, clear_depth)| {
         vk::RenderingAttachmentInfo::default()
             .image_view(view)
@@ -290,7 +355,7 @@ fn begin_rendering(
             extent: vk::Extent2D { width, height },
         })
         .layer_count(1)
-        .color_attachments(std::slice::from_ref(&color_attachment));
+        .color_attachments(&color_attachments);
     if let Some(ref depth_att) = depth_attachment {
         rendering_info = rendering_info.depth_attachment(depth_att);
     }
@@ -317,31 +382,50 @@ fn set_full_viewport_and_scissor(ld: &LogicalDevice, cmd: vk::CommandBuffer, wid
     }
 }
 
-/// 描画後にカラー画像を `TRANSFER_SRC_OPTIMAL` へ遷移させる。
-fn record_color_to_transfer_src(ld: &LogicalDevice, cmd: vk::CommandBuffer, image: vk::Image) {
-    let barrier = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-        .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
-        .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-        .image(image)
-        .subresource_range(COLOR_RANGE);
-    let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+/// 描画後に各カラー画像をサンプル可能レイアウトへ遷移させる。
+fn record_colors_to_sampled(
+    ld: &LogicalDevice,
+    cmd: vk::CommandBuffer,
+    colors: &[ResolvedColor],
+    layout: vk::ImageLayout,
+) {
+    let barriers: Vec<vk::ImageMemoryBarrier2> = colors
+        .iter()
+        .map(|color| {
+            vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                .dst_stage_mask(
+                    vk::PipelineStageFlags2::VERTEX_SHADER
+                        | vk::PipelineStageFlags2::FRAGMENT_SHADER
+                        | vk::PipelineStageFlags2::COMPUTE_SHADER
+                        | vk::PipelineStageFlags2::TRANSFER,
+                )
+                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::TRANSFER_READ)
+                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .new_layout(layout)
+                .image(color.image)
+                .subresource_range(COLOR_RANGE)
+        })
+        .collect();
+    let dep_info = vk::DependencyInfo::default().image_memory_barriers(&barriers);
     unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
 }
 
 /// dynamic rendering, draw commands, and the post-render barrier
-/// (`COLOR_ATTACHMENT_OPTIMAL` -> `TRANSFER_SRC_OPTIMAL`) into `cmd`.
+/// (`COLOR_ATTACHMENT_OPTIMAL` -> sampled layout) into `cmd`.
 /// Does NOT begin/end the command buffer and does NOT submit.
+///
+/// The recorded final layout is stored in each color texture so later passes, dispatches and
+/// copies start from the layout the image rests in.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_buffer<F>(
     devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     render_targets: &SharedRenderTargetTable,
+    textures: &SharedTextureTable,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
-    color_load: TargetLoad,
+    color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
     cmd: vk::CommandBuffer,
     record_commands_fn: F,
@@ -351,21 +435,21 @@ where
 {
     let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
 
-    let &RenderTargetState {
-        device_handle: owner,
-        width,
-        height,
-        image,
-        image_view,
-        depth_image,
-        depth_view,
-        depth_format,
-        ..
-    } = render_targets
-        .read_unpoisoned()
-        .entries
-        .get(&target)
-        .context("Invalid render target handle")?;
+    let (owner, width, height, color_textures, depth_image, depth_view, depth_format) = {
+        let table = render_targets.read_unpoisoned();
+        let rt = table.entries.get(&target).context("Invalid render target handle")?;
+        let snapshot = (
+            rt.device_handle,
+            rt.width,
+            rt.height,
+            rt.colors.clone(),
+            rt.depth_image,
+            rt.depth_view,
+            rt.depth_format,
+        );
+        drop(table);
+        snapshot
+    };
 
     if owner != device_handle {
         anyhow::bail!("Render target belongs to a different device");
@@ -378,20 +462,14 @@ where
             _ => None,
         })
         .unwrap_or(1.0);
-    let load = ColorLoadParams::from(color_load);
+    let colors = resolve_colors(textures, &color_textures, color_ops)?;
 
-    record_pre_pass_barriers(
-        logical_device,
-        cmd,
-        image,
-        load.old_layout,
-        depth_image.zip(depth_format),
-    );
+    record_pre_pass_barriers(logical_device, cmd, &colors, depth_image.zip(depth_format));
     begin_rendering(
         logical_device,
         cmd,
         (width, height),
-        (image_view, &load),
+        &colors,
         depth_view.map(|dv| (dv, clear_depth)),
     );
     set_full_viewport_and_scissor(logical_device, cmd, width, height);
@@ -401,7 +479,16 @@ where
 
     unsafe { logical_device.device.cmd_end_rendering(cmd) };
 
-    record_color_to_transfer_src(logical_device, cmd, image);
+    record_colors_to_sampled(logical_device, cmd, &colors, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+    let textures = textures.read_unpoisoned();
+    for ops in color_ops {
+        let texture = usize::try_from(ops.index)
+            .ok()
+            .and_then(|index| color_textures.get(index))
+            .and_then(|handle| textures.entries.get(handle))
+            .context("Render target color texture missing")?;
+        texture.set_image_layout(texture.settled_shader_read_layout());
+    }
 
     Ok(())
 }
@@ -409,6 +496,7 @@ where
 #[derive(Clone, Copy)]
 pub(super) struct RenderToResources<'a> {
     pub(super) devices: &'a HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
+    pub(super) textures: &'a SharedTextureTable,
     pub(super) frame_table: &'a super::types::SharedContextFrameTable,
     pub(super) buffers: &'a super::types::SharedBufferTable,
     pub(super) pipelines: &'a super::types::SharedPipelineTable,
@@ -420,7 +508,7 @@ pub(super) fn render_to<F>(
     render_targets: &SharedRenderTargetTable,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
-    color_load: TargetLoad,
+    color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
     record_commands_fn: F,
 ) -> Result<()>
@@ -462,9 +550,10 @@ where
     record_render_pass_to_buffer(
         resources.devices,
         render_targets,
+        resources.textures,
         device_handle,
         target,
-        color_load,
+        color_ops,
         &lowered,
         cmd,
         record_commands_fn,

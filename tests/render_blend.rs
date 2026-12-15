@@ -6,14 +6,14 @@ use anyhow::{Result, ensure};
 use bytemuck::cast_slice;
 use common::Gpu;
 use ngpu::api::{
-    BufferInitDesc, Maintain, RenderPassDesc, RenderPipeline, RenderPipelineDesc, RenderTargetDesc, ShaderDesc,
-    TextureDesc,
+    BufferInitDesc, ColorAttachment, Maintain, RenderPassDesc, RenderPipeline, RenderPipelineDesc, RenderTargetDesc,
+    ShaderDesc, TextureDesc,
 };
 use ngpu::readback::ReadbackRing;
 use ngpu::shader::builtins;
 use ngpu::{
-    BlendState, BufferFlags, BufferKind, Color, PrimitiveTopology, TargetLoad, TextureFlags, TextureFormat,
-    TextureKind, Vertex2D,
+    BlendState, BufferFlags, BufferKind, Color, ColorTargetState, LoadOp, PrimitiveTopology, StoreOp, TextureFlags,
+    TextureFormat, TextureKind, Vertex2D,
 };
 
 const SIZE: u32 = 4;
@@ -110,9 +110,12 @@ fn render_and_read(gpu: &Gpu, blend: BlendState) -> Result<Vec<u8>> {
         fragment: &shader,
         vertex_layout: Vertex2D::layout(),
         topology: PrimitiveTopology::TriangleList,
-        target_format: FORMAT,
+        targets: &[ColorTargetState {
+            format: FORMAT,
+            blend: Some(blend),
+            ..Default::default()
+        }],
         depth_stencil: None,
-        blend: Some(blend),
     })?;
 
     let vertices: Vec<Vertex2D> = [rect(-1.0, 0.5, RECT_A), rect(-0.5, 1.0, RECT_B)].concat();
@@ -127,7 +130,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState) -> Result<Vec<u8>> {
     let target = device.create_render_target(&RenderTargetDesc {
         width: SIZE,
         height: SIZE,
-        format: FORMAT,
+        color_formats: vec![FORMAT],
         depth: None,
     })?;
     let readable = device.create_texture(&TextureDesc {
@@ -144,8 +147,12 @@ fn render_and_read(gpu: &Gpu, blend: BlendState) -> Result<Vec<u8>> {
     {
         let mut pass = encoder.begin_render_pass(&RenderPassDesc {
             label: Some("render_blend"),
-            target: &target,
-            load: TargetLoad::Clear(BACKGROUND),
+            colors: &[ColorAttachment {
+                target: &target,
+                index: 0,
+                load: LoadOp::Clear(BACKGROUND),
+                store: StoreOp::Store,
+            }],
             depth_clear: None,
         });
         pass.set_pipeline(&pipeline);
@@ -171,7 +178,11 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
     let pixels = render_and_read(&gpu, blend)?;
     let columns = expected_columns(reference);
     let row_bytes = SIZE as usize * CHANNELS;
-    ensure!(pixels.len() == row_bytes * SIZE as usize, "unexpected readback size {}", pixels.len());
+    ensure!(
+        pixels.len() == row_bytes * SIZE as usize,
+        "unexpected readback size {}",
+        pixels.len()
+    );
 
     for (y, row) in pixels.chunks_exact(row_bytes).enumerate() {
         let (texels, _) = row.as_chunks::<CHANNELS>();

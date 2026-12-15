@@ -8,13 +8,13 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferInitDesc, ComputePipeline, ComputePipelineDesc, Device, Queue, RenderPassDesc,
-    RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, Usage,
+    Access, BindlessId, Buffer, BufferInitDesc, ColorAttachment, ComputePipeline, ComputePipelineDesc, Device, Queue,
+    RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, Usage,
 };
 use ngpu::types::ResourceAccess;
 use ngpu::{
-    BufferFlags, BufferKind, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
-    VertexBufferLayout,
+    BufferFlags, BufferKind, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
@@ -210,9 +210,11 @@ impl RenderState {
             fragment: &render_shader,
             vertex_layout: VertexBufferLayout::default(),
             topology: PrimitiveTopology::TriangleList,
-            target_format: output.format(),
+            targets: &[ColorTargetState {
+                format: output.format(),
+                ..Default::default()
+            }],
             depth_stencil: None,
-            blend: None,
         })?;
 
         println!("Game of Life initialized: {GRID_WIDTH}x{GRID_HEIGHT} grid");
@@ -261,8 +263,12 @@ impl RenderState {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("game_of_life_render"),
-                target: self.output.target(),
-                load: TargetLoad::Discard,
+                colors: &[ColorAttachment {
+                    target: self.output.target(),
+                    index: 0,
+                    load: LoadOp::Discard,
+                    store: StoreOp::Store,
+                }],
                 depth_clear: None,
             });
             pass.set_pipeline(&self.render_pipeline);

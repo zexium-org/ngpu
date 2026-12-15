@@ -822,11 +822,9 @@ impl GpuBackend for Dx12Backend {
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
-        blend: Option<crate::types::BlendState>,
+        targets: &[crate::types::ColorTargetState],
     ) -> Result<PipelineHandle> {
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_blend(blend);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets);
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle,
             vertex_shader,
@@ -863,10 +861,10 @@ impl GpuBackend for Dx12Backend {
         &mut self,
         device_handle: DeviceHandle,
         target: RenderTargetHandle,
-        color_load: crate::types::TargetLoad,
+        colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()> {
-        render_target::render(&mut self.state, device_handle, target, color_load, commands)
+        render_target::render(&mut self.state, device_handle, target, colors, commands)
     }
     fn create_surface(
         &mut self,
@@ -996,13 +994,11 @@ impl GpuBackend for Dx12Backend {
         fragment_shader: ShaderHandle,
         vertex_layout: &VertexBufferLayout,
         topology: PrimitiveTopology,
-        target_format: TextureFormat,
+        targets: &[crate::types::ColorTargetState],
         depth_stencil: Option<&crate::types::DepthStencilState>,
-        blend: Option<crate::types::BlendState>,
     ) -> Result<PipelineHandle> {
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, target_format)
-            .with_depth_stencil(depth_stencil)
-            .with_blend(blend);
+        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets)
+            .with_depth_stencil(depth_stencil);
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle,
             vertex_shader,
@@ -1015,19 +1011,21 @@ impl GpuBackend for Dx12Backend {
     fn create_render_target_with_depth(
         &mut self,
         device_handle: DeviceHandle,
-        width: u32,
-        height: u32,
-        color_format: TextureFormat,
-        depth_format: Option<crate::types::DepthFormat>,
+        spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle> {
-        render_target::create_with_depth(
-            &mut self.state,
-            device_handle,
-            width,
-            height,
-            color_format,
-            depth_format,
-        )
+        render_target::create_with_depth(&mut self.state, device_handle, spec)
+    }
+
+    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle> {
+        let index = usize::try_from(index).ok()?;
+        self.state
+            .render_targets
+            .read_unpoisoned()
+            .entries
+            .get(&target)?
+            .colors
+            .get(index)
+            .copied()
     }
 
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {

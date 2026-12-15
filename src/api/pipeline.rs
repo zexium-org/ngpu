@@ -2,8 +2,10 @@
 
 use super::Result;
 use super::encoder::Keepalive;
+use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
+use crate::types::{TextureFlags, TextureKind};
 use std::sync::Arc;
 
 /// [`Device::create_compute_pipeline`](super::Device::create_compute_pipeline) の記述子。
@@ -69,12 +71,10 @@ pub struct RenderPipelineDesc<'a> {
     pub vertex_layout: crate::types::VertexBufferLayout,
     /// プリミティブトポロジ。
     pub topology: crate::types::PrimitiveTopology,
-    /// 描画先のピクセル形式。
-    pub target_format: crate::types::TextureFormat,
+    /// カラー出力（1〜[`crate::types::MAX_COLOR_TARGETS`]）。`targets[i]` はパスのスロット `i` に対応する。
+    pub targets: &'a [crate::types::ColorTargetState],
     /// 深度ステンシル状態。`None` で深度テストなし。
     pub depth_stencil: Option<crate::types::DepthStencilState>,
-    /// ブレンド状態。`None` でフラグメント出力が描画先を置き換える。
-    pub blend: Option<crate::types::BlendState>,
 }
 
 /// レンダーパイプライン。複製は同一パイプラインへの参照。
@@ -92,11 +92,14 @@ impl RenderPipeline {
             .fragment(desc.fragment)
             .vertex_layout(desc.vertex_layout.clone())
             .topology(desc.topology)
-            .target_format(desc.target_format)
+            .targets(desc.targets.to_vec())
             .depth_stencil(desc.depth_stencil.clone())
-            .blend(desc.blend)
             .build()?;
         Ok(Self { inner: Arc::new(inner) })
+    }
+
+    pub(super) fn targets(&self) -> &[crate::types::ColorTargetState] {
+        self.inner.targets()
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -116,8 +119,8 @@ pub struct RenderTargetDesc {
     pub width: u32,
     /// 高さ。
     pub height: u32,
-    /// カラー形式。
-    pub format: crate::types::TextureFormat,
+    /// カラーアタッチメントの形式（1〜[`crate::types::MAX_COLOR_TARGETS`]）。
+    pub color_formats: Vec<crate::types::TextureFormat>,
     /// 深度形式。`None` で深度バッファなし。
     pub depth: Option<crate::types::DepthFormat>,
 }
@@ -136,7 +139,7 @@ impl RenderTarget {
             runtime,
             desc.width,
             desc.height,
-            desc.format,
+            &desc.color_formats,
             desc.depth,
         )?;
         Ok(Self { inner: Arc::new(inner) })
@@ -162,9 +165,48 @@ impl RenderTarget {
         self.inner.height()
     }
 
-    /// カラー形式。
+    /// カラーアタッチメント 0 の形式。
     #[must_use]
     pub fn format(&self) -> crate::types::TextureFormat {
         self.inner.format()
+    }
+
+    /// カラーアタッチメント数。
+    #[must_use]
+    pub fn color_count(&self) -> usize {
+        self.inner.formats().len()
+    }
+
+    pub(super) fn formats(&self) -> &[crate::types::TextureFormat] {
+        self.inner.formats()
+    }
+
+    /// カラーアタッチメント `index` をコピーなしでサンプル可能なテクスチャとして返す。
+    ///
+    /// 返したテクスチャはレンダーターゲットが所有する資源を参照し、生存中はレンダーターゲットを保持する。
+    /// 描画パスの完了後に `bindless_id(ResourceAccess::Read)` で読める。
+    ///
+    /// # Errors
+    /// `index` が範囲外、またはバックエンドが資源を公開しない場合。
+    pub fn texture(&self, index: usize) -> Result<super::Texture> {
+        let format = *self
+            .inner
+            .formats()
+            .get(index)
+            .ok_or_else(|| NgpuError::Validation(format!("color attachment {index} out of range")))?;
+        let handle = self
+            .inner
+            .color_texture(index)
+            .ok_or_else(|| NgpuError::Validation(format!("color attachment {index} has no texture")))?;
+        super::Texture::borrowed(
+            self.inner.runtime(),
+            handle,
+            (self.width(), self.height(), format),
+            (
+                TextureKind::Interpolated,
+                TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+            ),
+            Some(self.keepalive()),
+        )
     }
 }

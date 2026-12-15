@@ -1338,10 +1338,11 @@ pub(crate) struct RenderTargetState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
-    /// GPU-only render target texture
-    pub texture: Direct3D12::ID3D12Resource,
-    /// RTV descriptor handle offset
-    pub rtv_offset: u32,
+    /// Color attachments as sampled textures in the texture table, in attachment order.
+    /// Owned by this render target; destroyed with it.
+    pub colors: Vec<TextureHandle>,
+    /// RTV descriptor heap offsets, one per color attachment.
+    pub rtv_offsets: Vec<u32>,
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
     pub depth_texture: Option<Direct3D12::ID3D12Resource>,

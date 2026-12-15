@@ -7,7 +7,7 @@ use crate::backend::FrameToken;
 use crate::context::Context;
 use crate::error::{NgpuError, SurfaceError};
 use crate::runtime::Runtime;
-use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFormat};
+use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureFormat, TextureKind};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -64,7 +64,13 @@ impl Surface {
         let (width, height) = backend.surface_size(self.handle);
         let format = backend.surface_format(self.handle);
         drop(backend);
-        let texture = Texture::borrowed(&self.runtime, texture_handle, width, height, format)?;
+        let texture = Texture::borrowed(
+            &self.runtime,
+            texture_handle,
+            (width, height, format),
+            (TextureKind::Direct, TextureFlags::empty()),
+            None,
+        )?;
         Ok(SurfaceFrame {
             runtime: self.runtime.clone(),
             context: self.context.clone(),

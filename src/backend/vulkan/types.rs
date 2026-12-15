@@ -1180,10 +1180,9 @@ pub struct RenderTargetState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
-    /// GPU-only render target image
-    pub image: vk::Image,
-    pub image_memory: vk::DeviceMemory,
-    pub image_view: vk::ImageView,
+    /// Color attachments as sampled textures in the texture table, in attachment order.
+    /// Owned by this render target; destroyed with it.
+    pub colors: Vec<TextureHandle>,
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
     pub depth_image: Option<vk::Image>,

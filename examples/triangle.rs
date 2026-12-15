@@ -5,11 +5,12 @@
 //! Run with: `cargo run --example triangle --features examples`
 
 use ngpu::api::{
-    Buffer, BufferInitDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
+    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
+    ShaderDesc,
 };
 use ngpu::{
-    BufferFlags, BufferKind, Color, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
-    Vertex2D, shader::builtins,
+    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, Vertex2D, shader::builtins,
 };
 use ngpu_example_support::{
     FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, reveal_window,
@@ -106,9 +107,11 @@ impl App {
             fragment: &shader,
             vertex_layout: Vertex2D::layout(),
             topology: PrimitiveTopology::TriangleList,
-            target_format: output.format(),
+            targets: &[ColorTargetState {
+                format: output.format(),
+                ..Default::default()
+            }],
             depth_stencil: None,
-            blend: None,
         })?;
 
         self.gpu = Some(Gpu {
@@ -137,8 +140,12 @@ impl App {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("triangle"),
-                target: gpu.output.target(),
-                load: TargetLoad::Clear(BACKGROUND),
+                colors: &[ColorAttachment {
+                    target: gpu.output.target(),
+                    index: 0,
+                    load: LoadOp::Clear(BACKGROUND),
+                    store: StoreOp::Store,
+                }],
                 depth_clear: None,
             });
             pass.set_pipeline(&gpu.pipeline);

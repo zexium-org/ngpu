@@ -225,6 +225,8 @@ struct TextureShared {
     flags: TextureFlags,
     storage: Option<u32>,
     sampled: Option<u32>,
+    /// 借用テクスチャの所有者（レンダーターゲット）。Drop まで寿命を保つ。
+    _parent: Option<super::encoder::Keepalive>,
 }
 
 /// GPU テクスチャ。複製は同一資源への参照。
@@ -264,18 +266,20 @@ impl Texture {
                 flags: desc.flags,
                 storage,
                 sampled,
+                _parent: None,
             }),
         })
     }
 
-    /// 所有しない外部テクスチャ（スワップチェーン用）。Drop で破棄しない。
+    /// 所有しないテクスチャ（スワップチェーン・レンダーターゲットの色）。Drop で破棄しない。
+    /// `parent` は実体の所有者で、このテクスチャが生きている間は破棄されない。
     #[cfg(feature = "graphics")]
     pub(super) fn borrowed(
         runtime: &Runtime,
         handle: u64,
-        width: u32,
-        height: u32,
-        format: TextureFormat,
+        (width, height, format): (u32, u32, TextureFormat),
+        (kind, flags): (TextureKind, TextureFlags),
+        parent: Option<super::encoder::Keepalive>,
     ) -> Result<Self> {
         let backend = lock_backend(runtime)?;
         let storage = backend.texture_bindless_index(handle);
@@ -287,10 +291,11 @@ impl Texture {
                 width,
                 height,
                 format,
-                kind: TextureKind::Direct,
-                flags: TextureFlags::empty(),
+                kind,
+                flags,
                 storage,
                 sampled,
+                _parent: parent,
             }),
         })
     }

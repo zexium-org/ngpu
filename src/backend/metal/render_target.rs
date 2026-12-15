@@ -1,33 +1,68 @@
 //! Render target management logic.
 
+use super::super::TextureHandle;
 use super::super::{DeviceHandle, RenderTargetHandle};
 use super::render_commands::{create_render_pass, record};
 use super::types::{MetalState, RenderTargetState};
 use super::utils::format_to_mtl;
-use crate::types::{DepthFormat, TextureFormat};
+use crate::types::{ColorPassOps, RenderTargetSpec, TextureFlags, TextureKind};
 use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::{MTLStorageMode, MTLTextureUsage, TextureDescriptor};
 
-/// Create a render target with optional depth buffer.
+/// Metal textures of the requested color attachments, in pass-slot order.
+pub(super) fn color_attachments(
+    state: &MetalState,
+    render_target: &RenderTargetState,
+    color_ops: &[ColorPassOps],
+) -> Result<Vec<(mtl::Texture, ColorPassOps)>> {
+    color_ops
+        .iter()
+        .map(|ops| {
+            let handle = usize::try_from(ops.index)
+                .ok()
+                .and_then(|index| render_target.colors.get(index))
+                .context("Color attachment index out of range")?;
+            let texture = state
+                .textures
+                .get(handle)
+                .context("Render target color texture missing")?;
+            Ok((texture.texture.clone(), *ops))
+        })
+        .collect()
+}
+
+/// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
 pub(super) fn create_with_depth(
     state: &mut MetalState,
     device_handle: DeviceHandle,
-    width: u32,
-    height: u32,
-    color_format: TextureFormat,
-    depth_format: Option<DepthFormat>,
+    spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
+    let (width, height, depth_format) = (spec.width, spec.height, spec.depth);
+    anyhow::ensure!(state.devices.contains_key(&device_handle), "Invalid device handle");
+
+    let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
+    for &format in spec.color_formats {
+        let created = super::texture::create(
+            state,
+            device_handle,
+            width,
+            height,
+            format,
+            TextureKind::Interpolated,
+            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+        );
+        match created {
+            Ok(handle) => colors.push(handle),
+            Err(error) => {
+                for handle in colors {
+                    super::texture::destroy(state, handle);
+                }
+                return Err(error.context("Failed to create render target color attachment"));
+            }
+        }
+    }
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
-
-    let descriptor = TextureDescriptor::new();
-    descriptor.set_width(width as u64);
-    descriptor.set_height(height as u64);
-    descriptor.set_pixel_format(format_to_mtl(color_format));
-    descriptor.set_usage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
-    descriptor.set_storage_mode(MTLStorageMode::Private);
-
-    let texture = logical_device.device.new_texture(&descriptor);
 
     let depth_texture = depth_format.map(|df| {
         let depth_desc = TextureDescriptor::new();
@@ -48,7 +83,7 @@ pub(super) fn create_with_depth(
             device_handle,
             width,
             height,
-            texture,
+            colors,
             depth_texture,
         },
     );
@@ -58,14 +93,18 @@ pub(super) fn create_with_depth(
         handle,
         width,
         height,
-        color_format
+        spec.color_formats
     );
     Ok(handle)
 }
 
 /// Destroy a Metal offscreen render target (ARC drop frees GPU objects).
 pub(super) fn destroy(state: &mut MetalState, target: RenderTargetHandle) {
-    let _ = state.render_targets.remove(&target);
+    if let Some(render_target) = state.render_targets.remove(&target) {
+        for color in render_target.colors {
+            super::texture::destroy(state, color);
+        }
+    }
 }
 
 /// Render into an offscreen render target.
@@ -73,7 +112,7 @@ pub(super) fn render_to(
     state: &mut MetalState,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
-    color_load: crate::types::TargetLoad,
+    color_ops: &[ColorPassOps],
     commands: &[super::super::RenderCommand],
 ) -> Result<()> {
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
@@ -101,12 +140,9 @@ pub(super) fn render_to(
         _ => None,
     });
 
-    let render_pass = create_render_pass(
-        &render_target.texture,
-        render_target.depth_texture.as_deref(),
-        color_load,
-        clear_depth,
-    );
+    let color_textures = color_attachments(state, render_target, color_ops)?;
+    let attachments: Vec<_> = color_textures.iter().map(|(texture, ops)| (&**texture, *ops)).collect();
+    let render_pass = create_render_pass(&attachments, render_target.depth_texture.as_deref(), clear_depth);
 
     let command_buffer = logical_device.command_queue.new_command_buffer();
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);

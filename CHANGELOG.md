@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Multiple render targets (S3).** `RenderTargetDesc::color_formats` (1 to 8),
+  `RenderPassDesc::colors: &[ColorAttachment { target, index, load, store }]`,
+  `RenderPipelineDesc::targets: &[ColorTargetState { format, blend, write_mask }]`,
+  `ColorWrites`, `StoreOp`, `LoadOp<T>`, and `RenderTarget::texture(index)`, which exposes a
+  color attachment as a sampled bindless texture without a copy.
+
+### Changed
+
+- `TargetLoad` is replaced by `LoadOp<Color>`. `RenderTargetDesc::format`,
+  `RenderPipelineDesc::target_format` and `RenderPipelineDesc::blend` are removed.
+  `copy_render_target_to_texture` copies color attachment 0.
+- Mesh pipelines keep a single color target.
+
 ### Removed
 
 - **CPU dispatch and CPU backend.** `Scheme::cpu_node`, `SchemeCpuNodeBuilder`,

@@ -5,11 +5,11 @@
 use super::barriers;
 use super::types::RenderTargetState;
 use super::utils::{depth_format_to_dxgi, execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence};
-use super::{DeviceHandle, Dx12State, RenderTargetHandle, render_commands};
+use super::{DeviceHandle, Dx12State, RenderTargetHandle, TextureHandle, render_commands};
 use crate::backend::ContextHandle;
 use crate::backend::RenderCommand;
 use crate::sync::RwLockExt;
-use crate::types::{DepthFormat, TargetLoad, TextureFormat};
+use crate::types::{ColorPassOps, LoadOp, RenderTargetSpec, TextureFlags, TextureKind};
 use anyhow::{Context, Result};
 use windows::{
     Win32::{
@@ -19,16 +19,96 @@ use windows::{
     core::Interface,
 };
 
-/// Create a render target with optional depth buffer.
+/// Allocate one RTV heap slot, reusing recycled slots first.
+fn alloc_rtv_offset(state: &mut Dx12State) -> Result<u32> {
+    const RTV_HEAP_CAPACITY: u32 = 256;
+    if let Some(off) = state.free_rtv_offsets.pop() {
+        return Ok(off);
+    }
+    if state.next_rtv_offset >= RTV_HEAP_CAPACITY {
+        anyhow::bail!(
+            "DX12 RTV descriptor heap exhausted ({RTV_HEAP_CAPACITY} slots); \
+             offscreen RenderTargets were likely dropped without destroy_render_target"
+        );
+    }
+    let off = state.next_rtv_offset;
+    state.next_rtv_offset += 1;
+    Ok(off)
+}
+
+/// Create the color textures and their RTVs. On error nothing stays allocated.
+fn create_color_attachments(
+    state: &mut Dx12State,
+    device_handle: DeviceHandle,
+    spec: &RenderTargetSpec<'_>,
+) -> Result<(Vec<TextureHandle>, Vec<u32>)> {
+    let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
+    let mut offsets: Vec<u32> = Vec::with_capacity(spec.color_formats.len());
+    let result = spec.color_formats.iter().try_for_each(|&format| -> Result<()> {
+        let handle = super::texture::create(
+            state,
+            device_handle,
+            spec.width,
+            spec.height,
+            format,
+            TextureKind::Interpolated,
+            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+        )?;
+        colors.push(handle);
+        let offset = alloc_rtv_offset(state)?;
+        offsets.push(offset);
+        let resource = state
+            .textures
+            .read_unpoisoned()
+            .entries
+            .get(&handle)
+            .context("Render target color texture missing")?
+            .resource
+            .clone();
+        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let rtv_handle = unsafe {
+            let mut cpu = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
+            cpu.ptr += (offset * logical_device.rtv_descriptor_size) as usize;
+            cpu
+        };
+        unsafe {
+            logical_device
+                .device
+                .CreateRenderTargetView(&resource, None, rtv_handle)
+        };
+        Ok(())
+    });
+    match result {
+        Ok(()) => Ok((colors, offsets)),
+        Err(error) => {
+            state.free_rtv_offsets.extend(offsets);
+            for handle in colors {
+                super::texture::destroy(state, handle);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// One color attachment resolved for recording.
+struct ColorAttachmentRecord {
+    texture_handle: TextureHandle,
+    resource: ID3D12Resource,
+    last_layout: D3D12_BARRIER_LAYOUT,
+    rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+    ops: ColorPassOps,
+}
+
+/// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
 #[allow(clippy::too_many_lines)]
 pub(super) fn create_with_depth(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
-    width: u32,
-    height: u32,
-    color_format: TextureFormat,
-    depth_format: Option<DepthFormat>,
+    spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
+    let (width, height, depth_format) = (spec.width, spec.height, spec.depth);
+    anyhow::ensure!(state.devices.contains_key(&device_handle), "Invalid device handle");
+    let (colors, rtv_offsets) = create_color_attachments(state, device_handle, spec)?;
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
 
     let heap_properties = D3D12_HEAP_PROPERTIES {
@@ -38,64 +118,6 @@ pub(super) fn create_with_depth(
         CreationNodeMask: 0,
         VisibleNodeMask: 0,
     };
-
-    let resource_desc = D3D12_RESOURCE_DESC {
-        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        Alignment: 0,
-        Width: width as u64,
-        Height: height,
-        DepthOrArraySize: 1,
-        MipLevels: 1,
-        Format: format_to_dxgi(color_format),
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-    };
-
-    let clear_value = D3D12_CLEAR_VALUE {
-        Format: format_to_dxgi(color_format),
-        Anonymous: D3D12_CLEAR_VALUE_0 {
-            Color: [0.0, 0.0, 0.0, 1.0],
-        },
-    };
-
-    let mut texture: Option<ID3D12Resource> = None;
-    unsafe {
-        logical_device.device.CreateCommittedResource(
-            &heap_properties,
-            D3D12_HEAP_FLAG_NONE,
-            &resource_desc,
-            D3D12_RESOURCE_STATE_COMMON,
-            Some(&clear_value),
-            &mut texture,
-        )
-    }
-    .context("Failed to create render target texture")?;
-    let texture = texture.context("CreateCommittedResource returned null")?;
-
-    const RTV_HEAP_CAPACITY: u32 = 256;
-    let rtv_offset = if let Some(off) = state.free_rtv_offsets.pop() {
-        off
-    } else {
-        if state.next_rtv_offset >= RTV_HEAP_CAPACITY {
-            anyhow::bail!(
-                "DX12 RTV descriptor heap exhausted ({RTV_HEAP_CAPACITY} slots); \
-                 offscreen RenderTargets were likely dropped without destroy_render_target"
-            );
-        }
-        let off = state.next_rtv_offset;
-        state.next_rtv_offset += 1;
-        off
-    };
-
-    let rtv_handle = unsafe {
-        let mut handle = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += (rtv_offset * logical_device.rtv_descriptor_size) as usize;
-        handle
-    };
-    unsafe {
-        logical_device.device.CreateRenderTargetView(&texture, None, rtv_handle);
-    }
 
     let (depth_texture, dsv_offset) = if let Some(df) = depth_format {
         let depth_desc = D3D12_RESOURCE_DESC {
@@ -175,8 +197,8 @@ pub(super) fn create_with_depth(
             device_handle,
             width,
             height,
-            texture,
-            rtv_offset,
+            colors,
+            rtv_offsets,
             depth_format,
             depth_texture,
             dsv_offset,
@@ -199,7 +221,10 @@ pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
     let Some(rt) = state.render_targets.write_unpoisoned().entries.remove(&target) else {
         return;
     };
-    state.free_rtv_offsets.push(rt.rtv_offset);
+    state.free_rtv_offsets.extend(rt.rtv_offsets);
+    for color in rt.colors {
+        super::texture::destroy(state, color);
+    }
     if let Some(dsv) = rt.dsv_offset {
         state.free_dsv_offsets.push(dsv);
     }
@@ -215,7 +240,7 @@ pub(super) fn record_render_pass_to_list_with_record(
     device_handle: DeviceHandle,
     recording_ctx: Option<ContextHandle>,
     target: RenderTargetHandle,
-    color_load: TargetLoad,
+    color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
     cmd_list: &ID3D12GraphicsCommandList7,
     frame_table_prologue_already_recorded: bool,
@@ -237,11 +262,39 @@ pub(super) fn record_render_pass_to_list_with_record(
     let width = render_target.width;
     let height = render_target.height;
 
-    let rtv_handle = unsafe {
-        let mut handle = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += (render_target.rtv_offset * logical_device.rtv_descriptor_size) as usize;
-        handle
-    };
+    let attachments = color_ops
+        .iter()
+        .map(|ops| {
+            let index = usize::try_from(ops.index).context("Color attachment index out of range")?;
+            let offset = *render_target
+                .rtv_offsets
+                .get(index)
+                .context("Color attachment index out of range")?;
+            let texture_handle = render_target.colors[index];
+            let (resource, last_layout) = {
+                let textures = record.textures.read_unpoisoned();
+                let ts = textures
+                    .entries
+                    .get(&texture_handle)
+                    .context("Render target color texture missing")?;
+                (ts.resource.clone(), ts.last_layout)
+            };
+            let rtv = unsafe {
+                let mut handle = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
+                handle.ptr += (offset * logical_device.rtv_descriptor_size) as usize;
+                handle
+            };
+            Ok(ColorAttachmentRecord {
+                texture_handle,
+                resource,
+                last_layout,
+                rtv,
+                ops: *ops,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let rtv_handles: Vec<D3D12_CPU_DESCRIPTOR_HANDLE> = attachments.iter().map(|a| a.rtv).collect();
+    let rtv_count = u32::try_from(rtv_handles.len()).context("too many color attachments")?;
 
     let clear_depth = commands
         .iter()
@@ -251,16 +304,29 @@ pub(super) fn record_render_pass_to_list_with_record(
         })
         .unwrap_or(1.0);
 
-    let color_tex = barriers::texture_barrier_full(
-        &render_target.texture,
-        D3D12_BARRIER_SYNC_NONE,
-        D3D12_BARRIER_SYNC_RENDER_TARGET,
-        D3D12_BARRIER_ACCESS_NO_ACCESS,
-        D3D12_BARRIER_ACCESS_RENDER_TARGET,
-        D3D12_BARRIER_LAYOUT_COMMON,
-        D3D12_BARRIER_LAYOUT_RENDER_TARGET,
-    );
-    let mut initial_tex_barriers = vec![color_tex];
+    let mut initial_tex_barriers: Vec<_> = attachments
+        .iter()
+        .map(|a| {
+            let (sync, access, layout) = if a.ops.load.overwrites() {
+                (
+                    D3D12_BARRIER_SYNC_NONE,
+                    D3D12_BARRIER_ACCESS_NO_ACCESS,
+                    D3D12_BARRIER_LAYOUT_UNDEFINED,
+                )
+            } else {
+                (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON, a.last_layout)
+            };
+            barriers::texture_barrier_full(
+                &a.resource,
+                sync,
+                D3D12_BARRIER_SYNC_RENDER_TARGET,
+                access,
+                D3D12_BARRIER_ACCESS_RENDER_TARGET,
+                layout,
+                D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+            )
+        })
+        .collect();
     if let Some(ref depth_res) = render_target.depth_texture {
         initial_tex_barriers.push(barriers::texture_barrier_full(
             depth_res,
@@ -274,20 +340,23 @@ pub(super) fn record_render_pass_to_list_with_record(
     }
     unsafe {
         barriers::barrier_textures(cmd_list, &initial_tex_barriers);
+        barriers::drop_texture_barriers(&mut initial_tex_barriers);
     }
 
-    match color_load {
-        TargetLoad::Clear(clear_color) => unsafe {
-            cmd_gfx.ClearRenderTargetView(
-                rtv_handle,
-                &[clear_color.r, clear_color.g, clear_color.b, clear_color.a],
-                None,
-            );
-        },
-        TargetLoad::Discard => unsafe {
-            cmd_gfx.DiscardResource(&render_target.texture, None);
-        },
-        TargetLoad::Load => {}
+    for attachment in &attachments {
+        match attachment.ops.load {
+            LoadOp::Clear(clear_color) => unsafe {
+                cmd_gfx.ClearRenderTargetView(
+                    attachment.rtv,
+                    &[clear_color.r, clear_color.g, clear_color.b, clear_color.a],
+                    None,
+                );
+            },
+            LoadOp::Discard => unsafe {
+                cmd_gfx.DiscardResource(&attachment.resource, None);
+            },
+            LoadOp::Load => {}
+        }
     }
 
     if let Some(dsv_off) = render_target.dsv_offset {
@@ -298,11 +367,11 @@ pub(super) fn record_render_pass_to_list_with_record(
         };
         unsafe {
             cmd_gfx.ClearDepthStencilView(dsv_handle, D3D12_CLEAR_FLAG_DEPTH, clear_depth, 0, None);
-            cmd_gfx.OMSetRenderTargets(1, Some(&rtv_handle), false, Some(&dsv_handle));
+            cmd_gfx.OMSetRenderTargets(rtv_count, Some(rtv_handles.as_ptr()), false, Some(&dsv_handle));
         }
     } else {
         unsafe {
-            cmd_gfx.OMSetRenderTargets(1, Some(&rtv_handle), false, None);
+            cmd_gfx.OMSetRenderTargets(rtv_count, Some(rtv_handles.as_ptr()), false, None);
         }
     }
 
@@ -366,16 +435,31 @@ pub(super) fn record_render_pass_to_list_with_record(
 
     render_commands::record(cmd_list, &lowered, device_handle, record)?;
 
-    let to_copy = barriers::texture_barrier_full(
-        &render_target.texture,
-        D3D12_BARRIER_SYNC_RENDER_TARGET,
-        D3D12_BARRIER_SYNC_COPY,
-        D3D12_BARRIER_ACCESS_RENDER_TARGET,
-        D3D12_BARRIER_ACCESS_COPY_SOURCE,
-        D3D12_BARRIER_LAYOUT_RENDER_TARGET,
-        D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-    );
-    unsafe { barriers::barrier_textures(cmd_list, &[to_copy]) };
+    let sampled_layout = super::shader_resource_layout(true);
+    let mut to_sampled: Vec<_> = attachments
+        .iter()
+        .map(|a| {
+            barriers::texture_barrier_full(
+                &a.resource,
+                D3D12_BARRIER_SYNC_RENDER_TARGET,
+                D3D12_BARRIER_SYNC_ALL_SHADING,
+                D3D12_BARRIER_ACCESS_RENDER_TARGET,
+                D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+                D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+                sampled_layout,
+            )
+        })
+        .collect();
+    unsafe {
+        barriers::barrier_textures(cmd_list, &to_sampled);
+        barriers::drop_texture_barriers(&mut to_sampled);
+    }
+    let mut textures = record.textures.write_unpoisoned();
+    for attachment in &attachments {
+        if let Some(ts) = textures.entries.get_mut(&attachment.texture_handle) {
+            ts.last_layout = sampled_layout;
+        }
+    }
 
     Ok((has_bindings, prologue_row))
 }
@@ -386,7 +470,7 @@ pub(super) fn record_render_pass_to_list(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
-    color_load: TargetLoad,
+    color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
     cmd_list: &ID3D12GraphicsCommandList7,
     frame_table_prologue_already_recorded: bool,
@@ -397,7 +481,7 @@ pub(super) fn record_render_pass_to_list(
         device_handle,
         None,
         target,
-        color_load,
+        color_ops,
         commands,
         cmd_list,
         frame_table_prologue_already_recorded,
@@ -411,7 +495,7 @@ pub(super) fn render(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
-    color_load: TargetLoad,
+    color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
 ) -> Result<()> {
     let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
@@ -437,8 +521,7 @@ pub(super) fn render(
 
     let ft = super::frame_table::ensure_legacy_frame_table(state, device_handle)?;
     let mut row_guard = super::frame_table::RowReservation::new(&ft);
-    let (_, prologue_row) =
-        record_render_pass_to_list(state, device_handle, target, color_load, commands, &cmd, false)?;
+    let (_, prologue_row) = record_render_pass_to_list(state, device_handle, target, color_ops, commands, &cmd, false)?;
     if let Some(row) = prologue_row {
         row_guard.set(row);
     }

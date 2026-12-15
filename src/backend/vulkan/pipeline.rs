@@ -8,7 +8,7 @@ use super::utils::{
 use super::{DeviceHandle, PipelineHandle};
 use crate::checked::{CheckedAt, sat_u32};
 use crate::sync::RwLockExt;
-use crate::types::{BlendState, CompareFunction};
+use crate::types::{ColorTargetState, ColorWrites, CompareFunction};
 use anyhow::{Context, Result};
 use ash::vk;
 use std::collections::HashMap;
@@ -66,9 +66,10 @@ fn viewport_state() -> vk::PipelineViewportStateCreateInfo<'static> {
 }
 
 /// `None` writes the fragment output unmodified.
-fn blend_attachment(blend: Option<BlendState>) -> vk::PipelineColorBlendAttachmentState {
-    let attachment = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA);
-    let Some(blend) = blend else {
+fn blend_attachment(target: ColorTargetState) -> vk::PipelineColorBlendAttachmentState {
+    let attachment =
+        vk::PipelineColorBlendAttachmentState::default().color_write_mask(color_write_mask_to_vk(target.write_mask));
+    let Some(blend) = target.blend else {
         return attachment.blend_enable(false);
     };
     attachment
@@ -79,6 +80,26 @@ fn blend_attachment(blend: Option<BlendState>) -> vk::PipelineColorBlendAttachme
         .src_alpha_blend_factor(blend_factor_to_vk(blend.alpha.src_factor))
         .dst_alpha_blend_factor(blend_factor_to_vk(blend.alpha.dst_factor))
         .alpha_blend_op(blend_op_to_vk(blend.alpha.op))
+}
+
+fn color_write_mask_to_vk(mask: ColorWrites) -> vk::ColorComponentFlags {
+    [
+        (ColorWrites::RED, vk::ColorComponentFlags::R),
+        (ColorWrites::GREEN, vk::ColorComponentFlags::G),
+        (ColorWrites::BLUE, vk::ColorComponentFlags::B),
+        (ColorWrites::ALPHA, vk::ColorComponentFlags::A),
+    ]
+    .into_iter()
+    .filter(|(channel, _)| mask.contains(*channel))
+    .fold(vk::ColorComponentFlags::empty(), |flags, (_, flag)| flags | flag)
+}
+
+/// Blend attachments and attachment formats for `targets`, in pass-slot order.
+fn color_target_states(targets: &[ColorTargetState]) -> (Vec<vk::PipelineColorBlendAttachmentState>, Vec<vk::Format>) {
+    (
+        targets.iter().copied().map(blend_attachment).collect(),
+        targets.iter().map(|target| format_to_vk(target.format)).collect(),
+    )
 }
 
 /// 頂点レイアウトから binding 0 の入力記述を生成する。属性が空なら binding も空。
@@ -207,11 +228,11 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
 
     let multisampling = multisample_state();
 
-    let color_blend_attachment = blend_attachment(raster_desc.blend);
+    let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
 
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(std::slice::from_ref(&color_blend_attachment));
+        .attachments(&color_blend_attachments);
 
     let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
 
@@ -220,9 +241,7 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
         .context("Bindless pipeline layout required")?;
     let owns_layout = false;
 
-    let color_format = format_to_vk(raster_desc.target_format);
-    let mut rendering_info =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(std::slice::from_ref(&color_format));
+    let mut rendering_info = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
 
     let mut robustness = robustness_info();
 
@@ -297,24 +316,23 @@ pub(super) fn create_with_depth(bundle: VulkanGraphicsPipelineCreateBundle<'_>) 
 
     let depth_stencil_state = depth_state_for(raster_desc.depth_stencil);
 
-    let color_blend_attachment = blend_attachment(raster_desc.blend);
+    let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
 
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(std::slice::from_ref(&color_blend_attachment));
+        .attachments(&color_blend_attachments);
 
     let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
 
     let layout = create_owned_bindless_layout(logical_device)?;
     let owns_layout = true;
 
-    let color_format = format_to_vk(raster_desc.target_format);
     let depth_format_vk = raster_desc
         .depth_stencil
         .map_or(vk::Format::UNDEFINED, |ds| depth_format_to_vk(ds.format));
 
     let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(std::slice::from_ref(&color_format))
+        .color_attachment_formats(&color_formats)
         .depth_attachment_format(depth_format_vk);
 
     let mut robustness = robustness_info();
@@ -385,18 +403,16 @@ pub(super) fn create_mesh(
     let viewport_state = viewport_state();
     let rasterization = rasterization_state();
     let multisampling = multisample_state();
-    let color_blend_attachment = blend_attachment(raster_desc.blend);
+    let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(std::slice::from_ref(&color_blend_attachment));
+        .attachments(&color_blend_attachments);
     let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
 
     let layout = logical_device
         .bindless_pipeline_layout
         .context("Bindless pipeline layout required")?;
-    let color_format = format_to_vk(raster_desc.target_format);
-    let mut rendering_info =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(std::slice::from_ref(&color_format));
+    let mut rendering_info = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
     if let Some(ds) = depth_stencil {
         rendering_info = rendering_info.depth_attachment_format(depth_format_to_vk(ds.format));
     }
