@@ -56,7 +56,10 @@ impl Validation {
     #[must_use]
     pub fn from_env() -> Self {
         let mut v = std::env::var("NGPU_VALIDATION").map_or_else(|_| Self::empty(), |s| parse_validation_list(&s));
-        v.set(Self::LAYOUT, v.contains(Self::LAYOUT) || env_truthy("NGPU_VALIDATE_LAYOUTS"));
+        v.set(
+            Self::LAYOUT,
+            v.contains(Self::LAYOUT) || env_truthy("NGPU_VALIDATE_LAYOUTS"),
+        );
         v.set(Self::FATAL, env_truthy("NGPU_VALIDATION_FATAL"));
         v
     }

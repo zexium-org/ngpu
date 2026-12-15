@@ -8,6 +8,11 @@ use super::types::{
     SharedPipelineTable, SlotKey, TimelineWaitTarget,
 };
 use super::{BufferHandle, ComputePipelineHandle, DeviceHandle};
+use recorder::{GpuCommandRecorder, RecordedCommands};
+use upload_staging::{StagedUploads, reclaim_upload_staging};
+
+mod recorder;
+mod upload_staging;
 use crate::backend::submission_worker::allocate_timeline_value;
 use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
@@ -46,10 +51,14 @@ fn buffer_stride_for_bindless_index(
             continue;
         }
         match cat {
-            crate::types::ResourceCategory::Scattered if b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) => {
+            crate::types::ResourceCategory::Scattered
+                if b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) =>
+            {
                 return b.element_stride;
             }
-            crate::types::ResourceCategory::Broadcast if !b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) => {
+            crate::types::ResourceCategory::Broadcast
+                if !b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) =>
+            {
                 return b.element_stride;
             }
             _ => {}
@@ -736,12 +745,13 @@ pub(super) fn submit_with_scope(
 ) -> Result<TimelineValue> {
     scope.assert_ctx(ctx);
     let view = &scope.view;
-    let device_handle = scope.device_handle;
     let mut commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut commands);
     let _tz = tracy_zone!("vk.submit");
+    if commands.is_empty() {
+        return submit_empty_compute(scope, ctx, sync);
+    }
     let has_write_buffer = commands.iter().any(|c| matches!(c, GpuCommand::WriteBuffer { .. }));
-
     let has_write_texture = commands.iter().any(|c| {
         matches!(
             c,
@@ -750,920 +760,151 @@ pub(super) fn submit_with_scope(
                 | GpuCommand::CopyBufferToTexture { .. }
         )
     });
-
     if has_write_buffer || has_write_texture {
         let _rz = tracy_zone!("vk.submit.belt_reclaim");
-        let completed_timeline = scope.completed_timeline_value();
-
-        if has_write_buffer {
-            {
-                scope.sc.lock_unpoisoned().staging_belt.reclaim(
-                    view.compute_fence_pool,
-                    view.devices,
-                    completed_timeline,
-                )?;
-            }
-            reap_signaled_fences(view);
-        }
-
-        if has_write_texture {
-            {
-                scope
-                    .sc
-                    .lock_unpoisoned()
-                    .texture_staging_pool
-                    .reclaim(completed_timeline);
-            }
-        }
+        reclaim_upload_staging(scope, has_write_buffer, has_write_texture)?;
     }
-
-    let mut belt_slices: Vec<(vk::Buffer, u64)> = Vec::new();
-
-    if has_write_buffer {
-        for command in &commands {
-            if let GpuCommand::WriteBuffer {
-                buffer: buf_handle,
-                offset,
-                data,
-            } = command
-            {
-                let (host_mapped, is_storage, buf_device, buf_memory) = view
-                    .buffers
-                    .read_unpoisoned()
-                    .entries
-                    .get(buf_handle)
-                    .map(|buf| (buf.host_mapped, buf.state.contains(super::types::BufferStateFlags::STORAGE), buf.device_handle, buf.memory))
-                    .context("WriteBuffer: invalid buffer handle")?;
-                if let Some(base) = host_mapped {
-                    let p = base as *mut u8;
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(usize::try_from(*offset)?), data.len());
-                    }
-                } else if !is_storage {
-                    let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
-                    unsafe {
-                        let ptr = dev
-                            .map_memory2(buf_memory, *offset, data.len() as u64)
-                            .context("WriteBuffer: map failed")?;
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
-                        dev.unmap_memory2(buf_memory).context("WriteBuffer: unmap failed")?;
-                    }
-                } else {
-                    let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
-                    let mut sc = scope.sc.lock_unpoisoned();
-                    let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
-                    drop(sc);
-                    belt_slices.push((stg_buf, stg_off));
-                }
-            }
-        }
-    }
-
-    if commands.is_empty() {
-        let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
-        let signal_value = allocate_timeline_value(&ld.timeline_next);
-        register_submit_timeline(ld, signal_value, false, ctx);
-        let (queue, queue_lock) = context_queue_target(scope);
-        let signal_infos = build_submit_signal_infos(scope, false, signal_value)?;
-        let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
-        record_last_submitted(scope, false, signal_value);
-        enqueue_vulkan_compute_with_housekeeping(
-            scope,
-            device_handle,
-            queue,
-            queue_lock,
-            timeline_sem,
-            signal_value,
-            signal_infos,
-            None,
-            sync,
-            false,
-            Vec::new(),
-            None,
-        )?;
-        return Ok(signal_value);
-    }
-
-    let compute_pipelines = &view.compute_pipelines;
-    let buffers = &view.buffers;
-
-    let mut texture_upload_scratch: Vec<super::texture::ComputeTextureScratch> = Vec::new();
+    let mut uploads = StagedUploads::default();
     for command in &commands {
-        match command {
-            GpuCommand::WriteTexture {
-                texture,
-                data,
-                width,
-                height,
-            } => {
-                let scratch = super::texture::allocate_compute_texture_staging(
-                    view.instance,
-                    view.devices,
-                    view.textures,
-                    &mut scope.sc.lock_unpoisoned().texture_staging_pool,
-                    *texture,
-                    data,
-                    0,
-                    0,
-                    *width,
-                    *height,
-                )?;
-                texture_upload_scratch.push(scratch);
-            }
-            GpuCommand::WriteTextureRegion {
-                texture,
-                x,
-                y,
-                width,
-                height,
-                data,
-            } => {
-                let scratch = super::texture::allocate_compute_texture_staging(
-                    view.instance,
-                    view.devices,
-                    view.textures,
-                    &mut scope.sc.lock_unpoisoned().texture_staging_pool,
-                    *texture,
-                    data,
-                    *x,
-                    *y,
-                    *width,
-                    *height,
-                )?;
-                texture_upload_scratch.push(scratch);
-            }
-            GpuCommand::CopyBufferToTexture {
-                src,
-                src_offset,
-                dst,
-                x,
-                y,
-                width,
-                height,
-                ..
-            } => {
-                let flat = super::texture::copy_buffer_to_texture_flat_bytes(
-                    view.textures,
-                    view.buffers,
-                    *src,
-                    *src_offset,
-                    *dst,
-                    *width,
-                    *height,
-                )?;
-                let mut sc_guard = scope.sc.lock_unpoisoned();
-                texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
-                    view.instance,
-                    view.devices,
-                    view.textures,
-                    &mut sc_guard.texture_staging_pool,
-                    *dst,
-                    &flat,
-                    *x,
-                    *y,
-                    *width,
-                    *height,
-                )?);
-            }
-            _ => {}
-        }
+        uploads.stage_write_buffer(scope, command)?;
+    }
+    for command in &commands {
+        uploads.stage_texture_upload(scope, command)?;
     }
 
     let (dispatch_count, dispatch_labels) = collect_dispatch_labels_compute(&commands);
     let vk_gpu_profile = unsafe {
-        let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
+        let ld = view
+            .devices
+            .get(&scope.device_handle)
+            .context("Invalid device handle")?;
         create_vulkan_gpu_profile_pool(ld, false, dispatch_count, dispatch_labels)?
     };
+    let cmd = begin_command_buffer(scope, false)?;
 
-    let cmd = {
-        let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
+    let mut recorder = GpuCommandRecorder::for_compute(scope, cmd, vk_gpu_profile.as_ref(), &uploads)?;
+    recorder.begin(sync);
+    for command in &commands {
+        recorder.record_gpu_command(command)?;
+    }
+    let recorded = recorder.finish()?;
+    enqueue_compute_submission(scope, ctx, sync, &commands, recorded, uploads, vk_gpu_profile)
+}
+
+fn submit_empty_compute(
+    scope: &VulkanSubmitScope<'_>,
+    ctx: super::ContextHandle,
+    sync: Option<&SubmitSync>,
+) -> Result<TimelineValue> {
+    let view = &scope.view;
+    let device_handle = scope.device_handle;
+    let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
+    let signal_value = allocate_timeline_value(&ld.timeline_next);
+    register_submit_timeline(ld, signal_value, false, ctx);
+    let (queue, queue_lock) = context_queue_target(scope);
+    let signal_infos = build_submit_signal_infos(scope, false, signal_value)?;
+    let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
+    record_last_submitted(scope, false, signal_value);
+    enqueue_vulkan_compute_with_housekeeping(
+        scope,
+        device_handle,
+        queue,
+        queue_lock,
+        timeline_sem,
+        signal_value,
+        signal_infos,
+        None,
+        sync,
+        false,
+        Vec::new(),
+        None,
+    )?;
+    Ok(signal_value)
+}
+
+/// Allocates and begins a one-time-submit command buffer on the context queue pool, or on the
+/// device graphics queue pool when `on_graphics_queue` is set.
+fn begin_command_buffer(scope: &VulkanSubmitScope<'_>, on_graphics_queue: bool) -> Result<vk::CommandBuffer> {
+    let view = &scope.view;
+    let device_handle = scope.device_handle;
+    let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
+    let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    if on_graphics_queue {
+        let cb = ld.acquire_device_cmd_buffer()?;
+        if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
+            ld.recycle_device_cmd_buffer(cb);
+            return Err(anyhow::anyhow!("Failed to begin device command buffer: {e:?}"));
+        }
+        Ok(cb)
+    } else {
         let mut sc = scope.sc.lock_unpoisoned();
         let cb = acquire_cmd_buffer(ld, &mut sc)?;
-        let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
             sc.free_cmd_buffers.push(cb);
             drop(sc);
             return Err(anyhow::anyhow!("Failed to begin command buffer: {e:?}"));
         }
-        cb
-    };
-
-    let (cmd, belt_idx, _texture_upload_idx, frame_table_row, accel_uploads) = {
-        let logical_device = view.devices.get(&device_handle).context("Invalid device handle")?;
-
-        if SubmitSync::use_legacy_acquire_from(sync) {
-            record_legacy_acquire_barrier(&logical_device.device, cmd, false);
-        }
-
-        unsafe {
-            if let (Some(bindless_set), Some(bindless_layout)) = (
-                logical_device.bindless_descriptor_set,
-                logical_device.bindless_pipeline_layout,
-            ) {
-                logical_device.device.cmd_bind_descriptor_sets(
-                    cmd,
-                    vk::PipelineBindPoint::COMPUTE,
-                    bindless_layout,
-                    0,
-                    std::slice::from_ref(&bindless_set),
-                    &[],
-                );
-            }
-        }
-        super::rt_pipeline::bind_rt_descriptor_set(logical_device, cmd);
-
-        let mut vk_dispatch_idx = 0usize;
-        if let Some(ref prof) = vk_gpu_profile {
-            unsafe {
-                logical_device
-                    .device
-                    .cmd_reset_query_pool(cmd, prof.pool, 0, prof.query_count);
-                logical_device
-                    .device
-                    .cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, prof.pool, 0);
-            }
-        }
-
-        let mut current_pipeline: Option<ComputePipelineHandle> = None;
-        let mut current_rt: Option<super::RayTracingPipelineHandle> = None;
-        let mut belt_idx = 0usize;
-        let mut texture_upload_idx = 0usize;
-        let mut accel_uploads = Vec::new();
-        let mut row_guard = super::frame_table::RowReservation::new(&scope.frame_table);
-
-        for command in &commands {
-            match command {
-                GpuCommand::FrameTableStaging { data } => {
-                    let row = super::frame_table::record_prologue(
-                        view.contexts,
-                        ctx,
-                        super::frame_table::PrologueRecording {
-                            frame_table: &scope.frame_table,
-                            buffers: view.buffers,
-                            ld: logical_device,
-                            cmd,
-                            on_graphics_queue: false,
-                        },
-                        data,
-                    )?;
-                    row_guard.set(row);
-                }
-                GpuCommand::SetPipeline(handle) => {
-                    let _tz = tracy_zone!("vk.set_pipeline");
-                    if let Some(pipeline_state) = compute_pipelines.read_unpoisoned().entries.get(handle) {
-                        unsafe {
-                            logical_device.device.cmd_bind_pipeline(
-                                cmd,
-                                vk::PipelineBindPoint::COMPUTE,
-                                pipeline_state.pipeline,
-                            );
-                        }
-                        current_pipeline = Some(*handle);
-                        current_rt = None;
-                    }
-                }
-                GpuCommand::BindResourcesRaw {
-                    indices: raw_indices,
-                    user: raw_user,
-                    frame_table_base,
-                } => {
-                    let pipelines_read = compute_pipelines.read_unpoisoned();
-                    if let Some(pipeline) = current_pipeline.and_then(|h| pipelines_read.entries.get(&h)) {
-                        crate::backend::with_layout_validation(view.validation, || {
-                            crate::backend::validate_raw_binding_strides(
-                                raw_indices,
-                                &pipeline.push_constant_categories,
-                                &pipeline.binding_element_strides,
-                                |idx, cat| {
-                                    buffer_stride_for_bindless_index(
-                                        &buffers.read_unpoisoned().entries,
-                                        device_handle,
-                                        idx,
-                                        cat,
-                                    )
-                                },
-                                &pipeline.shader_debug_name,
-                            )
-                        })?;
-                        let mut layout = PushLayout::default();
-                        shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
-                        shared::set_frame_table_slots(
-                            &mut layout,
-                            scope.frame_table.selector_slot,
-                            scope.frame_table.table_slot,
-                        );
-                        unsafe {
-                            logical_device.device.cmd_push_constants(
-                                cmd,
-                                pipeline.layout,
-                                vk::ShaderStageFlags::ALL,
-                                0,
-                                layout.as_bytes(),
-                            );
-                        }
-                    } else if let Some(h) = current_rt {
-                        let rt_read = view.rt_pipelines.read_unpoisoned();
-                        if let Some(pipeline) = rt_read.entries.get(&h) {
-                            crate::backend::with_layout_validation(view.validation, || {
-                                crate::backend::validate_raw_binding_strides(
-                                    raw_indices,
-                                    &pipeline.push_constant_categories,
-                                    &pipeline.binding_element_strides,
-                                    |idx, cat| {
-                                        buffer_stride_for_bindless_index(
-                                            &buffers.read_unpoisoned().entries,
-                                            device_handle,
-                                            idx,
-                                            cat,
-                                        )
-                                    },
-                                    &pipeline.shader_debug_name,
-                                )
-                            })?;
-                            let mut layout = PushLayout::default();
-                            shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
-                            shared::set_frame_table_slots(
-                                &mut layout,
-                                scope.frame_table.selector_slot,
-                                scope.frame_table.table_slot,
-                            );
-                            unsafe {
-                                logical_device.device.cmd_push_constants(
-                                    cmd,
-                                    pipeline.layout,
-                                    vk::ShaderStageFlags::ALL,
-                                    0,
-                                    layout.as_bytes(),
-                                );
-                            }
-                        }
-                    }
-                }
-                GpuCommand::Dispatch {
-                    label: _label,
-                    workgroups_x,
-                    workgroups_y,
-                    workgroups_z,
-                } => {
-                    let _tz = tracy_zone!("vk.dispatch");
-                    unsafe {
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                prof.pool,
-                                base,
-                            );
-                        }
-                        logical_device
-                            .device
-                            .cmd_dispatch(cmd, *workgroups_x, *workgroups_y, *workgroups_z);
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                                prof.pool,
-                                base + 1,
-                            );
-                        }
-                        vk_dispatch_idx += 1;
-                    }
-                }
-                GpuCommand::DispatchBatch {
-                    label: _,
-                    arg_data,
-                    count,
-                } => {
-                    let _tz = tracy_zone!("vk.dispatch_batch");
-                    let push_size = std::mem::size_of::<crate::backend::shared::PushLayout>();
-                    let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
-                    let pipelines_read = compute_pipelines.read_unpoisoned();
-                    let pipeline_layout = current_pipeline
-                        .and_then(|h| pipelines_read.entries.get(&h))
-                        .map(|p| p.layout);
-                    let mut patched_args = arg_data.to_vec();
-                    crate::backend::shared::patch_dispatch_batch_frame_table_slots(
-                        &mut patched_args,
-                        *count as usize,
-                        scope.frame_table.selector_slot,
-                        scope.frame_table.table_slot,
-                    );
-                    for i in 0..*count as usize {
-                        let base = i * stride;
-                        let layout_bytes = patched_args.span(base..base + push_size)?;
-                        let wg_off = base + push_size;
-                        let wg_x = read_u32_ne(arg_data, wg_off)?;
-                        let wg_y = read_u32_ne(arg_data, wg_off + 4)?;
-                        let wg_z = read_u32_ne(arg_data, wg_off + 8)?;
-                        unsafe {
-                            if let Some(layout) = pipeline_layout {
-                                logical_device.device.cmd_push_constants(
-                                    cmd,
-                                    layout,
-                                    vk::ShaderStageFlags::ALL,
-                                    0,
-                                    layout_bytes,
-                                );
-                            }
-                            if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                                logical_device.device.cmd_write_timestamp2(
-                                    cmd,
-                                    vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                    prof.pool,
-                                    q,
-                                );
-                            }
-                            logical_device.device.cmd_dispatch(cmd, wg_x, wg_y, wg_z);
-                            if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                                logical_device.device.cmd_write_timestamp2(
-                                    cmd,
-                                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                                    prof.pool,
-                                    q + 1,
-                                );
-                            }
-                        }
-                        vk_dispatch_idx += 1;
-                    }
-                }
-                GpuCommand::DispatchIndirect {
-                    label: _label,
-                    buffer,
-                    offset,
-                } => {
-                    let _tz = tracy_zone!("vk.dispatch_indirect");
-                    let vk_buf = buffers
-                        .read_unpoisoned()
-                        .entries
-                        .get(buffer)
-                        .context("DispatchIndirect: invalid buffer handle")?
-                        .buffer;
-                    unsafe {
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                prof.pool,
-                                base,
-                            );
-                        }
-                        logical_device.device.cmd_dispatch_indirect(cmd, vk_buf, *offset);
-
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                                prof.pool,
-                                base + 1,
-                            );
-                        }
-                    }
-                    vk_dispatch_idx += 1;
-                }
-                GpuCommand::BuildAccelerationStructure(build) => {
-                    super::accel::record_build(view, cmd, device_handle, build, &mut accel_uploads)?;
-                }
-                GpuCommand::SetRayTracingPipeline(handle) => {
-                    current_pipeline = None;
-                    current_rt = Some(*handle);
-                    let rt_read = view.rt_pipelines.read_unpoisoned();
-                    if let Some(ps) = rt_read.entries.get(handle) {
-                        super::rt_pipeline::bind_pipeline(logical_device, cmd, ps);
-                    }
-                }
-                GpuCommand::TraceRays {
-                    width, height, depth, ..
-                } => {
-                    let rt_read = view.rt_pipelines.read_unpoisoned();
-                    if let Some(h) = current_rt
-                        && let Some(ps) = rt_read.entries.get(&h)
-                    {
-                        super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
-                    } else {
-                        eprintln!("DIAG TraceRays skipped: current_rt={current_rt:?}");
-                    }
-                }
-                GpuCommand::ResourceBarrier(barriers) => {
-                    let _tz = tracy_zone!("vk.resource_barrier");
-                    record_resource_barriers(&logical_device.device, cmd, view, barriers, false);
-                }
-                GpuCommand::ClearBuffer { buffer, offset, size } => {
-                    let _tz = tracy_zone!("vk.clear_buffer");
-                    let (vk_buf, buf_size) = buffers
-                        .read_unpoisoned()
-                        .entries
-                        .get(buffer)
-                        .map(|bs| (bs.buffer, bs.size))
-                        .context("ClearBuffer: invalid buffer handle")?;
-                    let clear_size = if *size == 0 {
-                        buf_size.saturating_sub(*offset)
-                    } else {
-                        *size
-                    };
-                    if clear_size > 0 {
-                        unsafe {
-                            logical_device
-                                .device
-                                .cmd_fill_buffer(cmd, vk_buf, *offset, clear_size, 0);
-
-                            let mem_barrier = vk::MemoryBarrier2::default()
-                                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                            let dep_info =
-                                vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                        }
-                    }
-                }
-                GpuCommand::WriteBuffer {
-                    buffer: buf_handle,
-                    offset,
-                    data,
-                } => {
-                    let _tz = tracy_zone!("vk.write_buffer");
-                    let (is_storage, host_mapped, vk_buf) = buffers
-                        .read_unpoisoned()
-                        .entries
-                        .get(buf_handle)
-                        .map(|bs| (bs.state.contains(super::types::BufferStateFlags::STORAGE), bs.host_mapped, bs.buffer))
-                        .context("WriteBuffer: invalid buffer handle")?;
-                    if is_storage && host_mapped.is_none() {
-                        let (stg, stg_off) = belt_slices
-                            .get(belt_idx)
-                            .context("WriteBuffer: belt slice missing (internal error)")?;
-                        belt_idx += 1;
-                        let region = vk::BufferCopy {
-                            src_offset: *stg_off,
-                            dst_offset: *offset,
-                            size: data.len() as u64,
-                        };
-                        unsafe {
-                            logical_device
-                                .device
-                                .cmd_copy_buffer(cmd, *stg, vk_buf, std::slice::from_ref(&region));
-
-                            let mem_barrier = vk::MemoryBarrier2::default()
-                                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                            let dep_info =
-                                vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                        }
-                    }
-                }
-                GpuCommand::WriteTexture { .. }
-                | GpuCommand::WriteTextureRegion { .. }
-                | GpuCommand::CopyBufferToTexture { .. } => {
-                    let _tz = tracy_zone!("vk.write_texture");
-                    let scratch = texture_upload_scratch
-                        .get(texture_upload_idx)
-                        .context("WriteTexture: scratch missing (internal)")?;
-                    texture_upload_idx += 1;
-                    super::texture::record_compute_texture_upload(view.devices, view.textures, cmd, scratch)?;
-                }
-                GpuCommand::CopyTexture { src, dst } => {
-                    let _tz = tracy_zone!("vk.copy_texture");
-                    let (src_image, width, height, dst_image) = {
-                        let textures_read = view.textures.read_unpoisoned();
-                        let ts = textures_read
-                            .entries
-                            .get(src)
-                            .context("CopyTexture: src texture not found")?;
-                        let dst_image = textures_read
-                            .entries
-                            .get(dst)
-                            .context("CopyTexture: dst texture not found")?
-                            .image;
-                        let copied = (ts.image, ts.width, ts.height, dst_image);
-                        drop(textures_read);
-                        copied
-                    };
-
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep_info =
-                            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-
-                        let region = vk::ImageCopy {
-                            src_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            src_offset: vk::Offset3D::default(),
-                            dst_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            dst_offset: vk::Offset3D::default(),
-                            extent: vk::Extent3D {
-                                width,
-                                height,
-                                depth: 1,
-                            },
-                        };
-                        logical_device.device.cmd_copy_image(
-                            cmd,
-                            src_image,
-                            vk::ImageLayout::GENERAL,
-                            dst_image,
-                            vk::ImageLayout::GENERAL,
-                            std::slice::from_ref(&region),
-                        );
-
-                        let mem_barrier2 = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(
-                                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS,
-                            )
-                            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                        let dep_info2 =
-                            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier2));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2);
-                    }
-                }
-                GpuCommand::CopyTextureRegion {
-                    src,
-                    dst,
-                    src_x,
-                    src_y,
-                    dst_x,
-                    dst_y,
-                    width,
-                    height,
-                } => {
-                    let _tz = tracy_zone!("vk.copy_texture_region");
-                    let (src_image, dst_image) = {
-                        let textures_read = view.textures.read_unpoisoned();
-                        let ts = textures_read
-                            .entries
-                            .get(src)
-                            .context("CopyTextureRegion: src texture not found")?;
-                        let dst_image = textures_read
-                            .entries
-                            .get(dst)
-                            .context("CopyTextureRegion: dst texture not found")?
-                            .image;
-                        let copied = (ts.image, dst_image);
-                        drop(textures_read);
-                        copied
-                    };
-
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep_info =
-                            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-
-                        let region = vk::ImageCopy {
-                            src_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            src_offset: vk::Offset3D {
-                                x: (*src_x).cast_signed(),
-                                y: (*src_y).cast_signed(),
-                                z: 0,
-                            },
-                            dst_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            dst_offset: vk::Offset3D {
-                                x: (*dst_x).cast_signed(),
-                                y: (*dst_y).cast_signed(),
-                                z: 0,
-                            },
-                            extent: vk::Extent3D {
-                                width: *width,
-                                height: *height,
-                                depth: 1,
-                            },
-                        };
-                        logical_device.device.cmd_copy_image(
-                            cmd,
-                            src_image,
-                            vk::ImageLayout::GENERAL,
-                            dst_image,
-                            vk::ImageLayout::GENERAL,
-                            std::slice::from_ref(&region),
-                        );
-
-                        let mem_barrier2 = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(
-                                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS,
-                            )
-                            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                        let dep_info2 =
-                            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier2));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2);
-                    }
-                }
-                GpuCommand::CopyBuffer {
-                    src,
-                    src_offset,
-                    dst,
-                    dst_offset,
-                    size,
-                } => {
-                    let _tz = tracy_zone!("vk.copy_buffer");
-                    let (src_buf, dst_buf) = {
-                        let buffers_read = view.buffers.read_unpoisoned();
-                        let src_state = buffers_read.entries.get(src).context("CopyBuffer: invalid src")?;
-                        let dst_state = buffers_read.entries.get(dst).context("CopyBuffer: invalid dst")?;
-                        if src_offset.saturating_add(*size) > src_state.size
-                            || dst_offset.saturating_add(*size) > dst_state.size
-                        {
-                            anyhow::bail!("CopyBuffer: size exceeds buffer bounds");
-                        }
-                        let copied = (src_state.buffer, dst_state.buffer);
-                        drop(buffers_read);
-                        copied
-                    };
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep_info =
-                            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                        let region = vk::BufferCopy {
-                            src_offset: *src_offset,
-                            dst_offset: *dst_offset,
-                            size: *size,
-                        };
-                        logical_device
-                            .device
-                            .cmd_copy_buffer(cmd, src_buf, dst_buf, std::slice::from_ref(&region));
-                    }
-                }
-                GpuCommand::CopyToCpuReadableTwin { .. } => {
-                    anyhow::bail!("CopyToCpuReadableTwin is DX12-only");
-                }
-                GpuCommand::CopyTextureToReadback { src, dst, layout } => {
-                    let _tz = tracy_zone!("vk.copy_texture_to_readback");
-                    let staging_buffer = {
-                        let buffers_read = view.buffers.read_unpoisoned();
-                        buffers_read
-                            .entries
-                            .get(dst)
-                            .context("CopyTextureToReadback: invalid dst")?
-                            .buffer
-                    };
-                    super::texture::record_copy_texture_to_readback(
-                        cmd,
-                        logical_device,
-                        view.textures,
-                        staging_buffer,
-                        *src,
-                        *layout,
-                    )?;
-                }
-                GpuCommand::CopyRenderTarget { src, dst } => {
-                    let _tz = tracy_zone!("vk.copy_render_target");
-                    let (src_image, width, height, dst_image) = {
-                        let render_targets_read = view.render_targets.read_unpoisoned();
-                        let rt = render_targets_read
-                            .entries
-                            .get(src)
-                            .context("CopyRenderTarget: src render target not found")?;
-                        let textures_read = view.textures.read_unpoisoned();
-                        let dst_image = textures_read
-                            .entries
-                            .get(dst)
-                            .context("CopyRenderTarget: dst texture not found")?
-                            .image;
-                        drop(textures_read);
-                        let copied = (rt.image, rt.width, rt.height, dst_image);
-                        drop(render_targets_read);
-                        copied
-                    };
-
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_READ)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
-
-                        let region = vk::ImageCopy {
-                            src_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            src_offset: vk::Offset3D::default(),
-                            dst_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            dst_offset: vk::Offset3D::default(),
-                            extent: vk::Extent3D {
-                                width,
-                                height,
-                                depth: 1,
-                            },
-                        };
-                        logical_device.device.cmd_copy_image(
-                            cmd,
-                            src_image,
-                            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                            dst_image,
-                            vk::ImageLayout::GENERAL,
-                            std::slice::from_ref(&region),
-                        );
-
-                        let mem_barrier2 = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(
-                                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS,
-                            )
-                            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                        let dep_info2 =
-                            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier2));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2);
-                    }
-                }
-            }
-        }
-
-        debug_assert_eq!(
-            texture_upload_idx,
-            texture_upload_scratch.len(),
-            "WriteTexture commands mismatch texture scratch pre-pass"
-        );
-
-        record_legacy_release_barrier(&logical_device.device, cmd, false);
-
-        if let Some(ref prof) = vk_gpu_profile {
-            debug_assert_eq!(
-                vk_dispatch_idx,
-                prof.dispatch_labels.len(),
-                "one timestamp pair per label"
-            );
-            unsafe {
-                logical_device
-                    .device
-                    .cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, prof.pool, 1);
-            }
-        }
-
-        if let Err(e) = unsafe { logical_device.device.end_command_buffer(cmd) } {
-            scope.sc.lock_unpoisoned().free_cmd_buffers.push(cmd);
-            return Err(anyhow::anyhow!("Failed to end command buffer: {e:?}"));
-        }
-
-        (cmd, belt_idx, texture_upload_idx, row_guard.take(), accel_uploads)
-    };
-
-    let mut row_guard = super::frame_table::RowReservation::new(&scope.frame_table);
-    if let Some(row) = frame_table_row {
-        row_guard.set(row);
+        Ok(cb)
     }
+}
 
+/// Stages every upload of a graph submission, buffer and texture per command in order.
+fn stage_graph_uploads(scope: &VulkanSubmitScope<'_>, commands: &[GraphCommand]) -> Result<StagedUploads> {
+    let compute_commands = || {
+        commands.iter().filter_map(|c| match c {
+            GraphCommand::Compute(gpu) => Some(gpu),
+            GraphCommand::Render { .. } => None,
+        })
+    };
+    let has_write_texture = compute_commands().any(|c| {
+        matches!(
+            c,
+            GpuCommand::WriteTexture { .. }
+                | GpuCommand::WriteTextureRegion { .. }
+                | GpuCommand::CopyBufferToTexture { .. }
+        )
+    });
+    let has_upload = has_write_texture || compute_commands().any(|c| matches!(c, GpuCommand::WriteBuffer { .. }));
+    let mut uploads = StagedUploads::default();
+    if has_upload {
+        let _rz = tracy_zone!("vk.submit_graph.belt_reclaim");
+        reclaim_upload_staging(scope, true, has_write_texture)?;
+        for command in compute_commands() {
+            uploads.stage_write_buffer(scope, command)?;
+            uploads.stage_texture_upload(scope, command)?;
+        }
+    }
+    Ok(uploads)
+}
+
+fn enqueue_compute_submission(
+    scope: &VulkanSubmitScope<'_>,
+    ctx: super::ContextHandle,
+    sync: Option<&SubmitSync>,
+    commands: &[GpuCommand],
+    recorded: RecordedCommands<'_>,
+    uploads: StagedUploads,
+    vk_gpu_profile: Option<VulkanGpuProfilePool>,
+) -> Result<TimelineValue> {
+    let view = &scope.view;
+    let device_handle = scope.device_handle;
+    let RecordedCommands {
+        cmd,
+        belt_idx,
+        row_guard,
+        accel_uploads,
+        ..
+    } = recorded;
+    let StagedUploads {
+        belt_slices,
+        texture_scratch: texture_upload_scratch,
+    } = uploads;
     let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
     let signal_value = allocate_timeline_value(&ld.timeline_next);
     register_submit_timeline(ld, signal_value, false, ctx);
 
     let used_slots =
-        collect_slot_keys_from_gpu_commands(&commands, view.compute_pipelines, view.rt_pipelines, view.buffers);
+        collect_slot_keys_from_gpu_commands(commands, view.compute_pipelines, view.rt_pipelines, view.buffers);
     ld.descriptors
         .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots);
@@ -1708,1043 +949,25 @@ pub(super) fn submit_with_scope(
     Ok(signal_value)
 }
 
-pub(super) fn submit(
-    state: &super::types::VulkanState,
-    ctx: super::ContextHandle,
-    commands: &[GpuCommand],
-    sync: Option<&SubmitSync>,
-) -> Result<TimelineValue> {
-    submit_with_scope(
-        &super::submit_session::scope_from_state(state, ctx)?,
-        ctx,
-        commands,
-        sync,
-    )
-}
-
-/// Submit mixed compute + render graph commands in a single command buffer.
-///
-/// Eliminates CPU waits between compute and render segments by recording
-/// everything into one `VkCommandBuffer` and performing a single
-/// `queue_submit2` with a timeline semaphore signal at the end.
-pub(super) fn submit_graph(
-    state: &super::types::VulkanState,
-    ctx: super::ContextHandle,
-    commands: &[GraphCommand],
-    sync: Option<&SubmitSync>,
-) -> Result<TimelineValue> {
-    submit_graph_with_scope(
-        &super::submit_session::scope_from_state(state, ctx)?,
-        ctx,
-        commands,
-        sync,
-    )
-}
-
-/// Record and submit mixed compute + render graph commands.
-///
-/// The command buffer is recorded with `ONE_TIME_SUBMIT`, stored in `timeline_cmd_buffers`
-/// after submit, and freed once the GPU retires it.
-pub(super) fn submit_graph_with_scope(
+fn enqueue_graph_submission(
     scope: &VulkanSubmitScope<'_>,
     ctx: super::ContextHandle,
-    commands: &[GraphCommand],
     sync: Option<&SubmitSync>,
+    commands: &[GraphCommand],
+    recorded: RecordedCommands<'_>,
+    uploads: StagedUploads,
+    vk_gpu_profile: Option<VulkanGpuProfilePool>,
 ) -> Result<TimelineValue> {
-    scope.assert_ctx(ctx);
     let view = &scope.view;
     let device_handle = scope.device_handle;
-    let _tz = tracy_zone!("vk.submit_graph");
-    let has_render = commands.iter().any(|c| matches!(c, GraphCommand::Render { .. }));
-    let route_device = has_render;
-    let has_upload = commands.iter().any(|c| {
-        matches!(
-            c,
-            GraphCommand::Compute(
-                GpuCommand::WriteBuffer { .. }
-                    | GpuCommand::WriteTexture { .. }
-                    | GpuCommand::WriteTextureRegion { .. }
-                    | GpuCommand::CopyBufferToTexture { .. }
-            )
-        )
-    });
-    let has_write_texture_graph = commands.iter().any(|c| {
-        matches!(
-            c,
-            GraphCommand::Compute(
-                GpuCommand::WriteTexture { .. }
-                    | GpuCommand::WriteTextureRegion { .. }
-                    | GpuCommand::CopyBufferToTexture { .. }
-            )
-        )
-    });
-
-    if has_upload {
-        let _rz = tracy_zone!("vk.submit_graph.belt_reclaim");
-        let completed_timeline = scope.completed_timeline_value();
-
-        {
-            {
-                scope.sc.lock_unpoisoned().staging_belt.reclaim(
-                    view.compute_fence_pool,
-                    view.devices,
-                    completed_timeline,
-                )?;
-            }
-        }
-        reap_signaled_fences(view);
-
-        if has_write_texture_graph {
-            {
-                scope
-                    .sc
-                    .lock_unpoisoned()
-                    .texture_staging_pool
-                    .reclaim(completed_timeline);
-            }
-        }
-    }
-
-    let mut belt_slices: Vec<(vk::Buffer, u64)> = Vec::new();
-    let mut texture_upload_scratch: Vec<super::texture::ComputeTextureScratch> = Vec::new();
-
-    if has_upload {
-        for graph_cmd in commands {
-            if let GraphCommand::Compute(gpu_cmd) = graph_cmd {
-                match gpu_cmd {
-                    GpuCommand::WriteBuffer {
-                        buffer: buf_handle,
-                        offset,
-                        data,
-                    } => {
-                        let (host_mapped, is_storage, buf_device, buf_memory) = view
-                            .buffers
-                            .read_unpoisoned()
-                            .entries
-                            .get(buf_handle)
-                            .map(|buf| (buf.host_mapped, buf.state.contains(super::types::BufferStateFlags::STORAGE), buf.device_handle, buf.memory))
-                            .context("WriteBuffer: invalid buffer handle")?;
-                        if let Some(base) = host_mapped {
-                            let p = base as *mut u8;
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(
-                                    data.as_ptr(),
-                                    p.add(usize::try_from(*offset)?),
-                                    data.len(),
-                                );
-                            }
-                        } else if !is_storage {
-                            let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
-                            unsafe {
-                                let ptr = dev
-                                    .map_memory2(buf_memory, *offset, data.len() as u64)
-                                    .context("WriteBuffer: map failed")?;
-                                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
-                                dev.unmap_memory2(buf_memory).context("WriteBuffer: unmap failed")?;
-                            }
-                        } else {
-                            let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
-                            let mut sc = scope.sc.lock_unpoisoned();
-                            let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
-                            drop(sc);
-                            belt_slices.push((stg_buf, stg_off));
-                        }
-                    }
-                    GpuCommand::WriteTexture {
-                        texture,
-                        data,
-                        width,
-                        height,
-                    } => {
-                        let scratch = super::texture::allocate_compute_texture_staging(
-                            view.instance,
-                            view.devices,
-                            view.textures,
-                            &mut scope.sc.lock_unpoisoned().texture_staging_pool,
-                            *texture,
-                            data,
-                            0,
-                            0,
-                            *width,
-                            *height,
-                        )?;
-                        texture_upload_scratch.push(scratch);
-                    }
-                    GpuCommand::WriteTextureRegion {
-                        texture,
-                        x,
-                        y,
-                        width,
-                        height,
-                        data,
-                    } => {
-                        let scratch = super::texture::allocate_compute_texture_staging(
-                            view.instance,
-                            view.devices,
-                            view.textures,
-                            &mut scope.sc.lock_unpoisoned().texture_staging_pool,
-                            *texture,
-                            data,
-                            *x,
-                            *y,
-                            *width,
-                            *height,
-                        )?;
-                        texture_upload_scratch.push(scratch);
-                    }
-                    GpuCommand::CopyBufferToTexture {
-                        src,
-                        src_offset,
-                        dst,
-                        x,
-                        y,
-                        width,
-                        height,
-                        ..
-                    } => {
-                        let flat = super::texture::copy_buffer_to_texture_flat_bytes(
-                            view.textures,
-                            view.buffers,
-                            *src,
-                            *src_offset,
-                            *dst,
-                            *width,
-                            *height,
-                        )?;
-                        let mut sc_guard = scope.sc.lock_unpoisoned();
-                        texture_upload_scratch.push(super::texture::allocate_compute_texture_staging(
-                            view.instance,
-                            view.devices,
-                            view.textures,
-                            &mut sc_guard.texture_staging_pool,
-                            *dst,
-                            &flat,
-                            *x,
-                            *y,
-                            *width,
-                            *height,
-                        )?);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    let cmd = {
-        let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
-        let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        if route_device {
-            let cb = ld.acquire_device_cmd_buffer()?;
-            if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
-                ld.recycle_device_cmd_buffer(cb);
-                return Err(anyhow::anyhow!("Failed to begin device command buffer: {e:?}"));
-            }
-            cb
-        } else {
-            let mut sc = scope.sc.lock_unpoisoned();
-            let cb = acquire_cmd_buffer(ld, &mut sc)?;
-            if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
-                sc.free_cmd_buffers.push(cb);
-                drop(sc);
-                return Err(anyhow::anyhow!("Failed to begin command buffer: {e:?}"));
-            }
-            cb
-        }
-    };
-
-    let logical_device = view.devices.get(&device_handle).context("Invalid device handle")?;
-
-    let (dispatch_count_graph, dispatch_labels_graph) = collect_dispatch_labels_graph(commands);
-    let vk_gpu_profile =
-        unsafe { create_vulkan_gpu_profile_pool(logical_device, false, dispatch_count_graph, dispatch_labels_graph)? };
-
-    if SubmitSync::use_legacy_acquire_from(sync) {
-        record_legacy_acquire_barrier(&logical_device.device, cmd, route_device);
-    }
-
-    unsafe {
-        if let (Some(bindless_set), Some(bindless_layout)) = (
-            logical_device.bindless_descriptor_set,
-            logical_device.bindless_pipeline_layout,
-        ) {
-            logical_device.device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::COMPUTE,
-                bindless_layout,
-                0,
-                std::slice::from_ref(&bindless_set),
-                &[],
-            );
-        }
-    }
-    super::rt_pipeline::bind_rt_descriptor_set(logical_device, cmd);
-
-    let mut vk_dispatch_idx = 0usize;
-    if let Some(ref prof) = vk_gpu_profile {
-        unsafe {
-            logical_device
-                .device
-                .cmd_reset_query_pool(cmd, prof.pool, 0, prof.query_count);
-            logical_device
-                .device
-                .cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, prof.pool, 0);
-        }
-    }
-
-    let compute_pipelines = &view.compute_pipelines;
-    let buffers = &view.buffers;
-    let mut current_compute_pipeline: Option<ComputePipelineHandle> = None;
-    let mut current_rt: Option<super::RayTracingPipelineHandle> = None;
-    let mut belt_idx = 0usize;
-    let mut texture_upload_idx = 0usize;
-    let mut accel_uploads = Vec::new();
-    let mut frame_table_prologue_in_cb = false;
-    let mut frame_table_row: Option<u32> = None;
-    let mut row_guard = super::frame_table::RowReservation::new(&scope.frame_table);
-
-    for graph_cmd in commands {
-        match graph_cmd {
-            GraphCommand::Compute(gpu_cmd) => match gpu_cmd {
-                GpuCommand::FrameTableStaging { data } => {
-                    frame_table_prologue_in_cb = true;
-                    let row = super::frame_table::record_prologue(
-                        view.contexts,
-                        ctx,
-                        super::frame_table::PrologueRecording {
-                            frame_table: &scope.frame_table,
-                            buffers: view.buffers,
-                            ld: logical_device,
-                            cmd,
-                            on_graphics_queue: route_device,
-                        },
-                        data,
-                    )?;
-                    frame_table_row = Some(row);
-                    row_guard.set(row);
-                }
-                GpuCommand::SetPipeline(handle) => {
-                    let _tz = tracy_zone!("vk.set_pipeline");
-                    if let Some(pipeline_state) = compute_pipelines.read_unpoisoned().entries.get(handle) {
-                        unsafe {
-                            logical_device.device.cmd_bind_pipeline(
-                                cmd,
-                                vk::PipelineBindPoint::COMPUTE,
-                                pipeline_state.pipeline,
-                            );
-                        }
-                        current_compute_pipeline = Some(*handle);
-                        current_rt = None;
-                    }
-                }
-                GpuCommand::BindResourcesRaw {
-                    indices: raw_indices,
-                    user: raw_user,
-                    frame_table_base,
-                } => {
-                    let pipelines_read = compute_pipelines.read_unpoisoned();
-                    if let Some(pipeline) = current_compute_pipeline.and_then(|p| pipelines_read.entries.get(&p)) {
-                        crate::backend::with_layout_validation(view.validation, || {
-                            crate::backend::validate_raw_binding_strides(
-                                raw_indices,
-                                &pipeline.push_constant_categories,
-                                &pipeline.binding_element_strides,
-                                |idx, cat| {
-                                    buffer_stride_for_bindless_index(
-                                        &buffers.read_unpoisoned().entries,
-                                        device_handle,
-                                        idx,
-                                        cat,
-                                    )
-                                },
-                                &pipeline.shader_debug_name,
-                            )
-                        })?;
-                        let mut layout = PushLayout::default();
-                        shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
-                        shared::set_frame_table_slots(
-                            &mut layout,
-                            scope.frame_table.selector_slot,
-                            scope.frame_table.table_slot,
-                        );
-                        unsafe {
-                            logical_device.device.cmd_push_constants(
-                                cmd,
-                                pipeline.layout,
-                                vk::ShaderStageFlags::ALL,
-                                0,
-                                layout.as_bytes(),
-                            );
-                        }
-                    } else if let Some(h) = current_rt {
-                        let rt_read = view.rt_pipelines.read_unpoisoned();
-                        if let Some(pipeline) = rt_read.entries.get(&h) {
-                            let mut layout = PushLayout::default();
-                            shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
-                            shared::set_frame_table_slots(
-                                &mut layout,
-                                scope.frame_table.selector_slot,
-                                scope.frame_table.table_slot,
-                            );
-                            unsafe {
-                                logical_device.device.cmd_push_constants(
-                                    cmd,
-                                    pipeline.layout,
-                                    vk::ShaderStageFlags::ALL,
-                                    0,
-                                    layout.as_bytes(),
-                                );
-                            }
-                        }
-                    }
-                }
-                GpuCommand::Dispatch {
-                    label: _label,
-                    workgroups_x,
-                    workgroups_y,
-                    workgroups_z,
-                } => {
-                    let _tz = tracy_zone!("vk.dispatch");
-                    unsafe {
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                prof.pool,
-                                base,
-                            );
-                        }
-                        logical_device
-                            .device
-                            .cmd_dispatch(cmd, *workgroups_x, *workgroups_y, *workgroups_z);
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                                prof.pool,
-                                base + 1,
-                            );
-                        }
-                        vk_dispatch_idx += 1;
-                    }
-                }
-                GpuCommand::DispatchBatch {
-                    label: _,
-                    arg_data,
-                    count,
-                } => {
-                    let _tz = tracy_zone!("vk.dispatch_batch");
-                    let push_size = std::mem::size_of::<crate::backend::shared::PushLayout>();
-                    let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
-                    let pipelines_read = compute_pipelines.read_unpoisoned();
-                    let pipeline_layout = current_compute_pipeline
-                        .and_then(|h| pipelines_read.entries.get(&h))
-                        .map(|p| p.layout);
-                    let mut patched_args = arg_data.to_vec();
-                    crate::backend::shared::patch_dispatch_batch_frame_table_slots(
-                        &mut patched_args,
-                        *count as usize,
-                        scope.frame_table.selector_slot,
-                        scope.frame_table.table_slot,
-                    );
-                    for i in 0..*count as usize {
-                        let base = i * stride;
-                        let layout_bytes = patched_args.span(base..base + push_size)?;
-                        let wg_off = base + push_size;
-                        let wg_x = read_u32_ne(arg_data, wg_off)?;
-                        let wg_y = read_u32_ne(arg_data, wg_off + 4)?;
-                        let wg_z = read_u32_ne(arg_data, wg_off + 8)?;
-                        unsafe {
-                            if let Some(layout) = pipeline_layout {
-                                logical_device.device.cmd_push_constants(
-                                    cmd,
-                                    layout,
-                                    vk::ShaderStageFlags::ALL,
-                                    0,
-                                    layout_bytes,
-                                );
-                            }
-                            if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                                logical_device.device.cmd_write_timestamp2(
-                                    cmd,
-                                    vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                    prof.pool,
-                                    q,
-                                );
-                            }
-                            logical_device.device.cmd_dispatch(cmd, wg_x, wg_y, wg_z);
-                            if let Some(ref prof) = vk_gpu_profile {
-                                let q = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                                logical_device.device.cmd_write_timestamp2(
-                                    cmd,
-                                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                                    prof.pool,
-                                    q + 1,
-                                );
-                            }
-                        }
-                        vk_dispatch_idx += 1;
-                    }
-                }
-                GpuCommand::DispatchIndirect {
-                    label: _label,
-                    buffer,
-                    offset,
-                } => {
-                    let _tz = tracy_zone!("vk.dispatch_indirect");
-                    let vk_buf = buffers
-                        .read_unpoisoned()
-                        .entries
-                        .get(buffer)
-                        .context("DispatchIndirect: invalid buffer handle")?
-                        .buffer;
-                    unsafe {
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                                prof.pool,
-                                base,
-                            );
-                        }
-                        logical_device.device.cmd_dispatch_indirect(cmd, vk_buf, *offset);
-
-                        if let Some(ref prof) = vk_gpu_profile {
-                            let base = 2u32 + sat_u32(vk_dispatch_idx) * 2;
-                            logical_device.device.cmd_write_timestamp2(
-                                cmd,
-                                vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                                prof.pool,
-                                base + 1,
-                            );
-                        }
-                    }
-                    vk_dispatch_idx += 1;
-                }
-                GpuCommand::BuildAccelerationStructure(build) => {
-                    super::accel::record_build(view, cmd, device_handle, build, &mut accel_uploads)?;
-                }
-                GpuCommand::SetRayTracingPipeline(handle) => {
-                    current_compute_pipeline = None;
-                    current_rt = Some(*handle);
-                    let rt_read = view.rt_pipelines.read_unpoisoned();
-                    if let Some(ps) = rt_read.entries.get(handle) {
-                        super::rt_pipeline::bind_pipeline(logical_device, cmd, ps);
-                    }
-                }
-                GpuCommand::TraceRays {
-                    width, height, depth, ..
-                } => {
-                    let rt_read = view.rt_pipelines.read_unpoisoned();
-                    if let Some(h) = current_rt
-                        && let Some(ps) = rt_read.entries.get(&h)
-                    {
-                        super::rt_pipeline::cmd_trace_rays(logical_device, cmd, ps, *width, *height, *depth)?;
-                    } else {
-                        eprintln!("DIAG TraceRays skipped: current_rt={current_rt:?}");
-                    }
-                }
-                GpuCommand::ResourceBarrier(barriers) => {
-                    let _tz = tracy_zone!("vk.resource_barrier");
-                    record_resource_barriers(&logical_device.device, cmd, view, barriers, route_device);
-                }
-                GpuCommand::ClearBuffer { buffer, offset, size } => {
-                    let _tz = tracy_zone!("vk.clear_buffer");
-                    let (vk_buf, buf_size) = buffers
-                        .read_unpoisoned()
-                        .entries
-                        .get(buffer)
-                        .map(|bs| (bs.buffer, bs.size))
-                        .context("ClearBuffer: invalid buffer handle")?;
-                    let clear_size = if *size == 0 {
-                        buf_size.saturating_sub(*offset)
-                    } else {
-                        *size
-                    };
-                    if clear_size > 0 {
-                        unsafe {
-                            logical_device
-                                .device
-                                .cmd_fill_buffer(cmd, vk_buf, *offset, clear_size, 0);
-                            let mem_barrier = vk::MemoryBarrier2::default()
-                                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                            let dep_info =
-                                vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                        }
-                    }
-                }
-                GpuCommand::WriteBuffer {
-                    buffer: buf_handle,
-                    offset,
-                    data,
-                } => {
-                    let _tz = tracy_zone!("vk.write_buffer");
-                    let (is_storage, host_mapped, vk_buf) = buffers
-                        .read_unpoisoned()
-                        .entries
-                        .get(buf_handle)
-                        .map(|bs| (bs.state.contains(super::types::BufferStateFlags::STORAGE), bs.host_mapped, bs.buffer))
-                        .context("WriteBuffer: invalid buffer handle")?;
-                    if is_storage && host_mapped.is_none() {
-                        let (stg, stg_off) = belt_slices
-                            .get(belt_idx)
-                            .context("WriteBuffer: belt slice missing (internal error)")?;
-                        belt_idx += 1;
-                        let region = vk::BufferCopy {
-                            src_offset: *stg_off,
-                            dst_offset: *offset,
-                            size: data.len() as u64,
-                        };
-                        unsafe {
-                            logical_device
-                                .device
-                                .cmd_copy_buffer(cmd, *stg, vk_buf, std::slice::from_ref(&region));
-                            let mem_barrier = vk::MemoryBarrier2::default()
-                                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                            let dep_info =
-                                vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                        }
-                    }
-                }
-                GpuCommand::WriteTexture { .. }
-                | GpuCommand::WriteTextureRegion { .. }
-                | GpuCommand::CopyBufferToTexture { .. } => {
-                    let _tz = tracy_zone!("vk.write_texture");
-                    let scratch = texture_upload_scratch
-                        .get(texture_upload_idx)
-                        .context("WriteTexture: scratch missing (internal)")?;
-                    texture_upload_idx += 1;
-                    super::texture::record_compute_texture_upload(view.devices, view.textures, cmd, scratch)?;
-                }
-                GpuCommand::CopyTexture { src, dst } => {
-                    let _tz = tracy_zone!("vk.copy_texture");
-                    let (src_image, width, height, dst_image) = {
-                        let textures_read = view.textures.read_unpoisoned();
-                        let ts = textures_read
-                            .entries
-                            .get(src)
-                            .context("CopyTexture: src texture not found")?;
-                        let dst_image = textures_read
-                            .entries
-                            .get(dst)
-                            .context("CopyTexture: dst texture not found")?
-                            .image;
-                        let copied = (ts.image, ts.width, ts.height, dst_image);
-                        drop(textures_read);
-                        copied
-                    };
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
-
-                        let region = vk::ImageCopy {
-                            src_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            src_offset: vk::Offset3D::default(),
-                            dst_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            dst_offset: vk::Offset3D::default(),
-                            extent: vk::Extent3D {
-                                width,
-                                height,
-                                depth: 1,
-                            },
-                        };
-                        logical_device.device.cmd_copy_image(
-                            cmd,
-                            src_image,
-                            vk::ImageLayout::GENERAL,
-                            dst_image,
-                            vk::ImageLayout::GENERAL,
-                            std::slice::from_ref(&region),
-                        );
-
-                        let mem_barrier2 = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(
-                                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS,
-                            )
-                            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                        let dep2 = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier2));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep2);
-                    }
-                }
-                GpuCommand::CopyTextureRegion {
-                    src,
-                    dst,
-                    src_x,
-                    src_y,
-                    dst_x,
-                    dst_y,
-                    width,
-                    height,
-                } => {
-                    let _tz = tracy_zone!("vk.copy_texture_region");
-                    let (src_image, dst_image) = {
-                        let textures_read = view.textures.read_unpoisoned();
-                        let ts = textures_read
-                            .entries
-                            .get(src)
-                            .context("CopyTextureRegion: src texture not found")?;
-                        let dst_image = textures_read
-                            .entries
-                            .get(dst)
-                            .context("CopyTextureRegion: dst texture not found")?
-                            .image;
-                        let copied = (ts.image, dst_image);
-                        drop(textures_read);
-                        copied
-                    };
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
-
-                        let region = vk::ImageCopy {
-                            src_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            src_offset: vk::Offset3D {
-                                x: (*src_x).cast_signed(),
-                                y: (*src_y).cast_signed(),
-                                z: 0,
-                            },
-                            dst_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            dst_offset: vk::Offset3D {
-                                x: (*dst_x).cast_signed(),
-                                y: (*dst_y).cast_signed(),
-                                z: 0,
-                            },
-                            extent: vk::Extent3D {
-                                width: *width,
-                                height: *height,
-                                depth: 1,
-                            },
-                        };
-                        logical_device.device.cmd_copy_image(
-                            cmd,
-                            src_image,
-                            vk::ImageLayout::GENERAL,
-                            dst_image,
-                            vk::ImageLayout::GENERAL,
-                            std::slice::from_ref(&region),
-                        );
-
-                        let mem_barrier2 = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(
-                                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS,
-                            )
-                            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                        let dep2 = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier2));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep2);
-                    }
-                }
-                GpuCommand::CopyBuffer {
-                    src,
-                    src_offset,
-                    dst,
-                    dst_offset,
-                    size,
-                } => {
-                    let _tz = tracy_zone!("vk.copy_buffer");
-                    let (src_buf, dst_buf) = {
-                        let buffers_read = view.buffers.read_unpoisoned();
-                        let src_state = buffers_read.entries.get(src).context("CopyBuffer: invalid src")?;
-                        let dst_state = buffers_read.entries.get(dst).context("CopyBuffer: invalid dst")?;
-                        if src_offset.saturating_add(*size) > src_state.size
-                            || dst_offset.saturating_add(*size) > dst_state.size
-                        {
-                            anyhow::bail!("CopyBuffer: size exceeds buffer bounds");
-                        }
-                        let copied = (src_state.buffer, dst_state.buffer);
-                        drop(buffers_read);
-                        copied
-                    };
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep_info =
-                            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-                        let region = vk::BufferCopy {
-                            src_offset: *src_offset,
-                            dst_offset: *dst_offset,
-                            size: *size,
-                        };
-                        logical_device
-                            .device
-                            .cmd_copy_buffer(cmd, src_buf, dst_buf, std::slice::from_ref(&region));
-                    }
-                }
-                GpuCommand::CopyToCpuReadableTwin { .. } => {
-                    anyhow::bail!("CopyToCpuReadableTwin is DX12-only");
-                }
-                GpuCommand::CopyTextureToReadback { src, dst, layout } => {
-                    let _tz = tracy_zone!("vk.copy_texture_to_readback");
-                    let staging_buffer = {
-                        let buffers_read = view.buffers.read_unpoisoned();
-                        buffers_read
-                            .entries
-                            .get(dst)
-                            .context("CopyTextureToReadback: invalid dst")?
-                            .buffer
-                    };
-                    super::texture::record_copy_texture_to_readback(
-                        cmd,
-                        logical_device,
-                        view.textures,
-                        staging_buffer,
-                        *src,
-                        *layout,
-                    )?;
-                }
-                GpuCommand::CopyRenderTarget { src, dst } => {
-                    let _tz = tracy_zone!("vk.copy_render_target");
-                    let (src_image, width, height, dst_image) = {
-                        let render_targets_read = view.render_targets.read_unpoisoned();
-                        let rt = render_targets_read
-                            .entries
-                            .get(src)
-                            .context("CopyRenderTarget: src render target not found")?;
-                        let textures_read = view.textures.read_unpoisoned();
-                        let dst_image = textures_read
-                            .entries
-                            .get(dst)
-                            .context("CopyRenderTarget: dst texture not found")?
-                            .image;
-                        drop(textures_read);
-                        let copied = (rt.image, rt.width, rt.height, dst_image);
-                        drop(render_targets_read);
-                        copied
-                    };
-
-                    unsafe {
-                        let mem_barrier = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_READ)
-                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
-                        let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
-
-                        let region = vk::ImageCopy {
-                            src_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            src_offset: vk::Offset3D::default(),
-                            dst_subresource: vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: 0,
-                                base_array_layer: 0,
-                                layer_count: 1,
-                            },
-                            dst_offset: vk::Offset3D::default(),
-                            extent: vk::Extent3D {
-                                width,
-                                height,
-                                depth: 1,
-                            },
-                        };
-                        logical_device.device.cmd_copy_image(
-                            cmd,
-                            src_image,
-                            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                            dst_image,
-                            vk::ImageLayout::GENERAL,
-                            std::slice::from_ref(&region),
-                        );
-
-                        let mem_barrier2 = vk::MemoryBarrier2::default()
-                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                            .dst_stage_mask(
-                                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_COMMANDS,
-                            )
-                            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-                        let dep2 = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier2));
-                        logical_device.device.cmd_pipeline_barrier2(cmd, &dep2);
-                    }
-                }
-            },
-            GraphCommand::Render {
-                target,
-                color_load,
-                commands: render_cmds,
-            } => {
-                let _tz = tracy_zone!("vk.render_pass");
-                unsafe {
-                    let barrier = vk::MemoryBarrier2::default()
-                        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                        .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-                        .dst_stage_mask(
-                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
-                                | vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS
-                                | vk::PipelineStageFlags2::VERTEX_SHADER
-                                | vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                        )
-                        .dst_access_mask(
-                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
-                                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
-                                | vk::AccessFlags2::SHADER_READ
-                                | vk::AccessFlags2::MEMORY_READ,
-                        );
-                    let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&barrier));
-                    logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
-                }
-
-                let (staging_data, lowered, has_render_bindings) =
-                    super::frame_table::prepare_render_commands(view.validation, buffers, view.pipelines, render_cmds)?;
-                if has_render_bindings {
-                    if frame_table_prologue_in_cb {
-                        let graph_staging = super::frame_table::extract_staging_from_graph(commands)
-                            .map_or_default(|data| data.to_vec());
-                        let sync_data =
-                            super::frame_table::merge_staging_for_render_sync(&graph_staging, &staging_data);
-                        super::frame_table::sync_table_row_to_device(
-                            &scope.frame_table,
-                            view.buffers,
-                            logical_device,
-                            cmd,
-                            &sync_data,
-                            frame_table_row.context("frame-table prologue row")?,
-                            route_device,
-                        )?;
-                    } else {
-                        let row = super::frame_table::record_prologue(
-                            view.contexts,
-                            ctx,
-                            super::frame_table::PrologueRecording {
-                                frame_table: &scope.frame_table,
-                                buffers: view.buffers,
-                                ld: logical_device,
-                                cmd,
-                                on_graphics_queue: route_device,
-                            },
-                            &staging_data,
-                        )?;
-                        frame_table_row = Some(row);
-                        row_guard.set(row);
-                    }
-                }
-
-                super::render_target::record_render_pass_to_buffer(
-                    view.devices,
-                    view.render_targets,
-                    device_handle,
-                    *target,
-                    *color_load,
-                    &lowered,
-                    cmd,
-                    |cb, cmds, ld, cur_pipe| {
-                        let pipelines_read = view.pipelines.read_unpoisoned();
-                        let buffers_read = view.buffers.read_unpoisoned();
-                        super::render_commands::record(
-                            cb,
-                            cmds,
-                            ld,
-                            &pipelines_read.entries,
-                            &buffers_read.entries,
-                            cur_pipe,
-                            (scope.frame_table.selector_slot, scope.frame_table.table_slot),
-                        )
-                    },
-                )?;
-
-                unsafe {
-                    let barrier = vk::MemoryBarrier2::default()
-                        .src_stage_mask(
-                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
-                                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                        )
-                        .src_access_mask(
-                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                        )
-                        .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER)
-                        .dst_access_mask(
-                            vk::AccessFlags2::SHADER_READ
-                                | vk::AccessFlags2::SHADER_WRITE
-                                | vk::AccessFlags2::TRANSFER_READ
-                                | vk::AccessFlags2::TRANSFER_WRITE,
-                        );
-                    let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&barrier));
-                    logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
-                }
-            }
-        }
-    }
-
-    record_legacy_release_barrier(&logical_device.device, cmd, route_device);
-
-    if let Some(ref prof) = vk_gpu_profile {
-        debug_assert_eq!(
-            vk_dispatch_idx,
-            prof.dispatch_labels.len(),
-            "one timestamp pair per label"
-        );
-        unsafe {
-            logical_device
-                .device
-                .cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, prof.pool, 1);
-        }
-    }
-
-    if let Err(e) = unsafe { logical_device.device.end_command_buffer(cmd) } {
-        if route_device {
-            logical_device.recycle_device_cmd_buffer(cmd);
-        } else {
-            let mut sc = scope.sc.lock_unpoisoned();
-            sc.free_cmd_buffers.push(cmd);
-        }
-        return Err(anyhow::anyhow!("Failed to end command buffer: {e:?}"));
-    }
-
+    let RecordedCommands {
+        cmd,
+        on_graphics_queue: route_device,
+        row_guard,
+        accel_uploads,
+        ..
+    } = recorded;
+    let texture_upload_scratch = uploads.texture_scratch;
     let used_slots = collect_slot_keys_from_graph_commands(
         commands,
         view.compute_pipelines,
@@ -2812,6 +1035,81 @@ pub(super) fn submit_graph_with_scope(
     )?;
 
     Ok(signal_value)
+}
+
+pub(super) fn submit(
+    state: &super::types::VulkanState,
+    ctx: super::ContextHandle,
+    commands: &[GpuCommand],
+    sync: Option<&SubmitSync>,
+) -> Result<TimelineValue> {
+    submit_with_scope(
+        &super::submit_session::scope_from_state(state, ctx)?,
+        ctx,
+        commands,
+        sync,
+    )
+}
+
+/// Submit mixed compute + render graph commands in a single command buffer.
+///
+/// Eliminates CPU waits between compute and render segments by recording
+/// everything into one `VkCommandBuffer` and performing a single
+/// `queue_submit2` with a timeline semaphore signal at the end.
+pub(super) fn submit_graph(
+    state: &super::types::VulkanState,
+    ctx: super::ContextHandle,
+    commands: &[GraphCommand],
+    sync: Option<&SubmitSync>,
+) -> Result<TimelineValue> {
+    submit_graph_with_scope(
+        &super::submit_session::scope_from_state(state, ctx)?,
+        ctx,
+        commands,
+        sync,
+    )
+}
+
+/// Record and submit mixed compute + render graph commands.
+///
+/// The command buffer is recorded with `ONE_TIME_SUBMIT`, stored in `timeline_cmd_buffers`
+/// after submit, and freed once the GPU retires it.
+pub(super) fn submit_graph_with_scope(
+    scope: &VulkanSubmitScope<'_>,
+    ctx: super::ContextHandle,
+    commands: &[GraphCommand],
+    sync: Option<&SubmitSync>,
+) -> Result<TimelineValue> {
+    scope.assert_ctx(ctx);
+    let _tz = tracy_zone!("vk.submit_graph");
+    let route_device = commands.iter().any(|c| matches!(c, GraphCommand::Render { .. }));
+    let uploads = stage_graph_uploads(scope, commands)?;
+    let cmd = begin_command_buffer(scope, route_device)?;
+
+    let (dispatch_count, dispatch_labels) = collect_dispatch_labels_graph(commands);
+    let vk_gpu_profile = unsafe {
+        let ld = scope
+            .view
+            .devices
+            .get(&scope.device_handle)
+            .context("Invalid device handle")?;
+        create_vulkan_gpu_profile_pool(ld, false, dispatch_count, dispatch_labels)?
+    };
+
+    let mut recorder = GpuCommandRecorder::for_graph(scope, cmd, route_device, vk_gpu_profile.as_ref(), &uploads)?;
+    recorder.begin(sync);
+    for graph_cmd in commands {
+        match graph_cmd {
+            GraphCommand::Compute(gpu_cmd) => recorder.record_gpu_command(gpu_cmd)?,
+            GraphCommand::Render {
+                target,
+                color_load,
+                commands: render_cmds,
+            } => recorder.record_render_pass(commands, (target, color_load, render_cmds.as_slice()))?,
+        }
+    }
+    let recorded = recorder.finish()?;
+    enqueue_graph_submission(scope, ctx, sync, commands, recorded, uploads, vk_gpu_profile)
 }
 
 fn reap_timeline_cmd_buffers_up_to_with_view(

@@ -273,7 +273,11 @@ fn create_vulkan_instance(
         enabled_layers.push(layer);
     }
 
-    let validation_sink = enable_validation.then(|| Arc::new(debug_utils::ValidationSink::new(validation.contains(crate::Validation::FATAL))));
+    let validation_sink = enable_validation.then(|| {
+        Arc::new(debug_utils::ValidationSink::new(
+            validation.contains(crate::Validation::FATAL),
+        ))
+    });
     let mut debug_ci = validation_sink
         .as_ref()
         .map(|sink| debug_utils::messenger_create_info(debug_utils::sink_user_data(sink)));

@@ -95,7 +95,11 @@ pub fn with_layout_validation<F>(validation: crate::Validation, f: F) -> Result<
 where
     F: FnOnce() -> Result<()>,
 {
-    if validation.contains(crate::Validation::LAYOUT) { f() } else { Ok(()) }
+    if validation.contains(crate::Validation::LAYOUT) {
+        f()
+    } else {
+        Ok(())
+    }
 }
 
 /// Validate raw bindless indices against per-slot SRV/UAV expectations (DX12).

@@ -1500,8 +1500,7 @@ impl SlangCompiler {
         let field_name = if variable.is_null() {
             String::new()
         } else {
-            unsafe { optional_lossy_string((self.library.reflection_variable_get_name)(variable)) }
-                .unwrap_or_default()
+            unsafe { optional_lossy_string((self.library.reflection_variable_get_name)(variable)) }.unwrap_or_default()
         };
 
         let type_layout = unsafe { (self.library.reflection_variable_layout_get_type_layout)(var_layout) };
@@ -1513,8 +1512,8 @@ impl SlangCompiler {
             return;
         }
         let kind = unsafe { (self.library.reflection_type_get_kind)(type_ptr) };
-        let type_name = unsafe { optional_lossy_string((self.library.reflection_type_get_name)(type_ptr)) }
-            .unwrap_or_default();
+        let type_name =
+            unsafe { optional_lossy_string((self.library.reflection_type_get_name)(type_ptr)) }.unwrap_or_default();
 
         if kind == SlangTypeKind::Struct as i32 {
             let struct_name = if type_name.is_empty() { &field_name } else { &type_name };
@@ -1526,10 +1525,9 @@ impl SlangCompiler {
             return;
         }
 
-        let semantic_raw = unsafe {
-            optional_lossy_string((self.library.reflection_variable_layout_get_semantic_name)(var_layout))
-        }
-        .unwrap_or_default();
+        let semantic_raw =
+            unsafe { optional_lossy_string((self.library.reflection_variable_layout_get_semantic_name)(var_layout)) }
+                .unwrap_or_default();
         if semantic_raw.is_empty() && kind == SlangTypeKind::Struct as i32 {
             return;
         }

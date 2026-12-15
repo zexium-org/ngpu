@@ -74,7 +74,10 @@ impl AccelerationStructure {
     /// Returns an error if the operation fails.
     pub fn blas_triangles(device: &Runtime, max_triangles: u32, max_vertices: u32, vertex_stride: u32) -> Result<Self> {
         anyhow::ensure!(
-            device.capabilities().features.intersects(crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
+            device
+                .capabilities()
+                .features
+                .intersects(crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
             "this adapter does not support acceleration structures \
              (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
@@ -119,7 +122,10 @@ impl AccelerationStructure {
     /// Returns an error if the operation fails.
     pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
         anyhow::ensure!(
-            device.capabilities().features.intersects(crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
+            device
+                .capabilities()
+                .features
+                .intersects(crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
             "this adapter does not support acceleration structures \
              (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \

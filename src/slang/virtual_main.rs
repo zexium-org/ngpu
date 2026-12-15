@@ -776,7 +776,8 @@ fn webgpu_compute_resource_decl(param: &Param, binding: u32, name: &str) -> Resu
 
 fn webgpu_graphics_resource_decl(param: &Param, binding: u32, name: &str) -> Result<String, String> {
     let ty = param.ty.trim();
-    let (decl_ty, register) = if let Some(elem) = ty.strip_prefix("Scattered<").and_then(|rest| rest.strip_suffix('>')) {
+    let (decl_ty, register) = if let Some(elem) = ty.strip_prefix("Scattered<").and_then(|rest| rest.strip_suffix('>'))
+    {
         (format!("BufRO<{elem}>"), 't')
     } else if ty == "ByteAddress" || ty.starts_with("BufRO<") || ty.starts_with("Interpolated<") {
         (ty.to_string(), 't')
@@ -2851,12 +2852,7 @@ fn wrapper_word_names() -> Vec<String> {
 ///
 /// Slang places ray-tracing entry `uniform` parameters in the SBT shader record, not in
 /// push constants. On SPIR-V those stages read the same words from `ngpu_rt_push` instead.
-fn push_wrapper_words(
-    wb: &mut WrapperBuilder,
-    word_names: &[String],
-    rt_entry: bool,
-    launch_words: bool,
-) {
+fn push_wrapper_words(wb: &mut WrapperBuilder, word_names: &[String], rt_entry: bool, launch_words: bool) {
     if rt_entry {
         let mut locals = String::from("#ifdef __SPIRV__\n");
         for name in word_names {

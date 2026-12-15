@@ -57,7 +57,10 @@ impl RayTracingPipeline {
     /// Returns an error if the operation fails.
     pub fn new_with_label(device: &Runtime, desc: &RayTracingPipelineDesc<'_>, label: Option<&str>) -> Result<Self> {
         anyhow::ensure!(
-            device.capabilities().features.contains(crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
+            device
+                .capabilities()
+                .features
+                .contains(crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
             "this adapter does not support ray tracing pipelines \
              (RuntimeFeatures::RAY_TRACING_PIPELINES is clear). \
              hint: use inline RayQuery in a [ngpu_compute] kernel when RAY_QUERY is set \

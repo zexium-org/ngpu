@@ -1446,8 +1446,10 @@ impl GpuBackend for MockBackend {
         ctx: ContextHandle,
         _progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
-        self.context_state(ctx)
-            .map_or_else(|_| Vec::new(), |state| crate::signal::drain_all_queued_signals(&state.signal_queue))
+        self.context_state(ctx).map_or_else(
+            |_| Vec::new(),
+            |state| crate::signal::drain_all_queued_signals(&state.signal_queue),
+        )
     }
 
     fn submit_standalone(

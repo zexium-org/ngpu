@@ -146,7 +146,11 @@ impl App {
         let runtime = Instance::new()?
             .request_adapter(&RequestAdapterOptions::default())?
             .request_runtime(&RuntimeDescriptor::default())?;
-        if !runtime.capabilities().features.contains(ngpu::RuntimeFeatures::RAY_QUERY) {
+        if !runtime
+            .capabilities()
+            .features
+            .contains(ngpu::RuntimeFeatures::RAY_QUERY)
+        {
             println!("skip: RuntimeFeatures::RAY_QUERY is clear on this adapter");
             std::process::exit(0);
         }

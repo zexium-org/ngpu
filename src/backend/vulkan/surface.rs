@@ -298,8 +298,8 @@ fn create_frame_sync_slot(logical_device: &LogicalDevice) -> Result<FrameSync> {
         .context("Failed to create work-done semaphore")?;
 
     let fence_info = vk::FenceCreateInfo::default();
-    let in_flight_fence = unsafe { logical_device.device.create_fence(&fence_info, None) }
-        .context("Failed to create in-flight fence")?;
+    let in_flight_fence =
+        unsafe { logical_device.device.create_fence(&fence_info, None) }.context("Failed to create in-flight fence")?;
 
     let command_buffers = logical_device
         .allocate_device_cmd_buffers(2)
@@ -461,8 +461,7 @@ pub(super) fn create(
         unsafe { swapchain_loader.create_swapchain(&swapchain_info, None) }.context("Failed to create swapchain")?;
     let swapchain_images =
         unsafe { swapchain_loader.get_swapchain_images(swapchain) }.context("Failed to get swapchain images")?;
-    let swapchain_image_views =
-        create_swapchain_image_views(&logical_device.device, &swapchain_images, format.format)?;
+    let swapchain_image_views = create_swapchain_image_views(&logical_device.device, &swapchain_images, format.format)?;
 
     let frame_sync = create_frame_sync(logical_device)?;
     let depth = depth_format
@@ -473,8 +472,14 @@ pub(super) fn create(
     *next_surface_handle += 1;
 
     let command_buffers = alloc_present_command_buffers(logical_device, &swapchain_images)?;
-    let swapchain_texture_handles =
-        register_swapchain_textures(devices, textures, device_handle, &swapchain_images, format.format, extent)?;
+    let swapchain_texture_handles = register_swapchain_textures(
+        devices,
+        textures,
+        device_handle,
+        &swapchain_images,
+        format.format,
+        extent,
+    )?;
 
     surfaces.insert(
         handle,
@@ -1322,8 +1327,8 @@ fn create_scratch_image(
     let alloc_info = vk::MemoryAllocateInfo::default()
         .allocation_size(mem_reqs.size)
         .memory_type_index(mem_type);
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
-        .context("Failed to allocate scratch texture memory")?;
+    let memory =
+        unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("Failed to allocate scratch texture memory")?;
 
     unsafe { ld.device.bind_image_memory(image, memory, 0) }.context("Failed to bind scratch texture memory")?;
 

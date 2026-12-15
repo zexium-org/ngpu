@@ -90,8 +90,12 @@ pub(super) fn adapter_capabilities(
         }
         let rt = device.supports_raytracing();
         caps.features.set(crate::runtime::RuntimeFeatures::RAY_QUERY, rt);
-        caps.features.set(crate::runtime::RuntimeFeatures::MESH_SHADERS | crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS, facts.mesh_shaders());
-        if facts.memory.apple_family && (device.supports_family(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family) {
+        caps.features.set(
+            crate::runtime::RuntimeFeatures::MESH_SHADERS | crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
+            facts.mesh_shaders(),
+        );
+        if facts.memory.apple_family && (device.supports_family(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family)
+        {
             caps.subgroup_width = Some(32);
         }
     }
@@ -217,8 +221,14 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
 fn device_facts(device: &MTLDevice) -> crate::backend::metal_storage::MetalDeviceFacts {
     use crate::backend::metal_storage::{MetalDeviceFacts, MetalDeviceTraits, MetalMemoryFeatures};
     let mut traits = MetalDeviceTraits::empty();
-    traits.set(MetalDeviceTraits::APPLE7, device.supports_family(mtl::MTLGPUFamily::Apple7));
-    traits.set(MetalDeviceTraits::METAL3, device.supports_family(mtl::MTLGPUFamily::Metal3));
+    traits.set(
+        MetalDeviceTraits::APPLE7,
+        device.supports_family(mtl::MTLGPUFamily::Apple7),
+    );
+    traits.set(
+        MetalDeviceTraits::METAL3,
+        device.supports_family(mtl::MTLGPUFamily::Metal3),
+    );
     traits.set(
         MetalDeviceTraits::ARGUMENT_BUFFERS_TIER2,
         device.argument_buffers_support() == mtl::MTLArgumentBuffersTier::Tier2,
@@ -227,7 +237,10 @@ fn device_facts(device: &MTLDevice) -> crate::backend::metal_storage::MetalDevic
         MetalDeviceTraits::READ_WRITE_TEXTURE_TIER2,
         device.read_write_texture_support() == mtl::MTLReadWriteTextureTier::Tier2,
     );
-    traits.set(MetalDeviceTraits::PARAVIRTUAL, device.name().to_lowercase().contains("paravirtual"));
+    traits.set(
+        MetalDeviceTraits::PARAVIRTUAL,
+        device.name().to_lowercase().contains("paravirtual"),
+    );
     MetalDeviceFacts {
         memory: MetalMemoryFeatures {
             has_unified_memory: device.has_unified_memory(),

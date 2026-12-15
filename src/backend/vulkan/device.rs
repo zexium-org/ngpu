@@ -132,7 +132,8 @@ pub(super) fn adapter_capabilities(
     adapter_id: u32,
 ) -> crate::runtime::RuntimeCapabilities {
     let mut caps = crate::runtime::RuntimeCapabilities::default();
-    caps.features.insert(crate::runtime::RuntimeFeatures::HOST_SIDECAR_ON_SUBMIT_WORKER);
+    caps.features
+        .insert(crate::runtime::RuntimeFeatures::HOST_SIDECAR_ON_SUBMIT_WORKER);
     let Some(dev) = physical_devices.iter().find(|d| d.adapter_id == adapter_id) else {
         return caps;
     };
@@ -141,10 +142,22 @@ pub(super) fn adapter_capabilities(
         caps.buffer_page_size = 64 * 1024;
         caps.features.insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
     }
-    caps.features.set(crate::runtime::RuntimeFeatures::RAY_QUERY, dev.rt_mesh.ray_tracing.ray_query);
-    caps.features.set(crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES, dev.rt_mesh.ray_tracing.pipelines);
-    caps.features.set(crate::runtime::RuntimeFeatures::MESH_SHADERS, dev.rt_mesh.mesh.mesh_shaders);
-    caps.features.set(crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS, dev.rt_mesh.mesh.amplification_shaders);
+    caps.features.set(
+        crate::runtime::RuntimeFeatures::RAY_QUERY,
+        dev.rt_mesh.ray_tracing.ray_query,
+    );
+    caps.features.set(
+        crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
+        dev.rt_mesh.ray_tracing.pipelines,
+    );
+    caps.features.set(
+        crate::runtime::RuntimeFeatures::MESH_SHADERS,
+        dev.rt_mesh.mesh.mesh_shaders,
+    );
+    caps.features.set(
+        crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
+        dev.rt_mesh.mesh.amplification_shaders,
+    );
     caps.subgroup_width = dev.subgroup_width;
     caps.storage_binding_range = u64::from(dev.properties.limits.max_storage_buffer_range);
     caps
