@@ -30,4 +30,3 @@ __pycache__/
 *.pyd
 *.whl
 .pytest_cache/
-

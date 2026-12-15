@@ -3,7 +3,7 @@
 //! The vertex stage has no bindless resources; the fragment stage declares `tex` and `smp`,
 //! bound in declaration order through `set_bindings`.
 //!
-//! Run with: cargo run --example `textured_quad`
+//! Run with: `cargo run --example textured_quad --features examples`
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
@@ -15,6 +15,9 @@ use ngpu::{
     Vertex2DUv,
     types::{AddressMode, FilterMode, ResourceAccess, SamplerDesc, TextureFlags, TextureFormat, TextureKind},
 };
+use ngpu_example_support::{
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::{
@@ -24,8 +27,6 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-mod common;
-use common::Output;
 
 const TEXTURED_SHADER: &str = r"
 import ngpu_std;
@@ -106,7 +107,7 @@ struct App {
     gpu: Option<Gpu>,
     window: Option<Arc<Window>>,
     start_time: Instant,
-    frame_count: u64,
+    frame_count: u32,
 }
 
 impl App {
@@ -214,7 +215,9 @@ impl App {
             }
         }
 
-        let gpu = self.gpu.as_mut().expect("gpu initialised");
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Ok(());
+        };
         let mut encoder = gpu.device.create_command_encoder(Some("textured_quad"));
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
@@ -256,39 +259,33 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        let elapsed = self.start_time.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
-            self.frame_count as f64 / elapsed
-        } else {
-            0.0
-        };
-        println!(
-            "NGPU_PERF: frames={} elapsed={elapsed:.2}s avg_fps={fps:.1}",
-            self.frame_count
-        );
+        report_average_fps(self.frame_count, self.start_time);
     }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_none() {
-            let window = Arc::new(
-                event_loop
-                    .create_window(common::hidden_window("Ngpu - Textured Quad", 800, 800))
-                    .unwrap(),
-            );
-            self.window = Some(window.clone());
-            self.init_gpu(Some(window.as_ref())).unwrap();
-            if let Err(e) = self.render_frame() {
-                tracing::error!("First frame error: {e}");
-            }
-            common::reveal_window(&window);
-            window.request_redraw();
+        if self.window.is_some() {
+            return;
         }
+        let Some(window) = create_hidden_window(event_loop, "Ngpu - Textured Quad", 800, 800) else {
+            return;
+        };
+        self.window = Some(window.clone());
+        if let Err(e) = self.init_gpu(Some(window.as_ref())) {
+            tracing::error!("GPU init failed: {e}");
+            event_loop.exit();
+            return;
+        }
+        if let Err(e) = self.render_frame() {
+            tracing::error!("First frame error: {e}");
+        }
+        reveal_window(&window);
+        window.request_redraw();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        common::exit_if_timed_out(event_loop, self.start_time);
+        exit_if_timed_out(event_loop, self.start_time);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -301,9 +298,11 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.render_frame() {
-                    tracing::error!("Render error: {}", e);
+                    tracing::error!("Render error: {e}");
                 }
-                self.window.as_ref().unwrap().request_redraw();
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
             WindowEvent::Resized(new_size) => {
                 self.handle_resize(new_size);
@@ -317,14 +316,9 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_tracing();
 
-    if common::capture_requested() {
+    if capture_requested() {
         let mut app = App::new()?;
         app.init_gpu(None)?;
         while !app.capture_done() {

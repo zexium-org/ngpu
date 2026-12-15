@@ -580,7 +580,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Static shader validation** (`GOLDY_SHADER_VALIDATION`) — opt-in static
   checks over Slang's front-end IR, run at shader compile time. A separate
-  variable from `GOLDY_VALIDATION` and *not* implied by `GOLDY_VALIDATION=all`:
+  variable from `GOLDY_VALIDATION` and _not_ implied by `GOLDY_VALIDATION=all`:
   these cost a second compile plus a whole-program analysis per shader and
   report "not proven" rather than invariant violations. Value grammar:
   `all`, a check name (`bounds`), `-name` to exclude (`all,-bounds`). The
@@ -623,12 +623,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Yielding scripts** — a `[goldy_compute]` shader may suspend a lane with
   `$yield(continuation, payload, state)` and resume it in a `[goldy_resume]`
-  function with the result of a host or GPU *handler*. Payload types are
+  function with the result of a host or GPU _handler_. Payload types are
   declared with `[goldy_petition(Result = BufRO<E>)]`; continuations receive a
   `Resolved<E>` window into a runtime-owned result arena (`is_null()` on
   rejection). On the host, `ComputePipeline::new` compiles the continuation
   entry points alongside the prologue, `SchemeNodeBuilder::yield_point(name,
-  YieldPoint)` binds a handler per continuation (`YieldPoint::cpu` closure over
+YieldPoint)` binds a handler per continuation (`YieldPoint::cpu` closure over
   `Petition` + `Promised<E>`, or `YieldPoint::node` compute dispatch),
   `Backpressure::{Stall, Drop}` picks the overflow policy, and
   `Scheme::yield_stats(node)` reports per-submission counters. The dispatch is
@@ -678,7 +678,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   load, with no change to the shader source and no change to the parameter
   layout — unbaked slots keep their positions and the recorded command list is
   untouched, so a baked pipeline can be swapped onto an already-recorded
-  dispatch node. Note that baking must not change the pipeline's *binding*
+  dispatch node. Note that baking must not change the pipeline's _binding_
   layout: WebGPU derives bind group layouts from compiled WGSL usage, so baking
   every scalar of an entry point leaves the user-params uniform unreferenced and
   drops the binding. This is the primitive behind

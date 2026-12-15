@@ -246,9 +246,9 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
 }
 
 #[test]
-fn ray_tracing_pass_without_pipeline_fails_at_finish() -> Result<()> {
+fn ray_tracing_pass_without_pipeline_fails_at_finish() {
     let Some(gpu) = Gpu::acquire() else {
-        return Ok(());
+        return;
     };
     let mut encoder = gpu.device.create_command_encoder(Some("invalid"));
     {
@@ -257,5 +257,4 @@ fn ray_tracing_pass_without_pipeline_fails_at_finish() -> Result<()> {
     }
 
     assert!(encoder.finish().is_err());
-    Ok(())
 }

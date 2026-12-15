@@ -33,4 +33,3 @@ public float luminance(float3 rgb) {
 public float3 gamma_correct(float3 color, float gamma) {
     return pow(color, float3(1.0 / gamma, 1.0 / gamma, 1.0 / gamma));
 }
-

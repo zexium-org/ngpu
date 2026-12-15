@@ -12,6 +12,9 @@ use ngpu::api::{
 };
 use ngpu::types::{BufferFlags, ResourceAccess, TextureFlags, TextureKind};
 use ngpu::{AccelInstance, AccelerationStructure, BufferKind, Instance, RequestAdapterOptions, RuntimeDescriptor};
+use ngpu_example_support::{
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::{
@@ -21,8 +24,6 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-mod common;
-use common::Output;
 
 const RAY_SHADER: &str = r"
 import ngpu_std;
@@ -67,21 +68,16 @@ ngpu::gpu_struct! {
     }
 }
 
+const WINDOW_TITLE: &str = "Ngpu — Compute Ray Query";
 const INITIAL_WIDTH: u32 = 800;
 const INITIAL_HEIGHT: u32 = 600;
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_tracing();
 
-    if common::capture_requested() {
+    if capture_requested() {
         let mut app = App::default();
-        app.init(None)?;
-        let state = app.state.as_mut().expect("capture state");
+        let state = app.init(None)?;
         while !state.output.finished() {
             state.render_frame()?;
         }
@@ -142,7 +138,7 @@ fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
 }
 
 impl App {
-    fn init(&mut self, window: Option<Arc<Window>>) -> Result<()> {
+    fn init(&mut self, window: Option<Arc<Window>>) -> Result<&mut RenderState> {
         let runtime = Instance::new()?
             .request_adapter(&RequestAdapterOptions::default())?
             .request_runtime(&RuntimeDescriptor::default())?;
@@ -214,7 +210,7 @@ impl App {
         let scratch = create_scratch(&device, &output)?;
         let tlas_id = binding(tlas.bindless_id(), "TLAS")?;
 
-        self.state = Some(RenderState {
+        Ok(self.state.insert(RenderState {
             window,
             device,
             queue,
@@ -228,8 +224,7 @@ impl App {
             last_submission: None,
             start_time: Instant::now(),
             frame_count: 0,
-        });
-        Ok(())
+        }))
     }
 }
 
@@ -291,16 +286,7 @@ impl RenderState {
 
 impl Drop for RenderState {
     fn drop(&mut self) {
-        let elapsed = self.start_time.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
-            f64::from(self.frame_count) / elapsed
-        } else {
-            0.0
-        };
-        println!(
-            "NGPU_PERF: frames={} elapsed={elapsed:.2}s avg_fps={fps:.1}",
-            self.frame_count
-        );
+        report_average_fps(self.frame_count, self.start_time);
     }
 }
 
@@ -309,25 +295,27 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        let attrs = common::hidden_window("Ngpu — Compute Ray Query", INITIAL_WIDTH, INITIAL_HEIGHT);
-        let window = Arc::new(event_loop.create_window(attrs).unwrap());
-        if let Err(e) = self.init(Some(window.clone())) {
-            tracing::error!("Failed to initialize: {}", e);
-            event_loop.exit();
+        let Some(window) = create_hidden_window(event_loop, WINDOW_TITLE, INITIAL_WIDTH, INITIAL_HEIGHT) else {
             return;
-        }
-        if let Some(state) = &mut self.state
-            && let Err(e) = state.render_frame()
-        {
+        };
+        let state = match self.init(Some(window.clone())) {
+            Ok(state) => state,
+            Err(e) => {
+                tracing::error!("Failed to initialize: {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+        if let Err(e) = state.render_frame() {
             tracing::error!("First frame error: {e}");
         }
-        common::reveal_window(&window);
+        reveal_window(&window);
         window.request_redraw();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(state) = &self.state {
-            common::exit_if_timed_out(event_loop, state.start_time);
+            exit_if_timed_out(event_loop, state.start_time);
         }
     }
 
@@ -352,7 +340,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = state.render_frame() {
-                    tracing::error!("Render error: {}", e);
+                    tracing::error!("Render error: {e}");
                 }
                 if let Some(window) = &state.window {
                     window.request_redraw();

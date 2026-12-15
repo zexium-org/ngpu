@@ -3,14 +3,17 @@
 //! Depth-tested rendering into an offscreen target with a depth attachment,
 //! copied to the window (or capture) output.
 //!
-//! Run with: cargo run --example `depth_quads` --features examples
+//! Run with: `cargo run --example depth_quads --features examples`
 
 use ngpu::api::{
     Buffer, BufferInitDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
 };
 use ngpu::{
     BufferFlags, BufferKind, Color, CompareFunction, DepthFormat, DepthStencilState, Instance, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
+    RequestAdapterOptions, RuntimeDescriptor, StructuredBufferElement, TargetLoad,
+};
+use ngpu_example_support::{
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,9 +24,6 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-mod common;
-use common::Output;
-use ngpu::StructuredBufferElement;
 
 ngpu::gpu_struct! {
     struct DepthVertex {
@@ -36,6 +36,8 @@ const QUAD_VERTEX_COUNT: u32 = 6;
 const WARM: [f32; 3] = [0.95, 0.35, 0.1];
 const COOL: [f32; 3] = [0.1, 0.6, 0.95];
 const DEPTH_FORMAT: DepthFormat = DepthFormat::Depth32Float;
+/// Animation phase advance per rendered frame.
+const PHASE_STEP: f32 = 0.04;
 
 /// Fullscreen quad at depth `z` as two triangles.
 fn fullscreen_quad(z: f32, [r, g, b]: [f32; 3]) -> [DepthVertex; 6] {
@@ -65,7 +67,8 @@ struct App {
     instance: Instance,
     gpu: Option<Gpu>,
     window: Option<Arc<Window>>,
-    frame_count: u64,
+    frame_count: u32,
+    phase: f32,
     start_time: Instant,
 }
 
@@ -76,6 +79,7 @@ impl App {
             gpu: None,
             window: None,
             frame_count: 0,
+            phase: 0.0,
             start_time: Instant::now(),
         })
     }
@@ -144,7 +148,7 @@ impl App {
             return Ok(());
         };
 
-        let t = self.frame_count as f32 * 0.04;
+        let t = self.phase;
         let warm_z = t.sin().mul_add(0.4, 0.5);
         let cool_z = t.mul_add(1.3, 1.0).sin().mul_add(0.4, 0.5);
         if let Some(window) = &self.window {
@@ -181,6 +185,7 @@ impl App {
         }
         gpu.output.present(&gpu.queue, encoder)?;
         self.frame_count += 1;
+        self.phase += PHASE_STEP;
         Ok(())
     }
 
@@ -202,16 +207,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        let elapsed = self.start_time.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
-            self.frame_count as f64 / elapsed
-        } else {
-            0.0
-        };
-        println!(
-            "NGPU_PERF: frames={} elapsed={elapsed:.2}s avg_fps={fps:.1}",
-            self.frame_count
-        );
+        report_average_fps(self.frame_count, self.start_time);
     }
 }
 
@@ -220,13 +216,8 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let window = match event_loop.create_window(common::hidden_window("Ngpu - Depth Quads", 900, 600)) {
-            Ok(window) => Arc::new(window),
-            Err(e) => {
-                tracing::error!("Window creation failed: {e}");
-                event_loop.exit();
-                return;
-            }
+        let Some(window) = create_hidden_window(event_loop, "Ngpu - Depth Quads", 900, 600) else {
+            return;
         };
         self.window = Some(window.clone());
         if let Err(e) = self.init_gpu(Some(window.as_ref())) {
@@ -237,12 +228,12 @@ impl ApplicationHandler for App {
         if let Err(e) = self.render_frame() {
             tracing::error!("First frame error: {e}");
         }
-        common::reveal_window(&window);
+        reveal_window(&window);
         window.request_redraw();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        common::exit_if_timed_out(event_loop, self.start_time);
+        exit_if_timed_out(event_loop, self.start_time);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -273,14 +264,9 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_tracing();
 
-    if common::capture_requested() {
+    if capture_requested() {
         let mut app = App::new()?;
         app.init_gpu(None)?;
         while !app.capture_done() {

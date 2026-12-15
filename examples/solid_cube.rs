@@ -2,12 +2,15 @@
 //!
 //! Indexed rendering of a CPU-projected cube; vertices and indices are rewritten each frame.
 //!
-//! Run with: cargo run --example solid_cube --features examples
+//! Run with: `cargo run --example solid_cube --features examples`
 
 use ngpu::api::{Buffer, BufferDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc};
 use ngpu::{
     BufferFlags, BufferKind, Color, IndexFormat, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor,
     TargetLoad, Vertex2D, shader::builtins,
+};
+use ngpu_example_support::{
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,8 +21,6 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-mod common;
-use common::Output;
 
 const BACKGROUND: Color = Color {
     r: 0.02,
@@ -78,11 +79,13 @@ struct Vertex3D {
     color: Color,
 }
 
-fn cube_vertices() -> Vec<Vertex3D> {
+type Face = [Vertex3D; VERTICES_PER_FACE];
+
+fn cube_faces() -> Vec<Face> {
     FACES
-        .iter()
+        .into_iter()
         .zip(FACE_COLORS)
-        .flat_map(|(face, color)| face.iter().map(move |&position| Vertex3D { position, color }))
+        .map(|(corners, color)| corners.map(|position| Vertex3D { position, color }))
         .collect()
 }
 
@@ -101,30 +104,35 @@ fn project(p: [f32; 3]) -> [f32; 2] {
     [p[0] * scale, p[1] * scale]
 }
 
+/// A cube face after rotation and projection.
+struct ProjectedFace {
+    /// Summed view-space z of the corners; orders faces like their mean does.
+    depth: f32,
+    vertices: [Vertex2D; VERTICES_PER_FACE],
+}
+
+fn project_face(face: &Face, time: f32) -> ProjectedFace {
+    let corners = face.map(|vertex| {
+        let rotated = rotate_x(rotate_y(vertex.position, time), time * 0.7);
+        let [x, y] = project(rotated);
+        (rotated[2], Vertex2D::new(x, y, vertex.color))
+    });
+    ProjectedFace {
+        depth: corners.iter().map(|(z, _)| z).sum(),
+        vertices: corners.map(|(_, vertex)| vertex),
+    }
+}
+
 /// Projected vertices and indices with faces ordered far to near.
-fn build_frame(source: &[Vertex3D], time: f32) -> anyhow::Result<(Vec<Vertex2D>, Vec<u16>)> {
-    let rotated: Vec<[f32; 3]> = source
-        .iter()
-        .map(|v| rotate_x(rotate_y(v.position, time), time * 0.7))
-        .collect();
-    let mut faces: Vec<(&[[f32; 3]], &[Vertex3D], f32)> = rotated
-        .chunks_exact(VERTICES_PER_FACE)
-        .zip(source.chunks_exact(VERTICES_PER_FACE))
-        .map(|(points, vertices)| {
-            let depth = points.iter().map(|p| p[2]).sum::<f32>() / VERTICES_PER_FACE as f32;
-            (points, vertices, depth)
-        })
-        .collect();
-    faces.sort_by(|a, b| b.2.total_cmp(&a.2));
+fn build_frame(cube: &[Face], time: f32) -> anyhow::Result<(Vec<Vertex2D>, Vec<u16>)> {
+    let mut faces: Vec<ProjectedFace> = cube.iter().map(|face| project_face(face, time)).collect();
+    faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
 
     let mut vertices = Vec::with_capacity(MAX_CUBE_VERTICES);
     let mut indices = Vec::with_capacity(MAX_CUBE_INDICES);
-    for (slot, (points, face, _)) in faces.iter().enumerate() {
+    for (slot, face) in faces.into_iter().enumerate() {
         let base = u16::try_from(slot * VERTICES_PER_FACE)?;
-        for (point, vertex) in points.iter().zip(face.iter()) {
-            let [x, y] = project(*point);
-            vertices.push(Vertex2D::new(x, y, vertex.color));
-        }
+        vertices.extend(face.vertices);
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     Ok((vertices, indices))
@@ -143,9 +151,9 @@ struct App {
     instance: Instance,
     gpu: Option<Gpu>,
     window: Option<Arc<Window>>,
-    cube: Vec<Vertex3D>,
+    cube: Vec<Face>,
     start_time: Instant,
-    frame_count: u64,
+    frame_count: u32,
 }
 
 impl App {
@@ -154,7 +162,7 @@ impl App {
             instance: Instance::new()?,
             gpu: None,
             window: None,
-            cube: cube_vertices(),
+            cube: cube_faces(),
             start_time: Instant::now(),
             frame_count: 0,
         })
@@ -258,26 +266,17 @@ impl App {
         if new_size.width == 0 || new_size.height == 0 {
             return;
         }
-        if let Some(gpu) = self.gpu.as_mut() {
-            if let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height) {
-                tracing::error!("Failed to resize output: {e}");
-            }
+        if let Some(gpu) = self.gpu.as_mut()
+            && let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height)
+        {
+            tracing::error!("Failed to resize output: {e}");
         }
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
-        let elapsed = self.start_time.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
-            self.frame_count as f64 / elapsed
-        } else {
-            0.0
-        };
-        println!(
-            "NGPU_PERF: frames={} elapsed={elapsed:.2}s avg_fps={fps:.1}",
-            self.frame_count
-        );
+        report_average_fps(self.frame_count, self.start_time);
     }
 }
 
@@ -286,13 +285,8 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let window = match event_loop.create_window(common::hidden_window("Ngpu - Solid Cube", 800, 800)) {
-            Ok(window) => Arc::new(window),
-            Err(e) => {
-                tracing::error!("Window creation failed: {e}");
-                event_loop.exit();
-                return;
-            }
+        let Some(window) = create_hidden_window(event_loop, "Ngpu - Solid Cube", 800, 800) else {
+            return;
         };
         self.window = Some(window.clone());
         if let Err(e) = self.init_gpu(Some(window.as_ref())) {
@@ -303,12 +297,12 @@ impl ApplicationHandler for App {
         if let Err(e) = self.render_frame() {
             tracing::error!("First frame error: {e}");
         }
-        common::reveal_window(&window);
+        reveal_window(&window);
         window.request_redraw();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        common::exit_if_timed_out(event_loop, self.start_time);
+        exit_if_timed_out(event_loop, self.start_time);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -339,14 +333,9 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_tracing();
 
-    if common::capture_requested() {
+    if capture_requested() {
         let mut app = App::new()?;
         app.init_gpu(None)?;
         while !app.capture_done() {

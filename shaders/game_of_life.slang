@@ -28,17 +28,17 @@ uint countNeighbors(Scattered<uint> state, int x, int y) {
 void cs_main(Scattered<uint> CURRENT_STATE, Scattered<uint> NEXT_STATE,
              ThreadId id) {
     if (id.x >= GRID_WIDTH || id.y >= GRID_HEIGHT) return;
-    
+
     uint idx = id.y * GRID_WIDTH + id.x;
     uint cell = CURRENT_STATE[idx];
     uint neighbors = countNeighbors(CURRENT_STATE, int(id.x), int(id.y));
-    
+
     uint newState = 0;
     if (cell == 1) {
         newState = (neighbors == 2 || neighbors == 3) ? 1 : 0;
     } else {
         newState = (neighbors == 3) ? 1 : 0;
     }
-    
+
     NEXT_STATE[idx] = newState;
 }

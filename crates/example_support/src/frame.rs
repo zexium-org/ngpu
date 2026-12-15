@@ -1,13 +1,6 @@
-//! Shared helpers for interactive examples (run limits, perf reporting, book captures).
-//!
-//! Set `NGPU_EXAMPLE_CAPTURE` to a raw-RGBA output path to render headlessly
-//! into pixels that `scripts/record_example_captures.sh` stitches with ffmpeg.
-//! Optional: `NGPU_EXAMPLE_CAPTURE_FRAMES` (default 75), `NGPU_EXAMPLE_CAPTURE_FPS`
-//! (default 15), `NGPU_EXAMPLE_CAPTURE_WIDTH` / `HEIGHT` (default 640×480).
-//!
-//! [`Output`] renders into an offscreen target, then copies it to the swapchain
-//! or, in capture mode, reads it back through a [`ReadbackRing`].
+//! Frame destination: window swapchain or capture dump.
 
+use crate::recording::CaptureDump;
 use anyhow::ensure;
 use ngpu::api::{
     CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex, Surface, Texture,
@@ -15,205 +8,7 @@ use ngpu::api::{
 };
 use ngpu::readback::ReadbackRing;
 use ngpu::{DepthFormat, SurfaceConfig, TextureFlags, TextureFormat, TextureKind};
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use winit::event_loop::ActiveEventLoop;
-use winit::window::{Window, WindowAttributes};
-
-/// Window attributes for examples that reveal only after the first frame is ready.
-#[expect(dead_code)]
-pub fn hidden_window(title: impl Into<String>, width: u32, height: u32) -> WindowAttributes {
-    Window::default_attributes()
-        .with_title(title.into())
-        .with_inner_size(winit::dpi::LogicalSize::new(width, height))
-        .with_visible(false)
-}
-
-/// Show a window after GPU init and an initial present path have completed.
-pub fn reveal_window(window: &Window) {
-    window.set_visible(true);
-}
-
-/// Rolling frame timestamps for windowed FPS (e.g. last 5s at exit).
-#[expect(dead_code)]
-pub struct FpsWindow {
-    window: Duration,
-    frames: Vec<Instant>,
-}
-
-#[expect(dead_code)]
-impl FpsWindow {
-    pub fn new(window_secs: f64) -> Self {
-        Self {
-            window: Duration::from_secs_f64(window_secs),
-            frames: Vec::new(),
-        }
-    }
-
-    pub fn record(&mut self, now: Instant) {
-        self.prune(now);
-        self.frames.push(now);
-    }
-
-    fn prune(&mut self, now: Instant) {
-        let cutoff = now.checked_sub(self.window).unwrap_or(now);
-        let keep_from = self.frames.partition_point(|t| *t < cutoff);
-        if keep_from > 0 {
-            self.frames.drain(..keep_from);
-        }
-    }
-
-    /// Returns `(frames_in_window, window_span_secs, fps)` for the trailing window.
-    pub fn stats(&mut self, now: Instant) -> Option<(u64, f64, f64)> {
-        self.prune(now);
-        let n = self.frames.len();
-        if n == 0 {
-            return None;
-        }
-        let span = now.duration_since(self.frames[0]).as_secs_f64();
-        if span <= 0.0 {
-            return None;
-        }
-        Some((n as u64, span, n as f64 / span))
-    }
-}
-
-/// True when this process should dump frames instead of opening a window.
-pub fn capture_requested() -> bool {
-    match std::env::var("NGPU_EXAMPLE_CAPTURE") {
-        Ok(path) => !path.is_empty(),
-        Err(_) => false,
-    }
-}
-
-fn env_u32(key: &str, default: u32) -> u32 {
-    std::env::var(key)
-        .ok()
-        .and_then(|raw| raw.parse().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(default)
-}
-
-fn env_f32(key: &str, default: f32) -> f32 {
-    std::env::var(key)
-        .ok()
-        .and_then(|raw| raw.parse().ok())
-        .filter(|n| *n > 0.0)
-        .unwrap_or(default)
-}
-
-/// Packed-RGBA dump for mdBook clips (`NGPU_EXAMPLE_CAPTURE`). Not a Ngpu type.
-pub struct CaptureDump {
-    path: PathBuf,
-    writer: Option<BufWriter<File>>,
-    last: Option<Vec<u8>>,
-    fps: f32,
-    frames: u32,
-    written: u32,
-    width: u32,
-    height: u32,
-}
-
-#[expect(dead_code)]
-impl CaptureDump {
-    fn capture_size() -> (u32, u32, u32, f32) {
-        (
-            env_u32("NGPU_EXAMPLE_CAPTURE_WIDTH", 640),
-            env_u32("NGPU_EXAMPLE_CAPTURE_HEIGHT", 480),
-            env_u32("NGPU_EXAMPLE_CAPTURE_FRAMES", 75),
-            env_f32("NGPU_EXAMPLE_CAPTURE_FPS", 15.0),
-        )
-    }
-
-    /// File dump from `NGPU_EXAMPLE_CAPTURE`.
-    pub fn from_env() -> anyhow::Result<Self> {
-        let path = std::env::var("NGPU_EXAMPLE_CAPTURE").expect("NGPU_EXAMPLE_CAPTURE");
-        let path = PathBuf::from(path);
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let (width, height, frames, fps) = Self::capture_size();
-        let file = File::create(&path)?;
-        Ok(Self {
-            path,
-            writer: Some(BufWriter::new(file)),
-            last: None,
-            fps,
-            frames,
-            written: 0,
-            width,
-            height,
-        })
-    }
-
-    pub const fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub const fn height(&self) -> u32 {
-        self.height
-    }
-
-    pub const fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    pub const fn format() -> TextureFormat {
-        TextureFormat::Rgba8Unorm
-    }
-
-    /// Virtual clock `written / fps` so clips are deterministic.
-    pub fn time(&self) -> f32 {
-        self.written as f32 / self.fps
-    }
-
-    pub fn dt(&self) -> f32 {
-        1.0 / self.fps
-    }
-
-    pub const fn finished(&self) -> bool {
-        self.written >= self.frames
-    }
-
-    pub fn write_rgba(&mut self, pixels: &[u8]) -> anyhow::Result<()> {
-        let expected = (self.width as usize)
-            .saturating_mul(self.height as usize)
-            .saturating_mul(4);
-        anyhow::ensure!(
-            pixels.len() == expected,
-            "capture frame is {} bytes, expected {expected} ({}x{} rgba)",
-            pixels.len(),
-            self.width,
-            self.height
-        );
-        if let Some(file) = &mut self.writer {
-            file.write_all(pixels)?;
-        }
-        self.last = Some(pixels.to_vec());
-        self.written += 1;
-        if let Some(file) = &mut self.writer
-            && self.written >= self.frames
-        {
-            file.flush()?;
-            println!(
-                "NGPU_CAPTURE: wrote {} frames ({}x{} rgba) to {}",
-                self.written,
-                self.width,
-                self.height,
-                self.path.display()
-            );
-        }
-        Ok(())
-    }
-
-    pub const fn take_rgba(&mut self) -> Option<Vec<u8>> {
-        self.last.take()
-    }
-}
+use winit::window::Window;
 
 struct Capture {
     dump: CaptureDump,
@@ -256,6 +51,10 @@ impl Output {
     }
 
     /// Recreate the offscreen target with a depth attachment; kept across [`Self::resize`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the render target cannot be created.
     pub fn with_depth(mut self, device: &Device, depth: DepthFormat) -> anyhow::Result<Self> {
         self.depth = Some(depth);
         self.target = Self::target_for(device, self.target.format(), self.size(), self.depth)?;
@@ -263,6 +62,10 @@ impl Output {
     }
 
     /// Window output; `queue` must be the queue that submits its frames.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the surface or render target cannot be created.
     pub fn window(device: &Device, queue: &Queue, window: &Window) -> anyhow::Result<Self> {
         let surface = Surface::new(device, queue, window, &SurfaceConfig::default())?;
         let target = Self::target_for(device, surface.format()?, surface.size()?, None)?;
@@ -274,6 +77,10 @@ impl Output {
     }
 
     /// Capture output configured by `NGPU_EXAMPLE_CAPTURE*`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the dump file, capture texture, readback ring or render target cannot be created.
     pub fn capture(device: &Device, queue: &Queue) -> anyhow::Result<Self> {
         let dump = CaptureDump::from_env()?;
         let (width, height) = dump.size();
@@ -301,19 +108,23 @@ impl Output {
         })
     }
 
+    #[must_use]
     pub const fn target(&self) -> &RenderTarget {
         &self.target
     }
 
+    #[must_use]
     pub fn format(&self) -> TextureFormat {
         self.target.format()
     }
 
+    #[must_use]
     pub const fn is_capture(&self) -> bool {
         matches!(self.sink, Sink::Capture(_))
     }
 
     /// Virtual frame time in capture mode.
+    #[must_use]
     pub fn capture_dt(&self) -> Option<f32> {
         match &self.sink {
             Sink::Capture(capture) => Some(capture.dump.dt()),
@@ -322,6 +133,7 @@ impl Output {
     }
 
     /// Virtual elapsed time in capture mode.
+    #[must_use]
     pub fn capture_time(&self) -> Option<f32> {
         match &self.sink {
             Sink::Capture(capture) => Some(capture.dump.time()),
@@ -329,6 +141,7 @@ impl Output {
         }
     }
 
+    #[must_use]
     pub fn finished(&self) -> bool {
         match &self.sink {
             Sink::Capture(capture) => capture.dump.finished(),
@@ -337,6 +150,10 @@ impl Output {
     }
 
     /// Surface size in window mode; no-op in capture mode.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the surface or render target cannot be resized.
     pub fn resize(&mut self, device: &Device, width: u32, height: u32) -> anyhow::Result<()> {
         if let Sink::Window(surface) = &self.sink {
             surface.resize(width, height)?;
@@ -345,17 +162,26 @@ impl Output {
         Ok(())
     }
 
+    #[must_use]
     pub fn size(&self) -> (u32, u32) {
         (self.target.width(), self.target.height())
     }
 
     /// Append the render-target copy to `encoder`, submit, and present or dump the frame.
     /// Returns the frame's submission.
+    ///
+    /// # Errors
+    ///
+    /// Fails when recording, submission, presentation or the capture write fails.
     pub fn present(&mut self, queue: &Queue, encoder: CommandEncoder) -> anyhow::Result<SubmissionIndex> {
         self.submit(queue, encoder, &Source::Target)
     }
 
     /// Like [`Self::present`], copying `source` (output size and format) instead of the target.
+    ///
+    /// # Errors
+    ///
+    /// Fails when recording, submission, presentation or the capture write fails.
     pub fn present_texture(
         &mut self,
         queue: &Queue,
@@ -414,26 +240,5 @@ impl Output {
             }
         };
         Ok(submitted)
-    }
-}
-/// Run limit in seconds from `NGPU_EXAMPLE_TIMEOUT` or `EXAMPLE_TIMEOUT`.
-pub fn run_limit_secs() -> Option<f64> {
-    for key in ["NGPU_EXAMPLE_TIMEOUT", "EXAMPLE_TIMEOUT"] {
-        if let Ok(raw) = std::env::var(key)
-            && let Ok(secs) = raw.parse::<f64>()
-            && secs > 0.0
-        {
-            return Some(secs);
-        }
-    }
-    None
-}
-
-/// Exit the event loop once the run limit elapses so `Drop` can print `NGPU_PERF`.
-pub fn exit_if_timed_out(event_loop: &ActiveEventLoop, start: Instant) {
-    if let Some(limit) = run_limit_secs()
-        && start.elapsed() >= Duration::from_secs_f64(limit)
-    {
-        event_loop.exit();
     }
 }

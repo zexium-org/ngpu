@@ -62,11 +62,11 @@ public float2 quad_position_rotated(uint vertex_id, float2 center, float size, f
 /// Get billboard vertex position in world space
 /// The quad always faces the camera.
 /// cam_right and cam_up should be normalized camera basis vectors.
-public float3 billboard_position(uint vertex_id, float3 center, float2 size, 
+public float3 billboard_position(uint vertex_id, float3 center, float2 size,
                                   float3 cam_right, float3 cam_up) {
     float2 local = QUAD_VERTS[vertex_id % 6];
-    return center 
-         + cam_right * local.x * size.x 
+    return center
+         + cam_right * local.x * size.x
          + cam_up * local.y * size.y;
 }
 

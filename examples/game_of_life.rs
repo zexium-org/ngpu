@@ -16,6 +16,9 @@ use ngpu::{
     BufferFlags, BufferKind, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
     VertexBufferLayout,
 };
+use ngpu_example_support::{
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+};
 use std::sync::Arc;
 use winit::{
     application::ApplicationHandler,
@@ -24,8 +27,6 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-mod common;
-use common::Output;
 
 const GRID_WIDTH: u32 = 128;
 const GRID_HEIGHT: u32 = 128;
@@ -49,64 +50,70 @@ const fn write_to_read(buffer: &Buffer, stage: Stage) -> ResourceBarrier<'_> {
     }
 }
 
+/// Gosper glider gun cells relative to `GUN_OFFSET`.
+const GUN: [(u32, u32); 36] = [
+    (1, 5),
+    (1, 6),
+    (2, 5),
+    (2, 6),
+    (11, 5),
+    (11, 6),
+    (11, 7),
+    (12, 4),
+    (12, 8),
+    (13, 3),
+    (13, 9),
+    (14, 3),
+    (14, 9),
+    (15, 6),
+    (16, 4),
+    (16, 8),
+    (17, 5),
+    (17, 6),
+    (17, 7),
+    (18, 6),
+    (21, 3),
+    (21, 4),
+    (21, 5),
+    (22, 3),
+    (22, 4),
+    (22, 5),
+    (23, 2),
+    (23, 6),
+    (25, 1),
+    (25, 2),
+    (25, 6),
+    (25, 7),
+    (35, 3),
+    (35, 4),
+    (36, 3),
+    (36, 4),
+];
+const GUN_OFFSET: u32 = 10;
+
+/// Marks `(x, y)` alive; cells outside the grid are ignored.
+fn set_alive(cells: &mut [u32], x: u32, y: u32) {
+    if x >= GRID_WIDTH || y >= GRID_HEIGHT {
+        return;
+    }
+    if let Some(cell) = cells.get_mut((y * GRID_WIDTH + x) as usize) {
+        *cell = 1;
+    }
+}
+
 fn create_initial_state() -> Vec<u32> {
     let mut cells = vec![0u32; CELL_COUNT as usize];
 
-    let gun = [
-        (1, 5),
-        (1, 6),
-        (2, 5),
-        (2, 6),
-        (11, 5),
-        (11, 6),
-        (11, 7),
-        (12, 4),
-        (12, 8),
-        (13, 3),
-        (13, 9),
-        (14, 3),
-        (14, 9),
-        (15, 6),
-        (16, 4),
-        (16, 8),
-        (17, 5),
-        (17, 6),
-        (17, 7),
-        (18, 6),
-        (21, 3),
-        (21, 4),
-        (21, 5),
-        (22, 3),
-        (22, 4),
-        (22, 5),
-        (23, 2),
-        (23, 6),
-        (25, 1),
-        (25, 2),
-        (25, 6),
-        (25, 7),
-        (35, 3),
-        (35, 4),
-        (36, 3),
-        (36, 4),
-    ];
-
-    let offset_x = 10;
-    let offset_y = 10;
-    for (x, y) in &gun {
-        let px = (x + offset_x) as u32;
-        let py = (y + offset_y) as u32;
-        if px < GRID_WIDTH && py < GRID_HEIGHT {
-            cells[(py * GRID_WIDTH + px) as usize] = 1;
-        }
+    for (x, y) in GUN {
+        set_alive(&mut cells, x + GUN_OFFSET, y + GUN_OFFSET);
     }
 
     let mut rng = 42u64;
     for y in 60..100 {
         for x in 60..100 {
-            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             if (rng >> 32).is_multiple_of(4) {
-                cells[(y * GRID_WIDTH + x) as usize] = 1;
+                set_alive(&mut cells, x, y);
             }
         }
     }
@@ -115,14 +122,9 @@ fn create_initial_state() -> Vec<u32> {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_tracing();
 
-    if common::capture_requested() {
+    if capture_requested() {
         let mut state = RenderState::new(None)?;
         while !state.capture_done() {
             state.render()?;
@@ -151,8 +153,8 @@ struct RenderState {
     output: Output,
     compute_pipeline: ComputePipeline,
     render_pipeline: RenderPipeline,
-    cells: [Buffer; 2],
-    read_index: usize,
+    read_cells: Buffer,
+    write_cells: Buffer,
     frame_count: u32,
     last_update: std::time::Instant,
     start_time: std::time::Instant,
@@ -196,7 +198,8 @@ impl RenderState {
                 flags: BufferFlags::empty(),
             })
         };
-        let cells = [create_cells()?, create_cells()?];
+        let read_cells = create_cells()?;
+        let write_cells = create_cells()?;
 
         let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
             label: Some("game_of_life"),
@@ -222,8 +225,8 @@ impl RenderState {
             output,
             compute_pipeline,
             render_pipeline,
-            cells,
-            read_index: 0,
+            read_cells,
+            write_cells,
             frame_count: 0,
             last_update: std::time::Instant::now(),
             start_time: std::time::Instant::now(),
@@ -231,7 +234,7 @@ impl RenderState {
     }
 
     fn step(&mut self) -> Result<()> {
-        let (read, write) = (&self.cells[self.read_index], &self.cells[1 - self.read_index]);
+        let (read, write) = (&self.read_cells, &self.write_cells);
         let mut encoder = self.device.create_command_encoder(Some("game_of_life"));
         encoder.barrier(&[
             write_to_read(read, Stage::Compute),
@@ -266,7 +269,7 @@ impl RenderState {
             pass.draw(0..3, 0..1);
         }
         self.output.present(&self.queue, encoder)?;
-        self.read_index = 1 - self.read_index;
+        std::mem::swap(&mut self.read_cells, &mut self.write_cells);
         Ok(())
     }
 
@@ -290,34 +293,23 @@ impl RenderState {
 
 impl Drop for RenderState {
     fn drop(&mut self) {
-        let elapsed = self.start_time.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
-            f64::from(self.frame_count) / elapsed
-        } else {
-            0.0
-        };
-        println!(
-            "NGPU_PERF: frames={} elapsed={elapsed:.2}s avg_fps={fps:.1}",
-            self.frame_count
-        );
+        report_average_fps(self.frame_count, self.start_time);
     }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
-            let window = Arc::new(
-                event_loop
-                    .create_window(common::hidden_window("Game of Life", 800, 800))
-                    .expect("Failed to create window"),
-            );
+            let Some(window) = create_hidden_window(event_loop, "Game of Life", 800, 800) else {
+                return;
+            };
 
             match RenderState::new(Some(window.clone())) {
                 Ok(mut state) => {
                     if let Err(e) = state.render() {
                         tracing::error!("First frame error: {e}");
                     }
-                    common::reveal_window(&window);
+                    reveal_window(&window);
                     self.state = Some(state);
                     window.request_redraw();
                 }
@@ -331,7 +323,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(state) = &self.state {
-            common::exit_if_timed_out(event_loop, state.start_time);
+            exit_if_timed_out(event_loop, state.start_time);
         }
     }
 

@@ -1,4 +1,2 @@
 
 implementing ngpu_std;
-
-

@@ -33,19 +33,19 @@ VSOutput vs_main(VertexId vertexID) {
 float4 fs_main(Scattered<uint> CELLS, VSOutput input) : SV_Target {
     float2 uv = input.uv;
     uv.y = 1.0 - uv.y;
-    
+
     int x = int(uv.x * GRID_WIDTH);
     int y = int(uv.y * GRID_HEIGHT);
-    
+
     x = clamp(x, 0, int(GRID_WIDTH) - 1);
     y = clamp(y, 0, int(GRID_HEIGHT) - 1);
-    
+
     uint idx = y * GRID_WIDTH + x;
     uint cell = CELLS[idx];
 
     float2 cellUV = frac(float2(uv.x * GRID_WIDTH, uv.y * GRID_HEIGHT));
     float gridLine = (cellUV.x < 0.05 || cellUV.y < 0.05) ? 0.15 : 0.0;
-    
+
     if (cell == 1) {
         float3 alive = float3(0.2, 0.9, 0.3);
         return float4(alive + gridLine, 1.0);

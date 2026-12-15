@@ -15,6 +15,9 @@ use ngpu::{
     BufferFlags, BufferKind, Color, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
     VertexBufferLayout,
 };
+use ngpu_example_support::{
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+};
 use std::sync::Arc;
 use winit::{
     application::ApplicationHandler,
@@ -23,10 +26,8 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-mod common;
-use common::Output;
 
-const NUM_PARTICLES: u32 = 1024;
+const NUM_PARTICLES: u16 = 1024;
 
 ngpu::gpu_struct! {
     struct Particle {
@@ -54,12 +55,12 @@ const fn usage(access: Access, stage: Stage) -> Usage {
 fn initial_particles() -> Vec<Particle> {
     (0..NUM_PARTICLES)
         .map(|i| {
-            let t = i as f32 / NUM_PARTICLES as f32;
+            let t = f32::from(i) / f32::from(NUM_PARTICLES);
             let angle = t * std::f32::consts::TAU * 5.0;
             let radius = t.mul_add(0.6, 0.1);
 
-            let noise_x = ((i * 17) % 100) as f32 / 100.0 - 0.5;
-            let noise_y = ((i * 31) % 100) as f32 / 100.0 - 0.5;
+            let noise_x = f32::from((i * 17) % 100) / 100.0 - 0.5;
+            let noise_y = f32::from((i * 31) % 100) / 100.0 - 0.5;
 
             Particle {
                 position: [
@@ -76,14 +77,9 @@ fn initial_particles() -> Vec<Particle> {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_tracing();
 
-    if common::capture_requested() {
+    if capture_requested() {
         let mut state = RenderState::new(None)?;
         while !state.capture_done() {
             state.render()?;
@@ -225,7 +221,7 @@ impl RenderState {
                 ],
                 &[],
             );
-            pass.dispatch_workgroups(NUM_PARTICLES.div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(u32::from(NUM_PARTICLES).div_ceil(64), 1, 1);
         }
         encoder.barrier(&[ResourceBarrier::Buffer {
             buffer: particles,
@@ -246,7 +242,7 @@ impl RenderState {
             });
             pass.set_pipeline(&self.render_pipeline);
             pass.set_bindings(&[binding(particles, ResourceAccess::Read)?], &[]);
-            pass.draw(0..6, 0..NUM_PARTICLES);
+            pass.draw(0..6, 0..u32::from(NUM_PARTICLES));
         }
         Ok(encoder)
     }
@@ -274,34 +270,23 @@ impl RenderState {
 
 impl Drop for RenderState {
     fn drop(&mut self) {
-        let elapsed = self.start_time.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
-            f64::from(self.frame_count) / elapsed
-        } else {
-            0.0
-        };
-        println!(
-            "NGPU_PERF: frames={} elapsed={elapsed:.2}s avg_fps={fps:.1}",
-            self.frame_count
-        );
+        report_average_fps(self.frame_count, self.start_time);
     }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
-            let window = Arc::new(
-                event_loop
-                    .create_window(common::hidden_window("Ngpu - Compute Particles", 800, 600))
-                    .expect("Failed to create window"),
-            );
+            let Some(window) = create_hidden_window(event_loop, "Ngpu - Compute Particles", 800, 600) else {
+                return;
+            };
 
             match RenderState::new(Some(window.clone())) {
                 Ok(mut state) => {
                     if let Err(e) = state.render() {
                         tracing::error!("First frame error: {e}");
                     }
-                    common::reveal_window(&window);
+                    reveal_window(&window);
                     self.state = Some(state);
                     window.request_redraw();
                 }
@@ -315,7 +300,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(state) = &self.state {
-            common::exit_if_timed_out(event_loop, state.start_time);
+            exit_if_timed_out(event_loop, state.start_time);
         }
     }
 

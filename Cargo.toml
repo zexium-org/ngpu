@@ -1,5 +1,5 @@
 [workspace]
-members = ["."]
+members = [".", "crates/example_support"]
 resolver = "2"
 
 [package]
@@ -14,11 +14,11 @@ readme = "README.md"
 keywords = ["gpu", "graphics", "vulkan", "rendering"]
 categories = ["graphics", "rendering"]
 autoexamples = false
-exclude = [".github/", "AGENTS.md"]
+exclude = [".github/", "AGENTS.md", "crates/"]
 
 [dependencies]
 ash = { version = "0.38", optional = true }
-libloading = "0.8"
+libloading = "0.9"
 anyhow = "1.0"
 thiserror = "2.0.18"
 
@@ -67,6 +67,7 @@ block = { version = "0.1", optional = true }
 cocoa = { version = "0.27", optional = true }
 
 [dev-dependencies]
+ngpu-example-support = { path = "crates/example_support" }
 tempfile = "3"
 winit = "0.30"
 

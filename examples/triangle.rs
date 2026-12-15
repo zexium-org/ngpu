@@ -2,7 +2,7 @@
 //!
 //! Demonstrates an offscreen render pass copied to the window (or capture) output.
 //!
-//! Run with: cargo run --example triangle --features examples
+//! Run with: `cargo run --example triangle --features examples`
 
 use ngpu::api::{
     Buffer, BufferInitDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
@@ -10,6 +10,10 @@ use ngpu::api::{
 use ngpu::{
     BufferFlags, BufferKind, Color, Instance, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, TargetLoad,
     Vertex2D, shader::builtins,
+};
+use ngpu_example_support::{
+    FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, reveal_window,
+    run_limit_secs,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,8 +24,6 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-mod common;
-use common::{FpsWindow, Output};
 
 const BACKGROUND: Color = Color {
     r: 0.1,
@@ -67,7 +69,7 @@ impl App {
 
     /// Soak duration before auto-exit (`NGPU_EXAMPLE_TIMEOUT` / `EXAMPLE_TIMEOUT` override).
     fn soak_secs() -> f64 {
-        common::run_limit_secs().unwrap_or(60.0)
+        run_limit_secs().unwrap_or(60.0)
     }
 
     fn init_gpu(&mut self, window: Option<&Window>) -> anyhow::Result<()> {
@@ -127,7 +129,9 @@ impl App {
             }
         }
 
-        let gpu = self.gpu.as_mut().expect("gpu initialised");
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Ok(());
+        };
         let mut encoder = gpu.device.create_command_encoder(Some("triangle"));
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDesc {
@@ -170,13 +174,15 @@ impl Drop for App {
         let Some(perf_start) = self.perf_start else {
             return;
         };
-        let now = Instant::now();
+        let stats = self.fps_window.stats(Instant::now()).unwrap_or_default();
         let elapsed = perf_start.elapsed().as_secs_f64();
-        let (window_frames, window_secs, fps) = self.fps_window.stats(now).unwrap_or((0, 0.0, 0.0));
         println!(
-            "NGPU_PERF: frames={} elapsed={elapsed:.2}s last_{:.0}s_fps={fps:.1} (window_frames={window_frames} window_secs={window_secs:.2} present=Auto soak={:.0}s)",
+            "NGPU_PERF: frames={} elapsed={elapsed:.2}s last_{:.0}s_fps={:.1} (window_frames={} window_secs={:.2} present=Auto soak={:.0}s)",
             self.frame_count,
             Self::fps_window_secs(),
+            stats.fps,
+            stats.frames,
+            stats.span_secs,
             Self::soak_secs()
         );
     }
@@ -184,24 +190,27 @@ impl Drop for App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_none() {
-            let window = Arc::new(
-                event_loop
-                    .create_window(common::hidden_window("Ngpu - Animated Triangle", 800, 600))
-                    .unwrap(),
-            );
-            self.window = Some(window.clone());
-            self.init_gpu(Some(window.as_ref())).unwrap();
-            if let Err(e) = self.render_frame() {
-                tracing::error!("First frame error: {e}");
-            }
-            common::reveal_window(&window);
-            window.request_redraw();
+        if self.window.is_some() {
+            return;
         }
+        let Some(window) = create_hidden_window(event_loop, "Ngpu - Animated Triangle", 800, 600) else {
+            return;
+        };
+        self.window = Some(window.clone());
+        if let Err(e) = self.init_gpu(Some(window.as_ref())) {
+            tracing::error!("GPU init failed: {e}");
+            event_loop.exit();
+            return;
+        }
+        if let Err(e) = self.render_frame() {
+            tracing::error!("First frame error: {e}");
+        }
+        reveal_window(&window);
+        window.request_redraw();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        common::exit_if_timed_out(event_loop, self.perf_start.unwrap_or_else(Instant::now));
+        exit_if_timed_out(event_loop, self.perf_start.unwrap_or_else(Instant::now));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -214,9 +223,11 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.render_frame() {
-                    tracing::error!("Render error: {}", e);
+                    tracing::error!("Render error: {e}");
                 }
-                self.window.as_ref().unwrap().request_redraw();
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
             WindowEvent::Resized(new_size) => {
                 self.handle_resize(new_size);
@@ -230,14 +241,9 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_tracing();
 
-    if common::capture_requested() {
+    if capture_requested() {
         let mut app = App::new()?;
         app.init_gpu(None)?;
         while !app.capture_done() {

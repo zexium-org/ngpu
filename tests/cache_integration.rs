@@ -40,9 +40,9 @@ fn vk_pipeline_cache_file_written_on_drop() {
     let expected = cache_root.join("ngpu").join(format!("pipeline_cache_{adapter_id}.bin"));
 
     let shader = ShaderModule::from_slang(&device, CACHE_TEST_COMPUTE).expect("compile CACHE_TEST_COMPUTE");
-    let _pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
+    let pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
 
-    drop(_pipeline);
+    drop(pipeline);
     drop(shader);
     drop(device);
 
@@ -58,8 +58,8 @@ fn vk_pipeline_cache_survives_reload() {
         return;
     };
     let shader = ShaderModule::from_slang(&device, CACHE_TEST_COMPUTE).expect("compile CACHE_TEST_COMPUTE");
-    let _pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
-    drop(_pipeline);
+    let pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
+    drop(pipeline);
     drop(shader);
     drop(device);
 
@@ -86,22 +86,20 @@ fn shader_cache_survives_runtime_reload() {
     };
     let path = cache_root.join("ngpu").join("shader_cache.bin.zst");
 
-    let instance = match Instance::new() {
-        Ok(i) => i,
-        Err(_) => return,
+    let Ok(instance) = Instance::new() else {
+        return;
     };
-    let device = match instance
+    let Ok(device) = instance
         .request_adapter(&RequestAdapterOptions::default())
         .and_then(|a| a.request_runtime(&RuntimeDescriptor::default()))
-    {
-        Ok(d) => d,
-        Err(_) => return,
+    else {
+        return;
     };
 
     let shader = ShaderModule::from_slang(&device, CACHE_TEST_COMPUTE).expect("compile CACHE_TEST_COMPUTE");
-    let _pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
+    let pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
 
-    drop(_pipeline);
+    drop(pipeline);
     drop(shader);
     drop(device);
 

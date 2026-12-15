@@ -21,16 +21,16 @@ public FullscreenVarying vs_fullscreen(FullscreenVertex input) {
 
 public FullscreenVarying vs_fullscreen_triangle(uint vertex_id) {
     FullscreenVarying output;
-    
+
     float2 uv = float2(
         float((vertex_id << 1u) & 2u),
         float(vertex_id & 2u)
     );
-    
+
     output.position = float4(uv * 2.0 - 1.0, 0.0, 1.0);
-    
+
     output.uv = uv;
-    
+
     return output;
 }
 

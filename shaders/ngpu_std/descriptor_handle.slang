@@ -28,33 +28,33 @@ __DynamicResource<__DynamicResourceKind.General> g_NgpuAccelHeap[];
 export T getDescriptorFromHandle<T>(DescriptorHandle<T> handle) where T : IOpaqueDescriptor
 {
     let idx = ((uint2)handle).x;
-    
+
     switch (T.kind)
     {
     case DescriptorKind.Sampler:
         return g_NgpuSamplerHeap[idx].asOpaqueDescriptor<T>();
-        
+
     case DescriptorKind.CombinedTextureSampler:
         return g_NgpuTextureHeap[idx].asOpaqueDescriptor<T>();
-        
+
     case DescriptorKind.Texture:
         if (T.descriptorAccess == DescriptorAccess.Read)
             return g_NgpuTextureHeap[idx].asOpaqueDescriptor<T>();
         else
             return g_NgpuStorageImageHeap[idx].asOpaqueDescriptor<T>();
-            
+
     case DescriptorKind.ConstantBuffer:
         return g_NgpuUniformHeap[idx].asOpaqueDescriptor<T>();
-        
+
     case DescriptorKind.StorageBuffer:
         return g_NgpuStorageHeap[idx].asOpaqueDescriptor<T>();
-        
+
     case DescriptorKind.UniformTexelBuffer:
         return g_NgpuStorageHeap[idx].asOpaqueDescriptor<T>();
-        
+
     case DescriptorKind.StorageTexelBuffer:
         return g_NgpuStorageHeap[idx].asOpaqueDescriptor<T>();
-        
+
     default:
         return g_NgpuStorageHeap[idx].asOpaqueDescriptor<T>();
     }

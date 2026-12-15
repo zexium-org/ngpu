@@ -21,4 +21,3 @@ struct NgpuBindlessResources {
 ParameterBlock<NgpuBindlessResources> gNgpu;
 
 #endif
-
