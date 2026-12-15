@@ -1,6 +1,6 @@
 //! Host-side upload staging shared by the compute-only and graph submit paths.
 
-use super::*;
+use super::{Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope, reap_signaled_fences, vk};
 
 /// Staging results consumed while recording: belt slices for `DEVICE_LOCAL` buffer writes and
 /// scratch images for texture uploads. Indices are consumed in command order.

@@ -60,80 +60,106 @@ fn set_dll_directory_for_slang_dependencies(lib_path: &std::path::Path) -> std::
     Ok(())
 }
 
-/// Function pointers exported by the Slang shared library.
-///
-/// Each pointer stays valid only while the [`Library`] it was resolved from remains loaded.
-/// [`SlangLibrary`] owns that library next to this table and exposes the table only by reference.
-pub struct SlangSymbols {
+/// Declares [`SlangSymbols`] and its loader from one table that pairs each field with the
+/// exported symbol it resolves.
+macro_rules! slang_symbols {
+    ($($field:ident: $ty:ty = $symbol:literal,)+) => {
+        /// Function pointers exported by the Slang shared library.
+        ///
+        /// Each pointer stays valid only while the [`Library`] it was resolved from remains loaded.
+        /// [`SlangLibrary`] owns that library next to this table and exposes the table only by reference.
+        pub struct SlangSymbols {
+            $(pub $field: $ty,)+
+        }
+
+        impl SlangSymbols {
+            /// Resolves every Slang entry point from `library`.
+            ///
+            /// # Safety
+            /// `library` must be the Slang shared library, exporting each symbol with the C ABI signature
+            /// declared by the matching field type, and must outlive every use of the returned pointers.
+            unsafe fn load(library: &Library) -> Result<Self> {
+                // SAFETY: field types are the `extern "C"` signatures of the symbols named beside them.
+                unsafe {
+                    Ok(Self {
+                        $($field: load_symbol(library, concat!($symbol, "\0").as_bytes())?,)+
+                    })
+                }
+            }
+        }
+    };
+}
+
+slang_symbols! {
     // Core session management (deprecated C API)
-    pub create_session: FnSpCreateSession,
-    pub destroy_session: FnSpDestroySession,
+    create_session: FnSpCreateSession = "spCreateSession",
+    destroy_session: FnSpDestroySession = "spDestroySession",
     // New COM-style API for session-level preprocessor macros
-    pub create_global_session: FnSlangCreateGlobalSession2,
+    create_global_session: FnSlangCreateGlobalSession2 = "slang_createGlobalSession2",
     // Compile request management
-    pub create_compile_request: FnSpCreateCompileRequest,
-    pub destroy_compile_request: FnSpDestroyCompileRequest,
+    create_compile_request: FnSpCreateCompileRequest = "spCreateCompileRequest",
+    destroy_compile_request: FnSpDestroyCompileRequest = "spDestroyCompileRequest",
     // Target configuration
-    pub add_code_gen_target: FnSpAddCodeGenTarget,
-    pub set_target_profile: FnSpSetTargetProfile,
-    pub set_target_flags: FnSpSetTargetFlags,
-    pub set_target_floating_point_mode: FnSpSetTargetFloatingPointMode,
-    pub find_profile: FnSpFindProfile,
+    add_code_gen_target: FnSpAddCodeGenTarget = "spAddCodeGenTarget",
+    set_target_profile: FnSpSetTargetProfile = "spSetTargetProfile",
+    set_target_flags: FnSpSetTargetFlags = "spSetTargetFlags",
+    set_target_floating_point_mode: FnSpSetTargetFloatingPointMode = "spSetTargetFloatingPointMode",
+    find_profile: FnSpFindProfile = "spFindProfile",
     // Source input
-    pub add_translation_unit: FnSpAddTranslationUnit,
-    pub add_translation_unit_source_string: FnSpAddTranslationUnitSourceString,
-    pub add_entry_point: FnSpAddEntryPoint,
-    pub add_search_path: FnSpAddSearchPath,
-    pub add_preprocessor_define: FnSpAddPreprocessorDefine,
+    add_translation_unit: FnSpAddTranslationUnit = "spAddTranslationUnit",
+    add_translation_unit_source_string: FnSpAddTranslationUnitSourceString = "spAddTranslationUnitSourceString",
+    add_entry_point: FnSpAddEntryPoint = "spAddEntryPoint",
+    add_search_path: FnSpAddSearchPath = "spAddSearchPath",
+    add_preprocessor_define: FnSpAddPreprocessorDefine = "spAddPreprocessorDefine",
     // Compilation
-    pub set_optimization_level: FnSpSetOptimizationLevel,
-    pub compile: FnSpCompile,
-    pub get_diagnostic_output: FnSpGetDiagnosticOutput,
+    set_optimization_level: FnSpSetOptimizationLevel = "spSetOptimizationLevel",
+    compile: FnSpCompile = "spCompile",
+    get_diagnostic_output: FnSpGetDiagnosticOutput = "spGetDiagnosticOutput",
     // Output
-    pub get_entry_point_code_blob: FnSpGetEntryPointCodeBlob,
-    pub get_target_code_blob: FnSpGetTargetCodeBlob,
-    pub set_output_container_format: FnSpSetOutputContainerFormat,
-    pub get_container_code: FnSpGetContainerCode,
-    pub process_command_line_arguments: FnSpProcessCommandLineArguments,
+    get_entry_point_code_blob: FnSpGetEntryPointCodeBlob = "spGetEntryPointCodeBlob",
+    get_target_code_blob: FnSpGetTargetCodeBlob = "spGetTargetCodeBlob",
+    set_output_container_format: FnSpSetOutputContainerFormat = "spSetOutputContainerFormat",
+    get_container_code: FnSpGetContainerCode = "spGetContainerCode",
+    process_command_line_arguments: FnSpProcessCommandLineArguments = "spProcessCommandLineArguments",
     // Reflection API
-    pub get_reflection: FnSpGetReflection,
-    pub reflection_find_type_by_name: FnSpReflectionFindTypeByName,
-    pub reflection_get_type_layout: FnSpReflectionGetTypeLayout,
-    pub reflection_get_parameter_count: FnSpReflectionGetParameterCount,
-    pub reflection_get_parameter_by_index: FnSpReflectionGetParameterByIndex,
-    pub reflection_parameter_get_type_layout: FnSpReflectionParameterGetTypeLayout,
-    pub reflection_variable_layout_get_variable: FnSpReflectionVariableLayoutGetVariable,
-    pub reflection_variable_get_name: FnSpReflectionVariableGetName,
-    pub reflection_parameter_get_binding_index: FnSpReflectionParameterGetBindingIndex,
-    pub reflection_parameter_get_binding_space: FnSpReflectionParameterGetBindingSpace,
-    pub reflection_type_layout_get_size: FnSpReflectionTypeLayoutGetSize,
-    pub reflection_type_layout_get_stride: FnSpReflectionTypeLayoutGetStride,
-    pub reflection_type_layout_get_alignment: FnSpReflectionTypeLayoutGetAlignment,
-    pub reflection_type_layout_get_field_count: FnSpReflectionTypeLayoutGetFieldCount,
-    pub reflection_type_layout_get_field_by_index: FnSpReflectionTypeLayoutGetFieldByIndex,
-    pub reflection_type_layout_get_type: FnSpReflectionTypeLayoutGetType,
-    pub reflection_type_get_kind: FnSpReflectionTypeGetKind,
-    pub reflection_type_get_name: FnSpReflectionTypeGetName,
-    pub reflection_type_layout_get_element_type_layout: FnSpReflectionTypeLayoutGetElementTypeLayout,
-    pub reflection_variable_layout_get_type_layout: FnSpReflectionVariableLayoutGetTypeLayout,
-    pub reflection_variable_layout_get_offset: FnSpReflectionVariableLayoutGetOffset,
-    pub reflection_type_layout_get_binding_type: FnSpReflectionTypeLayoutGetBindingType,
-    pub reflection_type_layout_get_category: FnSpReflectionTypeLayoutGetCategory,
-    pub reflection_get_entry_point_count: FnSpReflectionGetEntryPointCount,
-    pub reflection_get_entry_point_by_index: FnSpReflectionGetEntryPointByIndex,
-    pub reflection_entry_point_get_name: FnSpReflectionEntryPointGetName,
-    pub reflection_entry_point_get_parameter_count: FnSpReflectionEntryPointGetParameterCount,
-    pub reflection_entry_point_get_parameter_by_index: FnSpReflectionEntryPointGetParameterByIndex,
-    pub reflection_entry_point_get_result_var_layout: FnSpReflectionEntryPointGetResultVarLayout,
-    pub reflection_entry_point_get_stage: FnSpReflectionEntryPointGetStage,
-    pub reflection_variable_layout_get_semantic_name: FnSpReflectionVariableLayoutGetSemanticName,
-    pub reflection_variable_layout_get_semantic_index: FnSpReflectionVariableLayoutGetSemanticIndex,
-    pub reflection_type_get_element_type: FnSpReflectionTypeGetElementType,
-    pub reflection_type_get_column_count: FnSpReflectionTypeGetColumnCount,
-    pub reflection_type_get_scalar_type: FnSpReflectionTypeGetScalarType,
-    pub reflection_type_get_field_count: FnSpReflectionTypeGetFieldCount,
-    pub reflection_type_get_field_by_index: FnSpReflectionTypeGetFieldByIndex,
-    pub reflection_variable_get_type: FnSpReflectionVariableGetType,
+    get_reflection: FnSpGetReflection = "spGetReflection",
+    reflection_find_type_by_name: FnSpReflectionFindTypeByName = "spReflection_FindTypeByName",
+    reflection_get_type_layout: FnSpReflectionGetTypeLayout = "spReflection_GetTypeLayout",
+    reflection_get_parameter_count: FnSpReflectionGetParameterCount = "spReflection_GetParameterCount",
+    reflection_get_parameter_by_index: FnSpReflectionGetParameterByIndex = "spReflection_GetParameterByIndex",
+    reflection_parameter_get_type_layout: FnSpReflectionParameterGetTypeLayout = "spReflectionVariableLayout_GetTypeLayout",
+    reflection_variable_layout_get_variable: FnSpReflectionVariableLayoutGetVariable = "spReflectionVariableLayout_GetVariable",
+    reflection_variable_get_name: FnSpReflectionVariableGetName = "spReflectionVariable_GetName",
+    reflection_parameter_get_binding_index: FnSpReflectionParameterGetBindingIndex = "spReflectionParameter_GetBindingIndex",
+    reflection_parameter_get_binding_space: FnSpReflectionParameterGetBindingSpace = "spReflectionParameter_GetBindingSpace",
+    reflection_type_layout_get_size: FnSpReflectionTypeLayoutGetSize = "spReflectionTypeLayout_GetSize",
+    reflection_type_layout_get_stride: FnSpReflectionTypeLayoutGetStride = "spReflectionTypeLayout_GetStride",
+    reflection_type_layout_get_alignment: FnSpReflectionTypeLayoutGetAlignment = "spReflectionTypeLayout_getAlignment",
+    reflection_type_layout_get_field_count: FnSpReflectionTypeLayoutGetFieldCount = "spReflectionTypeLayout_GetFieldCount",
+    reflection_type_layout_get_field_by_index: FnSpReflectionTypeLayoutGetFieldByIndex = "spReflectionTypeLayout_GetFieldByIndex",
+    reflection_type_layout_get_type: FnSpReflectionTypeLayoutGetType = "spReflectionTypeLayout_GetType",
+    reflection_type_get_kind: FnSpReflectionTypeGetKind = "spReflectionType_GetKind",
+    reflection_type_get_name: FnSpReflectionTypeGetName = "spReflectionType_GetName",
+    reflection_type_layout_get_element_type_layout: FnSpReflectionTypeLayoutGetElementTypeLayout = "spReflectionTypeLayout_GetElementTypeLayout",
+    reflection_variable_layout_get_type_layout: FnSpReflectionVariableLayoutGetTypeLayout = "spReflectionVariableLayout_GetTypeLayout",
+    reflection_variable_layout_get_offset: FnSpReflectionVariableLayoutGetOffset = "spReflectionVariableLayout_GetOffset",
+    reflection_type_layout_get_binding_type: FnSpReflectionTypeLayoutGetBindingType = "spReflectionTypeLayout_getDescriptorSetDescriptorRangeType",
+    reflection_type_layout_get_category: FnSpReflectionTypeLayoutGetCategory = "spReflectionTypeLayout_GetParameterCategory",
+    reflection_get_entry_point_count: FnSpReflectionGetEntryPointCount = "spReflection_getEntryPointCount",
+    reflection_get_entry_point_by_index: FnSpReflectionGetEntryPointByIndex = "spReflection_getEntryPointByIndex",
+    reflection_entry_point_get_name: FnSpReflectionEntryPointGetName = "spReflectionEntryPoint_getName",
+    reflection_entry_point_get_parameter_count: FnSpReflectionEntryPointGetParameterCount = "spReflectionEntryPoint_getParameterCount",
+    reflection_entry_point_get_parameter_by_index: FnSpReflectionEntryPointGetParameterByIndex = "spReflectionEntryPoint_getParameterByIndex",
+    reflection_entry_point_get_result_var_layout: FnSpReflectionEntryPointGetResultVarLayout = "spReflectionEntryPoint_getResultVarLayout",
+    reflection_entry_point_get_stage: FnSpReflectionEntryPointGetStage = "spReflectionEntryPoint_getStage",
+    reflection_variable_layout_get_semantic_name: FnSpReflectionVariableLayoutGetSemanticName = "spReflectionVariableLayout_GetSemanticName",
+    reflection_variable_layout_get_semantic_index: FnSpReflectionVariableLayoutGetSemanticIndex = "spReflectionVariableLayout_GetSemanticIndex",
+    reflection_type_get_element_type: FnSpReflectionTypeGetElementType = "spReflectionType_GetElementType",
+    reflection_type_get_column_count: FnSpReflectionTypeGetColumnCount = "spReflectionType_GetColumnCount",
+    reflection_type_get_scalar_type: FnSpReflectionTypeGetScalarType = "spReflectionType_GetScalarType",
+    reflection_type_get_field_count: FnSpReflectionTypeGetFieldCount = "spReflectionType_GetFieldCount",
+    reflection_type_get_field_by_index: FnSpReflectionTypeGetFieldByIndex = "spReflectionType_GetFieldByIndex",
+    reflection_variable_get_type: FnSpReflectionVariableGetType = "spReflectionVariable_GetType",
 }
 
 /// Loaded Slang library with function pointers.
@@ -165,127 +191,6 @@ unsafe fn load_symbol<T: Copy>(library: &Library, name: &'static [u8]) -> Result
         )
     })?;
     Ok(*symbol)
-}
-
-impl SlangSymbols {
-    /// Resolves every Slang entry point from `library`.
-    ///
-    /// # Safety
-    /// `library` must be the Slang shared library, exporting each symbol with the C ABI signature
-    /// declared by the matching field type, and must outlive every use of the returned pointers.
-    unsafe fn load(library: &Library) -> Result<Self> {
-        // SAFETY: field types are the `extern "C"` signatures of the symbols named beside them.
-        unsafe {
-            Ok(Self {
-                create_session: load_symbol(library, b"spCreateSession\0")?,
-                destroy_session: load_symbol(library, b"spDestroySession\0")?,
-                create_global_session: load_symbol(library, b"slang_createGlobalSession2\0")?,
-                create_compile_request: load_symbol(library, b"spCreateCompileRequest\0")?,
-                destroy_compile_request: load_symbol(library, b"spDestroyCompileRequest\0")?,
-                add_code_gen_target: load_symbol(library, b"spAddCodeGenTarget\0")?,
-                set_target_profile: load_symbol(library, b"spSetTargetProfile\0")?,
-                set_target_flags: load_symbol(library, b"spSetTargetFlags\0")?,
-                set_target_floating_point_mode: load_symbol(library, b"spSetTargetFloatingPointMode\0")?,
-                find_profile: load_symbol(library, b"spFindProfile\0")?,
-                add_translation_unit: load_symbol(library, b"spAddTranslationUnit\0")?,
-                add_translation_unit_source_string: load_symbol(library, b"spAddTranslationUnitSourceString\0")?,
-                add_entry_point: load_symbol(library, b"spAddEntryPoint\0")?,
-                add_search_path: load_symbol(library, b"spAddSearchPath\0")?,
-                add_preprocessor_define: load_symbol(library, b"spAddPreprocessorDefine\0")?,
-                set_optimization_level: load_symbol(library, b"spSetOptimizationLevel\0")?,
-                compile: load_symbol(library, b"spCompile\0")?,
-                get_diagnostic_output: load_symbol(library, b"spGetDiagnosticOutput\0")?,
-                get_entry_point_code_blob: load_symbol(library, b"spGetEntryPointCodeBlob\0")?,
-                get_target_code_blob: load_symbol(library, b"spGetTargetCodeBlob\0")?,
-                set_output_container_format: load_symbol(library, b"spSetOutputContainerFormat\0")?,
-                get_container_code: load_symbol(library, b"spGetContainerCode\0")?,
-                process_command_line_arguments: load_symbol(library, b"spProcessCommandLineArguments\0")?,
-                get_reflection: load_symbol(library, b"spGetReflection\0")?,
-                reflection_find_type_by_name: load_symbol(library, b"spReflection_FindTypeByName\0")?,
-                reflection_get_type_layout: load_symbol(library, b"spReflection_GetTypeLayout\0")?,
-                reflection_get_parameter_count: load_symbol(library, b"spReflection_GetParameterCount\0")?,
-                reflection_get_parameter_by_index: load_symbol(library, b"spReflection_GetParameterByIndex\0")?,
-                reflection_parameter_get_type_layout: load_symbol(
-                    library,
-                    b"spReflectionVariableLayout_GetTypeLayout\0",
-                )?,
-                reflection_variable_layout_get_variable: load_symbol(
-                    library,
-                    b"spReflectionVariableLayout_GetVariable\0",
-                )?,
-                reflection_variable_get_name: load_symbol(library, b"spReflectionVariable_GetName\0")?,
-                reflection_parameter_get_binding_index: load_symbol(
-                    library,
-                    b"spReflectionParameter_GetBindingIndex\0",
-                )?,
-                reflection_parameter_get_binding_space: load_symbol(
-                    library,
-                    b"spReflectionParameter_GetBindingSpace\0",
-                )?,
-                reflection_type_layout_get_size: load_symbol(library, b"spReflectionTypeLayout_GetSize\0")?,
-                reflection_type_layout_get_stride: load_symbol(library, b"spReflectionTypeLayout_GetStride\0")?,
-                reflection_type_layout_get_alignment: load_symbol(library, b"spReflectionTypeLayout_getAlignment\0")?,
-                reflection_type_layout_get_field_count: load_symbol(
-                    library,
-                    b"spReflectionTypeLayout_GetFieldCount\0",
-                )?,
-                reflection_type_layout_get_field_by_index: load_symbol(
-                    library,
-                    b"spReflectionTypeLayout_GetFieldByIndex\0",
-                )?,
-                reflection_type_layout_get_type: load_symbol(library, b"spReflectionTypeLayout_GetType\0")?,
-                reflection_type_get_kind: load_symbol(library, b"spReflectionType_GetKind\0")?,
-                reflection_type_get_name: load_symbol(library, b"spReflectionType_GetName\0")?,
-                reflection_type_layout_get_element_type_layout: load_symbol(
-                    library,
-                    b"spReflectionTypeLayout_GetElementTypeLayout\0",
-                )?,
-                reflection_variable_layout_get_type_layout: load_symbol(
-                    library,
-                    b"spReflectionVariableLayout_GetTypeLayout\0",
-                )?,
-                reflection_variable_layout_get_offset: load_symbol(library, b"spReflectionVariableLayout_GetOffset\0")?,
-                reflection_type_layout_get_binding_type: load_symbol(
-                    library,
-                    b"spReflectionTypeLayout_getDescriptorSetDescriptorRangeType\0",
-                )?,
-                reflection_type_layout_get_category: load_symbol(
-                    library,
-                    b"spReflectionTypeLayout_GetParameterCategory\0",
-                )?,
-                reflection_get_entry_point_count: load_symbol(library, b"spReflection_getEntryPointCount\0")?,
-                reflection_get_entry_point_by_index: load_symbol(library, b"spReflection_getEntryPointByIndex\0")?,
-                reflection_entry_point_get_name: load_symbol(library, b"spReflectionEntryPoint_getName\0")?,
-                reflection_entry_point_get_parameter_count: load_symbol(
-                    library,
-                    b"spReflectionEntryPoint_getParameterCount\0",
-                )?,
-                reflection_entry_point_get_parameter_by_index: load_symbol(
-                    library,
-                    b"spReflectionEntryPoint_getParameterByIndex\0",
-                )?,
-                reflection_entry_point_get_result_var_layout: load_symbol(
-                    library,
-                    b"spReflectionEntryPoint_getResultVarLayout\0",
-                )?,
-                reflection_entry_point_get_stage: load_symbol(library, b"spReflectionEntryPoint_getStage\0")?,
-                reflection_variable_layout_get_semantic_name: load_symbol(
-                    library,
-                    b"spReflectionVariableLayout_GetSemanticName\0",
-                )?,
-                reflection_variable_layout_get_semantic_index: load_symbol(
-                    library,
-                    b"spReflectionVariableLayout_GetSemanticIndex\0",
-                )?,
-                reflection_type_get_element_type: load_symbol(library, b"spReflectionType_GetElementType\0")?,
-                reflection_type_get_column_count: load_symbol(library, b"spReflectionType_GetColumnCount\0")?,
-                reflection_type_get_scalar_type: load_symbol(library, b"spReflectionType_GetScalarType\0")?,
-                reflection_type_get_field_count: load_symbol(library, b"spReflectionType_GetFieldCount\0")?,
-                reflection_type_get_field_by_index: load_symbol(library, b"spReflectionType_GetFieldByIndex\0")?,
-                reflection_variable_get_type: load_symbol(library, b"spReflectionVariable_GetType\0")?,
-            })
-        }
-    }
 }
 
 impl SlangLibrary {

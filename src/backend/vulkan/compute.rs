@@ -787,8 +787,8 @@ pub(super) fn submit_with_scope(
     for command in &commands {
         recorder.record_gpu_command(command)?;
     }
-    let recorded = recorder.finish()?;
-    enqueue_compute_submission(scope, ctx, sync, &commands, recorded, uploads, vk_gpu_profile)
+    let finished = recorder.finish()?;
+    enqueue_compute_submission(scope, ctx, sync, &commands, finished, uploads, vk_gpu_profile)
 }
 
 fn submit_empty_compute(
@@ -1108,8 +1108,8 @@ pub(super) fn submit_graph_with_scope(
             } => recorder.record_render_pass(commands, (target, color_load, render_cmds.as_slice()))?,
         }
     }
-    let recorded = recorder.finish()?;
-    enqueue_graph_submission(scope, ctx, sync, commands, recorded, uploads, vk_gpu_profile)
+    let finished = recorder.finish()?;
+    enqueue_graph_submission(scope, ctx, sync, commands, finished, uploads, vk_gpu_profile)
 }
 
 fn reap_timeline_cmd_buffers_up_to_with_view(

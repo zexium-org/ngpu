@@ -3,7 +3,12 @@
 use super::super::types::SharedLogicalDevice;
 use super::super::{RayTracingPipelineHandle, RenderTargetHandle, TextureHandle};
 use super::upload_staging::StagedUploads;
-use super::*;
+use super::{
+    Arc, BufferHandle, CheckedSpan, ComputePipelineHandle, Context, GpuCommand, GraphCommand, MutexExt, PushLayout,
+    RenderCommand, ResourceBarrier, Result, RwLockExt, SubmitSync, VulkanGpuProfilePool, VulkanSubmitScope,
+    buffer_stride_for_bindless_index, read_u32_ne, record_legacy_acquire_barrier, record_legacy_release_barrier,
+    record_resource_barriers, sat_u32, shared, tracy_zone, vk,
+};
 use crate::backend::{AccelBuildCommand, TextureCopyFootprint};
 use crate::types::TargetLoad;
 
@@ -201,7 +206,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             } => self.copy_buffer((src, src_offset, dst, dst_offset, size))?,
             GpuCommand::CopyToCpuReadableTwin { .. } => anyhow::bail!("CopyToCpuReadableTwin is DX12-only"),
             GpuCommand::CopyTextureToReadback { src, dst, layout } => {
-                self.copy_texture_to_readback((src, dst, layout))?
+                self.copy_texture_to_readback((src, dst, layout))?;
             }
             GpuCommand::CopyRenderTarget { src, dst } => self.copy_render_target((src, dst))?,
         }
@@ -331,7 +336,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         let vk_gpu_profile = self.vk_gpu_profile;
         let _tz = tracy_zone!("vk.dispatch");
         unsafe {
-            if let Some(ref prof) = vk_gpu_profile {
+            if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
                 logical_device
                     .device
@@ -340,7 +345,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             logical_device
                 .device
                 .cmd_dispatch(cmd, *workgroups_x, *workgroups_y, *workgroups_z);
-            if let Some(ref prof) = vk_gpu_profile {
+            if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
                 logical_device.device.cmd_write_timestamp2(
                     cmd,
@@ -388,14 +393,14 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                         .device
                         .cmd_push_constants(cmd, layout, vk::ShaderStageFlags::ALL, 0, layout_bytes);
                 }
-                if let Some(ref prof) = vk_gpu_profile {
+                if let Some(prof) = vk_gpu_profile {
                     let q = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
                     logical_device
                         .device
                         .cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, prof.pool, q);
                 }
                 logical_device.device.cmd_dispatch(cmd, wg_x, wg_y, wg_z);
-                if let Some(ref prof) = vk_gpu_profile {
+                if let Some(prof) = vk_gpu_profile {
                     let q = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
                     logical_device.device.cmd_write_timestamp2(
                         cmd,
@@ -424,7 +429,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             .context("DispatchIndirect: invalid buffer handle")?
             .buffer;
         unsafe {
-            if let Some(ref prof) = vk_gpu_profile {
+            if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
                 logical_device
                     .device
@@ -432,7 +437,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             }
             logical_device.device.cmd_dispatch_indirect(cmd, vk_buf, *offset);
 
-            if let Some(ref prof) = vk_gpu_profile {
+            if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
                 logical_device.device.cmd_write_timestamp2(
                     cmd,
@@ -466,7 +471,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         }
     }
 
-    fn trace_rays(&mut self, (width, height, depth): (&u32, &u32, &u32)) -> Result<()> {
+    fn trace_rays(&self, (width, height, depth): (&u32, &u32, &u32)) -> Result<()> {
         let view = &self.scope.view;
         let logical_device = self.logical_device;
         let cmd = self.cmd;
@@ -478,6 +483,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         } else {
             eprintln!("DIAG TraceRays skipped: current_rt={:?}", self.current_rt);
         }
+        drop(rt_read);
         Ok(())
     }
 

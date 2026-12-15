@@ -473,10 +473,6 @@ impl<'a> RowReservation<'a> {
         self.row = Some(row);
     }
 
-    pub(crate) const fn take(&mut self) -> Option<u32> {
-        self.row.take()
-    }
-
     pub(crate) fn commit(mut self, token: u64) {
         if let Some(row) = self.row.take() {
             record_submission(self.ft, row, token);
