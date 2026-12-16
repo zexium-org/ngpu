@@ -734,6 +734,14 @@ impl GpuBackend for MetalBackend {
         render_target::render_to(&mut self.state, device, target, colors, commands)
     }
 
+    fn import_external_texture(
+        &mut self,
+        device: DeviceHandle,
+        desc: &crate::types::ExternalTextureDesc<'_>,
+    ) -> Result<Vec<TextureHandle>> {
+        texture::import_external(&mut self.state, device, desc)
+    }
+
     fn create_texture(
         &mut self,
         device: DeviceHandle,

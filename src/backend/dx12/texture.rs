@@ -257,6 +257,107 @@ fn create_texture_views(
     (sampled, storage)
 }
 
+/// Open a shared `ID3D12Resource` and register one SRV per plane (`PlaneSlice` = plane index).
+///
+/// Ownership: `OpenSharedHandle` takes its own COM reference; the caller keeps the `HANDLE`.
+/// Every plane state holds a clone of the resource, so the last released plane frees our
+/// reference. There is no release barrier: D3D12 shared resources are synchronized by the
+/// producer's shared fence, waited on here before the first GPU use.
+pub(super) fn import_external(
+    state: &mut Dx12State,
+    device_handle: DeviceHandle,
+    desc: &crate::types::ExternalTextureDesc<'_>,
+) -> Result<Vec<TextureHandle>> {
+    use crate::types::{ExternalFenceHandle, ExternalHandle};
+    let ExternalHandle::Win32Shared(shared) = desc.handle else {
+        anyhow::bail!("DX12 imports Win32 shared handles only");
+    };
+    let first = desc.planes.first().context("external planes are empty")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+    let raw = windows::Win32::Foundation::HANDLE(shared.get() as *mut std::ffi::c_void);
+    let resource: ID3D12Resource = unsafe { logical_device.device.OpenSharedHandle(raw) }
+        .context("OpenSharedHandle failed for the external texture")?;
+    let resource_desc = unsafe { resource.GetDesc() };
+    anyhow::ensure!(
+        resource_desc.Width == u64::from(first.width) && resource_desc.Height == first.height,
+        "shared resource is {}x{}, descriptor says {}x{}",
+        resource_desc.Width,
+        resource_desc.Height,
+        first.width,
+        first.height
+    );
+    if let Some(fence) = desc.acquire {
+        let ExternalFenceHandle::Win32Shared(fence_handle) = &fence.handle else {
+            anyhow::bail!("DX12 imports Win32 shared fences only");
+        };
+        let fence_raw =
+            windows::Win32::Foundation::HANDLE(fence_handle.get() as *mut std::ffi::c_void);
+        let shared_fence: ID3D12Fence =
+            unsafe { logical_device.device.OpenSharedHandle(fence_raw) }
+                .context("OpenSharedHandle failed for the external fence")?;
+        wait_for_fence(&shared_fence, fence.value)?;
+    }
+
+    let mut handles = Vec::with_capacity(desc.planes.len());
+    for (plane_slice, plane) in (0u32..).zip(desc.planes) {
+        let handle = state.textures.write_unpoisoned().alloc_handle();
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
+        let offset = logical_device
+            .descriptors
+            .lock_unpoisoned()
+            .resource_registry
+            .register_texture_sampled(handle);
+        let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: format_to_dxgi(plane.format),
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MostDetailedMip: 0,
+                    MipLevels: 1,
+                    PlaneSlice: if desc.planes.len() > 1 {
+                        plane_slice
+                    } else {
+                        0
+                    },
+                    ResourceMinLODClamp: 0.0,
+                },
+            },
+        };
+        unsafe {
+            logical_device.device.CreateShaderResourceView(
+                &resource,
+                Some(&srv_desc),
+                cbv_srv_uav_cpu_handle(logical_device, offset),
+            );
+        }
+        state.textures.write_unpoisoned().entries.insert(
+            handle,
+            TextureState {
+                device_handle,
+                width: plane.width,
+                height: plane.height,
+                format: plane.format,
+                resource: resource.clone(),
+                mip_levels: 1,
+                sampled_offset: Some(offset),
+                storage_offsets: Vec::new(),
+                last_layout: D3D12_BARRIER_LAYOUT_COMMON,
+                is_storage: false,
+                transient_placed: false,
+            },
+        );
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
 /// Create a texture with `extent.mip_levels` mip levels.
 ///
 /// Slot layout: `storage_offsets[mip]` is the UAV of level `mip`; `sampled_offset` is a single

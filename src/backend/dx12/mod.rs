@@ -1106,6 +1106,14 @@ impl GpuBackend for Dx12Backend {
         render_target::destroy(&mut self.state, target);
     }
 
+    fn import_external_texture(
+        &mut self,
+        device_handle: DeviceHandle,
+        desc: &crate::types::ExternalTextureDesc<'_>,
+    ) -> Result<Vec<TextureHandle>> {
+        texture::import_external(&mut self.state, device_handle, desc)
+    }
+
     fn create_texture(
         &mut self,
         device_handle: DeviceHandle,

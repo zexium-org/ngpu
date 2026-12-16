@@ -465,7 +465,7 @@ fn select_compute_partition_split(
 bitflags! {
     /// Boolean adapter capabilities reported by [`RuntimeCapabilities::features`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub struct RuntimeFeatures: u8 {
+    pub struct RuntimeFeatures: u16 {
         /// [`crate::types::BufferFlags::CPU_READABLE`] scattered buffers can be read from CPU
         /// without a GPU copy.
         ///
@@ -510,6 +510,12 @@ bitflags! {
         ///
         /// When set, [`crate::MeshPipelineDesc::amplification`] may be set.
         const AMPLIFICATION_SHADERS = 1 << 7;
+        /// External image import ([`crate::api::Device::import_texture`],
+        /// [`crate::video::PlanarVideoFrame::from_external`]).
+        ///
+        /// Vulkan sets it with `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`,
+        /// and `VK_EXT_image_drm_format_modifier` (dma-buf only). Clear on DX12 and Metal.
+        const EXTERNAL_TEXTURE = 1 << 8;
     }
 }
 

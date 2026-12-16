@@ -11,7 +11,7 @@ use crate::accel::AccelerationStructure;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
-use crate::types::SamplerDesc;
+use crate::types::{ExternalTextureDesc, SamplerDesc};
 use std::sync::{Arc, OnceLock};
 
 /// 論理デバイス。複製は同一ランタイムへの参照。
@@ -79,6 +79,26 @@ impl Device {
     /// 幅または高さが 0、またはバックエンドが作成に失敗した場合。
     pub fn create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture> {
         Texture::create(&self.runtime, desc)
+    }
+
+    /// 外部の単一プレーン画像を取り込み、sampled テクスチャとして返す。
+    ///
+    /// # Errors
+    /// `EXTERNAL_TEXTURE` 未対応、プレーン数が 1 でない、またはバックエンドが取り込みに失敗した場合。
+    pub fn import_texture(&self, desc: &ExternalTextureDesc<'_>) -> Result<Texture> {
+        let mut planes = self.import_planes(desc)?;
+        match (planes.pop(), planes.is_empty()) {
+            (Some(texture), true) => Ok(texture),
+            _ => Err(NgpuError::Validation(
+                "import_texture takes exactly one plane; use PlanarVideoFrame::from_external"
+                    .to_owned(),
+            )),
+        }
+    }
+
+    /// 外部画像をプレーンごとのテクスチャとして取り込む。
+    pub(crate) fn import_planes(&self, desc: &ExternalTextureDesc<'_>) -> Result<Vec<Texture>> {
+        Texture::import_planes(&self.runtime, desc)
     }
 
     /// サンプラを作る。

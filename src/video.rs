@@ -6,7 +6,10 @@
 
 use crate::api::{BindlessId, Device, Queue, Result, Texture, TextureDataLayout, TextureDesc};
 use crate::error::NgpuError;
-use crate::types::{ResourceAccess, TextureFlags, TextureFormat, TextureKind};
+use crate::types::{
+    ExternalFence, ExternalHandle, ExternalPlane, ExternalTextureDesc, ResourceAccess,
+    TextureFlags, TextureFormat, TextureKind,
+};
 
 /// 未使用プレーンスロットに入れる push constants 値。0 は予約済みで有効 ID にならない。
 pub const UNUSED_PLANE_WORD: u32 = 0;
@@ -80,11 +83,7 @@ impl PlanarVideoFrame {
     /// # Errors
     /// 幅または高さが 0 または奇数、あるいはテクスチャ作成に失敗した場合。
     pub fn new(device: &Device, format: VideoFormat, width: u32, height: u32) -> Result<Self> {
-        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-            return Err(NgpuError::Validation(format!(
-                "video extent {width}x{height} must be non-zero and even"
-            )));
-        }
+        Self::check_extent(width, height)?;
         let planes = format
             .layout(width, height)
             .into_iter()
@@ -106,6 +105,53 @@ impl PlanarVideoFrame {
             height,
             planes,
         })
+    }
+
+    /// 外部画像（デコーダ出力）をコピーなしで取り込む。
+    ///
+    /// NV12 は 1 枚の画像から Y（R8）と UV（Rg8）の plane view を作り、それぞれ bindless 登録する。
+    /// `acquire` があれば、その値への到達を待ってから使用可能にする。
+    /// 取り込み元の寿命は呼び出し側に残る。フレームは `handle` の指す画像より先に破棄すること。
+    ///
+    /// # Errors
+    /// 幅または高さが 0 または奇数、`EXTERNAL_TEXTURE` 未対応、またはバックエンドの取り込み失敗。
+    pub fn from_external(
+        device: &Device,
+        format: VideoFormat,
+        (width, height): (u32, u32),
+        (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
+    ) -> Result<Self> {
+        Self::check_extent(width, height)?;
+        let planes = format
+            .layout(width, height)
+            .into_iter()
+            .map(|plane| ExternalPlane {
+                width: plane.width,
+                height: plane.height,
+                format: plane.format,
+            })
+            .collect::<Vec<_>>();
+        let planes = device.import_planes(&ExternalTextureDesc {
+            label: Some("planar_video_external"),
+            planes: &planes,
+            handle,
+            acquire,
+        })?;
+        Ok(Self {
+            format,
+            width,
+            height,
+            planes,
+        })
+    }
+
+    fn check_extent(width: u32, height: u32) -> Result<()> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(NgpuError::Validation(format!(
+                "video extent {width}x{height} must be non-zero and even"
+            )));
+        }
+        Ok(())
     }
 
     /// ピクセル形式。
@@ -207,6 +253,31 @@ mod tests {
         let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
         assert!(PlanarVideoFrame::new(&device, VideoFormat::Nv12, 3, 2).is_err());
         assert!(PlanarVideoFrame::new(&device, VideoFormat::Nv12, 0, 2).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nv12_import_yields_two_bindless_planes() -> Result<()> {
+        use crate::types::{DmaBufPlane, ExternalHandle};
+        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let file = std::fs::File::open("/dev/null").map_err(|e| NgpuError::Backend(e.into()))?;
+        let plane = DmaBufPlane {
+            fd_index: 0,
+            offset: 0,
+            row_pitch: 4,
+        };
+        let handle = ExternalHandle::DmaBuf {
+            fds: vec![file.into()],
+            modifier: 0,
+            planes: vec![plane, plane],
+        };
+        let frame =
+            PlanarVideoFrame::from_external(&device, VideoFormat::Nv12, (4, 2), (&handle, None))?;
+        assert_eq!(frame.planes().len(), 2);
+        assert_eq!(frame.planes()[1].width(), 2);
+        assert!(frame.push_words()?[0] != UNUSED_PLANE_WORD);
+        assert_eq!(frame.push_words()?[2], UNUSED_PLANE_WORD);
         Ok(())
     }
 }

@@ -155,7 +155,7 @@ pub(super) fn create_texture_views(
 ///
 /// storage 画像は ミップごとに UAV スロット（GENERAL）を持つ。sampled スロットは
 /// sampled 専用画像（`SHADER_READ_ONLY_OPTIMAL`）とデュアルアクセス画像（GENERAL）が持つ。
-fn register_bindless(
+pub(super) fn register_bindless(
     ld: &types::LogicalDevice,
     handle: TextureHandle,
     views: &types::TextureViews,
@@ -294,6 +294,7 @@ pub(super) fn create(
             current_layout: std::sync::atomic::AtomicI32::new(initial_layout.as_raw()),
             is_storage_image,
             transient_heap_suballoc: false,
+            external_owner: None,
             debug_name: Mutex::new(None),
         },
     );
@@ -666,7 +667,7 @@ pub(super) fn destroy(
         let mut textures = textures.write_unpoisoned();
         textures.entries.remove(&texture_handle)
     };
-    if let Some(texture) = texture
+    if let Some(mut texture) = texture
         && let Some(logical_device) = devices.get(&texture.device_handle)
     {
         if texture.transient_heap_suballoc {
@@ -687,9 +688,22 @@ pub(super) fn destroy(
             let registry = logical_device.descriptors.lock_unpoisoned();
             registry.bindless_retirement_requirements_for_texture(texture_handle, base)
         };
-        logical_device.deletion_queue.lock_unpoisoned().queue(
-            requirements,
-            types::PendingDeletion::Texture {
+        let deletion = match texture.external_owner.take() {
+            Some(owner) => {
+                if std::sync::Arc::strong_count(&owner) == 1 {
+                    super::external::release_to_external(
+                        logical_device,
+                        texture.image,
+                        owner.aspects(),
+                    );
+                }
+                types::PendingDeletion::ExternalTexture {
+                    texture_handle,
+                    views: texture.views,
+                    owner,
+                }
+            }
+            None => types::PendingDeletion::Texture {
                 texture_handle,
                 image: texture.image,
                 views: texture.views,
@@ -697,7 +711,11 @@ pub(super) fn destroy(
                 staging_buffer: texture.staging_buffer,
                 staging_memory: texture.staging_memory,
             },
-        );
+        };
+        logical_device
+            .deletion_queue
+            .lock_unpoisoned()
+            .queue(requirements, deletion);
     }
 }
 

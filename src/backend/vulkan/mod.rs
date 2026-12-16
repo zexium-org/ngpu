@@ -21,6 +21,7 @@ mod compute;
 mod context;
 mod debug_utils;
 mod device;
+mod external;
 mod frame_table;
 mod pending_submit;
 mod pipeline;
@@ -395,6 +396,7 @@ fn enumerate_compatible_physical_devices(
                         != 0,
                     vk_timestamp_period_ns: properties.limits.timestamp_period,
                     rt_mesh,
+                    external_texture: device::query_external_texture(instance, handle),
                     subgroup_width: device::query_subgroup_width(instance, handle),
                     sample_support: device::query_sample_support(instance, handle),
                 })
@@ -1254,6 +1256,20 @@ impl GpuBackend for VulkanBackend {
             format,
             access,
             flags,
+        )
+    }
+
+    fn import_external_texture(
+        &mut self,
+        device_handle: DeviceHandle,
+        desc: &crate::types::ExternalTextureDesc<'_>,
+    ) -> Result<Vec<TextureHandle>> {
+        external::import(
+            &self.state.instance,
+            &self.state.devices,
+            &self.state.textures,
+            device_handle,
+            desc,
         )
     }
 

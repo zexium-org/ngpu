@@ -1182,6 +1182,110 @@ impl Default for SamplerDesc {
     }
 }
 
+/// 他 API が所有するネイティブ資源のハンドル値（非 0）。
+///
+/// 値の解釈（`HANDLE`・`IOSurfaceRef`）は [`ExternalHandle`] の各 variant が定める。
+/// ngpu は値を保持するだけで、参照カウントを増減しない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NativeHandle(std::num::NonZeroUsize);
+
+impl NativeHandle {
+    /// 0 以外の生値から作る。0 は `None`。
+    #[must_use]
+    pub const fn new(raw: usize) -> Option<Self> {
+        match std::num::NonZeroUsize::new(raw) {
+            Some(raw) => Some(Self(raw)),
+            None => None,
+        }
+    }
+
+    /// 生値。
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+}
+
+/// dma-buf のメモリプレーン配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaBufPlane {
+    /// `ExternalHandle::DmaBuf::fds` の添字。異なる添字が混在する画像は disjoint 取り込みになる。
+    pub fd_index: usize,
+    /// fd 内のバイトオフセット。
+    pub offset: u64,
+    /// 行ピッチ（バイト）。
+    pub row_pitch: u64,
+}
+
+/// 外部から取り込む資源の種別。
+///
+/// 所有権: ngpu は取り込み時に必要な複製（dma-buf は `dup`）だけを取る。
+/// 渡した fd / ハンドルの寿命と解放は呼び出し側（デコーダ）に残る。
+#[derive(Debug)]
+pub enum ExternalHandle {
+    /// Linux dma-buf。全プレーンが同一 `fd_index` なら 1 メモリ、異なれば disjoint 画像。
+    #[cfg(unix)]
+    DmaBuf {
+        /// 画像全体を裏付ける dma-buf の fd。
+        fds: Vec<std::os::fd::OwnedFd>,
+        /// DRM format modifier。
+        modifier: u64,
+        /// メモリプレーン配置（形式のプレーン順）。
+        planes: Vec<DmaBufPlane>,
+    },
+    /// Windows 共有ハンドル（`ID3D12Device::OpenSharedHandle` 用）。
+    Win32Shared(NativeHandle),
+    /// macOS の `IOSurfaceRef`。
+    IoSurface(NativeHandle),
+}
+
+/// 外部同期オブジェクトの種別。
+#[derive(Debug)]
+pub enum ExternalFenceHandle {
+    /// Vulkan timeline semaphore の opaque fd。
+    #[cfg(unix)]
+    OpaqueFd(std::os::fd::OwnedFd),
+    /// `ID3D12Fence` の共有ハンドル。
+    Win32Shared(NativeHandle),
+    /// `MTLSharedEvent` のオブジェクトポインタ。
+    MetalSharedEvent(NativeHandle),
+}
+
+/// 生成側（デコーダ）の完了を示す同期点。`value` に達するまで取り込み画像を使わない。
+///
+/// 取り込み時にホストで `value` 到達を待ってから、最初の GPU 使用を許可する。
+#[derive(Debug)]
+pub struct ExternalFence {
+    /// 同期オブジェクト。
+    pub handle: ExternalFenceHandle,
+    /// 待機するタイムライン値。
+    pub value: u64,
+}
+
+/// 外部画像の 1 プレーン。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalPlane {
+    /// プレーンの幅（ピクセル）。
+    pub width: u32,
+    /// プレーンの高さ（ピクセル）。
+    pub height: u32,
+    /// プレーンの読み取り形式。
+    pub format: TextureFormat,
+}
+
+/// 外部画像の取り込み記述子。`planes[0]` が画像全体の寸法を定める。
+#[derive(Debug)]
+pub struct ExternalTextureDesc<'a> {
+    /// デバッグ名。
+    pub label: Option<&'a str>,
+    /// プレーン一覧（1 以上 3 以下）。
+    pub planes: &'a [ExternalPlane],
+    /// 取り込み元。
+    pub handle: &'a ExternalHandle,
+    /// 画像の生成完了を示す同期点。`None` は同期済みとして扱う。
+    pub acquire: Option<&'a ExternalFence>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

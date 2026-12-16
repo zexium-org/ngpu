@@ -784,6 +784,8 @@ pub struct PhysicalDeviceInfo {
     /// Ray-tracing (`VK_KHR_ray_query`, `VK_KHR_ray_tracing_pipeline` + acceleration structures)
     /// and mesh-shading (`VK_EXT_mesh_shader` `meshShader` / `taskShader`) feature bits.
     pub rt_mesh: super::device::RtMeshFeatures,
+    /// dma-buf 取り込み拡張が 4 つとも利用可能。
+    pub external_texture: bool,
     /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
     pub subgroup_width: Option<u32>,
     /// See [`crate::runtime::RuntimeCapabilities::supported_sample_counts`].
@@ -851,6 +853,16 @@ pub enum TimelineWaitTarget {
     DeviceOwner,
 }
 
+/// Relation between per-context compute queues and the graphics queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComputeQueueTopology {
+    /// Compute contexts own queues distinct from [`LogicalDevice::queue`].
+    Dedicated,
+    /// The graphics family exposes one queue: contexts share [`LogicalDevice::queue`]
+    /// and [`LogicalDevice::queue_lock`].
+    SharedWithGraphics,
+}
+
 /// A logical Vulkan device with associated resources.
 pub struct LogicalDevice {
     pub device: ash::Device,
@@ -862,12 +874,10 @@ pub struct LogicalDevice {
     pub compute_queue_family: u32,
     /// Pool of compute-capable queues assigned to submission contexts.
     ///
-    /// When [`Self::compute_queues_alias_graphics`] is true, every entry is the
-    /// same handle as [`Self::queue`] (logical slots on a one-queue device).
+    /// When [`Self::compute_queue_topology`] is [`ComputeQueueTopology::SharedWithGraphics`],
+    /// every entry is the same handle as [`Self::queue`] (logical slots on a one-queue device).
     pub compute_queues: Vec<vk::Queue>,
-    /// True when the graphics family exposes only one queue: contexts share
-    /// [`Self::queue`] and [`Self::queue_lock`] instead of private compute queues.
-    pub compute_queues_alias_graphics: bool,
+    pub compute_queue_topology: ComputeQueueTopology,
     pub free_compute_queue_indices: std::sync::Mutex<std::collections::VecDeque<usize>>,
     /// Reusable primary command buffers for device-queue render submits.
     ///
@@ -886,6 +896,8 @@ pub struct LogicalDevice {
     pub map_memory2: ash::khr::map_memory2::Device,
     /// Ray-tracing and mesh-shading features enabled on this device (optional).
     pub rt_mesh: super::device::RtMeshFeatures,
+    /// dma-buf 取り込み拡張を有効化済み。
+    pub external_texture: bool,
     pub accel_khr: Option<ash::khr::acceleration_structure::Device>,
     pub rtp_khr: Option<ash::khr::ray_tracing_pipeline::Device>,
     pub mesh_ext: Option<ash::ext::mesh_shader::Device>,
@@ -1376,6 +1388,8 @@ pub struct TextureState {
     pub is_storage_image: bool,
     /// Sub-allocated from a transient heap; `memory` is shared with the heap.
     pub transient_heap_suballoc: bool,
+    /// 外部画像の共有所有者。`Some` のとき `image` / `memory` は本状態が破棄しない。
+    pub external_owner: Option<std::sync::Arc<ExternalImageOwner>>,
     /// Human-readable name from [`Texture::set_debug_name`], for layout diagnostics.
     pub debug_name: Mutex<Option<String>>,
 }
@@ -1610,11 +1624,77 @@ pub struct SparseBufferTeardown {
     pub binds: Vec<(u64, vk::DeviceMemory, vk::DeviceSize)>,
 }
 
+/// 取り込んだ外部画像と、その画像へ束縛した importer 側メモリ参照。
+///
+/// 同一画像の plane view を持つ全 [`TextureState`] が `Arc` で共有する。最後の参照が
+/// 落ちた時点（遅延削除キューの GPU 完了後）で画像を破棄し、メモリを解放する。
+/// 解放されるのは取り込み側の参照だけで、エクスポータ側のバッファは影響を受けない。
+pub struct ExternalImageOwner {
+    device: ash::Device,
+    image: vk::Image,
+    memories: Vec<vk::DeviceMemory>,
+    aspects: vk::ImageAspectFlags,
+}
+
+impl ExternalImageOwner {
+    /// `image` の所有権を引き取る。メモリは [`Self::push_memory`] で追加する。
+    ///
+    /// # Safety
+    /// `image` は `device` で生成され、他所で破棄されないこと。
+    pub const unsafe fn new(
+        device: ash::Device,
+        image: vk::Image,
+        aspects: vk::ImageAspectFlags,
+    ) -> Self {
+        Self {
+            device,
+            image,
+            memories: Vec::new(),
+            aspects,
+        }
+    }
+
+    /// `memory` の所有権を引き取る（`device` で確保済みであること）。
+    pub fn push_memory(&mut self, memory: vk::DeviceMemory) {
+        self.memories.push(memory);
+    }
+
+    pub const fn image(&self) -> vk::Image {
+        self.image
+    }
+
+    pub fn memories(&self) -> &[vk::DeviceMemory] {
+        &self.memories
+    }
+
+    /// 全プレーンの aspect。所有権バリアの対象範囲。
+    pub const fn aspects(&self) -> vk::ImageAspectFlags {
+        self.aspects
+    }
+}
+
+impl Drop for ExternalImageOwner {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_image(self.image, None);
+            for &memory in &self.memories {
+                self.device.free_memory(memory, None);
+            }
+        }
+    }
+}
+
 /// Resource pending deferred deletion.
 /// Resources are kept alive until the device timeline reaches the queued barrier
 /// ([`DeletionQueue::queue`]) — see [`crate::timeline`].
 #[expect(dead_code)]
 pub enum PendingDeletion {
+    /// 外部画像の plane view。画像とメモリは `owner` の最後の参照が破棄する。
+    ExternalTexture {
+        texture_handle: TextureHandle,
+        views: TextureViews,
+        owner: std::sync::Arc<ExternalImageOwner>,
+    },
     Buffer {
         buffer_handle: BufferHandle,
         buffer: vk::Buffer,
@@ -1770,7 +1850,8 @@ pub fn destroy_pending_deletion(
         PendingDeletion::BufferView { buffer_handle } => {
             registry.reclaim_buffer_slots(buffer_handle);
         }
-        PendingDeletion::Texture { texture_handle, .. } => {
+        PendingDeletion::Texture { texture_handle, .. }
+        | PendingDeletion::ExternalTexture { texture_handle, .. } => {
             registry.reclaim_texture_slots(texture_handle);
             destroy_pending_deletion_gpu(ld, resource);
         }
@@ -1779,6 +1860,26 @@ pub fn destroy_pending_deletion(
             destroy_pending_deletion_gpu(ld, resource);
         }
         other => destroy_pending_deletion_gpu(ld, other),
+    }
+}
+
+/// Destroys the optional staging buffer and frees the optional staging memory.
+///
+/// # Safety
+/// Each present handle was created on `device`, is unused by pending GPU work,
+/// and is not destroyed elsewhere.
+unsafe fn destroy_staging(
+    device: &ash::Device,
+    staging_buffer: Option<vk::Buffer>,
+    staging_memory: Option<vk::DeviceMemory>,
+) {
+    unsafe {
+        if let Some(buf) = staging_buffer {
+            device.destroy_buffer(buf, None);
+        }
+        if let Some(mem) = staging_memory {
+            device.free_memory(mem, None);
+        }
     }
 }
 
@@ -1797,12 +1898,7 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
             } => {
                 device.destroy_buffer(buffer, None);
                 device.free_memory(memory, None);
-                if let Some(buf) = staging_buffer {
-                    device.destroy_buffer(buf, None);
-                }
-                if let Some(mem) = staging_memory {
-                    device.free_memory(mem, None);
-                }
+                destroy_staging(device, staging_buffer, staging_memory);
             }
             PendingDeletion::ReplacedSparseBufferGpu {
                 buffer,
@@ -1835,12 +1931,11 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                     }
                 }
                 device.destroy_buffer(buffer, None);
-                if let Some(buf) = staging_buffer {
-                    device.destroy_buffer(buf, None);
-                }
-                if let Some(mem) = staging_memory {
-                    device.free_memory(mem, None);
-                }
+                destroy_staging(device, staging_buffer, staging_memory);
+            }
+            PendingDeletion::ExternalTexture { views, owner, .. } => {
+                views.destroy_all(device);
+                drop(owner);
             }
             PendingDeletion::Texture {
                 texture_handle: _,
@@ -1853,12 +1948,7 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 views.destroy_all(device);
                 device.destroy_image(image, None);
                 device.free_memory(memory, None);
-                if let Some(buf) = staging_buffer {
-                    device.destroy_buffer(buf, None);
-                }
-                if let Some(mem) = staging_memory {
-                    device.free_memory(mem, None);
-                }
+                destroy_staging(device, staging_buffer, staging_memory);
             }
             PendingDeletion::Sampler { sampler } => {
                 device.destroy_sampler(sampler, None);

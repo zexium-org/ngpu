@@ -142,6 +142,107 @@ fn encode_texture_slot(
     }
 }
 
+/// Block until the producer's `MTLSharedEvent` reaches `fence.value`.
+///
+/// The event pointer is borrowed from the caller for this call; no reference count changes.
+fn wait_shared_event(fence: &crate::types::ExternalFence) -> Result<()> {
+    use crate::types::ExternalFenceHandle;
+    use objc::runtime::Object;
+    const TIMEOUT_MS: u64 = 5_000;
+    let ExternalFenceHandle::MetalSharedEvent(event) = &fence.handle else {
+        anyhow::bail!("Metal imports MTLSharedEvent fences only");
+    };
+    let event = event.get() as *mut Object;
+    let signaled: objc::runtime::BOOL = unsafe {
+        objc::msg_send![event, waitUntilSignaledValue: fence.value timeoutMS: TIMEOUT_MS]
+    };
+    anyhow::ensure!(
+        signaled == super::objc_id::YES,
+        "Timed out waiting for the external acquire fence"
+    );
+    Ok(())
+}
+
+/// Wrap each plane of an `IOSurface` as a sampled `MTLTexture` and register its slot.
+///
+/// Ownership: `newTextureWithDescriptor:iosurface:plane:` makes the texture retain the surface,
+/// so the caller's `IOSurfaceRef` may be released after this returns. Plane textures are
+/// independent objects; no shared owner or release barrier is needed (Metal tracks hazards).
+pub(super) fn import_external(
+    state: &mut MetalState,
+    device_handle: DeviceHandle,
+    desc: &crate::types::ExternalTextureDesc<'_>,
+) -> Result<Vec<TextureHandle>> {
+    use crate::types::ExternalHandle;
+    use foreign_types::ForeignType;
+    use objc::runtime::Object;
+    let ExternalHandle::IoSurface(surface) = desc.handle else {
+        anyhow::bail!("Metal imports IOSurface handles only");
+    };
+    if let Some(fence) = desc.acquire {
+        wait_shared_event(fence)?;
+    }
+    let surface = surface.get() as *mut Object;
+    let mut handles = Vec::with_capacity(desc.planes.len());
+    for (plane_index, plane) in (0u64..).zip(desc.planes) {
+        let descriptor = TextureDescriptor::new();
+        descriptor.set_texture_type(mtl::MTLTextureType::D2);
+        descriptor.set_width(u64::from(plane.width));
+        descriptor.set_height(u64::from(plane.height));
+        descriptor.set_pixel_format(format_to_mtl(plane.format));
+        descriptor.set_usage(MTLTextureUsage::ShaderRead);
+        let handle = state.next_texture_handle;
+        let logical_device = state
+            .devices
+            .get_mut(&device_handle)
+            .context("Invalid device handle")?;
+        let raw: *mut mtl::MTLTexture = unsafe {
+            objc::msg_send![
+                logical_device.device,
+                newTextureWithDescriptor: &*descriptor
+                iosurface: surface
+                plane: plane_index
+            ]
+        };
+        anyhow::ensure!(
+            !raw.is_null(),
+            "newTextureWithDescriptor:iosurface:plane: returned nil for plane {plane_index}"
+        );
+        let texture = unsafe { mtl::Texture::from_ptr(raw) };
+        let local = logical_device
+            .descriptors
+            .lock_unpoisoned()
+            .resource_registry
+            .register_texture(handle);
+        encode_texture_slot(
+            &logical_device.argument_buffer,
+            &logical_device.texture_encoder,
+            ResourceRegistry::texture_global_index(local),
+            &texture,
+        );
+        state.next_texture_handle += 1;
+        state.textures.insert(
+            &handle,
+            TextureState {
+                device_handle,
+                width: plane.width,
+                height: plane.height,
+                format: plane.format,
+                texture,
+                mip_levels: 1,
+                storage_arg_indices: Vec::new(),
+                storage_views: Vec::new(),
+                sampled_arg_buffer_index: Some(local),
+                is_storage_image: false,
+                slot_owned_externally: false,
+                is_heap_allocated: false,
+            },
+        );
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
 /// Create a texture with `extent.mip_levels` mip levels.
 ///
 /// Slot layout: `storage_arg_indices[mip]` is the storage-image slot of level `mip` (a

@@ -73,7 +73,8 @@ pub(super) fn adapter_capabilities(
         features: crate::runtime::RuntimeFeatures::ZERO_COPY_STORAGE_READBACK
             | crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT
             | crate::runtime::RuntimeFeatures::HOST_SIDECAR_ON_SUBMIT_WORKER
-            | crate::runtime::RuntimeFeatures::FUSE_UPLOAD_WITH_COMPUTE_PARTITIONS,
+            | crate::runtime::RuntimeFeatures::FUSE_UPLOAD_WITH_COMPUTE_PARTITIONS
+            | crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE,
         buffer_resize_cost: crate::types::BufferResizeCost::Constant,
         buffer_page_size: 16 * 1024,
         compute_partition_split: crate::runtime::ComputePartitionSplit::None,

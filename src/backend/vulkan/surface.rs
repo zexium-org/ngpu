@@ -1843,6 +1843,7 @@ fn register_surface_texture(
             current_layout: std::sync::atomic::AtomicI32::new(vk::ImageLayout::GENERAL.as_raw()),
             is_storage_image: true,
             transient_heap_suballoc: false,
+            external_owner: None,
             debug_name: std::sync::Mutex::new(None),
         },
     );

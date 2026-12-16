@@ -205,6 +205,8 @@ pub(super) fn adapter_capabilities(
         crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
         adapter.amplification_shaders,
     );
+    caps.features
+        .insert(crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE);
     caps.subgroup_width = adapter.subgroup_width;
     caps
 }

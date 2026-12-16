@@ -1292,6 +1292,17 @@ pub trait GpuBackend:
         data: &[u8],
     ) -> Result<()>;
     fn destroy_texture(&mut self, texture: TextureHandle);
+    /// Import an external image; returns one texture per plane (all views of one image).
+    ///
+    /// Default: unsupported. Backends that set
+    /// [`crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE`] override it.
+    fn import_external_texture(
+        &mut self,
+        _device: DeviceHandle,
+        _desc: &crate::types::ExternalTextureDesc<'_>,
+    ) -> Result<Vec<TextureHandle>> {
+        anyhow::bail!("external texture import is not supported by this backend")
+    }
     /// Attach a human-readable debug name to a texture resource.
     ///
     /// The name is forwarded to the graphics API's debug-naming facility

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **External texture import (S6).** `Device::import_texture`, `PlanarVideoFrame::from_external`,
+  `ExternalHandle::{DmaBuf, Win32Shared, IoSurface}`, `ExternalTextureDesc`, and
+  `ExternalFence` (`ExternalTextureDesc::acquire`, waited on the host at import) and
+  `RuntimeFeatures::EXTERNAL_TEXTURE` (now `u16`). Implemented on mock, Vulkan (dma-buf incl.
+  disjoint multi-fd, acquire/release barriers with `VK_QUEUE_FAMILY_EXTERNAL`, opaque-fd timeline
+  semaphore), DX12 (`OpenSharedHandle` resource and fence) and Metal (`IOSurface` planes,
+  `MTLSharedEvent`). ngpu duplicates fds; the caller keeps the originals.
 - **MSAA (S5).** `RenderTargetDesc::sample_count` and `RenderPipelineDesc::sample_count`
   (`SampleCount::{X1, X2, X4, X8}`), automatic resolve into `RenderTarget::texture(i)` at pass
   end, and `RuntimeCapabilities::supported_sample_counts(format)`. Both descriptors need the new

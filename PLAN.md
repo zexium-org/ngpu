@@ -128,6 +128,8 @@
 
 ### S6 外部テクスチャ共有（Zexium 向け）
 
+状態: 実装済み（mock、Vulkan、DX12、Metal）。ビルドと実機検証は一部のみです。`ExternalFence` は取り込み時にホストで値到達を待ちます（Vulkan は opaque fd の timeline semaphore、DX12 は共有 `ID3D12Fence`、Metal は `MTLSharedEvent`）。Vulkan は複数 fd の disjoint dma-buf に対応し、最後の plane の破棄時に外部キューへ release barrier を記録します。DX12 と Metal に release barrier はありません（共有 fence とハザード追跡が担います）。
+
 - **目的**
   - デコーダ出力を、コピーなしで `PlanarVideoFrame` に取り込みます。
 - **型**

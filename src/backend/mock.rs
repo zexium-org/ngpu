@@ -737,6 +737,7 @@ impl GpuBackend for MockBackend {
                 | crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS
                 | crate::runtime::RuntimeFeatures::RAY_QUERY
                 | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES
+                | crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE
                 | if self.fuse_upload_with_compute_partitions {
                     crate::runtime::RuntimeFeatures::FUSE_UPLOAD_WITH_COMPUTE_PARTITIONS
                 } else {
@@ -1499,6 +1500,34 @@ impl GpuBackend for MockBackend {
 
     fn destroy_texture(&mut self, texture: TextureHandle) {
         self.textures.remove(&texture);
+    }
+
+    fn import_external_texture(
+        &mut self,
+        device: DeviceHandle,
+        desc: &crate::types::ExternalTextureDesc<'_>,
+    ) -> Result<Vec<TextureHandle>> {
+        if !self.devices.contains_key(&device) {
+            anyhow::bail!("Invalid device handle");
+        }
+        #[cfg(unix)]
+        if let crate::types::ExternalHandle::DmaBuf { fds, planes, .. } = desc.handle
+            && (planes.len() < desc.planes.len() || planes.iter().any(|p| p.fd_index >= fds.len()))
+        {
+            anyhow::bail!("dma-buf import needs a valid fd index for every plane layout");
+        }
+        desc.planes
+            .iter()
+            .map(|plane| {
+                self.create_texture(
+                    device,
+                    crate::backend::TextureExtent::single_level(plane.width, plane.height),
+                    plane.format,
+                    TextureKind::Interpolated,
+                    TextureFlags::empty(),
+                )
+            })
+            .collect()
     }
 
     fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32> {

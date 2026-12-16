@@ -129,6 +129,27 @@ pub(super) fn query_rt_mesh_features(
     }
 }
 
+/// dma-buf と opaque fd 同期の取り込みに必要な 4 拡張が揃うか（unix のみ）。
+pub(super) fn query_external_texture(instance: &ash::Instance, handle: vk::PhysicalDevice) -> bool {
+    const REQUIRED: [&CStr; 4] = [
+        khr::external_memory_fd::NAME,
+        ext::external_memory_dma_buf::NAME,
+        ext::image_drm_format_modifier::NAME,
+        khr::external_semaphore_fd::NAME,
+    ];
+    if !cfg!(unix) {
+        return false;
+    }
+    let available =
+        unsafe { instance.enumerate_device_extension_properties(handle) }.unwrap_or_default();
+    REQUIRED.iter().all(|required| {
+        available.iter().any(|ext| {
+            ext.extension_name_as_c_str()
+                .is_ok_and(|name| name == *required)
+        })
+    })
+}
+
 /// Build the public capability snapshot for a physical adapter.
 pub(super) fn adapter_capabilities(
     physical_devices: &[PhysicalDeviceInfo],
@@ -161,6 +182,10 @@ pub(super) fn adapter_capabilities(
     caps.features.set(
         crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
         dev.rt_mesh.mesh.amplification_shaders,
+    );
+    caps.features.set(
+        crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE,
+        dev.external_texture,
     );
     caps.subgroup_width = dev.subgroup_width;
     caps.sample_support = dev.sample_support;
@@ -460,11 +485,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         compute_queue_family,
         compute_pool_size,
         graphics_family_queue_count,
-        compute_queues_alias_graphics,
+        compute_queue_topology,
     ) = if let Some(cf) = dedicated_compute_family {
         let family_count = queue_families.at(cf as usize)?.queue_count;
         let n = family_count.clamp(1, types::MAX_CONTEXT_COMPUTE_QUEUES);
-        (cf, n, 1u32, false)
+        (cf, n, 1u32, types::ComputeQueueTopology::Dedicated)
     } else {
         let available = queue_families.at(queue_family_index as usize)?.queue_count;
         let spare = available.saturating_sub(1);
@@ -473,17 +498,22 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
                 queue_family_index,
                 types::MAX_CONTEXT_COMPUTE_QUEUES,
                 1u32,
-                true,
+                types::ComputeQueueTopology::SharedWithGraphics,
             )
         } else {
             let n = spare.min(types::MAX_CONTEXT_COMPUTE_QUEUES);
-            (queue_family_index, n, 1 + n, false)
+            (
+                queue_family_index,
+                n,
+                1 + n,
+                types::ComputeQueueTopology::Dedicated,
+            )
         }
     };
 
     let mut queue_priority_storage: Vec<Vec<f32>> = Vec::new();
     let mut queue_family_counts: Vec<(u32, usize)> = Vec::new();
-    if compute_queues_alias_graphics {
+    if compute_queue_topology == types::ComputeQueueTopology::SharedWithGraphics {
         queue_family_counts.push((queue_family_index, 1));
         queue_priority_storage.push(vec![1.0f32]);
     } else if compute_queue_family == queue_family_index {
@@ -538,6 +568,12 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     if enable_mesh {
         device_extensions.push(ext::mesh_shader::NAME.as_ptr());
     }
+    if physical_device.external_texture {
+        device_extensions.push(khr::external_memory_fd::NAME.as_ptr());
+        device_extensions.push(ext::external_memory_dma_buf::NAME.as_ptr());
+        device_extensions.push(ext::image_drm_format_modifier::NAME.as_ptr());
+        device_extensions.push(khr::external_semaphore_fd::NAME.as_ptr());
+    }
 
     let device_create_info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue_create_infos)
@@ -584,7 +620,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
     let mut compute_queues = Vec::with_capacity(compute_pool_size as usize);
-    if compute_queues_alias_graphics {
+    if compute_queue_topology == types::ComputeQueueTopology::SharedWithGraphics {
         for _ in 0..compute_pool_size {
             compute_queues.push(queue);
         }
@@ -842,7 +878,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             queue_family: queue_family_index,
             compute_queue_family,
             compute_queues,
-            compute_queues_alias_graphics,
+            compute_queue_topology,
             free_compute_queue_indices: Mutex::new(free_compute_queue_indices),
             free_device_cmd_buffers: Mutex::new(Vec::new()),
             sparse_binding_queue,
@@ -850,6 +886,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             has_swapchain: available_device_exts.contains("VK_KHR_swapchain"),
             map_memory2: map_memory2_loader,
             rt_mesh: physical_device.rt_mesh,
+            external_texture: physical_device.external_texture,
             accel_khr,
             rtp_khr,
             mesh_ext,
@@ -883,12 +920,12 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     );
 
     tracing::info!(
-        "Created Vulkan device {} for adapter {} (compute pool: {} slots, family {}, alias_graphics={})",
+        "Created Vulkan device {} for adapter {} (compute pool: {} slots, family {}, topology={:?})",
         handle,
         adapter_id,
         compute_pool_size,
         compute_queue_family,
-        compute_queues_alias_graphics
+        compute_queue_topology
     );
     if let Some(ld) = state.devices.get(&handle).cloned() {
         super::frame_table::reserve_device_bindless_slots(&ld);

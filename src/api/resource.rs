@@ -4,8 +4,10 @@ use super::Result;
 use crate::backend::{GpuBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
+use crate::runtime::RuntimeFeatures;
 use crate::types::{
-    BufferFlags, BufferKind, ResourceAccess, TextureFlags, TextureFormat, TextureKind,
+    BufferFlags, BufferKind, ExternalTextureDesc, ResourceAccess, TextureFlags, TextureFormat,
+    TextureKind,
 };
 use std::sync::{Arc, MutexGuard};
 
@@ -338,6 +340,67 @@ impl Texture {
                 _parent: None,
             }),
         })
+    }
+
+    /// 外部画像を取り込み、プレーンごとの sampled テクスチャを返す。
+    ///
+    /// 各テクスチャは取り込み側の参照だけを解放する。取り込み元の寿命は呼び出し側に残る。
+    pub(super) fn import_planes(
+        runtime: &Runtime,
+        desc: &ExternalTextureDesc<'_>,
+    ) -> Result<Vec<Self>> {
+        if !runtime
+            .capabilities()
+            .features
+            .contains(RuntimeFeatures::EXTERNAL_TEXTURE)
+        {
+            return Err(NgpuError::Validation(
+                "external texture import requires RuntimeFeatures::EXTERNAL_TEXTURE".to_owned(),
+            ));
+        }
+        if desc.planes.is_empty()
+            || desc.planes.len() > crate::video::MAX_PLANES
+            || desc.planes.iter().any(|p| p.width == 0 || p.height == 0)
+        {
+            return Err(NgpuError::Validation(format!(
+                "external texture needs 1..={} non-empty planes",
+                crate::video::MAX_PLANES
+            )));
+        }
+        let handles = lock_backend(runtime)?
+            .import_external_texture(runtime.inner.handle, desc)
+            .map_err(NgpuError::from_backend)?;
+        let owned = |handle: u64| {
+            Owned::new(runtime, handle, |backend, handle| {
+                backend.destroy_texture(handle);
+            })
+        };
+        if handles.len() != desc.planes.len() {
+            for handle in handles {
+                drop(owned(handle));
+            }
+            return Err(NgpuError::Validation(
+                "backend returned a plane count different from the descriptor".to_owned(),
+            ));
+        }
+        let backend = lock_backend(runtime)?;
+        Ok(handles
+            .into_iter()
+            .zip(desc.planes)
+            .map(|(handle, plane)| Self {
+                shared: Arc::new(TextureShared {
+                    owned: owned(handle),
+                    width: plane.width,
+                    height: plane.height,
+                    mip_levels: 1,
+                    format: plane.format,
+                    kind: TextureKind::Interpolated,
+                    flags: TextureFlags::empty(),
+                    slots: TextureSlots::query(&**backend, handle, TextureKind::Interpolated, 1),
+                    _parent: None,
+                }),
+            })
+            .collect())
     }
 
     /// 所有しないテクスチャ（スワップチェーン・レンダーターゲットの色）。Drop で破棄しない。

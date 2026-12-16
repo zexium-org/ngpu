@@ -128,11 +128,12 @@ pub(super) fn create(state: &mut VulkanState, device: DeviceHandle) -> Result<Co
         .context("Vulkan per-context compute queue pool exhausted — destroy a context or create another device")?;
     let queue = *ld.compute_queues.at(queue_index)?;
     let compute_family = ld.compute_queue_family;
-    let (queue_lock, register_compute_lock) = if ld.compute_queues_alias_graphics {
-        (Arc::clone(&ld.queue_lock), false)
-    } else {
-        (Arc::new(Mutex::new(())), true)
-    };
+    let (queue_lock, register_compute_lock) =
+        if ld.compute_queue_topology == super::types::ComputeQueueTopology::SharedWithGraphics {
+            (Arc::clone(&ld.queue_lock), false)
+        } else {
+            (Arc::new(Mutex::new(())), true)
+        };
     if register_compute_lock {
         ld.register_active_compute_queue_lock(Arc::clone(&queue_lock));
     }
@@ -341,7 +342,7 @@ pub(super) fn teardown_submission_context(
                     .lock_unpoisoned()
                     .push_back(idx);
             }
-            if !ld.compute_queues_alias_graphics {
+            if ld.compute_queue_topology == super::types::ComputeQueueTopology::Dedicated {
                 ld.unregister_active_compute_queue_lock(&sc.queue_lock);
             }
         }
