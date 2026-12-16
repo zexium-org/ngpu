@@ -210,6 +210,18 @@ pub(super) fn create_view_2d(
     aspect_mask: vk::ImageAspectFlags,
     label: &str,
 ) -> anyhow::Result<vk::ImageView> {
+    create_view_2d_mips(device, image, format, aspect_mask, (0, 1), label)
+}
+
+/// 2D ビューを生成する。`(base_mip_level, level_count)` が覆うミップ範囲。
+pub(super) fn create_view_2d_mips(
+    device: &ash::Device,
+    image: vk::Image,
+    format: vk::Format,
+    aspect_mask: vk::ImageAspectFlags,
+    (base_mip_level, level_count): (u32, u32),
+    label: &str,
+) -> anyhow::Result<vk::ImageView> {
     use anyhow::Context as _;
     let view_info = vk::ImageViewCreateInfo::default()
         .image(image)
@@ -217,8 +229,8 @@ pub(super) fn create_view_2d(
         .format(format)
         .subresource_range(vk::ImageSubresourceRange {
             aspect_mask,
-            base_mip_level: 0,
-            level_count: 1,
+            base_mip_level,
+            level_count,
             base_array_layer: 0,
             layer_count: 1,
         });

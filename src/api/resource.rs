@@ -253,7 +253,7 @@ impl Texture {
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }
-        let storage = backend.texture_bindless_index(handle);
+        let storage = backend.texture_bindless_index(handle, 0);
         let sampled = backend.texture_bindless_sampled_index(handle);
         drop(backend);
         Ok(Self {
@@ -282,7 +282,7 @@ impl Texture {
         parent: Option<super::encoder::Keepalive>,
     ) -> Result<Self> {
         let backend = lock_backend(runtime)?;
-        let storage = backend.texture_bindless_index(handle);
+        let storage = backend.texture_bindless_index(handle, 0);
         let sampled = backend.texture_bindless_sampled_index(handle);
         drop(backend);
         Ok(Self {

@@ -45,6 +45,7 @@ pub use crate::handles::{
 pub use crate::handles::{SurfaceHandle, SwapchainImageHandle};
 pub use crate::runtime::{AdapterInfo, BufferHeapStats, TextureHeapStats, VideoMemoryInfo};
 pub use crate::texture::TextureCopyFootprint;
+pub(crate) use crate::texture::TextureRegion;
 
 /// Shared primitives reused across Vulkan, DX12, and Metal backends, and by
 /// task-graph command emission (e.g. `DispatchBatch` argument packing).
@@ -555,13 +556,10 @@ pub enum GpuCommand {
         width: u32,
         height: u32,
     },
-    /// Upload a subrectangle of a texture from CPU data.
+    /// Upload a subrectangle of a texture mip level from CPU data.
     WriteTextureRegion {
         texture: TextureHandle,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        region: TextureRegion,
         data: Arc<[u8]>,
     },
     /// Copy the entire contents of `src` texture into `dst`.
@@ -571,17 +569,15 @@ pub enum GpuCommand {
     CopyTexture { src: TextureHandle, dst: TextureHandle },
     /// Copy a rectangular texel region from `src` into `dst`.
     ///
-    /// Formats must match. Regions must be non-empty and in-bounds. Same-texture
-    /// overlapping copies are rejected before this command is emitted.
+    /// Formats must match. Regions must be non-empty and in-bounds, and
+    /// `src_region` / `dst_region` must have equal `width` and `height`.
+    /// Each region carries its own `mip_level`. Same-texture overlapping
+    /// copies are rejected before this command is emitted.
     CopyTextureRegion {
         src: TextureHandle,
+        src_region: TextureRegion,
         dst: TextureHandle,
-        src_x: u32,
-        src_y: u32,
-        dst_x: u32,
-        dst_y: u32,
-        width: u32,
-        height: u32,
+        dst_region: TextureRegion,
     },
     /// Copy the color attachment of an offscreen render target into a texture.
     ///
@@ -612,10 +608,7 @@ pub enum GpuCommand {
         /// 0 = tight source (backend repacks); >0 = footprint pitch, copy directly.
         src_row_pitch: u32,
         dst: TextureHandle,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        region: TextureRegion,
     },
     /// Copy a texture subresource into a host-read staging buffer (placed footprint).
     CopyTextureToReadback {
@@ -1205,12 +1198,16 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// Backends that do not support debug naming provide a default no-op
     /// implementation, so callers do not need to feature-gate the call.
     fn set_texture_debug_name(&mut self, _handle: TextureHandle, _name: &str) {}
-    /// Get the texture's index in the global bindless descriptor set.
-    /// Returns None if the texture is not registered.
-    fn texture_bindless_index(&self, texture: TextureHandle) -> Option<u32>;
+    /// Get the texture's index in the global bindless descriptor set for `mip_level`.
+    ///
+    /// Storage textures return the UAV slot of that mip level. Sampled-only textures
+    /// return their SRV slot for mip level 0. Returns `None` if the texture is not
+    /// registered or has no slot for `mip_level`.
+    fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32>;
 
-    /// For `TextureKind::DirectInterpolated` textures, return the sampled-texture-pool
-    /// (SRV) bindless index.  Returns `None` for textures without a secondary SRV slot.
+    /// For textures with a sampled descriptor, return the sampled-texture-pool
+    /// (SRV) bindless index covering all mip levels.  Returns `None` for textures
+    /// without a SRV slot.
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32>;
 
     fn create_sampler(&mut self, device: DeviceHandle, desc: &SamplerDesc) -> Result<SamplerHandle>;

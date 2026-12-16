@@ -871,6 +871,7 @@ pub(super) fn query_texture_copy_footprint(
         staging_bytes: total_bytes.max(min_from_pitch).max(logical_bytes),
         row_pitch,
         footprint_offset,
+        mip_level: 0,
     })
 }
 
@@ -886,6 +887,7 @@ pub(super) fn record_copy_texture_to_readback(
     layout: crate::backend::TextureCopyFootprint,
     on_direct_queue: bool,
 ) -> Result<()> {
+    super::super::shared::ensure_base_mip_level("CopyTextureToReadback", layout.mip_level)?;
     let (src_resource, dst_resource, layout_before, is_storage, dxgi_format) = {
         let texture = textures
             .get(&src)
@@ -984,7 +986,10 @@ pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
 }
 
 /// Get the bindless index for a texture.
-pub(super) fn bindless_index(state: &Dx12State, texture_handle: TextureHandle) -> Option<u32> {
+pub(super) fn bindless_index(state: &Dx12State, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
+    if mip_level != 0 {
+        return None;
+    }
     state
         .textures
         .read_unpoisoned()

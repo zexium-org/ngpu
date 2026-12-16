@@ -730,8 +730,8 @@ impl GpuBackend for MetalBackend {
         texture::destroy(&mut self.state, texture);
     }
 
-    fn texture_bindless_index(&self, texture: TextureHandle) -> Option<u32> {
-        texture::bindless_index(&self.state, texture)
+    fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32> {
+        texture::bindless_index(&self.state, texture, mip_level)
     }
 
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32> {

@@ -277,6 +277,26 @@ pub use super::super::shared::{PushLayout, TOTAL_PUSH_BYTES};
 
 use super::super::shared::SlotAllocator;
 
+/// Bindless slots owned by one texture.
+///
+/// `sampled` is the SRV covering all mip levels; `storage[mip]` is the UAV of one mip level.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TextureSlots {
+    pub sampled: Option<u32>,
+    pub storage: Vec<u32>,
+}
+
+impl TextureSlots {
+    /// Every slot key held, sampled first, then storage in mip order.
+    fn keys(&self) -> Vec<SlotKey> {
+        self.sampled
+            .map(SlotKey::SampledTexture)
+            .into_iter()
+            .chain(self.storage.iter().copied().map(SlotKey::StorageImage))
+            .collect()
+    }
+}
+
 /// Registry for tracking bindless resource indices.
 ///
 /// Each resource type has a [`SlotAllocator`] that prefers recycled free-list
@@ -292,8 +312,8 @@ pub struct ResourceRegistry {
     accel: SlotAllocator,
     /// Map `BufferHandle` -> (`bindless_index`, `is_storage`)
     pub buffer_indices: HashMap<BufferHandle, (u32, bool)>,
-    /// Map `TextureHandle` -> (`bindless_index`, `is_storage_image`)
-    pub texture_indices: HashMap<TextureHandle, (u32, bool)>,
+    /// Map `TextureHandle` -> every bindless slot of the texture
+    pub texture_indices: HashMap<TextureHandle, TextureSlots>,
     pub sampler_indices: HashMap<SamplerHandle, u32>,
     pub accel_indices: HashMap<AccelerationStructureHandle, u32>,
 }
@@ -318,13 +338,18 @@ impl ResourceRegistry {
         self.storage_buffer.ensure_minimum_next(min);
     }
 
-    pub fn register_texture(&mut self, handle: TextureHandle, is_storage_image: bool) -> u32 {
-        let index = if is_storage_image {
-            self.storage_image.alloc()
-        } else {
-            self.sampled_texture.alloc()
-        };
-        self.texture_indices.insert(handle, (index, is_storage_image));
+    /// Register the SRV slot of `handle`. A texture holds at most one.
+    pub fn register_sampled_texture(&mut self, handle: TextureHandle) -> u32 {
+        let index = self.sampled_texture.alloc();
+        let previous = self.texture_indices.entry(handle).or_default().sampled.replace(index);
+        debug_assert!(previous.is_none(), "texture {handle} registered a second sampled slot");
+        index
+    }
+
+    /// Register the UAV slot of the next mip level of `handle` (`storage[mip]` order).
+    pub fn register_storage_texture(&mut self, handle: TextureHandle) -> u32 {
+        let index = self.storage_image.alloc();
+        self.texture_indices.entry(handle).or_default().storage.push(index);
         index
     }
 
@@ -369,15 +394,7 @@ impl ResourceRegistry {
 
     /// Bindless slot keys for `handle` without removing the registry entry.
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<SlotKey> {
-        self.texture_indices
-            .get(&handle)
-            .map_or_else(Vec::new, |&(index, is_storage_image)| {
-                vec![if is_storage_image {
-                    SlotKey::StorageImage(index)
-                } else {
-                    SlotKey::SampledTexture(index)
-                }]
-            })
+        self.texture_indices.get(&handle).map_or_default(TextureSlots::keys)
     }
 
     /// Remove a buffer's handle mapping and return its slot key without recycling.
@@ -393,17 +410,11 @@ impl ResourceRegistry {
         slots
     }
 
-    /// Remove a texture's handle mapping and return its slot key without recycling.
+    /// Remove a texture's handle mapping and return all its slot keys without recycling.
     pub fn extract_texture_slots(&mut self, handle: TextureHandle) -> Vec<SlotKey> {
-        let mut slots = Vec::new();
-        if let Some((index, is_storage_image)) = self.texture_indices.remove(&handle) {
-            slots.push(if is_storage_image {
-                SlotKey::StorageImage(index)
-            } else {
-                SlotKey::SampledTexture(index)
-            });
-        }
-        slots
+        self.texture_indices
+            .remove(&handle)
+            .map_or_default(|slots| slots.keys())
     }
 
     pub fn free_slot(&mut self, key: SlotKey) {
@@ -502,7 +513,7 @@ mod registry_tests {
         let mut reg = ResourceRegistry::new();
         for i in 0..50_000u64 {
             let handle = i as TextureHandle;
-            reg.register_texture(handle, false);
+            reg.register_sampled_texture(handle);
             free_texture_slots(&mut reg, handle);
         }
         assert_eq!(reg.sampled_texture.next_fresh(), 1);
@@ -515,11 +526,54 @@ mod registry_tests {
         let mut reg = ResourceRegistry::new();
         for i in 0..50_000u64 {
             let handle = i as TextureHandle;
-            reg.register_texture(handle, true);
+            reg.register_storage_texture(handle);
             free_texture_slots(&mut reg, handle);
         }
         assert_eq!(reg.storage_image.next_fresh(), 1);
         assert_eq!(reg.storage_image.free_count(), 1);
+    }
+
+    /// `DirectInterpolated` textures hold a UAV slot and an SRV slot at once;
+    /// extraction must return both so neither leaks.
+    #[test]
+    fn dual_access_texture_extracts_both_slots() {
+        let mut reg = ResourceRegistry::new();
+        let handle = 1 as TextureHandle;
+        let storage = reg.register_storage_texture(handle);
+        let sampled = reg.register_sampled_texture(handle);
+        let expected = vec![SlotKey::SampledTexture(sampled), SlotKey::StorageImage(storage)];
+
+        assert_eq!(reg.texture_slot_keys(handle), expected);
+        assert_eq!(reg.extract_texture_slots(handle), expected);
+        assert!(reg.extract_texture_slots(handle).is_empty());
+    }
+
+    /// Dual-access churn must keep both counters bounded.
+    #[test]
+    fn dual_access_slots_recycled_under_churn() {
+        let mut reg = ResourceRegistry::new();
+        for i in 0..50_000u64 {
+            let handle = i as TextureHandle;
+            reg.register_storage_texture(handle);
+            reg.register_sampled_texture(handle);
+            free_texture_slots(&mut reg, handle);
+        }
+        assert_eq!(reg.storage_image.next_fresh(), 1);
+        assert_eq!(reg.sampled_texture.next_fresh(), 1);
+    }
+
+    /// Each mip level owns its own UAV slot; all of them are extracted together.
+    #[test]
+    fn storage_slots_are_extracted_for_every_mip() {
+        let mut reg = ResourceRegistry::new();
+        let handle = 1 as TextureHandle;
+        let slots: Vec<u32> = (0..3).map(|_| reg.register_storage_texture(handle)).collect();
+
+        assert_eq!(reg.texture_indices[&handle].storage, slots);
+        assert_eq!(
+            reg.extract_texture_slots(handle),
+            slots.into_iter().map(SlotKey::StorageImage).collect::<Vec<_>>()
+        );
     }
 
     /// Sampler slots must recycle independently.
@@ -1192,6 +1246,33 @@ pub struct RenderTargetState {
     pub command_buffer: vk::CommandBuffer,
 }
 
+/// Every `VkImageView` a texture owns. Created and destroyed as one unit so that
+/// adding a view cannot leak it on any destruction path.
+///
+/// `sampled` covers all mip levels. `storage[mip]` covers one mip level and exists
+/// only for images created with `STORAGE` usage.
+#[derive(Debug, Clone)]
+pub struct TextureViews {
+    pub sampled: vk::ImageView,
+    pub storage: Vec<vk::ImageView>,
+}
+
+impl TextureViews {
+    /// Destroy every view.
+    ///
+    /// # Safety
+    /// `device` must be the device that created the views, no pending GPU work may
+    /// reference them, and `self` must not be used afterwards.
+    pub unsafe fn destroy_all(&self, device: &ash::Device) {
+        unsafe {
+            device.destroy_image_view(self.sampled, None);
+            for &view in &self.storage {
+                device.destroy_image_view(view, None);
+            }
+        }
+    }
+}
+
 /// GPU texture state.
 pub struct TextureState {
     pub device_handle: DeviceHandle,
@@ -1200,16 +1281,18 @@ pub struct TextureState {
     pub format: TextureFormat,
     pub image: vk::Image,
     pub memory: vk::DeviceMemory,
-    pub view: vk::ImageView,
+    pub views: TextureViews,
+    /// Number of mip levels of `image`.
+    pub mip_levels: u32,
     /// Staging buffer for texture uploads
     pub staging_buffer: Option<vk::Buffer>,
     pub staging_memory: Option<vk::DeviceMemory>,
-    /// Index in the global bindless descriptor set (if bindless enabled).
-    /// For `DirectInterpolated` textures this is the storage-image (UAV) slot.
-    pub bindless_index: Option<u32>,
-    /// For `TextureKind::DirectInterpolated` textures, the sampled-texture (SRV) slot.
+    /// Storage-image (UAV) slots in the global bindless descriptor set, indexed by mip level.
+    /// Empty for sampled-only textures.
+    pub storage_indices: Vec<u32>,
+    /// Sampled-texture (SRV) slot covering all mip levels, if the texture has one.
     pub sampled_bindless_index: Option<u32>,
-    /// Current image layout (for subregion writes / transitions)
+    /// Current image layout, shared by every mip level (for subregion writes / transitions).
     pub current_layout: AtomicI32,
     /// `true` when the image was created with `STORAGE` usage (`TextureKind::Direct` /
     /// `DirectInterpolated`) and *not* sampled-only. Storage images that lack
@@ -1224,6 +1307,32 @@ pub struct TextureState {
 }
 
 impl TextureState {
+    /// Subresource range of every mip level. All layout transitions use this range, because
+    /// the image keeps a single layout.
+    pub const fn full_range() -> vk::ImageSubresourceRange {
+        vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            base_mip_level: 0,
+            level_count: vk::REMAINING_MIP_LEVELS,
+            base_array_layer: 0,
+            layer_count: 1,
+        }
+    }
+
+    /// Texel extent of `mip_level`, or `None` when the image has no such level.
+    pub fn mip_extent(&self, mip_level: u32) -> Option<(u32, u32)> {
+        (mip_level < self.mip_levels).then(|| ((self.width >> mip_level).max(1), (self.height >> mip_level).max(1)))
+    }
+
+    /// Bindless slot for `mip_level`: the UAV of that level, or for a texture without
+    /// storage slots the SRV when `mip_level` is 0.
+    pub fn bindless_slot(&self, mip_level: u32) -> Option<u32> {
+        let storage = usize::try_from(mip_level)
+            .ok()
+            .and_then(|level| self.storage_indices.get(level).copied());
+        storage.or(if mip_level == 0 { self.sampled_bindless_index } else { None })
+    }
+
     /// The layout this image should rest in after a transfer write makes it
     /// available to shaders. Storage images (created without `SAMPLED` usage in the
     /// pure case) must use `GENERAL`; transitioning them to `SHADER_READ_ONLY_OPTIMAL`
@@ -1456,7 +1565,7 @@ pub enum PendingDeletion {
     Texture {
         texture_handle: TextureHandle,
         image: vk::Image,
-        view: vk::ImageView,
+        views: TextureViews,
         memory: vk::DeviceMemory,
         staging_buffer: Option<vk::Buffer>,
         staging_memory: Option<vk::DeviceMemory>,
@@ -1640,12 +1749,12 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
             PendingDeletion::Texture {
                 texture_handle: _,
                 image,
-                view,
+                views,
                 memory,
                 staging_buffer,
                 staging_memory,
             } => {
-                device.destroy_image_view(view, None);
+                views.destroy_all(device);
                 device.destroy_image(image, None);
                 device.free_memory(memory, None);
                 if let Some(buf) = staging_buffer {

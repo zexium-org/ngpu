@@ -1457,15 +1457,13 @@ fn record_gpu_command(
         }
         GpuCommand::CopyTextureRegion {
             src,
+            src_region,
             dst,
-            src_x,
-            src_y,
-            dst_x,
-            dst_y,
-            width,
-            height,
+            dst_region,
         } => {
             let _tz = tracy_zone!("dx12.copy_texture_region");
+            shared::ensure_base_mip_level("CopyTextureRegion src", src_region.mip_level)?;
+            shared::ensure_base_mip_level("CopyTextureRegion dst", dst_region.mip_level)?;
             let (src_res, src_layout, src_is_storage) = {
                 let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
@@ -1522,15 +1520,22 @@ fn record_gpu_command(
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
             };
             let src_box = D3D12_BOX {
-                left: *src_x,
-                top: *src_y,
+                left: src_region.x,
+                top: src_region.y,
                 front: 0,
-                right: src_x.saturating_add(*width),
-                bottom: src_y.saturating_add(*height),
+                right: src_region.x.saturating_add(src_region.width),
+                bottom: src_region.y.saturating_add(src_region.height),
                 back: 1,
             };
             unsafe {
-                cl.CopyTextureRegion(&dst_location, *dst_x, *dst_y, 0, &src_location, Some(&src_box));
+                cl.CopyTextureRegion(
+                    &dst_location,
+                    dst_region.x,
+                    dst_region.y,
+                    0,
+                    &src_location,
+                    Some(&src_box),
+                );
             }
 
             let src_post_state = if src_is_storage {
@@ -2158,24 +2163,18 @@ pub(super) fn submit_with_scope(
                         *height,
                     )?);
                 }
-                GpuCommand::WriteTextureRegion {
-                    texture,
-                    x,
-                    y,
-                    width,
-                    height,
-                    data,
-                } => {
+                GpuCommand::WriteTextureRegion { texture, region, data } => {
+                    shared::ensure_base_mip_level("WriteTextureRegion", region.mip_level)?;
                     staged_texture_uploads.push(super::texture::stage_texture_upload_region(
                         scope.devices(),
                         &scope.textures().read_unpoisoned().entries,
                         &mut pool,
                         super::texture::TextureUploadRegion {
                             texture_handle: *texture,
-                            x: *x,
-                            y: *y,
-                            width: *width,
-                            height: *height,
+                            x: region.x,
+                            y: region.y,
+                            width: region.width,
+                            height: region.height,
                             data: data.as_ref(),
                         },
                     )?);
@@ -2185,11 +2184,9 @@ pub(super) fn submit_with_scope(
                     src_offset,
                     src_row_pitch,
                     dst,
-                    x,
-                    y,
-                    width,
-                    height,
+                    region,
                 } => {
+                    shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                     staged_texture_uploads.push(super::texture::stage_copy_buffer_to_texture_upload(
                         scope.devices(),
                         &scope.textures().read_unpoisoned().entries,
@@ -2199,10 +2196,10 @@ pub(super) fn submit_with_scope(
                         *src_offset,
                         *src_row_pitch,
                         *dst,
-                        *x,
-                        *y,
-                        *width,
-                        *height,
+                        region.x,
+                        region.y,
+                        region.width,
+                        region.height,
                     )?);
                 }
                 _ => {}
@@ -2446,24 +2443,18 @@ pub(super) fn submit_graph_with_scope(
                             *height,
                         )?);
                     }
-                    GpuCommand::WriteTextureRegion {
-                        texture,
-                        x,
-                        y,
-                        width,
-                        height,
-                        data,
-                    } => {
+                    GpuCommand::WriteTextureRegion { texture, region, data } => {
+                        shared::ensure_base_mip_level("WriteTextureRegion", region.mip_level)?;
                         staged_texture_uploads.push(super::texture::stage_texture_upload_region(
                             scope.devices(),
                             &scope.textures().read_unpoisoned().entries,
                             &mut pool,
                             super::texture::TextureUploadRegion {
                                 texture_handle: *texture,
-                                x: *x,
-                                y: *y,
-                                width: *width,
-                                height: *height,
+                                x: region.x,
+                                y: region.y,
+                                width: region.width,
+                                height: region.height,
                                 data,
                             },
                         )?);
@@ -2473,11 +2464,9 @@ pub(super) fn submit_graph_with_scope(
                         src_offset,
                         src_row_pitch,
                         dst,
-                        x,
-                        y,
-                        width,
-                        height,
+                        region,
                     } => {
+                        shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                         staged_texture_uploads.push(super::texture::stage_copy_buffer_to_texture_upload(
                             scope.devices(),
                             &scope.textures().read_unpoisoned().entries,
@@ -2487,10 +2476,10 @@ pub(super) fn submit_graph_with_scope(
                             *src_offset,
                             *src_row_pitch,
                             *dst,
-                            *x,
-                            *y,
-                            *width,
-                            *height,
+                            region.x,
+                            region.y,
+                            region.width,
+                            region.height,
                         )?);
                     }
                     _ => {}

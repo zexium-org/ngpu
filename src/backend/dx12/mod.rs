@@ -1060,8 +1060,8 @@ impl GpuBackend for Dx12Backend {
         texture::destroy(&mut self.state, texture_handle);
     }
 
-    fn texture_bindless_index(&self, texture_handle: TextureHandle) -> Option<u32> {
-        texture::bindless_index(&self.state, texture_handle)
+    fn texture_bindless_index(&self, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
+        texture::bindless_index(&self.state, texture_handle, mip_level)
     }
 
     fn texture_bindless_sampled_index(&self, texture_handle: TextureHandle) -> Option<u32> {

@@ -1121,7 +1121,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             for handle in texture_handles {
                 let value = state.textures.write_unpoisoned().entries.remove(&handle);
                 if let Some(texture) = value {
-                    logical_device.device.destroy_image_view(texture.view, None);
+                    texture.views.destroy_all(&logical_device.device);
                     logical_device.device.destroy_image(texture.image, None);
                     logical_device.device.free_memory(texture.memory, None);
                     if let Some(staging_buffer) = texture.staging_buffer {

@@ -2,7 +2,9 @@
 //!
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
-use super::types::{LogicalDevice, RenderTargetState, SharedRenderTargetTable, SharedTextureTable, VulkanState};
+use super::types::{
+    LogicalDevice, RenderTargetState, SharedRenderTargetTable, SharedTextureTable, TextureState, VulkanState,
+};
 use super::utils::{create_view_2d, depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
 use super::{DeviceHandle, PipelineHandle, RenderTargetHandle, TextureHandle};
 use crate::backend::RenderCommand;
@@ -200,14 +202,6 @@ pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     }
 }
 
-const COLOR_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
-    aspect_mask: vk::ImageAspectFlags::COLOR,
-    base_mip_level: 0,
-    level_count: 1,
-    base_array_layer: 0,
-    layer_count: 1,
-};
-
 /// One color attachment resolved to Vulkan objects.
 struct ResolvedColor {
     image: vk::Image,
@@ -249,7 +243,8 @@ fn resolve_colors(
             };
             Ok(ResolvedColor {
                 image: texture.image,
-                view: texture.view,
+                // Render-target colors have a single mip level, so the all-levels view is a valid attachment.
+                view: texture.views.sampled,
                 old_layout,
                 ops: *ops,
             })
@@ -283,7 +278,7 @@ fn record_pre_pass_barriers(
                 .old_layout(color.old_layout)
                 .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .image(color.image)
-                .subresource_range(COLOR_RANGE)
+                .subresource_range(TextureState::full_range())
         })
         .collect();
     if let Some((depth_image, depth_format)) = depth {
@@ -302,7 +297,7 @@ fn record_pre_pass_barriers(
                 .image(depth_image)
                 .subresource_range(vk::ImageSubresourceRange {
                     aspect_mask: depth_aspect_mask(depth_format),
-                    ..COLOR_RANGE
+                    ..TextureState::full_range()
                 }),
         );
     }
@@ -405,7 +400,7 @@ fn record_colors_to_sampled(
                 .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .new_layout(layout)
                 .image(color.image)
-                .subresource_range(COLOR_RANGE)
+                .subresource_range(TextureState::full_range())
         })
         .collect();
     let dep_info = vk::DependencyInfo::default().image_memory_barriers(&barriers);

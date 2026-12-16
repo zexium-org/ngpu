@@ -6,7 +6,7 @@
 use super::Result;
 use super::pipeline::{ComputePipeline, RayTracingPipeline};
 use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout};
-use crate::backend::{BarrierResource, GpuCommand, GraphCommand};
+use crate::backend::{BarrierResource, GpuCommand, GraphCommand, TextureRegion};
 pub use crate::barrier::{Access, Stage, Usage};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
@@ -212,10 +212,7 @@ impl CommandEncoder {
             src_offset,
             src_row_pitch: 0,
             dst: dst.raw(),
-            x: region.x,
-            y: region.y,
-            width: region.width,
-            height: region.height,
+            region: TextureRegion::base_level(region.x, region.y, region.width, region.height),
         });
     }
 
@@ -249,13 +246,9 @@ impl CommandEncoder {
         self.hold(dst.keepalive());
         self.push(GpuCommand::CopyTextureRegion {
             src: src.raw(),
+            src_region: TextureRegion::base_level(region.src_x, region.src_y, region.width, region.height),
             dst: dst.raw(),
-            src_x: region.src_x,
-            src_y: region.src_y,
-            dst_x: region.dst_x,
-            dst_y: region.dst_y,
-            width: region.width,
-            height: region.height,
+            dst_region: TextureRegion::base_level(region.dst_x, region.dst_y, region.width, region.height),
         });
     }
 

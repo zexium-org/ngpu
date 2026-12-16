@@ -482,9 +482,27 @@ pub const fn align_up(x: u64, a: u64) -> u64 {
     x.div_ceil(a) * a
 }
 
+/// Rejects a non-zero `mip_level` on backends whose textures have a single mip level.
+///
+/// # Errors
+/// `mip_level` is not 0.
+pub fn ensure_base_mip_level(operation: &str, mip_level: u32) -> Result<()> {
+    anyhow::ensure!(
+        mip_level == 0,
+        "{operation}: mip_level {mip_level} is unsupported (single mip level)"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_mip_level_only_accepts_zero() {
+        assert!(ensure_base_mip_level("op", 0).is_ok());
+        assert!(ensure_base_mip_level("op", 1).is_err());
+    }
 
     #[test]
     fn compact_push_layout_keeps_user_routing_and_launch_words_disjoint() {

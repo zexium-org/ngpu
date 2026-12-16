@@ -907,6 +907,7 @@ impl GpuBackend for MockBackend {
             staging_bytes: logical_bytes,
             row_pitch,
             footprint_offset: 0,
+            mip_level: 0,
         })
     }
 
@@ -1424,7 +1425,10 @@ impl GpuBackend for MockBackend {
         self.textures.remove(&texture);
     }
 
-    fn texture_bindless_index(&self, texture: TextureHandle) -> Option<u32> {
+    fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32> {
+        if mip_level != 0 {
+            return None;
+        }
         self.textures.get(&texture).map(|t| t.bindless_index)
     }
 
@@ -1705,8 +1709,8 @@ mod tests {
         let second = backend.render_target_texture(target, 1).unwrap();
         assert_ne!(first, second);
         assert_ne!(
-            backend.texture_bindless_index(first),
-            backend.texture_bindless_index(second)
+            backend.texture_bindless_index(first, 0),
+            backend.texture_bindless_index(second, 0)
         );
         assert!(backend.render_target_texture(target, 2).is_none());
         assert_eq!(backend.target_format_lists_created, vec![formats.to_vec()]);
@@ -2159,8 +2163,27 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(backend.texture_bindless_index(texture1), Some(1));
-        assert_eq!(backend.texture_bindless_index(texture2), Some(2));
+        assert_eq!(backend.texture_bindless_index(texture1, 0), Some(1));
+        assert_eq!(backend.texture_bindless_index(texture2, 0), Some(2));
+    }
+
+    #[test]
+    fn test_texture_bindless_index_rejects_missing_mip() {
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        let texture = backend
+            .create_texture(
+                device,
+                4,
+                4,
+                TextureFormat::Rgba8Unorm,
+                TextureKind::Direct,
+                TextureFlags::empty(),
+            )
+            .unwrap();
+
+        assert!(backend.texture_bindless_index(texture, 0).is_some());
+        assert_eq!(backend.texture_bindless_index(texture, 1), None);
     }
 
     #[test]
@@ -2199,7 +2222,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(backend.buffer_bindless_index(buffer1), Some(0));
-        assert_eq!(backend.texture_bindless_index(texture1), Some(1));
+        assert_eq!(backend.texture_bindless_index(texture1, 0), Some(1));
         assert_eq!(backend.sampler_bindless_index(sampler1), Some(2));
         assert_eq!(backend.buffer_bindless_index(buffer2), Some(3));
     }
@@ -2209,7 +2232,7 @@ mod tests {
         let backend = MockBackend::new();
 
         assert_eq!(backend.buffer_bindless_index(999), None);
-        assert_eq!(backend.texture_bindless_index(999), None);
+        assert_eq!(backend.texture_bindless_index(999, 0), None);
         assert_eq!(backend.sampler_bindless_index(999), None);
     }
 

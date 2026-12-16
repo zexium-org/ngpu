@@ -625,6 +625,7 @@ pub(super) fn query_texture_copy_footprint(
         staging_bytes: logical_bytes,
         row_pitch,
         footprint_offset: 0,
+        mip_level: 0,
     }
 }
 

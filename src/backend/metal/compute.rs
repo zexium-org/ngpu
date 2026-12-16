@@ -778,22 +778,20 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
             }
             GpuCommand::WriteTextureRegion {
                 texture: tex_handle,
-                x,
-                y,
-                width,
-                height,
+                region,
                 data,
             } => {
+                shared::ensure_base_mip_level("WriteTextureRegion", region.mip_level)?;
                 let tex_state = state
                     .textures
                     .get(tex_handle)
                     .context("WriteTextureRegion: invalid texture handle")?;
                 anyhow::ensure!(
-                    *x + *width <= tex_state.width && *y + *height <= tex_state.height,
+                    region.x + region.width <= tex_state.width && region.y + region.height <= tex_state.height,
                     "WriteTextureRegion: region out of bounds"
                 );
                 let bpp = tex_state.format.bytes_per_pixel();
-                let expected = (*width as usize) * (*height as usize) * (bpp as usize);
+                let expected = (region.width as usize) * (region.height as usize) * (bpp as usize);
                 anyhow::ensure!(
                     data.len() == expected,
                     "WriteTextureRegion: expected {} bytes, got {}",
@@ -808,23 +806,23 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(*tex_idx)
                     .context("WriteTextureRegion: texture_scratches index out of range")?;
                 *tex_idx += 1;
-                let bytes_per_row = (*width as u64) * (bpp as u64);
+                let bytes_per_row = (region.width as u64) * (bpp as u64);
                 guard.blit.unwrap().copy_from_buffer_to_texture(
                     &scratch.buffer,
                     0,
                     bytes_per_row,
                     0,
                     MTLSize {
-                        width: *width as u64,
-                        height: *height as u64,
+                        width: region.width as u64,
+                        height: region.height as u64,
                         depth: 1,
                     },
                     &tex_state.texture,
                     0,
                     0,
                     MTLOrigin {
-                        x: *x as u64,
-                        y: *y as u64,
+                        x: region.x as u64,
+                        y: region.y as u64,
                         z: 0,
                     },
                     mtl::MTLBlitOption::empty(),
@@ -832,22 +830,20 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
             }
             GpuCommand::CopyBufferToTexture {
                 dst: tex_handle,
-                x,
-                y,
-                width,
-                height,
+                region,
                 ..
             } => {
+                shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                 let tex_state = state
                     .textures
                     .get(tex_handle)
                     .context("CopyBufferToTexture: invalid texture handle")?;
                 anyhow::ensure!(
-                    *x + *width <= tex_state.width && *y + *height <= tex_state.height,
+                    region.x + region.width <= tex_state.width && region.y + region.height <= tex_state.height,
                     "CopyBufferToTexture: region out of bounds"
                 );
                 let bpp = tex_state.format.bytes_per_pixel();
-                let expected = (*width as usize) * (*height as usize) * (bpp as usize);
+                let expected = (region.width as usize) * (region.height as usize) * (bpp as usize);
                 if expected == 0 {
                     continue;
                 }
@@ -856,23 +852,23 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(*tex_idx)
                     .context("CopyBufferToTexture: texture_scratches index out of range")?;
                 *tex_idx += 1;
-                let bytes_per_row = (*width as u64) * (bpp as u64);
+                let bytes_per_row = (region.width as u64) * (bpp as u64);
                 guard.blit.unwrap().copy_from_buffer_to_texture(
                     &scratch.buffer,
                     0,
                     bytes_per_row,
                     0,
                     MTLSize {
-                        width: *width as u64,
-                        height: *height as u64,
+                        width: region.width as u64,
+                        height: region.height as u64,
                         depth: 1,
                     },
                     &tex_state.texture,
                     0,
                     0,
                     MTLOrigin {
-                        x: *x as u64,
-                        y: *y as u64,
+                        x: region.x as u64,
+                        y: region.y as u64,
                         z: 0,
                     },
                     mtl::MTLBlitOption::empty(),
@@ -1086,14 +1082,12 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
             }
             GpuCommand::CopyTextureRegion {
                 src,
+                src_region,
                 dst,
-                src_x,
-                src_y,
-                dst_x,
-                dst_y,
-                width,
-                height,
+                dst_region,
             } => {
+                shared::ensure_base_mip_level("CopyTextureRegion src", src_region.mip_level)?;
+                shared::ensure_base_mip_level("CopyTextureRegion dst", dst_region.mip_level)?;
                 ensure_blit_tex!(*src);
                 ensure_blit_tex!(*dst);
                 let src_state = state
@@ -1109,21 +1103,21 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     0,
                     0,
                     MTLOrigin {
-                        x: *src_x as u64,
-                        y: *src_y as u64,
+                        x: src_region.x as u64,
+                        y: src_region.y as u64,
                         z: 0,
                     },
                     MTLSize {
-                        width: *width as u64,
-                        height: *height as u64,
+                        width: src_region.width as u64,
+                        height: src_region.height as u64,
                         depth: 1,
                     },
                     &dst_state.texture,
                     0,
                     0,
                     MTLOrigin {
-                        x: *dst_x as u64,
-                        y: *dst_y as u64,
+                        x: dst_region.x as u64,
+                        y: dst_region.y as u64,
                         z: 0,
                     },
                 );
@@ -1159,6 +1153,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 anyhow::bail!("CopyToCpuReadableTwin is DX12-only");
             }
             GpuCommand::CopyTextureToReadback { src, dst, layout } => {
+                shared::ensure_base_mip_level("CopyTextureToReadback", layout.mip_level)?;
                 ensure_blit_buf!(*dst);
                 let (src_tex, dst_mtl, bytes_per_row) = {
                     let src_state = state.textures.get(src).context("CopyTextureToReadback: invalid src")?;
@@ -1404,17 +1399,17 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                 src,
                 src_offset,
                 dst,
-                width,
-                height,
+                region,
                 ..
             } => {
+                shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                 let tex = state
                     .textures
                     .get(dst)
                     .context("CopyBufferToTexture: invalid texture handle")?;
                 let bpp = tex.format.bytes_per_pixel();
-                let flat_len = (*width as usize)
-                    .checked_mul(*height as usize)
+                let flat_len = (region.width as usize)
+                    .checked_mul(region.height as usize)
                     .and_then(|h| h.checked_mul(bpp as usize))
                     .context("CopyBufferToTexture: flat byte size overflow")?;
                 if flat_len == 0 {

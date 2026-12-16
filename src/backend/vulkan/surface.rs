@@ -71,6 +71,9 @@ use raw_window_handle::RawWindowHandle;
 #[cfg(target_os = "linux")]
 use raw_window_handle::RawDisplayHandle;
 
+/// スワップチェーン画像のミップ段数。
+const SWAPCHAIN_MIP_LEVELS: u32 = 1;
+
 /// Create platform-specific Vulkan surface.
 pub(super) fn create_platform_surface(
     entry: &Entry,
@@ -1596,31 +1599,23 @@ fn register_surface_texture(
 
     let logical_device = devices.get(&device_handle).context("Runtime no longer valid")?;
 
-    let view_info = vk::ImageViewCreateInfo::default()
-        .image(image)
-        .view_type(vk::ImageViewType::TYPE_2D)
-        .format(vk_format)
-        .subresource_range(vk::ImageSubresourceRange {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            base_mip_level: 0,
-            level_count: 1,
-            base_array_layer: 0,
-            layer_count: 1,
-        });
+    let views = super::texture::create_texture_views(
+        &logical_device.device,
+        image,
+        vk_format,
+        (SWAPCHAIN_MIP_LEVELS, true),
+        "surface texture",
+    )?;
 
-    let view = unsafe { logical_device.device.create_image_view(&view_info, None) }
-        .context("Failed to create surface texture image view")?;
-
-    let is_storage_image = true;
     let bindless_index = logical_device
         .descriptors
         .lock_unpoisoned()
         .resource_registry
-        .register_texture(handle, is_storage_image);
+        .register_storage_texture(handle);
 
     if let Some(descriptor_set) = logical_device.bindless_descriptor_set {
         let image_info = vk::DescriptorImageInfo::default()
-            .image_view(view)
+            .image_view(views.storage[0])
             .image_layout(vk::ImageLayout::GENERAL);
 
         let write = vk::WriteDescriptorSet::default()
@@ -1652,10 +1647,11 @@ fn register_surface_texture(
             format: ngpu_format,
             image,
             memory: vk::DeviceMemory::null(),
-            view,
+            views,
+            mip_levels: SWAPCHAIN_MIP_LEVELS,
             staging_buffer: None,
             staging_memory: None,
-            bindless_index: Some(bindless_index),
+            storage_indices: vec![bindless_index],
             sampled_bindless_index: None,
             current_layout: std::sync::atomic::AtomicI32::new(vk::ImageLayout::GENERAL.as_raw()),
             is_storage_image: true,
@@ -1688,8 +1684,10 @@ fn unregister_swapchain_texture_with_device(
             .descriptors
             .lock_unpoisoned()
             .reclaim_texture_slots(tex_handle);
+        // SAFETY: the swapchain texture was removed from the table above and its slots were
+        // queued for reclamation; the caller retires the swapchain's GPU work before unregistering.
         unsafe {
-            logical_device.device.destroy_image_view(tex_state.view, None);
+            tex_state.views.destroy_all(&logical_device.device);
         }
         tracing::debug!("Unregistered swapchain texture {}", tex_handle);
     }
@@ -1706,8 +1704,9 @@ fn unregister_swapchain_texture(
     if let Some(tex_state) = value {
         if let Some(device) = devices.get(&tex_state.device_handle) {
             device.descriptors.lock_unpoisoned().reclaim_texture_slots(tex_handle);
+            // SAFETY: see `unregister_swapchain_texture_with_device`.
             unsafe {
-                device.device.destroy_image_view(tex_state.view, None);
+                tex_state.views.destroy_all(&device.device);
             }
         }
         tracing::debug!("Unregistered swapchain texture {}", tex_handle);

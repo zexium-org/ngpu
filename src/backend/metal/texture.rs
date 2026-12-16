@@ -268,10 +268,7 @@ pub(super) fn write_region(
         device_handle,
         GpuCommand::WriteTextureRegion {
             texture: texture_handle,
-            x,
-            y,
-            width,
-            height,
+            region: crate::backend::TextureRegion::base_level(x, y, width, height),
             data: Arc::from(data),
         },
     )?;
@@ -335,7 +332,10 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
 }
 
 /// Get the bindless index for a texture.
-pub(super) fn bindless_index(state: &MetalState, texture_handle: TextureHandle) -> Option<u32> {
+pub(super) fn bindless_index(state: &MetalState, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
+    if mip_level != 0 {
+        return None;
+    }
     state.textures.get(&texture_handle).map(|t| t.arg_buffer_index)
 }
 

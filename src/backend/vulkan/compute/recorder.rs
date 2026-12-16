@@ -1,6 +1,6 @@
 //! Command-buffer recording shared by the compute-only and graph submit paths.
 
-use super::super::types::SharedLogicalDevice;
+use super::super::types::{SharedLogicalDevice, TextureState};
 use super::super::{RayTracingPipelineHandle, RenderTargetHandle, TextureHandle};
 use super::upload_staging::StagedUploads;
 use super::{
@@ -9,7 +9,7 @@ use super::{
     buffer_stride_for_bindless_index, read_u32_ne, record_legacy_acquire_barrier, record_legacy_release_barrier,
     record_resource_barriers, sat_u32, shared, tracy_zone, vk,
 };
-use crate::backend::{AccelBuildCommand, TextureCopyFootprint};
+use crate::backend::{AccelBuildCommand, TextureCopyFootprint, TextureRegion};
 use crate::types::ColorPassOps;
 
 /// Command buffer recorded by [`GpuCommandRecorder::finish`] plus the state its submit needs.
@@ -54,15 +54,6 @@ const COLOR_LAYERS: vk::ImageSubresourceLayers = vk::ImageSubresourceLayers {
     layer_count: 1,
 };
 
-/// Range counterpart of [`COLOR_LAYERS`].
-const COLOR_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
-    aspect_mask: vk::ImageAspectFlags::COLOR,
-    base_mip_level: 0,
-    level_count: 1,
-    base_array_layer: 0,
-    layer_count: 1,
-};
-
 /// Vulkan objects of a render-target color copy, resolved from the resource tables.
 struct RenderTargetCopy {
     src_image: vk::Image,
@@ -83,7 +74,7 @@ impl RenderTargetCopy {
             .old_layout(old)
             .new_layout(new)
             .image(self.src_image)
-            .subresource_range(COLOR_RANGE)
+            .subresource_range(TextureState::full_range())
     }
 
     /// Whole-image copy region from the origin of the source to the origin of the destination.
@@ -241,14 +232,10 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             GpuCommand::CopyTexture { src, dst } => self.copy_texture((src, dst))?,
             GpuCommand::CopyTextureRegion {
                 src,
+                src_region,
                 dst,
-                src_x,
-                src_y,
-                dst_x,
-                dst_y,
-                width,
-                height,
-            } => self.copy_texture_region((src, dst, src_x, src_y, dst_x, dst_y, width, height))?,
+                dst_region,
+            } => self.copy_texture_region((src, src_region, dst, dst_region))?,
             GpuCommand::CopyBuffer {
                 src,
                 src_offset,
@@ -714,33 +701,32 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
 
     fn copy_texture_region(
         &self,
-        (src, dst, src_x, src_y, dst_x, dst_y, width, height): (
-            &TextureHandle,
-            &TextureHandle,
-            &u32,
-            &u32,
-            &u32,
-            &u32,
-            &u32,
-            &u32,
-        ),
+        (src, src_region, dst, dst_region): (&TextureHandle, &TextureRegion, &TextureHandle, &TextureRegion),
     ) -> Result<()> {
         let view = &self.scope.view;
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         let _tz = tracy_zone!("vk.copy_texture_region");
+        anyhow::ensure!(
+            src_region.width == dst_region.width && src_region.height == dst_region.height,
+            "CopyTextureRegion: src and dst extents differ"
+        );
         let (src_image, dst_image) = {
             let textures_read = view.textures.read_unpoisoned();
             let ts = textures_read
                 .entries
                 .get(src)
                 .context("CopyTextureRegion: src texture not found")?;
-            let dst_image = textures_read
+            ts.mip_extent(src_region.mip_level)
+                .context("CopyTextureRegion: src mip_level out of range")?;
+            let dst_state = textures_read
                 .entries
                 .get(dst)
-                .context("CopyTextureRegion: dst texture not found")?
-                .image;
-            let copied = (ts.image, dst_image);
+                .context("CopyTextureRegion: dst texture not found")?;
+            dst_state
+                .mip_extent(dst_region.mip_level)
+                .context("CopyTextureRegion: dst mip_level out of range")?;
+            let copied = (ts.image, dst_state.image);
             drop(textures_read);
             copied
         };
@@ -756,30 +742,26 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
 
             let region = vk::ImageCopy {
                 src_subresource: vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
+                    mip_level: src_region.mip_level,
+                    ..COLOR_LAYERS
                 },
                 src_offset: vk::Offset3D {
-                    x: (*src_x).cast_signed(),
-                    y: (*src_y).cast_signed(),
+                    x: src_region.x.cast_signed(),
+                    y: src_region.y.cast_signed(),
                     z: 0,
                 },
                 dst_subresource: vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
+                    mip_level: dst_region.mip_level,
+                    ..COLOR_LAYERS
                 },
                 dst_offset: vk::Offset3D {
-                    x: (*dst_x).cast_signed(),
-                    y: (*dst_y).cast_signed(),
+                    x: dst_region.x.cast_signed(),
+                    y: dst_region.y.cast_signed(),
                     z: 0,
                 },
                 extent: vk::Extent3D {
-                    width: *width,
-                    height: *height,
+                    width: src_region.width,
+                    height: src_region.height,
                     depth: 1,
                 },
             };

@@ -1,6 +1,7 @@
 //! Host-side upload staging shared by the compute-only and graph submit paths.
 
 use super::{Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope, reap_signaled_fences, vk};
+use crate::backend::TextureRegion;
 
 /// Staging results consumed while recording: belt slices for `DEVICE_LOCAL` buffer writes and
 /// scratch images for texture uploads. Indices are consumed in command order.
@@ -78,21 +79,11 @@ impl StagedUploads {
                     &mut scope.sc.lock_unpoisoned().texture_staging_pool,
                     *texture,
                     data,
-                    0,
-                    0,
-                    *width,
-                    *height,
+                    TextureRegion::base_level(0, 0, *width, *height),
                 )?;
                 self.texture_scratch.push(scratch);
             }
-            GpuCommand::WriteTextureRegion {
-                texture,
-                x,
-                y,
-                width,
-                height,
-                data,
-            } => {
+            GpuCommand::WriteTextureRegion { texture, region, data } => {
                 let scratch = super::super::texture::allocate_compute_texture_staging(
                     view.instance,
                     view.devices,
@@ -100,10 +91,7 @@ impl StagedUploads {
                     &mut scope.sc.lock_unpoisoned().texture_staging_pool,
                     *texture,
                     data,
-                    *x,
-                    *y,
-                    *width,
-                    *height,
+                    *region,
                 )?;
                 self.texture_scratch.push(scratch);
             }
@@ -111,10 +99,7 @@ impl StagedUploads {
                 src,
                 src_offset,
                 dst,
-                x,
-                y,
-                width,
-                height,
+                region,
                 ..
             } => {
                 let flat = super::super::texture::copy_buffer_to_texture_flat_bytes(
@@ -123,8 +108,8 @@ impl StagedUploads {
                     *src,
                     *src_offset,
                     *dst,
-                    *width,
-                    *height,
+                    region.width,
+                    region.height,
                 )?;
                 let mut sc_guard = scope.sc.lock_unpoisoned();
                 self.texture_scratch
@@ -135,10 +120,7 @@ impl StagedUploads {
                         &mut sc_guard.texture_staging_pool,
                         *dst,
                         &flat,
-                        *x,
-                        *y,
-                        *width,
-                        *height,
+                        *region,
                     )?);
             }
             _ => {}
