@@ -45,7 +45,31 @@ pub use crate::handles::{
 pub use crate::handles::{SurfaceHandle, SwapchainImageHandle};
 pub use crate::runtime::{AdapterInfo, BufferHeapStats, TextureHeapStats, VideoMemoryInfo};
 pub use crate::texture::TextureCopyFootprint;
-pub(crate) use crate::texture::TextureRegion;
+
+/// テクスチャ内の矩形（テクセル単位）と対象ミップ段。
+///
+/// 矩形座標は `mip_level` 段の寸法を基準とする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureRegion {
+    pub mip_level: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl TextureRegion {
+    /// ミップ 0 の矩形。
+    pub const fn base_level(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            mip_level: 0,
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
 
 /// Shared primitives reused across Vulkan, DX12, and Metal backends, and by
 /// task-graph command emission (e.g. `DispatchBatch` argument packing).

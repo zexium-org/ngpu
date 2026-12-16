@@ -3,8 +3,8 @@
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{create_view_2d_mips, find_memory_type, format_to_vk, with_buffer_sharing, with_image_sharing};
 use super::{DeviceHandle, TextureHandle};
+use crate::backend::TextureRegion;
 use crate::sync::{MutexExt, RwLockExt};
-use crate::texture::TextureRegion;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use ash::vk;
@@ -129,11 +129,16 @@ pub(super) fn create_texture_views(
         return Ok(views);
     }
     for mip_level in 0..mip_levels {
-        match create_view_2d_mips(device, image, format, vk::ImageAspectFlags::COLOR, (mip_level, 1), label) {
+        match create_view_2d_mips(
+            device,
+            image,
+            format,
+            vk::ImageAspectFlags::COLOR,
+            (mip_level, 1),
+            label,
+        ) {
             Ok(view) => views.storage.push(view),
             Err(error) => {
-                // SAFETY: `views` holds only views created above on `device`; none is referenced
-                // by a descriptor or command buffer yet, and `views` is dropped on return.
                 unsafe { views.destroy_all(device) };
                 return Err(error);
             }
@@ -515,7 +520,9 @@ pub(super) fn record_copy_texture_to_readback(
         texture
             .mip_extent(layout.mip_level)
             .context("CopyTextureToReadback: mip_level out of range")?;
-        (texture.image, texture.image_layout())
+        let found = (texture.image, texture.image_layout());
+        drop(guard);
+        found
     };
     unsafe {
         let (src_stage, src_access) = match old_layout {
@@ -606,8 +613,6 @@ pub(super) fn destroy(
                 .descriptors
                 .lock_unpoisoned()
                 .reclaim_texture_slots(texture_handle);
-            // SAFETY: a transient-heap texture is destroyed only after the heap's owner has
-            // retired every submission that used it, so no GPU work references the views.
             unsafe {
                 texture.views.destroy_all(&logical_device.device);
                 logical_device.device.destroy_image(texture.image, None);
@@ -755,7 +760,9 @@ pub(super) fn allocate_compute_texture_staging(
         let extent = texture
             .mip_extent(mip_level)
             .context("allocate_compute_texture_staging: mip_level out of range")?;
-        (extent, texture.format.bytes_per_pixel(), texture.device_handle)
+        let found = (extent, texture.format.bytes_per_pixel(), texture.device_handle);
+        drop(guard);
+        found
     };
 
     if x + width > mip_width || y + height > mip_height {
@@ -830,7 +837,7 @@ pub(super) fn record_compute_texture_upload(
             .entries
             .get(&scratch.texture_handle)
             .context("record_compute_texture_upload: invalid texture")?;
-        (
+        let found = (
             texture
                 .mip_extent(region.mip_level)
                 .context("record_compute_texture_upload: mip_level out of range")?,
@@ -839,7 +846,9 @@ pub(super) fn record_compute_texture_upload(
             texture.image,
             texture.image_layout(),
             texture.settled_shader_read_layout(),
-        )
+        );
+        drop(guard);
+        found
     };
 
     if region.x + region.width > width || region.y + region.height > height {

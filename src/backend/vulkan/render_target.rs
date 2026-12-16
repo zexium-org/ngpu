@@ -243,7 +243,6 @@ fn resolve_colors(
             };
             Ok(ResolvedColor {
                 image: texture.image,
-                // Render-target colors have a single mip level, so the all-levels view is a valid attachment.
                 view: texture.views.sampled,
                 old_layout,
                 ops: *ops,

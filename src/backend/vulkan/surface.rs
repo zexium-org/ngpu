@@ -1607,6 +1607,11 @@ fn register_surface_texture(
         "surface texture",
     )?;
 
+    let Some(storage_view) = views.storage.first().copied() else {
+        unsafe { views.destroy_all(&logical_device.device) };
+        anyhow::bail!("surface texture has no storage view");
+    };
+
     let bindless_index = logical_device
         .descriptors
         .lock_unpoisoned()
@@ -1615,7 +1620,7 @@ fn register_surface_texture(
 
     if let Some(descriptor_set) = logical_device.bindless_descriptor_set {
         let image_info = vk::DescriptorImageInfo::default()
-            .image_view(views.storage[0])
+            .image_view(storage_view)
             .image_layout(vk::ImageLayout::GENERAL);
 
         let write = vk::WriteDescriptorSet::default()
@@ -1684,8 +1689,6 @@ fn unregister_swapchain_texture_with_device(
             .descriptors
             .lock_unpoisoned()
             .reclaim_texture_slots(tex_handle);
-        // SAFETY: the swapchain texture was removed from the table above and its slots were
-        // queued for reclamation; the caller retires the swapchain's GPU work before unregistering.
         unsafe {
             tex_state.views.destroy_all(&logical_device.device);
         }
@@ -1704,7 +1707,6 @@ fn unregister_swapchain_texture(
     if let Some(tex_state) = value {
         if let Some(device) = devices.get(&tex_state.device_handle) {
             device.descriptors.lock_unpoisoned().reclaim_texture_slots(tex_handle);
-            // SAFETY: see `unregister_swapchain_texture_with_device`.
             unsafe {
                 tex_state.views.destroy_all(&device.device);
             }

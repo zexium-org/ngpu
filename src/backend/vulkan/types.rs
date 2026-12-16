@@ -545,7 +545,7 @@ mod registry_tests {
 
         assert_eq!(reg.texture_slot_keys(handle), expected);
         assert_eq!(reg.extract_texture_slots(handle), expected);
-        assert!(reg.extract_texture_slots(handle).is_empty());
+        assert_eq!(reg.extract_texture_slots(handle), Vec::<SlotKey>::new());
     }
 
     /// Dual-access churn must keep both counters bounded.
@@ -1330,7 +1330,11 @@ impl TextureState {
         let storage = usize::try_from(mip_level)
             .ok()
             .and_then(|level| self.storage_indices.get(level).copied());
-        storage.or(if mip_level == 0 { self.sampled_bindless_index } else { None })
+        storage.or(if mip_level == 0 {
+            self.sampled_bindless_index
+        } else {
+            None
+        })
     }
 
     /// The layout this image should rest in after a transfer write makes it

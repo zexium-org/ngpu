@@ -486,6 +486,10 @@ pub const fn align_up(x: u64, a: u64) -> u64 {
 ///
 /// # Errors
 /// `mip_level` is not 0.
+#[cfg(any(
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+))]
 pub fn ensure_base_mip_level(operation: &str, mip_level: u32) -> Result<()> {
     anyhow::ensure!(
         mip_level == 0,
@@ -498,6 +502,10 @@ pub fn ensure_base_mip_level(operation: &str, mip_level: u32) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(any(
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+    ))]
     #[test]
     fn base_mip_level_only_accepts_zero() {
         assert!(ensure_base_mip_level("op", 0).is_ok());

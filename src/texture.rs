@@ -2,31 +2,6 @@
 
 use crate::types::TextureFormat;
 
-/// テクスチャ内の矩形（テクセル単位）と対象ミップ段。
-///
-/// 矩形座標は `mip_level` 段の寸法を基準とする。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TextureRegion {
-    pub mip_level: u32,
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl TextureRegion {
-    /// ミップ 0 の矩形。
-    pub(crate) const fn base_level(x: u32, y: u32, width: u32, height: u32) -> Self {
-        Self {
-            mip_level: 0,
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-}
-
 /// Linear buffer layout for copying a 2D texture subresource into a buffer.
 ///
 /// `width` / `height` are the extent of the `mip_level` subresource.
