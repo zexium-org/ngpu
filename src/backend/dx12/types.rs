@@ -515,6 +515,7 @@ pub(crate) struct DxgiAdapterInfo {
     pub ray_tracing_pipelines: bool,
     /// `D3D12_MESH_SHADER_TIER_1`.
     pub mesh_shaders: bool,
+    pub sample_support: crate::types::SampleSupport,
     /// Amplification shaders ship with mesh-shader tier 1.
     pub amplification_shaders: bool,
     /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
@@ -1432,6 +1433,9 @@ pub(crate) struct RenderTargetState {
     pub colors: Vec<TextureHandle>,
     /// RTV descriptor heap offsets, one per color attachment.
     pub rtv_offsets: Vec<u32>,
+    /// Multisampled resources bound to the RTVs and resolved to `colors`; empty without MSAA.
+    /// They rest in the `COMMON` layout between passes.
+    pub msaa: Vec<Direct3D12::ID3D12Resource>,
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
     pub depth_texture: Option<Direct3D12::ID3D12Resource>,

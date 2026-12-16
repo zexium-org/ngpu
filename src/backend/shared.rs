@@ -714,6 +714,7 @@ pub struct PipelineDesc<'a> {
     /// Color targets; `targets[i]` is pass slot `i`.
     pub targets: &'a [ColorTargetState],
     pub depth_stencil: Option<&'a DepthStencilState>,
+    pub samples: crate::types::SampleCount,
 }
 
 impl<'a> PipelineDesc<'a> {
@@ -728,6 +729,7 @@ impl<'a> PipelineDesc<'a> {
             topology,
             targets,
             depth_stencil: None,
+            samples: crate::types::SampleCount::X1,
         }
     }
 
@@ -737,6 +739,12 @@ impl<'a> PipelineDesc<'a> {
         depth_stencil: Option<&'a DepthStencilState>,
     ) -> Self {
         self.depth_stencil = depth_stencil;
+        self
+    }
+
+    #[inline]
+    pub const fn with_samples(mut self, samples: crate::types::SampleCount) -> Self {
+        self.samples = samples;
         self
     }
 }

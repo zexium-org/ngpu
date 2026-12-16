@@ -94,7 +94,7 @@ pub use validation_env::Validation;
 pub use handles::{SamplerHandle, TextureHandle};
 pub use types::*;
 #[cfg(feature = "graphics")]
-pub use types::{PresentMode, SurfaceConfig};
+pub use types::{PresentMode, SampleCount, SampleCounts, SurfaceConfig};
 
 #[cfg(feature = "graphics")]
 pub use raw_window_handle;

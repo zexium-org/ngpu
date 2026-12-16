@@ -217,6 +217,7 @@ impl RenderState {
                 ..Default::default()
             }],
             depth_stencil: None,
+            sample_count: ngpu::SampleCount::X1,
         })?;
 
         println!("Game of Life initialized: {GRID_WIDTH}x{GRID_HEIGHT} grid");

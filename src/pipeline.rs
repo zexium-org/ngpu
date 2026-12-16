@@ -11,8 +11,8 @@ use crate::slang::graphics_link::{
 use crate::slang::virtual_main::Stage;
 use crate::sync::MutexExt;
 use crate::types::{
-    ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, TextureFormat,
-    VertexBufferLayout,
+    ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, SampleCount,
+    TextureFormat, VertexBufferLayout,
 };
 use anyhow::Result;
 use std::collections::HashMap;
@@ -48,6 +48,8 @@ pub struct RenderPipelineDesc {
     pub targets: Vec<ColorTargetState>,
     /// Depth/stencil state (optional, None = no depth testing).
     pub depth_stencil: Option<DepthStencilState>,
+    /// Samples per pixel; must equal the render target's.
+    pub sample_count: SampleCount,
 }
 
 impl Default for RenderPipelineDesc {
@@ -57,6 +59,7 @@ impl Default for RenderPipelineDesc {
             topology: PrimitiveTopology::default(),
             targets: vec![ColorTargetState::default()],
             depth_stencil: None,
+            sample_count: SampleCount::X1,
         }
     }
 }
@@ -83,6 +86,7 @@ pub struct RenderPipeline {
     pub(crate) handle: PipelineHandle,
     interface: GraphicsPipelineInterface,
     targets: Vec<ColorTargetState>,
+    sample_count: SampleCount,
 }
 
 impl RenderPipeline {
@@ -106,6 +110,7 @@ impl RenderPipeline {
             .topology(desc.topology)
             .targets(desc.targets.clone())
             .depth_stencil(desc.depth_stencil.clone())
+            .sample_count(desc.sample_count)
             .build()
     }
 
@@ -130,6 +135,10 @@ impl RenderPipeline {
     #[must_use]
     pub fn targets(&self) -> &[ColorTargetState] {
         &self.targets
+    }
+
+    pub(crate) const fn sample_count(&self) -> SampleCount {
+        self.sample_count
     }
 }
 
@@ -178,6 +187,12 @@ impl<'a> RenderPipelineBuilder<'a> {
         self
     }
 
+    #[must_use]
+    pub const fn sample_count(mut self, samples: SampleCount) -> Self {
+        self.desc.sample_count = samples;
+        self
+    }
+
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn build(self) -> Result<RenderPipeline> {
@@ -193,6 +208,18 @@ impl<'a> RenderPipelineBuilder<'a> {
             "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
             desc.targets.len()
         );
+
+        let capabilities = self.device.capabilities();
+        for target in &desc.targets {
+            anyhow::ensure!(
+                capabilities
+                    .supported_sample_counts(target.format)
+                    .contains(desc.sample_count.flag()),
+                "{:?} is not supported for {:?}",
+                desc.sample_count,
+                target.format
+            );
+        }
 
         tracing::debug!(
             targets = ?desc.targets,
@@ -234,26 +261,19 @@ impl<'a> RenderPipelineBuilder<'a> {
             )?;
         }
 
-        let handle = if desc.depth_stencil.is_some() {
-            backend.create_pipeline_with_depth(
-                self.device.inner.handle,
-                vertex_shader.handle,
-                fragment_shader.handle,
-                &desc.vertex_layout,
-                desc.topology,
-                &desc.targets,
-                desc.depth_stencil.as_ref(),
-            )?
-        } else {
-            backend.create_pipeline(
-                self.device.inner.handle,
-                vertex_shader.handle,
-                fragment_shader.handle,
-                &desc.vertex_layout,
-                desc.topology,
-                &desc.targets,
-            )?
-        };
+        let raster = crate::backend::shared::PipelineDesc::new(
+            &desc.vertex_layout,
+            desc.topology,
+            &desc.targets,
+        )
+        .with_depth_stencil(desc.depth_stencil.as_ref())
+        .with_samples(desc.sample_count);
+        let handle = backend.create_pipeline(
+            self.device.inner.handle,
+            vertex_shader.handle,
+            fragment_shader.handle,
+            &raster,
+        )?;
 
         let interface = if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
@@ -271,6 +291,7 @@ impl<'a> RenderPipelineBuilder<'a> {
             handle,
             interface,
             targets: self.desc.targets,
+            sample_count: self.desc.sample_count,
         })
     }
 }

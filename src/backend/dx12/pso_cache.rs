@@ -192,8 +192,10 @@ pub(super) fn graphics_pso_key(
     topology: PrimitiveTopology,
     targets: &[ColorTargetState],
     depth_stencil: Option<&DepthStencilState>,
+    samples: crate::types::SampleCount,
 ) -> u64 {
     let mut buf = Vec::new();
+    buf.extend_from_slice(&samples.get().to_le_bytes());
 
     buf.extend_from_slice(vs);
     buf.push(0x01);
@@ -481,20 +483,52 @@ mod tests {
     #[test]
     fn graphics_pso_key_sensitive_to_vs() {
         let (_, fs, vl, topo, tf, ds) = base_gfx_key_args();
-        let k0 = graphics_pso_key(b"vs_a", fs, &vl, topo, &tgt(tf, None), ds.as_ref());
+        let k0 = graphics_pso_key(
+            b"vs_a",
+            fs,
+            &vl,
+            topo,
+            &tgt(tf, None),
+            ds.as_ref(),
+            crate::types::SampleCount::X1,
+        );
         assert_ne!(
             k0,
-            graphics_pso_key(b"vs_b", fs, &vl, topo, &tgt(tf, None), ds.as_ref()),
+            graphics_pso_key(
+                b"vs_b",
+                fs,
+                &vl,
+                topo,
+                &tgt(tf, None),
+                ds.as_ref(),
+                crate::types::SampleCount::X1
+            ),
         );
     }
 
     #[test]
     fn graphics_pso_key_sensitive_to_fs() {
         let (vs, _, vl, topo, tf, ds) = base_gfx_key_args();
-        let k0 = graphics_pso_key(vs, b"fs_a", &vl, topo, &tgt(tf, None), ds.as_ref());
+        let k0 = graphics_pso_key(
+            vs,
+            b"fs_a",
+            &vl,
+            topo,
+            &tgt(tf, None),
+            ds.as_ref(),
+            crate::types::SampleCount::X1,
+        );
         assert_ne!(
             k0,
-            graphics_pso_key(vs, b"fs_b", &vl, topo, &tgt(tf, None), ds.as_ref()),
+            graphics_pso_key(
+                vs,
+                b"fs_b",
+                &vl,
+                topo,
+                &tgt(tf, None),
+                ds.as_ref(),
+                crate::types::SampleCount::X1
+            ),
         );
     }
 
@@ -504,8 +538,24 @@ mod tests {
         let line = PrimitiveTopology::LineList;
         let tri = PrimitiveTopology::TriangleList;
         assert_ne!(
-            graphics_pso_key(vs, fs, &vl, tri, &tgt(tf, None), ds.as_ref()),
-            graphics_pso_key(vs, fs, &vl, line, &tgt(tf, None), ds.as_ref()),
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                tri,
+                &tgt(tf, None),
+                ds.as_ref(),
+                crate::types::SampleCount::X1
+            ),
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                line,
+                &tgt(tf, None),
+                ds.as_ref(),
+                crate::types::SampleCount::X1
+            ),
         );
     }
 
@@ -519,7 +569,8 @@ mod tests {
                 &vl,
                 topo,
                 &tgt(TextureFormat::R8Unorm, None),
-                ds.as_ref()
+                ds.as_ref(),
+                crate::types::SampleCount::X1
             ),
             graphics_pso_key(
                 vs,
@@ -527,7 +578,8 @@ mod tests {
                 &vl,
                 topo,
                 &tgt(TextureFormat::Rgba32Float, None),
-                ds.as_ref()
+                ds.as_ref(),
+                crate::types::SampleCount::X1
             ),
         );
     }
@@ -541,15 +593,39 @@ mod tests {
             depth_compare: CompareFunction::Always,
         };
         assert_ne!(
-            graphics_pso_key(vs, fs, &vl, topo, &tgt(tf, None), None),
-            graphics_pso_key(vs, fs, &vl, topo, &tgt(tf, None), Some(&ds)),
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                topo,
+                &tgt(tf, None),
+                None,
+                crate::types::SampleCount::X1
+            ),
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                topo,
+                &tgt(tf, None),
+                Some(&ds),
+                crate::types::SampleCount::X1
+            ),
         );
     }
 
     #[test]
     fn graphics_pso_key_sensitive_to_blend() {
         let (vs, fs, vl, topo, tf, ds) = base_gfx_key_args();
-        let opaque = graphics_pso_key(vs, fs, &vl, topo, &tgt(tf, None), ds.as_ref());
+        let opaque = graphics_pso_key(
+            vs,
+            fs,
+            &vl,
+            topo,
+            &tgt(tf, None),
+            ds.as_ref(),
+            crate::types::SampleCount::X1,
+        );
         let alpha = graphics_pso_key(
             vs,
             fs,
@@ -557,6 +633,7 @@ mod tests {
             topo,
             &tgt(tf, Some(BlendState::ALPHA)),
             ds.as_ref(),
+            crate::types::SampleCount::X1,
         );
         let additive = graphics_pso_key(
             vs,
@@ -565,6 +642,7 @@ mod tests {
             topo,
             &tgt(tf, Some(BlendState::ADDITIVE)),
             ds.as_ref(),
+            crate::types::SampleCount::X1,
         );
         assert_ne!(opaque, alpha);
         assert_ne!(alpha, additive);
@@ -578,14 +656,38 @@ mod tests {
             write_mask: ColorWrites::RED,
             ..one
         };
-        let base = graphics_pso_key(vs, fs, &vl, topo, &[one], ds.as_ref());
-        assert_ne!(
-            base,
-            graphics_pso_key(vs, fs, &vl, topo, &[one, one], ds.as_ref())
+        let base = graphics_pso_key(
+            vs,
+            fs,
+            &vl,
+            topo,
+            &[one],
+            ds.as_ref(),
+            crate::types::SampleCount::X1,
         );
         assert_ne!(
             base,
-            graphics_pso_key(vs, fs, &vl, topo, &[masked], ds.as_ref())
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                topo,
+                &[one, one],
+                ds.as_ref(),
+                crate::types::SampleCount::X1
+            )
+        );
+        assert_ne!(
+            base,
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                topo,
+                &[masked],
+                ds.as_ref(),
+                crate::types::SampleCount::X1
+            )
         );
     }
 

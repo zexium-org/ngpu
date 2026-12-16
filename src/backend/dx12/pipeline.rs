@@ -31,6 +31,7 @@ pub(super) fn create(
         topology,
         targets,
         None,
+        desc.raster.samples,
     );
 
     let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
@@ -128,7 +129,7 @@ pub(super) fn create(
         NumRenderTargets: rtv_count,
         RTVFormats: rtv_formats,
         SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
+            Count: desc.raster.samples.get(),
             Quality: 0,
         },
         CachedPSO: cached_pso,
@@ -253,6 +254,7 @@ pub(super) fn create_with_depth(
         topology,
         targets,
         depth_stencil,
+        desc.raster.samples,
     );
 
     let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
@@ -372,7 +374,7 @@ pub(super) fn create_with_depth(
         NumRenderTargets: rtv_count,
         RTVFormats: rtv_formats,
         SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
+            Count: desc.raster.samples.get(),
             Quality: 0,
         },
         CachedPSO: cached_pso,

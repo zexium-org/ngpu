@@ -97,6 +97,7 @@ pub(super) fn create_with_depth(
     descriptor.set_fragment_function(Some(&fs_function));
 
     apply_color_targets(descriptor.color_attachments(), desc.raster.targets);
+    descriptor.set_sample_count(u64::from(desc.raster.samples.get()));
 
     if !vertex_layout.attributes.is_empty() {
         let vertex_descriptor = mtl::VertexDescriptor::new();

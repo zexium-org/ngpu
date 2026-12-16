@@ -561,6 +561,17 @@ pub struct RuntimeCapabilities {
     /// A larger buffer binds through windows of this range; see
     /// [`Runtime::storage_binding_range`].
     pub storage_binding_range: u64,
+
+    /// Multisample support; see [`Self::supported_sample_counts`].
+    pub(crate) sample_support: crate::types::SampleSupport,
+}
+
+impl RuntimeCapabilities {
+    /// Sample counts usable for render targets of `format`, including the depth buffer.
+    #[must_use]
+    pub fn supported_sample_counts(&self, format: TextureFormat) -> crate::types::SampleCounts {
+        self.sample_support.get(format)
+    }
 }
 
 impl Default for RuntimeCapabilities {
@@ -586,6 +597,7 @@ impl Default for RuntimeCapabilities {
             compute_partition_split: ComputePartitionSplit::BarrierCost,
             subgroup_width: None,
             storage_binding_range: u64::MAX,
+            sample_support: crate::types::SampleSupport::probe(|_| crate::types::SampleCounts::X4),
         }
     }
 }

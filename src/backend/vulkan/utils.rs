@@ -243,3 +243,12 @@ pub(super) fn create_view_2d_mips(
     unsafe { device.create_image_view(&view_info, None) }
         .with_context(|| format!("Failed to create {label} view"))
 }
+
+pub(super) const fn samples_to_vk(samples: crate::types::SampleCount) -> vk::SampleCountFlags {
+    match samples {
+        crate::types::SampleCount::X1 => vk::SampleCountFlags::TYPE_1,
+        crate::types::SampleCount::X2 => vk::SampleCountFlags::TYPE_2,
+        crate::types::SampleCount::X4 => vk::SampleCountFlags::TYPE_4,
+        crate::types::SampleCount::X8 => vk::SampleCountFlags::TYPE_8,
+    }
+}

@@ -10,12 +10,15 @@ use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::{MTLStorageMode, MTLTextureUsage, TextureDescriptor};
 
+/// Render texture, optional resolve destination and operations of one pass slot.
+pub(super) type ColorSlot = (mtl::Texture, Option<mtl::Texture>, ColorPassOps);
+
 /// Metal textures of the requested color attachments, in pass-slot order.
 pub(super) fn color_attachments(
     state: &MetalState,
     render_target: &RenderTargetState,
     color_ops: &[ColorPassOps],
-) -> Result<Vec<(mtl::Texture, ColorPassOps)>> {
+) -> Result<Vec<ColorSlot>> {
     color_ops
         .iter()
         .map(|ops| {
@@ -27,7 +30,16 @@ pub(super) fn color_attachments(
                 .textures
                 .get(handle)
                 .context("Render target color texture missing")?;
-            Ok((texture.texture.clone(), *ops))
+            let single = texture.texture.clone();
+            Ok(
+                match usize::try_from(ops.index)
+                    .ok()
+                    .and_then(|index| render_target.msaa.get(index))
+                {
+                    Some(msaa) => (msaa.clone(), Some(single), *ops),
+                    None => (single, None, *ops),
+                },
+            )
         })
         .collect()
 }
@@ -69,6 +81,29 @@ pub(super) fn create_with_depth(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
+    let samples = u64::from(spec.samples.get());
+    let multisampled = |desc: &TextureDescriptor| {
+        if samples > 1 {
+            desc.set_texture_type(mtl::MTLTextureType::D2Multisample);
+            desc.set_sample_count(samples);
+        }
+    };
+    let msaa_formats: &[crate::types::TextureFormat] =
+        if samples > 1 { spec.color_formats } else { &[] };
+    let msaa = msaa_formats
+        .iter()
+        .map(|&format| {
+            let desc = TextureDescriptor::new();
+            desc.set_width(u64::from(width));
+            desc.set_height(u64::from(height));
+            desc.set_pixel_format(format_to_mtl(format));
+            desc.set_usage(MTLTextureUsage::RenderTarget);
+            desc.set_storage_mode(MTLStorageMode::Private);
+            multisampled(&desc);
+            logical_device.device.new_texture(&desc)
+        })
+        .collect();
+
     let depth_texture = depth_format.map(|df| {
         let depth_desc = TextureDescriptor::new();
         depth_desc.set_width(width as u64);
@@ -76,6 +111,7 @@ pub(super) fn create_with_depth(
         depth_desc.set_pixel_format(super::utils::depth_format_to_mtl(df));
         depth_desc.set_usage(MTLTextureUsage::RenderTarget);
         depth_desc.set_storage_mode(MTLStorageMode::Private);
+        multisampled(&depth_desc);
         logical_device.device.new_texture(&depth_desc)
     });
 
@@ -89,6 +125,7 @@ pub(super) fn create_with_depth(
             width,
             height,
             colors,
+            msaa,
             depth_texture,
         },
     );
@@ -159,7 +196,7 @@ pub(super) fn render_to(
     let color_textures = color_attachments(state, render_target, color_ops)?;
     let attachments: Vec<_> = color_textures
         .iter()
-        .map(|(texture, ops)| (&**texture, *ops))
+        .map(|(texture, resolve, ops)| (&**texture, resolve.as_deref(), *ops))
         .collect();
     let render_pass = create_render_pass(
         &attachments,

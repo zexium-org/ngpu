@@ -38,14 +38,62 @@ fn alloc_rtv_offset(state: &mut Dx12State) -> Result<u32> {
     Ok(off)
 }
 
+/// Create a multisampled color resource in the `COMMON` state.
+fn create_msaa_color(
+    state: &Dx12State,
+    device_handle: DeviceHandle,
+    spec: &RenderTargetSpec<'_>,
+    format: crate::types::TextureFormat,
+) -> Result<ID3D12Resource> {
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Alignment: 0,
+        Width: u64::from(spec.width),
+        Height: spec.height,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: super::utils::format_to_dxgi(format),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: spec.samples.get(),
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    };
+    let mut resource: Option<ID3D12Resource> = None;
+    // SAFETY: the descriptors are fully initialized and outlive the call; the returned
+    // COM reference owns the resource.
+    unsafe {
+        logical_device.device.CreateCommittedResource(
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut resource,
+        )
+    }
+    .context("Failed to create multisampled color resource")?;
+    resource.context("CreateCommittedResource returned null for multisampled color")
+}
+
 /// Create the color textures and their RTVs. On error nothing stays allocated.
 fn create_color_attachments(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
     spec: &RenderTargetSpec<'_>,
-) -> Result<(Vec<TextureHandle>, Vec<u32>)> {
+) -> Result<(Vec<TextureHandle>, Vec<u32>, Vec<ID3D12Resource>)> {
     let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
     let mut offsets: Vec<u32> = Vec::with_capacity(spec.color_formats.len());
+    let mut msaa = Vec::new();
     let result = spec
         .color_formats
         .iter()
@@ -61,7 +109,7 @@ fn create_color_attachments(
             colors.push(handle);
             let offset = alloc_rtv_offset(state)?;
             offsets.push(offset);
-            let resource = state
+            let single = state
                 .textures
                 .read_unpoisoned()
                 .entries
@@ -69,6 +117,13 @@ fn create_color_attachments(
                 .context("Render target color texture missing")?
                 .resource
                 .clone();
+            let resource = if spec.samples == crate::types::SampleCount::X1 {
+                single
+            } else {
+                let multisampled = create_msaa_color(state, device_handle, spec, format)?;
+                msaa.push(multisampled.clone());
+                multisampled
+            };
             let logical_device = state
                 .devices
                 .get(&device_handle)
@@ -86,7 +141,7 @@ fn create_color_attachments(
             Ok(())
         });
     match result {
-        Ok(()) => Ok((colors, offsets)),
+        Ok(()) => Ok((colors, offsets, msaa)),
         Err(error) => {
             state.free_rtv_offsets.extend(offsets);
             for handle in colors {
@@ -104,6 +159,71 @@ struct ColorAttachmentRecord {
     last_layout: D3D12_BARRIER_LAYOUT,
     rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
     ops: ColorPassOps,
+    /// Multisampled render resource; `resource` is then the resolve destination.
+    msaa: Option<(ID3D12Resource, DXGI_FORMAT)>,
+}
+
+/// Resolve multisampled attachments into their textures, leaving the textures in
+/// `sampled_layout` and the multisampled resources in `COMMON`.
+fn resolve_msaa(
+    cmd_list: &ID3D12GraphicsCommandList7,
+    attachments: &[ColorAttachmentRecord],
+    sampled_layout: D3D12_BARRIER_LAYOUT,
+) {
+    for attachment in attachments {
+        let Some((source, format)) = &attachment.msaa else {
+            continue;
+        };
+        let mut before = [
+            barriers::texture_barrier_full(
+                source,
+                D3D12_BARRIER_SYNC_RENDER_TARGET,
+                D3D12_BARRIER_SYNC_RESOLVE,
+                D3D12_BARRIER_ACCESS_RENDER_TARGET,
+                D3D12_BARRIER_ACCESS_RESOLVE_SOURCE,
+                D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+                D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE,
+            ),
+            barriers::texture_barrier_full(
+                &attachment.resource,
+                D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_SYNC_RESOLVE,
+                D3D12_BARRIER_ACCESS_COMMON,
+                D3D12_BARRIER_ACCESS_RESOLVE_DEST,
+                attachment.last_layout,
+                D3D12_BARRIER_LAYOUT_RESOLVE_DEST,
+            ),
+        ];
+        let mut after = [
+            barriers::texture_barrier_full(
+                source,
+                D3D12_BARRIER_SYNC_RESOLVE,
+                D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_ACCESS_RESOLVE_SOURCE,
+                D3D12_BARRIER_ACCESS_COMMON,
+                D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE,
+                D3D12_BARRIER_LAYOUT_COMMON,
+            ),
+            barriers::texture_barrier_full(
+                &attachment.resource,
+                D3D12_BARRIER_SYNC_RESOLVE,
+                D3D12_BARRIER_SYNC_ALL_SHADING,
+                D3D12_BARRIER_ACCESS_RESOLVE_DEST,
+                D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+                D3D12_BARRIER_LAYOUT_RESOLVE_DEST,
+                sampled_layout,
+            ),
+        ];
+        // SAFETY: both resources are alive for the call (borrowed from `attachments`), share
+        // format and extent, and the barriers bracket the resolve with the required layouts.
+        unsafe {
+            barriers::barrier_textures(cmd_list, &before);
+            cmd_list.ResolveSubresource(&attachment.resource, 0, source, 0, *format);
+            barriers::barrier_textures(cmd_list, &after);
+            barriers::drop_texture_barriers(&mut before);
+            barriers::drop_texture_barriers(&mut after);
+        }
+    }
 }
 
 /// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
@@ -118,7 +238,7 @@ pub(super) fn create_with_depth(
         state.devices.contains_key(&device_handle),
         "Invalid device handle"
     );
-    let (colors, rtv_offsets) = create_color_attachments(state, device_handle, spec)?;
+    let (colors, rtv_offsets, msaa) = create_color_attachments(state, device_handle, spec)?;
     let logical_device = state
         .devices
         .get(&device_handle)
@@ -142,7 +262,7 @@ pub(super) fn create_with_depth(
             MipLevels: 1,
             Format: depth_format_to_dxgi(df),
             SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
+                Count: spec.samples.get(),
                 Quality: 0,
             },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
@@ -219,6 +339,7 @@ pub(super) fn create_with_depth(
             height,
             colors,
             rtv_offsets,
+            msaa,
             depth_format,
             depth_texture,
             dsv_offset,
@@ -300,13 +421,13 @@ pub(super) fn record_render_pass_to_list_with_record(
                 .get(index)
                 .context("Color attachment index out of range")?;
             let texture_handle = render_target.colors[index];
-            let (resource, last_layout) = {
+            let (resource, last_layout, format) = {
                 let textures = record.textures.read_unpoisoned();
                 let ts = textures
                     .entries
                     .get(&texture_handle)
                     .context("Render target color texture missing")?;
-                (ts.resource.clone(), ts.last_layout)
+                (ts.resource.clone(), ts.last_layout, ts.format)
             };
             let rtv = unsafe {
                 let mut handle = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -319,6 +440,10 @@ pub(super) fn record_render_pass_to_list_with_record(
                 last_layout,
                 rtv,
                 ops: *ops,
+                msaa: render_target
+                    .msaa
+                    .get(index)
+                    .map(|source| (source.clone(), super::utils::format_to_dxgi(format))),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -336,7 +461,13 @@ pub(super) fn record_render_pass_to_list_with_record(
     let mut initial_tex_barriers: Vec<_> = attachments
         .iter()
         .map(|a| {
-            let (sync, access, layout) = if a.ops.load.overwrites() {
+            let (sync, access, layout) = if a.msaa.is_some() {
+                (
+                    D3D12_BARRIER_SYNC_ALL,
+                    D3D12_BARRIER_ACCESS_COMMON,
+                    D3D12_BARRIER_LAYOUT_COMMON,
+                )
+            } else if a.ops.load.overwrites() {
                 (
                     D3D12_BARRIER_SYNC_NONE,
                     D3D12_BARRIER_ACCESS_NO_ACCESS,
@@ -350,7 +481,7 @@ pub(super) fn record_render_pass_to_list_with_record(
                 )
             };
             barriers::texture_barrier_full(
-                &a.resource,
+                a.msaa.as_ref().map_or(&a.resource, |(source, _)| source),
                 sync,
                 D3D12_BARRIER_SYNC_RENDER_TARGET,
                 access,
@@ -386,7 +517,13 @@ pub(super) fn record_render_pass_to_list_with_record(
                 );
             },
             LoadOp::Discard => unsafe {
-                cmd_gfx.DiscardResource(&attachment.resource, None);
+                cmd_gfx.DiscardResource(
+                    attachment
+                        .msaa
+                        .as_ref()
+                        .map_or(&attachment.resource, |(source, _)| source),
+                    None,
+                );
             },
             LoadOp::Load => {}
         }
@@ -475,8 +612,10 @@ pub(super) fn record_render_pass_to_list_with_record(
     render_commands::record(cmd_list, &lowered, device_handle, record)?;
 
     let sampled_layout = super::shader_resource_layout(true);
+    resolve_msaa(cmd_list, &attachments, sampled_layout);
     let mut to_sampled: Vec<_> = attachments
         .iter()
+        .filter(|a| a.msaa.is_none())
         .map(|a| {
             barriers::texture_barrier_full(
                 &a.resource,

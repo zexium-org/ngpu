@@ -112,6 +112,7 @@ impl App {
                 ..Default::default()
             }],
             depth_stencil: None,
+            sample_count: ngpu::SampleCount::X1,
         })?;
 
         self.gpu = Some(Gpu {

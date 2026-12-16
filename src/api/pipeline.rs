@@ -83,6 +83,8 @@ pub struct RenderPipelineDesc<'a> {
     pub targets: &'a [crate::types::ColorTargetState],
     /// 深度ステンシル状態。`None` で深度テストなし。
     pub depth_stencil: Option<crate::types::DepthStencilState>,
+    /// ピクセルあたりのサンプル数。パスのレンダーターゲットと一致させる。
+    pub sample_count: crate::types::SampleCount,
 }
 
 /// レンダーパイプライン。複製は同一パイプラインへの参照。
@@ -102,10 +104,15 @@ impl RenderPipeline {
             .topology(desc.topology)
             .targets(desc.targets.to_vec())
             .depth_stencil(desc.depth_stencil.clone())
+            .sample_count(desc.sample_count)
             .build()?;
         Ok(Self {
             inner: Arc::new(inner),
         })
+    }
+
+    pub(super) fn sample_count(&self) -> crate::types::SampleCount {
+        self.inner.sample_count()
     }
 
     pub(super) fn targets(&self) -> &[crate::types::ColorTargetState] {
@@ -133,6 +140,11 @@ pub struct RenderTargetDesc {
     pub color_formats: Vec<crate::types::TextureFormat>,
     /// 深度形式。`None` で深度バッファなし。
     pub depth: Option<crate::types::DepthFormat>,
+    /// ピクセルあたりのサンプル数。2 以上ではパス終了時に [`RenderTarget::texture`] へ resolve する。
+    ///
+    /// `LoadOp::Load` はマルチサンプル側の内容を読むため、resolve 先への外部書き込みは反映しない。
+    /// `StoreOp::Discard` はマルチサンプル側のみを破棄し、resolve は行う。
+    pub sample_count: crate::types::SampleCount,
 }
 
 /// オフスクリーン描画先。複製は同一ターゲットへの参照。
@@ -151,6 +163,7 @@ impl RenderTarget {
             desc.height,
             &desc.color_formats,
             desc.depth,
+            desc.sample_count,
         )?;
         Ok(Self {
             inner: Arc::new(inner),
@@ -187,6 +200,10 @@ impl RenderTarget {
     #[must_use]
     pub fn color_count(&self) -> usize {
         self.inner.formats().len()
+    }
+
+    pub(super) fn sample_count(&self) -> crate::types::SampleCount {
+        self.inner.samples()
     }
 
     pub(super) fn formats(&self) -> &[crate::types::TextureFormat] {

@@ -50,10 +50,9 @@ use types::{
 use super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind,
     ComputePipelineHandle, ContextHandle, DeviceHandle, FrameToken, GpuBackend, GpuCommand,
-    GraphCommand, PipelineHandle, PrimitiveTopology, RayTracingPipelineHandle, RenderCommand,
-    RenderTargetHandle, SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle,
-    SwapchainImageHandle, TextureFlags, TextureFormat, TextureHandle, TextureKind,
-    VertexBufferLayout,
+    GraphCommand, PipelineHandle, RayTracingPipelineHandle, RenderCommand, RenderTargetHandle,
+    SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureFlags,
+    TextureFormat, TextureHandle, TextureKind,
 };
 use anyhow::{Context, Result};
 use ash::{khr, vk};
@@ -397,6 +396,7 @@ fn enumerate_compatible_physical_devices(
                     vk_timestamp_period_ns: properties.limits.timestamp_period,
                     rt_mesh,
                     subgroup_width: device::query_subgroup_width(instance, handle),
+                    sample_support: device::query_sample_support(instance, handle),
                 })
             } else {
                 rejected.push(format!("{}: {}.{}", name.to_string_lossy(), major, minor));
@@ -905,9 +905,7 @@ impl GpuBackend for VulkanBackend {
         device_handle: DeviceHandle,
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
-        vertex_layout: &VertexBufferLayout,
-        topology: PrimitiveTopology,
-        targets: &[crate::types::ColorTargetState],
+        raster: &crate::backend::shared::PipelineDesc<'_>,
     ) -> Result<PipelineHandle> {
         let vs_module =
             self.ensure_shader_stage_compiled(vertex_shader, crate::slang::SlangStage::Vertex)?;
@@ -921,16 +919,20 @@ impl GpuBackend for VulkanBackend {
         );
         let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets);
-        let handle = pipeline::create(pipeline::VulkanGraphicsPipelineCreateBundle {
+        let bundle = pipeline::VulkanGraphicsPipelineCreateBundle {
             devices: &self.state.devices,
             pipelines: &self.state.pipelines,
             device_handle,
             vs_module,
             fs_module,
-            raster: &raster,
+            raster,
             shader_debug_name,
-        })?;
+        };
+        let handle = if raster.depth_stencil.is_some() {
+            pipeline::create_with_depth(bundle)?
+        } else {
+            pipeline::create(bundle)?
+        };
 
         if let Some(ps) = self
             .state
@@ -1164,54 +1166,6 @@ impl GpuBackend for VulkanBackend {
         mode: crate::types::PresentMode,
     ) -> Result<()> {
         surface::set_present_mode(&mut self.state, surface_handle, mode)
-    }
-
-    fn create_pipeline_with_depth(
-        &mut self,
-        device_handle: DeviceHandle,
-        vertex_shader: ShaderHandle,
-        fragment_shader: ShaderHandle,
-        vertex_layout: &VertexBufferLayout,
-        topology: PrimitiveTopology,
-        targets: &[crate::types::ColorTargetState],
-        depth_stencil: Option<&crate::types::DepthStencilState>,
-    ) -> Result<PipelineHandle> {
-        let vs_module =
-            self.ensure_shader_stage_compiled(vertex_shader, crate::slang::SlangStage::Vertex)?;
-        let fs_module =
-            self.ensure_shader_stage_compiled(fragment_shader, crate::slang::SlangStage::Fragment)?;
-
-        let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
-
-        let (cats, strides) = render_reflection_data(
-            &self.state.shaders.read_unpoisoned().entries,
-            vertex_shader,
-            fragment_shader,
-        );
-
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets)
-            .with_depth_stencil(depth_stencil);
-        let handle = pipeline::create_with_depth(pipeline::VulkanGraphicsPipelineCreateBundle {
-            devices: &self.state.devices,
-            pipelines: &self.state.pipelines,
-            device_handle,
-            vs_module,
-            fs_module,
-            raster: &raster,
-            shader_debug_name,
-        })?;
-
-        if let Some(ps) = self
-            .state
-            .pipelines
-            .write_unpoisoned()
-            .entries
-            .get_mut(&handle)
-        {
-            ps.push_constant_categories = cats;
-            ps.binding_element_strides = strides;
-        }
-        Ok(handle)
     }
 
     fn create_mesh_pipeline(

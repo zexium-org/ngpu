@@ -174,6 +174,7 @@ impl RenderState {
                 ..Default::default()
             }],
             depth_stencil: None,
+            sample_count: ngpu::SampleCount::X1,
         })?;
 
         println!("Created compute particles example with {NUM_PARTICLES} particles");

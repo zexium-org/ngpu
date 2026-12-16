@@ -128,6 +128,7 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
                         mesh_shaders: gpu.mesh_shaders,
                         amplification_shaders: gpu.amplification_shaders,
                         subgroup_width: gpu.subgroup_width,
+                        sample_support: gpu.sample_support,
                     });
                 }
                 adapter_index += 1;
@@ -159,6 +160,7 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
                             mesh_shaders: gpu.mesh_shaders,
                             amplification_shaders: gpu.amplification_shaders,
                             subgroup_width: gpu.subgroup_width,
+                            sample_support: gpu.sample_support,
                         });
                     }
                     Err(e) => tracing::warn!("WARP GetDesc1 failed: {:?}", e),

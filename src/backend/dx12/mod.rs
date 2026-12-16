@@ -901,18 +901,19 @@ impl GpuBackend for Dx12Backend {
         device_handle: DeviceHandle,
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
-        vertex_layout: &VertexBufferLayout,
-        topology: PrimitiveTopology,
-        targets: &[crate::types::ColorTargetState],
+        raster: &crate::backend::shared::PipelineDesc<'_>,
     ) -> Result<PipelineHandle> {
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets);
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle,
             vertex_shader,
             fragment_shader,
-            raster: &raster,
+            raster,
         };
-        pipeline::create(&mut self.state, &desc)
+        if raster.depth_stencil.is_some() {
+            pipeline::create_with_depth(&mut self.state, &desc)
+        } else {
+            pipeline::create(&mut self.state, &desc)
+        }
     }
     fn destroy_pipeline(&mut self, pipeline_handle: PipelineHandle) {
         pipeline::destroy(&mut self.state, pipeline_handle);
@@ -1075,27 +1076,6 @@ impl GpuBackend for Dx12Backend {
 
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
         surface::submit_frame(&mut self.state, frame)
-    }
-
-    fn create_pipeline_with_depth(
-        &mut self,
-        device_handle: DeviceHandle,
-        vertex_shader: ShaderHandle,
-        fragment_shader: ShaderHandle,
-        vertex_layout: &VertexBufferLayout,
-        topology: PrimitiveTopology,
-        targets: &[crate::types::ColorTargetState],
-        depth_stencil: Option<&crate::types::DepthStencilState>,
-    ) -> Result<PipelineHandle> {
-        let raster = crate::backend::shared::PipelineDesc::new(vertex_layout, topology, targets)
-            .with_depth_stencil(depth_stencil);
-        let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
-            device_handle,
-            vertex_shader,
-            fragment_shader,
-            raster: &raster,
-        };
-        pipeline::create_with_depth(&mut self.state, &desc)
     }
 
     fn create_render_target_with_depth(

@@ -62,6 +62,7 @@ pub(super) struct AdapterGpuFeatures {
     pub ray_query: bool,
     pub ray_tracing_pipelines: bool,
     pub mesh_shaders: bool,
+    pub sample_support: crate::types::SampleSupport,
     pub amplification_shaders: bool,
     pub subgroup_width: Option<u32>,
 }
@@ -139,7 +140,35 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
         }
     }
 
+    features.sample_support = query_sample_support(&device);
     features
+}
+
+/// Sample counts usable for render targets of each format.
+fn query_sample_support(device: &ID3D12Device) -> crate::types::SampleSupport {
+    use crate::types::{SampleCount, SampleCounts};
+    crate::types::SampleSupport::probe(|format| {
+        [SampleCount::X2, SampleCount::X4, SampleCount::X8]
+            .into_iter()
+            .filter(|samples| {
+                let mut levels = D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS {
+                    Format: super::utils::format_to_dxgi(format),
+                    SampleCount: samples.get(),
+                    ..Default::default()
+                };
+                // SAFETY: `levels` is the structure this feature expects, the passed size
+                // matches it, and it outlives the synchronous call.
+                let queried = unsafe {
+                    device.CheckFeatureSupport(
+                        D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                        std::ptr::from_mut(&mut levels).cast(),
+                        size_of_val(&levels) as u32,
+                    )
+                };
+                queried.is_ok() && levels.NumQualityLevels > 0
+            })
+            .fold(SampleCounts::empty(), |set, samples| set | samples.flag())
+    })
 }
 
 /// Build the public capability snapshot for a physical adapter.
@@ -161,6 +190,7 @@ pub(super) fn adapter_capabilities(
         caps.features
             .insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
     }
+    caps.sample_support = adapter.sample_support;
     caps.features.set(
         crate::runtime::RuntimeFeatures::RAY_QUERY,
         adapter.ray_query,

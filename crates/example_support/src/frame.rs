@@ -47,6 +47,7 @@ impl Output {
             height: height.max(1),
             color_formats: vec![format],
             depth,
+            sample_count: ngpu::SampleCount::X1,
         })?)
     }
 

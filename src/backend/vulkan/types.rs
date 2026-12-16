@@ -786,6 +786,8 @@ pub struct PhysicalDeviceInfo {
     pub rt_mesh: super::device::RtMeshFeatures,
     /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
     pub subgroup_width: Option<u32>,
+    /// See [`crate::runtime::RuntimeCapabilities::supported_sample_counts`].
+    pub sample_support: crate::types::SampleSupport,
 }
 
 /// Per-context async submission stream (timeline, poller, command pool).
@@ -1291,6 +1293,14 @@ pub struct RayTracingPipelineState {
     pub shader_debug_name: String,
 }
 
+/// Multisampled color image, resting in `COLOR_ATTACHMENT_OPTIMAL` once initialized.
+pub struct MsaaAttachment {
+    pub image: vk::Image,
+    pub memory: vk::DeviceMemory,
+    pub view: vk::ImageView,
+    pub initialized: std::sync::atomic::AtomicBool,
+}
+
 /// GPU render target state.
 pub struct RenderTargetState {
     pub device_handle: DeviceHandle,
@@ -1299,6 +1309,8 @@ pub struct RenderTargetState {
     /// Color attachments as sampled textures in the texture table, in attachment order.
     /// Owned by this render target; destroyed with it.
     pub colors: Vec<TextureHandle>,
+    /// Multisampled images rendered into and resolved to `colors`; empty without MSAA.
+    pub msaa: Vec<MsaaAttachment>,
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
     pub depth_image: Option<vk::Image>,

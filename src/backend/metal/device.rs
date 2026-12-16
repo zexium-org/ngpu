@@ -89,6 +89,17 @@ pub(super) fn adapter_capabilities(
                 .remove(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
             caps.buffer_page_size = host_page_size();
         }
+        caps.sample_support = crate::types::SampleSupport::probe(|format| {
+            use crate::types::{SampleCount, SampleCounts, TextureFormat};
+            // 32-bit float resolve is not available on every Apple GPU.
+            if format == TextureFormat::Rgba32Float {
+                return SampleCounts::X1;
+            }
+            [SampleCount::X2, SampleCount::X4, SampleCount::X8]
+                .into_iter()
+                .filter(|samples| device.supports_texture_sample_count(u64::from(samples.get())))
+                .fold(SampleCounts::empty(), |set, samples| set | samples.flag())
+        });
         let rt = device.supports_raytracing();
         caps.features
             .set(crate::runtime::RuntimeFeatures::RAY_QUERY, rt);

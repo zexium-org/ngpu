@@ -351,14 +351,18 @@ pub(super) fn record(
 /// Create a render pass descriptor for the given color attachments (pass slot order).
 /// Returns a reference from the autorelease pool (valid until pool drains).
 pub(super) fn create_render_pass<'a>(
-    colors: &[(&mtl::TextureRef, crate::types::ColorPassOps)],
+    colors: &[(
+        &mtl::TextureRef,
+        Option<&mtl::TextureRef>,
+        crate::types::ColorPassOps,
+    )],
     depth_texture: Option<&mtl::TextureRef>,
     clear_depth: Option<f32>,
 ) -> &'a mtl::RenderPassDescriptorRef {
     use crate::types::{LoadOp, StoreOp};
     let descriptor = mtl::RenderPassDescriptor::new();
 
-    for (slot, (texture, ops)) in colors.iter().enumerate() {
+    for (slot, (texture, resolve, ops)) in colors.iter().enumerate() {
         let color_attachment = descriptor
             .color_attachments()
             .object_at(slot as u64)
@@ -378,9 +382,12 @@ pub(super) fn create_render_pass<'a>(
             LoadOp::Load => color_attachment.set_load_action(mtl::MTLLoadAction::Load),
             LoadOp::Discard => color_attachment.set_load_action(mtl::MTLLoadAction::DontCare),
         }
-        color_attachment.set_store_action(match ops.store {
-            StoreOp::Store => mtl::MTLStoreAction::Store,
-            StoreOp::Discard => mtl::MTLStoreAction::DontCare,
+        color_attachment.set_resolve_texture(*resolve);
+        color_attachment.set_store_action(match (ops.store, resolve) {
+            (StoreOp::Store, None) => mtl::MTLStoreAction::Store,
+            (StoreOp::Discard, None) => mtl::MTLStoreAction::DontCare,
+            (StoreOp::Store, Some(_)) => mtl::MTLStoreAction::StoreAndMultisampleResolve,
+            (StoreOp::Discard, Some(_)) => mtl::MTLStoreAction::MultisampleResolve,
         });
     }
 

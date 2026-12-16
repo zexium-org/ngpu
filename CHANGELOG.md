@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MSAA (S5).** `RenderTargetDesc::sample_count` and `RenderPipelineDesc::sample_count`
+  (`SampleCount::{X1, X2, X4, X8}`), automatic resolve into `RenderTarget::texture(i)` at pass
+  end, and `RuntimeCapabilities::supported_sample_counts(format)`. Both descriptors need the new
+  field (`SampleCount::X1` keeps the previous behavior).
 - **Mip levels (S4).** `TextureDesc::mip_levels` (0 = full chain),
   `TextureDataLayout::mip_level`, `Texture::mip_levels` / `mip_extent`,
   `Texture::bindless_id(access, mip_level)` (one UAV slot per level, one SRV for all levels),

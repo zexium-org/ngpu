@@ -3,7 +3,7 @@
 use crate::backend::{RenderTargetHandle, TextureHandle};
 use crate::runtime::Runtime;
 use crate::sync::MutexExt;
-use crate::types::{DepthFormat, MAX_COLOR_TARGETS, RenderTargetSpec, TextureFormat};
+use crate::types::{DepthFormat, MAX_COLOR_TARGETS, RenderTargetSpec, SampleCount, TextureFormat};
 use anyhow::{Context, Result};
 
 /// GPU render target.
@@ -14,6 +14,7 @@ pub struct RenderTarget {
     height: u32,
     format: TextureFormat,
     formats: Vec<TextureFormat>,
+    samples: SampleCount,
 }
 
 impl RenderTarget {
@@ -24,6 +25,7 @@ impl RenderTarget {
         height: u32,
         color_formats: &[TextureFormat],
         depth_format: Option<DepthFormat>,
+        samples: SampleCount,
     ) -> Result<Self> {
         let format = color_formats
             .first()
@@ -34,6 +36,15 @@ impl RenderTarget {
             "RenderTarget requires 1..={MAX_COLOR_TARGETS} color formats, got {}",
             color_formats.len()
         );
+        let capabilities = device.capabilities();
+        for &color in color_formats {
+            anyhow::ensure!(
+                capabilities
+                    .supported_sample_counts(color)
+                    .contains(samples.flag()),
+                "{samples:?} is not supported for {color:?}"
+            );
+        }
         tracing::debug!(
             width,
             height,
@@ -50,6 +61,7 @@ impl RenderTarget {
                     height,
                     color_formats,
                     depth: depth_format,
+                    samples,
                 },
             )?
         };
@@ -61,6 +73,7 @@ impl RenderTarget {
             height,
             format,
             formats: color_formats.to_vec(),
+            samples,
         })
     }
 
@@ -97,6 +110,10 @@ impl RenderTarget {
         self.format
     }
 
+    pub(crate) const fn samples(&self) -> SampleCount {
+        self.samples
+    }
+
     pub(crate) fn formats(&self) -> &[TextureFormat] {
         &self.formats
     }
@@ -122,9 +139,15 @@ mod tests {
     #[test]
     fn test_render_target_creation() {
         let device = create_test_device();
-        let target =
-            RenderTarget::new_with_depth(&device, 800, 600, &[TextureFormat::Rgba8Unorm], None)
-                .unwrap();
+        let target = RenderTarget::new_with_depth(
+            &device,
+            800,
+            600,
+            &[TextureFormat::Rgba8Unorm],
+            None,
+            SampleCount::X1,
+        )
+        .unwrap();
 
         assert_eq!(target.width(), 800);
         assert_eq!(target.height(), 600);
@@ -140,11 +163,23 @@ mod tests {
             600,
             &[TextureFormat::Rgba8Unorm],
             Some(DepthFormat::Depth24Plus),
+            SampleCount::X1,
         )
         .unwrap();
 
         assert_eq!(target.width(), 800);
         assert_eq!(target.height(), 600);
         assert_eq!(target.format(), TextureFormat::Rgba8Unorm);
+    }
+
+    #[test]
+    fn test_sample_count_support() {
+        let device = create_test_device();
+        let create = |samples| {
+            RenderTarget::new_with_depth(&device, 4, 4, &[TextureFormat::Rgba8Unorm], None, samples)
+        };
+
+        assert!(create(SampleCount::X4).is_ok());
+        assert!(create(SampleCount::X8).is_err());
     }
 }

@@ -214,6 +214,7 @@ impl App {
                 ..Default::default()
             }],
             depth_stencil: None,
+            sample_count: ngpu::SampleCount::X1,
         })?;
 
         let vertex_buffer = device.create_buffer(&BufferDesc {

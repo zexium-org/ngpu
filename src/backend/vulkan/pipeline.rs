@@ -57,10 +57,12 @@ fn rasterization_state() -> vk::PipelineRasterizationStateCreateInfo<'static> {
         .depth_bias_enable(false)
 }
 
-fn multisample_state() -> vk::PipelineMultisampleStateCreateInfo<'static> {
+fn multisample_state(
+    samples: crate::types::SampleCount,
+) -> vk::PipelineMultisampleStateCreateInfo<'static> {
     vk::PipelineMultisampleStateCreateInfo::default()
         .sample_shading_enable(false)
-        .rasterization_samples(vk::SampleCountFlags::TYPE_1)
+        .rasterization_samples(super::utils::samples_to_vk(samples))
 }
 
 fn viewport_state() -> vk::PipelineViewportStateCreateInfo<'static> {
@@ -242,7 +244,7 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
 
     let rasterization = rasterization_state();
 
-    let multisampling = multisample_state();
+    let multisampling = multisample_state(raster_desc.samples);
 
     let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
 
@@ -334,7 +336,7 @@ pub(super) fn create_with_depth(
 
     let rasterization = rasterization_state();
 
-    let multisampling = multisample_state();
+    let multisampling = multisample_state(raster_desc.samples);
 
     let depth_stencil_state = depth_state_for(raster_desc.depth_stencil);
 
@@ -427,7 +429,7 @@ pub(super) fn create_mesh(
 
     let viewport_state = viewport_state();
     let rasterization = rasterization_state();
-    let multisampling = multisample_state();
+    let multisampling = multisample_state(raster_desc.samples);
     let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
     let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)

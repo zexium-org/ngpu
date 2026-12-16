@@ -12,9 +12,8 @@ use super::{
 use crate::checked::{CheckedSpan, unorm8};
 use crate::sync::MutexExt;
 use crate::types::{
-    BackendType, BufferFlags, BufferKind, ColorTargetState, DepthFormat, DepthStencilState,
-    DeviceType, PrimitiveTopology, SamplerDesc, TextureFlags, TextureFormat, TextureKind,
-    VertexBufferLayout,
+    BackendType, BufferFlags, BufferKind, DepthFormat, DepthStencilState, DeviceType, SamplerDesc,
+    TextureFlags, TextureFormat, TextureKind,
 };
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;
@@ -1092,9 +1091,7 @@ impl GpuBackend for MockBackend {
         device: DeviceHandle,
         _vertex_shader: ShaderHandle,
         _fragment_shader: ShaderHandle,
-        _vertex_layout: &VertexBufferLayout,
-        _topology: PrimitiveTopology,
-        _targets: &[ColorTargetState],
+        _raster: &crate::backend::shared::PipelineDesc<'_>,
     ) -> Result<PipelineHandle> {
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
@@ -1119,27 +1116,6 @@ impl GpuBackend for MockBackend {
     }
 
     #[cfg(feature = "graphics")]
-    fn create_pipeline_with_depth(
-        &mut self,
-        device: DeviceHandle,
-        vertex_shader: ShaderHandle,
-        fragment_shader: ShaderHandle,
-        vertex_layout: &VertexBufferLayout,
-        topology: PrimitiveTopology,
-        targets: &[ColorTargetState],
-        _depth_stencil: Option<&DepthStencilState>,
-    ) -> Result<PipelineHandle> {
-        self.create_pipeline(
-            device,
-            vertex_shader,
-            fragment_shader,
-            vertex_layout,
-            topology,
-            targets,
-        )
-    }
-
-    #[cfg(feature = "graphics")]
     fn create_mesh_pipeline(
         &mut self,
         device: DeviceHandle,
@@ -1148,14 +1124,7 @@ impl GpuBackend for MockBackend {
         _depth_stencil: Option<&DepthStencilState>,
         _debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
-        self.create_pipeline(
-            device,
-            desc.mesh,
-            desc.fragment,
-            raster.vertex_layout,
-            raster.topology,
-            raster.targets,
-        )
+        self.create_pipeline(device, desc.mesh, desc.fragment, raster)
     }
 
     #[cfg(feature = "graphics")]
@@ -1796,6 +1765,7 @@ mod tests {
             width,
             height,
             color_formats: &[TextureFormat::Rgba8Unorm],
+            samples: crate::types::SampleCount::X1,
             depth: None,
         }
     }
@@ -1822,6 +1792,7 @@ mod tests {
                     width: 2,
                     height: 2,
                     color_formats: &formats,
+                    samples: crate::types::SampleCount::X1,
                     depth: None,
                 },
             )

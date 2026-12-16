@@ -1578,6 +1578,8 @@ pub(crate) struct RenderTargetState {
     /// Color attachments as sampled textures in the texture table, in attachment order.
     /// Owned by this render target; destroyed with it.
     pub colors: Vec<TextureHandle>,
+    /// Multisampled textures rendered into and resolved to `colors`; empty without MSAA.
+    pub msaa: Vec<MTLTexture>,
     /// Depth buffer (optional)
     pub depth_texture: Option<MTLTexture>,
 }

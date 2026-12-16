@@ -2073,7 +2073,7 @@ fn record_render_pass_to_buffer(
     let color_textures = super::render_target::color_attachments(state, render_target, color_ops)?;
     let attachments: Vec<_> = color_textures
         .iter()
-        .map(|(texture, ops)| (&**texture, *ops))
+        .map(|(texture, resolve, ops)| (&**texture, resolve.as_deref(), *ops))
         .collect();
     let render_pass = super::render_commands::create_render_pass(
         &attachments,

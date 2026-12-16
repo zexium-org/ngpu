@@ -72,6 +72,98 @@ pub struct RenderTargetSpec<'a> {
     pub color_formats: &'a [TextureFormat],
     /// Depth format; `None` for no depth buffer.
     pub depth: Option<DepthFormat>,
+    /// Samples per pixel of the rendered attachments.
+    pub samples: SampleCount,
+}
+
+/// Samples per pixel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SampleCount {
+    /// No multisampling.
+    #[default]
+    X1,
+    /// 2x MSAA.
+    X2,
+    /// 4x MSAA.
+    X4,
+    /// 8x MSAA.
+    X8,
+}
+
+impl SampleCount {
+    /// Number of samples.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        match self {
+            Self::X1 => 1,
+            Self::X2 => 2,
+            Self::X4 => 4,
+            Self::X8 => 8,
+        }
+    }
+
+    /// The set containing only this count.
+    #[must_use]
+    pub const fn flag(self) -> SampleCounts {
+        match self {
+            Self::X1 => SampleCounts::X1,
+            Self::X2 => SampleCounts::X2,
+            Self::X4 => SampleCounts::X4,
+            Self::X8 => SampleCounts::X8,
+        }
+    }
+}
+
+bitflags! {
+    /// Set of supported [`SampleCount`]s.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct SampleCounts: u8 {
+        /// 1 sample.
+        const X1 = 1 << 0;
+        /// 2 samples.
+        const X2 = 1 << 1;
+        /// 4 samples.
+        const X4 = 1 << 2;
+        /// 8 samples.
+        const X8 = 1 << 3;
+    }
+}
+
+/// Per-format multisample support of an adapter.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SampleSupport([(TextureFormat, SampleCounts); 8]);
+
+impl Default for SampleSupport {
+    fn default() -> Self {
+        Self::probe(|_| SampleCounts::X1)
+    }
+}
+
+impl SampleSupport {
+    /// Build from a per-format query. [`SampleCounts::X1`] is always included.
+    pub(crate) fn probe(query: impl Fn(TextureFormat) -> SampleCounts) -> Self {
+        use TextureFormat as F;
+        Self(
+            [
+                F::R8Unorm,
+                F::Rg8Unorm,
+                F::Rgba8UnormSrgb,
+                F::Rgba8Unorm,
+                F::Bgra8UnormSrgb,
+                F::Bgra8Unorm,
+                F::Rgba16Float,
+                F::Rgba32Float,
+            ]
+            .map(|format| (format, query(format) | SampleCounts::X1)),
+        )
+    }
+
+    pub(crate) fn get(&self, format: TextureFormat) -> SampleCounts {
+        self.0
+            .iter()
+            .find(|(candidate, _)| *candidate == format)
+            .map_or(SampleCounts::X1, |(_, counts)| *counts)
+    }
 }
 
 impl Color {

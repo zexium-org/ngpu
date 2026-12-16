@@ -163,8 +163,40 @@ pub(super) fn adapter_capabilities(
         dev.rt_mesh.mesh.amplification_shaders,
     );
     caps.subgroup_width = dev.subgroup_width;
+    caps.sample_support = dev.sample_support;
     caps.storage_binding_range = u64::from(dev.properties.limits.max_storage_buffer_range);
     caps
+}
+
+/// Sample counts usable as a color attachment of each format alongside any depth buffer.
+pub(super) fn query_sample_support(
+    instance: &ash::Instance,
+    handle: vk::PhysicalDevice,
+) -> crate::types::SampleSupport {
+    use crate::types::SampleCount;
+    let limits = unsafe { instance.get_physical_device_properties(handle) }.limits;
+    let depth = limits.framebuffer_depth_sample_counts & limits.framebuffer_stencil_sample_counts;
+    crate::types::SampleSupport::probe(|format| {
+        let color = unsafe {
+            instance.get_physical_device_image_format_properties(
+                handle,
+                super::utils::format_to_vk(format),
+                vk::ImageType::TYPE_2D,
+                vk::ImageTiling::OPTIMAL,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT,
+                vk::ImageCreateFlags::empty(),
+            )
+        }
+        .map_or(vk::SampleCountFlags::TYPE_1, |properties| {
+            properties.sample_counts
+        });
+        [SampleCount::X2, SampleCount::X4, SampleCount::X8]
+            .into_iter()
+            .filter(|&samples| (color & depth).contains(super::utils::samples_to_vk(samples)))
+            .fold(crate::types::SampleCounts::empty(), |set, samples| {
+                set | samples.flag()
+            })
+    })
 }
 
 /// The subgroup size of compute shaders, when it cannot vary (the minimum and maximum

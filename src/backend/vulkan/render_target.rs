@@ -3,11 +3,12 @@
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
 use super::types::{
-    LogicalDevice, RenderTargetState, SharedRenderTargetTable, SharedTextureTable, TextureState,
-    VulkanState,
+    LogicalDevice, MsaaAttachment, RenderTargetState, SharedRenderTargetTable, SharedTextureTable,
+    TextureState, VulkanState,
 };
 use super::utils::{
-    create_view_2d, depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing,
+    create_view_2d, depth_aspect_mask, depth_format_to_vk, find_memory_type, format_to_vk,
+    samples_to_vk, with_image_sharing,
 };
 use super::{DeviceHandle, PipelineHandle, RenderTargetHandle, TextureHandle};
 use crate::backend::RenderCommand;
@@ -24,6 +25,7 @@ struct AttachmentSpec {
     format: vk::Format,
     usage: vk::ImageUsageFlags,
     aspect: vk::ImageAspectFlags,
+    samples: vk::SampleCountFlags,
 }
 
 /// `DEVICE_LOCAL` メモリへ束縛した 2D アタッチメント画像とそのビューを生成する。
@@ -46,7 +48,7 @@ fn create_attachment(
             })
             .mip_levels(1)
             .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(spec.samples)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(spec.usage)
             .initial_layout(vk::ImageLayout::UNDEFINED),
@@ -73,6 +75,72 @@ fn create_attachment(
     Ok((image, memory, view))
 }
 
+/// Create the single-sampled color textures. On error nothing stays allocated.
+fn create_color_textures(
+    state: &VulkanState,
+    device_handle: DeviceHandle,
+    spec: &RenderTargetSpec<'_>,
+) -> Result<Vec<TextureHandle>> {
+    let mut colors = Vec::with_capacity(spec.color_formats.len());
+    for &format in spec.color_formats {
+        let created = super::texture::create(
+            &state.instance,
+            &state.devices,
+            &state.textures,
+            device_handle,
+            crate::backend::TextureExtent::single_level(spec.width, spec.height),
+            format,
+            TextureKind::Interpolated,
+            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+        );
+        match created {
+            Ok(handle) => colors.push(handle),
+            Err(error) => {
+                for handle in colors {
+                    super::texture::destroy(state, &state.devices, &state.textures, handle);
+                }
+                return Err(error.context("Failed to create render target color attachment"));
+            }
+        }
+    }
+    Ok(colors)
+}
+
+/// Create one multisampled image per color format; none without MSAA.
+/// On error nothing stays allocated.
+fn create_msaa(
+    instance: &Instance,
+    ld: &LogicalDevice,
+    spec: &RenderTargetSpec<'_>,
+) -> Result<Vec<MsaaAttachment>> {
+    if spec.samples == crate::types::SampleCount::X1 {
+        return Ok(Vec::new());
+    }
+    let mut msaa = Vec::with_capacity(spec.color_formats.len());
+    for &format in spec.color_formats {
+        let attachment = AttachmentSpec {
+            label: "multisampled color",
+            format: format_to_vk(format),
+            usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            aspect: vk::ImageAspectFlags::COLOR,
+            samples: samples_to_vk(spec.samples),
+        };
+        match create_attachment(instance, ld, (spec.width, spec.height), &attachment) {
+            Ok((image, memory, view)) => msaa.push(MsaaAttachment {
+                image,
+                memory,
+                view,
+                initialized: std::sync::atomic::AtomicBool::new(false),
+            }),
+            Err(error) => {
+                destroy_msaa(ld, &msaa);
+                return Err(error);
+            }
+        }
+    }
+    Ok(msaa)
+}
+
 pub(super) fn create_with_depth(
     state: &VulkanState,
     device_handle: DeviceHandle,
@@ -86,28 +154,7 @@ pub(super) fn create_with_depth(
     let (width, height) = (spec.width, spec.height);
     let extent = (width, height);
 
-    let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
-    for &format in spec.color_formats {
-        let created = super::texture::create(
-            instance,
-            devices,
-            &state.textures,
-            device_handle,
-            crate::backend::TextureExtent::single_level(width, height),
-            format,
-            TextureKind::Interpolated,
-            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
-        );
-        match created {
-            Ok(handle) => colors.push(handle),
-            Err(error) => {
-                for handle in colors {
-                    super::texture::destroy(state, devices, &state.textures, handle);
-                }
-                return Err(error.context("Failed to create render target color attachment"));
-            }
-        }
-    }
+    let colors = create_color_textures(state, device_handle, spec)?;
 
     let depth = spec
         .depth
@@ -121,6 +168,7 @@ pub(super) fn create_with_depth(
                     format: depth_format_to_vk(df),
                     usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
                     aspect: depth_aspect_mask(df),
+                    samples: samples_to_vk(spec.samples),
                 },
             )
         })
@@ -128,6 +176,19 @@ pub(super) fn create_with_depth(
     let depth = match depth {
         Ok(depth) => depth,
         Err(error) => {
+            for handle in colors {
+                super::texture::destroy(state, devices, &state.textures, handle);
+            }
+            return Err(error);
+        }
+    };
+
+    let msaa = match create_msaa(instance, logical_device, spec) {
+        Ok(msaa) => msaa,
+        Err(error) => {
+            if let Some((image, memory, view)) = depth {
+                destroy_image(logical_device, image, memory, view);
+            }
             for handle in colors {
                 super::texture::destroy(state, devices, &state.textures, handle);
             }
@@ -148,6 +209,7 @@ pub(super) fn create_with_depth(
             width,
             height,
             colors,
+            msaa,
             depth_format: spec.depth,
             depth_image,
             depth_memory,
@@ -199,6 +261,7 @@ pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     let Some(logical_device) = state.devices.get(&rt.device_handle) else {
         return;
     };
+    destroy_msaa(logical_device, &rt.msaa);
     unsafe {
         if let Some(depth_view) = rt.depth_view {
             logical_device.device.destroy_image_view(depth_view, None);
@@ -212,12 +275,41 @@ pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     }
 }
 
+/// Destroy an image created by [`create_attachment`]. No pending GPU work may reference it.
+fn destroy_image(
+    ld: &LogicalDevice,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+) {
+    // SAFETY: the handles were created by `ld`, are owned by the caller and are not used again.
+    unsafe {
+        ld.device.destroy_image_view(view, None);
+        ld.device.destroy_image(image, None);
+        ld.device.free_memory(memory, None);
+    }
+}
+
+fn destroy_msaa(ld: &LogicalDevice, attachments: &[MsaaAttachment]) {
+    for attachment in attachments {
+        destroy_image(ld, attachment.image, attachment.memory, attachment.view);
+    }
+}
+
 /// One color attachment resolved to Vulkan objects.
 struct ResolvedColor {
     image: vk::Image,
     view: vk::ImageView,
     old_layout: vk::ImageLayout,
     ops: ColorPassOps,
+    msaa: Option<ResolvedMsaa>,
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedMsaa {
+    image: vk::Image,
+    view: vk::ImageView,
+    old_layout: vk::ImageLayout,
 }
 
 const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (vk::AttachmentLoadOp, [f32; 4]) {
@@ -228,11 +320,33 @@ const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (vk::AttachmentLoad
     }
 }
 
+/// Snapshot the multisampled images, marking those used by `ops` as initialized.
+fn color_ops_msaa(
+    msaa: &[MsaaAttachment],
+    ops: &[ColorPassOps],
+) -> Vec<(vk::Image, vk::ImageView, bool)> {
+    msaa.iter()
+        .zip(0_u32..)
+        .map(|(attachment, index)| {
+            let used = ops.iter().any(|ops| ops.index == index);
+            let initialized = if used {
+                attachment
+                    .initialized
+                    .swap(true, std::sync::atomic::Ordering::Relaxed)
+            } else {
+                false
+            };
+            (attachment.image, attachment.view, initialized)
+        })
+        .collect()
+}
+
 /// Look up attachment images and the layouts they currently rest in.
 /// Contents are irrelevant (`UNDEFINED`) when the load overwrites them.
 fn resolve_colors(
     textures: &SharedTextureTable,
     colors: &[TextureHandle],
+    msaa: &[(vk::Image, vk::ImageView, bool)],
     ops: &[ColorPassOps],
 ) -> Result<Vec<ResolvedColor>> {
     let textures = textures.read_unpoisoned();
@@ -246,7 +360,20 @@ fn resolve_colors(
                 .entries
                 .get(handle)
                 .context("Render target color texture missing")?;
-            let old_layout = if ops.load.overwrites() {
+            let msaa = usize::try_from(ops.index)
+                .ok()
+                .and_then(|index| msaa.get(index))
+                .map(|&(image, view, initialized)| ResolvedMsaa {
+                    image,
+                    view,
+                    old_layout: if initialized && !ops.load.overwrites() {
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+                    } else {
+                        vk::ImageLayout::UNDEFINED
+                    },
+                });
+            // A resolve target keeps its layout so the barrier waits for earlier readers.
+            let old_layout = if msaa.is_none() && ops.load.overwrites() {
                 vk::ImageLayout::UNDEFINED
             } else {
                 texture.image_layout()
@@ -256,6 +383,7 @@ fn resolve_colors(
                 view: texture.views.sampled,
                 old_layout,
                 ops: *ops,
+                msaa,
             })
         })
         .collect()
@@ -293,6 +421,19 @@ fn record_pre_pass_barriers(
                 .subresource_range(TextureState::full_range())
         })
         .collect();
+    barriers.extend(colors.iter().filter_map(|color| color.msaa).map(|msaa| {
+        vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+            .dst_access_mask(
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+            )
+            .old_layout(msaa.old_layout)
+            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .image(msaa.image)
+            .subresource_range(TextureState::full_range())
+    }));
     if let Some((depth_image, depth_format)) = depth {
         barriers.push(
             vk::ImageMemoryBarrier2::default()
@@ -335,8 +476,17 @@ fn begin_rendering(
                 StoreOp::Store => vk::AttachmentStoreOp::STORE,
                 StoreOp::Discard => vk::AttachmentStoreOp::DONT_CARE,
             };
-            vk::RenderingAttachmentInfo::default()
-                .image_view(color.view)
+            let attachment = color.msaa.map_or_else(
+                || vk::RenderingAttachmentInfo::default().image_view(color.view),
+                |msaa| {
+                    vk::RenderingAttachmentInfo::default()
+                        .image_view(msaa.view)
+                        .resolve_mode(vk::ResolveModeFlags::AVERAGE)
+                        .resolve_image_view(color.view)
+                        .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                },
+            );
+            attachment
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .load_op(load_op)
                 .store_op(store_op)
@@ -458,7 +608,7 @@ where
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let (owner, width, height, color_textures, depth_image, depth_view, depth_format) = {
+    let (owner, width, height, color_textures, msaa, depth_image, depth_view, depth_format) = {
         let table = render_targets.read_unpoisoned();
         let rt = table
             .entries
@@ -469,6 +619,7 @@ where
             rt.width,
             rt.height,
             rt.colors.clone(),
+            color_ops_msaa(&rt.msaa, color_ops),
             rt.depth_image,
             rt.depth_view,
             rt.depth_format,
@@ -488,7 +639,7 @@ where
             _ => None,
         })
         .unwrap_or(1.0);
-    let colors = resolve_colors(textures, &color_textures, color_ops)?;
+    let colors = resolve_colors(textures, &color_textures, &msaa, color_ops)?;
 
     record_pre_pass_barriers(logical_device, cmd, &colors, depth_image.zip(depth_format));
     begin_rendering(

@@ -4,7 +4,8 @@ use super::CommandEncoder;
 use crate::api::{BindlessId, Buffer, RenderPipeline, RenderTarget};
 use crate::backend::{GraphCommand, RenderCommand};
 use crate::types::{
-    Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, StoreOp, TextureFormat,
+    Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, SampleCount, StoreOp,
+    TextureFormat,
 };
 use std::ops::Range;
 
@@ -36,6 +37,7 @@ pub struct RenderPass<'a> {
     target: u64,
     colors: Vec<ColorPassOps>,
     slot_formats: Vec<TextureFormat>,
+    sample_count: SampleCount,
     commands: Vec<RenderCommand>,
     pipeline_bound: bool,
     valid: bool,
@@ -106,7 +108,12 @@ impl CommandEncoder {
                 store: attachment.store,
             })
             .collect();
+        let sample_count = desc
+            .colors
+            .first()
+            .map_or(SampleCount::X1, |first| first.target.sample_count());
         RenderPass {
+            sample_count,
             encoder: self,
             target,
             colors,
@@ -144,6 +151,10 @@ impl RenderPass<'_> {
                 .iter()
                 .zip(&self.slot_formats)
                 .all(|(target, format)| target.format == *format);
+        if self.valid && pipeline.sample_count() != self.sample_count {
+            self.encoder
+                .fail_validation("pipeline sample count does not match the render target");
+        }
         if self.valid && !matches {
             self.encoder
                 .fail_validation("pipeline color targets do not match the pass color attachments");

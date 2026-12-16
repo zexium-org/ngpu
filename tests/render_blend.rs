@@ -13,7 +13,7 @@ use ngpu::readback::ReadbackRing;
 use ngpu::shader::builtins;
 use ngpu::{
     BlendState, BufferFlags, BufferKind, Color, ColorTargetState, LoadOp, PrimitiveTopology,
-    StoreOp, TextureFlags, TextureFormat, TextureKind, Vertex2D,
+    SampleCount, StoreOp, TextureFlags, TextureFormat, TextureKind, Vertex2D,
 };
 
 const SIZE: u32 = 4;
@@ -96,7 +96,7 @@ fn expected_columns(blend: fn(Rgba, Rgba) -> Rgba) -> [Rgba; SIZE as usize] {
     [a_over_background, both, both, blend(b, background)]
 }
 
-fn render_and_read(gpu: &Gpu, blend: BlendState) -> Result<Vec<u8>> {
+fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result<Vec<u8>> {
     let device = &gpu.device;
     let queue = &gpu.queue;
 
@@ -116,6 +116,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState) -> Result<Vec<u8>> {
             ..Default::default()
         }],
         depth_stencil: None,
+        sample_count: samples,
     })?;
 
     let vertices: Vec<Vertex2D> = [rect(-1.0, 0.5, RECT_A), rect(-0.5, 1.0, RECT_B)].concat();
@@ -132,6 +133,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState) -> Result<Vec<u8>> {
         height: SIZE,
         color_formats: vec![FORMAT],
         depth: None,
+        sample_count: samples,
     })?;
     let readable = device.create_texture(&TextureDesc {
         label: Some("render_blend_readable"),
@@ -176,7 +178,7 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
-    let pixels = render_and_read(&gpu, blend)?;
+    let pixels = render_and_read(&gpu, blend, SampleCount::X1)?;
     let columns = expected_columns(reference);
     let row_bytes = SIZE as usize * CHANNELS;
     ensure!(
@@ -208,4 +210,16 @@ fn alpha_blend_matches_cpu_reference() -> Result<()> {
 #[test]
 fn additive_blend_matches_cpu_reference() -> Result<()> {
     assert_matches_reference(BlendState::ADDITIVE, additive_reference)
+}
+
+/// 画素境界に沿う矩形では、resolve 結果が単一サンプルと一致する。
+#[test]
+fn msaa_resolve_matches_single_sample() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let single = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X1)?;
+    let resolved = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X4)?;
+    ensure!(single == resolved, "4x resolve differs from single sample");
+    Ok(())
 }

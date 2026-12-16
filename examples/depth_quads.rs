@@ -133,6 +133,7 @@ impl App {
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
             }),
+            sample_count: ngpu::SampleCount::X1,
         })?;
 
         let warm = Self::quad_buffer(&device, "depth_quads_warm", 0.5, WARM)?;

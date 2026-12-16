@@ -133,12 +133,12 @@ pub mod submission_worker;
 pub mod signal_fence;
 
 use crate::sync::MutexExt;
+#[cfg(feature = "graphics")]
+use crate::types::PresentMode;
 use crate::types::{
     BackendType, BufferFlags, BufferKind, IndexFormat, ResourceHandle, SamplerDesc, TextureFlags,
     TextureFormat, TextureKind,
 };
-#[cfg(feature = "graphics")]
-use crate::types::{DepthStencilState, PresentMode, PrimitiveTopology, VertexBufferLayout};
 use anyhow::Result;
 use std::sync::Arc;
 
@@ -1225,31 +1225,17 @@ pub trait GpuBackend:
 
     fn destroy_shader(&mut self, shader: ShaderHandle);
 
+    /// Create a graphics pipeline; `raster.depth_stencil` enables depth testing.
     #[cfg(feature = "graphics")]
     fn create_pipeline(
         &mut self,
         device: DeviceHandle,
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
-        vertex_layout: &VertexBufferLayout,
-        topology: PrimitiveTopology,
-        targets: &[crate::types::ColorTargetState],
+        raster: &crate::backend::shared::PipelineDesc<'_>,
     ) -> Result<PipelineHandle>;
     #[cfg(feature = "graphics")]
     fn destroy_pipeline(&mut self, pipeline: PipelineHandle);
-
-    #[cfg(feature = "graphics")]
-    #[expect(clippy::too_many_arguments)]
-    fn create_pipeline_with_depth(
-        &mut self,
-        device: DeviceHandle,
-        vertex_shader: ShaderHandle,
-        fragment_shader: ShaderHandle,
-        vertex_layout: &VertexBufferLayout,
-        topology: PrimitiveTopology,
-        targets: &[crate::types::ColorTargetState],
-        depth_stencil: Option<&DepthStencilState>,
-    ) -> Result<PipelineHandle>;
 
     /// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
     ///
