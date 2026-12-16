@@ -69,8 +69,6 @@ fn create_msaa_color(
         Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
     };
     let mut resource: Option<ID3D12Resource> = None;
-    // SAFETY: the descriptors are fully initialized and outlive the call; the returned
-    // COM reference owns the resource.
     unsafe {
         logical_device.device.CreateCommittedResource(
             &heap,
@@ -214,8 +212,6 @@ fn resolve_msaa(
                 sampled_layout,
             ),
         ];
-        // SAFETY: both resources are alive for the call (borrowed from `attachments`), share
-        // format and extent, and the barriers bracket the resolve with the required layouts.
         unsafe {
             barriers::barrier_textures(cmd_list, &before);
             cmd_list.ResolveSubresource(&attachment.resource, 0, source, 0, *format);

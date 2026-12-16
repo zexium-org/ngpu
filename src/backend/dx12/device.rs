@@ -156,8 +156,6 @@ fn query_sample_support(device: &ID3D12Device) -> crate::types::SampleSupport {
                     SampleCount: samples.get(),
                     ..Default::default()
                 };
-                // SAFETY: `levels` is the structure this feature expects, the passed size
-                // matches it, and it outlives the synchronous call.
                 let queried = unsafe {
                     device.CheckFeatureSupport(
                         D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,

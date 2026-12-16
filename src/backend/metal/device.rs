@@ -91,7 +91,6 @@ pub(super) fn adapter_capabilities(
         }
         caps.sample_support = crate::types::SampleSupport::probe(|format| {
             use crate::types::{SampleCount, SampleCounts, TextureFormat};
-            // 32-bit float resolve is not available on every Apple GPU.
             if format == TextureFormat::Rgba32Float {
                 return SampleCounts::X1;
             }

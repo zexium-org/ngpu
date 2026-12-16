@@ -282,7 +282,6 @@ fn destroy_image(
     memory: vk::DeviceMemory,
     view: vk::ImageView,
 ) {
-    // SAFETY: the handles were created by `ld`, are owned by the caller and are not used again.
     unsafe {
         ld.device.destroy_image_view(view, None);
         ld.device.destroy_image(image, None);
@@ -372,7 +371,6 @@ fn resolve_colors(
                         vk::ImageLayout::UNDEFINED
                     },
                 });
-            // A resolve target keeps its layout so the barrier waits for earlier readers.
             let old_layout = if msaa.is_none() && ops.load.overwrites() {
                 vk::ImageLayout::UNDEFINED
             } else {
