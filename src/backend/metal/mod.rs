@@ -766,17 +766,7 @@ impl GpuBackend for MetalBackend {
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        extent.validate()?;
-        crate::backend::shared::ensure_single_mip_texture("create_texture", extent.mip_levels)?;
-        texture::create(
-            &mut self.state,
-            device,
-            extent.width,
-            extent.height,
-            format,
-            access,
-            flags,
-        )
+        texture::create(&mut self.state, device, extent, format, access, flags)
     }
 
     fn write_texture_region(
@@ -785,16 +775,7 @@ impl GpuBackend for MetalBackend {
         region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
-        crate::backend::shared::ensure_base_mip_level("write_texture_region", region.mip_level)?;
-        texture::write_region(
-            &mut self.state,
-            texture,
-            region.x,
-            region.y,
-            region.width,
-            region.height,
-            data,
-        )
+        texture::write_region(&mut self.state, texture, region, data)
     }
 
     fn destroy_texture(&mut self, texture: TextureHandle) {

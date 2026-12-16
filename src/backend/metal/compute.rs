@@ -859,14 +859,14 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 region,
                 data,
             } => {
-                shared::ensure_base_mip_level("WriteTextureRegion", region.mip_level)?;
                 let tex_state = state
                     .textures
                     .get(tex_handle)
                     .context("WriteTextureRegion: invalid texture handle")?;
+                let (level_width, level_height) = tex_state.level_extent(region.mip_level)?;
                 anyhow::ensure!(
-                    region.x + region.width <= tex_state.width
-                        && region.y + region.height <= tex_state.height,
+                    region.x + region.width <= level_width
+                        && region.y + region.height <= level_height,
                     "WriteTextureRegion: region out of bounds"
                 );
                 let bpp = tex_state.format.bytes_per_pixel();
@@ -898,7 +898,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     },
                     &tex_state.texture,
                     0,
-                    0,
+                    u64::from(region.mip_level),
                     MTLOrigin {
                         x: region.x as u64,
                         y: region.y as u64,
@@ -912,14 +912,14 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 region,
                 ..
             } => {
-                shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                 let tex_state = state
                     .textures
                     .get(tex_handle)
                     .context("CopyBufferToTexture: invalid texture handle")?;
+                let (level_width, level_height) = tex_state.level_extent(region.mip_level)?;
                 anyhow::ensure!(
-                    region.x + region.width <= tex_state.width
-                        && region.y + region.height <= tex_state.height,
+                    region.x + region.width <= level_width
+                        && region.y + region.height <= level_height,
                     "CopyBufferToTexture: region out of bounds"
                 );
                 let bpp = tex_state.format.bytes_per_pixel();
@@ -945,7 +945,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     },
                     &tex_state.texture,
                     0,
-                    0,
+                    u64::from(region.mip_level),
                     MTLOrigin {
                         x: region.x as u64,
                         y: region.y as u64,
@@ -1194,8 +1194,6 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 dst,
                 dst_region,
             } => {
-                shared::ensure_base_mip_level("CopyTextureRegion src", src_region.mip_level)?;
-                shared::ensure_base_mip_level("CopyTextureRegion dst", dst_region.mip_level)?;
                 ensure_blit_tex!(*src);
                 ensure_blit_tex!(*dst);
                 let src_state = state
@@ -1206,10 +1204,12 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .textures
                     .get(dst)
                     .context("CopyTextureRegion: dst texture not found")?;
+                src_state.level_extent(src_region.mip_level)?;
+                dst_state.level_extent(dst_region.mip_level)?;
                 guard.blit.unwrap().copy_from_texture(
                     &src_state.texture,
                     0,
-                    0,
+                    u64::from(src_region.mip_level),
                     MTLOrigin {
                         x: src_region.x as u64,
                         y: src_region.y as u64,
@@ -1222,7 +1222,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     },
                     &dst_state.texture,
                     0,
-                    0,
+                    u64::from(dst_region.mip_level),
                     MTLOrigin {
                         x: dst_region.x as u64,
                         y: dst_region.y as u64,
@@ -1264,13 +1264,13 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 anyhow::bail!("CopyToCpuReadableTwin is DX12-only");
             }
             GpuCommand::CopyTextureToReadback { src, dst, layout } => {
-                shared::ensure_base_mip_level("CopyTextureToReadback", layout.mip_level)?;
                 ensure_blit_buf!(*dst);
                 let (src_tex, dst_mtl, bytes_per_row) = {
                     let src_state = state
                         .textures
                         .get(src)
                         .context("CopyTextureToReadback: invalid src")?;
+                    src_state.level_extent(layout.mip_level)?;
                     let dst_state = state
                         .buffers
                         .get(dst)
@@ -1284,7 +1284,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 guard.blit.unwrap().copy_from_texture_to_buffer(
                     &src_tex,
                     0,
-                    0,
+                    u64::from(layout.mip_level),
                     MTLOrigin { x: 0, y: 0, z: 0 },
                     MTLSize {
                         width: layout.width as u64,
@@ -1530,7 +1530,6 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                 region,
                 ..
             } => {
-                shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                 let tex = state
                     .textures
                     .get(dst)

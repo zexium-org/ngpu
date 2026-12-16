@@ -1,5 +1,4 @@
 //! ミップ生成の統合テスト。全段を生成し、各段を読み戻して 2×2 平均の CPU 参照と比較する。
-//! 複数ミップは Vulkan のみ対応のため、他バックエンドでは素通りする。
 
 mod common;
 
@@ -7,7 +6,6 @@ use anyhow::{Result, ensure};
 use common::Gpu;
 use ngpu::api::{Maintain, TextureDataLayout, TextureDesc};
 use ngpu::readback::ReadbackRing;
-use ngpu::types::BackendType;
 use ngpu::{TextureFlags, TextureFormat, TextureKind};
 
 const SIZE: u32 = 8;
@@ -53,9 +51,6 @@ fn generated_levels_match_box_filter() -> Result<()> {
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
-    if gpu.backend != BackendType::Vulkan {
-        return Ok(());
-    }
     let (device, queue) = (&gpu.device, &gpu.queue);
     let texture = device.create_texture(&TextureDesc {
         label: Some("mipmap_test"),

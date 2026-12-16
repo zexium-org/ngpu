@@ -126,22 +126,44 @@ fn allocate_mtl_texture(
     Ok((tex, false))
 }
 
-/// Create a texture.
+/// Encode `texture` into the argument-buffer region of `encoder` at global slot `global`.
+/// Skipped (with the existing overflow tolerance) when the slot exceeds the argument buffer.
+fn encode_texture_slot(
+    argument_buffer: &mtl::BufferRef,
+    encoder: &mtl::ArgumentEncoderRef,
+    global: u32,
+    texture: &mtl::TextureRef,
+) {
+    let encoded_length = encoder.encoded_length();
+    let offset = (global as u64) * encoded_length;
+    if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
+        encoder.set_argument_buffer(argument_buffer, offset);
+        encoder.set_texture(0, texture);
+    }
+}
+
+/// Create a texture with `extent.mip_levels` mip levels.
+///
+/// Slot layout: `storage_arg_indices[mip]` is the storage-image slot of level `mip` (a
+/// single-level texture encodes the texture itself, a mipped one encodes a one-level view);
+/// `sampled_arg_buffer_index` is a single sampled slot over all levels.
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
-    width: u32,
-    height: u32,
+    extent: crate::backend::TextureExtent,
     format: TextureFormat,
     access: TextureKind,
     flags: TextureFlags,
 ) -> Result<TextureHandle> {
+    extent.validate()?;
+    let (width, height) = (extent.width, extent.height);
     let handle = state.next_texture_handle;
     state.next_texture_handle += 1;
 
     let descriptor = TextureDescriptor::new();
     descriptor.set_width(width as u64);
     descriptor.set_height(height as u64);
+    descriptor.set_mipmap_level_count(u64::from(extent.mip_levels));
     descriptor.set_pixel_format(format_to_mtl(format));
 
     let mut mtl_usage = mtl::MTLTextureUsage::Unknown;
@@ -191,71 +213,73 @@ pub(super) fn create(
         access,
         TextureKind::Direct | TextureKind::DirectInterpolated
     );
-    let (arg_buffer_index, encoding_index) = if is_storage_image {
-        let local = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_storage_image(handle);
-        (local, ResourceRegistry::storage_image_global_index(local))
-    } else {
-        let local = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_texture(handle);
-        (local, ResourceRegistry::texture_global_index(local))
-    };
+    let has_sampled = matches!(
+        access,
+        TextureKind::Interpolated | TextureKind::DirectInterpolated
+    );
 
-    let sampled_arg_buffer_index = if matches!(access, TextureKind::DirectInterpolated) {
+    let mut storage_arg_indices = Vec::new();
+    let mut storage_views = Vec::new();
+    if is_storage_image {
+        for mip_level in 0..extent.mip_levels {
+            let local = logical_device
+                .descriptors
+                .lock_unpoisoned()
+                .resource_registry
+                .register_storage_image(handle);
+            let global = ResourceRegistry::storage_image_global_index(local);
+            if extent.mip_levels == 1 {
+                encode_texture_slot(
+                    &logical_device.argument_buffer,
+                    &logical_device.storage_image_encoder,
+                    global,
+                    &texture,
+                );
+            } else {
+                let view = texture.new_texture_view_from_slice(
+                    format_to_mtl(format),
+                    mtl::MTLTextureType::D2,
+                    mtl::NSRange::new(u64::from(mip_level), 1),
+                    mtl::NSRange::new(0, 1),
+                );
+                encode_texture_slot(
+                    &logical_device.argument_buffer,
+                    &logical_device.storage_image_encoder,
+                    global,
+                    &view,
+                );
+                storage_views.push(view);
+            }
+            storage_arg_indices.push(local);
+        }
+    }
+
+    let sampled_arg_buffer_index = has_sampled.then(|| {
         let local = logical_device
             .descriptors
             .lock_unpoisoned()
             .resource_registry
             .register_texture(handle);
-        let global = ResourceRegistry::texture_global_index(local);
-        let enc = &logical_device.texture_encoder;
-        let encoded_length = enc.encoded_length();
-        let offset = (global as u64) * encoded_length;
-        if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-            enc.set_argument_buffer(&logical_device.argument_buffer, offset);
-            enc.set_texture(0, &texture);
-        }
-        Some(local)
-    } else {
-        None
-    };
+        encode_texture_slot(
+            &logical_device.argument_buffer,
+            &logical_device.texture_encoder,
+            ResourceRegistry::texture_global_index(local),
+            &texture,
+        );
+        local
+    });
     tracing::debug!(
-        "Allocated texture {} from {} at bindless local={} global={} storage_image={}",
+        "Allocated texture {} from {} at storage slots {:?} sampled slot {:?} mips={}",
         handle,
         if is_heap_allocated {
             "heap"
         } else {
             "device (overflow fallback)"
         },
-        arg_buffer_index,
-        encoding_index,
-        is_storage_image,
+        storage_arg_indices,
+        sampled_arg_buffer_index,
+        extent.mip_levels,
     );
-
-    let encoder = if is_storage_image {
-        &logical_device.storage_image_encoder
-    } else {
-        &logical_device.texture_encoder
-    };
-    let encoded_length = encoder.encoded_length();
-    let offset = (encoding_index as u64) * encoded_length;
-    if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        encoder.set_argument_buffer(&logical_device.argument_buffer, offset);
-        encoder.set_texture(0, &texture);
-        tracing::trace!(
-            "Encoded texture {} at arg buffer offset {} (global slot {}, storage_image={})",
-            handle,
-            offset,
-            encoding_index,
-            is_storage_image,
-        );
-    }
 
     state.textures.insert(
         &handle,
@@ -265,7 +289,9 @@ pub(super) fn create(
             height,
             format,
             texture,
-            arg_buffer_index,
+            mip_levels: extent.mip_levels,
+            storage_arg_indices,
+            storage_views,
             sampled_arg_buffer_index,
             is_storage_image,
             slot_owned_externally: false,
@@ -288,12 +314,16 @@ pub(super) fn create(
 pub(super) fn write_region(
     state: &mut MetalState,
     texture_handle: TextureHandle,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+    region: crate::backend::TextureRegion,
     data: &[u8],
 ) -> Result<()> {
+    let crate::backend::TextureRegion {
+        mip_level,
+        x,
+        y,
+        width,
+        height,
+    } = region;
     let device_handle = state
         .textures
         .get(&texture_handle)
@@ -311,8 +341,9 @@ pub(super) fn write_region(
         expected,
         data.len()
     );
+    let (level_width, level_height) = texture.level_extent(mip_level)?;
     anyhow::ensure!(
-        x + width <= texture.width && y + height <= texture.height,
+        x + width <= level_width && y + height <= level_height,
         "WriteTextureRegion: region out of bounds"
     );
 
@@ -321,17 +352,18 @@ pub(super) fn write_region(
         device_handle,
         GpuCommand::WriteTextureRegion {
             texture: texture_handle,
-            region: crate::backend::TextureRegion::base_level(x, y, width, height),
+            region,
             data: Arc::from(data),
         },
     )?;
 
     tracing::debug!(
-        "Wrote {}x{} region at ({},{}) ({} bytes, sync blit upload)",
+        "Wrote {}x{} region at ({},{}) mip {} ({} bytes, sync blit upload)",
         width,
         height,
         x,
         y,
+        mip_level,
         data.len()
     );
     Ok(())
@@ -350,20 +382,18 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
         let device_handle = texture.device_handle;
         let ctx_h = super::context::context_handle_for_thread(state, device_handle);
         let base_barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
-        let key = if texture.is_storage_image {
-            super::types::MetalSlotKey::StorageImage(texture.arg_buffer_index)
-        } else {
-            super::types::MetalSlotKey::Texture(texture.arg_buffer_index)
-        };
         let barrier = if let Some(device) = state.devices.get(&device_handle) {
             let mut registry = device.descriptors.lock_unpoisoned();
+            let keys = registry.resource_registry.texture_slot_keys(texture_handle);
             registry.unregister_texture(texture_handle);
             let mut barrier = base_barrier;
             if !texture.slot_owned_externally {
-                if let Some(map) = registry.slot_last_seen.get(&key) {
-                    barrier = barrier.max(map.values().copied().max().unwrap_or(0));
+                for key in keys {
+                    if let Some(map) = registry.slot_last_seen.get(&key) {
+                        barrier = barrier.max(map.values().copied().max().unwrap_or(0));
+                    }
+                    registry.reclaim_texture_slot(key);
                 }
-                registry.reclaim_texture_slot(key);
             }
             barrier
         } else {
@@ -371,6 +401,7 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
         };
         let deletion = super::types::PendingDeletion::Texture {
             texture: texture.texture,
+            views: texture.storage_views,
         };
         if let Some(h) = ctx_h {
             if let Some(sc_arc) = state.contexts.get(&h) {
@@ -390,23 +421,25 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
     }
 }
 
-/// Get the bindless index for a texture.
+/// Get the LOCAL bindless index for a texture: the storage-image slot of `mip_level`, or for a
+/// sampled-only texture the sampled slot when `mip_level` is 0.
 pub(super) fn bindless_index(
     state: &MetalState,
     texture_handle: TextureHandle,
     mip_level: u32,
 ) -> Option<u32> {
-    if mip_level != 0 {
-        return None;
-    }
-    state
-        .textures
-        .get(&texture_handle)
-        .map(|t| t.arg_buffer_index)
+    let texture = state.textures.get(&texture_handle)?;
+    let storage = usize::try_from(mip_level)
+        .ok()
+        .and_then(|level| texture.storage_arg_indices.get(level).copied());
+    storage.or(if mip_level == 0 {
+        texture.sampled_arg_buffer_index
+    } else {
+        None
+    })
 }
 
-/// Return the LOCAL sampled-texture-pool index for a `DirectInterpolated` texture.
-/// Returns `None` for textures that don't have a secondary sampled-SRV slot.
+/// Return the LOCAL sampled-texture-pool index covering all mip levels, if the texture has one.
 pub(super) fn bindless_sampled_index(
     state: &MetalState,
     texture_handle: TextureHandle,

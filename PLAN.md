@@ -96,7 +96,7 @@
 - **互換**
   - 既存呼び出しは `colors: &[single]` へ機械的に置換します。
 
-### S4 ミップ（Vulkan・mock 実装済み。DX12・Metal は `mip_levels > 1` を明示エラーで拒否）
+### S4 ミップ（実装済み）
 
 - **API**
   - `TextureDesc.mip_levels`（0 は全段を意味する自動指定）を追加します。

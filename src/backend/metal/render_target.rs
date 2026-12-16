@@ -49,8 +49,7 @@ pub(super) fn create_with_depth(
         let created = super::texture::create(
             state,
             device_handle,
-            width,
-            height,
+            crate::backend::TextureExtent::single_level(width, height),
             format,
             TextureKind::Interpolated,
             TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,

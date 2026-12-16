@@ -129,7 +129,7 @@ impl Buffer {
         Ok(Self {
             shared: Arc::new(BufferShared {
                 owned: Owned::new(runtime, handle, |backend, handle| {
-                    backend.destroy_buffer(handle)
+                    backend.destroy_buffer(handle);
                 }),
                 size: desc.size,
                 kind: desc.kind,
@@ -326,7 +326,7 @@ impl Texture {
         Ok(Self {
             shared: Arc::new(TextureShared {
                 owned: Owned::new(runtime, handle, |backend, handle| {
-                    backend.destroy_texture(handle)
+                    backend.destroy_texture(handle);
                 }),
                 width: desc.width,
                 height: desc.height,
@@ -512,7 +512,7 @@ impl Sampler {
         Ok(Self {
             shared: Arc::new(SamplerShared {
                 _owned: Owned::new(runtime, handle, |backend, handle| {
-                    backend.destroy_sampler(handle)
+                    backend.destroy_sampler(handle);
                 }),
                 id,
             }),

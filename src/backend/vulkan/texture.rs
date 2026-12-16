@@ -897,6 +897,28 @@ pub(super) fn copy_buffer_to_texture_flat_bytes(
     Ok(data.to_vec())
 }
 
+/// Pipeline stage and access that last touched an image in `old_layout`.
+fn upload_source_sync(old_layout: vk::ImageLayout) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+    match old_layout {
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_READ,
+        ),
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        ),
+        vk::ImageLayout::GENERAL => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
+        ),
+        _ => (
+            vk::PipelineStageFlags2::TOP_OF_PIPE,
+            vk::AccessFlags2::empty(),
+        ),
+    }
+}
+
 /// Record buffer→image copy + layout transitions into an open command buffer.
 pub(super) fn record_compute_texture_upload(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -933,24 +955,7 @@ pub(super) fn record_compute_texture_upload(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let (src_stage, src_access) = match old_layout {
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-            vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_READ,
-        ),
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
-            vk::PipelineStageFlags2::TRANSFER,
-            vk::AccessFlags2::TRANSFER_WRITE,
-        ),
-        vk::ImageLayout::GENERAL => (
-            vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
-        ),
-        _ => (
-            vk::PipelineStageFlags2::TOP_OF_PIPE,
-            vk::AccessFlags2::empty(),
-        ),
-    };
+    let (src_stage, src_access) = upload_source_sync(old_layout);
 
     let barrier_to_dst = vk::ImageMemoryBarrier2::default()
         .src_stage_mask(src_stage)

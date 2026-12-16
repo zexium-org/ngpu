@@ -69,11 +69,25 @@ pub(crate) struct ResourceRegistry {
     pub buffer_offsets: HashMap<BufferHandle, u32>,
     /// Maps buffer handle to its secondary SRV offset (for storage buffers that need read access)
     pub buffer_srv_offsets: HashMap<BufferHandle, u32>,
-    pub texture_offsets: HashMap<TextureHandle, u32>,
-    /// Maps texture handle to UAV offset (for storage textures / TextureKind::Direct)
-    pub texture_uav_offsets: HashMap<TextureHandle, u32>,
+    /// Every CBV/SRV/UAV slot a texture owns: one sampled SRV and one storage UAV per mip level.
+    pub texture_slots: HashMap<TextureHandle, TextureSlotSet>,
     pub sampler_offsets: HashMap<SamplerHandle, u32>,
     pub accel_offsets: HashMap<AccelerationStructureHandle, u32>,
+}
+
+/// Descriptor slots owned by one texture.
+#[derive(Default)]
+pub(crate) struct TextureSlotSet {
+    /// SRV covering every mip level; `None` for storage-only textures.
+    pub sampled: Option<u32>,
+    /// UAV slots indexed by mip level; empty for sampled-only textures.
+    pub storage: Vec<u32>,
+}
+
+impl TextureSlotSet {
+    fn all(&self) -> Vec<u32> {
+        self.sampled.iter().chain(&self.storage).copied().collect()
+    }
 }
 
 #[allow(dead_code)]
@@ -100,24 +114,30 @@ impl ResourceRegistry {
         offset
     }
 
-    pub fn register_texture(&mut self, handle: TextureHandle) -> u32 {
+    /// Register the sampled SRV covering all mip levels of a texture.
+    pub fn register_texture_sampled(&mut self, handle: TextureHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.texture_offsets.insert(handle, offset);
+        self.texture_slots.entry(handle).or_default().sampled = Some(offset);
         offset
     }
 
-    /// Register a UAV descriptor for a texture (e.g. storage image / TextureKind::Direct).
-    pub fn register_texture_uav(&mut self, handle: TextureHandle) -> u32 {
+    /// Register the UAV of the next mip level (call once per level, in order).
+    pub fn register_texture_storage(&mut self, handle: TextureHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.texture_uav_offsets.insert(handle, offset);
+        self.texture_slots
+            .entry(handle)
+            .or_default()
+            .storage
+            .push(offset);
         offset
     }
 
-    /// Register a secondary SRV descriptor for a texture (used by `DirectInterpolated`).
-    /// Unlike `register_texture`, this one doesn't overwrite the primary SRV slot; the
-    /// slot is returned directly and the caller stores it in `sampled_bindless_offset`.
-    pub fn register_texture_srv(&mut self, _handle: TextureHandle) -> u32 {
-        self.cbv_srv_uav.alloc()
+    /// Every slot a texture currently owns (for retirement requirements).
+    pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<u32> {
+        self.texture_slots
+            .get(&handle)
+            .map(TextureSlotSet::all)
+            .unwrap_or_default()
     }
 
     pub fn register_sampler(&mut self, handle: SamplerHandle) -> u32 {
@@ -168,14 +188,10 @@ impl ResourceRegistry {
     /// Remove a texture's handle mappings and return its raw descriptor slot(s)
     /// without recycling them (caller must [`LogicalDevice::queue_slot_reclamation`]).
     pub fn extract_texture_slots(&mut self, handle: TextureHandle) -> Vec<u32> {
-        let mut slots = Vec::new();
-        if let Some(offset) = self.texture_offsets.remove(&handle) {
-            slots.push(offset);
-        }
-        if let Some(offset) = self.texture_uav_offsets.remove(&handle) {
-            slots.push(offset);
-        }
-        slots
+        self.texture_slots
+            .remove(&handle)
+            .map(|set| set.all())
+            .unwrap_or_default()
     }
 
     /// Return a CBV/SRV/UAV slot to the free list (immediate reclaim).
@@ -299,12 +315,30 @@ mod registry_tests {
         let mut reg = ResourceRegistry::new();
         for i in 0..1_000u64 {
             let handle = i as TextureHandle;
-            reg.register_texture(handle);
-            reg.register_texture_uav(handle);
+            reg.register_texture_sampled(handle);
+            reg.register_texture_storage(handle);
             free_texture_slots(&mut reg, handle);
         }
         assert_eq!(reg.cbv_srv_uav.next_fresh(), 2);
         assert_eq!(reg.cbv_srv_uav.free_count(), 2);
+    }
+
+    /// A mipped dual-access texture owns one SRV plus one UAV per level; all are recycled
+    /// and all are reported for retirement.
+    #[test]
+    fn texture_mip_slots_recycled_and_reported() {
+        let mut reg = ResourceRegistry::new();
+        for i in 0..1_000u64 {
+            let handle = i as TextureHandle;
+            for _ in 0..4 {
+                reg.register_texture_storage(handle);
+            }
+            reg.register_texture_sampled(handle);
+            assert_eq!(reg.texture_slot_keys(handle).len(), 5);
+            free_texture_slots(&mut reg, handle);
+        }
+        assert_eq!(reg.cbv_srv_uav.next_fresh(), 5);
+        assert_eq!(reg.cbv_srv_uav.free_count(), 5);
     }
 
     /// Sampler slots are in a separate heap; verify they recycle independently.
@@ -884,11 +918,7 @@ impl DescriptorRegistry {
         handle: TextureHandle,
         base: Vec<(super::ContextHandle, u64)>,
     ) -> Vec<(super::ContextHandle, u64)> {
-        let rr = &self.resource_registry;
-        let mut slots = Vec::new();
-        if let Some(&offset) = rr.texture_offsets.get(&handle) {
-            slots.push(offset);
-        }
+        let slots = self.resource_registry.texture_slot_keys(handle);
         self.merge_slot_requirements(&slots, base)
     }
 
@@ -1418,13 +1448,12 @@ pub(crate) struct TextureState {
     pub height: u32,
     pub format: TextureFormat,
     pub resource: Direct3D12::ID3D12Resource,
-    /// SRV descriptor offset in CBV/SRV/UAV heap
-    pub srv_offset: u32,
-    /// Bindless descriptor heap offset (same as srv_offset when bindless is enabled).
-    /// For `DirectInterpolated` textures this is the UAV (storage-image) slot.
-    pub bindless_offset: Option<u32>,
-    /// For `TextureKind::DirectInterpolated` textures, the SRV (sampled-texture) slot.
-    pub sampled_bindless_offset: Option<u32>,
+    /// Number of mip levels in the resource.
+    pub mip_levels: u32,
+    /// Sampled SRV slot covering all mip levels (`Interpolated` / `DirectInterpolated`).
+    pub sampled_offset: Option<u32>,
+    /// Storage UAV slots indexed by mip level (`Direct` / `DirectInterpolated`).
+    pub storage_offsets: Vec<u32>,
     /// Last known layout for enhanced texture barriers (replaces legacy `current_state`).
     ///
     /// Stored on the texture, not on the submission context: layout is device-global

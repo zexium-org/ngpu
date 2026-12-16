@@ -781,10 +781,10 @@ mod tests {
         let ctx_a_dirty = Arc::new(AtomicBool::new(false));
         let dirty_flag_b = Arc::new(AtomicBool::new(false));
         let _sub_a = dev1_cache.changed.connect_weak(&ctx_a_dirty, |dirty, ()| {
-            dirty.store(true, Ordering::Release)
+            dirty.store(true, Ordering::Release);
         });
         let _sub_b = dev1_cache.changed.connect_weak(&dirty_flag_b, |dirty, ()| {
-            dirty.store(true, Ordering::Release)
+            dirty.store(true, Ordering::Release);
         });
 
         buffers.insert(

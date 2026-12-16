@@ -230,7 +230,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 offset,
             } => self.dispatch_indirect((buffer, offset))?,
             GpuCommand::BuildAccelerationStructure(build) => {
-                self.build_acceleration_structure(build)?
+                self.build_acceleration_structure(build)?;
             }
             GpuCommand::SetRayTracingPipeline(handle) => self.set_ray_tracing_pipeline((handle,)),
             GpuCommand::TraceRays {

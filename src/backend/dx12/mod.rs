@@ -1134,13 +1134,10 @@ impl GpuBackend for Dx12Backend {
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        extent.validate()?;
-        crate::backend::shared::ensure_single_mip_texture("create_texture", extent.mip_levels)?;
         texture::create(
             &mut self.state,
             device_handle,
-            extent.width,
-            extent.height,
+            extent,
             format,
             access,
             flags,
@@ -1153,16 +1150,7 @@ impl GpuBackend for Dx12Backend {
         region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
-        crate::backend::shared::ensure_base_mip_level("write_texture_region", region.mip_level)?;
-        texture::write_region(
-            &mut self.state,
-            texture_handle,
-            region.x,
-            region.y,
-            region.width,
-            region.height,
-            data,
-        )
+        texture::write_region(&mut self.state, texture_handle, region, data)
     }
 
     fn destroy_texture(&mut self, texture_handle: TextureHandle) {

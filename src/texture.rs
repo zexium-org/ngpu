@@ -24,9 +24,8 @@ pub struct TextureCopyFootprint {
 
 /// 幅 `width`・高さ `height` の画像が持つ全ミップ段数（1×1 まで）。0 を渡すと 0。
 #[must_use]
-pub(crate) const fn full_mip_chain_len(width: u32, height: u32) -> u32 {
-    let longest = if width > height { width } else { height };
-    u32::BITS - longest.leading_zeros()
+pub(crate) fn full_mip_chain_len(width: u32, height: u32) -> u32 {
+    width.max(height).bit_width()
 }
 
 impl TextureCopyFootprint {

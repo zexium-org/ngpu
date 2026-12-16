@@ -1000,8 +1000,7 @@ fn ensure_compute_scratch_texture(
     let h = texture::create(
         state,
         device_handle,
-        width,
-        height,
+        crate::backend::TextureExtent::single_level(width, height),
         format,
         TextureKind::Direct,
         TextureFlags::empty(),

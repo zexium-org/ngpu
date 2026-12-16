@@ -531,6 +531,8 @@ pub(crate) enum PendingDeletion {
     },
     Texture {
         texture: MTLTexture,
+        /// Per-mip storage-image views; the argument buffer references them until retirement.
+        views: Vec<MTLTexture>,
     },
     Sampler {
         sampler: SamplerState,
@@ -805,6 +807,33 @@ impl LogicalDevice {
 
 use super::super::shared::SlotAllocator;
 
+/// LOCAL bindless slots owned by one texture.
+#[derive(Default)]
+pub(crate) struct MetalTextureSlots {
+    /// Slot in the sampled-texture pool; covers all mip levels.
+    pub sampled: Option<u32>,
+    /// Storage-image slots indexed by mip level.
+    pub storage: Vec<u32>,
+}
+
+impl TextureState {
+    /// Extent of `mip_level`.
+    ///
+    /// # Errors
+    /// `mip_level` is not below `mip_levels`.
+    pub fn level_extent(&self, mip_level: u32) -> anyhow::Result<(u32, u32)> {
+        anyhow::ensure!(
+            mip_level < self.mip_levels,
+            "mip_level {mip_level} out of range for {} mip levels",
+            self.mip_levels
+        );
+        Ok((
+            (self.width >> mip_level).max(1),
+            (self.height >> mip_level).max(1),
+        ))
+    }
+}
+
 /// Registry for tracking bindless resource indices
 ///
 /// The layout matches NgpuBindlessResources in bindless_resources.slang.
@@ -864,7 +893,8 @@ pub(crate) struct ResourceRegistry {
     /// needed at `unregister_buffer()` time to know which free list the slot
     /// should be returned to.
     pub buffer_indices: HashMap<BufferHandle, (u32, BufferKind)>,
-    pub texture_indices: HashMap<TextureHandle, u32>,
+    /// Every LOCAL slot a texture owns: one sampled slot and one storage-image slot per mip level.
+    pub texture_slots: HashMap<TextureHandle, MetalTextureSlots>,
     pub sampler_indices: HashMap<SamplerHandle, u32>,
     pub accel_indices: HashMap<AccelerationStructureHandle, u32>,
 }
@@ -959,7 +989,7 @@ impl ResourceRegistry {
     /// Reuses a freed slot if available (see `release_texture_slot`).
     pub fn register_texture(&mut self, handle: TextureHandle) -> u32 {
         let local_index = self.texture.alloc();
-        self.texture_indices.insert(handle, local_index);
+        self.texture_slots.entry(handle).or_default().sampled = Some(local_index);
         local_index
     }
 
@@ -993,9 +1023,14 @@ impl ResourceRegistry {
 
     /// Register a storage image (Direct / RWTexture2D) — returns a LOCAL index.
     /// Use `storage_image_global_index()` to get the argument buffer encoding offset.
+    /// Call once per mip level, in order: the returned slot addresses the next level.
     pub fn register_storage_image(&mut self, handle: TextureHandle) -> u32 {
         let local_index = self.storage_image.alloc();
-        self.texture_indices.insert(handle, local_index);
+        self.texture_slots
+            .entry(handle)
+            .or_default()
+            .storage
+            .push(local_index);
         local_index
     }
 
@@ -1013,7 +1048,7 @@ impl ResourceRegistry {
     /// LOCAL index so `texture_bindless_index()` / `Texture::bindless_index()`
     /// resolves to the right slot. Does not bump any counters.
     pub fn bind_storage_image_slot(&mut self, handle: TextureHandle, local_index: u32) {
-        self.texture_indices.insert(handle, local_index);
+        self.texture_slots.entry(handle).or_default().storage = vec![local_index];
     }
 
     /// Returns the global argument buffer index for a storage image.
@@ -1101,7 +1136,28 @@ impl ResourceRegistry {
     }
 
     pub fn unregister_texture(&mut self, handle: TextureHandle) {
-        self.texture_indices.remove(&handle);
+        self.texture_slots.remove(&handle);
+    }
+
+    /// Bindless slot keys for every slot `handle` owns, without removing the registry entry.
+    pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<MetalSlotKey> {
+        self.texture_slots
+            .get(&handle)
+            .map(|slots| {
+                slots
+                    .sampled
+                    .map(MetalSlotKey::Texture)
+                    .into_iter()
+                    .chain(
+                        slots
+                            .storage
+                            .iter()
+                            .copied()
+                            .map(MetalSlotKey::StorageImage),
+                    )
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn unregister_sampler(&mut self, handle: SamplerHandle) {
@@ -1533,15 +1589,17 @@ pub(crate) struct TextureState {
     pub height: u32,
     pub format: TextureFormat,
     pub texture: MTLTexture,
-    /// LOCAL index in the texture category this
-    /// texture was registered in (`storageImages[]` when `is_storage_image`,
-    /// otherwise `textures[]`).
-    pub arg_buffer_index: u32,
-    /// For `TextureKind::DirectInterpolated` textures, the LOCAL index in the
-    /// sampled-texture pool (separate from the storage-image `arg_buffer_index`).
+    /// Number of mip levels in the texture.
+    pub mip_levels: u32,
+    /// LOCAL storage-image slots (`storageImages[]`) indexed by mip level.
+    /// Empty for sampled-only textures.
+    pub storage_arg_indices: Vec<u32>,
+    /// Texture views backing `storage_arg_indices` when `mip_levels > 1`
+    /// (a single-level texture encodes `texture` itself, so this is empty).
+    pub storage_views: Vec<MTLTexture>,
+    /// LOCAL index in the sampled-texture pool (`textures[]`), covering all mip levels.
     pub sampled_arg_buffer_index: Option<u32>,
-    /// Which bindless region the `arg_buffer_index` belongs to; needed at
-    /// destroy time to release the slot back to the correct free list.
+    /// `true` when the texture has storage-image slots (read/write residency).
     pub is_storage_image: bool,
     /// When true, the slot is owned by a long-lived entity (e.g. a `Surface`
     /// that re-encodes its drawable each frame) and should NOT be released

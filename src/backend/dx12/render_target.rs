@@ -53,8 +53,7 @@ fn create_color_attachments(
             let handle = super::texture::create(
                 state,
                 device_handle,
-                spec.width,
-                spec.height,
+                crate::backend::TextureExtent::single_level(spec.width, spec.height),
                 format,
                 TextureKind::Interpolated,
                 TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,

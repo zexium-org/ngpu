@@ -354,7 +354,7 @@ pub fn validate_raw_binding_strides(
         match indices.get(slot) {
             Some(&idx) => {
                 *crate::checked::CheckedAt::at_mut(actual.as_mut_slice(), slot)? =
-                    resolve_stride(idx, cat)
+                    resolve_stride(idx, cat);
             }
             None => missing_slots.push(slot),
         }
@@ -402,7 +402,7 @@ where
     for cmd in commands {
         match cmd {
             RenderCommand::SetPipeline(h) | RenderCommand::SetMeshPipeline(h) => {
-                current_pipeline = Some(*h)
+                current_pipeline = Some(*h);
             }
             RenderCommand::BindResources { buffers } => {
                 if let Some(ph) = current_pipeline

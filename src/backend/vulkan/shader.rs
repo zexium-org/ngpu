@@ -250,15 +250,7 @@ pub(super) fn ensure_stage_compiled(
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    if (devices
-        .get(&device_handle)
-        .is_some_and(|ld| ld.rt_mesh.ray_tracing.ray_query || ld.rt_mesh.ray_tracing.pipelines))
-        && extra_define_refs
-            .iter()
-            .all(|(k, _)| *k != "NGPU_RAY_QUERY")
-    {
-        extra_define_refs.push(("NGPU_RAY_QUERY", "1"));
-    }
+    push_ray_query_define(devices, device_handle, &mut extra_define_refs);
 
     let result = slang_compiler
         .compile_bindless_with_reflection_and_defines(
@@ -291,13 +283,7 @@ pub(super) fn ensure_stage_compiled(
         .context("Shader's device no longer valid")?;
 
     let spirv_u32: &[u32] = bytemuck::cast_slice(&spirv_data);
-    let create_info = vk::ShaderModuleCreateInfo::default().code(spirv_u32);
-    let module = unsafe {
-        logical_device
-            .device
-            .create_shader_module(&create_info, None)
-    }
-    .context("Failed to create Vulkan shader module")?;
+    let module = create_spirv_module(logical_device, spirv_u32)?;
 
     tracing::debug!(
         "Compiled {} ({} SPIR-V words)",
@@ -307,20 +293,65 @@ pub(super) fn ensure_stage_compiled(
 
     dump_spirv_if_requested(entry_point_name, shader_handle, spirv_u32);
 
-    {
-        let mut shaders_write = shaders.write_unpoisoned();
-        let shader = shaders_write.entries.require_mut(&shader_handle)?;
-        store_stage_module(shader, stage, module, remap_fp);
-
-        if !layout_checks_snapshot.is_empty() {
-            shader.layout_checks.clear();
-        }
-
-        merge_reflection(shader, reflection);
-        drop(shaders_write);
-    }
+    install_compiled_stage(
+        shaders,
+        shader_handle,
+        (stage, module, remap_fp),
+        (!layout_checks_snapshot.is_empty(), reflection),
+    )?;
 
     Ok(module)
+}
+
+/// Adds `NGPU_RAY_QUERY` when the device supports ray queries or ray-tracing pipelines.
+fn push_ray_query_define<'a>(
+    devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
+    device_handle: DeviceHandle,
+    defines: &mut Vec<(&'a str, &'a str)>,
+) {
+    let supported = devices
+        .get(&device_handle)
+        .is_some_and(|ld| ld.rt_mesh.ray_tracing.ray_query || ld.rt_mesh.ray_tracing.pipelines);
+    if supported && defines.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY") {
+        defines.push(("NGPU_RAY_QUERY", "1"));
+    }
+}
+
+/// Creates a Vulkan shader module from SPIR-V words.
+fn create_spirv_module(
+    logical_device: &types::LogicalDevice,
+    spirv: &[u32],
+) -> Result<vk::ShaderModule> {
+    let create_info = vk::ShaderModuleCreateInfo::default().code(spirv);
+    unsafe {
+        logical_device
+            .device
+            .create_shader_module(&create_info, None)
+    }
+    .context("Failed to create Vulkan shader module")
+}
+
+/// Stores the compiled stage module and merges reflection into the shader entry.
+///
+/// `stage_install` is `(stage, module, remap fingerprint)`; `reflection_update` is
+/// `(clear stale layout checks, reflection)`.
+fn install_compiled_stage(
+    shaders: &SharedShaderTable,
+    shader_handle: ShaderHandle,
+    stage_install: (crate::slang::SlangStage, vk::ShaderModule, u64),
+    reflection_update: (bool, crate::slang::ShaderReflection),
+) -> Result<()> {
+    let (stage, module, remap_fp) = stage_install;
+    let (clear_layout_checks, reflection) = reflection_update;
+    let mut shaders_write = shaders.write_unpoisoned();
+    let shader = shaders_write.entries.require_mut(&shader_handle)?;
+    store_stage_module(shader, stage, module, remap_fp);
+    if clear_layout_checks {
+        shader.layout_checks.clear();
+    }
+    merge_reflection(shader, reflection);
+    drop(shaders_write);
+    Ok(())
 }
 
 /// Install SPIR-V compiled outside the backend mutex.

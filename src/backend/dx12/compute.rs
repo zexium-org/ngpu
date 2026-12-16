@@ -1613,14 +1613,17 @@ fn record_gpu_command(
             dst_region,
         } => {
             let _tz = tracy_zone!("dx12.copy_texture_region");
-            shared::ensure_base_mip_level("CopyTextureRegion src", src_region.mip_level)?;
-            shared::ensure_base_mip_level("CopyTextureRegion dst", dst_region.mip_level)?;
             let (src_res, src_layout, src_is_storage) = {
                 let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
                     .entries
                     .get(src)
                     .context("CopyTextureRegion: src texture not found")?;
+                anyhow::ensure!(
+                    src_region.mip_level < ts.mip_levels,
+                    "CopyTextureRegion: src mip_level {} out of range",
+                    src_region.mip_level
+                );
                 (ts.resource.clone(), ts.last_layout, ts.is_storage)
             };
             let (dst_res, dst_layout, dst_is_storage) = {
@@ -1629,6 +1632,11 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyTextureRegion: dst texture not found")?;
+                anyhow::ensure!(
+                    dst_region.mip_level < ts.mip_levels,
+                    "CopyTextureRegion: dst mip_level {} out of range",
+                    dst_region.mip_level
+                );
                 (ts.resource.clone(), ts.last_layout, ts.is_storage)
             };
 
@@ -1664,14 +1672,14 @@ fn record_gpu_command(
                 pResource: unsafe { std::mem::transmute_copy(&src_res) },
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    SubresourceIndex: 0,
+                    SubresourceIndex: src_region.mip_level,
                 },
             };
             let dst_location = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: unsafe { std::mem::transmute_copy(&dst_res) },
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    SubresourceIndex: 0,
+                    SubresourceIndex: dst_region.mip_level,
                 },
             };
             let src_box = D3D12_BOX {
@@ -2386,13 +2394,13 @@ pub(super) fn submit_with_scope(
                     region,
                     data,
                 } => {
-                    shared::ensure_base_mip_level("WriteTextureRegion", region.mip_level)?;
                     staged_texture_uploads.push(super::texture::stage_texture_upload_region(
                         scope.devices(),
                         &scope.textures().read_unpoisoned().entries,
                         &mut pool,
                         super::texture::TextureUploadRegion {
                             texture_handle: *texture,
+                            mip_level: region.mip_level,
                             x: region.x,
                             y: region.y,
                             width: region.width,
@@ -2408,7 +2416,6 @@ pub(super) fn submit_with_scope(
                     dst,
                     region,
                 } => {
-                    shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                     staged_texture_uploads.push(
                         super::texture::stage_copy_buffer_to_texture_upload(
                             scope.devices(),
@@ -2419,10 +2426,7 @@ pub(super) fn submit_with_scope(
                             *src_offset,
                             *src_row_pitch,
                             *dst,
-                            region.x,
-                            region.y,
-                            region.width,
-                            region.height,
+                            *region,
                         )?,
                     );
                 }
@@ -2685,13 +2689,13 @@ pub(super) fn submit_graph_with_scope(
                         region,
                         data,
                     } => {
-                        shared::ensure_base_mip_level("WriteTextureRegion", region.mip_level)?;
                         staged_texture_uploads.push(super::texture::stage_texture_upload_region(
                             scope.devices(),
                             &scope.textures().read_unpoisoned().entries,
                             &mut pool,
                             super::texture::TextureUploadRegion {
                                 texture_handle: *texture,
+                                mip_level: region.mip_level,
                                 x: region.x,
                                 y: region.y,
                                 width: region.width,
@@ -2707,7 +2711,6 @@ pub(super) fn submit_graph_with_scope(
                         dst,
                         region,
                     } => {
-                        shared::ensure_base_mip_level("CopyBufferToTexture", region.mip_level)?;
                         staged_texture_uploads.push(
                             super::texture::stage_copy_buffer_to_texture_upload(
                                 scope.devices(),
@@ -2718,10 +2721,7 @@ pub(super) fn submit_graph_with_scope(
                                 *src_offset,
                                 *src_row_pitch,
                                 *dst,
-                                region.x,
-                                region.y,
-                                region.width,
-                                region.height,
+                                *region,
                             )?,
                         );
                     }

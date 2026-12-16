@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TextureDataLayout::mip_level`, `Texture::mip_levels` / `mip_extent`,
   `Texture::bindless_id(access, mip_level)` (one UAV slot per level, one SRV for all levels),
   `CommandEncoder::generate_mipmaps` (Slang compute, 2x2 box filter) and `ReadbackRing::for_mip`.
-  Vulkan and the mock backend support multiple levels; DX12 and Metal reject `mip_levels > 1`
-  and `mip_level != 0` with an explicit error until their slot management is verified.
+  All backends support multiple levels. Bindless slots are tracked per texture as one sampled
+  slot plus one storage slot per level (Vulkan, DX12 descriptor heap, Metal argument buffer);
+  DX12 and Metal also release the secondary sampled slot of `DirectInterpolated` textures on
+  destroy, and DX12 includes every slot in the retirement requirements.
 - **Multiple render targets (S3).** `RenderTargetDesc::color_formats` (1 to 8),
   `RenderPassDesc::colors: &[ColorAttachment { target, index, load, store }]`,
   `RenderPipelineDesc::targets: &[ColorTargetState { format, blend, write_mask }]`,

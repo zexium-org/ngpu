@@ -507,61 +507,9 @@ pub const fn align_up(x: u64, a: u64) -> u64 {
     x.div_ceil(a) * a
 }
 
-/// Rejects a non-zero `mip_level` on backends whose textures have a single mip level.
-///
-/// # Errors
-/// `mip_level` is not 0.
-#[cfg(any(
-    all(feature = "dx12", target_os = "windows"),
-    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-))]
-pub fn ensure_base_mip_level(operation: &str, mip_level: u32) -> Result<()> {
-    anyhow::ensure!(
-        mip_level == 0,
-        "{operation}: mip_level {mip_level} is unsupported (single mip level)"
-    );
-    Ok(())
-}
-
-/// Rejects a texture with more than one mip level on backends without per-mip slot management.
-///
-/// # Errors
-/// `mip_levels` is not 1.
-#[cfg(any(
-    all(feature = "dx12", target_os = "windows"),
-    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-))]
-pub fn ensure_single_mip_texture(operation: &str, mip_levels: u32) -> Result<()> {
-    anyhow::ensure!(
-        mip_levels == 1,
-        "{operation}: mip_levels {mip_levels} is unsupported on this backend (single mip level only)"
-    );
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(any(
-        all(feature = "dx12", target_os = "windows"),
-        all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-    ))]
-    #[test]
-    fn base_mip_level_only_accepts_zero() {
-        assert!(ensure_base_mip_level("op", 0).is_ok());
-        assert!(ensure_base_mip_level("op", 1).is_err());
-    }
-
-    #[cfg(any(
-        all(feature = "dx12", target_os = "windows"),
-        all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-    ))]
-    #[test]
-    fn single_mip_texture_only_accepts_one() {
-        assert!(ensure_single_mip_texture("op", 1).is_ok());
-        assert!(ensure_single_mip_texture("op", 2).is_err());
-    }
 
     #[test]
     fn compact_push_layout_keeps_user_routing_and_launch_words_disjoint() {

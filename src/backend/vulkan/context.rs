@@ -245,7 +245,7 @@ pub(super) fn detach_for_destroy(
     let sc_arc = state.contexts.write_unpoisoned().remove(&ctx)?;
     let sc_mutex = std::sync::Arc::try_unwrap(sc_arc)
         .map_err(|_| {
-            tracing::error!("context {ctx} Arc still has extra owners at destroy; leaking")
+            tracing::error!("context {ctx} Arc still has extra owners at destroy; leaking");
         })
         .ok()?;
     let sc = sc_mutex

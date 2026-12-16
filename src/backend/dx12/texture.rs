@@ -36,17 +36,36 @@ pub(super) struct StagedTextureUpload {
     pub texture_handle: TextureHandle,
     pub dst_x: u32,
     pub dst_y: u32,
+    /// Destination mip level (subresource index; the texture has a single array slice).
+    pub mip_level: u32,
     /// Texture layout at the time this copy was enqueued.
     pub layout_before: D3D12_BARRIER_LAYOUT,
 }
 
 pub(super) struct TextureUploadRegion<'a> {
     pub texture_handle: TextureHandle,
+    pub mip_level: u32,
     pub x: u32,
     pub y: u32,
     pub width: u32,
     pub height: u32,
     pub data: &'a [u8],
+}
+
+/// Extent of `mip_level` in `texture`.
+///
+/// # Errors
+/// `mip_level` is not below `texture.mip_levels`.
+fn level_extent(texture: &TextureState, mip_level: u32) -> Result<(u32, u32)> {
+    anyhow::ensure!(
+        mip_level < texture.mip_levels,
+        "mip_level {mip_level} out of range for {} mip levels",
+        texture.mip_levels
+    );
+    Ok((
+        (texture.width >> mip_level).max(1),
+        (texture.height >> mip_level).max(1),
+    ))
 }
 
 /// [`D3D12_BARRIER_ACCESS`] that matches `layout` for texture barriers.
@@ -140,21 +159,122 @@ pub(super) fn init_storage_texture_uav_layout(
     Ok(after_layout)
 }
 
-/// Create a texture.
+/// CPU descriptor handle for `offset` in the CBV/SRV/UAV heap.
+fn cbv_srv_uav_cpu_handle(
+    logical_device: &super::types::LogicalDevice,
+    offset: u32,
+) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+    let mut cpu_handle = unsafe {
+        logical_device
+            .cbv_srv_uav_heap
+            .GetCPUDescriptorHandleForHeapStart()
+    };
+    cpu_handle.ptr += (offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
+    cpu_handle
+}
+
+/// Register one SRV (all `mip_levels`) and one UAV per level (storage kinds) for `handle`.
+///
+/// Returns `(sampled, storage)` slots; `storage[mip]` addresses level `mip`.
+fn create_texture_views(
+    logical_device: &super::types::LogicalDevice,
+    handle: TextureHandle,
+    resource: &ID3D12Resource,
+    (format, mip_levels): (TextureFormat, u32),
+    access: TextureKind,
+) -> (Option<u32>, Vec<u32>) {
+    let has_storage = matches!(
+        access,
+        TextureKind::Direct | TextureKind::DirectInterpolated
+    );
+    let has_sampled = matches!(
+        access,
+        TextureKind::Interpolated | TextureKind::DirectInterpolated
+    );
+    let dxgi_format = format_to_dxgi(format);
+
+    let storage: Vec<u32> = if has_storage {
+        (0..mip_levels)
+            .map(|mip_slice| {
+                let offset = logical_device
+                    .descriptors
+                    .lock_unpoisoned()
+                    .resource_registry
+                    .register_texture_storage(handle);
+                let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Format: dxgi_format,
+                    ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_UAV {
+                            MipSlice: mip_slice,
+                            PlaneSlice: 0,
+                        },
+                    },
+                };
+                unsafe {
+                    logical_device.device.CreateUnorderedAccessView(
+                        Some(resource),
+                        None,
+                        Some(&uav_desc),
+                        cbv_srv_uav_cpu_handle(logical_device, offset),
+                    );
+                }
+                offset
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let sampled = has_sampled.then(|| {
+        let offset = logical_device
+            .descriptors
+            .lock_unpoisoned()
+            .resource_registry
+            .register_texture_sampled(handle);
+        let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: dxgi_format,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MostDetailedMip: 0,
+                    MipLevels: mip_levels,
+                    PlaneSlice: 0,
+                    ResourceMinLODClamp: 0.0,
+                },
+            },
+        };
+        unsafe {
+            logical_device.device.CreateShaderResourceView(
+                resource,
+                Some(&srv_desc),
+                cbv_srv_uav_cpu_handle(logical_device, offset),
+            );
+        }
+        offset
+    });
+    (sampled, storage)
+}
+
+/// Create a texture with `extent.mip_levels` mip levels.
+///
+/// Slot layout: `storage_offsets[mip]` is the UAV of level `mip`; `sampled_offset` is a single
+/// SRV over all levels. Layout tracking is whole-resource (all barriers cover every subresource).
 pub(super) fn create(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
-    width: u32,
-    height: u32,
+    extent: crate::backend::TextureExtent,
     format: TextureFormat,
     access: TextureKind,
     flags: TextureFlags,
 ) -> Result<TextureHandle> {
+    extent.validate()?;
+    let (width, height) = (extent.width, extent.height);
     let is_storage = matches!(
         access,
         TextureKind::Direct | TextureKind::DirectInterpolated
     );
-    let is_dual_access = matches!(access, TextureKind::DirectInterpolated);
 
     let logical_device = state
         .devices
@@ -184,7 +304,7 @@ pub(super) fn create(
         Width: width as u64,
         Height: height,
         DepthOrArraySize: 1,
-        MipLevels: 1,
+        MipLevels: u16::try_from(extent.mip_levels).context("mip_levels exceeds u16")?,
         Format: format_to_dxgi(format),
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
@@ -194,15 +314,13 @@ pub(super) fn create(
         Flags: resource_flags,
     };
 
-    let initial_state = D3D12_RESOURCE_STATE_COMMON;
-
     let mut resource: Option<ID3D12Resource> = None;
     let hr = unsafe {
         logical_device.device.CreateCommittedResource(
             &heap_properties,
             D3D12_HEAP_FLAG_NONE,
             &resource_desc,
-            initial_state,
+            D3D12_RESOURCE_STATE_COMMON,
             None,
             &mut resource,
         )
@@ -222,116 +340,13 @@ pub(super) fn create(
         .devices
         .get(&device_handle)
         .context("Invalid device handle")?;
-    let srv_offset = logical_device
-        .descriptors
-        .lock_unpoisoned()
-        .resource_registry
-        .register_texture(handle);
-
-    let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-        Format: format_to_dxgi(format),
-        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-            Texture2D: D3D12_TEX2D_SRV {
-                MostDetailedMip: 0,
-                MipLevels: 1,
-                PlaneSlice: 0,
-                ResourceMinLODClamp: 0.0,
-            },
-        },
-    };
-
-    let srv_cpu_handle = unsafe {
-        let mut cpu_handle = logical_device
-            .cbv_srv_uav_heap
-            .GetCPUDescriptorHandleForHeapStart();
-        cpu_handle.ptr += (srv_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
-        cpu_handle
-    };
-    unsafe {
-        logical_device
-            .device
-            .CreateShaderResourceView(&resource, Some(&srv_desc), srv_cpu_handle);
-    }
-
-    let bindless_offset = if is_storage {
-        let uav_offset = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_texture_uav(handle);
-        let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-            Format: format_to_dxgi(format),
-            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
-                Texture2D: D3D12_TEX2D_UAV {
-                    MipSlice: 0,
-                    PlaneSlice: 0,
-                },
-            },
-        };
-        let uav_cpu_handle = unsafe {
-            let mut cpu_handle = logical_device
-                .cbv_srv_uav_heap
-                .GetCPUDescriptorHandleForHeapStart();
-            cpu_handle.ptr += (uav_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
-            cpu_handle
-        };
-        unsafe {
-            logical_device.device.CreateUnorderedAccessView(
-                Some(&resource),
-                None,
-                Some(&uav_desc),
-                uav_cpu_handle,
-            );
-        }
-        Some(uav_offset)
-    } else {
-        Some(srv_offset)
-    };
-
-    let sampled_bindless_offset = if is_dual_access {
-        let logical_device = state
-            .devices
-            .get(&device_handle)
-            .context("Invalid device handle")?;
-        let srv2_offset = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_texture_srv(handle);
-        let srv2_cpu_handle = unsafe {
-            let mut cpu_handle = logical_device
-                .cbv_srv_uav_heap
-                .GetCPUDescriptorHandleForHeapStart();
-            cpu_handle.ptr += (srv2_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
-            cpu_handle
-        };
-        let srv2_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-            Format: format_to_dxgi(format),
-            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                Texture2D: D3D12_TEX2D_SRV {
-                    MostDetailedMip: 0,
-                    MipLevels: 1,
-                    PlaneSlice: 0,
-                    ResourceMinLODClamp: 0.0,
-                },
-            },
-        };
-        unsafe {
-            logical_device.device.CreateShaderResourceView(
-                &resource,
-                Some(&srv2_desc),
-                srv2_cpu_handle,
-            );
-        }
-        Some(srv2_offset)
-    } else {
-        None
-    };
+    let (sampled_offset, storage_offsets) = create_texture_views(
+        logical_device,
+        handle,
+        &resource,
+        (format, extent.mip_levels),
+        access,
+    );
 
     let last_layout = if is_storage {
         init_storage_texture_uav_layout(state, device_handle, &resource)?
@@ -347,9 +362,9 @@ pub(super) fn create(
             height,
             format,
             resource,
-            srv_offset,
-            bindless_offset,
-            sampled_bindless_offset,
+            mip_levels: extent.mip_levels,
+            sampled_offset,
+            storage_offsets,
             last_layout,
             is_storage,
             transient_placed: false,
@@ -357,9 +372,10 @@ pub(super) fn create(
     );
 
     tracing::debug!(
-        "Created texture {}x{} (handle={}, storage={})",
+        "Created texture {}x{} mips={} (handle={}, storage={})",
         width,
         height,
+        extent.mip_levels,
         handle,
         is_storage
     );
@@ -435,6 +451,7 @@ pub(super) fn stage_texture_upload_full(
         texture_handle,
         dst_x: 0,
         dst_y: 0,
+        mip_level: 0,
         layout_before,
     })
 }
@@ -448,6 +465,7 @@ pub(super) fn stage_texture_upload_region(
 ) -> Result<StagedTextureUpload> {
     let TextureUploadRegion {
         texture_handle,
+        mip_level,
         x,
         y,
         width,
@@ -458,15 +476,10 @@ pub(super) fn stage_texture_upload_region(
         .get(&texture_handle)
         .context("Invalid texture handle")?;
 
-    if x + width > texture.width || y + height > texture.height {
+    let (level_width, level_height) = level_extent(texture, mip_level)?;
+    if x + width > level_width || y + height > level_height {
         anyhow::bail!(
-            "Region out of bounds: {}x{} at ({},{}) exceeds {}x{} texture",
-            width,
-            height,
-            x,
-            y,
-            texture.width,
-            texture.height
+            "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {level_width}x{level_height} mip {mip_level}"
         );
     }
 
@@ -544,11 +557,11 @@ pub(super) fn stage_texture_upload_region(
         texture_handle,
         dst_x: x,
         dst_y: y,
+        mip_level,
         layout_before,
     })
 }
 
-/// Stage a [`GpuCommand::CopyBufferToTexture`] upload from a CPU-writable source buffer.
 /// Stage a [`GpuCommand::CopyBufferToTexture`] upload.
 ///
 /// When `src_row_pitch == 0` the source is tightly packed and an intermediate
@@ -560,7 +573,6 @@ pub(super) fn stage_texture_upload_region(
 /// needed.  The source buffer's upload resource is used directly in
 /// [`D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT`], saving both the staging pool
 /// allocation and the per-row memcpy.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn stage_copy_buffer_to_texture_upload(
     devices: &std::collections::HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     textures: &std::collections::HashMap<TextureHandle, super::types::TextureState>,
@@ -570,14 +582,24 @@ pub(super) fn stage_copy_buffer_to_texture_upload(
     src_offset: u64,
     src_row_pitch: u32,
     texture_handle: TextureHandle,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+    region: crate::backend::TextureRegion,
 ) -> Result<StagedTextureUpload> {
+    let crate::backend::TextureRegion {
+        mip_level,
+        x,
+        y,
+        width,
+        height,
+    } = region;
     let texture = textures
         .get(&texture_handle)
         .context("Invalid texture handle")?;
+    let (level_width, level_height) = level_extent(texture, mip_level)?;
+    if x + width > level_width || y + height > level_height {
+        anyhow::bail!(
+            "CopyBufferToTexture: {width}x{height} at ({x},{y}) exceeds {level_width}x{level_height} mip {mip_level}"
+        );
+    }
 
     if src_row_pitch > 0 {
         let buffer_state = buffers
@@ -605,6 +627,7 @@ pub(super) fn stage_copy_buffer_to_texture_upload(
             texture_handle,
             dst_x: x,
             dst_y: y,
+            mip_level,
             layout_before,
         });
     }
@@ -615,7 +638,7 @@ pub(super) fn stage_copy_buffer_to_texture_upload(
         .and_then(|h| h.checked_mul(bpp as usize))
         .context("CopyBufferToTexture: flat byte size overflow")?;
     let data = super::buffer::cpu_writable_flat_slice(buffers, src, src_offset, flat_len)?;
-    if x == 0 && y == 0 && width == texture.width && height == texture.height {
+    if mip_level == 0 && x == 0 && y == 0 && width == texture.width && height == texture.height {
         stage_texture_upload_full(devices, textures, pool, texture_handle, data, width, height)
     } else {
         stage_texture_upload_region(
@@ -624,6 +647,7 @@ pub(super) fn stage_copy_buffer_to_texture_upload(
             pool,
             TextureUploadRegion {
                 texture_handle,
+                mip_level,
                 x,
                 y,
                 width,
@@ -678,7 +702,7 @@ pub(super) fn record_staged_texture_upload(
         pResource: unsafe { std::mem::transmute_copy(&texture.resource) },
         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
         Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-            SubresourceIndex: 0,
+            SubresourceIndex: upload.mip_level,
         },
     };
 
@@ -711,15 +735,12 @@ pub(super) fn record_staged_texture_upload(
     Ok(())
 }
 
-/// Write data to a subregion of a texture (synchronous).
+/// Write data to a subregion of one mip level of a texture (synchronous).
 #[allow(dead_code)]
 pub(super) fn write_region(
     state: &mut Dx12State,
     texture_handle: TextureHandle,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+    region: crate::backend::TextureRegion,
     data: &[u8],
 ) -> Result<()> {
     let staged = {
@@ -730,21 +751,23 @@ pub(super) fn write_region(
             &mut pool,
             TextureUploadRegion {
                 texture_handle,
-                x,
-                y,
-                width,
-                height,
+                mip_level: region.mip_level,
+                x: region.x,
+                y: region.y,
+                width: region.width,
+                height: region.height,
                 data,
             },
         )?
     };
     execute_staged_uploads_sync(state, vec![staged])?;
     tracing::debug!(
-        "Wrote {}x{} texture region at ({},{}) (sync upload)",
-        width,
-        height,
-        x,
-        y,
+        "Wrote {}x{} texture region at ({},{}) mip {} (sync upload)",
+        region.width,
+        region.height,
+        region.x,
+        region.y,
+        region.mip_level,
     );
     Ok(())
 }
@@ -976,11 +999,11 @@ pub(super) fn record_copy_texture_to_readback(
     layout: crate::backend::TextureCopyFootprint,
     on_direct_queue: bool,
 ) -> Result<()> {
-    super::super::shared::ensure_base_mip_level("CopyTextureToReadback", layout.mip_level)?;
     let (src_resource, dst_resource, layout_before, is_storage, dxgi_format) = {
         let texture = textures
             .get(&src)
             .context("CopyTextureToReadback: src texture not found")?;
+        level_extent(texture, layout.mip_level)?;
         let dst_buf = buffers
             .get(&dst)
             .context("CopyTextureToReadback: dst buffer not found")?;
@@ -1011,7 +1034,7 @@ pub(super) fn record_copy_texture_to_readback(
         pResource: unsafe { std::mem::transmute_copy(&src_resource) },
         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
         Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-            SubresourceIndex: 0,
+            SubresourceIndex: layout.mip_level,
         },
     };
     let dst_location = D3D12_TEXTURE_COPY_LOCATION {
@@ -1084,24 +1107,26 @@ pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
     }
 }
 
-/// Get the bindless index for a texture.
+/// Get the bindless index for a texture: the UAV of `mip_level`, or for a sampled-only
+/// texture the SRV when `mip_level` is 0.
 pub(super) fn bindless_index(
     state: &Dx12State,
     texture_handle: TextureHandle,
     mip_level: u32,
 ) -> Option<u32> {
-    if mip_level != 0 {
-        return None;
-    }
-    state
-        .textures
-        .read_unpoisoned()
-        .entries
-        .get(&texture_handle)
-        .and_then(|t| t.bindless_offset)
+    let textures = state.textures.read_unpoisoned();
+    let texture = textures.entries.get(&texture_handle)?;
+    let storage = usize::try_from(mip_level)
+        .ok()
+        .and_then(|level| texture.storage_offsets.get(level).copied());
+    storage.or(if mip_level == 0 {
+        texture.sampled_offset
+    } else {
+        None
+    })
 }
 
-/// For `TextureKind::DirectInterpolated` textures, return the sampled-texture (SRV) slot.
+/// Return the sampled-texture (SRV) slot covering all mip levels, if the texture has one.
 pub(super) fn bindless_sampled_index(
     state: &Dx12State,
     texture_handle: TextureHandle,
@@ -1111,5 +1136,5 @@ pub(super) fn bindless_sampled_index(
         .read_unpoisoned()
         .entries
         .get(&texture_handle)
-        .and_then(|t| t.sampled_bindless_offset)
+        .and_then(|t| t.sampled_offset)
 }
