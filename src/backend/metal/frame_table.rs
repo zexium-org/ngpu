@@ -47,7 +47,11 @@ impl FrameTableRing {
     }
 
     /// If the prior writer of `row` is still in flight relative to `completed`, return its token.
-    pub(super) fn wait_required(&self, row: u32, completed: TimelineValue) -> Option<TimelineValue> {
+    pub(super) fn wait_required(
+        &self,
+        row: u32,
+        completed: TimelineValue,
+    ) -> Option<TimelineValue> {
         let tok = self.last_token.get(row as usize).and_then(|t| *t)?;
         if tok > completed { Some(tok) } else { None }
     }
@@ -85,12 +89,21 @@ impl MetalFrameTable {
     ) -> Self {
         let (table, staging) = if discrete {
             (
-                device.new_buffer(FRAME_TABLE_TABLE_BYTES, MTLResourceOptions::StorageModePrivate),
-                Some(device.new_buffer(FRAME_TABLE_TABLE_BYTES, MTLResourceOptions::StorageModeShared)),
+                device.new_buffer(
+                    FRAME_TABLE_TABLE_BYTES,
+                    MTLResourceOptions::StorageModePrivate,
+                ),
+                Some(device.new_buffer(
+                    FRAME_TABLE_TABLE_BYTES,
+                    MTLResourceOptions::StorageModeShared,
+                )),
             )
         } else {
             (
-                device.new_buffer(FRAME_TABLE_TABLE_BYTES, MTLResourceOptions::StorageModeShared),
+                device.new_buffer(
+                    FRAME_TABLE_TABLE_BYTES,
+                    MTLResourceOptions::StorageModeShared,
+                ),
                 None,
             )
         };
@@ -148,7 +161,8 @@ impl MetalFrameTable {
         let writable = self.staging.as_ref().unwrap_or(&self.table);
         let table_ptr = writable.contents() as *mut u32;
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
-        let dest_ptr = unsafe { (table_ptr as *mut u8).add(row_byte_offset(row) as usize) as *mut u32 };
+        let dest_ptr =
+            unsafe { (table_ptr as *mut u8).add(row_byte_offset(row) as usize) as *mut u32 };
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr, copy_u32s);
         }
@@ -170,14 +184,18 @@ pub(super) fn init_device(ld: &LogicalDevice) {
 }
 
 /// Extract staging payload from a compute command slice (first `FrameTableStaging` wins).
-pub(super) fn extract_staging_from_commands(commands: &[GpuCommand]) -> Option<std::sync::Arc<[u32]>> {
+pub(super) fn extract_staging_from_commands(
+    commands: &[GpuCommand],
+) -> Option<std::sync::Arc<[u32]>> {
     commands.iter().find_map(|c| match c {
         GpuCommand::FrameTableStaging { data } => Some(std::sync::Arc::clone(data)),
         _ => None,
     })
 }
 
-pub(super) fn extract_staging_from_graph(commands: &[crate::backend::GraphCommand]) -> Option<std::sync::Arc<[u32]>> {
+pub(super) fn extract_staging_from_graph(
+    commands: &[crate::backend::GraphCommand],
+) -> Option<std::sync::Arc<[u32]>> {
     commands.iter().find_map(|c| match c {
         crate::backend::GraphCommand::Compute(GpuCommand::FrameTableStaging { data }) => {
             Some(std::sync::Arc::clone(data))
@@ -199,9 +217,12 @@ pub(super) fn prepare_render_commands(
         crate::backend::validate_render_pass_bind_resources(
             commands,
             |h| {
-                pipelines
-                    .get(&h)
-                    .map(|p| (p.binding_element_strides.clone(), p.shader_debug_name.clone()))
+                pipelines.get(&h).map(|p| {
+                    (
+                        p.binding_element_strides.clone(),
+                        p.shader_debug_name.clone(),
+                    )
+                })
             },
             |h| buffers.get(&h).and_then(|b| b.element_stride),
         )
@@ -215,10 +236,9 @@ pub(super) fn prepare_render_commands(
                 let indices: Vec<u32> = handles
                     .iter()
                     .map(|h| {
-                        buffers
-                            .get(h)
-                            .map(|b| b.arg_buffer_index)
-                            .with_context(|| format!("BindResources: buffer handle {h:?} has no arg index"))
+                        buffers.get(h).map(|b| b.arg_buffer_index).with_context(|| {
+                            format!("BindResources: buffer handle {h:?} has no arg index")
+                        })
                     })
                     .collect::<Result<_>>()?;
                 let frame_table_base = staging.alloc_dispatch(indices.len() as u32);
@@ -230,7 +250,10 @@ pub(super) fn prepare_render_commands(
                 })
             }
             other => {
-                let batch = crate::frame_table::lower_render_pass_commands(&mut staging, std::slice::from_ref(other));
+                let batch = crate::frame_table::lower_render_pass_commands(
+                    &mut staging,
+                    std::slice::from_ref(other),
+                );
                 Ok(batch.into_iter().next().unwrap_or_else(|| other.clone()))
             }
         })
@@ -259,7 +282,9 @@ pub(super) fn run_prologue_for_device(
 }
 
 pub(super) fn record_submission_for_device(ld: &LogicalDevice, row: u32, token: TimelineValue) {
-    ld.frame_table.lock_unpoisoned().record_submission(row, token);
+    ld.frame_table
+        .lock_unpoisoned()
+        .record_submission(row, token);
 }
 
 /// Merge graph-level staging with render-local staging (render non-zero wins).
@@ -415,10 +440,18 @@ mod tests {
             "row 0 should be guarded until timeline 1 is reached"
         );
 
-        assert_eq!(ring.wait_required(0, 1), None, "guard should lift at completed == tok");
+        assert_eq!(
+            ring.wait_required(0, 1),
+            None,
+            "guard should lift at completed == tok"
+        );
 
         assert_eq!(ring.wait_required(1, 1), Some(2), "row 1 still guarded");
-        assert_eq!(ring.wait_required(1, 2), None, "row 1 guard lifts at completed == 2");
+        assert_eq!(
+            ring.wait_required(1, 2),
+            None,
+            "row 1 guard lifts at completed == 2"
+        );
     }
 
     /// `record_submission` with token equal to `completed` is the canonical
@@ -510,7 +543,10 @@ mod tests {
         let before = layout.reserved[0];
         let row_offset: u32 = 0 * FRAME_TABLE_ROW_STRIDE;
         layout.reserved[0] = layout.reserved[0].wrapping_add(row_offset);
-        assert_eq!(layout.reserved[0], before, "patching row 0 (offset 0) must be a no-op");
+        assert_eq!(
+            layout.reserved[0], before,
+            "patching row 0 (offset 0) must be a no-op"
+        );
     }
 
     /// For ring row N > 0, patching `reserved[0]` must add the correct absolute

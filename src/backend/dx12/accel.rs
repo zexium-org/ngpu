@@ -40,7 +40,10 @@ fn buffer_desc(size: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: flags,
     }
@@ -53,8 +56,17 @@ fn create_committed(
     state: D3D12_RESOURCE_STATES,
 ) -> Result<ID3D12Resource> {
     let mut resource: Option<ID3D12Resource> = None;
-    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut resource) }
-        .context("CreateCommittedResource (accel)")?;
+    unsafe {
+        device.CreateCommittedResource(
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            state,
+            None,
+            &mut resource,
+        )
+    }
+    .context("CreateCommittedResource (accel)")?;
     resource.context("CreateCommittedResource returned null")
 }
 
@@ -66,7 +78,9 @@ fn write_as_srv(ld: &super::types::LogicalDevice, gpu_va: u64, offset: u32) {
         ViewDimension: D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-            RaytracingAccelerationStructure: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV { Location: gpu_va },
+            RaytracingAccelerationStructure: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV {
+                Location: gpu_va,
+            },
         },
     };
     unsafe {
@@ -92,7 +106,11 @@ fn dummy_triangle_geom(
                     DXGI_FORMAT_UNKNOWN
                 },
                 VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
-                IndexCount: if indexed { max_triangles.saturating_mul(3) } else { 0 },
+                IndexCount: if indexed {
+                    max_triangles.saturating_mul(3)
+                } else {
+                    0
+                },
                 VertexCount: max_vertices,
                 IndexBuffer: 0,
                 VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
@@ -128,7 +146,10 @@ fn prebuild_sizes(
     unsafe {
         device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info);
     }
-    anyhow::ensure!(info.ResultDataMaxSizeInBytes > 0, "DX12 AS prebuild returned zero size");
+    anyhow::ensure!(
+        info.ResultDataMaxSizeInBytes > 0,
+        "DX12 AS prebuild returned zero size"
+    );
     Ok(info)
 }
 
@@ -157,7 +178,8 @@ pub(super) fn create(
             max_vertices,
             vertex_stride,
         } => {
-            let geom_indexed = dummy_triangle_geom(max_vertices, max_triangles, vertex_stride, true);
+            let geom_indexed =
+                dummy_triangle_geom(max_vertices, max_triangles, vertex_stride, true);
             let geom_list = dummy_triangle_geom(max_vertices, max_triangles, vertex_stride, false);
             let sizes_i = prebuild_sizes(
                 &ld.device,
@@ -172,8 +194,12 @@ pub(super) fn create(
                 0,
             )?;
             let sizes = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO {
-                ResultDataMaxSizeInBytes: sizes_i.ResultDataMaxSizeInBytes.max(sizes_n.ResultDataMaxSizeInBytes),
-                ScratchDataSizeInBytes: sizes_i.ScratchDataSizeInBytes.max(sizes_n.ScratchDataSizeInBytes),
+                ResultDataMaxSizeInBytes: sizes_i
+                    .ResultDataMaxSizeInBytes
+                    .max(sizes_n.ResultDataMaxSizeInBytes),
+                ScratchDataSizeInBytes: sizes_i
+                    .ScratchDataSizeInBytes
+                    .max(sizes_n.ScratchDataSizeInBytes),
                 UpdateScratchDataSizeInBytes: sizes_i
                     .UpdateScratchDataSizeInBytes
                     .max(sizes_n.UpdateScratchDataSizeInBytes),
@@ -196,7 +222,8 @@ pub(super) fn create(
         default_heap(),
         buffer_desc(
             sizes.ResultDataMaxSizeInBytes,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
         ),
         D3D12_RESOURCE_STATE_COMMON,
     )?;
@@ -263,7 +290,10 @@ pub(super) fn destroy(state: &Dx12State, handle: AccelerationStructureHandle) {
     );
 }
 
-pub(super) fn bindless_index(state: &Dx12State, handle: AccelerationStructureHandle) -> Option<u32> {
+pub(super) fn bindless_index(
+    state: &Dx12State,
+    handle: AccelerationStructureHandle,
+) -> Option<u32> {
     state
         .accels
         .read_unpoisoned()
@@ -284,7 +314,9 @@ pub(super) fn record_build_list(
     geom_keep: &mut Vec<Box<D3D12_RAYTRACING_GEOMETRY_DESC>>,
     pending_deletions: &mut Vec<super::types::PendingDeletion>,
 ) -> Result<()> {
-    let cl4: ID3D12GraphicsCommandList4 = cl.cast().context("BuildRaytracingAccelerationStructure needs CL4")?;
+    let cl4: ID3D12GraphicsCommandList4 = cl
+        .cast()
+        .context("BuildRaytracingAccelerationStructure needs CL4")?;
     let buffers = scope.buffers().read_unpoisoned();
     let accels = scope.accels().read_unpoisoned();
     match build {
@@ -310,7 +342,10 @@ pub(super) fn record_build_list(
                 "build_blas vertex_stride {vertex_stride} does not match create-time stride {}",
                 dest_as.vertex_stride
             );
-            let vb = buffers.entries.get(vertex_buffer).context("invalid vertex buffer")?;
+            let vb = buffers
+                .entries
+                .get(vertex_buffer)
+                .context("invalid vertex buffer")?;
             let vaddr = unsafe { vb.resource.GetGPUVirtualAddress() } + vertex_offset;
             let primitive_count = if *index_count > 0 {
                 anyhow::ensure!(
@@ -377,7 +412,12 @@ pub(super) fn record_build_list(
             }
 
             let indexed = index_buffer.is_some();
-            let mut geom = dummy_triangle_geom(dest_as.max_vertices, dest_as.max_primitives, *vertex_stride, indexed);
+            let mut geom = dummy_triangle_geom(
+                dest_as.max_vertices,
+                dest_as.max_primitives,
+                *vertex_stride,
+                indexed,
+            );
             geom.Anonymous.Triangles.VertexBuffer.StartAddress = vaddr;
             geom.Anonymous.Triangles.VertexBuffer.StrideInBytes = *vertex_stride as u64;
             geom.Anonymous.Triangles.VertexCount = *vertex_count;
@@ -385,7 +425,8 @@ pub(super) fn record_build_list(
                 let idx = buffers.entries.get(ib).context("invalid index buffer")?;
                 geom.Anonymous.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
                 geom.Anonymous.Triangles.IndexCount = *index_count;
-                geom.Anonymous.Triangles.IndexBuffer = unsafe { idx.resource.GetGPUVirtualAddress() } + index_offset;
+                geom.Anonymous.Triangles.IndexBuffer =
+                    unsafe { idx.resource.GetGPUVirtualAddress() } + index_offset;
             }
             geom_keep.push(Box::new(geom));
             let geom = geom_keep.last().expect("just pushed");
@@ -430,7 +471,9 @@ pub(super) fn record_build_list(
                 barriers::barrier_buffers(cl7, &post);
                 barriers::drop_buffer_barriers(&mut post);
             }
-            dest_as.built.store(true, std::sync::atomic::Ordering::Relaxed);
+            dest_as
+                .built
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         AccelBuildCommand::Tlas { dest, instances } => {
             let dest_as = accels.entries.get(dest).context("invalid TLAS")?;
@@ -443,16 +486,21 @@ pub(super) fn record_build_list(
             );
             let mut packed = Vec::with_capacity(instances.len());
             for inst in instances.iter() {
-                let blas = accels.entries.get(&inst.blas).context("invalid instance BLAS")?;
+                let blas = accels
+                    .entries
+                    .get(&inst.blas)
+                    .context("invalid instance BLAS")?;
                 let d = D3D12_RAYTRACING_INSTANCE_DESC {
                     Transform: inst.transform,
                     _bitfield1: (inst.custom_index & 0x00ff_ffff) | (u32::from(inst.mask) << 24),
-                    _bitfield2: (D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u32) << 24,
+                    _bitfield2: (D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u32)
+                        << 24,
                     AccelerationStructure: blas.gpu_va,
                 };
                 packed.push(d);
             }
-            let byte_len = (packed.len() * std::mem::size_of::<D3D12_RAYTRACING_INSTANCE_DESC>()) as u64;
+            let byte_len =
+                (packed.len() * std::mem::size_of::<D3D12_RAYTRACING_INSTANCE_DESC>()) as u64;
             let inst_res = create_committed(
                 &scope.ld().device,
                 upload_heap(),
@@ -462,7 +510,11 @@ pub(super) fn record_build_list(
             unsafe {
                 let mut mapped = std::ptr::null_mut();
                 inst_res.Map(0, None, Some(&mut mapped))?;
-                std::ptr::copy_nonoverlapping(packed.as_ptr() as *const u8, mapped as *mut u8, byte_len as usize);
+                std::ptr::copy_nonoverlapping(
+                    packed.as_ptr() as *const u8,
+                    mapped as *mut u8,
+                    byte_len as usize,
+                );
                 inst_res.Unmap(0, None);
             }
             let inst_va = unsafe { inst_res.GetGPUVirtualAddress() };
@@ -496,7 +548,10 @@ pub(super) fn record_build_list(
                 ),
             ];
             for inst in instances.iter() {
-                let blas = accels.entries.get(&inst.blas).context("invalid instance BLAS")?;
+                let blas = accels
+                    .entries
+                    .get(&inst.blas)
+                    .context("invalid instance BLAS")?;
                 pre.push(barriers::buffer_barrier_full(
                     &blas.resource,
                     D3D12_BARRIER_SYNC_ALL,
@@ -517,7 +572,9 @@ pub(super) fn record_build_list(
                     Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
                     NumDescs: instances.len() as u32,
                     DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-                    Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { InstanceDescs: inst_va },
+                    Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+                        InstanceDescs: inst_va,
+                    },
                 },
                 SourceAccelerationStructureData: 0,
                 ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
@@ -549,7 +606,9 @@ pub(super) fn record_build_list(
                 barriers::barrier_buffers(cl7, &post);
                 barriers::drop_buffer_barriers(&mut post);
             }
-            dest_as.built.store(true, std::sync::atomic::Ordering::Relaxed);
+            dest_as
+                .built
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             pending_deletions.push(super::types::PendingDeletion::StandaloneResource(inst_res));
         }
     }

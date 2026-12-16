@@ -44,23 +44,42 @@ pub(super) fn create(
     };
     let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
     let cpu_writable = flags.contains(BufferFlags::CPU_WRITABLE);
-    let (resource, upload_buffer, is_storage, coherent_readback, coherent_readback_mapped, cpu_writable_upload_mapped) = {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let (
+        resource,
+        upload_buffer,
+        is_storage,
+        coherent_readback,
+        coherent_readback_mapped,
+        cpu_writable_upload_mapped,
+    ) = {
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
 
         let is_storage = access == BufferKind::Scattered;
 
         if cpu_readable && !is_storage {
-            anyhow::bail!("BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers");
+            anyhow::bail!(
+                "BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers"
+            );
         }
         if cpu_writable && !is_storage {
-            anyhow::bail!("BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers");
+            anyhow::bail!(
+                "BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers"
+            );
         }
         if cpu_writable && (cpu_readable || flags.contains(BufferFlags::GPU_ONLY)) {
-            anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE or GPU_ONLY");
+            anyhow::bail!(
+                "BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE or GPU_ONLY"
+            );
         }
 
         let (heap_type, resource_flags) = if is_storage {
-            (D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+            (
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
         } else {
             (D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE)
         };
@@ -81,7 +100,10 @@ pub(super) fn create(
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             Flags: resource_flags,
         };
@@ -129,7 +151,10 @@ pub(super) fn create(
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: DXGI_FORMAT_UNKNOWN,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                 Flags: D3D12_RESOURCE_FLAG_NONE,
             };
@@ -175,7 +200,10 @@ pub(super) fn create(
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: DXGI_FORMAT_UNKNOWN,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                 Flags: D3D12_RESOURCE_FLAG_NONE,
             };
@@ -218,7 +246,10 @@ pub(super) fn create(
 
     let is_uniform = access == BufferKind::Broadcast;
     let (bindless_offset, bindless_srv_offset) = if is_storage || is_uniform {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
 
         if is_storage {
             let stride = element_stride.unwrap_or(4);
@@ -251,15 +282,21 @@ pub(super) fn create(
             };
 
             let uav_cpu_handle = unsafe {
-                let mut cpu_handle = logical_device.cbv_srv_uav_heap.GetCPUDescriptorHandleForHeapStart();
-                cpu_handle.ptr += (uav_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
+                let mut cpu_handle = logical_device
+                    .cbv_srv_uav_heap
+                    .GetCPUDescriptorHandleForHeapStart();
+                cpu_handle.ptr +=
+                    (uav_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
                 cpu_handle
             };
 
             unsafe {
-                logical_device
-                    .device
-                    .CreateUnorderedAccessView(&resource, None, Some(&uav_desc), uav_cpu_handle);
+                logical_device.device.CreateUnorderedAccessView(
+                    &resource,
+                    None,
+                    Some(&uav_desc),
+                    uav_cpu_handle,
+                );
             }
 
             let srv_offset = logical_device
@@ -283,15 +320,20 @@ pub(super) fn create(
             };
 
             let srv_cpu_handle = unsafe {
-                let mut cpu_handle = logical_device.cbv_srv_uav_heap.GetCPUDescriptorHandleForHeapStart();
-                cpu_handle.ptr += (srv_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
+                let mut cpu_handle = logical_device
+                    .cbv_srv_uav_heap
+                    .GetCPUDescriptorHandleForHeapStart();
+                cpu_handle.ptr +=
+                    (srv_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
                 cpu_handle
             };
 
             unsafe {
-                logical_device
-                    .device
-                    .CreateShaderResourceView(&resource, Some(&srv_desc), srv_cpu_handle);
+                logical_device.device.CreateShaderResourceView(
+                    &resource,
+                    Some(&srv_desc),
+                    srv_cpu_handle,
+                );
             }
 
             tracing::debug!(
@@ -311,7 +353,9 @@ pub(super) fn create(
             let aligned_size = (logical_size + 255) & !255;
 
             if aligned_size > allocation_size {
-                anyhow::bail!("uniform buffer CBV size {aligned_size} exceeds allocation {allocation_size}");
+                anyhow::bail!(
+                    "uniform buffer CBV size {aligned_size} exceeds allocation {allocation_size}"
+                );
             }
 
             let cbv_desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
@@ -320,8 +364,11 @@ pub(super) fn create(
             };
 
             let cbv_handle = unsafe {
-                let mut cpu_handle = logical_device.cbv_srv_uav_heap.GetCPUDescriptorHandleForHeapStart();
-                cpu_handle.ptr += (cbv_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
+                let mut cpu_handle = logical_device
+                    .cbv_srv_uav_heap
+                    .GetCPUDescriptorHandleForHeapStart();
+                cpu_handle.ptr +=
+                    (cbv_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
                 cpu_handle
             };
 
@@ -331,7 +378,11 @@ pub(super) fn create(
                     .CreateConstantBufferView(Some(&cbv_desc), cbv_handle);
             }
 
-            tracing::debug!("Created CBV for buffer {} at heap offset {}", handle, cbv_offset);
+            tracing::debug!(
+                "Created CBV for buffer {} at heap offset {}",
+                handle,
+                cbv_offset
+            );
             (Some(cbv_offset), None)
         }
     } else {
@@ -395,7 +446,10 @@ pub(super) fn destroy(state: &mut Dx12State, buffer_handle: BufferHandle) {
     }
 
     if buffer.transient_placed {
-        device.descriptors.lock_unpoisoned().reclaim_buffer_slots(buffer_handle);
+        device
+            .descriptors
+            .lock_unpoisoned()
+            .reclaim_buffer_slots(buffer_handle);
         return;
     }
     if buffer.coherent_readback_mapped.is_some() {
@@ -429,7 +483,10 @@ fn queue_pending_deletion(
     requirements: Vec<(super::ContextHandle, u64)>,
     deletion: super::types::PendingDeletion,
 ) {
-    device.deletion_queue.lock_unpoisoned().queue(requirements, deletion);
+    device
+        .deletion_queue
+        .lock_unpoisoned()
+        .queue(requirements, deletion);
 }
 
 /// Max size for the staging/upload buffer used in chunked writes.
@@ -444,7 +501,11 @@ pub(super) const ZERO_BUFFER_SIZE: u64 = UPLOAD_CHUNK_SIZE;
 ///
 /// Called by `ComputeCommand::WriteBuffer` handling in `compute::submit` so the
 /// upload resource is ready before command recording begins.
-pub(super) fn ensure_upload_buffer(state: &mut Dx12State, buffer_handle: BufferHandle, min_size: u64) -> Result<()> {
+pub(super) fn ensure_upload_buffer(
+    state: &mut Dx12State,
+    buffer_handle: BufferHandle,
+    min_size: u64,
+) -> Result<()> {
     let needed = min_size.clamp(1, UPLOAD_CHUNK_SIZE);
     let device_handle = {
         let buffers_read = state.buffers.read_unpoisoned();
@@ -480,7 +541,10 @@ pub(super) fn ensure_upload_buffer(state: &mut Dx12State, buffer_handle: BufferH
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
@@ -533,7 +597,12 @@ pub(super) fn cpu_writable_flat_slice(
 /// For storage buffers (DEFAULT heap), uses a capped-size upload buffer and copies
 /// in chunks to avoid doubling memory for huge buffers. For UPLOAD heap buffers
 /// (uniform), maps directly.
-pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
+pub(super) fn write(
+    state: &mut Dx12State,
+    buffer_handle: BufferHandle,
+    offset: u64,
+    data: &[u8],
+) -> Result<()> {
     if data.is_empty() {
         return Ok(());
     }
@@ -565,7 +634,11 @@ pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: 
     if buffer.flags.contains(BufferFlags::CPU_WRITABLE) {
         if let Some(base) = buffer.cpu_writable_upload_mapped {
             unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), (base as *mut u8).add(offset as usize), data.len());
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    (base as *mut u8).add(offset as usize),
+                    data.len(),
+                );
             }
             return Ok(());
         }
@@ -574,9 +647,18 @@ pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: 
     if !buffer.is_storage {
         let mut mapped_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let read_range = D3D12_RANGE { Begin: 0, End: 0 };
-        unsafe { buffer.resource.Map(0, Some(&read_range), Some(&mut mapped_ptr)) }.context("Failed to map buffer")?;
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), (mapped_ptr as *mut u8).add(offset as usize), data.len());
+            buffer
+                .resource
+                .Map(0, Some(&read_range), Some(&mut mapped_ptr))
+        }
+        .context("Failed to map buffer")?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                (mapped_ptr as *mut u8).add(offset as usize),
+                data.len(),
+            );
         }
         let written_range = D3D12_RANGE {
             Begin: offset as usize,
@@ -614,9 +696,14 @@ pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: 
 
         let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
         let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-        unsafe { upload_buf.Map(0, Some(&no_read), Some(&mut mapped)) }.context("Failed to map upload buffer")?;
+        unsafe { upload_buf.Map(0, Some(&no_read), Some(&mut mapped)) }
+            .context("Failed to map upload buffer")?;
         unsafe {
-            std::ptr::copy_nonoverlapping(src_slice.as_ptr(), mapped as *mut u8, this_chunk as usize);
+            std::ptr::copy_nonoverlapping(
+                src_slice.as_ptr(),
+                mapped as *mut u8,
+                this_chunk as usize,
+            );
         }
         let write_range = D3D12_RANGE {
             Begin: 0,
@@ -624,11 +711,17 @@ pub(super) fn write(state: &mut Dx12State, buffer_handle: BufferHandle, offset: 
         };
         unsafe { upload_buf.Unmap(0, Some(&write_range)) };
 
-        let device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
 
-        let alloc: ID3D12CommandAllocator =
-            unsafe { device.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }
-                .context("Failed to create command allocator")?;
+        let alloc: ID3D12CommandAllocator = unsafe {
+            device
+                .device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+        }
+        .context("Failed to create command allocator")?;
         let cmd: ID3D12GraphicsCommandList = unsafe {
             device
                 .device
@@ -737,7 +830,10 @@ pub(super) fn alloc_readback_buffer(
 ) -> Result<BufferHandle> {
     use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 
-    let device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let readback_heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_READBACK,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -753,7 +849,10 @@ pub(super) fn alloc_readback_buffer(
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
@@ -772,7 +871,8 @@ pub(super) fn alloc_readback_buffer(
     let resource = resource.context("CreateCommittedResource readback returned null")?;
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }.context("Failed to map withdraw staging buffer")?;
+    unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }
+        .context("Failed to map withdraw staging buffer")?;
     let mapped_addr = mapped as usize;
 
     let handle = state.buffers.write_unpoisoned().alloc_handle();
@@ -814,7 +914,10 @@ pub(super) fn alloc_texture_readback_staging(
 ) -> Result<BufferHandle> {
     use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 
-    let device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let readback_heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_READBACK,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -830,7 +933,10 @@ pub(super) fn alloc_texture_readback_staging(
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
@@ -891,7 +997,9 @@ pub(super) fn read_texture_readback_staging(
     layout: crate::backend::TextureCopyFootprint,
     output: &mut [u8],
 ) -> Result<()> {
-    let buffer = buffers.get(&buffer_handle).context("Invalid buffer handle")?;
+    let buffer = buffers
+        .get(&buffer_handle)
+        .context("Invalid buffer handle")?;
     if !buffer.is_withdraw_staging {
         anyhow::bail!("read_texture_readback_staging requires a withdraw staging buffer");
     }
@@ -908,7 +1016,11 @@ pub(super) fn read_texture_readback_staging(
         let src_offset = layout.footprint_offset as usize + row * pitch;
         let dst_offset = row * row_bytes;
         unsafe {
-            std::ptr::copy_nonoverlapping(p.add(src_offset), output.as_mut_ptr().add(dst_offset), row_bytes);
+            std::ptr::copy_nonoverlapping(
+                p.add(src_offset),
+                output.as_mut_ptr().add(dst_offset),
+                row_bytes,
+            );
         }
     }
     Ok(())

@@ -18,7 +18,9 @@ const RENDER_STAGE_OBJECT: u64 = 1 << 3;
 const RENDER_STAGE_MESH: u64 = 1 << 4;
 
 pub(super) fn commands_use_mesh(commands: &[RenderCommand]) -> bool {
-    commands.iter().any(|c| matches!(c, RenderCommand::DispatchMesh { .. }))
+    commands
+        .iter()
+        .any(|c| matches!(c, RenderCommand::DispatchMesh { .. }))
 }
 
 pub(super) fn render_stages_for_pass(is_mesh: bool) -> mtl::MTLRenderStages {
@@ -48,7 +50,11 @@ fn bind_ngpu_argument_buffer(
     Ok(())
 }
 
-fn bind_push_bytes(encoder: &mtl::RenderCommandEncoderRef, layout_bytes: &[u8], is_mesh: bool) -> Result<()> {
+fn bind_push_bytes(
+    encoder: &mtl::RenderCommandEncoderRef,
+    layout_bytes: &[u8],
+    is_mesh: bool,
+) -> Result<()> {
     encoder.set_fragment_bytes(
         RESOURCE_SLOT_BUFFER,
         layout_bytes.len() as u64,
@@ -114,7 +120,11 @@ pub(super) fn declare_pass_resources(
                 }
             }
             declare_render_textures(encoder, textures, device_handle, render_stages);
-            encoder.use_resource_at(ft.table_buffer(), mtl::MTLResourceUsage::Read, render_stages);
+            encoder.use_resource_at(
+                ft.table_buffer(),
+                mtl::MTLResourceUsage::Read,
+                render_stages,
+            );
         })?;
     } else {
         logical_device
@@ -137,7 +147,11 @@ pub(super) fn declare_pass_resources(
         declare_render_textures(encoder, textures, device_handle, render_stages);
         {
             let ft = logical_device.frame_table.lock_unpoisoned();
-            encoder.use_resource_at(ft.table_buffer(), mtl::MTLResourceUsage::Read, render_stages);
+            encoder.use_resource_at(
+                ft.table_buffer(),
+                mtl::MTLResourceUsage::Read,
+                render_stages,
+            );
         }
     }
     bind_ngpu_argument_buffer(encoder, logical_device.gpu_argument_buffer(), is_mesh)?;
@@ -188,7 +202,8 @@ pub(super) fn record(
     for cmd in commands {
         match cmd {
             RenderCommand::ClearDepth(_) => {}
-            RenderCommand::SetPipeline(pipeline_handle) | RenderCommand::SetMeshPipeline(pipeline_handle) => {
+            RenderCommand::SetPipeline(pipeline_handle)
+            | RenderCommand::SetMeshPipeline(pipeline_handle) => {
                 if let Some(pipeline) = pipelines.get(pipeline_handle) {
                     if pipeline.is_mesh {
                         super::objc_catch::catch_objc("set_render_pipeline_state(mesh)", || {
@@ -206,7 +221,11 @@ pub(super) fn record(
                     }
                 }
             }
-            RenderCommand::SetVertexBuffer { slot, buffer, offset } => {
+            RenderCommand::SetVertexBuffer {
+                slot,
+                buffer,
+                offset,
+            } => {
                 if let Some(buf) = buffers.get(buffer) {
                     let metal_slot = (*slot as u64) + super::types::VERTEX_BUFFER_START_SLOT;
                     encoder.set_vertex_buffer(metal_slot, Some(&buf.buffer), *offset);
@@ -216,7 +235,11 @@ pub(super) fn record(
                     );
                 }
             }
-            RenderCommand::SetIndexBuffer { buffer, offset, format } => {
+            RenderCommand::SetIndexBuffer {
+                buffer,
+                offset,
+                format,
+            } => {
                 current_index_buffer = Some((*buffer, *offset, *format));
             }
             RenderCommand::BindResources { .. } => {
@@ -236,8 +259,9 @@ pub(super) fn record(
                          use frame_table::prepare_render_commands or lower_render_pass_commands"
                     );
                 }
-                let absolute_base =
-                    prologue_row.unwrap_or(0) * crate::frame_table::FRAME_TABLE_ROW_STRIDE + frame_table_base;
+                let absolute_base = prologue_row.unwrap_or(0)
+                    * crate::frame_table::FRAME_TABLE_ROW_STRIDE
+                    + frame_table_base;
                 let mut layout = PushLayout::default();
                 shared::fill_frame_table_dispatch(&mut layout, absolute_base, raw_user);
                 shared::set_frame_table_slots(
@@ -361,9 +385,9 @@ pub(super) fn create_render_pass<'a>(
     }
 
     if let Some(depth) = depth_texture {
-        let depth_attachment = descriptor
-            .depth_attachment()
-            .expect("Metal render pass descriptor must have a depth attachment when depth texture is set");
+        let depth_attachment = descriptor.depth_attachment().expect(
+            "Metal render pass descriptor must have a depth attachment when depth texture is set",
+        );
         depth_attachment.set_texture(Some(depth));
         if let Some(depth_value) = clear_depth {
             depth_attachment.set_load_action(mtl::MTLLoadAction::Clear);

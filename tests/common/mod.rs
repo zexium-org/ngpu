@@ -1,6 +1,7 @@
 //! GPU 統合テスト共通部。アダプターが無い環境ではテストを素通りさせる。
 
 use ngpu::api::{Device, Queue};
+use ngpu::types::BackendType;
 use ngpu::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 
 /// 既定アダプター上の [`Device`] と [`Queue`]。
@@ -9,6 +10,7 @@ use ngpu::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
+    pub backend: BackendType,
     _instance: Instance,
 }
 
@@ -21,10 +23,12 @@ impl Gpu {
             .ok()?
             .request_runtime(&RuntimeDescriptor::default())
             .ok()?;
+        let backend = runtime.backend_type();
         let (device, queue) = Device::new(runtime).ok()?;
         Some(Self {
             device,
             queue,
+            backend,
             _instance: instance,
         })
     }

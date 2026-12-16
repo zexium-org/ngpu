@@ -25,7 +25,8 @@ fn allocate_buffer_memory(
     memory_type: u32,
     device_address: bool,
 ) -> Result<vk::DeviceMemory> {
-    let mut bda = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let mut bda =
+        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
     let alloc_info = vk::MemoryAllocateInfo::default()
         .allocation_size(mem_requirements.size)
         .memory_type_index(memory_type);
@@ -49,7 +50,8 @@ fn submit_copy(
     let cmd = device.acquire_device_cmd_buffer()?;
     let cmd_buffers = [cmd];
 
-    let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info =
+        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
 
     let region = vk::BufferCopy {
         src_offset,
@@ -66,13 +68,17 @@ fn submit_copy(
         let mem_barrier = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
             .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT)
+            .dst_stage_mask(
+                vk::PipelineStageFlags2::COMPUTE_SHADER
+                    | vk::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT,
+            )
             .dst_access_mask(
                 vk::AccessFlags2::SHADER_READ
                     | vk::AccessFlags2::SHADER_WRITE
                     | vk::AccessFlags2::VERTEX_ATTRIBUTE_READ,
             );
-        let dep_info = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
+        let dep_info =
+            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
         device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
         device.device.end_command_buffer(cmd)?;
@@ -87,7 +93,11 @@ fn submit_copy(
 }
 
 /// `BufferKind` と論理サイズから Vulkan 使用フラグと storage 判定を導出する。
-fn usage_for_kind(access: BufferKind, logical_size: u64, flags: BufferFlags) -> (vk::BufferUsageFlags, bool) {
+fn usage_for_kind(
+    access: BufferKind,
+    logical_size: u64,
+    flags: BufferFlags,
+) -> (vk::BufferUsageFlags, bool) {
     let mut usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
     let is_storage = match access {
         BufferKind::Scattered => {
@@ -113,10 +123,14 @@ fn validate_cpu_flags(flags: BufferFlags, is_storage: bool) -> Result<()> {
     let readable = flags.contains(BufferFlags::CPU_READABLE);
     let writable = flags.contains(BufferFlags::CPU_WRITABLE);
     if readable && !is_storage {
-        anyhow::bail!("BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers");
+        anyhow::bail!(
+            "BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers"
+        );
     }
     if writable && !is_storage {
-        anyhow::bail!("BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers");
+        anyhow::bail!(
+            "BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers"
+        );
     }
     if writable && (readable || flags.contains(BufferFlags::GPU_ONLY)) {
         anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE or GPU_ONLY");
@@ -155,7 +169,8 @@ fn write_bindless_buffer(
         .descriptor_type(descriptor_type)
         .buffer_info(std::slice::from_ref(&info));
     unsafe {
-        ld.device.update_descriptor_sets(std::slice::from_ref(&write), &[]);
+        ld.device
+            .update_descriptor_sets(std::slice::from_ref(&write), &[]);
     }
 }
 
@@ -172,10 +187,13 @@ fn create_bound_buffer(
 ) -> Result<(vk::Buffer, vk::DeviceMemory)> {
     let qf = ld.concurrent_queue_families();
     let buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default().size(allocation_size).usage(usage),
+        vk::BufferCreateInfo::default()
+            .size(allocation_size)
+            .usage(usage),
         qf.as_ref(),
     );
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }.context("Failed to create buffer")?;
+    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }
+        .context("Failed to create buffer")?;
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
 
     let desired_flags = if is_storage && !cpu_accessible {
@@ -198,7 +216,8 @@ fn create_bound_buffer(
             });
         })
         .context("Failed to allocate buffer memory")?;
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("Failed to bind buffer memory")?;
+    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
+        .context("Failed to bind buffer memory")?;
     Ok((buffer, memory))
 }
 
@@ -216,7 +235,9 @@ pub(super) fn create(
     flags: BufferFlags,
 ) -> Result<BufferHandle> {
     assert!(logical_size <= allocation_size);
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let (vk_usage, is_storage) = usage_for_kind(access, logical_size, flags);
     let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
@@ -263,7 +284,14 @@ pub(super) fn create(
             .register_buffer(handle, is_storage);
 
         if let Some(descriptor_set) = bindless_descriptor_set {
-            write_bindless_buffer(logical_device, descriptor_set, buffer, index, is_storage, logical_size);
+            write_bindless_buffer(
+                logical_device,
+                descriptor_set,
+                buffer,
+                index,
+                is_storage,
+                logical_size,
+            );
             tracing::trace!(
                 "Registered buffer {} at bindless index {} (storage={})",
                 handle,
@@ -325,8 +353,14 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
             return;
         }
 
-        if buffer.state.contains(BufferStateFlags::TRANSIENT_HEAP_SUBALLOC) {
-            device.descriptors.lock_unpoisoned().reclaim_buffer_slots(buffer_handle);
+        if buffer
+            .state
+            .contains(BufferStateFlags::TRANSIENT_HEAP_SUBALLOC)
+        {
+            device
+                .descriptors
+                .lock_unpoisoned()
+                .reclaim_buffer_slots(buffer_handle);
             unsafe {
                 device.device.destroy_buffer(buffer.buffer, None);
             }
@@ -336,13 +370,19 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
             && !buffer.state.contains(BufferStateFlags::SPARSE)
             && let Err(e) = unsafe { device.unmap_memory2(buffer.memory) }
         {
-            tracing::warn!(?e, "unmap_memory2 failed for CPU_READABLE buffer on destroy");
+            tracing::warn!(
+                ?e,
+                "unmap_memory2 failed for CPU_READABLE buffer on destroy"
+            );
         }
         let sparse_teardown = if buffer.state.contains(BufferStateFlags::SPARSE) {
             Some(types::SparseBufferTeardown {
                 allocation_size: buffer.allocation_size,
                 block_size: buffer.sparse_block_size,
-                binds: sparse::collect_sparse_binds_for_teardown(buffer.sparse_block_size, &buffer.sparse_pages),
+                binds: sparse::collect_sparse_binds_for_teardown(
+                    buffer.sparse_block_size,
+                    &buffer.sparse_pages,
+                ),
             })
         } else {
             None
@@ -369,7 +409,10 @@ fn queue_pending_deletion(
     requirements: Vec<(super::ContextHandle, u64)>,
     deletion: types::PendingDeletion,
 ) {
-    device.deletion_queue.lock_unpoisoned().queue(requirements, deletion);
+    device
+        .deletion_queue
+        .lock_unpoisoned()
+        .queue(requirements, deletion);
 }
 
 /// The range of a descriptor over `bytes` of a buffer. A storage descriptor stops at
@@ -377,7 +420,11 @@ fn queue_pending_deletion(
 fn descriptor_range(device: &types::LogicalDevice, is_storage: bool, bytes: u64) -> u64 {
     let bytes = bytes.max(1);
     if is_storage {
-        bytes.min(device.storage_binding_range.load(std::sync::atomic::Ordering::Relaxed))
+        bytes.min(
+            device
+                .storage_binding_range
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
     } else {
         bytes
     }
@@ -405,17 +452,21 @@ pub(super) fn ensure_staging(
         return Ok(());
     }
 
-    let device = devices.get(&device_handle).context("Buffer's device is invalid")?;
+    let device = devices
+        .get(&device_handle)
+        .context("Buffer's device is invalid")?;
 
     let staging_usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
     let qf = device.concurrent_queue_families();
     let staging_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default().size(size).usage(staging_usage),
+        vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(staging_usage),
         qf.as_ref(),
     );
 
-    let stg_buf =
-        unsafe { device.device.create_buffer(&staging_info, None) }.context("Failed to create staging buffer")?;
+    let stg_buf = unsafe { device.device.create_buffer(&staging_info, None) }
+        .context("Failed to create staging buffer")?;
 
     let stg_reqs = unsafe { device.device.get_buffer_memory_requirements(stg_buf) };
 
@@ -434,7 +485,8 @@ pub(super) fn ensure_staging(
     let stg_mem = unsafe { device.device.allocate_memory(&stg_alloc, None) }
         .context("Failed to allocate staging buffer memory")?;
 
-    unsafe { device.device.bind_buffer_memory(stg_buf, stg_mem, 0) }.context("Failed to bind staging buffer memory")?;
+    unsafe { device.device.bind_buffer_memory(stg_buf, stg_mem, 0) }
+        .context("Failed to bind staging buffer memory")?;
 
     let mut buffers_write = buffers.write_unpoisoned();
     let buf = buffers_write.entries.require_mut(&buffer_handle)?;
@@ -464,7 +516,12 @@ pub(super) fn cpu_writable_flat_slice(
         anyhow::bail!("cpu_writable_flat_slice: slice exceeds buffer bounds");
     }
     let host_mapped = host_mapped.context("cpu_writable_flat_slice: missing host mapping")?;
-    Ok(unsafe { std::slice::from_raw_parts((host_mapped as *const u8).add(usize::try_from(offset)?), len) })
+    Ok(unsafe {
+        std::slice::from_raw_parts(
+            (host_mapped as *const u8).add(usize::try_from(offset)?),
+            len,
+        )
+    })
 }
 
 /// Write data to a buffer at the specified offset.
@@ -495,7 +552,11 @@ pub(super) fn write(
     if let Some(base) = host_mapped {
         let p = base as *mut u8;
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(usize::try_from(offset)?), data.len());
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                p.add(usize::try_from(offset)?),
+                data.len(),
+            );
         }
         return Ok(());
     }
@@ -522,7 +583,14 @@ pub(super) fn write(
                 .context("Failed to unmap staging buffer")?;
         }
 
-        submit_copy(device, stg_buf, buffer.buffer, offset, offset, data.len() as u64)?;
+        submit_copy(
+            device,
+            stg_buf,
+            buffer.buffer,
+            offset,
+            offset,
+            data.len() as u64,
+        )?;
     } else {
         unsafe {
             let ptr = device
@@ -540,7 +608,10 @@ pub(super) fn write(
 }
 
 /// Get the bindless descriptor index for a buffer, if any.
-pub(super) fn bindless_index(buffers: &SharedBufferTable, buffer_handle: BufferHandle) -> Option<u32> {
+pub(super) fn bindless_index(
+    buffers: &SharedBufferTable,
+    buffer_handle: BufferHandle,
+) -> Option<u32> {
     buffers
         .read_unpoisoned()
         .entries
@@ -556,7 +627,9 @@ pub(super) fn alloc_readback_buffer(
     device_handle: DeviceHandle,
     size: u64,
 ) -> Result<BufferHandle> {
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let qf = logical_device.concurrent_queue_families();
     let buffer_info = with_buffer_sharing(
         vk::BufferCreateInfo::default()
@@ -567,7 +640,8 @@ pub(super) fn alloc_readback_buffer(
     let buffer = unsafe { logical_device.device.create_buffer(&buffer_info, None) }
         .context("Failed to create readback buffer")?;
     let mem_requirements = unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
-    let desired_flags = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+    let desired_flags =
+        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
     let memory_type = find_memory_type(
         instance,
         logical_device.physical_device,
@@ -582,8 +656,8 @@ pub(super) fn alloc_readback_buffer(
         .context("Failed to allocate readback buffer memory")?;
     unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }
         .context("Failed to bind readback buffer memory")?;
-    let ptr =
-        unsafe { logical_device.map_memory2(memory, 0, size) }.context("Failed to map withdraw staging buffer")?;
+    let ptr = unsafe { logical_device.map_memory2(memory, 0, size) }
+        .context("Failed to map withdraw staging buffer")?;
     let host_mapped = Some(ptr as usize);
 
     let handle = buffers.write_unpoisoned().alloc_handle();
@@ -636,7 +710,13 @@ pub(super) fn alloc_texture_readback_staging(
     device_handle: DeviceHandle,
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<BufferHandle> {
-    let handle = alloc_readback_buffer(instance, devices, buffers, device_handle, layout.staging_bytes)?;
+    let handle = alloc_readback_buffer(
+        instance,
+        devices,
+        buffers,
+        device_handle,
+        layout.staging_bytes,
+    )?;
     if let Some(buf) = buffers.write_unpoisoned().entries.get_mut(&handle) {
         buf.texture_copy_footprint = Some(layout);
     }
@@ -670,7 +750,11 @@ pub(super) fn read_texture_readback_staging(
         let src_offset = usize::try_from(layout.footprint_offset)? + row * pitch;
         let dst_offset = row * row_bytes;
         unsafe {
-            std::ptr::copy_nonoverlapping(p.add(src_offset), output.as_mut_ptr().add(dst_offset), row_bytes);
+            std::ptr::copy_nonoverlapping(
+                p.add(src_offset),
+                output.as_mut_ptr().add(dst_offset),
+                row_bytes,
+            );
         }
     }
     drop(buffers_guard);
@@ -691,7 +775,9 @@ pub(super) fn read_readback_buffer(
     if !buffer.state.contains(BufferStateFlags::WITHDRAW_STAGING) {
         anyhow::bail!("read_readback_buffer requires a withdraw staging buffer");
     }
-    let base = buffer.host_mapped.context("withdraw staging buffer not mapped")?;
+    let base = buffer
+        .host_mapped
+        .context("withdraw staging buffer not mapped")?;
     if output.len() as u64 > buffer.size {
         anyhow::bail!("read_readback_buffer would exceed buffer bounds");
     }

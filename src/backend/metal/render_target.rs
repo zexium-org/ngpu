@@ -39,7 +39,10 @@ pub(super) fn create_with_depth(
     spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
     let (width, height, depth_format) = (spec.width, spec.height, spec.depth);
-    anyhow::ensure!(state.devices.contains_key(&device_handle), "Invalid device handle");
+    anyhow::ensure!(
+        state.devices.contains_key(&device_handle),
+        "Invalid device handle"
+    );
 
     let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
     for &format in spec.color_formats {
@@ -62,7 +65,10 @@ pub(super) fn create_with_depth(
             }
         }
     }
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let depth_texture = depth_format.map(|df| {
         let depth_desc = TextureDescriptor::new();
@@ -115,10 +121,18 @@ pub(super) fn render_to(
     color_ops: &[ColorPassOps],
     commands: &[super::super::RenderCommand],
 ) -> Result<()> {
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let (staging_data, lowered_commands, has_bindings) =
-        super::frame_table::prepare_render_commands(state.validation, &state.buffers, &state.pipelines, commands)?;
+        super::frame_table::prepare_render_commands(
+            state.validation,
+            &state.buffers,
+            &state.pipelines,
+            commands,
+        )?;
 
     let completed = super::context::device_retired(state, device_handle);
     let prologue_row = if has_bindings {
@@ -133,7 +147,10 @@ pub(super) fn render_to(
         None
     };
 
-    let render_target = state.render_targets.get(&target).context("Invalid render target")?;
+    let render_target = state
+        .render_targets
+        .get(&target)
+        .context("Invalid render target")?;
 
     let clear_depth = commands.iter().find_map(|cmd| match cmd {
         super::super::RenderCommand::ClearDepth(depth) => Some(*depth),
@@ -141,8 +158,15 @@ pub(super) fn render_to(
     });
 
     let color_textures = color_attachments(state, render_target, color_ops)?;
-    let attachments: Vec<_> = color_textures.iter().map(|(texture, ops)| (&**texture, *ops)).collect();
-    let render_pass = create_render_pass(&attachments, render_target.depth_texture.as_deref(), clear_depth);
+    let attachments: Vec<_> = color_textures
+        .iter()
+        .map(|(texture, ops)| (&**texture, *ops))
+        .collect();
+    let render_pass = create_render_pass(
+        &attachments,
+        render_target.depth_texture.as_deref(),
+        clear_depth,
+    );
 
     let command_buffer = logical_device.command_queue.new_command_buffer();
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);

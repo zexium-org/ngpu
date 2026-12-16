@@ -51,11 +51,13 @@ pub trait CheckedSpan<T: ?Sized> {
 
 impl<T> CheckedSpan<[T]> for [T] {
     fn span<I: SliceIndex<[T]>>(&self, range: I) -> Result<&I::Output> {
-        self.get(range).ok_or_else(|| anyhow!("range out of bounds"))
+        self.get(range)
+            .ok_or_else(|| anyhow!("range out of bounds"))
     }
 
     fn span_mut<I: SliceIndex<[T]>>(&mut self, range: I) -> Result<&mut I::Output> {
-        self.get_mut(range).ok_or_else(|| anyhow!("range out of bounds"))
+        self.get_mut(range)
+            .ok_or_else(|| anyhow!("range out of bounds"))
     }
 }
 
@@ -97,8 +99,11 @@ pub fn f32_from_u32(value: u32) -> f32 {
 /// # Errors
 /// Fails when fewer than 4 bytes remain at `offset`.
 pub fn read_u32_ne(bytes: &[u8], offset: usize) -> Result<u32> {
-    let end = offset.checked_add(4).ok_or_else(|| anyhow!("u32 offset overflow"))?;
-    let word = <[u8; 4]>::try_from(bytes.span(offset..end)?).map_err(|e| anyhow!("u32 slice length: {e}"))?;
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| anyhow!("u32 offset overflow"))?;
+    let word = <[u8; 4]>::try_from(bytes.span(offset..end)?)
+        .map_err(|e| anyhow!("u32 slice length: {e}"))?;
     Ok(u32::from_ne_bytes(word))
 }
 

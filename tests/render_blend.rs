@@ -6,14 +6,14 @@ use anyhow::{Result, ensure};
 use bytemuck::cast_slice;
 use common::Gpu;
 use ngpu::api::{
-    BufferInitDesc, ColorAttachment, Maintain, RenderPassDesc, RenderPipeline, RenderPipelineDesc, RenderTargetDesc,
-    ShaderDesc, TextureDesc,
+    BufferInitDesc, ColorAttachment, Maintain, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
+    RenderTargetDesc, ShaderDesc, TextureDesc,
 };
 use ngpu::readback::ReadbackRing;
 use ngpu::shader::builtins;
 use ngpu::{
-    BlendState, BufferFlags, BufferKind, Color, ColorTargetState, LoadOp, PrimitiveTopology, StoreOp, TextureFlags,
-    TextureFormat, TextureKind, Vertex2D,
+    BlendState, BufferFlags, BufferKind, Color, ColorTargetState, LoadOp, PrimitiveTopology,
+    StoreOp, TextureFlags, TextureFormat, TextureKind, Vertex2D,
 };
 
 const SIZE: u32 = 4;
@@ -140,6 +140,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState) -> Result<Vec<u8>> {
         format: FORMAT,
         kind: TextureKind::Direct,
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
+        mip_levels: 1,
     })?;
     let mut ring = ReadbackRing::new(device, queue, SIZE, SIZE, FORMAT)?;
 

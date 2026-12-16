@@ -1,7 +1,8 @@
 //! Vulkan ray-tracing pipelines and shader-binding tables.
 
 use super::types::{
-    LogicalDevice, RayTracingPipelineState, SharedLogicalDevice, SharedRayTracingPipelineTable, VulkanState,
+    LogicalDevice, RayTracingPipelineState, SharedLogicalDevice, SharedRayTracingPipelineTable,
+    VulkanState,
 };
 use super::{DeviceHandle, RayTracingPipelineHandle};
 use crate::checked::{CheckedAt, CheckedSpan};
@@ -25,10 +26,13 @@ fn create_sbt_buffer(
         | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
         | vk::BufferUsageFlags::TRANSFER_DST;
     let buffer_info = super::utils::with_buffer_sharing(
-        vk::BufferCreateInfo::default().size(size.max(1)).usage(usage),
+        vk::BufferCreateInfo::default()
+            .size(size.max(1))
+            .usage(usage),
         qf.as_ref(),
     );
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }.context("RT SBT create_buffer")?;
+    let buffer =
+        unsafe { ld.device.create_buffer(&buffer_info, None) }.context("RT SBT create_buffer")?;
     let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = super::utils::find_memory_type(
         instance,
@@ -37,12 +41,14 @@ fn create_sbt_buffer(
         vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
     )
     .context("RT SBT memory type")?;
-    let mut flags = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let mut flags =
+        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
     let alloc_info = vk::MemoryAllocateInfo::default()
         .allocation_size(req.size)
         .memory_type_index(memory_type)
         .push_next(&mut flags);
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("RT SBT allocate_memory")?;
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+        .context("RT SBT allocate_memory")?;
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("RT SBT bind")?;
     let addr = {
         let info = vk::BufferDeviceAddressInfo::default().buffer(buffer);
@@ -140,7 +146,9 @@ pub(super) fn create(
     rchit: vk::ShaderModule,
     shader_debug_name: String,
 ) -> Result<RayTracingPipelineHandle> {
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let rtp = logical_device
         .rtp_khr
         .as_ref()
@@ -171,14 +179,18 @@ pub(super) fn create(
     let pipeline = *pipelines.at(0)?;
 
     let handle_size = logical_device.rt_shader_group_handle_size as usize;
-    let handles = unsafe { rtp.get_ray_tracing_shader_group_handles(pipeline, 0, 3, handle_size * 3) }
-        .context("vkGetRayTracingShaderGroupHandlesKHR")?;
+    let handles =
+        unsafe { rtp.get_ray_tracing_shader_group_handles(pipeline, 0, 3, handle_size * 3) }
+            .context("vkGetRayTracingShaderGroupHandlesKHR")?;
 
     let rec = align_up(
         u64::from(logical_device.rt_shader_group_handle_size),
         u64::from(logical_device.rt_shader_group_handle_alignment),
     );
-    let region = align_up(rec, u64::from(logical_device.rt_shader_group_base_alignment));
+    let region = align_up(
+        rec,
+        u64::from(logical_device.rt_shader_group_base_alignment),
+    );
     let sbt_size = region * 3;
     let (sbt_buffer, sbt_memory, sbt_addr) = create_sbt_buffer(instance, logical_device, sbt_size)?;
 
@@ -212,7 +224,10 @@ pub(super) fn destroy(
     rt_pipelines: &SharedRayTracingPipelineTable,
     pipeline_handle: RayTracingPipelineHandle,
 ) {
-    if let Some(ps) = rt_pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
+    if let Some(ps) = rt_pipelines
+        .write_unpoisoned()
+        .entries
+        .remove(&pipeline_handle)
         && let Some(ld) = devices.get(&ps.device_handle)
     {
         unsafe {
@@ -224,7 +239,11 @@ pub(super) fn destroy(
     }
 }
 
-pub(super) fn bind_pipeline(ld: &LogicalDevice, cmd: vk::CommandBuffer, ps: &RayTracingPipelineState) {
+pub(super) fn bind_pipeline(
+    ld: &LogicalDevice,
+    cmd: vk::CommandBuffer,
+    ps: &RayTracingPipelineState,
+) {
     unsafe {
         ld.device
             .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::RAY_TRACING_KHR, ps.pipeline);
@@ -239,7 +258,10 @@ pub(super) fn cmd_trace_rays(
     height: u32,
     depth: u32,
 ) -> Result<()> {
-    let rtp = ld.rtp_khr.as_ref().context("no ray tracing pipeline loader")?;
+    let rtp = ld
+        .rtp_khr
+        .as_ref()
+        .context("no ray tracing pipeline loader")?;
     eprintln!(
         "DIAG cmd_trace_rays {width}x{height}x{depth} raygen={:#x}/{}/{} miss={:#x}/{}/{} hit={:#x}/{}/{}",
         ps.raygen.device_address,
@@ -271,7 +293,9 @@ pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: vk::CommandBuffer)
     if ld.rtp_khr.is_none() {
         return;
     }
-    if let (Some(bindless_set), Some(bindless_layout)) = (ld.bindless_descriptor_set, ld.bindless_pipeline_layout) {
+    if let (Some(bindless_set), Some(bindless_layout)) =
+        (ld.bindless_descriptor_set, ld.bindless_pipeline_layout)
+    {
         unsafe {
             ld.device.cmd_bind_descriptor_sets(
                 cmd,

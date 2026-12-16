@@ -14,8 +14,8 @@ mod surface;
 pub use crate::shader::ShaderModule;
 pub use device::Device;
 pub use encoder::{
-    AccelBuild, Access, CommandBuffer, CommandEncoder, ComputePass, RayTracingPass, ResourceBarrier, Stage,
-    TextureCopyRegion, Usage,
+    AccelBuild, Access, CommandBuffer, CommandEncoder, ComputePass, RayTracingPass,
+    ResourceBarrier, Stage, TextureCopyRegion, Usage,
 };
 #[cfg(feature = "graphics")]
 pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};
@@ -25,7 +25,8 @@ pub use pipeline::{RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTarge
 pub use queue::{Maintain, Queue, SubmissionIndex};
 pub(crate) use resource::lock_backend;
 pub use resource::{
-    BindlessId, Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDataLayout, TextureDesc,
+    BindlessId, Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture,
+    TextureDataLayout, TextureDesc,
 };
 #[cfg(feature = "graphics")]
 pub use surface::{Surface, SurfaceFrame};

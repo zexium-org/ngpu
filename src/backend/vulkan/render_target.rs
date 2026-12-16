@@ -3,9 +3,12 @@
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
 use super::types::{
-    LogicalDevice, RenderTargetState, SharedRenderTargetTable, SharedTextureTable, TextureState, VulkanState,
+    LogicalDevice, RenderTargetState, SharedRenderTargetTable, SharedTextureTable, TextureState,
+    VulkanState,
 };
-use super::utils::{create_view_2d, depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
+use super::utils::{
+    create_view_2d, depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing,
+};
 use super::{DeviceHandle, PipelineHandle, RenderTargetHandle, TextureHandle};
 use crate::backend::RenderCommand;
 use crate::checked::f32_from_u32;
@@ -75,8 +78,11 @@ pub(super) fn create_with_depth(
     device_handle: DeviceHandle,
     spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
-    let (instance, devices, render_targets) = (&state.instance, &state.devices, &state.render_targets);
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let (instance, devices, render_targets) =
+        (&state.instance, &state.devices, &state.render_targets);
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let (width, height) = (spec.width, spec.height);
     let extent = (width, height);
 
@@ -87,8 +93,7 @@ pub(super) fn create_with_depth(
             devices,
             &state.textures,
             device_handle,
-            width,
-            height,
+            crate::backend::TextureExtent::single_level(width, height),
             format,
             TextureKind::Interpolated,
             TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
@@ -180,7 +185,12 @@ pub(super) fn color_texture(
 
 /// Destroy a Vulkan offscreen render target and free its GPU resources.
 pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
-    let Some(rt) = state.render_targets.write_unpoisoned().entries.remove(&target) else {
+    let Some(rt) = state
+        .render_targets
+        .write_unpoisoned()
+        .entries
+        .remove(&target)
+    else {
         return;
     };
     for color in rt.colors {
@@ -273,7 +283,10 @@ fn record_pre_pass_barriers(
                 .src_stage_mask(src_stage)
                 .src_access_mask(src_access)
                 .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ)
+                .dst_access_mask(
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+                        | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+                )
                 .old_layout(color.old_layout)
                 .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .image(color.image)
@@ -286,10 +299,12 @@ fn record_pre_pass_barriers(
                 .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
                 .src_access_mask(vk::AccessFlags2::NONE)
                 .dst_stage_mask(
-                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                        | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
                 )
                 .dst_access_mask(
-                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
                 )
                 .old_layout(vk::ImageLayout::UNDEFINED)
                 .new_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
@@ -357,7 +372,12 @@ fn begin_rendering(
 }
 
 /// Y 反転ビューポートと全域シザーを設定する。
-fn set_full_viewport_and_scissor(ld: &LogicalDevice, cmd: vk::CommandBuffer, width: u32, height: u32) {
+fn set_full_viewport_and_scissor(
+    ld: &LogicalDevice,
+    cmd: vk::CommandBuffer,
+    width: u32,
+    height: u32,
+) {
     let viewport = vk::Viewport {
         x: 0.0,
         y: f32_from_u32(height),
@@ -371,8 +391,10 @@ fn set_full_viewport_and_scissor(ld: &LogicalDevice, cmd: vk::CommandBuffer, wid
         extent: vk::Extent2D { width, height },
     };
     unsafe {
-        ld.device.cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport));
-        ld.device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
+        ld.device
+            .cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport));
+        ld.device
+            .cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor));
     }
 }
 
@@ -425,13 +447,23 @@ pub(super) fn record_render_pass_to_buffer<F>(
     record_commands_fn: F,
 ) -> Result<()>
 where
-    F: FnOnce(vk::CommandBuffer, &[RenderCommand], &LogicalDevice, &mut Option<PipelineHandle>) -> Result<()>,
+    F: FnOnce(
+        vk::CommandBuffer,
+        &[RenderCommand],
+        &LogicalDevice,
+        &mut Option<PipelineHandle>,
+    ) -> Result<()>,
 {
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let (owner, width, height, color_textures, depth_image, depth_view, depth_format) = {
         let table = render_targets.read_unpoisoned();
-        let rt = table.entries.get(&target).context("Invalid render target handle")?;
+        let rt = table
+            .entries
+            .get(&target)
+            .context("Invalid render target handle")?;
         let snapshot = (
             rt.device_handle,
             rt.width,
@@ -473,7 +505,12 @@ where
 
     unsafe { logical_device.device.cmd_end_rendering(cmd) };
 
-    record_colors_to_sampled(logical_device, cmd, &colors, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+    record_colors_to_sampled(
+        logical_device,
+        cmd,
+        &colors,
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+    );
     let textures = textures.read_unpoisoned();
     for ops in color_ops {
         let texture = usize::try_from(ops.index)
@@ -507,9 +544,17 @@ pub(super) fn render_to<F>(
     record_commands_fn: F,
 ) -> Result<()>
 where
-    F: FnOnce(vk::CommandBuffer, &[RenderCommand], &LogicalDevice, &mut Option<PipelineHandle>) -> Result<()>,
+    F: FnOnce(
+        vk::CommandBuffer,
+        &[RenderCommand],
+        &LogicalDevice,
+        &mut Option<PipelineHandle>,
+    ) -> Result<()>,
 {
-    let logical_device = resources.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = resources
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let (staging_data, lowered, has_bindings) = super::frame_table::prepare_render_commands(
         resources.validation,
@@ -525,7 +570,8 @@ where
         .context("Invalid render target handle")?
         .command_buffer;
 
-    let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info =
+        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
     unsafe { logical_device.device.begin_command_buffer(cmd, &begin_info) }
         .context("Failed to begin command buffer")?;
 
@@ -553,9 +599,13 @@ where
         record_commands_fn,
     )?;
 
-    let logical_device = resources.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = resources
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
-    unsafe { logical_device.device.end_command_buffer(cmd) }.context("Failed to end command buffer")?;
+    unsafe { logical_device.device.end_command_buffer(cmd) }
+        .context("Failed to end command buffer")?;
 
     let submit_info = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
     logical_device

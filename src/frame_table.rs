@@ -45,7 +45,8 @@ pub const FRAME_TABLE_ROW_STRIDE: u32 = 32768;
 pub const FRAME_TABLE_ROWS: u32 = 8;
 
 /// Total `u32` elements in staging and device-local table buffers.
-pub const FRAME_TABLE_TABLE_U32S: usize = FRAME_TABLE_ROW_STRIDE as usize * FRAME_TABLE_ROWS as usize;
+pub const FRAME_TABLE_TABLE_U32S: usize =
+    FRAME_TABLE_ROW_STRIDE as usize * FRAME_TABLE_ROWS as usize;
 
 /// Byte size of one device-local table buffer.
 #[cfg_attr(
@@ -64,7 +65,8 @@ pub const FRAME_TABLE_STAGING_SELECTOR_U32S: usize = FRAME_TABLE_ROWS as usize;
     not(any(feature = "vulkan", all(feature = "dx12", target_os = "windows"),)),
     allow(dead_code)
 )]
-pub const FRAME_TABLE_STAGING_U32S: usize = FRAME_TABLE_STAGING_SELECTOR_U32S + FRAME_TABLE_TABLE_U32S;
+pub const FRAME_TABLE_STAGING_U32S: usize =
+    FRAME_TABLE_STAGING_SELECTOR_U32S + FRAME_TABLE_TABLE_U32S;
 /// Byte size of CPU upload staging (per-row selectors + row-strided table payloads).
 #[cfg_attr(
     not(any(feature = "vulkan", all(feature = "dx12", target_os = "windows"),)),
@@ -89,7 +91,8 @@ pub fn staging_selector_byte_offset(row: u32) -> u64 {
 )]
 #[inline]
 pub fn staging_row_payload_byte_offset(row: u32) -> u64 {
-    (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE)) * 4
+    (FRAME_TABLE_STAGING_SELECTOR_U32S as u64 + u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE))
+        * 4
 }
 
 /// `PushLayout` `reserved[0]` carries the dispatch's base offset within its row.
@@ -264,10 +267,15 @@ mod tests {
     /// silently overwrite the selector with zeros, corrupting every in-flight frame.
     #[test]
     fn lower_gpu_no_staging_for_bind_free_stream() {
-        let mut cmds = vec![GpuCommand::CopyTexture { src: 1u64, dst: 2u64 }];
+        let mut cmds = vec![GpuCommand::CopyTexture {
+            src: 1u64,
+            dst: 2u64,
+        }];
         lower_gpu_commands(&mut cmds);
         assert!(
-            !cmds.iter().any(|c| matches!(c, GpuCommand::FrameTableStaging { .. })),
+            !cmds
+                .iter()
+                .any(|c| matches!(c, GpuCommand::FrameTableStaging { .. })),
             "bind-free stream must not receive a FrameTableStaging prefix"
         );
     }
@@ -279,7 +287,10 @@ mod tests {
         let mut s = FrameTableStaging::new();
         assert!(!s.has_bindings(), "fresh staging should have no bindings");
         s.alloc_dispatch(3);
-        assert!(s.has_bindings(), "after alloc_dispatch staging must report bindings");
+        assert!(
+            s.has_bindings(),
+            "after alloc_dispatch staging must report bindings"
+        );
     }
 
     /// A dispatch past the row is an error. It does not clamp into the next row
@@ -316,7 +327,10 @@ mod tests {
         s.write_dispatch_indices(base, &[1, 2, 3, 4]);
         assert_eq!(s.as_arc().as_ref(), &[1, 2, 3, 4]);
         s.write_dispatch_indices(base, &[1, 2, 3, 4, 5]);
-        assert!(s.check().is_err(), "a write past the reservation is overflow");
+        assert!(
+            s.check().is_err(),
+            "a write past the reservation is overflow"
+        );
     }
 
     /// Rust and Slang must agree on `NGPU_FRAME_TABLE_ROW_STRIDE` in access.slang.
@@ -324,8 +338,8 @@ mod tests {
     fn row_stride_matches_slang_constant() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let slang_path = manifest.join("shaders/ngpu_std/access.slang");
-        let content =
-            std::fs::read_to_string(&slang_path).unwrap_or_else(|e| panic!("read {}: {e}", slang_path.display()));
+        let content = std::fs::read_to_string(&slang_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", slang_path.display()));
         let needle = "NGPU_FRAME_TABLE_ROW_STRIDE";
         let line = content
             .lines()
@@ -358,7 +372,8 @@ mod tests {
                 "row {row} payload overflows staging buffer"
             );
             if row > 0 {
-                let prev_payload_end = staging_row_payload_byte_offset(row - 1) + u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
+                let prev_payload_end = staging_row_payload_byte_offset(row - 1)
+                    + u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
                 assert!(
                     payload >= prev_payload_end,
                     "row {row} payload overlaps row {}",

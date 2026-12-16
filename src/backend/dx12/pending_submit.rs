@@ -2,7 +2,10 @@
 
 use super::ContextHandle;
 use super::host_wait::HostWait;
-use super::types::{ContextFenceEntry, LogicalDevice, SharedBufferTable, SharedLogicalDevice, SharedSubmissionContext};
+use super::types::{
+    ContextFenceEntry, LogicalDevice, SharedBufferTable, SharedLogicalDevice,
+    SharedSubmissionContext,
+};
 use crate::backend::submission_worker::PendingSubmit;
 use crate::backend::{DeferredHostWrite, SubmitSync};
 use crate::sync::{MutexExt, RwLockExt};
@@ -24,9 +27,12 @@ pub(super) fn resolve_queue_waits(
     let mut waits = Vec::with_capacity(s.waits.len());
     for epoch in &s.waits {
         let fences = context_fences.read_unpoisoned();
-        let (_, producer_fence, _) = fences
-            .get(&epoch.context)
-            .with_context(|| format!("cross-submit wait: unknown producer context {:?}", epoch.context))?;
+        let (_, producer_fence, _) = fences.get(&epoch.context).with_context(|| {
+            format!(
+                "cross-submit wait: unknown producer context {:?}",
+                epoch.context
+            )
+        })?;
         waits.push((producer_fence.clone(), epoch.value));
     }
     Ok(waits)
@@ -65,7 +71,10 @@ pub(super) fn resolve_host_observed_waits(
     resolve_epoch_host_waits(context_fences, &s.host_observed_waits, "host-observed wait")
 }
 
-fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[DeferredHostWrite]) -> Result<()> {
+fn apply_deferred_host_writes(
+    buffers: &SharedBufferTable,
+    deferred_writes: &[DeferredHostWrite],
+) -> Result<()> {
     for w in deferred_writes {
         let buffers_read = buffers.read_unpoisoned();
         let buffer = buffers_read
@@ -74,7 +83,11 @@ fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[De
             .with_context(|| format!("deferred host write: invalid buffer handle {}", w.buffer))?;
         if let Some(base) = buffer.cpu_writable_upload_mapped {
             unsafe {
-                std::ptr::copy_nonoverlapping(w.data.as_ptr(), (base as *mut u8).add(w.offset as usize), w.data.len());
+                std::ptr::copy_nonoverlapping(
+                    w.data.as_ptr(),
+                    (base as *mut u8).add(w.offset as usize),
+                    w.data.len(),
+                );
             }
         } else {
             anyhow::bail!(
@@ -121,7 +134,11 @@ impl PendingSubmit for Dx12ComputePendingSubmit {
         {
             let _tz = crate::tracy_zone!("dx12.submit_worker.pre_reset_slots.before");
             let mut sc = self.sc.lock_unpoisoned();
-            super::compute::pre_reset_retired_compute_slots(&self.logical_device, &mut sc, &self.ctx_fence)?;
+            super::compute::pre_reset_retired_compute_slots(
+                &self.logical_device,
+                &mut sc,
+                &self.ctx_fence,
+            )?;
         }
         super::utils::execute_preallocated_context_submit(
             &self.logical_device,
@@ -135,7 +152,12 @@ impl PendingSubmit for Dx12ComputePendingSubmit {
         {
             let _tz = crate::tracy_zone!("dx12.submit_worker.pre_reset_slots.after");
             let mut sc = self.sc.lock_unpoisoned();
-            super::compute::finish_compute_slot_submit(&self.logical_device, &mut sc, &self.ctx_fence, self.slot_idx)?;
+            super::compute::finish_compute_slot_submit(
+                &self.logical_device,
+                &mut sc,
+                &self.ctx_fence,
+                self.slot_idx,
+            )?;
         }
         Ok(())
     }
@@ -158,7 +180,9 @@ pub(super) fn enqueue_compute_submit(
     logical_device.submission_worker.check_error()?;
     let queue_waits = resolve_queue_waits(logical_device, context_fences, sync)?;
     let host_waits = resolve_host_observed_waits(context_fences, sync)?;
-    let deferred_host_writes = sync.map(|s| s.deferred_host_writes.clone()).unwrap_or_default();
+    let deferred_host_writes = sync
+        .map(|s| s.deferred_host_writes.clone())
+        .unwrap_or_default();
     logical_device.submission_worker.enqueue(
         fence_value,
         Box::new(Dx12ComputePendingSubmit {

@@ -34,7 +34,13 @@ impl RenderTarget {
             "RenderTarget requires 1..={MAX_COLOR_TARGETS} color formats, got {}",
             color_formats.len()
         );
-        tracing::debug!(width, height, ?color_formats, ?depth_format, "Creating render target");
+        tracing::debug!(
+            width,
+            height,
+            ?color_formats,
+            ?depth_format,
+            "Creating render target"
+        );
         let handle = {
             let mut backend = device.inner.backend.lock_unpoisoned();
             backend.create_render_target_with_depth(
@@ -116,7 +122,9 @@ mod tests {
     #[test]
     fn test_render_target_creation() {
         let device = create_test_device();
-        let target = RenderTarget::new_with_depth(&device, 800, 600, &[TextureFormat::Rgba8Unorm], None).unwrap();
+        let target =
+            RenderTarget::new_with_depth(&device, 800, 600, &[TextureFormat::Rgba8Unorm], None)
+                .unwrap();
 
         assert_eq!(target.width(), 800);
         assert_eq!(target.height(), 600);

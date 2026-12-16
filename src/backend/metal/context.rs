@@ -62,7 +62,10 @@ pub(super) fn device_retired(state: &MetalState, device: DeviceHandle) -> u64 {
 ///
 /// Used to route resource deletions into the owning context's deletion queue (rather than
 /// the device-wide queue) so they reclaim on the context's own clock.  See issue #190.
-pub(super) fn context_handle_for_thread(state: &MetalState, device: DeviceHandle) -> Option<super::ContextHandle> {
+pub(super) fn context_handle_for_thread(
+    state: &MetalState,
+    device: DeviceHandle,
+) -> Option<super::ContextHandle> {
     let thread = std::thread::current().id();
     state.contexts.iter().find_map(|(h, sc_arc)| {
         let sc = sc_arc.lock_unpoisoned();
@@ -78,7 +81,10 @@ pub(super) fn context_handle_for_thread(state: &MetalState, device: DeviceHandle
 }
 
 pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<ContextHandle> {
-    let ld = state.devices.get(&device).context("Invalid device handle")?;
+    let ld = state
+        .devices
+        .get(&device)
+        .context("Invalid device handle")?;
 
     let timeline_event = ld.device.new_shared_event();
     let signal_queue = Arc::new(crate::signal::SignalQueue::new());
@@ -135,7 +141,10 @@ impl ContextDestroyHandle for MetalContextDestroyWork {
     }
 }
 
-pub(super) fn detach_for_destroy(state: &mut MetalState, ctx: ContextHandle) -> Option<MetalContextDestroyWork> {
+pub(super) fn detach_for_destroy(
+    state: &mut MetalState,
+    ctx: ContextHandle,
+) -> Option<MetalContextDestroyWork> {
     let sc_arc = state.contexts.remove(&ctx)?;
     let sc_mutex = std::sync::Arc::try_unwrap(sc_arc)
         .unwrap_or_else(|_| panic!("context {ctx} Arc still has extra owners at destroy"));
@@ -156,7 +165,8 @@ fn finish_destroy(work: Box<MetalContextDestroyWork>) {
     sc.in_flight_command_buffers.clear();
     let signaled_after = sc.timeline_event.as_ref().signaled_value();
     let retired_horizon = signaled_after.max(last_seq);
-    ld.retired_floor.fetch_max(retired_horizon, Ordering::Relaxed);
+    ld.retired_floor
+        .fetch_max(retired_horizon, Ordering::Relaxed);
     sc.deletion_queue.flush_all();
     let _ = device;
 }
@@ -222,7 +232,10 @@ pub(super) fn wait_until_device_seq_at_least(
 }
 
 /// Oldest in-flight command buffer across all contexts on `device` (by timeline value).
-pub(super) fn oldest_in_flight_cb(state: &MetalState, device: DeviceHandle) -> Option<mtl::CommandBuffer> {
+pub(super) fn oldest_in_flight_cb(
+    state: &MetalState,
+    device: DeviceHandle,
+) -> Option<mtl::CommandBuffer> {
     state
         .contexts
         .values()

@@ -1,9 +1,11 @@
 //! Texture management logic.
 
 use super::types::{self, SharedTextureTable, TextureState};
-use super::utils::{create_view_2d_mips, find_memory_type, format_to_vk, with_buffer_sharing, with_image_sharing};
+use super::utils::{
+    create_view_2d_mips, find_memory_type, format_to_vk, with_buffer_sharing, with_image_sharing,
+};
 use super::{DeviceHandle, TextureHandle};
-use crate::backend::TextureRegion;
+use crate::backend::{TextureExtent, TextureRegion};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
@@ -11,16 +13,15 @@ use ash::vk;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// 新規テクスチャのミップ段数。ミップ指定の追加（PLAN S4）まで 1 固定。
-const MIP_LEVELS: u32 = 1;
-
 /// `TextureKind` と `TextureFlags` から Vulkan 画像使用フラグを導出する。
 fn image_usage(access: TextureKind, flags: TextureFlags) -> vk::ImageUsageFlags {
     let mut usage = vk::ImageUsageFlags::TRANSFER_DST
         | match access {
             TextureKind::Interpolated => vk::ImageUsageFlags::SAMPLED,
             TextureKind::Direct => vk::ImageUsageFlags::STORAGE,
-            TextureKind::DirectInterpolated => vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
+            TextureKind::DirectInterpolated => {
+                vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED
+            }
         };
     if flags.contains(TextureFlags::RENDER_TARGET) {
         usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
@@ -35,7 +36,7 @@ fn image_usage(access: TextureKind, flags: TextureFlags) -> vk::ImageUsageFlags 
 fn create_image_with_memory(
     instance: &ash::Instance,
     ld: &types::LogicalDevice,
-    extent: (u32, u32),
+    extent: TextureExtent,
     format: TextureFormat,
     usage: vk::ImageUsageFlags,
 ) -> Result<(vk::Image, vk::DeviceMemory)> {
@@ -45,11 +46,11 @@ fn create_image_with_memory(
             .image_type(vk::ImageType::TYPE_2D)
             .format(format_to_vk(format))
             .extent(vk::Extent3D {
-                width: extent.0,
-                height: extent.1,
+                width: extent.width,
+                height: extent.height,
                 depth: 1,
             })
-            .mip_levels(MIP_LEVELS)
+            .mip_levels(extent.mip_levels)
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
@@ -57,7 +58,8 @@ fn create_image_with_memory(
             .initial_layout(vk::ImageLayout::UNDEFINED),
         qf.as_ref(),
     );
-    let image = unsafe { ld.device.create_image(&image_info, None) }.context("Failed to create texture image")?;
+    let image = unsafe { ld.device.create_image(&image_info, None) }
+        .context("Failed to create texture image")?;
     let mem_reqs = unsafe { ld.device.get_image_memory_requirements(image) };
     let memory_type = find_memory_type(
         instance,
@@ -77,7 +79,8 @@ fn create_image_with_memory(
             });
         })
         .context("Failed to allocate texture memory")?;
-    unsafe { ld.device.bind_image_memory(image, memory, 0) }.context("Failed to bind texture memory")?;
+    unsafe { ld.device.bind_image_memory(image, memory, 0) }
+        .context("Failed to bind texture memory")?;
     Ok((image, memory))
 }
 
@@ -99,7 +102,8 @@ fn write_bindless_image(
         .descriptor_type(descriptor_type)
         .image_info(std::slice::from_ref(&image_info));
     unsafe {
-        ld.device.update_descriptor_sets(std::slice::from_ref(&write), &[]);
+        ld.device
+            .update_descriptor_sets(std::slice::from_ref(&write), &[]);
     }
 }
 
@@ -157,11 +161,12 @@ fn register_bindless(
     views: &types::TextureViews,
     (is_storage, is_dual_access): (bool, bool),
 ) -> types::TextureSlots {
-    let write = |view: vk::ImageView, index: u32, binding: (u32, vk::DescriptorType, vk::ImageLayout)| {
-        if let Some(descriptor_set) = ld.bindless_descriptor_set {
-            write_bindless_image(ld, descriptor_set, view, index, binding);
-        }
-    };
+    let write =
+        |view: vk::ImageView, index: u32, binding: (u32, vk::DescriptorType, vk::ImageLayout)| {
+            if let Some(descriptor_set) = ld.bindless_descriptor_set {
+                write_bindless_image(ld, descriptor_set, view, index, binding);
+            }
+        };
     let mut slots = types::TextureSlots::default();
     if is_storage {
         for &view in &views.storage {
@@ -213,42 +218,52 @@ fn register_bindless(
     slots
 }
 
-/// Create a texture with the given dimensions, format, access pattern, and flags.
+/// Create a texture with the given extent (including mip levels), format, access pattern, and flags.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     device_handle: DeviceHandle,
-    width: u32,
-    height: u32,
+    extent: TextureExtent,
     format: TextureFormat,
     access: TextureKind,
     flags: TextureFlags,
 ) -> Result<TextureHandle> {
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    extent.validate()?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let (image, memory) = create_image_with_memory(
         instance,
         logical_device,
-        (width, height),
+        extent,
         format,
         image_usage(access, flags),
     )?;
 
-    let is_storage_image = matches!(access, TextureKind::Direct | TextureKind::DirectInterpolated);
+    let is_storage_image = matches!(
+        access,
+        TextureKind::Direct | TextureKind::DirectInterpolated
+    );
     let is_dual_access = matches!(access, TextureKind::DirectInterpolated);
 
     let views = create_texture_views(
         &logical_device.device,
         image,
         format_to_vk(format),
-        (MIP_LEVELS, is_storage_image),
+        (extent.mip_levels, is_storage_image),
         "texture",
     )?;
 
     let handle = textures.write_unpoisoned().alloc_handle();
 
-    let slots = register_bindless(logical_device, handle, &views, (is_storage_image, is_dual_access));
+    let slots = register_bindless(
+        logical_device,
+        handle,
+        &views,
+        (is_storage_image, is_dual_access),
+    );
 
     let initial_layout = if is_storage_image {
         transition_image_layout(
@@ -265,13 +280,13 @@ pub(super) fn create(
         handle,
         TextureState {
             device_handle,
-            width,
-            height,
+            width: extent.width,
+            height: extent.height,
             format,
             image,
             memory,
             views,
-            mip_levels: MIP_LEVELS,
+            mip_levels: extent.mip_levels,
             staging_buffer: None,
             staging_memory: None,
             storage_indices: slots.storage,
@@ -283,7 +298,13 @@ pub(super) fn create(
         },
     );
 
-    tracing::debug!("Created texture {}x{} (handle={})", width, height, handle);
+    tracing::debug!(
+        "Created texture {}x{} mips={} (handle={})",
+        extent.width,
+        extent.height,
+        extent.mip_levels,
+        handle
+    );
     Ok(handle)
 }
 
@@ -302,7 +323,8 @@ fn create_staging_with_data(
             .usage(vk::BufferUsageFlags::TRANSFER_SRC),
         qf.as_ref(),
     );
-    let buffer = unsafe { ld.device.create_buffer(&info, None) }.context("Failed to create staging buffer")?;
+    let buffer = unsafe { ld.device.create_buffer(&info, None) }
+        .context("Failed to create staging buffer")?;
     let reqs = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = find_memory_type(
         instance,
@@ -314,15 +336,17 @@ fn create_staging_with_data(
     let alloc_info = vk::MemoryAllocateInfo::default()
         .allocation_size(reqs.size)
         .memory_type_index(memory_type);
-    let memory =
-        unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("Failed to allocate staging memory")?;
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("Failed to bind staging memory")?;
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+        .context("Failed to allocate staging memory")?;
+    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
+        .context("Failed to bind staging memory")?;
     unsafe {
         let ptr = ld
             .map_memory2(memory, 0, size)
             .context("Failed to map staging memory")?;
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
-        ld.unmap_memory2(memory).context("Failed to unmap staging memory")?;
+        ld.unmap_memory2(memory)
+            .context("Failed to unmap staging memory")?;
     }
     Ok((buffer, memory))
 }
@@ -345,7 +369,8 @@ fn record_image_barrier(
         .new_layout(new_layout)
         .image(image)
         .subresource_range(TextureState::full_range());
-    let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+    let dep_info =
+        vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
     unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
 }
 
@@ -356,8 +381,14 @@ fn pre_transfer_sync(old_layout: vk::ImageLayout) -> (vk::PipelineStageFlags2, v
             vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_READ,
         ),
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
-        _ => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        ),
+        _ => (
+            vk::PipelineStageFlags2::TOP_OF_PIPE,
+            vk::AccessFlags2::empty(),
+        ),
     }
 }
 
@@ -370,14 +401,18 @@ fn record_region_upload(
     (old_layout, settled_layout): (vk::ImageLayout, vk::ImageLayout),
     region: &TextureRegion,
 ) {
-    let shader_stages = vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
+    let shader_stages =
+        vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
     record_image_barrier(
         ld,
         cmd,
         image,
         (old_layout, vk::ImageLayout::TRANSFER_DST_OPTIMAL),
         pre_transfer_sync(old_layout),
-        (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
+        (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        ),
     );
     let copy = vk::BufferImageCopy::default()
         .buffer_offset(0)
@@ -400,43 +435,57 @@ fn record_region_upload(
             depth: 1,
         });
     unsafe {
-        ld.device
-            .cmd_copy_buffer_to_image(cmd, staging, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[copy]);
+        ld.device.cmd_copy_buffer_to_image(
+            cmd,
+            staging,
+            image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[copy],
+        );
     }
     record_image_barrier(
         ld,
         cmd,
         image,
         (vk::ImageLayout::TRANSFER_DST_OPTIMAL, settled_layout),
-        (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
+        (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        ),
         (shader_stages, vk::AccessFlags2::SHADER_READ),
     );
 }
 
-/// Write data to a subregion of a texture.
-#[expect(clippy::too_many_arguments)]
+/// Write data to a subregion of one mip level of a texture.
 pub(super) fn write_region(
     instance: &ash::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     texture_handle: TextureHandle,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+    region: TextureRegion,
     data: &[u8],
 ) -> Result<()> {
     let (device_handle, image, old_layout, settled_layout) = {
         let guard = textures.read_unpoisoned();
-        let texture = guard.entries.get(&texture_handle).context("Invalid texture handle")?;
-        if x + width > texture.width || y + height > texture.height {
+        let texture = guard
+            .entries
+            .get(&texture_handle)
+            .context("Invalid texture handle")?;
+        let (mip_width, mip_height) = texture
+            .mip_extent(region.mip_level)
+            .context("write_region: mip_level out of range")?;
+        if region.x + region.width > mip_width || region.y + region.height > mip_height {
             anyhow::bail!(
-                "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {}x{} texture",
-                texture.width,
-                texture.height
+                "Region out of bounds: {}x{} at ({},{}) exceeds {mip_width}x{mip_height} mip {}",
+                region.width,
+                region.height,
+                region.x,
+                region.y,
+                region.mip_level
             );
         }
-        let expected_size = (width * height * texture.format.bytes_per_pixel()) as usize;
+        let expected_size =
+            (region.width * region.height * texture.format.bytes_per_pixel()) as usize;
         if data.len() != expected_size {
             anyhow::bail!(
                 "Data size mismatch: expected {} bytes, got {}",
@@ -454,11 +503,13 @@ pub(super) fn write_region(
         target
     };
 
-    let ld = devices.get(&device_handle).context("Invalid device handle")?;
+    let ld = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let (staging_buffer, staging_memory) = create_staging_with_data(instance, ld, data)?;
     let cmd_buffer = ld.acquire_device_cmd_buffer()?;
-    let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-    let region = TextureRegion::base_level(x, y, width, height);
+    let begin_info =
+        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
 
     unsafe {
         ld.device
@@ -481,7 +532,8 @@ pub(super) fn write_region(
         let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_buffers);
         ld.synchronized_queue_submit(&[submit_info], vk::Fence::null())
             .context("Failed to submit command buffer")?;
-        ld.synchronized_queue_wait_idle().context("Failed to wait for queue")?;
+        ld.synchronized_queue_wait_idle()
+            .context("Failed to wait for queue")?;
         ld.recycle_device_cmd_buffer(cmd_buffer);
         ld.device.destroy_buffer(staging_buffer, None);
         ld.device.free_memory(staging_memory, None);
@@ -492,11 +544,12 @@ pub(super) fn write_region(
     }
 
     tracing::debug!(
-        "Wrote {}x{} region at ({},{}) to texture ({} bytes)",
-        width,
-        height,
-        x,
-        y,
+        "Wrote {}x{} region at ({},{}) mip {} to texture ({} bytes)",
+        region.width,
+        region.height,
+        region.x,
+        region.y,
+        region.mip_level,
         data.len()
     );
     Ok(())
@@ -530,14 +583,18 @@ pub(super) fn record_copy_texture_to_readback(
                 vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_READ,
             ),
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL => {
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE)
-            }
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_WRITE,
+            ),
             vk::ImageLayout::GENERAL => (
                 vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
             ),
-            _ => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
+            _ => (
+                vk::PipelineStageFlags2::TOP_OF_PIPE,
+                vk::AccessFlags2::empty(),
+            ),
         };
         let barrier = vk::ImageMemoryBarrier2::default()
             .src_stage_mask(src_stage)
@@ -548,7 +605,8 @@ pub(super) fn record_copy_texture_to_readback(
             .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
             .image(image)
             .subresource_range(TextureState::full_range());
-        let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+        let dep_info =
+            vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
         logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
         let region = vk::BufferImageCopy::default()
@@ -584,8 +642,11 @@ pub(super) fn record_copy_texture_to_readback(
             .new_layout(old_layout)
             .image(image)
             .subresource_range(TextureState::full_range());
-        let restore_dep = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&restore_barrier));
-        logical_device.device.cmd_pipeline_barrier2(cmd, &restore_dep);
+        let restore_dep = vk::DependencyInfo::default()
+            .image_memory_barriers(std::slice::from_ref(&restore_barrier));
+        logical_device
+            .device
+            .cmd_pipeline_barrier2(cmd, &restore_dep);
     }
 
     if let Some(tex) = textures.read_unpoisoned().entries.get(&src) {
@@ -649,7 +710,8 @@ pub(super) fn transition_image_layout(
 ) -> Result<()> {
     let cmd = logical_device.acquire_device_cmd_buffer()?;
 
-    let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info =
+        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
 
     unsafe {
         logical_device
@@ -658,14 +720,18 @@ pub(super) fn transition_image_layout(
             .context("Failed to begin command buffer")?;
 
         let (src_stage, src_access) = match old_layout {
-            vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
+            vk::ImageLayout::UNDEFINED => (
+                vk::PipelineStageFlags2::TOP_OF_PIPE,
+                vk::AccessFlags2::empty(),
+            ),
             vk::ImageLayout::GENERAL => (
                 vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
             ),
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => {
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_READ)
-            }
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_READ,
+            ),
             _ => (
                 vk::PipelineStageFlags2::ALL_COMMANDS,
                 vk::AccessFlags2::MEMORY_WRITE | vk::AccessFlags2::MEMORY_READ,
@@ -677,9 +743,10 @@ pub(super) fn transition_image_layout(
                 vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
             ),
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => {
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_READ)
-            }
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_READ,
+            ),
             _ => (
                 vk::PipelineStageFlags2::ALL_COMMANDS,
                 vk::AccessFlags2::MEMORY_WRITE | vk::AccessFlags2::MEMORY_READ,
@@ -696,7 +763,8 @@ pub(super) fn transition_image_layout(
             .image(image)
             .subresource_range(TextureState::full_range());
 
-        let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+        let dep_info =
+            vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
         logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
         logical_device
@@ -760,7 +828,11 @@ pub(super) fn allocate_compute_texture_staging(
         let extent = texture
             .mip_extent(mip_level)
             .context("allocate_compute_texture_staging: mip_level out of range")?;
-        let found = (extent, texture.format.bytes_per_pixel(), texture.device_handle);
+        let found = (
+            extent,
+            texture.format.bytes_per_pixel(),
+            texture.device_handle,
+        );
         drop(guard);
         found
     };
@@ -779,7 +851,9 @@ pub(super) fn allocate_compute_texture_staging(
         );
     }
 
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let buffer_size = data.len() as u64;
     let entry = pool
@@ -855,18 +929,27 @@ pub(super) fn record_compute_texture_upload(
         anyhow::bail!("record_compute_texture_upload: scratch region out of bounds");
     }
 
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let (src_stage, src_access) = match old_layout {
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => {
-            (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_READ)
-        }
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_READ,
+        ),
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        ),
         vk::ImageLayout::GENERAL => (
             vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
         ),
-        _ => (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::empty()),
+        _ => (
+            vk::PipelineStageFlags2::TOP_OF_PIPE,
+            vk::AccessFlags2::empty(),
+        ),
     };
 
     let barrier_to_dst = vk::ImageMemoryBarrier2::default()
@@ -879,7 +962,8 @@ pub(super) fn record_compute_texture_upload(
         .image(image)
         .subresource_range(TextureState::full_range());
 
-    let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier_to_dst));
+    let dep_info =
+        vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier_to_dst));
     unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info) };
 
     let region = vk::BufferImageCopy::default()
@@ -923,10 +1007,15 @@ pub(super) fn record_compute_texture_upload(
         .image(image)
         .subresource_range(TextureState::full_range());
 
-    let dep_info2 = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier_to_shader));
+    let dep_info2 = vk::DependencyInfo::default()
+        .image_memory_barriers(std::slice::from_ref(&barrier_to_shader));
     unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2) };
 
-    if let Some(tex) = textures.read_unpoisoned().entries.get(&scratch.texture_handle) {
+    if let Some(tex) = textures
+        .read_unpoisoned()
+        .entries
+        .get(&scratch.texture_handle)
+    {
         tex.set_image_layout(settled_layout);
     }
 
@@ -948,7 +1037,10 @@ pub(super) fn bindless_index(
 }
 
 /// Return the sampled-texture (SRV) slot covering all mip levels, if the texture has one.
-pub(super) fn bindless_sampled_index(textures: &SharedTextureTable, texture_handle: TextureHandle) -> Option<u32> {
+pub(super) fn bindless_sampled_index(
+    textures: &SharedTextureTable,
+    texture_handle: TextureHandle,
+) -> Option<u32> {
     textures
         .read_unpoisoned()
         .entries

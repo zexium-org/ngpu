@@ -57,9 +57,13 @@ impl GpuTimingAccumulator {
         if !(start_s.is_finite() && end_s.is_finite() && start_s > 0.0 && end_s > start_s) {
             return;
         }
-        let base_s = *st.base_time_s.get_or_insert_with(|| (start_s - 3600.0).max(0.0));
-        let rel_start_ns = crate::checked::sat_u64_from_f64(((start_s - base_s).max(0.0) * 1e9).round());
-        let rel_end_ns = crate::checked::sat_u64_from_f64(((end_s - base_s).max(0.0) * 1e9).round());
+        let base_s = *st
+            .base_time_s
+            .get_or_insert_with(|| (start_s - 3600.0).max(0.0));
+        let rel_start_ns =
+            crate::checked::sat_u64_from_f64(((start_s - base_s).max(0.0) * 1e9).round());
+        let rel_end_ns =
+            crate::checked::sat_u64_from_f64(((end_s - base_s).max(0.0) * 1e9).round());
         if rel_end_ns <= rel_start_ns {
             return;
         }
@@ -159,7 +163,9 @@ impl Context {
             let backend = device.inner.backend.lock_unpoisoned();
             let deletion_flush = backend
                 .clone_context_deletion_flush(handle)
-                .ok_or_else(|| NgpuError::Backend(anyhow::anyhow!("missing context deletion flush")))?;
+                .ok_or_else(|| {
+                    NgpuError::Backend(anyhow::anyhow!("missing context deletion flush"))
+                })?;
             let reclamation_scope = backend.clone_context_reclamation_scope(handle);
             drop(backend);
             (deletion_flush, reclamation_scope)
@@ -208,11 +214,12 @@ impl Context {
         self.inner.handle
     }
 
-    pub(crate) fn submit_session(&self) -> Result<&dyn crate::backend::ContextSubmitSession, NgpuError> {
-        self.inner
-            .submit_session
-            .as_deref()
-            .ok_or_else(|| NgpuError::Backend(anyhow::anyhow!("context submit session already released")))
+    pub(crate) fn submit_session(
+        &self,
+    ) -> Result<&dyn crate::backend::ContextSubmitSession, NgpuError> {
+        self.inner.submit_session.as_deref().ok_or_else(|| {
+            NgpuError::Backend(anyhow::anyhow!("context submit session already released"))
+        })
     }
 
     pub(crate) fn classify(&self, e: anyhow::Error) -> NgpuError {
@@ -242,7 +249,11 @@ impl Context {
         self.wait_until_context(self.inner.handle, value)
     }
 
-    fn wait_until_context(&self, ctx: ContextHandle, value: TimelineValue) -> Result<(), NgpuError> {
+    fn wait_until_context(
+        &self,
+        ctx: ContextHandle,
+        value: TimelineValue,
+    ) -> Result<(), NgpuError> {
         let _tz = crate::tracy_zone!("context.wait_until");
         let progress = self.gpu_progress();
         let already_complete = if ctx == self.inner.handle {
@@ -308,7 +319,9 @@ impl Context {
     }
 
     pub(crate) fn advance_high_water_timeline(&self, tv: TimelineValue) {
-        self.inner.high_water_timeline.fetch_max(tv, Ordering::Relaxed);
+        self.inner
+            .high_water_timeline
+            .fetch_max(tv, Ordering::Relaxed);
     }
 
     /// Drain pending backend signals (GPU completion, swapchain, oversubscribed).
@@ -339,7 +352,9 @@ impl Context {
         let _tz = crate::tracy_zone!("context.poll_signals_and_service");
         let queued = self.poll_signals_queued();
         let latest_boundary = queued.iter().fold(None, |latest, signal| match signal {
-            crate::signal::QueuedSignal::BoundaryCrossed { epoch } => Some(latest.unwrap_or(0).max(*epoch)),
+            crate::signal::QueuedSignal::BoundaryCrossed { epoch } => {
+                Some(latest.unwrap_or(0).max(*epoch))
+            }
             crate::signal::QueuedSignal::Client(_) => latest,
         });
         if let Some(epoch) = latest_boundary {

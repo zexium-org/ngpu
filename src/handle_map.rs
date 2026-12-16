@@ -23,10 +23,12 @@ pub trait HandleMapExt<K, V> {
 
 impl<K: Eq + Hash + Debug, V, S: BuildHasher> HandleMapExt<K, V> for HashMap<K, V, S> {
     fn require(&self, key: &K) -> Result<&V> {
-        self.get(key).ok_or_else(|| anyhow!("unregistered handle: {key:?}"))
+        self.get(key)
+            .ok_or_else(|| anyhow!("unregistered handle: {key:?}"))
     }
 
     fn require_mut(&mut self, key: &K) -> Result<&mut V> {
-        self.get_mut(key).ok_or_else(|| anyhow!("unregistered handle: {key:?}"))
+        self.get_mut(key)
+            .ok_or_else(|| anyhow!("unregistered handle: {key:?}"))
     }
 }

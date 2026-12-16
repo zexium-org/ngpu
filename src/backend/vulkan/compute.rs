@@ -4,8 +4,8 @@ use super::super::shared;
 use super::staging;
 use super::submit_session::{VulkanSubmitScope, VulkanSubmitView};
 use super::types::{
-    BufferState, ComputePipelineState, LogicalDevice, PushLayout, SharedBufferTable, SharedComputePipelineTable,
-    SharedPipelineTable, SlotKey, TimelineWaitTarget,
+    BufferState, ComputePipelineState, LogicalDevice, PushLayout, SharedBufferTable,
+    SharedComputePipelineTable, SharedPipelineTable, SlotKey, TimelineWaitTarget,
 };
 use super::{BufferHandle, ComputePipelineHandle, DeviceHandle};
 use recorder::{GpuCommandRecorder, RecordedCommands};
@@ -17,7 +17,9 @@ use crate::backend::submission_worker::allocate_timeline_value;
 use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::backend::{GpuCommand, GraphCommand, RenderCommand, SubmitSync};
 use crate::barrier::{Access, Stage, Usage};
-use crate::checked::{CheckedAt, CheckedSpan, f64_from_u64, read_u32_ne, sat_u32, sat_u64_from_f64};
+use crate::checked::{
+    CheckedAt, CheckedSpan, f64_from_u64, read_u32_ne, sat_u32, sat_u64_from_f64,
+};
 use crate::gpu_profiler::{self, DispatchGpuNs};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
@@ -52,12 +54,14 @@ fn buffer_stride_for_bindless_index(
         }
         match cat {
             crate::types::ResourceCategory::Scattered
-                if b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) =>
+                if b.state.contains(super::types::BufferStateFlags::STORAGE)
+                    && b.bindless_index == Some(index) =>
             {
                 return b.element_stride;
             }
             crate::types::ResourceCategory::Broadcast
-                if !b.state.contains(super::types::BufferStateFlags::STORAGE) && b.bindless_index == Some(index) =>
+                if !b.state.contains(super::types::BufferStateFlags::STORAGE)
+                    && b.bindless_index == Some(index) =>
             {
                 return b.element_stride;
             }
@@ -67,7 +71,10 @@ fn buffer_stride_for_bindless_index(
     None
 }
 
-fn collect_slots_from_raw_bind(indices: &[u32], categories: &[Option<crate::types::ResourceCategory>]) -> Vec<SlotKey> {
+fn collect_slots_from_raw_bind(
+    indices: &[u32],
+    categories: &[Option<crate::types::ResourceCategory>],
+) -> Vec<SlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
         if let Some(Some(cat)) = categories.get(i) {
@@ -101,12 +108,18 @@ fn collect_slot_keys_from_gpu_commands(
             GpuCommand::BindResourcesRaw { indices, .. } => {
                 if let Some(h) = current_pipeline {
                     if let Some(p) = compute_read.entries.get(&h) {
-                        slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                        slots.extend(collect_slots_from_raw_bind(
+                            indices,
+                            &p.push_constant_categories,
+                        ));
                     }
                 } else if let Some(h) = current_rt
                     && let Some(p) = rt_read.entries.get(&h)
                 {
-                    slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                    slots.extend(collect_slots_from_raw_bind(
+                        indices,
+                        &p.push_constant_categories,
+                    ));
                 }
             }
             _ => {}
@@ -145,27 +158,38 @@ fn collect_slot_keys_from_graph_commands(
                 GpuCommand::BindResourcesRaw { indices, .. } => {
                     if let Some(h) = current_compute_pipeline {
                         if let Some(p) = compute_read.entries.get(&h) {
-                            slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                            slots.extend(collect_slots_from_raw_bind(
+                                indices,
+                                &p.push_constant_categories,
+                            ));
                         }
                     } else if let Some(h) = current_rt_pipeline
                         && let Some(p) = rt_read.entries.get(&h)
                     {
-                        slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                        slots.extend(collect_slots_from_raw_bind(
+                            indices,
+                            &p.push_constant_categories,
+                        ));
                     }
                 }
                 _ => {}
             },
             GraphCommand::Render {
-                commands: render_cmds, ..
+                commands: render_cmds,
+                ..
             } => {
                 for rc in render_cmds {
                     match rc {
                         RenderCommand::SetPipeline(p) | RenderCommand::SetMeshPipeline(p) => {
                             current_render_pipeline = Some(*p);
                         }
-                        RenderCommand::BindResources { buffers: buf_handles } => {
+                        RenderCommand::BindResources {
+                            buffers: buf_handles,
+                        } => {
                             for h in buf_handles {
-                                if let Some(idx) = buffers_read.entries.get(h).and_then(|b| b.bindless_index) {
+                                if let Some(idx) =
+                                    buffers_read.entries.get(h).and_then(|b| b.bindless_index)
+                                {
                                     slots.push(SlotKey::StorageBuffer(idx));
                                 }
                             }
@@ -174,7 +198,10 @@ fn collect_slot_keys_from_graph_commands(
                             if let Some(h) = current_render_pipeline
                                 && let Some(p) = pipelines_read.entries.get(&h)
                             {
-                                slots.extend(collect_slots_from_raw_bind(indices, &p.push_constant_categories));
+                                slots.extend(collect_slots_from_raw_bind(
+                                    indices,
+                                    &p.push_constant_categories,
+                                ));
                             }
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
@@ -204,14 +231,19 @@ fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> vk::PipelineStage
                 | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
         }
         Stage::Transfer => {
-            vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+            vk::PipelineStageFlags2::TRANSFER
+                | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
         }
         Stage::Render if on_graphics_queue => vk::PipelineStageFlags2::ALL_GRAPHICS,
         Stage::Render => vk::PipelineStageFlags2::COMPUTE_SHADER,
     }
 }
 
-fn record_legacy_acquire_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_graphics_queue: bool) {
+fn record_legacy_acquire_barrier(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    on_graphics_queue: bool,
+) {
     let dst_graphics = if on_graphics_queue {
         vk::PipelineStageFlags2::VERTEX_SHADER
             | vk::PipelineStageFlags2::FRAGMENT_SHADER
@@ -225,7 +257,9 @@ fn record_legacy_acquire_barrier(device: &ash::Device, cmd: vk::CommandBuffer, o
             | vk::AccessFlags2::INDIRECT_COMMAND_READ
             | vk::AccessFlags2::VERTEX_ATTRIBUTE_READ
     } else {
-        vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::INDIRECT_COMMAND_READ
+        vk::AccessFlags2::SHADER_READ
+            | vk::AccessFlags2::TRANSFER_READ
+            | vk::AccessFlags2::INDIRECT_COMMAND_READ
     };
     let acquire = vk::MemoryBarrier2::default()
         .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
@@ -243,7 +277,11 @@ fn record_legacy_acquire_barrier(device: &ash::Device, cmd: vk::CommandBuffer, o
     }
 }
 
-fn record_legacy_release_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_graphics_queue: bool) {
+fn record_legacy_release_barrier(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    on_graphics_queue: bool,
+) {
     let dst_graphics = if on_graphics_queue {
         vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
     } else {
@@ -294,9 +332,14 @@ fn usage_to_vk_access(usage: Usage, for_buffer: bool, on_graphics_queue: bool) -
         Stage::Transfer if writes => {
             vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR
         }
-        Stage::Transfer => vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR,
+        Stage::Transfer => {
+            vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
+        }
         Stage::Render if for_buffer || !on_graphics_queue => shader,
-        Stage::Render => vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+        Stage::Render => {
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+        }
     }
 }
 
@@ -320,7 +363,11 @@ fn record_resource_barriers(
                 buffer_barriers.extend(buffers.entries.get(&handle).map(|state| {
                     vk::BufferMemoryBarrier2::default()
                         .src_stage_mask(src_stage)
-                        .src_access_mask(usage_to_vk_access(barrier.before, true, on_graphics_queue))
+                        .src_access_mask(usage_to_vk_access(
+                            barrier.before,
+                            true,
+                            on_graphics_queue,
+                        ))
                         .dst_stage_mask(dst_stage)
                         .dst_access_mask(usage_to_vk_access(barrier.after, true, on_graphics_queue))
                         .buffer(state.buffer)
@@ -334,9 +381,17 @@ fn record_resource_barriers(
                     state.set_image_layout(vk::ImageLayout::GENERAL);
                     vk::ImageMemoryBarrier2::default()
                         .src_stage_mask(src_stage)
-                        .src_access_mask(usage_to_vk_access(barrier.before, false, on_graphics_queue))
+                        .src_access_mask(usage_to_vk_access(
+                            barrier.before,
+                            false,
+                            on_graphics_queue,
+                        ))
                         .dst_stage_mask(dst_stage)
-                        .dst_access_mask(usage_to_vk_access(barrier.after, false, on_graphics_queue))
+                        .dst_access_mask(usage_to_vk_access(
+                            barrier.after,
+                            false,
+                            on_graphics_queue,
+                        ))
                         .old_layout(old_layout)
                         .new_layout(vk::ImageLayout::GENERAL)
                         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -356,7 +411,10 @@ fn record_resource_barriers(
 }
 
 /// Acquire a command buffer: recycle from the free-list or allocate a fresh one.
-fn acquire_cmd_buffer(ld: &LogicalDevice, sc: &mut super::types::SubmissionContext) -> Result<vk::CommandBuffer> {
+fn acquire_cmd_buffer(
+    ld: &LogicalDevice,
+    sc: &mut super::types::SubmissionContext,
+) -> Result<vk::CommandBuffer> {
     if let Some(cb) = sc.free_cmd_buffers.pop() {
         return Ok(cb);
     }
@@ -364,17 +422,21 @@ fn acquire_cmd_buffer(ld: &LogicalDevice, sc: &mut super::types::SubmissionConte
         .command_pool(sc.command_pool)
         .level(vk::CommandBufferLevel::PRIMARY)
         .command_buffer_count(1);
-    let cbs =
-        unsafe { ld.device.allocate_command_buffers(&alloc_info) }.context("Failed to allocate command buffer")?;
+    let cbs = unsafe { ld.device.allocate_command_buffers(&alloc_info) }
+        .context("Failed to allocate command buffer")?;
     Ok(*cbs.at(0)?)
 }
 
-fn context_queue_target(scope: &VulkanSubmitScope<'_>) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
+fn context_queue_target(
+    scope: &VulkanSubmitScope<'_>,
+) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
     let sc = scope.sc.lock_unpoisoned();
     (sc.queue, std::sync::Arc::clone(&sc.queue_lock))
 }
 
-fn device_graphics_queue_target(ld: &LogicalDevice) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
+fn device_graphics_queue_target(
+    ld: &LogicalDevice,
+) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
     (ld.queue, std::sync::Arc::clone(&ld.queue_lock))
 }
 
@@ -422,7 +484,12 @@ fn build_submit_signal_infos(
     Ok(infos)
 }
 
-fn register_submit_timeline(ld: &LogicalDevice, value: u64, route_device: bool, ctx: super::ContextHandle) {
+fn register_submit_timeline(
+    ld: &LogicalDevice,
+    value: u64,
+    route_device: bool,
+    ctx: super::ContextHandle,
+) {
     let target = if route_device {
         TimelineWaitTarget::DeviceOwner
     } else {
@@ -440,13 +507,19 @@ pub(super) struct VulkanGpuProfilePool {
     valid_bits: u32,
 }
 
-fn push_profile_slots(labels: &mut Vec<Option<std::sync::Arc<str>>>, label: Option<&std::sync::Arc<str>>, n: u32) {
+fn push_profile_slots(
+    labels: &mut Vec<Option<std::sync::Arc<str>>>,
+    label: Option<&std::sync::Arc<str>>,
+    n: u32,
+) {
     for _ in 0..n {
         labels.push(label.cloned());
     }
 }
 
-fn collect_dispatch_labels_compute(commands: &[GpuCommand]) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
+fn collect_dispatch_labels_compute(
+    commands: &[GpuCommand],
+) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
     let mut labels = Vec::new();
     for c in commands {
         match c {
@@ -463,7 +536,9 @@ fn collect_dispatch_labels_compute(commands: &[GpuCommand]) -> (usize, Vec<Optio
     (n, labels)
 }
 
-fn collect_dispatch_labels_graph(commands: &[GraphCommand]) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
+fn collect_dispatch_labels_graph(
+    commands: &[GraphCommand],
+) -> (usize, Vec<Option<std::sync::Arc<str>>>) {
     let mut labels = Vec::new();
     for gc in commands {
         if let GraphCommand::Compute(cmd) = gc {
@@ -489,7 +564,10 @@ unsafe fn create_vulkan_gpu_profile_pool(
     dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
 ) -> Result<Option<VulkanGpuProfilePool>> {
     unsafe {
-        if defer_present || !gpu_profiler::gpu_profile_enabled() || !ld.vk_timestamp_compute_and_graphics {
+        if defer_present
+            || !gpu_profiler::gpu_profile_enabled()
+            || !ld.vk_timestamp_compute_and_graphics
+        {
             return Ok(None);
         }
         debug_assert_eq!(dispatch_labels.len(), dispatch_count);
@@ -539,7 +617,12 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             return Err(anyhow::anyhow!("get_query_pool_results: {e:?}"));
         }
 
-        let cb_ns = vulkan_decode_duration_ns(*raw.at(0)?, *raw.at(1)?, profile.valid_bits, profile.period_ns);
+        let cb_ns = vulkan_decode_duration_ns(
+            *raw.at(0)?,
+            *raw.at(1)?,
+            profile.valid_bits,
+            profile.period_ns,
+        );
         gpu_profiler::log_cb_timing("vulkan", signal_value, f64_from_u64(cb_ns) / 1_000_000.0);
 
         let n = profile.dispatch_labels.len();
@@ -547,8 +630,12 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             let mut dispatches = Vec::with_capacity(n);
             for i in 0..n {
                 let si = 2 + 2 * i;
-                let ns =
-                    vulkan_decode_duration_ns(*raw.at(si)?, *raw.at(si + 1)?, profile.valid_bits, profile.period_ns);
+                let ns = vulkan_decode_duration_ns(
+                    *raw.at(si)?,
+                    *raw.at(si + 1)?,
+                    profile.valid_bits,
+                    profile.period_ns,
+                );
                 let label = profile
                     .dispatch_labels
                     .at(i)?
@@ -580,12 +667,25 @@ fn enqueue_vulkan_compute_with_housekeeping(
     gpu_profile: Option<super::pending_submit::VulkanGpuProfileWork>,
 ) -> Result<()> {
     let view = &scope.view;
-    let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
+    let ld = view
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let completed = scope.completed_timeline_value();
-    super::pending_submit::vulkan_drain_context_deletion_up_to(ld, view.contexts, device_handle, &scope.sc, completed);
+    super::pending_submit::vulkan_drain_context_deletion_up_to(
+        ld,
+        view.contexts,
+        device_handle,
+        &scope.sc,
+        completed,
+    );
     {
         let mut sc_guard = scope.sc.lock_unpoisoned();
-        super::pending_submit::vulkan_drain_pending_gpu_profiles_up_to(ld, &mut sc_guard, completed);
+        super::pending_submit::vulkan_drain_pending_gpu_profiles_up_to(
+            ld,
+            &mut sc_guard,
+            completed,
+        );
     }
     super::pending_submit::enqueue_vulkan_submit(
         ld,
@@ -631,7 +731,8 @@ fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
         pool.iter()
             .filter_map(|(token, (device_handle, fence, _))| {
                 let logical_device = view.devices.get(device_handle)?;
-                let signaled = unsafe { logical_device.device.get_fence_status(*fence) }.unwrap_or(false);
+                let signaled =
+                    unsafe { logical_device.device.get_fence_status(*fence) }.unwrap_or(false);
                 if signaled { Some(*token) } else { None }
             })
             .collect()
@@ -660,7 +761,9 @@ pub(super) fn create(
     cs_module: vk::ShaderModule,
     shader_debug_name: String,
 ) -> Result<ComputePipelineHandle> {
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let pipeline_layout = logical_device
         .bindless_pipeline_layout
@@ -682,11 +785,14 @@ pub(super) fn create(
         .layout(pipeline_layout)
         .push_next(&mut robustness);
 
-    let _st = crate::shader_timing::scope("vk.create_compute_pipelines", shader_debug_name.as_str());
+    let _st =
+        crate::shader_timing::scope("vk.create_compute_pipelines", shader_debug_name.as_str());
     let pipelines = unsafe {
-        logical_device
-            .device
-            .create_compute_pipelines(logical_device.pipeline_cache, &[pipeline_info], None)
+        logical_device.device.create_compute_pipelines(
+            logical_device.pipeline_cache,
+            &[pipeline_info],
+            None,
+        )
     }
     .map_err(|(_, e)| anyhow::anyhow!("Failed to create compute pipeline: {e:?}"))?;
 
@@ -716,14 +822,21 @@ pub(super) fn destroy(
     compute_pipelines: &SharedComputePipelineTable,
     pipeline_handle: ComputePipelineHandle,
 ) {
-    if let Some(pipeline) = compute_pipelines.write_unpoisoned().entries.remove(&pipeline_handle)
+    if let Some(pipeline) = compute_pipelines
+        .write_unpoisoned()
+        .entries
+        .remove(&pipeline_handle)
         && let Some(logical_device) = devices.get(&pipeline.device_handle)
     {
         unsafe {
             let _ = logical_device.synchronized_device_wait_idle();
-            logical_device.device.destroy_pipeline(pipeline.pipeline, None);
+            logical_device
+                .device
+                .destroy_pipeline(pipeline.pipeline, None);
             if pipeline.owns_layout {
-                logical_device.device.destroy_pipeline_layout(pipeline.layout, None);
+                logical_device
+                    .device
+                    .destroy_pipeline_layout(pipeline.layout, None);
             }
         }
     }
@@ -745,7 +858,9 @@ pub(super) fn submit_with_scope(
     if commands.is_empty() {
         return submit_empty_compute(scope, ctx, sync);
     }
-    let has_write_buffer = commands.iter().any(|c| matches!(c, GpuCommand::WriteBuffer { .. }));
+    let has_write_buffer = commands
+        .iter()
+        .any(|c| matches!(c, GpuCommand::WriteBuffer { .. }));
     let has_write_texture = commands.iter().any(|c| {
         matches!(
             c,
@@ -776,13 +891,22 @@ pub(super) fn submit_with_scope(
     };
     let cmd = begin_command_buffer(scope, false)?;
 
-    let mut recorder = GpuCommandRecorder::for_compute(scope, cmd, vk_gpu_profile.as_ref(), &uploads)?;
+    let mut recorder =
+        GpuCommandRecorder::for_compute(scope, cmd, vk_gpu_profile.as_ref(), &uploads)?;
     recorder.begin(sync);
     for command in &commands {
         recorder.record_gpu_command(command)?;
     }
     let finished = recorder.finish()?;
-    enqueue_compute_submission(scope, ctx, sync, &commands, finished, uploads, vk_gpu_profile)
+    enqueue_compute_submission(
+        scope,
+        ctx,
+        sync,
+        &commands,
+        finished,
+        uploads,
+        vk_gpu_profile,
+    )
 }
 
 fn submit_empty_compute(
@@ -792,7 +916,10 @@ fn submit_empty_compute(
 ) -> Result<TimelineValue> {
     let view = &scope.view;
     let device_handle = scope.device_handle;
-    let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
+    let ld = view
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let signal_value = allocate_timeline_value(&ld.timeline_next);
     register_submit_timeline(ld, signal_value, false, ctx);
     let (queue, queue_lock) = context_queue_target(scope);
@@ -818,16 +945,25 @@ fn submit_empty_compute(
 
 /// Allocates and begins a one-time-submit command buffer on the context queue pool, or on the
 /// device graphics queue pool when `on_graphics_queue` is set.
-fn begin_command_buffer(scope: &VulkanSubmitScope<'_>, on_graphics_queue: bool) -> Result<vk::CommandBuffer> {
+fn begin_command_buffer(
+    scope: &VulkanSubmitScope<'_>,
+    on_graphics_queue: bool,
+) -> Result<vk::CommandBuffer> {
     let view = &scope.view;
     let device_handle = scope.device_handle;
-    let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
-    let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let ld = view
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+    let begin_info =
+        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
     if on_graphics_queue {
         let cb = ld.acquire_device_cmd_buffer()?;
         if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
             ld.recycle_device_cmd_buffer(cb);
-            return Err(anyhow::anyhow!("Failed to begin device command buffer: {e:?}"));
+            return Err(anyhow::anyhow!(
+                "Failed to begin device command buffer: {e:?}"
+            ));
         }
         Ok(cb)
     } else {
@@ -843,7 +979,10 @@ fn begin_command_buffer(scope: &VulkanSubmitScope<'_>, on_graphics_queue: bool) 
 }
 
 /// Stages every upload of a graph submission, buffer and texture per command in order.
-fn stage_graph_uploads(scope: &VulkanSubmitScope<'_>, commands: &[GraphCommand]) -> Result<StagedUploads> {
+fn stage_graph_uploads(
+    scope: &VulkanSubmitScope<'_>,
+    commands: &[GraphCommand],
+) -> Result<StagedUploads> {
     let compute_commands = || {
         commands.iter().filter_map(|c| match c {
             GraphCommand::Compute(gpu) => Some(gpu),
@@ -858,7 +997,8 @@ fn stage_graph_uploads(scope: &VulkanSubmitScope<'_>, commands: &[GraphCommand])
                 | GpuCommand::CopyBufferToTexture { .. }
         )
     });
-    let has_upload = has_write_texture || compute_commands().any(|c| matches!(c, GpuCommand::WriteBuffer { .. }));
+    let has_upload = has_write_texture
+        || compute_commands().any(|c| matches!(c, GpuCommand::WriteBuffer { .. }));
     let mut uploads = StagedUploads::default();
     if has_upload {
         let _rz = tracy_zone!("vk.submit_graph.belt_reclaim");
@@ -893,12 +1033,19 @@ fn enqueue_compute_submission(
         belt_slices,
         texture_scratch: texture_upload_scratch,
     } = uploads;
-    let ld = view.devices.get(&device_handle).context("Invalid device handle")?;
+    let ld = view
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let signal_value = allocate_timeline_value(&ld.timeline_next);
     register_submit_timeline(ld, signal_value, false, ctx);
 
-    let used_slots =
-        collect_slot_keys_from_gpu_commands(commands, view.compute_pipelines, view.rt_pipelines, view.buffers);
+    let used_slots = collect_slot_keys_from_gpu_commands(
+        commands,
+        view.compute_pipelines,
+        view.rt_pipelines,
+        view.buffers,
+    );
     ld.descriptors
         .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots);
@@ -912,7 +1059,10 @@ fn enqueue_compute_submission(
     super::accel::queue_uploads(scope, signal_value, accel_uploads);
     {
         let mut sc = scope.sc.lock_unpoisoned();
-        sc.timeline_cmd_buffers.entry(signal_value).or_default().push(cmd);
+        sc.timeline_cmd_buffers
+            .entry(signal_value)
+            .or_default()
+            .push(cmd);
     }
 
     debug_assert_eq!(
@@ -921,9 +1071,12 @@ fn enqueue_compute_submission(
         "WriteBuffer DEVICE_LOCAL count must match belt pre-pass"
     );
 
-    let texture_entries: Vec<staging::TextureStagingEntry> =
-        texture_upload_scratch.into_iter().map(|s| s.entry).collect();
-    let gpu_profile_work = vk_gpu_profile.map(|prof| super::pending_submit::VulkanGpuProfileWork { ctx, cmd, prof });
+    let texture_entries: Vec<staging::TextureStagingEntry> = texture_upload_scratch
+        .into_iter()
+        .map(|s| s.entry)
+        .collect();
+    let gpu_profile_work =
+        vk_gpu_profile.map(|prof| super::pending_submit::VulkanGpuProfileWork { ctx, cmd, prof });
 
     enqueue_vulkan_compute_with_housekeeping(
         scope,
@@ -970,7 +1123,10 @@ fn enqueue_graph_submission(
         view.buffers,
     );
 
-    let submit_device = view.devices.get(&device_handle).context("Invalid device handle")?;
+    let submit_device = view
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let (queue, queue_lock) = if route_device {
         device_graphics_queue_target(submit_device)
     } else {
@@ -1005,13 +1161,19 @@ fn enqueue_graph_submission(
                 .or_default()
                 .push(cmd);
         } else {
-            sc.timeline_cmd_buffers.entry(signal_value).or_default().push(cmd);
+            sc.timeline_cmd_buffers
+                .entry(signal_value)
+                .or_default()
+                .push(cmd);
         }
     }
 
-    let texture_entries: Vec<staging::TextureStagingEntry> =
-        texture_upload_scratch.into_iter().map(|s| s.entry).collect();
-    let gpu_profile_work = vk_gpu_profile.map(|prof| super::pending_submit::VulkanGpuProfileWork { ctx, cmd, prof });
+    let texture_entries: Vec<staging::TextureStagingEntry> = texture_upload_scratch
+        .into_iter()
+        .map(|s| s.entry)
+        .collect();
+    let gpu_profile_work =
+        vk_gpu_profile.map(|prof| super::pending_submit::VulkanGpuProfileWork { ctx, cmd, prof });
 
     enqueue_vulkan_compute_with_housekeeping(
         scope,
@@ -1076,7 +1238,9 @@ pub(super) fn submit_graph_with_scope(
 ) -> Result<TimelineValue> {
     scope.assert_ctx(ctx);
     let _tz = tracy_zone!("vk.submit_graph");
-    let route_device = commands.iter().any(|c| matches!(c, GraphCommand::Render { .. }));
+    let route_device = commands
+        .iter()
+        .any(|c| matches!(c, GraphCommand::Render { .. }));
     let uploads = stage_graph_uploads(scope, commands)?;
     let cmd = begin_command_buffer(scope, route_device)?;
 
@@ -1090,7 +1254,8 @@ pub(super) fn submit_graph_with_scope(
         create_vulkan_gpu_profile_pool(ld, false, dispatch_count, dispatch_labels)?
     };
 
-    let mut recorder = GpuCommandRecorder::for_graph(scope, cmd, route_device, vk_gpu_profile.as_ref(), &uploads)?;
+    let mut recorder =
+        GpuCommandRecorder::for_graph(scope, cmd, route_device, vk_gpu_profile.as_ref(), &uploads)?;
     recorder.begin(sync);
     for graph_cmd in commands {
         match graph_cmd {
@@ -1099,11 +1264,22 @@ pub(super) fn submit_graph_with_scope(
                 target,
                 colors,
                 commands: render_cmds,
-            } => recorder.record_render_pass(commands, (target, colors.as_slice(), render_cmds.as_slice()))?,
+            } => recorder.record_render_pass(
+                commands,
+                (target, colors.as_slice(), render_cmds.as_slice()),
+            )?,
         }
     }
     let finished = recorder.finish()?;
-    enqueue_graph_submission(scope, ctx, sync, commands, finished, uploads, vk_gpu_profile)
+    enqueue_graph_submission(
+        scope,
+        ctx,
+        sync,
+        commands,
+        finished,
+        uploads,
+        vk_gpu_profile,
+    )
 }
 
 fn reap_timeline_cmd_buffers_up_to_with_view(
@@ -1111,7 +1287,12 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
     ctx: super::ContextHandle,
     max_completed_value: u64,
 ) {
-    let (device, _ctx_pool, ctx_keys, gfx_keys): (DeviceHandle, vk::CommandPool, Vec<u64>, Vec<u64>) = {
+    let (device, _ctx_pool, ctx_keys, gfx_keys): (
+        DeviceHandle,
+        vk::CommandPool,
+        Vec<u64>,
+        Vec<u64>,
+    ) = {
         let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else {
             return;
         };

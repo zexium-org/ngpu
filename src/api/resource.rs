@@ -1,10 +1,12 @@
 //! 参照カウント式 GPU 資源。最後の参照が落ちた時点でバックエンド資源を破棄する。
 
 use super::Result;
-use crate::backend::GpuBackend;
+use crate::backend::{GpuBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
-use crate::types::{BufferFlags, BufferKind, ResourceAccess, TextureFlags, TextureFormat, TextureKind};
+use crate::types::{
+    BufferFlags, BufferKind, ResourceAccess, TextureFlags, TextureFormat, TextureKind,
+};
 use std::sync::{Arc, MutexGuard};
 
 /// バックエンドをロックする。ポイズン時は [`NgpuError`] を返す。
@@ -102,7 +104,9 @@ pub struct Buffer {
 impl Buffer {
     pub(super) fn create(runtime: &Runtime, desc: &BufferDesc<'_>) -> Result<Self> {
         if desc.size == 0 {
-            return Err(NgpuError::Validation("buffer size must be non-zero".to_owned()));
+            return Err(NgpuError::Validation(
+                "buffer size must be non-zero".to_owned(),
+            ));
         }
         tracing::trace!(label = ?desc.label, size = desc.size, "creating buffer");
         let mut backend = lock_backend(runtime)?;
@@ -124,7 +128,9 @@ impl Buffer {
         drop(backend);
         Ok(Self {
             shared: Arc::new(BufferShared {
-                owned: Owned::new(runtime, handle, |backend, handle| backend.destroy_buffer(handle)),
+                owned: Owned::new(runtime, handle, |backend, handle| {
+                    backend.destroy_buffer(handle)
+                }),
                 size: desc.size,
                 kind: desc.kind,
                 flags: desc.flags,
@@ -180,7 +186,9 @@ impl Buffer {
             (BufferKind::Broadcast, ResourceAccess::Read) => self.shared.cbv,
             (BufferKind::Broadcast, ResourceAccess::Write | ResourceAccess::ReadWrite) => None,
             (BufferKind::Scattered, ResourceAccess::Read) => self.shared.srv,
-            (BufferKind::Scattered, ResourceAccess::Write | ResourceAccess::ReadWrite) => self.shared.uav,
+            (BufferKind::Scattered, ResourceAccess::Write | ResourceAccess::ReadWrite) => {
+                self.shared.uav
+            }
         };
         index.map(BindlessId)
     }
@@ -201,11 +209,15 @@ pub struct TextureDesc<'a> {
     pub kind: TextureKind,
     /// 追加フラグ。
     pub flags: TextureFlags,
+    /// ミップ段数。0 は 1×1 までの全段を意味する自動指定。全段数を超える値は不可。
+    pub mip_levels: u32,
 }
 
-/// テクスチャ矩形（密詰め行、行間パディングなし）。
+/// テクスチャ矩形（密詰め行、行間パディングなし）。座標は `mip_level` 段の寸法が基準。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureDataLayout {
+    /// 対象ミップ段（0 が最大）。
+    pub mip_level: u32,
     /// 左端。
     pub x: u32,
     /// 上端。
@@ -216,15 +228,54 @@ pub struct TextureDataLayout {
     pub height: u32,
 }
 
+/// バックエンドから取得したバインドレススロット一式。
+struct TextureSlots {
+    /// storage（UAV）スロット。添字がミップ段。sampled 専用テクスチャでは空。
+    storage: Vec<u32>,
+    /// sampled（SRV）スロット。全ミップ段を覆う。
+    sampled: Option<u32>,
+}
+
+impl TextureSlots {
+    fn query(backend: &dyn GpuBackend, handle: u64, kind: TextureKind, mip_levels: u32) -> Self {
+        let has_storage = matches!(kind, TextureKind::Direct | TextureKind::DirectInterpolated);
+        let storage = if has_storage {
+            (0..mip_levels)
+                .map_while(|mip_level| backend.texture_bindless_index(handle, mip_level))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let sampled = match kind {
+            TextureKind::Interpolated => backend.texture_bindless_index(handle, 0),
+            TextureKind::DirectInterpolated => backend.texture_bindless_sampled_index(handle),
+            TextureKind::Direct => None,
+        };
+        Self { storage, sampled }
+    }
+}
+
+impl From<&TextureDataLayout> for TextureRegion {
+    fn from(layout: &TextureDataLayout) -> Self {
+        Self {
+            mip_level: layout.mip_level,
+            x: layout.x,
+            y: layout.y,
+            width: layout.width,
+            height: layout.height,
+        }
+    }
+}
+
 struct TextureShared {
     owned: Owned,
     width: u32,
     height: u32,
+    mip_levels: u32,
     format: TextureFormat,
     kind: TextureKind,
     flags: TextureFlags,
-    storage: Option<u32>,
-    sampled: Option<u32>,
+    slots: TextureSlots,
     /// 借用テクスチャの所有者（レンダーターゲット）。Drop まで寿命を保つ。
     _parent: Option<super::encoder::Keepalive>,
 }
@@ -238,14 +289,31 @@ pub struct Texture {
 impl Texture {
     pub(super) fn create(runtime: &Runtime, desc: &TextureDesc<'_>) -> Result<Self> {
         if desc.width == 0 || desc.height == 0 {
-            return Err(NgpuError::Validation("texture extent must be non-zero".to_owned()));
+            return Err(NgpuError::Validation(
+                "texture extent must be non-zero".to_owned(),
+            ));
         }
-        tracing::trace!(label = ?desc.label, "creating texture");
+        let full_chain = crate::texture::full_mip_chain_len(desc.width, desc.height);
+        let mip_levels = if desc.mip_levels == 0 {
+            full_chain
+        } else {
+            desc.mip_levels
+        };
+        if mip_levels > full_chain {
+            return Err(NgpuError::Validation(format!(
+                "mip_levels {mip_levels} exceeds the full chain of {full_chain} for {}x{}",
+                desc.width, desc.height
+            )));
+        }
+        tracing::trace!(label = ?desc.label, mip_levels, "creating texture");
         let mut backend = lock_backend(runtime)?;
         let handle = backend.create_texture(
             runtime.inner.handle,
-            desc.width,
-            desc.height,
+            TextureExtent {
+                width: desc.width,
+                height: desc.height,
+                mip_levels,
+            },
             desc.format,
             desc.kind,
             desc.flags,
@@ -253,19 +321,20 @@ impl Texture {
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }
-        let storage = backend.texture_bindless_index(handle, 0);
-        let sampled = backend.texture_bindless_sampled_index(handle);
+        let slots = TextureSlots::query(&**backend, handle, desc.kind, mip_levels);
         drop(backend);
         Ok(Self {
             shared: Arc::new(TextureShared {
-                owned: Owned::new(runtime, handle, |backend, handle| backend.destroy_texture(handle)),
+                owned: Owned::new(runtime, handle, |backend, handle| {
+                    backend.destroy_texture(handle)
+                }),
                 width: desc.width,
                 height: desc.height,
+                mip_levels,
                 format: desc.format,
                 kind: desc.kind,
                 flags: desc.flags,
-                storage,
-                sampled,
+                slots,
                 _parent: None,
             }),
         })
@@ -282,19 +351,18 @@ impl Texture {
         parent: Option<super::encoder::Keepalive>,
     ) -> Result<Self> {
         let backend = lock_backend(runtime)?;
-        let storage = backend.texture_bindless_index(handle, 0);
-        let sampled = backend.texture_bindless_sampled_index(handle);
+        let slots = TextureSlots::query(&**backend, handle, kind, 1);
         drop(backend);
         Ok(Self {
             shared: Arc::new(TextureShared {
                 owned: Owned::new(runtime, handle, |_backend, _handle| {}),
                 width,
                 height,
+                mip_levels: 1,
                 format,
                 kind,
                 flags,
-                storage,
-                sampled,
+                slots,
                 _parent: parent,
             }),
         })
@@ -309,22 +377,32 @@ impl Texture {
     }
 
     pub(super) fn check_region(&self, region: &TextureDataLayout) -> Result<()> {
-        let fits = |origin: u32, extent: u32, limit: u32| origin.checked_add(extent).is_some_and(|end| end <= limit);
+        let (level_width, level_height) = self.mip_extent(region.mip_level).ok_or_else(|| {
+            NgpuError::Validation(format!(
+                "mip_level {} is out of range for {} mip levels",
+                region.mip_level, self.shared.mip_levels
+            ))
+        })?;
+        let fits = |origin: u32, extent: u32, limit: u32| {
+            origin.checked_add(extent).is_some_and(|end| end <= limit)
+        };
         if region.width == 0
             || region.height == 0
-            || !fits(region.x, region.width, self.shared.width)
-            || !fits(region.y, region.height, self.shared.height)
+            || !fits(region.x, region.width, level_width)
+            || !fits(region.y, region.height, level_height)
         {
             return Err(NgpuError::Validation(format!(
-                "texture region {region:?} is empty or exceeds {}x{}",
-                self.shared.width, self.shared.height
+                "texture region {region:?} is empty or exceeds {level_width}x{level_height} at mip {}",
+                region.mip_level
             )));
         }
         Ok(())
     }
 
     pub(super) fn region_bytes(&self, region: &TextureDataLayout) -> u64 {
-        u64::from(region.width) * u64::from(region.height) * u64::from(self.shared.format.bytes_per_pixel())
+        u64::from(region.width)
+            * u64::from(region.height)
+            * u64::from(self.shared.format.bytes_per_pixel())
     }
 
     /// 幅。
@@ -337,6 +415,23 @@ impl Texture {
     #[must_use]
     pub fn height(&self) -> u32 {
         self.shared.height
+    }
+
+    /// ミップ段数。
+    #[must_use]
+    pub fn mip_levels(&self) -> u32 {
+        self.shared.mip_levels
+    }
+
+    /// `mip_level` 段の寸法。段が存在しなければ `None`。
+    #[must_use]
+    pub fn mip_extent(&self, mip_level: u32) -> Option<(u32, u32)> {
+        (mip_level < self.shared.mip_levels).then(|| {
+            (
+                (self.shared.width >> mip_level).max(1),
+                (self.shared.height >> mip_level).max(1),
+            )
+        })
     }
 
     /// ピクセル形式。
@@ -361,17 +456,26 @@ impl Texture {
     ///
     /// `Interpolated` は読み取りのみ、`Direct` は書き込みのみ、
     /// `DirectInterpolated` は `Read` がサンプラ用 SRV、`Write` / `ReadWrite` が UAV。
+    ///
+    /// SRV（`Read`）は全ミップ段を覆うため `mip_level` を参照しない。
+    /// UAV（`Write` / `ReadWrite`）は段ごとのスロットで、`mip_level` 段が無ければ `None`。
     #[must_use]
-    pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId> {
+    pub fn bindless_id(&self, access: ResourceAccess, mip_level: u32) -> Option<BindlessId> {
+        let storage = || {
+            usize::try_from(mip_level)
+                .ok()
+                .and_then(|level| self.shared.slots.storage.get(level).copied())
+        };
         let index = match (self.shared.kind, access) {
             (TextureKind::Interpolated, ResourceAccess::Write | ResourceAccess::ReadWrite)
             | (TextureKind::Direct, ResourceAccess::Read) => None,
-            (TextureKind::DirectInterpolated, ResourceAccess::Read) => self.shared.sampled,
-            (TextureKind::Interpolated, ResourceAccess::Read)
-            | (
+            (TextureKind::Interpolated | TextureKind::DirectInterpolated, ResourceAccess::Read) => {
+                self.shared.slots.sampled
+            }
+            (
                 TextureKind::Direct | TextureKind::DirectInterpolated,
                 ResourceAccess::Write | ResourceAccess::ReadWrite,
-            ) => self.shared.storage,
+            ) => storage(),
         };
         index.map(BindlessId)
     }
@@ -407,7 +511,9 @@ impl Sampler {
         drop(backend);
         Ok(Self {
             shared: Arc::new(SamplerShared {
-                _owned: Owned::new(runtime, handle, |backend, handle| backend.destroy_sampler(handle)),
+                _owned: Owned::new(runtime, handle, |backend, handle| {
+                    backend.destroy_sampler(handle)
+                }),
                 id,
             }),
         })

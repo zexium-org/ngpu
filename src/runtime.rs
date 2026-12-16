@@ -122,7 +122,10 @@ impl Instance {
     /// Enumerate available GPU adapters.
     pub fn enumerate_adapters(&self) -> Vec<Adapter> {
         let infos = self.backend.lock_unpoisoned().enumerate_adapters();
-        let adapters: Vec<Adapter> = infos.into_iter().map(|info| self.adapter_from_info(info)).collect();
+        let adapters: Vec<Adapter> = infos
+            .into_iter()
+            .map(|info| self.adapter_from_info(info))
+            .collect();
         tracing::debug!(count = adapters.len(), "Enumerated GPU adapters");
         for adapter in &adapters {
             tracing::debug!(
@@ -157,8 +160,16 @@ impl Instance {
             PowerPreference::HighPerformance => adapters
                 .iter()
                 .find(|a| a.device_type() == DeviceType::DiscreteGpu)
-                .or_else(|| adapters.iter().find(|a| a.device_type() == DeviceType::IntegratedGpu))
-                .or_else(|| adapters.iter().find(|a| a.device_type() == DeviceType::Other))
+                .or_else(|| {
+                    adapters
+                        .iter()
+                        .find(|a| a.device_type() == DeviceType::IntegratedGpu)
+                })
+                .or_else(|| {
+                    adapters
+                        .iter()
+                        .find(|a| a.device_type() == DeviceType::Other)
+                })
                 .or_else(|| adapters.first()),
             PowerPreference::LowPower => adapters
                 .iter()
@@ -294,16 +305,23 @@ impl Adapter {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn request_runtime(&self, desc: &RuntimeDescriptor) -> Result<Runtime> {
-        let compute_partition_split =
-            resolve_compute_partition_split(self.inner.caps.compute_partition_split, desc.compute_partition_split);
+        let compute_partition_split = resolve_compute_partition_split(
+            self.inner.caps.compute_partition_split,
+            desc.compute_partition_split,
+        );
         let storage_binding_range = match desc.storage_binding_range {
             Some(bytes) if bytes < MIN_STORAGE_BINDING_RANGE => {
-                anyhow::bail!("storage_binding_range {bytes} is below {MIN_STORAGE_BINDING_RANGE} bytes")
+                anyhow::bail!(
+                    "storage_binding_range {bytes} is below {MIN_STORAGE_BINDING_RANGE} bytes"
+                )
             }
             Some(bytes) => bytes.min(self.inner.caps.storage_binding_range),
             None => self.inner.caps.storage_binding_range,
         };
-        tracing::debug!(adapter_id = self.inner.info.id, "Creating device for adapter");
+        tracing::debug!(
+            adapter_id = self.inner.info.id,
+            "Creating device for adapter"
+        );
         let mut backend = self.inner.backend.lock_unpoisoned();
         let handle = backend.create_device(self.inner.info.id)?;
         if storage_binding_range < self.inner.caps.storage_binding_range {
@@ -550,7 +568,10 @@ impl Default for RuntimeCapabilities {
         Self {
             preferred_surface_format: TextureFormat::Bgra8UnormSrgb,
             preferred_render_target_format: TextureFormat::Rgba8Unorm,
-            supported_surface_formats: vec![TextureFormat::Bgra8UnormSrgb, TextureFormat::Bgra8Unorm],
+            supported_surface_formats: vec![
+                TextureFormat::Bgra8UnormSrgb,
+                TextureFormat::Bgra8Unorm,
+            ],
             supported_render_target_formats: vec![
                 TextureFormat::Rgba8Unorm,
                 TextureFormat::Rgba8UnormSrgb,
@@ -669,7 +690,10 @@ impl ShaderLibraryRegistry {
     }
 
     fn list(&self) -> Vec<&str> {
-        self.libraries.keys().map(std::string::String::as_str).collect()
+        self.libraries
+            .keys()
+            .map(std::string::String::as_str)
+            .collect()
     }
 
     /// Ensure temp files are written and return search paths.
@@ -680,8 +704,13 @@ impl ShaderLibraryRegistry {
 
         if self.temp_dir.is_none() {
             let unique_id = REGISTRY_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let temp_dir = std::env::temp_dir().join(format!("ngpu-shaders-{}-{}", std::process::id(), unique_id));
-            std::fs::create_dir_all(&temp_dir).context("Failed to create shader library temp directory")?;
+            let temp_dir = std::env::temp_dir().join(format!(
+                "ngpu-shaders-{}-{}",
+                std::process::id(),
+                unique_id
+            ));
+            std::fs::create_dir_all(&temp_dir)
+                .context("Failed to create shader library temp directory")?;
             self.temp_dir = Some(temp_dir);
         }
 
@@ -700,7 +729,8 @@ impl ShaderLibraryRegistry {
                     file_path.set_extension("slang");
 
                     if let Some(parent) = file_path.parent() {
-                        std::fs::create_dir_all(parent).context("Failed to create module directory")?;
+                        std::fs::create_dir_all(parent)
+                            .context("Failed to create module directory")?;
                     }
 
                     std::fs::write(&file_path, source)
@@ -711,7 +741,10 @@ impl ShaderLibraryRegistry {
             self.dirty = false;
         }
 
-        let temp_dir = self.temp_dir.clone().context("shader library temp directory missing")?;
+        let temp_dir = self
+            .temp_dir
+            .clone()
+            .context("shader library temp directory missing")?;
         Ok(vec![temp_dir])
     }
 }
@@ -764,7 +797,10 @@ impl Runtime {
     /// Check if the device is still valid.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.inner.backend.lock_unpoisoned().is_device_valid(self.inner.handle)
+        self.inner
+            .backend
+            .lock_unpoisoned()
+            .is_device_valid(self.inner.handle)
     }
 
     /// Create a submission/timeline context bound to this device.
@@ -779,7 +815,10 @@ impl Runtime {
     }
 
     /// GPU progress for a live context on this device.
-    pub(crate) fn context_gpu_progress(&self, ctx: crate::backend::ContextHandle) -> crate::timeline::TimelineValue {
+    pub(crate) fn context_gpu_progress(
+        &self,
+        ctx: crate::backend::ContextHandle,
+    ) -> crate::timeline::TimelineValue {
         self.inner.backend.lock_unpoisoned().gpu_progress(ctx)
     }
 
@@ -789,7 +828,10 @@ impl Runtime {
     /// [`NgpuError::DeviceLost`]. The device should be dropped and re-created.
     #[must_use]
     pub fn is_device_lost(&self) -> bool {
-        self.inner.backend.lock_unpoisoned().is_device_lost(self.inner.handle)
+        self.inner
+            .backend
+            .lock_unpoisoned()
+            .is_device_lost(self.inner.handle)
     }
 
     /// OS/driver video-memory usage for this device, when the backend can query it.
@@ -928,7 +970,10 @@ impl Runtime {
     /// ```
     pub fn register_library(&self, library: ShaderLibrary) -> Result<()> {
         tracing::debug!(library_name = %library.name(), "Registering shader library");
-        self.inner.library_registry.lock_unpoisoned().register(library)
+        self.inner
+            .library_registry
+            .lock_unpoisoned()
+            .register(library)
     }
 
     /// Unregister a shader library.
@@ -942,7 +987,10 @@ impl Runtime {
     /// as many shader utilities depend on it.
     #[must_use]
     pub fn unregister_library(&self, name: &str) -> bool {
-        self.inner.library_registry.lock_unpoisoned().unregister(name)
+        self.inner
+            .library_registry
+            .lock_unpoisoned()
+            .unregister(name)
     }
 
     /// Check if a shader library is registered.
@@ -1023,7 +1071,10 @@ impl Runtime {
     /// IR caches. Call after all pipelines you need are created; any later lazy
     /// compile will re-instantiate the compiler.
     pub fn release_idle_shader_compiler(&self) {
-        self.inner.backend.lock_unpoisoned().release_idle_shader_compiler();
+        self.inner
+            .backend
+            .lock_unpoisoned()
+            .release_idle_shader_compiler();
     }
 
     /// Query the platform row-pitch and staging buffer layout for an UPLOAD from a 2-D texture region.
@@ -1051,7 +1102,10 @@ impl Runtime {
 
     /// Get search paths for shader compilation (internal use).
     pub(crate) fn get_shader_search_paths(&self) -> Result<Vec<PathBuf>> {
-        self.inner.library_registry.lock_unpoisoned().get_search_paths()
+        self.inner
+            .library_registry
+            .lock_unpoisoned()
+            .get_search_paths()
     }
 
     /// Reflect the memory layout of a Slang `struct` by compiling `shader_source` once for reflection.
@@ -1066,15 +1120,22 @@ impl Runtime {
     /// Returns an error if the operation fails.
     pub fn reflect_struct(&self, shader_source: &str, type_name: &str) -> Result<StructLayout> {
         let paths = self.get_shader_search_paths()?;
-        let path_strings: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let path_refs: Vec<&str> = path_strings.iter().map(std::string::String::as_str).collect();
+        let path_strings: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let path_refs: Vec<&str> = path_strings
+            .iter()
+            .map(std::string::String::as_str)
+            .collect();
         let value = self.inner.backend.lock_unpoisoned().backend_type();
         let target = match value {
             BackendType::Vulkan => ShaderTarget::Spirv,
             BackendType::Dx12 => ShaderTarget::Dxil,
             BackendType::Metal => ShaderTarget::Metal,
         };
-        let compiler = SlangCompiler::new().context("Failed to create Slang compiler for reflect_struct")?;
+        let compiler =
+            SlangCompiler::new().context("Failed to create Slang compiler for reflect_struct")?;
         compiler.reflect_struct_layout(shader_source, target, &path_refs, type_name)
     }
 
@@ -1095,8 +1156,11 @@ impl Runtime {
                     device_type: DeviceType::Other,
                 })
         };
-        let caps = backend.lock_unpoisoned().adapter_capabilities(adapter_info.id);
-        let compute_partition_split = resolve_compute_partition_split(caps.compute_partition_split, None);
+        let caps = backend
+            .lock_unpoisoned()
+            .adapter_capabilities(adapter_info.id);
+        let compute_partition_split =
+            resolve_compute_partition_split(caps.compute_partition_split, None);
         let storage_binding_range = caps.storage_binding_range;
         let adapter = Adapter {
             inner: Arc::new(AdapterInner {
@@ -1130,7 +1194,10 @@ impl Runtime {
     /// # Errors
     /// Fails when the backend is not `MockBackend`.
     #[doc(hidden)]
-    pub fn with_mock_backend<R>(&self, f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R) -> Result<R> {
+    pub fn with_mock_backend<R>(
+        &self,
+        f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R,
+    ) -> Result<R> {
         let mut guard = self.inner.backend.lock_unpoisoned();
         let mock = guard
             .as_mut()
@@ -1180,7 +1247,10 @@ mod tests {
         assert_eq!(S::parse("none"), Some(S::None));
         assert_eq!(S::parse("barrier"), Some(S::BarrierCost));
         assert_eq!(S::parse("overlap"), Some(S::ENCODE_OVERLAP_DEFAULT));
-        assert_eq!(S::parse("overlap:4, 3"), Some(S::EncodeOverlap { head: 4, growth: 3 }));
+        assert_eq!(
+            S::parse("overlap:4, 3"),
+            Some(S::EncodeOverlap { head: 4, growth: 3 })
+        );
         assert_eq!(S::parse("overlap:0,2"), None);
         assert_eq!(S::parse("overlap:4"), None);
         assert_eq!(S::parse("fast"), None);
@@ -1191,7 +1261,10 @@ mod tests {
         use ComputePartitionSplit as S;
         let backend = S::BarrierCost;
         let requested = Some(S::None);
-        assert_eq!(select_compute_partition_split(backend, requested, None), S::None);
+        assert_eq!(
+            select_compute_partition_split(backend, requested, None),
+            S::None
+        );
         assert_eq!(select_compute_partition_split(backend, None, None), backend);
         assert_eq!(
             select_compute_partition_split(backend, requested, Some("overlap")),
@@ -1267,7 +1340,12 @@ mod tests {
         let result = device.register_library(lib2);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("already registered"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("already registered")
+        );
     }
 
     #[test]
@@ -1311,9 +1389,15 @@ mod tests {
         assert_eq!(paths.len(), 1);
 
         let ngpu_file = paths[0].join("ngpu_std.slang");
-        assert!(ngpu_file.exists(), "ngpu_std.slang should exist at {ngpu_file:?}");
+        assert!(
+            ngpu_file.exists(),
+            "ngpu_std.slang should exist at {ngpu_file:?}"
+        );
 
         let math_file = paths[0].join("ngpu_std/math.slang");
-        assert!(math_file.exists(), "ngpu_std/math.slang should exist at {math_file:?}");
+        assert!(
+            math_file.exists(),
+            "ngpu_std/math.slang should exist at {math_file:?}"
+        );
     }
 }

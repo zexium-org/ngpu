@@ -6,8 +6,8 @@ use anyhow::{Result, anyhow};
 use common::Gpu;
 use ngpu::BufferKind;
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline, ComputePipelineDesc, Device, Queue,
-    ResourceBarrier, ShaderDesc, Stage, Usage,
+    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline, ComputePipelineDesc,
+    Device, Queue, ResourceBarrier, ShaderDesc, Stage, Usage,
 };
 use ngpu::types::{BufferFlags, ResourceAccess};
 
@@ -36,7 +36,11 @@ fn storage_buffer(device: &Device, values: &[u32]) -> Result<Buffer> {
 
 fn read_words(queue: &Queue, buffer: &Buffer, first_word: u64, count: usize) -> Result<Vec<u32>> {
     let mut words = vec![0u32; count];
-    queue.read_buffer(buffer, first_word * WORD_BYTES, bytemuck::cast_slice_mut(&mut words))?;
+    queue.read_buffer(
+        buffer,
+        first_word * WORD_BYTES,
+        bytemuck::cast_slice_mut(&mut words),
+    )?;
     Ok(words)
 }
 
@@ -91,7 +95,10 @@ fn dispatch_doubles_every_element() -> Result<()> {
     }
     gpu.queue.submit([encoder.finish()?])?;
 
-    assert_eq!(read_words(&gpu.queue, &buffer, 0, input.len())?, scaled(&input, 2));
+    assert_eq!(
+        read_words(&gpu.queue, &buffer, 0, input.len())?,
+        scaled(&input, 2)
+    );
     Ok(())
 }
 
@@ -147,7 +154,10 @@ fn barrier_orders_dependent_dispatches() -> Result<()> {
     }
     gpu.queue.submit([encoder.finish()?])?;
 
-    assert_eq!(read_words(&gpu.queue, &buffer, 0, input.len())?, scaled(&input, 4));
+    assert_eq!(
+        read_words(&gpu.queue, &buffer, 0, input.len())?,
+        scaled(&input, 4)
+    );
     Ok(())
 }
 
@@ -170,7 +180,10 @@ fn indirect_dispatch_reads_group_counts_from_buffer() -> Result<()> {
     }
     gpu.queue.submit([encoder.finish()?])?;
 
-    assert_eq!(read_words(&gpu.queue, &buffer, 0, input.len())?, scaled(&input, 2));
+    assert_eq!(
+        read_words(&gpu.queue, &buffer, 0, input.len())?,
+        scaled(&input, 2)
+    );
     Ok(())
 }
 

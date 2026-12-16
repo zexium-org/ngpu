@@ -53,7 +53,9 @@ fn lower_compute_bindings(commands: &mut Vec<GraphCommand>) -> Result<()> {
     if staging.has_bindings() {
         commands.insert(
             0,
-            GraphCommand::Compute(GpuCommand::FrameTableStaging { data: staging.as_arc() }),
+            GraphCommand::Compute(GpuCommand::FrameTableStaging {
+                data: staging.as_arc(),
+            }),
         );
     }
     Ok(())
@@ -82,7 +84,10 @@ impl Queue {
     ///
     /// # Errors
     /// 別デバイスのコマンドバッファを含む、またはバックエンドが提出に失敗した場合。
-    pub fn submit(&self, buffers: impl IntoIterator<Item = CommandBuffer>) -> Result<SubmissionIndex> {
+    pub fn submit(
+        &self,
+        buffers: impl IntoIterator<Item = CommandBuffer>,
+    ) -> Result<SubmissionIndex> {
         let mut commands = Vec::new();
         for buffer in buffers {
             if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
@@ -116,12 +121,17 @@ impl Queue {
         Ok(backend.write_buffer(buffer.raw(), offset, data)?)
     }
 
-    /// テクスチャ矩形へ密詰めのホストデータを書き込む。
+    /// テクスチャの 1 ミップ段の矩形へ密詰めのホストデータを書き込む。
     ///
     /// # Errors
-    /// 矩形が範囲外、`data` の長さが `width * height * bytes_per_pixel` と異なる、
+    /// ミップ段または矩形が範囲外、`data` の長さが `width * height * bytes_per_pixel` と異なる、
     /// またはバックエンドが書き込みに失敗した場合。
-    pub fn write_texture(&self, texture: &Texture, data: &[u8], region: &TextureDataLayout) -> Result<()> {
+    pub fn write_texture(
+        &self,
+        texture: &Texture,
+        data: &[u8],
+        region: &TextureDataLayout,
+    ) -> Result<()> {
         texture.check_region(region)?;
         let expected = texture.region_bytes(region);
         let actual = u64::try_from(data.len()).map_err(|error| NgpuError::Backend(error.into()))?;
@@ -131,7 +141,7 @@ impl Queue {
             )));
         }
         let mut backend = lock_backend(self.context.runtime())?;
-        Ok(backend.write_texture_region(texture.raw(), region.x, region.y, region.width, region.height, data)?)
+        Ok(backend.write_texture_region(texture.raw(), region.into(), data)?)
     }
 
     /// `offset` から `out.len()` バイトを読み戻す。提出の完了まで待つブロッキング呼び出し。
@@ -156,9 +166,16 @@ impl Queue {
         read
     }
 
-    fn copy_and_read(&self, buffer: &Buffer, offset: u64, staging: u64, out: &mut [u8]) -> Result<()> {
+    fn copy_and_read(
+        &self,
+        buffer: &Buffer,
+        offset: u64,
+        staging: u64,
+        out: &mut [u8],
+    ) -> Result<()> {
         let size = u64::try_from(out.len()).map_err(|error| NgpuError::Backend(error.into()))?;
-        let mut encoder = CommandEncoder::new(self.context.runtime(), Some("read_buffer"));
+        let mut encoder =
+            CommandEncoder::new(self.context.runtime(), Some("read_buffer"), Arc::default());
         encoder.copy_buffer_to_staging(buffer, offset, staging, size);
         let index = self.submit([encoder.finish()?])?;
         self.poll(Maintain::WaitForSubmission(index))?;

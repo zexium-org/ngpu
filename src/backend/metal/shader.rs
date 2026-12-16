@@ -122,9 +122,11 @@ fn patch_msl_threadgroup_copies(msl: &str) -> String {
     for line in msl.lines() {
         let trimmed = line.trim_start();
 
-        let is_p1_explicit = trimmed.starts_with("thread array<") && line.contains("= *kernelContext");
-        let is_p1_implicit =
-            !trimmed.starts_with("thread") && trimmed.starts_with("array<") && line.contains("= *kernelContext");
+        let is_p1_explicit =
+            trimmed.starts_with("thread array<") && line.contains("= *kernelContext");
+        let is_p1_implicit = !trimmed.starts_with("thread")
+            && trimmed.starts_with("array<")
+            && line.contains("= *kernelContext");
         let is_p2 = trimmed.starts_with("thread array<")
             && !line.contains("= *kernelContext")
             && line.find(" = ").is_some_and(|eq| {
@@ -232,7 +234,9 @@ pub(super) fn patch_mesh_msl_user_semantics(msl: &str) -> String {
     while let Some(rel) = rest.find(PREFIX) {
         out.push_str(&rest[..rel]);
         let after = &rest[rel + PREFIX.len()..];
-        let ident_end = after.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(after.len());
+        let ident_end = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
         let ident = &after[..ident_end];
         let digits_end = ident_end
             + after[ident_end..]
@@ -282,7 +286,8 @@ pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
     }
 
     const SIG_NEEDLE: &str = "[[buffer(0)]])";
-    const SIG_REPLACEMENT: &str = "[[buffer(0)]], EntryPointParams_0 constant* _ngpu_ep [[buffer(1)]])";
+    const SIG_REPLACEMENT: &str =
+        "[[buffer(0)]], EntryPointParams_0 constant* _ngpu_ep [[buffer(1)]])";
     let patched = if let Some(pos) = msl.find(SIG_NEEDLE) {
         let mut s = String::with_capacity(msl.len() + 80);
         s.push_str(&msl[..pos]);
@@ -330,7 +335,8 @@ fn compile_stage_with_reflection(
         desc.optimization_level,
     );
 
-    let result = compile_outcome.with_context(|| format!("Failed to compile {} shader stage", desc.entry_point))?;
+    let result = compile_outcome
+        .with_context(|| format!("Failed to compile {} shader stage", desc.entry_point))?;
 
     if !result.reflection.parameter_blocks.is_empty() {
         tracing::debug!(
@@ -359,7 +365,11 @@ fn compile_stage_with_reflection(
         }
     }
 
-    let raw_msl = result.shader.as_str().context("Failed to get MSL source")?.to_string();
+    let raw_msl = result
+        .shader
+        .as_str()
+        .context("Failed to get MSL source")?
+        .to_string();
     let precise_math = desc.stage == SlangStage::Compute
         && desc
             .extra_defines
@@ -394,14 +404,21 @@ fn compile_stage_with_reflection(
     } else if desc.stage == SlangStage::Mesh {
         let patched = patch_mesh_msl_user_semantics(&raw_msl);
         if patched != raw_msl {
-            tracing::debug!("Applied mesh [[user]] semantic rename patch for {}", desc.entry_point);
+            tracing::debug!(
+                "Applied mesh [[user]] semantic rename patch for {}",
+                desc.entry_point
+            );
         }
         patched
     } else {
         raw_msl
     };
 
-    tracing::debug!("Compiled MSL {} shader ({} bytes)", desc.entry_point, msl_source.len());
+    tracing::debug!(
+        "Compiled MSL {} shader ({} bytes)",
+        desc.entry_point,
+        msl_source.len()
+    );
 
     if let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") {
         use std::io::Write;
@@ -435,7 +452,13 @@ fn compile_stage_with_reflection(
     }
     let library = device
         .new_library_with_source(&msl_source, &options)
-        .map_err(|e| anyhow::anyhow!("Failed to create Metal library for {}: {}", desc.entry_point, e))?;
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to create Metal library for {}: {}",
+                desc.entry_point,
+                e
+            )
+        })?;
 
     Ok((library, Some(result.reflection)))
 }
@@ -457,7 +480,10 @@ pub(super) fn ensure_stage_compiled(
     }
 
     let remapped_hit = {
-        let shader = state.shaders.get(&shader_handle).context("Invalid shader handle")?;
+        let shader = state
+            .shaders
+            .get(&shader_handle)
+            .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
         let fp = remap
             .map(crate::slang::graphics_link::slot_remap_fingerprint)
@@ -473,7 +499,10 @@ pub(super) fn ensure_stage_compiled(
     }
 
     let maybe_scratch: Option<CompileScratch> = {
-        let shader = state.shaders.get(&shader_handle).context("Invalid shader handle")?;
+        let shader = state
+            .shaders
+            .get(&shader_handle)
+            .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
         let fp = remap
             .map(crate::slang::graphics_link::slot_remap_fingerprint)
@@ -499,8 +528,12 @@ pub(super) fn ensure_stage_compiled(
         }
         let entry_point = crate::slang::canonical_entry_point(stage)
             .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {:?}", stage))?;
-        let source =
-            crate::backend::shared::shader_source_with_stage_remap(&shader.slang_source, stage, remap).into_owned();
+        let source = crate::backend::shared::shader_source_with_stage_remap(
+            &shader.slang_source,
+            stage,
+            remap,
+        )
+        .into_owned();
         Some(CompileScratch {
             device_handle: shader.device_handle,
             slang_source: source,
@@ -524,7 +557,11 @@ pub(super) fn ensure_stage_compiled(
         .clone();
 
     let search_path_refs: Vec<&str> = scratch.search_paths.iter().map(|s| s.as_str()).collect();
-    let extra_defines: Vec<(&str, &str)> = scratch.defines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let extra_defines: Vec<(&str, &str)> = scratch
+        .defines
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let mut extra_defines = extra_defines;
     if extra_defines.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY")
         && state
@@ -557,7 +594,9 @@ pub(super) fn ensure_stage_compiled(
         .map(crate::slang::graphics_link::slot_remap_fingerprint)
         .unwrap_or(0);
     if fp != 0 {
-        shader.remapped_libraries.insert((stage as u32, fp), library);
+        shader
+            .remapped_libraries
+            .insert((stage as u32, fp), library);
     } else {
         install_metal_stage_library(shader, stage, library);
     }
@@ -566,7 +605,9 @@ pub(super) fn ensure_stage_compiled(
         let reflection = reflection.map(|mut r| {
             if r.push_constant_categories.is_empty() {
                 r.push_constant_categories =
-                    crate::slang::virtual_main::extract_push_constant_categories(&scratch.slang_source);
+                    crate::slang::virtual_main::extract_push_constant_categories(
+                        &scratch.slang_source,
+                    );
             }
             r
         });
@@ -667,7 +708,8 @@ pub(super) fn destroy(
 mod tests {
     use super::{
         patch_compute_msl, patch_compute_msl_entry_point_params, patch_mesh_msl_user_semantics,
-        patch_msl_threadgroup_copies, patch_vertex_msl_entry_point_params, patch_vertex_stage_in_pointer,
+        patch_msl_threadgroup_copies, patch_vertex_msl_entry_point_params,
+        patch_vertex_stage_in_pointer,
     };
 
     /// Bindless vertex shader: Slang emits [[stage_in]] on a `thread*` pointer
@@ -734,7 +776,10 @@ mod tests {
     fn stage_in_noop_when_absent() {
         let msl = "[[kernel]] void cs_main(device uint* buf [[buffer(0)]])\n{\n}\n";
         let out = patch_vertex_stage_in_pointer(msl);
-        assert_eq!(out, msl, "MSL without [[stage_in]] must pass through unchanged");
+        assert_eq!(
+            out, msl,
+            "MSL without [[stage_in]] must pass through unchanged"
+        );
     }
 
     #[test]
@@ -807,7 +852,10 @@ mod tests {
         );
 
         let out = patch_vertex_msl_entry_point_params(msl);
-        assert_eq!(out, msl, "MSL with correct [[buffer(1)]] must pass through unchanged");
+        assert_eq!(
+            out, msl,
+            "MSL with correct [[buffer(1)]] must pass through unchanged"
+        );
     }
 
     /// No EntryPointParams_0 at all (simple shader): must be a no-op.
@@ -819,7 +867,10 @@ mod tests {
         );
 
         let out = patch_vertex_msl_entry_point_params(msl);
-        assert_eq!(out, msl, "MSL without EntryPointParams_0 must pass through unchanged");
+        assert_eq!(
+            out, msl,
+            "MSL without EntryPointParams_0 must pass through unchanged"
+        );
     }
 
     /// Fragment shader: Slang correctly emits [[buffer(1)]] for fragment stages,
@@ -889,7 +940,10 @@ mod tests {
         );
 
         let out = patch_compute_msl_entry_point_params(msl);
-        assert_eq!(out, msl, "MSL with correct constant* must pass through unchanged");
+        assert_eq!(
+            out, msl,
+            "MSL with correct constant* must pass through unchanged"
+        );
     }
 
     /// No EntryPointParams_0 at all: no-op.
@@ -901,7 +955,10 @@ mod tests {
         );
 
         let out = patch_compute_msl_entry_point_params(msl);
-        assert_eq!(out, msl, "MSL without EntryPointParams_0 must pass through unchanged");
+        assert_eq!(
+            out, msl,
+            "MSL without EntryPointParams_0 must pass through unchanged"
+        );
     }
 
     /// Pattern 1a: explicit `thread array<...>` copy from a KernelContext field.
@@ -990,7 +1047,10 @@ mod tests {
         );
 
         let out = patch_msl_threadgroup_copies(msl);
-        assert_eq!(out, msl, "MSL without kernelContext copies must pass through unchanged");
+        assert_eq!(
+            out, msl,
+            "MSL without kernelContext copies must pass through unchanged"
+        );
     }
 
     /// Both Bug A (missing EntryPointParams constant*) and Bug B (thread array
@@ -1037,6 +1097,9 @@ mod tests {
         );
 
         let out = patch_compute_msl(msl);
-        assert_eq!(out, msl, "clean MSL must pass through the orchestrator unchanged");
+        assert_eq!(
+            out, msl,
+            "clean MSL must pass through the orchestrator unchanged"
+        );
     }
 }

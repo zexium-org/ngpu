@@ -73,7 +73,12 @@ impl GpuFieldType {
         match self {
             Self::F32 | Self::U32 | Self::I32 | Self::F32x3 | Self::U32x3 | Self::I32x3 => 4,
             Self::F32x2 | Self::U32x2 | Self::I32x2 => 8,
-            Self::F32x4 | Self::U32x4 | Self::I32x4 | Self::F32x2x2 | Self::F32x3x3 | Self::F32x4x4 => 16,
+            Self::F32x4
+            | Self::U32x4
+            | Self::I32x4
+            | Self::F32x2x2
+            | Self::F32x3x3
+            | Self::F32x4x4 => 16,
         }
     }
 
@@ -265,8 +270,10 @@ impl GpuType<'_> {
             let dst_base = i * packed.stride;
             for field in &packed.fields {
                 let src_range = field.host_offset..field.host_offset + field.size;
-                let dst_range = dst_base + field.storage_offset..dst_base + field.storage_offset + field.size;
-                out.span_mut(dst_range)?.copy_from_slice(src.span(src_range)?);
+                let dst_range =
+                    dst_base + field.storage_offset..dst_base + field.storage_offset + field.size;
+                out.span_mut(dst_range)?
+                    .copy_from_slice(src.span(src_range)?);
             }
         }
         Ok(out)
@@ -298,7 +305,9 @@ impl GpuType<'_> {
     pub fn vertex_buffer_layout(&self) -> Result<VertexBufferLayout> {
         let packed = self.packed()?;
         let mut attributes = Vec::with_capacity(self.fields.len());
-        for (index, (field, packed_field)) in self.fields.iter().zip(packed.fields.iter()).enumerate() {
+        for (index, (field, packed_field)) in
+            self.fields.iter().zip(packed.fields.iter()).enumerate()
+        {
             attributes.push(VertexAttribute {
                 location: sat_u32(index),
                 format: field.ty.vertex_format()?,
@@ -361,7 +370,11 @@ impl GpuType<'_> {
                 );
             } else {
                 let _ = writeln!(source, "    {} {};", field.ty.slang_name(), field.name);
-                reflected_fields.push((field.name.to_string(), packed_field.storage_offset, packed_field.size));
+                reflected_fields.push((
+                    field.name.to_string(),
+                    packed_field.storage_offset,
+                    packed_field.size,
+                ));
             }
             cursor = packed_field.storage_offset + packed_field.size;
         }

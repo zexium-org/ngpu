@@ -17,15 +17,27 @@ pub(super) fn create(
     let vertex_layout = desc.raster.vertex_layout;
     let topology = desc.raster.topology;
     let targets = desc.raster.targets;
-    let vs_bytecode = shader::ensure_stage_compiled(state, vertex_shader, crate::slang::SlangStage::Vertex)?;
-    let fs_bytecode = shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
+    let vs_bytecode =
+        shader::ensure_stage_compiled(state, vertex_shader, crate::slang::SlangStage::Vertex)?;
+    let fs_bytecode =
+        shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
 
     let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
-    let key = pso_cache::graphics_pso_key(&vs_bytecode, &fs_bytecode, vertex_layout, topology, targets, None);
+    let key = pso_cache::graphics_pso_key(
+        &vs_bytecode,
+        &fs_bytecode,
+        vertex_layout,
+        topology,
+        targets,
+        None,
+    );
 
     let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let root_signature = logical_device
         .bindless_root_signature
@@ -72,7 +84,11 @@ pub(super) fn create(
         .collect();
 
     let pso_cache_arc = std::sync::Arc::clone(&logical_device.pso_cache);
-    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read_unpoisoned().graphics_blobs.get(&key).cloned();
+    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc
+        .read_unpoisoned()
+        .graphics_blobs
+        .get(&key)
+        .cloned();
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
@@ -111,7 +127,10 @@ pub(super) fn create(
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
         NumRenderTargets: rtv_count,
         RTVFormats: rtv_formats,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         CachedPSO: cached_pso,
         ..Default::default()
     };
@@ -123,7 +142,10 @@ pub(super) fn create(
                 let mut cache = pso_cache_arc.write_unpoisoned();
                 cache.graphics_blobs.remove(&key);
                 let also_dropped = if pso_cache::is_driver_cache_mismatch(&e) {
-                    pso_cache::drop_matching_driver_stamp(&mut cache, disk_blob_bytes.as_deref().unwrap_or_default())
+                    pso_cache::drop_matching_driver_stamp(
+                        &mut cache,
+                        disk_blob_bytes.as_deref().unwrap_or_default(),
+                    )
                 } else {
                     0
                 };
@@ -142,7 +164,11 @@ pub(super) fn create(
         }
     };
 
-    let blob = unsafe { pipeline_state.GetCachedBlob().context("GetCachedBlob (graphics PSO)")? };
+    let blob = unsafe {
+        pipeline_state
+            .GetCachedBlob()
+            .context("GetCachedBlob (graphics PSO)")?
+    };
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
 
     {
@@ -213,8 +239,10 @@ pub(super) fn create_with_depth(
     let topology = desc.raster.topology;
     let targets = desc.raster.targets;
     let depth_stencil = desc.raster.depth_stencil;
-    let vs_bytecode = shader::ensure_stage_compiled(state, vertex_shader, crate::slang::SlangStage::Vertex)?;
-    let fs_bytecode = shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
+    let vs_bytecode =
+        shader::ensure_stage_compiled(state, vertex_shader, crate::slang::SlangStage::Vertex)?;
+    let fs_bytecode =
+        shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
 
     let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
@@ -228,7 +256,10 @@ pub(super) fn create_with_depth(
     );
 
     let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let root_signature = logical_device
         .bindless_root_signature
@@ -295,7 +326,11 @@ pub(super) fn create_with_depth(
     };
 
     let pso_cache_arc = std::sync::Arc::clone(&logical_device.pso_cache);
-    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc.read_unpoisoned().graphics_blobs.get(&key).cloned();
+    let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc
+        .read_unpoisoned()
+        .graphics_blobs
+        .get(&key)
+        .cloned();
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
@@ -336,7 +371,10 @@ pub(super) fn create_with_depth(
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
         NumRenderTargets: rtv_count,
         RTVFormats: rtv_formats,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         CachedPSO: cached_pso,
         ..Default::default()
     };
@@ -348,7 +386,10 @@ pub(super) fn create_with_depth(
                 let mut cache = pso_cache_arc.write_unpoisoned();
                 cache.graphics_blobs.remove(&key);
                 let also_dropped = if pso_cache::is_driver_cache_mismatch(&e) {
-                    pso_cache::drop_matching_driver_stamp(&mut cache, disk_blob_bytes.as_deref().unwrap_or_default())
+                    pso_cache::drop_matching_driver_stamp(
+                        &mut cache,
+                        disk_blob_bytes.as_deref().unwrap_or_default(),
+                    )
                 } else {
                     0
                 };
@@ -363,7 +404,10 @@ pub(super) fn create_with_depth(
                 pso_desc.CachedPSO = D3D12_CACHED_PIPELINE_STATE::default();
                 try_drop_stale_cached_blob = false;
             }
-            Err(e) => anyhow::bail!("Failed to create DX12 depth graphics pipeline state: {:?}", e),
+            Err(e) => anyhow::bail!(
+                "Failed to create DX12 depth graphics pipeline state: {:?}",
+                e
+            ),
         }
     };
 
@@ -513,7 +557,10 @@ fn mesh_pso_tail(
         },
         sample_desc: PsoSubobject {
             ty: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC,
-            value: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            value: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
         },
         topology: PsoSubobject {
             ty: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
@@ -534,8 +581,10 @@ pub(super) fn create_mesh(
     depth_stencil: Option<&crate::types::DepthStencilState>,
     debug_name: Option<&str>,
 ) -> Result<PipelineHandle> {
-    let ms_bytecode = shader::ensure_stage_compiled(state, mesh_shader, crate::slang::SlangStage::Mesh)?;
-    let ps_bytecode = shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
+    let ms_bytecode =
+        shader::ensure_stage_compiled(state, mesh_shader, crate::slang::SlangStage::Mesh)?;
+    let ps_bytecode =
+        shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
     let as_bytecode = match amplification_shader {
         Some(h) => Some(shader::ensure_stage_compiled(
             state,
@@ -548,7 +597,10 @@ pub(super) fn create_mesh(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("mesh_pipeline#{mesh_shader}"));
 
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let root_signature = logical_device
         .bindless_root_signature
         .as_ref()
@@ -636,7 +688,8 @@ pub(super) fn create_mesh(
             SizeInBytes: std::mem::size_of_val(&stream),
             pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream) as *mut _,
         };
-        unsafe { logical_device.device.CreatePipelineState(&desc) }.context("CreatePipelineState (mesh PSO)")?
+        unsafe { logical_device.device.CreatePipelineState(&desc) }
+            .context("CreatePipelineState (mesh PSO)")?
     };
 
     let handle = state.pipelines.write_unpoisoned().alloc_handle();
@@ -683,5 +736,9 @@ pub(super) fn create_mesh(
 
 /// Destroy a pipeline.
 pub(super) fn destroy(state: &mut Dx12State, pipeline_handle: PipelineHandle) {
-    state.pipelines.write_unpoisoned().entries.remove(&pipeline_handle);
+    state
+        .pipelines
+        .write_unpoisoned()
+        .entries
+        .remove(&pipeline_handle);
 }

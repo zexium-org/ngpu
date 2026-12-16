@@ -79,16 +79,23 @@ pub fn init_context(
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
-    let (selector, selector_slot) = create_scattered_u32_buffer_registered(state, instance, device_handle, ld, 1)?;
-    let (device_table, table_slot) =
-        create_scattered_u32_buffer_registered(state, instance, device_handle, ld, sat_u32(FRAME_TABLE_TABLE_U32S))
-            .inspect_err(|_| {
-                release_registered_buffers(state, ld, &[selector]);
-            })?;
-
-    let (staging, staging_memory, staging_mapped) = create_upload_table_buffer(instance, ld).inspect_err(|_| {
-        release_registered_buffers(state, ld, &[selector, device_table]);
+    let (selector, selector_slot) =
+        create_scattered_u32_buffer_registered(state, instance, device_handle, ld, 1)?;
+    let (device_table, table_slot) = create_scattered_u32_buffer_registered(
+        state,
+        instance,
+        device_handle,
+        ld,
+        sat_u32(FRAME_TABLE_TABLE_U32S),
+    )
+    .inspect_err(|_| {
+        release_registered_buffers(state, ld, &[selector]);
     })?;
+
+    let (staging, staging_memory, staging_mapped) = create_upload_table_buffer(instance, ld)
+        .inspect_err(|_| {
+            release_registered_buffers(state, ld, &[selector, device_table]);
+        })?;
 
     for handle in [selector, device_table] {
         state
@@ -157,8 +164,16 @@ pub fn bind_to_bindless_heap(
         return Ok(());
     };
     let selector = buffers.get(&ft.selector).context("frame table selector")?;
-    let device_table = buffers.get(&ft.device_table).context("frame table device table")?;
-    write_storage_at_slot(&ld.device, descriptor_set, ft.selector_slot, selector.buffer, 4);
+    let device_table = buffers
+        .get(&ft.device_table)
+        .context("frame table device table")?;
+    write_storage_at_slot(
+        &ld.device,
+        descriptor_set,
+        ft.selector_slot,
+        selector.buffer,
+        4,
+    );
     write_storage_at_slot(
         &ld.device,
         descriptor_set,
@@ -254,7 +269,8 @@ fn create_upload_table_buffer(
         qf.as_ref(),
     );
 
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }.context("frame table staging create_buffer")?;
+    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }
+        .context("frame table staging create_buffer")?;
 
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = find_memory_type(
@@ -269,12 +285,14 @@ fn create_upload_table_buffer(
         .allocation_size(mem_requirements.size)
         .memory_type_index(memory_type);
 
-    let memory =
-        unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("frame table staging allocate_memory")?;
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+        .context("frame table staging allocate_memory")?;
 
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("frame table staging bind_buffer_memory")?;
+    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
+        .context("frame table staging bind_buffer_memory")?;
 
-    let mapped = unsafe { ld.map_memory2(memory, 0, size) }.context("frame table staging map_memory2")?;
+    let mapped =
+        unsafe { ld.map_memory2(memory, 0, size) }.context("frame table staging map_memory2")?;
     let ptr = mapped.cast::<u8>();
     if ptr.is_null() {
         anyhow::bail!("frame table staging map returned null");
@@ -293,16 +311,20 @@ fn create_scattered_u32_buffer_registered(
     let logical_size = u64::from(num_u32s) * 4;
     let allocation_size = logical_size.max(256);
 
-    let vk_usage =
-        vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+    let vk_usage = vk::BufferUsageFlags::STORAGE_BUFFER
+        | vk::BufferUsageFlags::TRANSFER_SRC
+        | vk::BufferUsageFlags::TRANSFER_DST;
 
     let qf = ld.concurrent_queue_families();
     let buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default().size(allocation_size).usage(vk_usage),
+        vk::BufferCreateInfo::default()
+            .size(allocation_size)
+            .usage(vk_usage),
         qf.as_ref(),
     );
 
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }.context("frame table buffer create_buffer")?;
+    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }
+        .context("frame table buffer create_buffer")?;
 
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = find_memory_type(
@@ -317,10 +339,11 @@ fn create_scattered_u32_buffer_registered(
         .allocation_size(mem_requirements.size)
         .memory_type_index(memory_type);
 
-    let memory =
-        unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("frame table buffer allocate_memory")?;
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+        .context("frame table buffer allocate_memory")?;
 
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("frame table buffer bind_buffer_memory")?;
+    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
+        .context("frame table buffer bind_buffer_memory")?;
 
     let handle = state.buffers.write_unpoisoned().alloc_handle();
     let bindless_slot = ld
@@ -352,7 +375,11 @@ fn create_scattered_u32_buffer_registered(
 }
 
 /// `ALL_COMMANDS` covers ray-tracing shader stages without naming stages whose device features may be disabled.
-fn prologue_pre_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_graphics_queue: bool) {
+fn prologue_pre_copy_barrier(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    on_graphics_queue: bool,
+) {
     let src_graphics = if on_graphics_queue {
         vk::PipelineStageFlags2::ALL_GRAPHICS
     } else {
@@ -363,13 +390,18 @@ fn prologue_pre_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_gr
         .src_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
         .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
         .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
-    let dep_info = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
+    let dep_info =
+        vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
     unsafe {
         device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
 }
 
-fn prologue_post_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_graphics_queue: bool) {
+fn prologue_post_copy_barrier(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    on_graphics_queue: bool,
+) {
     let dst_graphics = if on_graphics_queue {
         vk::PipelineStageFlags2::ALL_GRAPHICS
     } else {
@@ -380,7 +412,8 @@ fn prologue_post_copy_barrier(device: &ash::Device, cmd: vk::CommandBuffer, on_g
         .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
         .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | dst_graphics)
         .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-    let dep_info = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
+    let dep_info =
+        vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
     unsafe {
         device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
@@ -408,7 +441,10 @@ fn record_table_copies(
         on_graphics_queue,
     } = params;
     let buffers_read = buffers.read_unpoisoned();
-    let device_table = buffers_read.entries.get(&ft.device_table).context("device table")?;
+    let device_table = buffers_read
+        .entries
+        .get(&ft.device_table)
+        .context("device table")?;
     let selector_state = buffers_read.entries.get(&ft.selector).context("selector")?;
     let row_bytes = u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
     let dest_offset = u64::from(row) * row_bytes;
@@ -511,7 +547,10 @@ fn reserve_row_with_backpressure(
     semaphore: vk::Semaphore,
 ) -> Result<()> {
     loop {
-        let prev = ft.last_token_for_row.at(row as usize)?.load(Ordering::Acquire);
+        let prev = ft
+            .last_token_for_row
+            .at(row as usize)?
+            .load(Ordering::Acquire);
         if prev == ROW_IN_USE {
             std::thread::yield_now();
             continue;
@@ -533,14 +572,18 @@ fn reserve_row_with_backpressure(
 /// Legacy path has no timeline; prior users must [`record_submission`](`0`) after `queue_wait_idle`.
 fn reserve_row_legacy(ft: &ContextFrameTable, row: u32, ld: &LogicalDevice) -> Result<()> {
     loop {
-        let prev = ft.last_token_for_row.at(row as usize)?.load(Ordering::Acquire);
+        let prev = ft
+            .last_token_for_row
+            .at(row as usize)?
+            .load(Ordering::Acquire);
         if prev == ROW_IN_USE {
             std::thread::yield_now();
             continue;
         }
         if prev > 0 {
             let _guard = ld.queue_lock.lock_unpoisoned();
-            unsafe { ld.device.queue_wait_idle(ld.queue) }.context("frame table legacy row wait")?;
+            unsafe { ld.device.queue_wait_idle(ld.queue) }
+                .context("frame table legacy row wait")?;
         }
         if ft
             .last_token_for_row
@@ -558,8 +601,8 @@ fn write_row_payload(ft: &ContextFrameTable, data: &[u32], row: u32) {
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
     let staging_ptr = ft.staging_mapped as *mut u32;
     unsafe {
-        let payload_dst =
-            staging_ptr.add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
+        let payload_dst = staging_ptr
+            .add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
         std::ptr::copy_nonoverlapping(data.as_ptr(), payload_dst, copy_u32s);
         std::ptr::write(staging_ptr.add(row as usize), row);
     }
@@ -591,7 +634,11 @@ fn write_staging_for_submission(
 }
 
 /// CPU staging write for legacy standalone render (no context eviction).
-fn write_staging_standalone(ft: &ContextFrameTable, ld: &LogicalDevice, data: &[u32]) -> Result<u32> {
+fn write_staging_standalone(
+    ft: &ContextFrameTable,
+    ld: &LogicalDevice,
+    data: &[u32],
+) -> Result<u32> {
     let sub = ft.submission_counter.fetch_add(1, Ordering::Relaxed);
     let row = sub % FRAME_TABLE_ROWS;
     reserve_row_legacy(ft, row, ld)?;
@@ -687,8 +734,8 @@ pub fn sync_table_row_to_device(
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
     let staging_ptr = frame_table.staging_mapped as *mut u32;
     unsafe {
-        let payload_dst =
-            staging_ptr.add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
+        let payload_dst = staging_ptr
+            .add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
         std::ptr::copy_nonoverlapping(data.as_ptr(), payload_dst, copy_u32s);
         std::ptr::write(staging_ptr.add(row as usize), row);
     }
@@ -721,13 +768,20 @@ pub fn prepare_render_commands(
         crate::backend::validate_render_pass_bind_resources(
             commands,
             |h| {
-                pipelines
+                pipelines.read_unpoisoned().entries.get(&h).map(|p| {
+                    (
+                        p.binding_element_strides.clone(),
+                        p.shader_debug_name.clone(),
+                    )
+                })
+            },
+            |h| {
+                buffers
                     .read_unpoisoned()
                     .entries
                     .get(&h)
-                    .map(|p| (p.binding_element_strides.clone(), p.shader_debug_name.clone()))
+                    .and_then(|b| b.element_stride)
             },
-            |h| buffers.read_unpoisoned().entries.get(&h).and_then(|b| b.element_stride),
         )
     })?;
 
@@ -744,7 +798,9 @@ pub fn prepare_render_commands(
                             .entries
                             .get(h)
                             .and_then(|b| b.bindless_index)
-                            .with_context(|| format!("BindResources: buffer handle {h:?} has no bindless index"))
+                            .with_context(|| {
+                                format!("BindResources: buffer handle {h:?} has no bindless index")
+                            })
                     })
                     .collect::<Result<_>>()?;
                 let frame_table_base = staging.alloc_dispatch(sat_u32(indices.len()));
@@ -756,7 +812,10 @@ pub fn prepare_render_commands(
                 })
             }
             other => {
-                let batch = crate::frame_table::lower_render_pass_commands(&mut staging, std::slice::from_ref(other));
+                let batch = crate::frame_table::lower_render_pass_commands(
+                    &mut staging,
+                    std::slice::from_ref(other),
+                );
                 Ok(batch.into_iter().next().unwrap_or_else(|| other.clone()))
             }
         })
@@ -780,7 +839,9 @@ pub fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> 
     merged
 }
 
-pub fn extract_staging_from_graph(commands: &[crate::backend::GraphCommand]) -> Option<std::sync::Arc<[u32]>> {
+pub fn extract_staging_from_graph(
+    commands: &[crate::backend::GraphCommand],
+) -> Option<std::sync::Arc<[u32]>> {
     commands.iter().find_map(|c| match c {
         crate::backend::GraphCommand::Compute(GpuCommand::FrameTableStaging { data }) => {
             Some(std::sync::Arc::clone(data))

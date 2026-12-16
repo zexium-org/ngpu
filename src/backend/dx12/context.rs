@@ -43,7 +43,11 @@ pub(super) fn device_retired(state: &Dx12State, device: DeviceHandle) -> u64 {
 }
 
 pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<ContextHandle> {
-    let ld = state.devices.get(&device).context("Invalid device handle")?.clone();
+    let ld = state
+        .devices
+        .get(&device)
+        .context("Invalid device handle")?
+        .clone();
     let is_warp = ld.adapter_id == super::WARP_ADAPTER_ID;
 
     let fence: ID3D12Fence = unsafe { ld.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
@@ -59,9 +63,11 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
         .context("Failed to create per-context DX12 compute command queue")?;
     let queue_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
 
-    let compute_initial_allocator: ID3D12CommandAllocator =
-        unsafe { ld.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE) }
-            .context("Failed to create per-context compute command allocator")?;
+    let compute_initial_allocator: ID3D12CommandAllocator = unsafe {
+        ld.device
+            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE)
+    }
+    .context("Failed to create per-context compute command allocator")?;
     let compute_allocator_pool = vec![super::types::ComputeAllocatorSlot {
         allocator: compute_initial_allocator,
         fence_value: 0,
@@ -80,7 +86,9 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
             shutdown: shutdown_poll,
             signal_queue: signal_queue_poll,
             last_emitted_epoch: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            gpu_completed: std::sync::Arc::new(move || unsafe { fence_for_poll.GetCompletedValue() }),
+            gpu_completed: std::sync::Arc::new(move || unsafe {
+                fence_for_poll.GetCompletedValue()
+            }),
         },
     ));
 
@@ -90,10 +98,14 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
     let frame_table = super::frame_table::init_context(state, device, &ld)?;
     let last_submitted_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
 
-    state
-        .context_fences
-        .write_unpoisoned()
-        .insert(id, (device, fence.clone(), std::sync::Arc::clone(&last_submitted_seq)));
+    state.context_fences.write_unpoisoned().insert(
+        id,
+        (
+            device,
+            fence.clone(),
+            std::sync::Arc::clone(&last_submitted_seq),
+        ),
+    );
     state.contexts.write_unpoisoned().insert(
         id,
         std::sync::Arc::new(std::sync::Mutex::new(Dx12SubmissionContext {
@@ -107,7 +119,9 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
             fence_thread,
             compute_allocator_pool,
             allocator_recycle_hint: 0,
-            staging_belt: super::staging::StagingBelt::new(super::staging::DEFAULT_STAGING_CHUNK_SIZE),
+            staging_belt: super::staging::StagingBelt::new(
+                super::staging::DEFAULT_STAGING_CHUNK_SIZE,
+            ),
             texture_staging_pool: super::staging::TextureStagingPool::new(),
             deletion_queue: super::types::DeletionQueue::new(),
             frame_table,
@@ -141,13 +155,23 @@ fn contexts_on_device(state: &Dx12State, device: DeviceHandle) -> Vec<ContextHan
 }
 
 /// When exactly one live context exists on `device`, return it for destroy attribution.
-pub(super) fn sole_context_on_device(state: &Dx12State, device: DeviceHandle) -> Option<ContextHandle> {
+pub(super) fn sole_context_on_device(
+    state: &Dx12State,
+    device: DeviceHandle,
+) -> Option<ContextHandle> {
     let mut on_device = contexts_on_device(state, device);
-    if on_device.len() == 1 { on_device.pop() } else { None }
+    if on_device.len() == 1 {
+        on_device.pop()
+    } else {
+        None
+    }
 }
 
 /// Context to receive a user-initiated buffer/texture destroy when attribution is unambiguous.
-pub(super) fn destroy_attribution_context(state: &Dx12State, device: DeviceHandle) -> Option<ContextHandle> {
+pub(super) fn destroy_attribution_context(
+    state: &Dx12State,
+    device: DeviceHandle,
+) -> Option<ContextHandle> {
     sole_context_on_device(state, device)
 }
 
@@ -193,8 +217,14 @@ pub(super) fn reclamation_requirements(
 }
 
 /// Returns the `ContextHandle` whose reclamation context is installed on the current thread.
-#[allow(dead_code, reason = "reserved for thread-pinned reclamation scope (Metal parity)")]
-pub(super) fn context_handle_for_thread(state: &Dx12State, device: DeviceHandle) -> Option<ContextHandle> {
+#[allow(
+    dead_code,
+    reason = "reserved for thread-pinned reclamation scope (Metal parity)"
+)]
+pub(super) fn context_handle_for_thread(
+    state: &Dx12State,
+    device: DeviceHandle,
+) -> Option<ContextHandle> {
     let thread = std::thread::current().id();
     let contexts = state.contexts.read_unpoisoned();
     contexts_on_device(state, device).into_iter().find_map(|h| {
@@ -236,8 +266,11 @@ pub(super) struct Dx12ContextDestroyWork {
     device: DeviceHandle,
     ld: super::types::SharedLogicalDevice,
     buffers: super::types::SharedBufferTable,
-    context_fences:
-        std::sync::Arc<std::sync::RwLock<std::collections::HashMap<ContextHandle, super::types::ContextFenceEntry>>>,
+    context_fences: std::sync::Arc<
+        std::sync::RwLock<
+            std::collections::HashMap<ContextHandle, super::types::ContextFenceEntry>,
+        >,
+    >,
 }
 
 impl ContextDestroyHandle for Dx12ContextDestroyWork {
@@ -245,7 +278,8 @@ impl ContextDestroyHandle for Dx12ContextDestroyWork {
         let (last_submitted, fence) = {
             let sc = self.sc.lock_unpoisoned();
             (
-                sc.last_submitted_seq.load(std::sync::atomic::Ordering::Relaxed),
+                sc.last_submitted_seq
+                    .load(std::sync::atomic::Ordering::Relaxed),
                 sc.fence.clone(),
             )
         };
@@ -264,7 +298,10 @@ impl ContextDestroyHandle for Dx12ContextDestroyWork {
 }
 
 /// Remove `ctx` from live lookup tables.
-pub(super) fn detach_for_destroy(state: &Dx12State, ctx: ContextHandle) -> Option<Dx12ContextDestroyWork> {
+pub(super) fn detach_for_destroy(
+    state: &Dx12State,
+    ctx: ContextHandle,
+) -> Option<Dx12ContextDestroyWork> {
     let sc = state.contexts.write_unpoisoned().remove(&ctx)?;
 
     let device = sc.lock_unpoisoned().device;
@@ -362,7 +399,10 @@ pub(super) fn drain_pending_gpu_profiles_up_to(
         return;
     }
     let _tz = crate::tracy_zone!("ngpu.gpu_profile_readback");
-    let (ready, pending): (Vec<_>, Vec<_>) = sc.pending_gpu_profiles.drain(..).partition(|(tv, _)| *tv <= completed);
+    let (ready, pending): (Vec<_>, Vec<_>) = sc
+        .pending_gpu_profiles
+        .drain(..)
+        .partition(|(tv, _)| *tv <= completed);
     sc.pending_gpu_profiles = pending;
     for (tv, prof) in ready {
         if let Err(e) = super::compute::dx12_readback_gpu_profile(&ld.command_queue, tv, prof) {

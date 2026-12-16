@@ -65,8 +65,9 @@ pub use buffer::StructuredBufferElement;
 pub use compute::ComputePipeline;
 pub use context::Context;
 pub use runtime::{
-    Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, Instance, PowerPreference, RequestAdapterOptions,
-    Runtime, RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures, TextureHeapStats, VideoMemoryInfo,
+    Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, Instance, PowerPreference,
+    RequestAdapterOptions, Runtime, RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures,
+    TextureHeapStats, VideoMemoryInfo,
 };
 
 #[doc(hidden)]
@@ -75,16 +76,17 @@ pub mod __private {
 }
 #[cfg(feature = "graphics")]
 pub use pipeline::{
-    MeshPipeline, MeshPipelineBuilder, MeshPipelineDesc, RenderPipeline, RenderPipelineBuilder, RenderPipelineDesc,
+    MeshPipeline, MeshPipelineBuilder, MeshPipelineDesc, RenderPipeline, RenderPipelineBuilder,
+    RenderPipelineDesc,
 };
 pub use rt_pipeline::{MAX_RAY_PAYLOAD_BYTES, RayTracingPipeline, RayTracingPipelineDesc};
 pub use shader::{ShaderModule, builtins};
 pub use shader_library::ShaderLibrary;
 pub use signal::{OversubscribedReason, Signal};
 pub use slang::{
-    GpuField, GpuFieldKind, GpuFieldType, GpuType, GraphicsPipelineInterface, InterpolationMode, LayoutCheck,
-    PackedGpuField, PackedGpuLayout, PipelineResource, PipelineResourceContract, StageInterface, StageIoField,
-    StructFieldLayout, StructLayout,
+    GpuField, GpuFieldKind, GpuFieldType, GpuType, GraphicsPipelineInterface, InterpolationMode,
+    LayoutCheck, PackedGpuField, PackedGpuLayout, PipelineResource, PipelineResourceContract,
+    StageInterface, StageIoField, StructFieldLayout, StructLayout,
 };
 pub use texture::TextureCopyFootprint;
 pub use validation_env::Validation;

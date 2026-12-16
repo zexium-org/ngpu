@@ -6,17 +6,18 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ColorAttachment, ComputePipeline, ComputePipelineDesc,
-    Device, Maintain, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage,
-    SubmissionIndex, Usage,
+    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ColorAttachment, ComputePipeline,
+    ComputePipelineDesc, Device, Maintain, Queue, RenderPassDesc, RenderPipeline,
+    RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, SubmissionIndex, Usage,
 };
 use ngpu::types::ResourceAccess;
 use ngpu::{
-    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, VertexBufferLayout,
+    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
+    RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use winit::{
@@ -284,7 +285,9 @@ impl Drop for RenderState {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
-            let Some(window) = create_hidden_window(event_loop, "Ngpu - Compute Particles", 800, 600) else {
+            let Some(window) =
+                create_hidden_window(event_loop, "Ngpu - Compute Particles", 800, 600)
+            else {
                 return;
             };
 

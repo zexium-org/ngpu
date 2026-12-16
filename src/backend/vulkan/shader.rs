@@ -23,7 +23,11 @@ pub(super) fn create(
         ShaderState {
             device_handle: desc.device,
             slang_source: desc.slang_source.to_string(),
-            search_paths: desc.search_paths.iter().map(std::string::ToString::to_string).collect(),
+            search_paths: desc
+                .search_paths
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             defines: desc
                 .defines
                 .iter()
@@ -84,7 +88,10 @@ fn cached_stage_module(
 ) -> Result<Option<vk::ShaderModule>> {
     use crate::slang::SlangStage as S;
     if remap_fp != 0 {
-        return Ok(shader.remapped_modules.get(&(stage as u32, remap_fp)).copied());
+        return Ok(shader
+            .remapped_modules
+            .get(&(stage as u32, remap_fp))
+            .copied());
     }
     Ok(match stage {
         S::Vertex => shader.vertex_module,
@@ -111,7 +118,9 @@ fn store_stage_module(
 ) {
     use crate::slang::SlangStage as S;
     if remap_fp != 0 {
-        shader.remapped_modules.insert((stage as u32, remap_fp), module);
+        shader
+            .remapped_modules
+            .insert((stage as u32, remap_fp), module);
         return;
     }
     match stage {
@@ -201,15 +210,26 @@ pub(super) fn ensure_stage_compiled(
     let entry_point_name = crate::slang::canonical_entry_point(stage)
         .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
 
-    let (slang_source, search_paths, extra_defines, device_handle, optimization_level, layout_checks_snapshot) = {
+    let (
+        slang_source,
+        search_paths,
+        extra_defines,
+        device_handle,
+        optimization_level,
+        layout_checks_snapshot,
+    ) = {
         let shaders_read = shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
-        let source =
-            crate::backend::shared::shader_source_with_stage_remap(&shader.slang_source, stage, remap).into_owned();
+        let source = crate::backend::shared::shader_source_with_stage_remap(
+            &shader.slang_source,
+            stage,
+            remap,
+        )
+        .into_owned();
         let snapshot = (
             source,
             shader.search_paths.clone(),
@@ -222,13 +242,20 @@ pub(super) fn ensure_stage_compiled(
         snapshot
     };
 
-    let search_path_refs: Vec<&str> = search_paths.iter().map(std::string::String::as_str).collect();
-    let mut extra_define_refs: Vec<(&str, &str)> =
-        extra_defines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let search_path_refs: Vec<&str> = search_paths
+        .iter()
+        .map(std::string::String::as_str)
+        .collect();
+    let mut extra_define_refs: Vec<(&str, &str)> = extra_defines
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     if (devices
         .get(&device_handle)
         .is_some_and(|ld| ld.rt_mesh.ray_tracing.ray_query || ld.rt_mesh.ray_tracing.pipelines))
-        && extra_define_refs.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY")
+        && extra_define_refs
+            .iter()
+            .all(|(k, _)| *k != "NGPU_RAY_QUERY")
     {
         extra_define_refs.push(("NGPU_RAY_QUERY", "1"));
     }
@@ -245,23 +272,38 @@ pub(super) fn ensure_stage_compiled(
         )
         .with_context(|| format!("Failed to compile {entry_point_name} shader"))?;
 
-    let spirv_data = result.shader.as_spirv().context("Invalid SPIR-V output")?.to_vec();
+    let spirv_data = result
+        .shader
+        .as_spirv()
+        .context("Invalid SPIR-V output")?
+        .to_vec();
     let reflection = {
         let mut r = result.reflection;
         if r.push_constant_categories.is_empty() {
-            r.push_constant_categories = crate::slang::virtual_main::extract_push_constant_categories(&slang_source);
+            r.push_constant_categories =
+                crate::slang::virtual_main::extract_push_constant_categories(&slang_source);
         }
         r
     };
 
-    let logical_device = devices.get(&device_handle).context("Shader's device no longer valid")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Shader's device no longer valid")?;
 
     let spirv_u32: &[u32] = bytemuck::cast_slice(&spirv_data);
     let create_info = vk::ShaderModuleCreateInfo::default().code(spirv_u32);
-    let module = unsafe { logical_device.device.create_shader_module(&create_info, None) }
-        .context("Failed to create Vulkan shader module")?;
+    let module = unsafe {
+        logical_device
+            .device
+            .create_shader_module(&create_info, None)
+    }
+    .context("Failed to create Vulkan shader module")?;
 
-    tracing::debug!("Compiled {} ({} SPIR-V words)", entry_point_name, spirv_u32.len());
+    tracing::debug!(
+        "Compiled {} ({} SPIR-V words)",
+        entry_point_name,
+        spirv_u32.len()
+    );
 
     dump_spirv_if_requested(entry_point_name, shader_handle, spirv_u32);
 
@@ -307,11 +349,17 @@ pub(super) fn seed_compute_stage(
             .context("Invalid shader handle")?
             .device_handle
     };
-    let logical_device = devices.get(&device_handle).context("Shader's device no longer valid")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Shader's device no longer valid")?;
     let spirv_u32: &[u32] = bytemuck::cast_slice(bytecode);
     let create_info = vk::ShaderModuleCreateInfo::default().code(spirv_u32);
-    let module = unsafe { logical_device.device.create_shader_module(&create_info, None) }
-        .context("Failed to create Vulkan shader module")?;
+    let module = unsafe {
+        logical_device
+            .device
+            .create_shader_module(&create_info, None)
+    }
+    .context("Failed to create Vulkan shader module")?;
 
     tracing::debug!("Seeded compute shader ({} SPIR-V words)", spirv_u32.len());
 

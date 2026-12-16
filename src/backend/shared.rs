@@ -17,7 +17,9 @@
 
 use crate::checked::sat_u32;
 use crate::slang::OwnedLayoutCheck;
-use crate::types::{ColorTargetState, DepthStencilState, OptimizationLevel, PrimitiveTopology, VertexBufferLayout};
+use crate::types::{
+    ColorTargetState, DepthStencilState, OptimizationLevel, PrimitiveTopology, VertexBufferLayout,
+};
 use anyhow::Result;
 
 use super::DeviceHandle;
@@ -139,7 +141,12 @@ pub const fn set_frame_table_slots(layout: &mut PushLayout, selector_slot: u32, 
 /// `DispatchBatch` arg data is built during context-agnostic lowering with the
 /// slot words zeroed; backends call this at record time for the submitting
 /// context.
-pub fn patch_dispatch_batch_frame_table_slots(arg_data: &mut [u8], count: usize, selector_slot: u32, table_slot: u32) {
+pub fn patch_dispatch_batch_frame_table_slots(
+    arg_data: &mut [u8],
+    count: usize,
+    selector_slot: u32,
+    table_slot: u32,
+) {
     let sel_off = (MAX_USER_SLOTS + FRAME_TABLE_SELECTOR_SLOT_WORD) * 4;
     let tab_off = (MAX_USER_SLOTS + FRAME_TABLE_TABLE_SLOT_WORD) * 4;
     for entry in arg_data.chunks_mut(DISPATCH_BATCH_STRIDE).take(count) {
@@ -211,14 +218,20 @@ impl SlotAllocator {
     /// Only compiled for tests and the Metal backend, which exercise slot
     /// recycling; other backends' production code uses [`Self::alloc`] /
     /// [`Self::free`] only.
-    #[cfg(any(test, all(feature = "metal", any(target_os = "macos", target_os = "ios"))))]
+    #[cfg(any(
+        test,
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    ))]
     #[inline]
     pub const fn free_count(&self) -> usize {
         self.free.len()
     }
 
     /// The next fresh slot that would be minted if the free list were empty.
-    #[cfg(any(test, all(feature = "metal", any(target_os = "macos", target_os = "ios"))))]
+    #[cfg(any(
+        test,
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    ))]
     #[inline]
     pub const fn next_fresh(&self) -> u32 {
         self.next
@@ -247,13 +260,17 @@ pub struct DeferredQueue<K, V> {
 
 impl<K, V> Default for DeferredQueue<K, V> {
     fn default() -> Self {
-        Self { pending: Vec::new() }
+        Self {
+            pending: Vec::new(),
+        }
     }
 }
 
 impl<K, V> DeferredQueue<K, V> {
     pub const fn new() -> Self {
-        Self { pending: Vec::new() }
+        Self {
+            pending: Vec::new(),
+        }
     }
 
     /// Enqueue `value` to be released once the key threshold reaches `key`.
@@ -311,7 +328,10 @@ impl<K, V> DeferredQueue<K, V> {
     /// `(ContextHandle, u64)` snapshot) rather than one totally-ordered threshold.
     #[cfg(feature = "vulkan")]
     pub fn drain_where<F: Fn(&K) -> bool>(&mut self, ready: F) -> Vec<V> {
-        self.drain_where_with_keys(ready).into_iter().map(|(_, v)| v).collect()
+        self.drain_where_with_keys(ready)
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect()
     }
 
     /// Like [`Self::drain_where`], but returns `(key, value)` pairs for diagnostics.
@@ -391,7 +411,11 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     /// recycled or `alloc` is called to create a fresh one. The returned index
     /// into `self.active` lets the caller extract the backend-specific resource
     /// handle (e.g. `vk::Buffer` or `ID3D12Resource`).
-    pub fn write(&mut self, data: &[u8], alloc: impl FnOnce(u64) -> Result<C>) -> Result<(usize, u64)> {
+    pub fn write(
+        &mut self,
+        data: &[u8],
+        alloc: impl FnOnce(u64) -> Result<C>,
+    ) -> Result<(usize, u64)> {
         if data.is_empty() {
             anyhow::bail!("StagingBeltCore::write: empty data");
         }
@@ -441,7 +465,8 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         if self.active.is_empty() {
             return;
         }
-        self.in_flight.push((token, std::mem::take(&mut self.active)));
+        self.in_flight
+            .push((token, std::mem::take(&mut self.active)));
     }
 
     /// Drop free chunks whose capacity exceeds `self.chunk_size`.
@@ -498,6 +523,22 @@ pub fn ensure_base_mip_level(operation: &str, mip_level: u32) -> Result<()> {
     Ok(())
 }
 
+/// Rejects a texture with more than one mip level on backends without per-mip slot management.
+///
+/// # Errors
+/// `mip_levels` is not 1.
+#[cfg(any(
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+))]
+pub fn ensure_single_mip_texture(operation: &str, mip_levels: u32) -> Result<()> {
+    anyhow::ensure!(
+        mip_levels == 1,
+        "{operation}: mip_levels {mip_levels} is unsupported on this backend (single mip level only)"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,6 +551,16 @@ mod tests {
     fn base_mip_level_only_accepts_zero() {
         assert!(ensure_base_mip_level("op", 0).is_ok());
         assert!(ensure_base_mip_level("op", 1).is_err());
+    }
+
+    #[cfg(any(
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+    ))]
+    #[test]
+    fn single_mip_texture_only_accepts_one() {
+        assert!(ensure_single_mip_texture("op", 1).is_ok());
+        assert!(ensure_single_mip_texture("op", 2).is_err());
     }
 
     #[test]
@@ -611,7 +662,10 @@ mod tests {
         let (idx_b, _start_b) = core.write(payload_b, |sz| Ok(MockChunk::new(sz))).unwrap();
         assert_eq!(core.active.len(), 1, "new active chunk opened");
         assert_eq!(core.in_flight.len(), 1, "in-flight batch is untouched");
-        assert_eq!(idx_b, 0, "second write is in a fresh active chunk at index 0");
+        assert_eq!(
+            idx_b, 0,
+            "second write is in a fresh active chunk at index 0"
+        );
 
         let inflight_chunk = &core.in_flight[0].1[0];
         assert_eq!(
@@ -645,7 +699,10 @@ mod tests {
         })
         .unwrap();
 
-        assert!(!alloc_called.get(), "free chunk must be reused, not a fresh allocation");
+        assert!(
+            !alloc_called.get(),
+            "free chunk must be reused, not a fresh allocation"
+        );
         assert_eq!(core.free.len(), 0, "free list drained");
         assert_eq!(core.active.len(), 1);
     }
@@ -727,7 +784,10 @@ impl<'a> PipelineDesc<'a> {
     }
 
     #[inline]
-    pub const fn with_depth_stencil(mut self, depth_stencil: Option<&'a DepthStencilState>) -> Self {
+    pub const fn with_depth_stencil(
+        mut self,
+        depth_stencil: Option<&'a DepthStencilState>,
+    ) -> Self {
         self.depth_stencil = depth_stencil;
         self
     }
@@ -760,8 +820,7 @@ pub fn shader_source_with_stage_remap<'a>(
     };
     let mut maps = std::collections::HashMap::new();
     maps.insert(vm_stage, remap.clone());
-    std::borrow::Cow::Owned(crate::slang::virtual_main::transform_virtual_main_with_remaps(
-        original,
-        Some(&maps),
-    ))
+    std::borrow::Cow::Owned(
+        crate::slang::virtual_main::transform_virtual_main_with_remaps(original, Some(&maps)),
+    )
 }

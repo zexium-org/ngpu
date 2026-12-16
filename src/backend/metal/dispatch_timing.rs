@@ -31,7 +31,10 @@ static FILE: LazyLock<Option<Mutex<std::fs::File>>> = LazyLock::new(|| {
     match std::fs::File::create(path) {
         Ok(f) => Some(Mutex::new(f)),
         Err(e) => {
-            tracing::warn!("NGPU_METAL_DISPATCH_TIMING: cannot create {}: {e}", path.display());
+            tracing::warn!(
+                "NGPU_METAL_DISPATCH_TIMING: cannot create {}: {e}",
+                path.display()
+            );
             None
         }
     }
@@ -61,12 +64,16 @@ impl DispatchTimer {
             return None;
         }
         let sets = device.counter_sets();
-        let timestamp = sets.iter().find(|s| s.name().eq_ignore_ascii_case("timestamp"))?;
+        let timestamp = sets
+            .iter()
+            .find(|s| s.name().eq_ignore_ascii_case("timestamp"))?;
         let desc = mtl::CounterSampleBufferDescriptor::new();
         desc.set_counter_set(timestamp);
         desc.set_storage_mode(mtl::MTLStorageMode::Shared);
         desc.set_sample_count((2 * dispatches) as u64);
-        let samples = device.new_counter_sample_buffer_with_descriptor(&desc).ok()?;
+        let samples = device
+            .new_counter_sample_buffer_with_descriptor(&desc)
+            .ok()?;
         Some(Self {
             samples,
             capacity: dispatches,
@@ -117,10 +124,21 @@ impl DispatchTimer {
         if ticks.len() < 2 * n {
             return;
         }
-        let (gpu_start, gpu_end): (f64, f64) = unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };
+        let (gpu_start, gpu_end): (f64, f64) =
+            unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };
         let valid = |t: u64| t != 0 && t != u64::MAX;
-        let lo = ticks.iter().copied().filter(|&t| valid(t)).min().unwrap_or(0);
-        let hi = ticks.iter().copied().filter(|&t| valid(t)).max().unwrap_or(0);
+        let lo = ticks
+            .iter()
+            .copied()
+            .filter(|&t| valid(t))
+            .min()
+            .unwrap_or(0);
+        let hi = ticks
+            .iter()
+            .copied()
+            .filter(|&t| valid(t))
+            .max()
+            .unwrap_or(0);
         let us_per_tick = if hi > lo {
             (gpu_end - gpu_start) * 1e6 / (hi - lo) as f64
         } else {

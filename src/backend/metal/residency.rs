@@ -56,7 +56,8 @@ fn texture_tier_and_ptr(state: &TextureState) -> (TextureTier, usize) {
 #[inline]
 fn accel_resource_ptr(state: &AccelState) -> usize {
     let as_ref: &mtl::AccelerationStructureRef = &state.accel;
-    let res_ref = unsafe { std::mem::transmute::<&mtl::AccelerationStructureRef, &mtl::ResourceRef>(as_ref) };
+    let res_ref =
+        unsafe { std::mem::transmute::<&mtl::AccelerationStructureRef, &mtl::ResourceRef>(as_ref) };
     std::ptr::from_ref(res_ref) as usize
 }
 
@@ -80,13 +81,22 @@ impl ResidencyLists {
     pub(super) unsafe fn declare_for_compute(&self, encoder: &mtl::ComputeCommandEncoderRef) {
         if !self.rw_ptrs.is_empty() {
             let rw_refs = unsafe {
-                std::slice::from_raw_parts(self.rw_ptrs.as_ptr().cast::<&mtl::ResourceRef>(), self.rw_ptrs.len())
+                std::slice::from_raw_parts(
+                    self.rw_ptrs.as_ptr().cast::<&mtl::ResourceRef>(),
+                    self.rw_ptrs.len(),
+                )
             };
-            encoder.use_resources(rw_refs, mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write);
+            encoder.use_resources(
+                rw_refs,
+                mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
+            );
         }
         if !self.ro_ptrs.is_empty() {
             let ro_refs = unsafe {
-                std::slice::from_raw_parts(self.ro_ptrs.as_ptr().cast::<&mtl::ResourceRef>(), self.ro_ptrs.len())
+                std::slice::from_raw_parts(
+                    self.ro_ptrs.as_ptr().cast::<&mtl::ResourceRef>(),
+                    self.ro_ptrs.len(),
+                )
             };
             encoder.use_resources(ro_refs, mtl::MTLResourceUsage::Read);
         }
@@ -153,11 +163,15 @@ impl DeviceResidencyCore {
     fn on_buffer_event(&self, event: TableEvent<'_, BufferHandle, BufferState>) {
         let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
-            TableEvent::Inserted { value, .. } => buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.insert(ptr)),
-            TableEvent::Removed { value, .. } => buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.remove(ptr)),
-            TableEvent::Replaced { old, new, .. } => {
-                guard.rw.replace(buffer_resource_ptr(old), buffer_resource_ptr(new))
+            TableEvent::Inserted { value, .. } => {
+                buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.insert(ptr))
             }
+            TableEvent::Removed { value, .. } => {
+                buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.remove(ptr))
+            }
+            TableEvent::Replaced { old, new, .. } => guard
+                .rw
+                .replace(buffer_resource_ptr(old), buffer_resource_ptr(new)),
         };
         self.finish_mutation(guard, changed);
     }
@@ -218,9 +232,15 @@ impl DeviceResidency {
             sets: Mutex::new(ResidencySets::default()),
             changed: Signal::new(),
         });
-        let buf_sub = buffers.connect_scoped_weak(device_handle, &core, DeviceResidencyCore::on_buffer_event);
-        let tex_sub = textures.connect_scoped_weak(device_handle, &core, DeviceResidencyCore::on_texture_event);
-        let acc_sub = accels.connect_scoped_weak(device_handle, &core, DeviceResidencyCore::on_accel_event);
+        let buf_sub =
+            buffers.connect_scoped_weak(device_handle, &core, DeviceResidencyCore::on_buffer_event);
+        let tex_sub = textures.connect_scoped_weak(
+            device_handle,
+            &core,
+            DeviceResidencyCore::on_texture_event,
+        );
+        let acc_sub =
+            accels.connect_scoped_weak(device_handle, &core, DeviceResidencyCore::on_accel_event);
         Self {
             core,
             _subscriptions: [buf_sub, tex_sub, acc_sub],

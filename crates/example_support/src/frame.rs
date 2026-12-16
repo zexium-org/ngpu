@@ -3,8 +3,8 @@
 use crate::recording::CaptureDump;
 use anyhow::ensure;
 use ngpu::api::{
-    CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex, Surface, Texture,
-    TextureCopyRegion, TextureDesc,
+    CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex,
+    Surface, Texture, TextureCopyRegion, TextureDesc,
 };
 use ngpu::readback::ReadbackRing;
 use ngpu::{DepthFormat, SurfaceConfig, TextureFlags, TextureFormat, TextureKind};
@@ -92,6 +92,7 @@ impl Output {
             format,
             kind: TextureKind::Direct,
             flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
+            mip_levels: 1,
         })?;
         let ring = ReadbackRing::new(device, queue, width, height, format)?;
         let pixels = vec![0; ring.byte_len()?];
@@ -157,7 +158,8 @@ impl Output {
     pub fn resize(&mut self, device: &Device, width: u32, height: u32) -> anyhow::Result<()> {
         if let Sink::Window(surface) = &self.sink {
             surface.resize(width, height)?;
-            self.target = Self::target_for(device, self.target.format(), surface.size()?, self.depth)?;
+            self.target =
+                Self::target_for(device, self.target.format(), surface.size()?, self.depth)?;
         }
         Ok(())
     }
@@ -173,7 +175,11 @@ impl Output {
     /// # Errors
     ///
     /// Fails when recording, submission, presentation or the capture write fails.
-    pub fn present(&mut self, queue: &Queue, encoder: CommandEncoder) -> anyhow::Result<SubmissionIndex> {
+    pub fn present(
+        &mut self,
+        queue: &Queue,
+        encoder: CommandEncoder,
+    ) -> anyhow::Result<SubmissionIndex> {
         self.submit(queue, encoder, &Source::Target)
     }
 
@@ -191,7 +197,12 @@ impl Output {
         self.submit(queue, encoder, &Source::Texture(source))
     }
 
-    fn copy_into(target: &RenderTarget, encoder: &mut CommandEncoder, source: &Source<'_>, destination: &Texture) {
+    fn copy_into(
+        target: &RenderTarget,
+        encoder: &mut CommandEncoder,
+        source: &Source<'_>,
+        destination: &Texture,
+    ) {
         match source {
             Source::Target => encoder.copy_render_target_to_texture(target, destination),
             Source::Texture(texture) => {

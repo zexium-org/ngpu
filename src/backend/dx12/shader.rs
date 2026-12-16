@@ -9,7 +9,10 @@ pub(super) fn create_with_checks(
     state: &mut Dx12State,
     desc: crate::backend::shared::ShaderDesc<'_>,
 ) -> Result<ShaderHandle> {
-    let _ = state.devices.get(&desc.device).context("Invalid device handle")?;
+    let _ = state
+        .devices
+        .get(&desc.device)
+        .context("Invalid device handle")?;
 
     let handle = state.shaders.write_unpoisoned().alloc_handle();
 
@@ -45,7 +48,11 @@ pub(super) fn create_with_checks(
 
 /// Destroy a shader.
 pub(super) fn destroy(state: &mut Dx12State, shader_handle: ShaderHandle) {
-    state.shaders.write_unpoisoned().entries.remove(&shader_handle);
+    state
+        .shaders
+        .write_unpoisoned()
+        .entries
+        .remove(&shader_handle);
 }
 
 /// Compile a shader for a specific stage on demand.
@@ -81,7 +88,9 @@ pub(super) fn ensure_stage_compiled(
                 | crate::slang::SlangStage::Miss
                 | crate::slang::SlangStage::Callable
                 | crate::slang::SlangStage::Mesh
-                | crate::slang::SlangStage::Amplification => shader.extra_bytecode.get(&stage).cloned(),
+                | crate::slang::SlangStage::Amplification => {
+                    shader.extra_bytecode.get(&stage).cloned()
+                }
                 other => anyhow::bail!("Unsupported shader stage: {:?}", other),
             };
             if let Some(bytecode) = cached_bytecode {
@@ -101,8 +110,12 @@ pub(super) fn ensure_stage_compiled(
             .get(&shader_handle)
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
-        let source =
-            crate::backend::shared::shader_source_with_stage_remap(&shader.slang_source, stage, remap).into_owned();
+        let source = crate::backend::shared::shader_source_with_stage_remap(
+            &shader.slang_source,
+            stage,
+            remap,
+        )
+        .into_owned();
         (
             source,
             shader.search_paths.clone(),
@@ -118,7 +131,10 @@ pub(super) fn ensure_stage_compiled(
     for (k, v) in &extra_defines {
         defines.push((k.as_str(), v.as_str()));
     }
-    if extra_defines.iter().all(|(k, _)| k.as_str() != "NGPU_RAY_QUERY") {
+    if extra_defines
+        .iter()
+        .all(|(k, _)| k.as_str() != "NGPU_RAY_QUERY")
+    {
         if let Some(shader) = state.shaders.read_unpoisoned().entries.get(&shader_handle) {
             if let Some(ld) = state.devices.get(&shader.device_handle) {
                 if state
@@ -147,22 +163,36 @@ pub(super) fn ensure_stage_compiled(
         )
     };
 
-    let result =
-        compile_result.with_context(|| format!("Failed to compile {} shader to DXIL (bindless)", entry_point_name))?;
+    let result = compile_result.with_context(|| {
+        format!(
+            "Failed to compile {} shader to DXIL (bindless)",
+            entry_point_name
+        )
+    })?;
 
-    let bytecode = result.shader.as_dxil().context("Invalid DXIL output")?.to_vec();
+    let bytecode = result
+        .shader
+        .as_dxil()
+        .context("Invalid DXIL output")?
+        .to_vec();
     let new_reflection = {
         let mut r = result.reflection;
         if r.push_constant_categories.is_empty() {
-            r.push_constant_categories = crate::slang::virtual_main::extract_push_constant_categories(&slang_source);
+            r.push_constant_categories =
+                crate::slang::virtual_main::extract_push_constant_categories(&slang_source);
         }
         if r.push_constant_slot_kinds.is_empty() {
-            r.push_constant_slot_kinds = crate::slang::virtual_main::extract_push_constant_slot_kinds(&slang_source);
+            r.push_constant_slot_kinds =
+                crate::slang::virtual_main::extract_push_constant_slot_kinds(&slang_source);
         }
         r
     };
 
-    tracing::debug!("Compiled {} to DXIL ({} bytes)", entry_point_name, bytecode.len(),);
+    tracing::debug!(
+        "Compiled {} to DXIL ({} bytes)",
+        entry_point_name,
+        bytecode.len(),
+    );
 
     if let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") {
         use std::io::Write;
@@ -185,8 +215,12 @@ pub(super) fn ensure_stage_compiled(
         } else {
             match stage {
                 crate::slang::SlangStage::Vertex => shader.vertex_bytecode = Some(bytecode.clone()),
-                crate::slang::SlangStage::Fragment => shader.fragment_bytecode = Some(bytecode.clone()),
-                crate::slang::SlangStage::Compute => shader.compute_bytecode = Some(bytecode.clone()),
+                crate::slang::SlangStage::Fragment => {
+                    shader.fragment_bytecode = Some(bytecode.clone())
+                }
+                crate::slang::SlangStage::Compute => {
+                    shader.compute_bytecode = Some(bytecode.clone())
+                }
                 crate::slang::SlangStage::RayGeneration
                 | crate::slang::SlangStage::Intersection
                 | crate::slang::SlangStage::AnyHit

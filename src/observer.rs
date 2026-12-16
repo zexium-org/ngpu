@@ -163,7 +163,11 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
     }
 
     /// Connect a slot that receives only events emitted for `scope`.
-    pub(crate) fn connect(&self, scope: S, mut slot: impl FnMut(&E) + Send + 'static) -> Subscription {
+    pub(crate) fn connect(
+        &self,
+        scope: S,
+        mut slot: impl FnMut(&E) + Send + 'static,
+    ) -> Subscription {
         let alive = Arc::new(AtomicBool::new(true));
         let entry = SlotEntry {
             alive: Arc::clone(&alive),
@@ -172,7 +176,11 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
                 true
             }),
         };
-        self.buckets.lock_unpoisoned().entry(scope).or_default().push(entry);
+        self.buckets
+            .lock_unpoisoned()
+            .entry(scope)
+            .or_default()
+            .push(entry);
         Subscription::new(alive)
     }
 
@@ -194,7 +202,11 @@ impl<S: Eq + Hash, E: ?Sized> ScopedSignal<S, E> {
                 true
             }),
         };
-        self.buckets.lock_unpoisoned().entry(scope).or_default().push(entry);
+        self.buckets
+            .lock_unpoisoned()
+            .entry(scope)
+            .or_default()
+            .push(entry);
         Subscription::new(alive)
     }
 
@@ -374,7 +386,12 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     }
 
     /// Subscribe a [`Weak`]-targeted slot to mutations for a single scope `S`.
-    pub(crate) fn connect_scoped_weak<T, F>(&self, scope: S, target: &Arc<T>, slot: F) -> Subscription
+    pub(crate) fn connect_scoped_weak<T, F>(
+        &self,
+        scope: S,
+        target: &Arc<T>,
+        slot: F,
+    ) -> Subscription
     where
         T: Send + Sync + 'static,
         F: for<'a> FnMut(&T, TableEvent<'a, K, V>) + Send + 'static,
@@ -747,8 +764,12 @@ mod tests {
             let changed = {
                 let mut set = cache.ptrs.lock_unpoisoned();
                 match ev {
-                    TableEvent::Inserted { value, .. } => ptr_of(value).is_some_and(|p| set.insert(p)),
-                    TableEvent::Removed { value, .. } => ptr_of(value).is_some_and(|p| set.remove(p)),
+                    TableEvent::Inserted { value, .. } => {
+                        ptr_of(value).is_some_and(|p| set.insert(p))
+                    }
+                    TableEvent::Removed { value, .. } => {
+                        ptr_of(value).is_some_and(|p| set.remove(p))
+                    }
                     TableEvent::Replaced { old, new, .. } => set.replace(ptr_of(old), ptr_of(new)),
                 }
             };
@@ -759,12 +780,12 @@ mod tests {
 
         let ctx_a_dirty = Arc::new(AtomicBool::new(false));
         let dirty_flag_b = Arc::new(AtomicBool::new(false));
-        let _sub_a = dev1_cache
-            .changed
-            .connect_weak(&ctx_a_dirty, |dirty, ()| dirty.store(true, Ordering::Release));
-        let _sub_b = dev1_cache
-            .changed
-            .connect_weak(&dirty_flag_b, |dirty, ()| dirty.store(true, Ordering::Release));
+        let _sub_a = dev1_cache.changed.connect_weak(&ctx_a_dirty, |dirty, ()| {
+            dirty.store(true, Ordering::Release)
+        });
+        let _sub_b = dev1_cache.changed.connect_weak(&dirty_flag_b, |dirty, ()| {
+            dirty.store(true, Ordering::Release)
+        });
 
         buffers.insert(
             &1,

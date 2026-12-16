@@ -43,8 +43,8 @@ pub(crate) fn prepare_dred_env() {}
 #[cfg(windows)]
 pub(crate) fn enable_dred_settings() {
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12_DRED_ENABLEMENT_FORCED_ON, D3D12GetDebugInterface, ID3D12DeviceRemovedExtendedDataSettings,
-        ID3D12DeviceRemovedExtendedDataSettings1,
+        D3D12_DRED_ENABLEMENT_FORCED_ON, D3D12GetDebugInterface,
+        ID3D12DeviceRemovedExtendedDataSettings, ID3D12DeviceRemovedExtendedDataSettings1,
     };
 
     let mut settings1: Option<ID3D12DeviceRemovedExtendedDataSettings1> = None;
@@ -131,7 +131,9 @@ pub(crate) fn first_touch_device_removed(
 /// and have caused access violations when queried from error paths such as `ResizeBuffers`.
 /// Full breadcrumb dumps belong in WinDbg / PIX after attaching post-mortem.
 #[cfg(windows)]
-pub(crate) fn log_dred_on_device_removed(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10) {
+pub(crate) fn log_dred_on_device_removed(
+    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10,
+) {
     use windows::Win32::Graphics::Direct3D12::ID3D12DeviceRemovedExtendedData2;
     use windows::core::Interface;
 
@@ -180,10 +182,15 @@ mod windows_impl {
             return None;
         }
         let mut buf = vec![0u16; 1024];
-        let len = unsafe { GetModuleFileNameW(handle, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let len =
+            unsafe { GetModuleFileNameW(handle, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if len == 0 || len >= buf.len() {
             return None;
         }
-        Some(OsString::from_wide(&buf[..len]).to_string_lossy().into_owned())
+        Some(
+            OsString::from_wide(&buf[..len])
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 }

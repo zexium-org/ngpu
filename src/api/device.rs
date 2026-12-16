@@ -4,17 +4,22 @@ use super::Result;
 use super::encoder::CommandEncoder;
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::queue::Queue;
-use super::resource::{Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDesc, lock_backend};
+use super::resource::{
+    Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDesc, lock_backend,
+};
 use crate::accel::AccelerationStructure;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use crate::types::SamplerDesc;
+use std::sync::{Arc, OnceLock};
 
 /// 論理デバイス。複製は同一ランタイムへの参照。
 #[derive(Clone)]
 pub struct Device {
     runtime: Runtime,
+    /// `generate_mipmaps` 用パイプライン。初回使用時に生成し、複製間で共有する。
+    mip_pipeline: Arc<OnceLock<ComputePipeline>>,
 }
 
 impl Device {
@@ -24,7 +29,13 @@ impl Device {
     /// 提出コンテキストの作成に失敗した場合。
     pub fn new(runtime: Runtime) -> Result<(Self, Queue)> {
         let context = runtime.create_context()?;
-        Ok((Self { runtime }, Queue::new(context)))
+        Ok((
+            Self {
+                runtime,
+                mip_pipeline: Arc::new(OnceLock::new()),
+            },
+            Queue::new(context),
+        ))
     }
 
     /// 下層ランタイム。
@@ -95,7 +106,10 @@ impl Device {
     ///
     /// # Errors
     /// パイプライン作成に失敗した場合。
-    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDesc<'_>) -> Result<ComputePipeline> {
+    pub fn create_compute_pipeline(
+        &self,
+        desc: &ComputePipelineDesc<'_>,
+    ) -> Result<ComputePipeline> {
         ComputePipeline::create(&self.runtime, desc)
     }
 
@@ -163,6 +177,6 @@ impl Device {
     /// コマンドエンコーダを作る。
     #[must_use]
     pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder {
-        CommandEncoder::new(&self.runtime, label)
+        CommandEncoder::new(&self.runtime, label, Arc::clone(&self.mip_pipeline))
     }
 }

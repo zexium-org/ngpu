@@ -14,8 +14,8 @@ use windows::Win32::{
 };
 
 use crate::types::{
-    AddressMode, BlendFactor, BlendOp, ColorTargetState, CompareFunction, DepthFormat, FilterMode, IndexFormat,
-    PrimitiveTopology, TextureFormat, VertexFormat,
+    AddressMode, BlendFactor, BlendOp, ColorTargetState, CompareFunction, DepthFormat, FilterMode,
+    IndexFormat, PrimitiveTopology, TextureFormat, VertexFormat,
 };
 use windows::Win32::Graphics::{Direct3D, Direct3D12, Dxgi};
 
@@ -74,10 +74,14 @@ pub fn topology_to_d3d12(topology: PrimitiveTopology) -> Direct3D::D3D_PRIMITIVE
 }
 
 /// Convert Ngpu PrimitiveTopology to D3D12 topology type for PSO.
-pub fn topology_type_to_d3d12(topology: PrimitiveTopology) -> Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE {
+pub fn topology_type_to_d3d12(
+    topology: PrimitiveTopology,
+) -> Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE {
     match topology {
         PrimitiveTopology::PointList => Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT,
-        PrimitiveTopology::LineList | PrimitiveTopology::LineStrip => Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE,
+        PrimitiveTopology::LineList | PrimitiveTopology::LineStrip => {
+            Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE
+        }
         PrimitiveTopology::TriangleList | PrimitiveTopology::TriangleStrip => {
             Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
         }
@@ -137,9 +141,13 @@ pub fn blend_factor_to_d3d12(factor: BlendFactor, alpha: bool) -> Direct3D12::D3
         (BlendFactor::DstColor, false) => Direct3D12::D3D12_BLEND_DEST_COLOR,
         (BlendFactor::OneMinusDstColor, false) => Direct3D12::D3D12_BLEND_INV_DEST_COLOR,
         (BlendFactor::SrcAlpha | BlendFactor::SrcColor, _) => Direct3D12::D3D12_BLEND_SRC_ALPHA,
-        (BlendFactor::OneMinusSrcAlpha | BlendFactor::OneMinusSrcColor, _) => Direct3D12::D3D12_BLEND_INV_SRC_ALPHA,
+        (BlendFactor::OneMinusSrcAlpha | BlendFactor::OneMinusSrcColor, _) => {
+            Direct3D12::D3D12_BLEND_INV_SRC_ALPHA
+        }
         (BlendFactor::DstAlpha | BlendFactor::DstColor, _) => Direct3D12::D3D12_BLEND_DEST_ALPHA,
-        (BlendFactor::OneMinusDstAlpha | BlendFactor::OneMinusDstColor, _) => Direct3D12::D3D12_BLEND_INV_DEST_ALPHA,
+        (BlendFactor::OneMinusDstAlpha | BlendFactor::OneMinusDstColor, _) => {
+            Direct3D12::D3D12_BLEND_INV_DEST_ALPHA
+        }
         (BlendFactor::SrcAlphaSaturated, _) => Direct3D12::D3D12_BLEND_SRC_ALPHA_SAT,
     }
 }
@@ -158,7 +166,9 @@ pub fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
 /// Render target 0 blend description. `None` writes the fragment output unmodified.
 ///
 /// `Min` / `Max` ignore factors in the API contract; D3D12 requires `ONE` for them.
-pub fn render_target_blend_desc(target: &ColorTargetState) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
+pub fn render_target_blend_desc(
+    target: &ColorTargetState,
+) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
     let opaque = Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
         BlendEnable: false.into(),
         LogicOpEnable: false.into(),
@@ -212,7 +222,9 @@ pub fn blend_desc_for_targets(targets: &[ColorTargetState]) -> Direct3D12::D3D12
 }
 
 /// Color target formats padded with `UNKNOWN`, and the target count.
-pub fn rtv_formats_for_targets(targets: &[ColorTargetState]) -> ([Dxgi::Common::DXGI_FORMAT; 8], u32) {
+pub fn rtv_formats_for_targets(
+    targets: &[ColorTargetState],
+) -> ([Dxgi::Common::DXGI_FORMAT; 8], u32) {
     let mut formats = [Dxgi::Common::DXGI_FORMAT_UNKNOWN; 8];
     for (slot, target) in formats.iter_mut().zip(targets) {
         *slot = format_to_dxgi(target.format);
@@ -235,9 +247,15 @@ pub fn compare_to_d3d12(compare: CompareFunction) -> Direct3D12::D3D12_COMPARISO
 }
 
 /// Convert Ngpu FilterMode to D3D12 filter.
-pub fn filter_to_d3d12(min: FilterMode, mag: FilterMode, mip: FilterMode) -> Direct3D12::D3D12_FILTER {
+pub fn filter_to_d3d12(
+    min: FilterMode,
+    mag: FilterMode,
+    mip: FilterMode,
+) -> Direct3D12::D3D12_FILTER {
     match (min, mag, mip) {
-        (FilterMode::Nearest, FilterMode::Nearest, FilterMode::Nearest) => Direct3D12::D3D12_FILTER_MIN_MAG_MIP_POINT,
+        (FilterMode::Nearest, FilterMode::Nearest, FilterMode::Nearest) => {
+            Direct3D12::D3D12_FILTER_MIN_MAG_MIP_POINT
+        }
         (FilterMode::Nearest, FilterMode::Nearest, FilterMode::Linear) => {
             Direct3D12::D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR
         }
@@ -256,7 +274,9 @@ pub fn filter_to_d3d12(min: FilterMode, mag: FilterMode, mip: FilterMode) -> Dir
         (FilterMode::Linear, FilterMode::Linear, FilterMode::Nearest) => {
             Direct3D12::D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT
         }
-        (FilterMode::Linear, FilterMode::Linear, FilterMode::Linear) => Direct3D12::D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+        (FilterMode::Linear, FilterMode::Linear, FilterMode::Linear) => {
+            Direct3D12::D3D12_FILTER_MIN_MAG_MIP_LINEAR
+        }
     }
 }
 
@@ -302,7 +322,11 @@ pub(super) fn execute_with_waits_and_signal_device(
     };
     for (producer_fence, value) in waits {
         if api_log_on {
-            super::api_log::log_queue_wait(queue_id, super::api_log::com_identity(producer_fence), *value);
+            super::api_log::log_queue_wait(
+                queue_id,
+                super::api_log::com_identity(producer_fence),
+                *value,
+            );
         }
         unsafe { logical_device.command_queue.Wait(producer_fence, *value) }
             .context("device queue Wait before present copy")?;
@@ -312,10 +336,16 @@ pub(super) fn execute_with_waits_and_signal_device(
         super::api_log::log_execute_command_lists(queue_id, command_lists.len());
     }
     unsafe {
-        logical_device.command_queue.ExecuteCommandLists(command_lists);
+        logical_device
+            .command_queue
+            .ExecuteCommandLists(command_lists);
     }
-    unsafe { logical_device.command_queue.Signal(&logical_device.fence, fence_value) }
-        .context("Failed to signal device fence")?;
+    unsafe {
+        logical_device
+            .command_queue
+            .Signal(&logical_device.fence, fence_value)
+    }
+    .context("Failed to signal device fence")?;
     logical_device
         .device_last_submitted_seq
         .store(fence_value, Ordering::Relaxed);
@@ -344,7 +374,11 @@ pub(super) fn execute_preallocated_context_submit(
     if !queue_waits.is_empty() {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.dx12.queue_wait");
         for (fence, value) in queue_waits {
-            unsafe { queue.Wait(fence, *value).context("cross-submit GPU queue Wait")? };
+            unsafe {
+                queue
+                    .Wait(fence, *value)
+                    .context("cross-submit GPU queue Wait")?
+            };
         }
     }
     {
@@ -352,7 +386,11 @@ pub(super) fn execute_preallocated_context_submit(
         unsafe {
             queue.ExecuteCommandLists(command_lists);
         }
-        unsafe { queue.Signal(ctx_fence, tv).context("Failed to signal context fence")? };
+        unsafe {
+            queue
+                .Signal(ctx_fence, tv)
+                .context("Failed to signal context fence")?
+        };
     }
     Ok(())
 }
@@ -390,9 +428,11 @@ pub(super) fn wait_for_fence_on_device(
         anyhow::bail!("GPU device removed while waiting for fence value {value}");
     }
     if completed < value {
-        let event = unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
+        let event =
+            unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
 
-        unsafe { fence.SetEventOnCompletion(value, event) }.context("Failed to set event on completion")?;
+        unsafe { fence.SetEventOnCompletion(value, event) }
+            .context("Failed to set event on completion")?;
 
         unsafe { WaitForSingleObject(event, INFINITE) };
         unsafe { CloseHandle(event) }.ok();
@@ -414,13 +454,19 @@ pub(super) fn wait_for_fence_on_device(
 }
 
 /// Wait for a fence with timeout. Returns true if signaled, false if timeout elapsed.
-pub(super) fn wait_for_fence_timeout(fence: &ID3D12Fence, value: u64, timeout_ms: u32) -> Result<bool> {
+pub(super) fn wait_for_fence_timeout(
+    fence: &ID3D12Fence,
+    value: u64,
+    timeout_ms: u32,
+) -> Result<bool> {
     if unsafe { fence.GetCompletedValue() } >= value {
         return Ok(true);
     }
-    let event = unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
+    let event =
+        unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
 
-    unsafe { fence.SetEventOnCompletion(value, event) }.context("Failed to set event on completion")?;
+    unsafe { fence.SetEventOnCompletion(value, event) }
+        .context("Failed to set event on completion")?;
 
     let result = unsafe { WaitForSingleObject(event, timeout_ms) };
     unsafe { CloseHandle(event) }.ok();

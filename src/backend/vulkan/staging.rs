@@ -119,7 +119,12 @@ impl StagingBelt {
         data: &[u8],
     ) -> Result<(vk::Buffer, u64)> {
         let (idx, start) = self.core.write(data, |size| {
-            allocate_chunk(instance, logical_device, logical_device.physical_device, size)
+            allocate_chunk(
+                instance,
+                logical_device,
+                logical_device.physical_device,
+                size,
+            )
         })?;
         Ok((self.core.active.at(idx)?.buffer, start))
     }
@@ -159,7 +164,8 @@ fn allocate_chunk(
         qf.as_ref(),
     );
 
-    let buffer = unsafe { device.device.create_buffer(&info, None) }.context("StagingBelt: create_buffer failed")?;
+    let buffer = unsafe { device.device.create_buffer(&info, None) }
+        .context("StagingBelt: create_buffer failed")?;
 
     let reqs = unsafe { device.device.get_buffer_memory_requirements(buffer) };
     let mem_type = find_memory_type(
@@ -174,10 +180,11 @@ fn allocate_chunk(
         .allocation_size(reqs.size)
         .memory_type_index(mem_type);
 
-    let memory =
-        unsafe { device.device.allocate_memory(&alloc, None) }.context("StagingBelt: allocate_memory failed")?;
+    let memory = unsafe { device.device.allocate_memory(&alloc, None) }
+        .context("StagingBelt: allocate_memory failed")?;
 
-    unsafe { device.device.bind_buffer_memory(buffer, memory, 0) }.context("StagingBelt: bind_buffer_memory failed")?;
+    unsafe { device.device.bind_buffer_memory(buffer, memory, 0) }
+        .context("StagingBelt: bind_buffer_memory failed")?;
 
     let mapped = unsafe {
         device
@@ -393,7 +400,11 @@ mod tests {
         assert_eq!(pool.in_flight.len(), 2);
 
         pool.reclaim(10);
-        assert_eq!(pool.free.len(), 2, "two entries from timeline 10 should be free");
+        assert_eq!(
+            pool.free.len(),
+            2,
+            "two entries from timeline 10 should be free"
+        );
         assert_eq!(pool.in_flight.len(), 1, "timeline 20 batch still in-flight");
 
         pool.reclaim(20);
@@ -427,8 +438,15 @@ mod tests {
         pool.free.push(dummy_entry(128));
 
         let miss = pool.acquire_from_free_only(256);
-        assert!(miss.is_none(), "entry with capacity 128 should not satisfy 256");
-        assert_eq!(pool.free.len(), 1, "entry should remain in free list on miss");
+        assert!(
+            miss.is_none(),
+            "entry with capacity 128 should not satisfy 256"
+        );
+        assert_eq!(
+            pool.free.len(),
+            1,
+            "entry should remain in free list on miss"
+        );
     }
 
     #[test]

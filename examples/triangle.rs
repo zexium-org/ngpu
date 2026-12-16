@@ -5,16 +5,16 @@
 //! Run with: `cargo run --example triangle --features examples`
 
 use ngpu::api::{
-    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
-    ShaderDesc,
+    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
+    RenderPipelineDesc, ShaderDesc,
 };
 use ngpu::{
-    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, Vertex2D, shader::builtins,
+    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
+    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, shader::builtins,
 };
 use ngpu_example_support::{
-    FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, reveal_window,
-    run_limit_secs,
+    FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    reveal_window, run_limit_secs,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -170,7 +170,9 @@ impl App {
             return;
         }
         if let Some(gpu) = self.gpu.as_mut()
-            && let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height)
+            && let Err(e) = gpu
+                .output
+                .resize(&gpu.device, new_size.width, new_size.height)
         {
             tracing::error!("Failed to resize output: {e}");
         }
@@ -201,7 +203,8 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let Some(window) = create_hidden_window(event_loop, "Ngpu - Animated Triangle", 800, 600) else {
+        let Some(window) = create_hidden_window(event_loop, "Ngpu - Animated Triangle", 800, 600)
+        else {
             return;
         };
         self.window = Some(window.clone());

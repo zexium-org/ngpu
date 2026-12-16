@@ -6,15 +6,17 @@
 //! Run with: `cargo run --example depth_quads --features examples`
 
 use ngpu::api::{
-    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
-    ShaderDesc,
+    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
+    RenderPipelineDesc, ShaderDesc,
 };
 use ngpu::{
-    BufferFlags, BufferKind, Color, ColorTargetState, CompareFunction, DepthFormat, DepthStencilState, Instance,
-    LoadOp, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp, StructuredBufferElement,
+    BufferFlags, BufferKind, Color, ColorTargetState, CompareFunction, DepthFormat,
+    DepthStencilState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, StructuredBufferElement,
 };
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -85,7 +87,12 @@ impl App {
         })
     }
 
-    fn quad_buffer(device: &Device, label: &str, z: f32, color: [f32; 3]) -> anyhow::Result<Buffer> {
+    fn quad_buffer(
+        device: &Device,
+        label: &str,
+        z: f32,
+        color: [f32; 3],
+    ) -> anyhow::Result<Buffer> {
         Ok(device.create_buffer_init(&BufferInitDesc {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
@@ -156,7 +163,11 @@ impl App {
         let warm_z = t.sin().mul_add(0.4, 0.5);
         let cool_z = t.mul_add(1.3, 1.0).sin().mul_add(0.4, 0.5);
         if let Some(window) = &self.window {
-            let winner = if warm_z < cool_z { "WARM wins" } else { "COOL wins" };
+            let winner = if warm_z < cool_z {
+                "WARM wins"
+            } else {
+                "COOL wins"
+            };
             window.set_title(&format!(
                 "Depth Quads  |  warm z={warm_z:.3}  cool z={cool_z:.3}  →  {winner}"
             ));
@@ -206,7 +217,9 @@ impl App {
             return;
         }
         if let Some(gpu) = self.gpu.as_mut()
-            && let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height)
+            && let Err(e) = gpu
+                .output
+                .resize(&gpu.device, new_size.width, new_size.height)
         {
             tracing::error!("Failed to resize output: {e}");
         }

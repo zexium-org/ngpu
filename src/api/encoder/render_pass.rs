@@ -3,7 +3,9 @@
 use super::CommandEncoder;
 use crate::api::{BindlessId, Buffer, RenderPipeline, RenderTarget};
 use crate::backend::{GraphCommand, RenderCommand};
-use crate::types::{Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, StoreOp, TextureFormat};
+use crate::types::{
+    Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, StoreOp, TextureFormat,
+};
 use std::ops::Range;
 
 /// レンダーパスのカラー出力 1 つ。`colors[i]` がパスのスロット `i`（パイプラインの `targets[i]`）に対応する。
@@ -62,7 +64,10 @@ fn validate_colors(colors: &[ColorAttachment<'_>]) -> Result<(u64, Vec<TextureFo
             .ok_or_else(|| format!("color attachment index {} out of range", attachment.index))?;
         let bit = 1_u32 << attachment.index;
         if used & bit != 0 {
-            return Err(format!("color attachment index {} used twice", attachment.index));
+            return Err(format!(
+                "color attachment index {} used twice",
+                attachment.index
+            ));
         }
         used |= bit;
         formats.push(format);
@@ -87,7 +92,11 @@ impl CommandEncoder {
                 (0, Vec::new(), false)
             }
         };
-        let commands = desc.depth_clear.map(RenderCommand::ClearDepth).into_iter().collect();
+        let commands = desc
+            .depth_clear
+            .map(RenderCommand::ClearDepth)
+            .into_iter()
+            .collect();
         let colors = desc
             .colors
             .iter()
@@ -121,7 +130,8 @@ impl RenderPass<'_> {
     fn count(&mut self, range: &Range<u32>, what: &str) -> Option<u32> {
         let count = range.end.checked_sub(range.start);
         if count.is_none() {
-            self.encoder.fail_validation(&format!("{what} range is reversed"));
+            self.encoder
+                .fail_validation(&format!("{what} range is reversed"));
         }
         count
     }
@@ -139,7 +149,8 @@ impl RenderPass<'_> {
                 .fail_validation("pipeline color targets do not match the pass color attachments");
         }
         self.encoder.hold(pipeline.keepalive());
-        self.commands.push(RenderCommand::SetPipeline(pipeline.raw()));
+        self.commands
+            .push(RenderCommand::SetPipeline(pipeline.raw()));
         self.pipeline_bound = true;
     }
 
@@ -202,9 +213,10 @@ impl RenderPass<'_> {
         if !self.require_pipeline("draw") {
             return;
         }
-        if let (Some(vertex_count), Some(instance_count)) =
-            (self.count(&vertices, "vertex"), self.count(&instances, "instance"))
-        {
+        if let (Some(vertex_count), Some(instance_count)) = (
+            self.count(&vertices, "vertex"),
+            self.count(&instances, "instance"),
+        ) {
             self.commands.push(RenderCommand::Draw {
                 vertex_count,
                 instance_count,
@@ -219,9 +231,10 @@ impl RenderPass<'_> {
         if !self.require_pipeline("draw_indexed") {
             return;
         }
-        if let (Some(index_count), Some(instance_count)) =
-            (self.count(&indices, "index"), self.count(&instances, "instance"))
-        {
+        if let (Some(index_count), Some(instance_count)) = (
+            self.count(&indices, "index"),
+            self.count(&instances, "instance"),
+        ) {
             self.commands.push(RenderCommand::DrawIndexed {
                 index_count,
                 instance_count,

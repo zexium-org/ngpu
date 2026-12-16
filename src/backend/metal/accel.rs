@@ -9,12 +9,17 @@ use anyhow::{Context, Result};
 use mtl::{DeviceRef, MTLResourceOptions};
 use objc::{msg_send, sel, sel_impl};
 
-fn write_bindless(ld: &super::types::LogicalDevice, accel: &mtl::AccelerationStructure, local: u32) {
+fn write_bindless(
+    ld: &super::types::LogicalDevice,
+    accel: &mtl::AccelerationStructure,
+    local: u32,
+) {
     let accel_encoder = ld
         .accel_encoder
         .as_ref()
         .expect("accel encoder missing on device without ray tracing");
-    let offset = (ResourceRegistry::accel_global_index(local) as u64) * accel_encoder.encoded_length();
+    let offset =
+        (ResourceRegistry::accel_global_index(local) as u64) * accel_encoder.encoded_length();
     if offset + accel_encoder.encoded_length() > super::types::ARGUMENT_BUFFER_SIZE {
         return;
     }
@@ -28,7 +33,10 @@ fn write_bindless(ld: &super::types::LogicalDevice, accel: &mtl::AccelerationStr
     }
 }
 
-fn dummy_triangle_descriptor(max_triangles: u32, vertex_stride: u32) -> mtl::PrimitiveAccelerationStructureDescriptor {
+fn dummy_triangle_descriptor(
+    max_triangles: u32,
+    vertex_stride: u32,
+) -> mtl::PrimitiveAccelerationStructureDescriptor {
     let geom = mtl::AccelerationStructureTriangleGeometryDescriptor::descriptor();
     geom.set_triangle_count(max_triangles as u64);
     geom.set_vertex_stride(vertex_stride as u64);
@@ -49,7 +57,10 @@ pub(super) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
-    anyhow::ensure!(ld.device.supports_raytracing(), "Metal device has no ray tracing");
+    anyhow::ensure!(
+        ld.device.supports_raytracing(),
+        "Metal device has no ray tracing"
+    );
 
     let (is_tlas, as_desc, max_primitives, max_vertices, vertex_stride): (
         bool,
@@ -64,7 +75,13 @@ pub(super) fn create(
             vertex_stride,
         } => {
             let prim = dummy_triangle_descriptor(max_triangles, vertex_stride);
-            (false, prim.into(), max_triangles, max_vertices, vertex_stride)
+            (
+                false,
+                prim.into(),
+                max_triangles,
+                max_vertices,
+                vertex_stride,
+            )
         }
         GpuAccelCreate::Tlas { max_instances } => {
             let inst = mtl::InstanceAccelerationStructureDescriptor::descriptor();
@@ -73,7 +90,9 @@ pub(super) fn create(
         }
     };
 
-    let sizes = ld.device.acceleration_structure_sizes_with_descriptor(&as_desc);
+    let sizes = ld
+        .device
+        .acceleration_structure_sizes_with_descriptor(&as_desc);
     let accel = ld
         .device
         .new_acceleration_structure_with_size(sizes.acceleration_structure_size);
@@ -135,16 +154,25 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
     };
     if let Some(h) = ctx_h {
         if let Some(sc_arc) = state.contexts.get(&h) {
-            sc_arc.lock_unpoisoned().deletion_queue.queue(barrier, deletion);
+            sc_arc
+                .lock_unpoisoned()
+                .deletion_queue
+                .queue(barrier, deletion);
             return;
         }
     }
     if let Some(device) = state.devices.get(&device_handle) {
-        device.deletion_queue.lock_unpoisoned().queue(barrier, deletion);
+        device
+            .deletion_queue
+            .lock_unpoisoned()
+            .queue(barrier, deletion);
     }
 }
 
-pub(super) fn bindless_index(state: &MetalState, handle: AccelerationStructureHandle) -> Option<u32> {
+pub(super) fn bindless_index(
+    state: &MetalState,
+    handle: AccelerationStructureHandle,
+) -> Option<u32> {
     state.accels.get(&handle).map(|a| a.arg_buffer_index)
 }
 
@@ -178,9 +206,16 @@ pub(super) fn encode_build(
                 "build_blas vertex_stride {vertex_stride} does not match create-time stride {}",
                 dest_as.vertex_stride
             );
-            let vb = state.buffers.get(vertex_buffer).context("invalid vertex buffer")?;
-            let vertex_end = vertex_offset.saturating_add(*vertex_count as u64 * *vertex_stride as u64);
-            anyhow::ensure!(vertex_end <= vb.size, "build_blas vertex range exceeds buffer size");
+            let vb = state
+                .buffers
+                .get(vertex_buffer)
+                .context("invalid vertex buffer")?;
+            let vertex_end =
+                vertex_offset.saturating_add(*vertex_count as u64 * *vertex_stride as u64);
+            anyhow::ensure!(
+                vertex_end <= vb.size,
+                "build_blas vertex range exceeds buffer size"
+            );
             let geom = mtl::AccelerationStructureTriangleGeometryDescriptor::descriptor();
             geom.set_vertex_buffer(Some(&vb.buffer));
             geom.set_vertex_buffer_offset(*vertex_offset);
@@ -204,7 +239,10 @@ pub(super) fn encode_build(
             if let Some(ib) = index_buffer {
                 let idx = state.buffers.get(ib).context("invalid index buffer")?;
                 let index_end = index_offset.saturating_add(*index_count as u64 * 4);
-                anyhow::ensure!(index_end <= idx.size, "build_blas index range exceeds buffer size");
+                anyhow::ensure!(
+                    index_end <= idx.size,
+                    "build_blas index range exceeds buffer size"
+                );
                 geom.set_index_buffer(Some(&idx.buffer));
                 geom.set_index_buffer_offset(*index_offset);
                 geom.set_index_type(mtl::MTLIndexType::UInt32);
@@ -217,11 +255,17 @@ pub(super) fn encode_build(
         AccelBuildCommand::Tlas { dest, instances } => {
             let dest_as = state.accels.get(dest).context("invalid TLAS")?;
             anyhow::ensure!(dest_as.is_tlas, "build_tlas destination is a BLAS");
-            let ld = state.devices.get(&dest_as.device_handle).context("invalid device")?;
+            let ld = state
+                .devices
+                .get(&dest_as.device_handle)
+                .context("invalid device")?;
             let mut packed = Vec::with_capacity(instances.len());
             let mut as_refs = Vec::with_capacity(instances.len());
             for inst in instances.iter() {
-                let blas = state.accels.get(&inst.blas).context("invalid instance BLAS")?;
+                let blas = state
+                    .accels
+                    .get(&inst.blas)
+                    .context("invalid instance BLAS")?;
                 as_refs.push(blas.accel.clone());
                 let mut d = mtl::MTLAccelerationStructureUserIDInstanceDescriptor::default();
                 d.transformation_matrix = [
@@ -236,8 +280,9 @@ pub(super) fn encode_build(
                 d.acceleration_structure_index = (as_refs.len() - 1) as u32;
                 packed.push(d);
             }
-            let byte_len =
-                (packed.len() * std::mem::size_of::<mtl::MTLAccelerationStructureUserIDInstanceDescriptor>()) as u64;
+            let byte_len = (packed.len()
+                * std::mem::size_of::<mtl::MTLAccelerationStructureUserIDInstanceDescriptor>())
+                as u64;
             let inst_buf = ld.device.new_buffer_with_data(
                 packed.as_ptr() as *const std::ffi::c_void,
                 byte_len,
@@ -245,7 +290,9 @@ pub(super) fn encode_build(
             );
             let tlas_desc = mtl::InstanceAccelerationStructureDescriptor::descriptor();
             tlas_desc.set_instance_count(instances.len() as u64);
-            tlas_desc.set_instance_descriptor_type(mtl::MTLAccelerationStructureInstanceDescriptorType::UserID);
+            tlas_desc.set_instance_descriptor_type(
+                mtl::MTLAccelerationStructureInstanceDescriptorType::UserID,
+            );
             tlas_desc.set_instance_descriptor_buffer(&inst_buf);
             tlas_desc.set_instance_descriptor_stride(std::mem::size_of::<
                 mtl::MTLAccelerationStructureUserIDInstanceDescriptor,

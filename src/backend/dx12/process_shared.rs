@@ -13,8 +13,8 @@ use std::sync::{Arc, Once, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{D3D12GetDebugInterface, ID3D12Debug, ID3D12Debug1};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_FLAG, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG,
-    DXGI_CREATE_FACTORY_FLAGS, DXGI_FEATURE_PRESENT_ALLOW_TEARING, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory4,
-    IDXGIFactory5,
+    DXGI_CREATE_FACTORY_FLAGS, DXGI_FEATURE_PRESENT_ALLOW_TEARING, IDXGIAdapter, IDXGIAdapter1,
+    IDXGIFactory4, IDXGIFactory5,
 };
 use windows::core::Interface;
 
@@ -30,7 +30,10 @@ static PROCESS: OnceLock<Arc<Dx12ProcessShared>> = OnceLock::new();
 
 pub(crate) fn process_shared() -> Result<Arc<Dx12ProcessShared>> {
     Ok(Arc::clone(PROCESS.get_or_init(|| {
-        Arc::new(init_process_shared().unwrap_or_else(|e| panic!("Failed to initialize DX12 process resources: {e:#}")))
+        Arc::new(
+            init_process_shared()
+                .unwrap_or_else(|e| panic!("Failed to initialize DX12 process resources: {e:#}")),
+        )
     })))
 }
 
@@ -51,14 +54,16 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
                         super::diagnostic::enable_dred_settings();
                     }
 
-                    let enable_gbv =
-                        std::env::var("NGPU_DX12_GBV").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                    let enable_gbv = std::env::var("NGPU_DX12_GBV")
+                        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
                     if enable_gbv {
                         if let Ok(debug1) = d.cast::<ID3D12Debug1>() {
                             unsafe { debug1.SetEnableGPUBasedValidation(true) };
                             tracing::info!("D3D12 GPU-Based Validation (GBV) enabled");
                         } else {
-                            tracing::warn!("ID3D12Debug1 not available — GPU-Based Validation unavailable");
+                            tracing::warn!(
+                                "ID3D12Debug1 not available — GPU-Based Validation unavailable"
+                            );
                         }
                     }
                 }
@@ -96,7 +101,8 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
     let mut adapter_index = 0u32;
 
     loop {
-        let adapter_result: Result<IDXGIAdapter1, _> = unsafe { factory.EnumAdapters1(adapter_index) };
+        let adapter_result: Result<IDXGIAdapter1, _> =
+            unsafe { factory.EnumAdapters1(adapter_index) };
         match adapter_result {
             Ok(adapter) => {
                 let desc = match unsafe { adapter.GetDesc1() } {
@@ -163,7 +169,10 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
         }
     }
 
-    tracing::info!("Total {} DX12 adapters (including WARP if enabled)", adapters.len());
+    tracing::info!(
+        "Total {} DX12 adapters (including WARP if enabled)",
+        adapters.len()
+    );
 
     Ok(Dx12ProcessShared {
         factory,

@@ -2,8 +2,8 @@
 
 use super::super::DeviceHandle;
 use super::types::{
-    ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice, MetalAdapterInfo,
-    MetalState, TextureHeapAllocator,
+    ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice,
+    MetalAdapterInfo, MetalState, TextureHeapAllocator,
 };
 use crate::backend::metal_storage::{HeapStorage, TextureStorage};
 use crate::backend::{AdapterInfo, BackendType};
@@ -85,16 +85,20 @@ pub(super) fn adapter_capabilities(
         let plan = facts.memory_features().plan();
         if plan.discrete {
             caps.buffer_resize_cost = crate::types::BufferResizeCost::Copy;
-            caps.features.remove(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
+            caps.features
+                .remove(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
             caps.buffer_page_size = host_page_size();
         }
         let rt = device.supports_raytracing();
-        caps.features.set(crate::runtime::RuntimeFeatures::RAY_QUERY, rt);
+        caps.features
+            .set(crate::runtime::RuntimeFeatures::RAY_QUERY, rt);
         caps.features.set(
-            crate::runtime::RuntimeFeatures::MESH_SHADERS | crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
+            crate::runtime::RuntimeFeatures::MESH_SHADERS
+                | crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
             facts.mesh_shaders(),
         );
-        if facts.memory.apple_family && (device.supports_family(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family)
+        if facts.memory.apple_family
+            && (device.supports_family(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family)
         {
             caps.subgroup_width = Some(32);
         }
@@ -150,7 +154,8 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         "Metal storage plan"
     );
 
-    let argument_buffer = device.new_buffer(ARGUMENT_BUFFER_SIZE, MTLResourceOptions::StorageModeShared);
+    let argument_buffer =
+        device.new_buffer(ARGUMENT_BUFFER_SIZE, MTLResourceOptions::StorageModeShared);
     let argument_device = if memory.discrete {
         Some(device.new_buffer(ARGUMENT_BUFFER_SIZE, MTLResourceOptions::StorageModePrivate))
     } else {
@@ -209,7 +214,12 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
             crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
         )?),
-        residency: super::residency::DeviceResidency::connect(handle, &state.buffers, &state.textures, &state.accels),
+        residency: super::residency::DeviceResidency::connect(
+            handle,
+            &state.buffers,
+            &state.textures,
+            &state.accels,
+        ),
     });
 
     super::frame_table::init_device(ld.as_ref());
@@ -257,9 +267,13 @@ fn host_os_major() -> u32 {
     *MAJOR.get_or_init(|| {
         #[cfg(target_os = "macos")]
         {
-            if let Ok(text) = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist") {
+            if let Ok(text) =
+                std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
+            {
                 if let Some(version) = plist_string(&text, "ProductVersion") {
-                    if let Some(major) = version.split('.').next().and_then(|part| part.parse().ok()) {
+                    if let Some(major) =
+                        version.split('.').next().and_then(|part| part.parse().ok())
+                    {
                         return major;
                     }
                 }
@@ -300,12 +314,19 @@ pub(super) fn texture_mtl_storage(storage: TextureStorage) -> MTLStorageMode {
 /// blit/compute boundaries, shared-event waits, a written-buffer annotation)
 /// costs more than implicit hazard tracking for this workload. Textures are a
 /// harder case still — render-target hazards span multiple command buffers.
-fn create_heaps(device: &MTLDevice, heap_size: u64, storage: HeapStorage) -> (HeapAllocator, TextureHeapAllocator) {
+fn create_heaps(
+    device: &MTLDevice,
+    heap_size: u64,
+    storage: HeapStorage,
+) -> (HeapAllocator, TextureHeapAllocator) {
     let mode = heap_mtl_storage(storage);
     tracing::info!("Creating buffer heap allocator ({:?})...", mode);
     let buffer_heap = super::types::new_tracked_heap(device, heap_size, mode);
     let heap_allocator = HeapAllocator::new(device.clone(), buffer_heap, heap_size);
-    tracing::info!("Created buffer heap allocator (primary={}MB)", heap_size / 1024 / 1024);
+    tracing::info!(
+        "Created buffer heap allocator (primary={}MB)",
+        heap_size / 1024 / 1024
+    );
 
     tracing::info!("Creating texture heap ({:?})...", mode);
     let texture_heap_raw = super::types::new_tracked_heap(device, heap_size, mode);
@@ -352,7 +373,8 @@ pub(super) fn create_argument_encoders(
     storage_image_arg_desc.set_data_type(mtl::MTLDataType::Texture);
     storage_image_arg_desc.set_texture_type(mtl::MTLTextureType::D2);
     storage_image_arg_desc.set_access(mtl::MTLArgumentAccess::ReadWrite);
-    let storage_image_encoder = device.new_argument_encoder(mtl::Array::from_slice(&[storage_image_arg_desc]));
+    let storage_image_encoder =
+        device.new_argument_encoder(mtl::Array::from_slice(&[storage_image_arg_desc]));
     tracing::info!(
         "Created storage image ArgumentEncoder (encoded_length={})",
         storage_image_encoder.encoded_length()
@@ -364,7 +386,10 @@ pub(super) fn create_argument_encoders(
     sampler_arg_desc.set_access(mtl::MTLArgumentAccess::ReadOnly);
     let sampler_encoder = device.new_argument_encoder(mtl::Array::from_slice(&[sampler_arg_desc]));
     let sampler_stride = sampler_encoder.encoded_length();
-    tracing::info!("Created sampler ArgumentEncoder (encoded_length={})", sampler_stride);
+    tracing::info!(
+        "Created sampler ArgumentEncoder (encoded_length={})",
+        sampler_stride
+    );
     require_encoder_stride("buffer", argument_encoder.encoded_length())?;
     require_encoder_stride("texture", texture_encoder.encoded_length())?;
     require_encoder_stride("storage image", storage_image_encoder.encoded_length())?;
@@ -410,14 +435,30 @@ pub(super) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
     if let Some(ld) = state.devices.remove(&device_handle) {
         let _ = ld.submission_worker.flush();
         ld.deletion_queue.lock_unpoisoned().flush_all();
-        state.buffers.retain(|_, b| b.device_handle != device_handle);
-        state.shaders.retain(|_, s| s.device_handle != device_handle);
-        state.pipelines.retain(|_, p| p.device_handle != device_handle);
-        state.compute_pipelines.retain(|_, p| p.device_handle != device_handle);
-        state.render_targets.retain(|_, t| t.device_handle != device_handle);
-        state.surfaces.retain(|_, s| s.device_handle != device_handle);
-        state.textures.retain(|_, t| t.device_handle != device_handle);
-        state.samplers.retain(|_, s| s.device_handle != device_handle);
+        state
+            .buffers
+            .retain(|_, b| b.device_handle != device_handle);
+        state
+            .shaders
+            .retain(|_, s| s.device_handle != device_handle);
+        state
+            .pipelines
+            .retain(|_, p| p.device_handle != device_handle);
+        state
+            .compute_pipelines
+            .retain(|_, p| p.device_handle != device_handle);
+        state
+            .render_targets
+            .retain(|_, t| t.device_handle != device_handle);
+        state
+            .surfaces
+            .retain(|_, s| s.device_handle != device_handle);
+        state
+            .textures
+            .retain(|_, t| t.device_handle != device_handle);
+        state
+            .samplers
+            .retain(|_, s| s.device_handle != device_handle);
         state.accels.retain(|_, a| a.device_handle != device_handle);
         state.buffers.remove_scope(&device_handle);
         state.textures.remove_scope(&device_handle);

@@ -7,16 +7,21 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
-    BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
-    RenderPipelineDesc, Sampler, ShaderDesc, Texture, TextureDataLayout, TextureDesc,
+    BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc,
+    RenderPipeline, RenderPipelineDesc, Sampler, ShaderDesc, Texture, TextureDataLayout,
+    TextureDesc,
 };
 use ngpu::{
-    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, Vertex2DUv,
-    types::{AddressMode, FilterMode, ResourceAccess, SamplerDesc, TextureFlags, TextureFormat, TextureKind},
+    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
+    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2DUv,
+    types::{
+        AddressMode, FilterMode, ResourceAccess, SamplerDesc, TextureFlags, TextureFormat,
+        TextureKind,
+    },
 };
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -146,11 +151,13 @@ impl App {
             format: TextureFormat::Rgba8Unorm,
             kind: TextureKind::Interpolated,
             flags: TextureFlags::COPY_DST,
+            mip_levels: 1,
         })?;
         queue.write_texture(
             &texture,
             &generate_checkerboard(tex_width, tex_height, 32),
             &TextureDataLayout {
+                mip_level: 0,
                 x: 0,
                 y: 0,
                 width: tex_width,
@@ -192,9 +199,11 @@ impl App {
         })?;
 
         let texture_id = texture
-            .bindless_id(ResourceAccess::Read)
+            .bindless_id(ResourceAccess::Read, 0)
             .ok_or_else(|| anyhow!("texture has no read binding"))?;
-        let sampler_id = sampler.bindless_id().ok_or_else(|| anyhow!("sampler has no binding"))?;
+        let sampler_id = sampler
+            .bindless_id()
+            .ok_or_else(|| anyhow!("sampler has no binding"))?;
 
         self.gpu = Some(Gpu {
             device,
@@ -257,7 +266,9 @@ impl App {
             return;
         }
         if let Some(gpu) = self.gpu.as_mut()
-            && let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height)
+            && let Err(e) = gpu
+                .output
+                .resize(&gpu.device, new_size.width, new_size.height)
         {
             tracing::error!("Failed to resize output: {e}");
         }
@@ -275,7 +286,8 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let Some(window) = create_hidden_window(event_loop, "Ngpu - Textured Quad", 800, 800) else {
+        let Some(window) = create_hidden_window(event_loop, "Ngpu - Textured Quad", 800, 800)
+        else {
             return;
         };
         self.window = Some(window.clone());

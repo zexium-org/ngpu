@@ -162,12 +162,21 @@ impl MetalDeviceFacts {
             return Some("Ngpu Metal requires macOS 13 or newer (C-layout argument buffers)");
         }
         if !self.memory.apple_family && !self.traits.contains(MetalDeviceTraits::METAL3) {
-            return Some("Ngpu Metal requires a Metal 3 GPU (Polaris and older are outside the floor)");
+            return Some(
+                "Ngpu Metal requires a Metal 3 GPU (Polaris and older are outside the floor)",
+            );
         }
-        if !self.traits.contains(MetalDeviceTraits::ARGUMENT_BUFFERS_TIER2) {
+        if !self
+            .traits
+            .contains(MetalDeviceTraits::ARGUMENT_BUFFERS_TIER2)
+        {
             return Some("Ngpu Metal requires Argument Buffers Tier 2");
         }
-        if !self.memory.apple_family && !self.traits.contains(MetalDeviceTraits::READ_WRITE_TEXTURE_TIER2) {
+        if !self.memory.apple_family
+            && !self
+                .traits
+                .contains(MetalDeviceTraits::READ_WRITE_TEXTURE_TIER2)
+        {
             return Some("Ngpu Metal requires read-write texture tier 2");
         }
         None
@@ -234,7 +243,11 @@ impl MetalStoragePlan {
     /// Host-visible buffers are suballocated from the heap only on the Shared
     /// heap path. Apple silicon returns true; Intel and discrete Macs return false.
     pub const fn host_visible_buffers_from_heap(self) -> bool {
-        !self.discrete && matches!(self.host_visible_buffer, HostVisibleBufferPlacement::SharedHeap)
+        !self.discrete
+            && matches!(
+                self.host_visible_buffer,
+                HostVisibleBufferPlacement::SharedHeap
+            )
     }
 }
 
@@ -262,7 +275,10 @@ mod tests {
     fn apple_silicon_keeps_shared_heaps() {
         let plan = features(true, true, true).plan_with(false);
         assert_eq!(plan.heap, HeapStorage::Shared);
-        assert_eq!(plan.host_visible_buffer, HostVisibleBufferPlacement::SharedHeap);
+        assert_eq!(
+            plan.host_visible_buffer,
+            HostVisibleBufferPlacement::SharedHeap
+        );
         assert_eq!(plan.texture, TextureStorage::Shared);
         assert!(plan.host_visible_buffers_from_heap());
         assert_eq!(features(true, true, true).family_summary(), "apple-unified");
@@ -275,7 +291,10 @@ mod tests {
         assert_eq!(feats.family_summary(), "mac2-discrete");
         let plan = feats.plan_with(false);
         assert_eq!(plan.heap, HeapStorage::Private);
-        assert_eq!(plan.host_visible_buffer, HostVisibleBufferPlacement::SharedStandalone);
+        assert_eq!(
+            plan.host_visible_buffer,
+            HostVisibleBufferPlacement::SharedStandalone
+        );
         assert_eq!(plan.texture, TextureStorage::Private);
         assert!(!plan.host_visible_buffers_from_heap());
     }
@@ -287,7 +306,10 @@ mod tests {
         assert_eq!(feats.family_summary(), "mac2-unified");
         let plan = feats.plan_with(false);
         assert_eq!(plan.heap, HeapStorage::Private);
-        assert_eq!(plan.host_visible_buffer, HostVisibleBufferPlacement::SharedStandalone);
+        assert_eq!(
+            plan.host_visible_buffer,
+            HostVisibleBufferPlacement::SharedStandalone
+        );
         assert_eq!(plan.texture, TextureStorage::Private);
         assert!(!plan.host_visible_buffers_from_heap());
     }
@@ -306,7 +328,10 @@ mod tests {
     fn older_discrete_mac_matches_intel_plan() {
         let feats = features(false, false, false);
         assert_eq!(feats.family_summary(), "discrete");
-        assert_eq!(feats.plan_with(false), features(false, false, true).plan_with(false));
+        assert_eq!(
+            feats.plan_with(false),
+            features(false, false, true).plan_with(false)
+        );
     }
 
     fn base_ok() -> MetalDeviceFacts {

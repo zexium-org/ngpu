@@ -2,8 +2,8 @@
 
 use super::super::shared;
 use super::super::{
-    ComputePipelineHandle, ContextHandle, DeviceHandle, GpuCommand, GraphCommand, RenderCommand, ShaderHandle,
-    SubmitSync,
+    ComputePipelineHandle, ContextHandle, DeviceHandle, GpuCommand, GraphCommand, RenderCommand,
+    ShaderHandle, SubmitSync,
 };
 use super::staging::TextureStagingEntry;
 use super::types::MetalSlotKey;
@@ -33,7 +33,9 @@ fn submission_has_gpu_encoder_work<C: Borrow<GpuCommand>>(commands: &[C]) -> boo
     commands.iter().any(|c| {
         !matches!(
             c.borrow(),
-            GpuCommand::WriteBuffer { .. } | GpuCommand::FrameTableStaging { .. } | GpuCommand::ResourceBarrier(_)
+            GpuCommand::WriteBuffer { .. }
+                | GpuCommand::FrameTableStaging { .. }
+                | GpuCommand::ResourceBarrier(_)
         )
     })
 }
@@ -49,7 +51,10 @@ fn metal_slot_key_from_category(cat: ResourceCategory, index: u32) -> Option<Met
     }
 }
 
-fn collect_metal_slots_from_raw_bind(indices: &[u32], categories: &[Option<ResourceCategory>]) -> Vec<MetalSlotKey> {
+fn collect_metal_slots_from_raw_bind(
+    indices: &[u32],
+    categories: &[Option<ResourceCategory>],
+) -> Vec<MetalSlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
         if let Some(Some(cat)) = categories.get(i) {
@@ -61,27 +66,41 @@ fn collect_metal_slots_from_raw_bind(indices: &[u32], categories: &[Option<Resou
     slots
 }
 
-fn collect_metal_slots_from_graph_commands(state: &MetalState, commands: &[GraphCommand]) -> Vec<MetalSlotKey> {
+fn collect_metal_slots_from_graph_commands(
+    state: &MetalState,
+    commands: &[GraphCommand],
+) -> Vec<MetalSlotKey> {
     let mut slots = Vec::new();
     let mut current_compute_pipeline = None;
     let mut current_render_pipeline = None;
     for gc in commands {
         match gc {
             GraphCommand::Compute(cmd) => {
-                collect_metal_slots_from_gpu_command(state, cmd, &mut current_compute_pipeline, &mut slots);
+                collect_metal_slots_from_gpu_command(
+                    state,
+                    cmd,
+                    &mut current_compute_pipeline,
+                    &mut slots,
+                );
             }
             GraphCommand::Render {
-                commands: render_cmds, ..
+                commands: render_cmds,
+                ..
             } => {
                 for rc in render_cmds {
                     match rc {
                         RenderCommand::SetPipeline(p) | RenderCommand::SetMeshPipeline(p) => {
                             current_render_pipeline = Some(*p)
                         }
-                        RenderCommand::BindResources { buffers: buf_handles } => {
+                        RenderCommand::BindResources {
+                            buffers: buf_handles,
+                        } => {
                             for h in buf_handles {
                                 if let Some(buf) = state.buffers.get(h) {
-                                    slots.push(MetalSlotKey::from_buffer(buf.access, buf.arg_buffer_index));
+                                    slots.push(MetalSlotKey::from_buffer(
+                                        buf.access,
+                                        buf.arg_buffer_index,
+                                    ));
                                 }
                             }
                         }
@@ -97,7 +116,9 @@ fn collect_metal_slots_from_graph_commands(state: &MetalState, commands: &[Graph
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
                             for h in handles {
-                                if let Some(key) = metal_slot_key_from_category(h.category(), h.index()) {
+                                if let Some(key) =
+                                    metal_slot_key_from_category(h.category(), h.index())
+                                {
                                     slots.push(key);
                                 }
                             }
@@ -118,7 +139,10 @@ fn graph_slot_set(state: &MetalState, commands: &[GraphCommand]) -> Arc<[MetalSl
     slots.into()
 }
 
-fn collect_metal_slots_from_gpu_commands(state: &MetalState, commands: &[GpuCommand]) -> Vec<MetalSlotKey> {
+fn collect_metal_slots_from_gpu_commands(
+    state: &MetalState,
+    commands: &[GpuCommand],
+) -> Vec<MetalSlotKey> {
     let mut slots = Vec::new();
     let mut current_pipeline = None;
     for cmd in commands {
@@ -138,7 +162,10 @@ fn collect_metal_slots_from_gpu_command(
         GpuCommand::BindResourcesRaw { indices, .. } => {
             if let Some(h) = *current_pipeline {
                 if let Some(p) = state.compute_pipelines.get(&h) {
-                    slots.extend(collect_metal_slots_from_raw_bind(indices, &p.push_constant_categories));
+                    slots.extend(collect_metal_slots_from_raw_bind(
+                        indices,
+                        &p.push_constant_categories,
+                    ));
                 }
             }
         }
@@ -158,7 +185,12 @@ fn apply_cpu_epoch_waits(state: &MetalState, sync: Option<&SubmitSync>) -> Resul
         let waiter = state
             .contexts
             .get(&epoch.context)
-            .with_context(|| format!("cross-submit cpu wait: unknown producer context {:?}", epoch.context))?
+            .with_context(|| {
+                format!(
+                    "cross-submit cpu wait: unknown producer context {:?}",
+                    epoch.context
+                )
+            })?
             .lock_unpoisoned()
             .timeline_waiter
             .clone();
@@ -197,7 +229,12 @@ fn resolve_host_sidecar(
         let waiter = state
             .contexts
             .get(&epoch.context)
-            .with_context(|| format!("host-observed wait: unknown producer context {:?}", epoch.context))?
+            .with_context(|| {
+                format!(
+                    "host-observed wait: unknown producer context {:?}",
+                    epoch.context
+                )
+            })?
             .lock_unpoisoned()
             .timeline_waiter
             .clone();
@@ -210,7 +247,10 @@ fn resolve_host_sidecar(
             .get(&w.buffer)
             .with_context(|| format!("deferred host write: invalid buffer handle {}", w.buffer))?;
         if !buffer_state.flags.contains(BufferFlags::CPU_WRITABLE) {
-            anyhow::bail!("deferred host write requires CPU_WRITABLE buffer (handle={})", w.buffer);
+            anyhow::bail!(
+                "deferred host write requires CPU_WRITABLE buffer (handle={})",
+                w.buffer
+            );
         }
         let end = w.offset.checked_add(w.data.len() as u64).ok_or_else(|| {
             anyhow::anyhow!(
@@ -255,7 +295,12 @@ fn encode_wait_for_epochs(
         let producer_event = state
             .contexts
             .get(&epoch.context)
-            .with_context(|| format!("cross-submit wait: unknown producer context {:?}", epoch.context))?
+            .with_context(|| {
+                format!(
+                    "cross-submit wait: unknown producer context {:?}",
+                    epoch.context
+                )
+            })?
             .lock_unpoisoned()
             .timeline_event
             .clone();
@@ -264,7 +309,11 @@ fn encode_wait_for_epochs(
     Ok(())
 }
 
-fn buffer_stride_for_arg_index(state: &MetalState, index: u32, cat: ResourceCategory) -> Option<u32> {
+fn buffer_stride_for_arg_index(
+    state: &MetalState,
+    index: u32,
+    cat: ResourceCategory,
+) -> Option<u32> {
     let expected_kind = match cat {
         ResourceCategory::Scattered => BufferKind::Scattered,
         ResourceCategory::Broadcast => BufferKind::Broadcast,
@@ -323,7 +372,9 @@ fn maybe_log_mem_diag(ld: &super::types::LogicalDevice) {
 /// Collects the unique sequence of pipeline names (in order of first appearance)
 /// and counts total dispatch calls. Used by `submit` / `submit_graph` when
 /// `ngpu::diag::submit` is enabled in `RUST_LOG`.
-fn summarise_commands<'a>(commands: impl Iterator<Item = &'a super::super::GpuCommand>) -> (usize, Vec<&'a str>) {
+fn summarise_commands<'a>(
+    commands: impl Iterator<Item = &'a super::super::GpuCommand>,
+) -> (usize, Vec<&'a str>) {
     let mut dispatch_count = 0usize;
     let mut pipeline_names: Vec<&'a str> = Vec::new();
     let mut pending_label: Option<&str> = None;
@@ -361,9 +412,15 @@ pub(super) fn create(
 ) -> Result<ComputePipelineHandle> {
     super::shader::ensure_stage_compiled(state, compute_shader, SlangStage::Compute)?;
 
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
-    let shader = state.shaders.get(&compute_shader).context("Invalid compute shader")?;
+    let shader = state
+        .shaders
+        .get(&compute_shader)
+        .context("Invalid compute shader")?;
 
     let workgroup_size = parse_numthreads(&shader.slang_source).unwrap_or_else(|| {
         tracing::warn!(
@@ -406,7 +463,12 @@ pub(super) fn create(
         .shaders
         .get(&compute_shader)
         .and_then(|s| s.reflection.as_ref())
-        .map(|r| (r.push_constant_categories.clone(), r.binding_element_strides.clone()))
+        .map(|r| {
+            (
+                r.push_constant_categories.clone(),
+                r.binding_element_strides.clone(),
+            )
+        })
         .unwrap_or_default();
 
     state.compute_pipelines.insert(
@@ -451,7 +513,10 @@ fn resolve_context_residency(
     logical_device: &super::types::LogicalDevice,
 ) -> Arc<super::residency::ResidencyLists> {
     if let Some(sc_arc) = state.contexts.get(&ctx) {
-        sc_arc.lock_unpoisoned().residency.resolve(&logical_device.residency)
+        sc_arc
+            .lock_unpoisoned()
+            .residency
+            .resolve(&logical_device.residency)
     } else {
         logical_device.residency.snapshot()
     }
@@ -601,7 +666,13 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     super::api_log::log_encoder_open("compute");
                 }
                 let pass = timer.as_mut().and_then(|t| t.next_pass());
-                let enc = begin_compute_encoder(command_buffer, pass.as_deref(), state, logical_device, residency);
+                let enc = begin_compute_encoder(
+                    command_buffer,
+                    pass.as_deref(),
+                    state,
+                    logical_device,
+                    residency,
+                );
                 if let Some(pipeline) = current_pipeline {
                     enc.set_compute_pipeline_state(&pipeline.pipeline);
                 }
@@ -658,7 +729,11 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
     for cmd in commands.iter().map(Borrow::borrow) {
         match cmd {
             GpuCommand::FrameTableStaging { .. } => {}
-            GpuCommand::ClearBuffer { buffer, offset, size } => {
+            GpuCommand::ClearBuffer {
+                buffer,
+                offset,
+                size,
+            } => {
                 let buf_state = state
                     .buffers
                     .get(buffer)
@@ -718,10 +793,13 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(*belt_idx)
                     .context("WriteBuffer: belt_slices index out of range (pre-pass mismatch)")?;
                 *belt_idx += 1;
-                guard
-                    .blit
-                    .unwrap()
-                    .copy_from_buffer(stg_buf, *stg_off, &buf_state.buffer, *offset, data.len() as u64);
+                guard.blit.unwrap().copy_from_buffer(
+                    stg_buf,
+                    *stg_off,
+                    &buf_state.buffer,
+                    *offset,
+                    data.len() as u64,
+                );
             }
             GpuCommand::WriteTexture {
                 texture: tex_handle,
@@ -787,7 +865,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(tex_handle)
                     .context("WriteTextureRegion: invalid texture handle")?;
                 anyhow::ensure!(
-                    region.x + region.width <= tex_state.width && region.y + region.height <= tex_state.height,
+                    region.x + region.width <= tex_state.width
+                        && region.y + region.height <= tex_state.height,
                     "WriteTextureRegion: region out of bounds"
                 );
                 let bpp = tex_state.format.bytes_per_pixel();
@@ -839,7 +918,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(tex_handle)
                     .context("CopyBufferToTexture: invalid texture handle")?;
                 anyhow::ensure!(
-                    region.x + region.width <= tex_state.width && region.y + region.height <= tex_state.height,
+                    region.x + region.width <= tex_state.width
+                        && region.y + region.height <= tex_state.height,
                     "CopyBufferToTexture: region out of bounds"
                 );
                 let bpp = tex_state.format.bytes_per_pixel();
@@ -901,8 +981,9 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         )
                     })?;
                 }
-                let absolute_base =
-                    prologue_row.unwrap_or(0) * crate::frame_table::FRAME_TABLE_ROW_STRIDE + frame_table_base;
+                let absolute_base = prologue_row.unwrap_or(0)
+                    * crate::frame_table::FRAME_TABLE_ROW_STRIDE
+                    + frame_table_base;
                 let mut layout = PushLayout::default();
                 shared::fill_frame_table_dispatch(&mut layout, absolute_base, raw_user);
                 shared::set_frame_table_slots(
@@ -942,9 +1023,16 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         depth: *workgroups_z as u64,
                     };
                     if super::api_log::enabled() {
-                        super::api_log::log_dispatch(label.as_deref(), *workgroups_x, *workgroups_y, *workgroups_z);
+                        super::api_log::log_dispatch(
+                            label.as_deref(),
+                            *workgroups_x,
+                            *workgroups_y,
+                            *workgroups_z,
+                        );
                     }
-                    let enc = guard.compute.expect("encoder must be set after ensure_compute!()");
+                    let enc = guard
+                        .compute
+                        .expect("encoder must be set after ensure_compute!()");
                     let group = label.as_deref().filter(|_| debug_groups);
                     if let Some(name) = group {
                         enc.push_debug_group(name);
@@ -959,7 +1047,11 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     }
                 }
             }
-            GpuCommand::DispatchBatch { label, arg_data, count } => {
+            GpuCommand::DispatchBatch {
+                label,
+                arg_data,
+                count,
+            } => {
                 ensure_compute!();
                 if super::api_log::enabled() {
                     super::api_log::log_dispatch_batch(label.as_deref(), *count);
@@ -983,8 +1075,11 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         height: pipeline.workgroup_size[1] as u64,
                         depth: pipeline.workgroup_size[2] as u64,
                     };
-                    let row_offset = prologue_row.map_or(0, |r| r * crate::frame_table::FRAME_TABLE_ROW_STRIDE);
-                    let enc = guard.compute.expect("encoder must be set after ensure_compute!()");
+                    let row_offset =
+                        prologue_row.map_or(0, |r| r * crate::frame_table::FRAME_TABLE_ROW_STRIDE);
+                    let enc = guard
+                        .compute
+                        .expect("encoder must be set after ensure_compute!()");
                     let group = label.as_deref().filter(|_| debug_groups);
                     if let Some(name) = group {
                         enc.push_debug_group(name);
@@ -1016,7 +1111,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         let wg_off = base + push_size;
                         let wg_x = u32::from_ne_bytes(arg_data[wg_off..wg_off + 4].try_into()?);
                         let wg_y = u32::from_ne_bytes(arg_data[wg_off + 4..wg_off + 8].try_into()?);
-                        let wg_z = u32::from_ne_bytes(arg_data[wg_off + 8..wg_off + 12].try_into()?);
+                        let wg_z =
+                            u32::from_ne_bytes(arg_data[wg_off + 8..wg_off + 12].try_into()?);
                         let threadgroups = MTLSize {
                             width: wg_x as u64,
                             height: wg_y as u64,
@@ -1029,7 +1125,11 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     }
                 }
             }
-            GpuCommand::DispatchIndirect { label, buffer, offset } => {
+            GpuCommand::DispatchIndirect {
+                label,
+                buffer,
+                offset,
+            } => {
                 ensure_compute!();
                 let buf_state = state
                     .buffers
@@ -1044,7 +1144,9 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 if super::api_log::enabled() {
                     super::api_log::log_dispatch_indirect(label.as_deref(), *buffer, *offset);
                 }
-                let enc = guard.compute.expect("encoder must be set after ensure_compute!()");
+                let enc = guard
+                    .compute
+                    .expect("encoder must be set after ensure_compute!()");
                 let group = label.as_deref().filter(|_| debug_groups);
                 if let Some(name) = group {
                     enc.push_debug_group(name);
@@ -1057,8 +1159,14 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
             GpuCommand::CopyTexture { src, dst } => {
                 ensure_blit_tex!(*src);
                 ensure_blit_tex!(*dst);
-                let src_state = state.textures.get(src).context("CopyTexture: src texture not found")?;
-                let dst_state = state.textures.get(dst).context("CopyTexture: dst texture not found")?;
+                let src_state = state
+                    .textures
+                    .get(src)
+                    .context("CopyTexture: src texture not found")?;
+                let dst_state = state
+                    .textures
+                    .get(dst)
+                    .context("CopyTexture: dst texture not found")?;
                 let w = src_rt.width as u64;
                 let h = src_rt.height as u64;
                 if super::api_log::enabled() {
@@ -1144,10 +1252,13 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 if super::api_log::enabled() {
                     super::api_log::log_copy_buffer(*src, *dst, *size);
                 }
-                guard
-                    .blit
-                    .unwrap()
-                    .copy_from_buffer(&src_mtl, *src_offset, &dst_mtl, *dst_offset, *size);
+                guard.blit.unwrap().copy_from_buffer(
+                    &src_mtl,
+                    *src_offset,
+                    &dst_mtl,
+                    *dst_offset,
+                    *size,
+                );
             }
             GpuCommand::CopyToCpuReadableTwin { .. } => {
                 anyhow::bail!("CopyToCpuReadableTwin is DX12-only");
@@ -1156,8 +1267,14 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 shared::ensure_base_mip_level("CopyTextureToReadback", layout.mip_level)?;
                 ensure_blit_buf!(*dst);
                 let (src_tex, dst_mtl, bytes_per_row) = {
-                    let src_state = state.textures.get(src).context("CopyTextureToReadback: invalid src")?;
-                    let dst_state = state.buffers.get(dst).context("CopyTextureToReadback: invalid dst")?;
+                    let src_state = state
+                        .textures
+                        .get(src)
+                        .context("CopyTextureToReadback: invalid src")?;
+                    let dst_state = state
+                        .buffers
+                        .get(dst)
+                        .context("CopyTextureToReadback: invalid dst")?;
                     (
                         src_state.texture.clone(),
                         dst_state.buffer.clone(),
@@ -1232,7 +1349,9 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                                 if let Some(buf_state) = state.buffers.get(&handle) {
                                     let buf_ref: &mtl::BufferRef = &buf_state.buffer;
                                     resources.push(unsafe {
-                                        std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref)
+                                        std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(
+                                            buf_ref,
+                                        )
                                     });
                                 }
                             }
@@ -1240,7 +1359,9 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                                 if let Some(tex_state) = state.textures.get(&handle) {
                                     let tex_ref: &mtl::TextureRef = &tex_state.texture;
                                     resources.push(unsafe {
-                                        std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref)
+                                        std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(
+                                            tex_ref,
+                                        )
                                     });
                                 }
                             }
@@ -1252,11 +1373,15 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                                 .iter()
                                 .filter(|b| matches!(b.resource, BarrierResource::Buffer(_)))
                                 .count();
-                            super::api_log::log_resource_barrier(buffer_count, barriers.len() - buffer_count);
+                            super::api_log::log_resource_barrier(
+                                buffer_count,
+                                barriers.len() - buffer_count,
+                            );
                         }
                         let count: mtl::NSUInteger = resources.len() as mtl::NSUInteger;
                         let ptr = resources.as_ptr();
-                        let () = unsafe { msg_send![enc, memoryBarrierWithResources: ptr count: count] };
+                        let () =
+                            unsafe { msg_send![enc, memoryBarrierWithResources: ptr count: count] };
                     }
                 }
             }
@@ -1372,7 +1497,10 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                         .contexts
                         .get(&ctx)
                         .context("stage_uploads: invalid context handle")?;
-                    let (buf, off) = sc_arc.lock_unpoisoned().staging_belt.write(&device_mtl, data)?;
+                    let (buf, off) = sc_arc
+                        .lock_unpoisoned()
+                        .staging_belt
+                        .write(&device_mtl, data)?;
                     belt_slices.push((buf, off));
                     would_have_gpu_work = true;
                 }
@@ -1415,7 +1543,12 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                 if flat_len == 0 {
                     continue;
                 }
-                let data = super::buffer::cpu_writable_flat_slice(&state.buffers, *src, *src_offset, flat_len)?;
+                let data = super::buffer::cpu_writable_flat_slice(
+                    &state.buffers,
+                    *src,
+                    *src_offset,
+                    flat_len,
+                )?;
                 let sc_arc = state
                     .contexts
                     .get(&ctx)
@@ -1497,25 +1630,39 @@ fn submit_inner(
     let completed = state
         .contexts
         .get(&ctx)
-        .map(|sc_arc| sc_arc.lock_unpoisoned().timeline_event.as_ref().signaled_value())
+        .map(|sc_arc| {
+            sc_arc
+                .lock_unpoisoned()
+                .timeline_event
+                .as_ref()
+                .signaled_value()
+        })
         .unwrap_or(0);
 
-    let prologue_row = if let Some(data) = super::frame_table::extract_staging_from_commands(commands) {
-        let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
-        Some(super::frame_table::run_prologue_for_device(
-            state,
-            device_handle,
-            ld,
-            &data,
-            completed,
-        )?)
-    } else {
-        None
-    };
+    let prologue_row =
+        if let Some(data) = super::frame_table::extract_staging_from_commands(commands) {
+            let ld = state
+                .devices
+                .get(&device_handle)
+                .context("Invalid device handle")?;
+            Some(super::frame_table::run_prologue_for_device(
+                state,
+                device_handle,
+                ld,
+                &data,
+                completed,
+            )?)
+        } else {
+            None
+        };
 
     let (_capture_session, owned_command_buffer) = {
-        let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
-        let capture_session = super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
+        let ld = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
+        let capture_session =
+            super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
         let cb = ld.command_queue.new_command_buffer().to_owned();
         if capture_session.is_active() {
             cb.set_label("ngpu.capture.submit");
@@ -1525,10 +1672,14 @@ fn submit_inner(
     let command_buffer_ref = owned_command_buffer.as_ref();
     encode_wait_for_epochs(state, command_buffer_ref, sync)?;
 
-    let (belt_slices, texture_scratches, gpu_idle) = stage_uploads(state, ctx, device_handle, commands)?;
+    let (belt_slices, texture_scratches, gpu_idle) =
+        stage_uploads(state, ctx, device_handle, commands)?;
 
     let mut accel_uploads = {
-        let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let ld = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         let residency = resolve_context_residency(state, ctx, ld);
         let mut belt_idx = 0usize;
         let mut tex_idx = 0usize;
@@ -1555,7 +1706,11 @@ fn submit_inner(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
-    let sc_arc = state.contexts.get(&ctx).context("Invalid context handle")?.clone();
+    let sc_arc = state
+        .contexts
+        .get(&ctx)
+        .context("Invalid context handle")?
+        .clone();
     let waiter = sc_arc.lock_unpoisoned().timeline_waiter.clone();
     let timeline_event = sc_arc.lock_unpoisoned().timeline_event.clone();
 
@@ -1582,12 +1737,15 @@ fn submit_inner(
     if let Some(sc_arc) = state.contexts.get(&ctx) {
         let mut sc = sc_arc.lock_unpoisoned();
         sc.staging_belt.finish(signal_value);
-        sc.texture_staging_pool.release(signal_value, texture_scratches);
+        sc.texture_staging_pool
+            .release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
         sc.last_submitted_seq = signal_value;
         for buffer in accel_uploads.drain(..) {
-            sc.deletion_queue
-                .queue(signal_value, super::types::PendingDeletion::AccelUpload { buffer });
+            sc.deletion_queue.queue(
+                signal_value,
+                super::types::PendingDeletion::AccelUpload { buffer },
+            );
         }
     }
     if let Some(row) = prologue_row {
@@ -1665,25 +1823,39 @@ fn submit_graph_inner(
     let completed = state
         .contexts
         .get(&ctx)
-        .map(|sc_arc| sc_arc.lock_unpoisoned().timeline_event.as_ref().signaled_value())
+        .map(|sc_arc| {
+            sc_arc
+                .lock_unpoisoned()
+                .timeline_event
+                .as_ref()
+                .signaled_value()
+        })
         .unwrap_or(0);
 
-    let mut prologue_row = if let Some(data) = super::frame_table::extract_staging_from_graph(commands) {
-        let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
-        Some(super::frame_table::run_prologue_for_device(
-            state,
-            device_handle,
-            ld,
-            &data,
-            completed,
-        )?)
-    } else {
-        None
-    };
+    let mut prologue_row =
+        if let Some(data) = super::frame_table::extract_staging_from_graph(commands) {
+            let ld = state
+                .devices
+                .get(&device_handle)
+                .context("Invalid device handle")?;
+            Some(super::frame_table::run_prologue_for_device(
+                state,
+                device_handle,
+                ld,
+                &data,
+                completed,
+            )?)
+        } else {
+            None
+        };
 
     let (_capture_session, owned_command_buffer) = {
-        let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
-        let capture_session = super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
+        let ld = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
+        let capture_session =
+            super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
         let cb = ld.command_queue.new_command_buffer().to_owned();
         if capture_session.is_active() {
             cb.set_label("ngpu.capture.submit_graph");
@@ -1704,10 +1876,14 @@ fn submit_graph_inner(
         })
         .collect();
 
-    let (belt_slices, texture_scratches, gpu_idle) = stage_uploads(state, ctx, device_handle, &all_compute_cmds)?;
+    let (belt_slices, texture_scratches, gpu_idle) =
+        stage_uploads(state, ctx, device_handle, &all_compute_cmds)?;
 
     let mut accel_uploads = {
-        let ld = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let ld = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         let residency = resolve_context_residency(state, ctx, ld);
 
         let mut compute_batch: Vec<&GpuCommand> = Vec::with_capacity(all_compute_cmds.len());
@@ -1752,11 +1928,16 @@ fn submit_graph_inner(
                         )?;
                     if has_render_bindings {
                         if let Some(row) = prologue_row {
-                            let graph_staging = super::frame_table::extract_staging_from_graph(commands)
-                                .map(|data| data.to_vec())
-                                .unwrap_or_else(|| vec![0u32; crate::frame_table::FRAME_TABLE_TABLE_U32S]);
-                            let sync_data =
-                                super::frame_table::merge_staging_for_render_sync(&graph_staging, &render_staging);
+                            let graph_staging =
+                                super::frame_table::extract_staging_from_graph(commands)
+                                    .map(|data| data.to_vec())
+                                    .unwrap_or_else(|| {
+                                        vec![0u32; crate::frame_table::FRAME_TABLE_TABLE_U32S]
+                                    });
+                            let sync_data = super::frame_table::merge_staging_for_render_sync(
+                                &graph_staging,
+                                &render_staging,
+                            );
                             super::frame_table::sync_table_row_to_device(ld, &sync_data, row)?;
                         } else {
                             prologue_row = Some(super::frame_table::run_prologue_for_device(
@@ -1807,15 +1988,21 @@ fn submit_graph_inner(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
-    let sc_arc = state.contexts.get(&ctx).context("Invalid context handle")?.clone();
+    let sc_arc = state
+        .contexts
+        .get(&ctx)
+        .context("Invalid context handle")?
+        .clone();
     let waiter = sc_arc.lock_unpoisoned().timeline_waiter.clone();
     let timeline_event = sc_arc.lock_unpoisoned().timeline_event.clone();
 
     let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
     let used_slots = graph_slot_set(state, commands);
-    ld.descriptors
-        .lock_unpoisoned()
-        .record_slot_usage(ctx, signal_value, used_slots.iter().copied());
+    ld.descriptors.lock_unpoisoned().record_slot_usage(
+        ctx,
+        signal_value,
+        used_slots.iter().copied(),
+    );
     let host_sidecar = resolve_host_sidecar(state, sync)?;
     super::pending_submit::enqueue_metal_commit(
         &ld,
@@ -1833,12 +2020,15 @@ fn submit_graph_inner(
     if let Some(sc_arc) = state.contexts.get(&ctx) {
         let mut sc = sc_arc.lock_unpoisoned();
         sc.staging_belt.finish(signal_value);
-        sc.texture_staging_pool.release(signal_value, texture_scratches);
+        sc.texture_staging_pool
+            .release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
         sc.last_submitted_seq = signal_value;
         for buffer in accel_uploads.drain(..) {
-            sc.deletion_queue
-                .queue(signal_value, super::types::PendingDeletion::AccelUpload { buffer });
+            sc.deletion_queue.queue(
+                signal_value,
+                super::types::PendingDeletion::AccelUpload { buffer },
+            );
         }
     }
     if let Some(row) = prologue_row {
@@ -1871,7 +2061,10 @@ fn record_render_pass_to_buffer(
     commands: &[super::super::RenderCommand],
     prologue_row: Option<u32>,
 ) -> Result<()> {
-    let render_target = state.render_targets.get(&target).context("Invalid render target")?;
+    let render_target = state
+        .render_targets
+        .get(&target)
+        .context("Invalid render target")?;
 
     let clear_depth = commands.iter().find_map(|cmd| match cmd {
         super::super::RenderCommand::ClearDepth(depth) => Some(*depth),
@@ -1879,9 +2072,15 @@ fn record_render_pass_to_buffer(
     });
 
     let color_textures = super::render_target::color_attachments(state, render_target, color_ops)?;
-    let attachments: Vec<_> = color_textures.iter().map(|(texture, ops)| (&**texture, *ops)).collect();
-    let render_pass =
-        super::render_commands::create_render_pass(&attachments, render_target.depth_texture.as_deref(), clear_depth);
+    let attachments: Vec<_> = color_textures
+        .iter()
+        .map(|(texture, ops)| (&**texture, *ops))
+        .collect();
+    let render_pass = super::render_commands::create_render_pass(
+        &attachments,
+        render_target.depth_texture.as_deref(),
+        clear_depth,
+    );
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
     if is_mesh {
@@ -1919,7 +2118,13 @@ fn record_render_pass_to_buffer(
         height: render_target.height as u64,
     });
 
-    super::render_commands::record(encoder, commands, &state.pipelines, &state.buffers, prologue_row)?;
+    super::render_commands::record(
+        encoder,
+        commands,
+        &state.pipelines,
+        &state.buffers,
+        prologue_row,
+    )?;
 
     if is_mesh {
         super::objc_catch::catch_objc("end_encoding(mesh)", || encoder.end_encoding())?;
@@ -1947,6 +2152,8 @@ pub(super) fn read_command_buffer_error_description(buf: &mtl::CommandBufferRef)
         if utf8.is_null() {
             return "<error with null UTF8>".into();
         }
-        std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned()
+        std::ffi::CStr::from_ptr(utf8)
+            .to_string_lossy()
+            .into_owned()
     }
 }

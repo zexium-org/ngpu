@@ -1,6 +1,8 @@
 //! Async GPU submission work enqueued on the per-device submission worker.
 
-use super::types::{self, SharedBufferTable, SharedContextMap, SharedLogicalDevice, SharedSubmissionContext};
+use super::types::{
+    self, SharedBufferTable, SharedContextMap, SharedLogicalDevice, SharedSubmissionContext,
+};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::submission_worker::PendingSubmit;
 use crate::backend::{DeferredHostWrite, SubmitSync};
@@ -22,7 +24,12 @@ pub(super) fn resolve_cross_submit_waits(
         let sem = contexts
             .read_unpoisoned()
             .get(&epoch.context)
-            .with_context(|| format!("cross-submit wait: invalid producer context {:?}", epoch.context))?
+            .with_context(|| {
+                format!(
+                    "cross-submit wait: invalid producer context {:?}",
+                    epoch.context
+                )
+            })?
             .lock_unpoisoned()
             .timeline_semaphore;
         waits.push((sem, epoch.value));
@@ -55,21 +62,35 @@ fn resolve_epoch_host_wait(
 }
 
 /// Resolve [`SubmitSync::cpu_waits`] and [`SubmitSync::host_observed_waits`] for the worker.
-pub(super) fn resolve_host_waits(contexts: &SharedContextMap, sync: Option<&SubmitSync>) -> Result<Vec<HostWait>> {
+pub(super) fn resolve_host_waits(
+    contexts: &SharedContextMap,
+    sync: Option<&SubmitSync>,
+) -> Result<Vec<HostWait>> {
     let Some(s) = sync else {
         return Ok(Vec::new());
     };
     let mut waits = Vec::with_capacity(s.cpu_waits.len() + s.host_observed_waits.len());
     for epoch in &s.cpu_waits {
-        waits.push(resolve_epoch_host_wait(contexts, epoch, "cross-submit cpu wait")?);
+        waits.push(resolve_epoch_host_wait(
+            contexts,
+            epoch,
+            "cross-submit cpu wait",
+        )?);
     }
     for epoch in &s.host_observed_waits {
-        waits.push(resolve_epoch_host_wait(contexts, epoch, "host-observed wait")?);
+        waits.push(resolve_epoch_host_wait(
+            contexts,
+            epoch,
+            "host-observed wait",
+        )?);
     }
     Ok(waits)
 }
 
-fn apply_deferred_host_writes(buffers: &SharedBufferTable, deferred_writes: &[DeferredHostWrite]) -> Result<()> {
+fn apply_deferred_host_writes(
+    buffers: &SharedBufferTable,
+    deferred_writes: &[DeferredHostWrite],
+) -> Result<()> {
     for w in deferred_writes {
         let buffers_read = buffers.read_unpoisoned();
         let buffer = buffers_read
@@ -115,7 +136,8 @@ fn apply_host_sidecar_before_gpu(
         let info = vk::SemaphoreWaitInfo::default()
             .semaphores(std::slice::from_ref(&wait.semaphore))
             .values(std::slice::from_ref(&wait.value));
-        unsafe { ld.device.wait_semaphores(&info, u64::MAX) }.context("host wait on timeline semaphore")?;
+        unsafe { ld.device.wait_semaphores(&info, u64::MAX) }
+            .context("host wait on timeline semaphore")?;
     }
     apply_deferred_host_writes(buffers, deferred_writes)
 }
@@ -127,10 +149,14 @@ pub(super) fn vulkan_post_signal_cleanup(
     sc: &SharedSubmissionContext,
     completed_hint: u64,
 ) {
-    let ctx_batch = sc.lock_unpoisoned().deletion_queue.drain_up_to(completed_hint);
+    let ctx_batch = sc
+        .lock_unpoisoned()
+        .deletion_queue
+        .drain_up_to(completed_hint);
     if ctx_batch.is_empty() {
         let descriptors_arc = Arc::clone(&ld.descriptors);
-        let completed_values = types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
+        let completed_values =
+            types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
         descriptors_arc
             .lock_unpoisoned()
             .drain_ready_slot_reclamations(&completed_values);
@@ -141,7 +167,8 @@ pub(super) fn vulkan_post_signal_cleanup(
     for r in ctx_batch {
         types::destroy_pending_deletion(ld, &mut registry, r);
     }
-    let completed_values = types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
+    let completed_values =
+        types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
     registry.drain_ready_slot_reclamations(&completed_values);
 }
 
@@ -167,10 +194,15 @@ pub(super) fn vulkan_drain_pending_gpu_profiles_up_to(
         return;
     }
     let _tz = crate::tracy_zone!("ngpu.gpu_profile_readback");
-    let (ready, pending): (Vec<_>, Vec<_>) = sc.pending_gpu_profiles.drain(..).partition(|(tv, _)| *tv <= completed);
+    let (ready, pending): (Vec<_>, Vec<_>) = sc
+        .pending_gpu_profiles
+        .drain(..)
+        .partition(|(tv, _)| *tv <= completed);
     sc.pending_gpu_profiles = pending;
     for (tv, prof) in ready {
-        if let Err(e) = unsafe { super::compute::vulkan_readback_gpu_profile(&ld.device, tv, &prof.prof) } {
+        if let Err(e) =
+            unsafe { super::compute::vulkan_readback_gpu_profile(&ld.device, tv, &prof.prof) }
+        {
             tracing::warn!("NGPU_GPU_PROFILE: Vulkan readback failed: {e}");
         }
         let _ = (prof.ctx, prof.cmd);
@@ -219,7 +251,12 @@ pub(super) struct VulkanGpuProfileWork {
 impl PendingSubmit for VulkanQueueSubmitPending {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit");
-        apply_host_sidecar_before_gpu(&self.ld, &self.host_waits, &self.buffers, &self.deferred_host_writes)?;
+        apply_host_sidecar_before_gpu(
+            &self.ld,
+            &self.host_waits,
+            &self.buffers,
+            &self.deferred_host_writes,
+        )?;
         let wait_infos: Vec<vk::SemaphoreSubmitInfo> = self
             .wait_semaphores
             .iter()
@@ -240,9 +277,11 @@ impl PendingSubmit for VulkanQueueSubmitPending {
                         .command_buffer_infos(std::slice::from_ref(&cmd_info))
                         .signal_semaphore_infos(&self.signal_semaphore_infos);
                     unsafe {
-                        self.ld
-                            .device
-                            .queue_submit2(self.queue, std::slice::from_ref(&submit_info2), vk::Fence::null())
+                        self.ld.device.queue_submit2(
+                            self.queue,
+                            std::slice::from_ref(&submit_info2),
+                            vk::Fence::null(),
+                        )
                     }
                 }
                 (Some(cmd), false) => {
@@ -252,17 +291,22 @@ impl PendingSubmit for VulkanQueueSubmitPending {
                         .wait_semaphore_infos(&wait_infos)
                         .signal_semaphore_infos(&self.signal_semaphore_infos);
                     unsafe {
-                        self.ld
-                            .device
-                            .queue_submit2(self.queue, std::slice::from_ref(&submit_info2), vk::Fence::null())
+                        self.ld.device.queue_submit2(
+                            self.queue,
+                            std::slice::from_ref(&submit_info2),
+                            vk::Fence::null(),
+                        )
                     }
                 }
                 (None, true) => {
-                    let submit_info2 = vk::SubmitInfo2::default().signal_semaphore_infos(&self.signal_semaphore_infos);
+                    let submit_info2 = vk::SubmitInfo2::default()
+                        .signal_semaphore_infos(&self.signal_semaphore_infos);
                     unsafe {
-                        self.ld
-                            .device
-                            .queue_submit2(self.queue, std::slice::from_ref(&submit_info2), vk::Fence::null())
+                        self.ld.device.queue_submit2(
+                            self.queue,
+                            std::slice::from_ref(&submit_info2),
+                            vk::Fence::null(),
+                        )
                     }
                 }
                 (None, false) => {
@@ -270,9 +314,11 @@ impl PendingSubmit for VulkanQueueSubmitPending {
                         .wait_semaphore_infos(&wait_infos)
                         .signal_semaphore_infos(&self.signal_semaphore_infos);
                     unsafe {
-                        self.ld
-                            .device
-                            .queue_submit2(self.queue, std::slice::from_ref(&submit_info2), vk::Fence::null())
+                        self.ld.device.queue_submit2(
+                            self.queue,
+                            std::slice::from_ref(&submit_info2),
+                            vk::Fence::null(),
+                        )
                     }
                 }
             }
@@ -299,7 +345,8 @@ pub(super) fn enqueue_vulkan_submit(
     let wait_semaphores = resolve_cross_submit_waits(contexts, sync)?;
     let host_waits = resolve_host_waits(contexts, sync)?;
     let deferred_host_writes = sync.map_or_default(|s| s.deferred_host_writes.clone());
-    let inline = host_waits.is_empty() && deferred_host_writes.is_empty() && ld.submission_worker.is_idle();
+    let inline =
+        host_waits.is_empty() && deferred_host_writes.is_empty() && ld.submission_worker.is_idle();
     let work = Box::new(VulkanQueueSubmitPending {
         ld: Arc::clone(ld),
         queue,
@@ -349,9 +396,11 @@ impl PendingSubmit for VulkanPresentCopyPendingSubmit {
             .signal_semaphore_infos(&self.signal_semaphore_infos);
         let _submit = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit2");
         unsafe {
-            self.ld
-                .device
-                .queue_submit2(self.queue, std::slice::from_ref(&submit), vk::Fence::null())
+            self.ld.device.queue_submit2(
+                self.queue,
+                std::slice::from_ref(&submit),
+                vk::Fence::null(),
+            )
         }
         .context("Failed queue_submit2 on submission worker (present copy)")?;
         Ok(())

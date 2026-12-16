@@ -5,9 +5,10 @@
 
 use super::compute;
 use super::types::{
-    SharedAccelTable, SharedBufferTable, SharedComputeFencePool, SharedComputePipelineTable, SharedContextFrameTable,
-    SharedContextMap, SharedLogicalDevice, SharedPipelineTable, SharedRayTracingPipelineTable, SharedRenderTargetTable,
-    SharedSubmissionContext, SharedTextureTable, VulkanState,
+    SharedAccelTable, SharedBufferTable, SharedComputeFencePool, SharedComputePipelineTable,
+    SharedContextFrameTable, SharedContextMap, SharedLogicalDevice, SharedPipelineTable,
+    SharedRayTracingPipelineTable, SharedRenderTargetTable, SharedSubmissionContext,
+    SharedTextureTable, VulkanState,
 };
 use super::{ContextHandle, DeviceHandle, GraphCommand, SubmitSync};
 use crate::sync::{MutexExt, RwLockExt};
@@ -65,7 +66,10 @@ pub struct VulkanSubmitScope<'a> {
 impl VulkanSubmitScope<'_> {
     /// Session methods pass a redundant `ctx`; must match the scope's bound context.
     pub(crate) fn assert_ctx(&self, ctx: ContextHandle) {
-        debug_assert_eq!(self.ctx, ctx, "ContextSubmitSession invoked with wrong context handle");
+        debug_assert_eq!(
+            self.ctx, ctx,
+            "ContextSubmitSession invoked with wrong context handle"
+        );
     }
 
     pub(crate) fn completed_timeline_value(&self) -> u64 {
@@ -165,7 +169,10 @@ impl VulkanSubmitSession {
     }
 
     fn dispatch_scope(&self, ctx: ContextHandle) -> VulkanSubmitScope<'_> {
-        debug_assert_eq!(ctx, self.ctx, "ContextSubmitSession invoked with wrong context handle");
+        debug_assert_eq!(
+            ctx, self.ctx,
+            "ContextSubmitSession invoked with wrong context handle"
+        );
         self.scope()
     }
 }

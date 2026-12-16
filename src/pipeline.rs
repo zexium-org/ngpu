@@ -5,12 +5,14 @@ use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use crate::slang::ffi::SlangStage;
 use crate::slang::graphics_link::{
-    GraphicsPipelineInterface, LinkedMeshPipeline, LinkedRasterPipeline, SlotRemap, remap_is_identity,
+    GraphicsPipelineInterface, LinkedMeshPipeline, LinkedRasterPipeline, SlotRemap,
+    remap_is_identity,
 };
 use crate::slang::virtual_main::Stage;
 use crate::sync::MutexExt;
 use crate::types::{
-    ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, TextureFormat, VertexBufferLayout,
+    ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, TextureFormat,
+    VertexBufferLayout,
 };
 use anyhow::Result;
 use std::collections::HashMap;
@@ -182,9 +184,9 @@ impl<'a> RenderPipelineBuilder<'a> {
         let vertex_shader = self
             .vertex
             .ok_or_else(|| anyhow::anyhow!("RenderPipeline::builder requires .vertex(&shader)"))?;
-        let fragment_shader = self
-            .fragment
-            .ok_or_else(|| anyhow::anyhow!("RenderPipeline::builder requires .fragment(&shader)"))?;
+        let fragment_shader = self.fragment.ok_or_else(|| {
+            anyhow::anyhow!("RenderPipeline::builder requires .fragment(&shader)")
+        })?;
         let desc = &self.desc;
         anyhow::ensure!(
             (1..=MAX_COLOR_TARGETS).contains(&desc.targets.len()),
@@ -223,7 +225,13 @@ impl<'a> RenderPipelineBuilder<'a> {
             );
             let _ = backend.compile_shader_stage(vertex_shader.handle, SlangStage::Vertex);
             let _ = backend.compile_shader_stage(fragment_shader.handle, SlangStage::Fragment);
-            refine_raster_from_reflection(&**backend, vertex_shader, fragment_shader, &desc.vertex_layout, link)?;
+            refine_raster_from_reflection(
+                &**backend,
+                vertex_shader,
+                fragment_shader,
+                &desc.vertex_layout,
+                link,
+            )?;
         }
 
         let handle = if desc.depth_stencil.is_some() {
@@ -334,7 +342,11 @@ impl MeshPipeline {
     ///
     /// # Errors
     /// Returns an error if the operation fails.
-    pub fn new_with_label(device: &Runtime, desc: &MeshPipelineDesc<'_>, label: Option<&str>) -> Result<Self> {
+    pub fn new_with_label(
+        device: &Runtime,
+        desc: &MeshPipelineDesc<'_>,
+        label: Option<&str>,
+    ) -> Result<Self> {
         Self::builder(device)
             .mesh(desc.mesh)
             .fragment(desc.fragment)
@@ -450,7 +462,13 @@ impl<'a> MeshPipelineBuilder<'a> {
         );
         let mut backend = self.device.inner.backend.lock_unpoisoned();
         if let Some(ref mut link) = linked {
-            apply_stage_remap(&mut **backend, mesh, SlangStage::Mesh, Stage::Mesh, &link.mesh_remap);
+            apply_stage_remap(
+                &mut **backend,
+                mesh,
+                SlangStage::Mesh,
+                Stage::Mesh,
+                &link.mesh_remap,
+            );
             apply_stage_remap(
                 &mut **backend,
                 fragment,
@@ -538,13 +556,18 @@ fn refine_raster_from_reflection(
     vertex_layout: &VertexBufferLayout,
     link: &mut LinkedRasterPipeline,
 ) -> Result<()> {
-    let Some(vs_io) = backend.shader_stage_interface(vertex_shader.handle, SlangStage::Vertex) else {
+    let Some(vs_io) = backend.shader_stage_interface(vertex_shader.handle, SlangStage::Vertex)
+    else {
         return Ok(());
     };
-    let Some(fs_io) = backend.shader_stage_interface(fragment_shader.handle, SlangStage::Fragment) else {
+    let Some(fs_io) = backend.shader_stage_interface(fragment_shader.handle, SlangStage::Fragment)
+    else {
         return Ok(());
     };
-    if vs_io.payload_outputs.is_empty() && fs_io.payload_inputs.is_empty() && vs_io.vertex_inputs.is_empty() {
+    if vs_io.payload_outputs.is_empty()
+        && fs_io.payload_inputs.is_empty()
+        && vs_io.vertex_inputs.is_empty()
+    {
         return Ok(());
     }
     if !vs_io.vertex_inputs.is_empty() {
@@ -574,7 +597,8 @@ fn refine_mesh_from_reflection(
     let Some(fs_io) = backend.shader_stage_interface(fragment.handle, SlangStage::Fragment) else {
         return Ok(());
     };
-    if looks_like_interpolated_payload(&mesh_io.payload_outputs) && !fs_io.payload_inputs.is_empty() {
+    if looks_like_interpolated_payload(&mesh_io.payload_outputs) && !fs_io.payload_inputs.is_empty()
+    {
         link.interface.payload_links =
             crate::slang::graphics_link::refine_payload_link("mesh", "fragment", &mesh_io, &fs_io)?;
     } else if mesh_io.payload_outputs.is_empty()
@@ -583,13 +607,19 @@ fn refine_mesh_from_reflection(
     {
         let mut producer = mesh_io.clone();
         producer.payload_outputs.clone_from(&mesh_io.payload_inputs);
-        link.interface.payload_links =
-            crate::slang::graphics_link::refine_payload_link("mesh", "fragment", &producer, &fs_io)?;
+        link.interface.payload_links = crate::slang::graphics_link::refine_payload_link(
+            "mesh", "fragment", &producer, &fs_io,
+        )?;
     }
     if let Some(amp) = amp
         && let Some(amp_io) = backend.shader_stage_interface(amp.handle, SlangStage::Amplification)
     {
-        let _ = crate::slang::graphics_link::refine_payload_link("amplification", "mesh", &amp_io, &mesh_io)?;
+        let _ = crate::slang::graphics_link::refine_payload_link(
+            "amplification",
+            "mesh",
+            &amp_io,
+            &mesh_io,
+        )?;
     }
     if !fs_io.fragment_outputs.is_empty() {
         link.interface.fragment_outputs = fs_io.fragment_outputs;
@@ -600,7 +630,10 @@ fn refine_mesh_from_reflection(
 fn looks_like_interpolated_payload(fields: &[crate::slang::graphics_link::StageIoField]) -> bool {
     fields.iter().any(|f| {
         let s = f.semantic.to_ascii_uppercase();
-        s.starts_with("SV_POSITION") || s.starts_with("TEXCOORD") || s.starts_with("COLOR") || s == "POSITION"
+        s.starts_with("SV_POSITION")
+            || s.starts_with("TEXCOORD")
+            || s.starts_with("COLOR")
+            || s == "POSITION"
     })
 }
 
@@ -640,7 +673,8 @@ mod tests {
         let device = create_test_device();
         let shader = create_test_shader(&device);
 
-        let pipeline = RenderPipeline::new(&device, &shader, &shader, &RenderPipelineDesc::default()).unwrap();
+        let pipeline =
+            RenderPipeline::new(&device, &shader, &shader, &RenderPipelineDesc::default()).unwrap();
 
         assert!(pipeline.handle > 0);
     }
@@ -777,7 +811,8 @@ mod tests {
         let device = create_test_device();
         let shader = create_test_shader(&device);
 
-        let pipeline1 = RenderPipeline::new(&device, &shader, &shader, &RenderPipelineDesc::default()).unwrap();
+        let pipeline1 =
+            RenderPipeline::new(&device, &shader, &shader, &RenderPipelineDesc::default()).unwrap();
 
         let pipeline2 = RenderPipeline::new(
             &device,

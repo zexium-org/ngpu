@@ -95,7 +95,9 @@ mod tests {
             SurfaceError::Occluded,
         ] {
             let wrapped = anyhow::Error::new(expected).context("begin_frame");
-            assert!(matches!(NgpuError::from_backend(wrapped), NgpuError::Surface(e) if e == expected));
+            assert!(
+                matches!(NgpuError::from_backend(wrapped), NgpuError::Surface(e) if e == expected)
+            );
         }
     }
 

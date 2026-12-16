@@ -45,8 +45,12 @@ pub struct ApiLogConfig {
 
 impl ApiLogConfig {
     fn from_env() -> Option<Self> {
-        let path = std::env::var("NGPU_API_LOG").ok().filter(|s| !s.is_empty())?;
-        let sync = std::env::var("NGPU_API_LOG_SYNC").map(|v| v == "1").unwrap_or(false);
+        let path = std::env::var("NGPU_API_LOG")
+            .ok()
+            .filter(|s| !s.is_empty())?;
+        let sync = std::env::var("NGPU_API_LOG_SYNC")
+            .map(|v| v == "1")
+            .unwrap_or(false);
         Some(Self {
             path: PathBuf::from(path),
             sync,
@@ -176,7 +180,11 @@ pub(super) fn log_device_destroy(device: super::DeviceHandle) {
 }
 
 /// `context_create` — a `Dx12SubmissionContext` (and its own `ID3D12CommandQueue`) was created.
-pub(super) fn log_context_create(device: super::DeviceHandle, ctx: super::ContextHandle, is_warp: bool) {
+pub(super) fn log_context_create(
+    device: super::DeviceHandle,
+    ctx: super::ContextHandle,
+    is_warp: bool,
+) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"context_create","device":{},"ctx":{},"is_warp":{}}}"#,
         t_us(),

@@ -49,16 +49,19 @@ pub mod loader;
 pub mod virtual_main;
 
 pub use compiler::{
-    CompiledShader, CompiledShaderWithReflection, FieldLayout, LayoutCheck, OwnedLayoutCheck, ParameterBlockLayout,
-    ResourceKind, ShaderReflection, ShaderTarget, SlangCompiler, StructFieldLayout, StructLayout,
+    CompiledShader, CompiledShaderWithReflection, FieldLayout, LayoutCheck, OwnedLayoutCheck,
+    ParameterBlockLayout, ResourceKind, ShaderReflection, ShaderTarget, SlangCompiler,
+    StructFieldLayout, StructLayout,
 };
 pub use ffi::SlangStage;
 #[doc(hidden)]
 pub use gpu_type::has_reserved_field_prefix;
-pub use gpu_type::{GpuField, GpuFieldKind, GpuFieldType, GpuType, PackedGpuField, PackedGpuLayout};
+pub use gpu_type::{
+    GpuField, GpuFieldKind, GpuFieldType, GpuType, PackedGpuField, PackedGpuLayout,
+};
 pub use graphics_link::{
-    GraphicsPipelineInterface, InterpolationMode, PipelineResource, PipelineResourceContract, StageInterface,
-    StageIoField,
+    GraphicsPipelineInterface, InterpolationMode, PipelineResource, PipelineResourceContract,
+    StageInterface, StageIoField,
 };
 pub use virtual_main::transform_virtual_main;
 
@@ -134,14 +137,32 @@ mod canonical_entry_point_tests {
         assert_eq!(canonical_entry_point(SlangStage::Vertex), Some("vs_main"));
         assert_eq!(canonical_entry_point(SlangStage::Fragment), Some("fs_main"));
         assert_eq!(canonical_entry_point(SlangStage::Compute), Some("cs_main"));
-        assert_eq!(canonical_entry_point(SlangStage::RayGeneration), Some("rgen_main"));
-        assert_eq!(canonical_entry_point(SlangStage::Intersection), Some("rint_main"));
-        assert_eq!(canonical_entry_point(SlangStage::AnyHit), Some("rahit_main"));
-        assert_eq!(canonical_entry_point(SlangStage::ClosestHit), Some("rchit_main"));
+        assert_eq!(
+            canonical_entry_point(SlangStage::RayGeneration),
+            Some("rgen_main")
+        );
+        assert_eq!(
+            canonical_entry_point(SlangStage::Intersection),
+            Some("rint_main")
+        );
+        assert_eq!(
+            canonical_entry_point(SlangStage::AnyHit),
+            Some("rahit_main")
+        );
+        assert_eq!(
+            canonical_entry_point(SlangStage::ClosestHit),
+            Some("rchit_main")
+        );
         assert_eq!(canonical_entry_point(SlangStage::Miss), Some("rmiss_main"));
-        assert_eq!(canonical_entry_point(SlangStage::Callable), Some("rcall_main"));
+        assert_eq!(
+            canonical_entry_point(SlangStage::Callable),
+            Some("rcall_main")
+        );
         assert_eq!(canonical_entry_point(SlangStage::Mesh), Some("mesh_main"));
-        assert_eq!(canonical_entry_point(SlangStage::Amplification), Some("amp_main"));
+        assert_eq!(
+            canonical_entry_point(SlangStage::Amplification),
+            Some("amp_main")
+        );
         assert_eq!(canonical_entry_point(SlangStage::Hull), None);
         assert_eq!(canonical_entry_point(SlangStage::Domain), None);
         assert_eq!(canonical_entry_point(SlangStage::Geometry), None);

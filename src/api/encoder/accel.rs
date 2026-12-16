@@ -86,7 +86,10 @@ impl CommandEncoder {
             self.fail_validation("TLAS build requires at least one instance");
             return;
         }
-        if instances.iter().any(|instance| instance.blas.kind != AccelKind::Blas) {
+        if instances
+            .iter()
+            .any(|instance| instance.blas.kind != AccelKind::Blas)
+        {
             self.fail_validation("TLAS instances must reference BLAS structures");
             return;
         }
@@ -105,9 +108,11 @@ impl CommandEncoder {
         for instance in instances {
             self.hold(Arc::new(instance.blas.clone()));
         }
-        self.push(GpuCommand::BuildAccelerationStructure(AccelBuildCommand::Tlas {
-            dest: dest.handle,
-            instances: records,
-        }));
+        self.push(GpuCommand::BuildAccelerationStructure(
+            AccelBuildCommand::Tlas {
+                dest: dest.handle,
+                instances: records,
+            },
+        ));
     }
 }

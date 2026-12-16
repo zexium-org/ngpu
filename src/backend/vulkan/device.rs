@@ -70,7 +70,10 @@ pub struct MeshFeatures {
 }
 
 /// Probe RT and mesh-shader support without creating a logical device.
-pub(super) fn query_rt_mesh_features(instance: &ash::Instance, handle: vk::PhysicalDevice) -> RtMeshFeatures {
+pub(super) fn query_rt_mesh_features(
+    instance: &ash::Instance,
+    handle: vk::PhysicalDevice,
+) -> RtMeshFeatures {
     let ext_names: std::collections::HashSet<String> =
         unsafe { instance.enumerate_device_extension_properties(handle) }
             .unwrap_or_default()
@@ -140,7 +143,8 @@ pub(super) fn adapter_capabilities(
     if dev.supports_sparse_buffer {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
         caps.buffer_page_size = 64 * 1024;
-        caps.features.insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
+        caps.features
+            .insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
     }
     caps.features.set(
         crate::runtime::RuntimeFeatures::RAY_QUERY,
@@ -165,14 +169,19 @@ pub(super) fn adapter_capabilities(
 
 /// The subgroup size of compute shaders, when it cannot vary (the minimum and maximum
 /// subgroup sizes agree) and compute subgroups can shuffle.
-pub(super) fn query_subgroup_width(instance: &ash::Instance, handle: vk::PhysicalDevice) -> Option<u32> {
+pub(super) fn query_subgroup_width(
+    instance: &ash::Instance,
+    handle: vk::PhysicalDevice,
+) -> Option<u32> {
     let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
     let mut size_control = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
     let mut props2 = vk::PhysicalDeviceProperties2::default()
         .push_next(&mut subgroup)
         .push_next(&mut size_control);
     unsafe { instance.get_physical_device_properties2(handle, &mut props2) };
-    let shuffles = subgroup.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
+    let shuffles = subgroup
+        .supported_stages
+        .contains(vk::ShaderStageFlags::COMPUTE)
         && subgroup
             .supported_operations
             .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::SHUFFLE);
@@ -207,7 +216,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         .map(|(idx, _)| sat_u32(idx))
         .context("No graphics queue family found")?;
 
-    let pdev_features = unsafe { state.instance.get_physical_device_features(physical_device_handle) };
+    let pdev_features = unsafe {
+        state
+            .instance
+            .get_physical_device_features(physical_device_handle)
+    };
     let enable_if_present = |bit: vk::Bool32, name: &'static str| -> vk::Bool32 {
         if bit == vk::FALSE {
             tracing::warn!(
@@ -242,7 +255,9 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         );
     }
     if !shader_draw_parameters {
-        tracing::warn!("shaderDrawParameters is not available; vertex SV_InstanceID is unavailable");
+        tracing::warn!(
+            "shaderDrawParameters is not available; vertex SV_InstanceID is unavailable"
+        );
     }
     let supports_sparse = physical_device.supports_sparse_buffer;
     debug_assert_eq!(
@@ -265,10 +280,15 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     })
     .collect();
 
-    let has_khr_compute_derivatives = available_device_exts.contains("VK_KHR_compute_shader_derivatives");
-    let has_nv_compute_derivatives = available_device_exts.contains("VK_NV_compute_shader_derivatives");
-    let supports_compute_derivative_quads = if has_khr_compute_derivatives || has_nv_compute_derivatives {
-        let mut supported_compute_derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
+    let has_khr_compute_derivatives =
+        available_device_exts.contains("VK_KHR_compute_shader_derivatives");
+    let has_nv_compute_derivatives =
+        available_device_exts.contains("VK_NV_compute_shader_derivatives");
+    let supports_compute_derivative_quads = if has_khr_compute_derivatives
+        || has_nv_compute_derivatives
+    {
+        let mut supported_compute_derivatives =
+            vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
         let mut supported_features2 =
             vk::PhysicalDeviceFeatures2::default().push_next(&mut supported_compute_derivatives);
         unsafe {
@@ -328,8 +348,8 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         vulkan_12_features = vulkan_12_features.buffer_device_address(true);
     }
 
-    let mut vulkan_11_features =
-        vk::PhysicalDeviceVulkan11Features::default().shader_draw_parameters(shader_draw_parameters);
+    let mut vulkan_11_features = vk::PhysicalDeviceVulkan11Features::default()
+        .shader_draw_parameters(shader_draw_parameters);
 
     let mut vulkan_13_features = vk::PhysicalDeviceVulkan13Features::default()
         .dynamic_rendering(true)
@@ -339,11 +359,13 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         vk::PhysicalDevicePipelineRobustnessFeaturesEXT::default().pipeline_robustness(true);
 
     let mut compute_derivatives_features =
-        vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default().compute_derivative_group_quads(true);
+        vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default()
+            .compute_derivative_group_quads(true);
 
-    let mut accel_structure_features = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
-        .acceleration_structure(true)
-        .descriptor_binding_acceleration_structure_update_after_bind(true);
+    let mut accel_structure_features =
+        vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
+            .acceleration_structure(true)
+            .descriptor_binding_acceleration_structure_update_after_bind(true);
     let mut ray_query_features = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
     let mut ray_tracing_pipeline_features =
         vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default().ray_tracing_pipeline(true);
@@ -352,7 +374,9 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         .task_shader(enable_amp);
 
     let vertex_pipeline_stores = if pdev_features.vertex_pipeline_stores_and_atomics == vk::FALSE {
-        tracing::warn!("vertexPipelineStoresAndAtomics not available; vertex-stage image/buffer stores disabled");
+        tracing::warn!(
+            "vertexPipelineStoresAndAtomics not available; vertex-stage image/buffer stores disabled"
+        );
         vk::FALSE
     } else {
         vk::TRUE
@@ -400,21 +424,30 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         (has_compute && !has_graphics).then_some(sat_u32(idx))
     });
 
-    let (compute_queue_family, compute_pool_size, graphics_family_queue_count, compute_queues_alias_graphics) =
-        if let Some(cf) = dedicated_compute_family {
-            let family_count = queue_families.at(cf as usize)?.queue_count;
-            let n = family_count.clamp(1, types::MAX_CONTEXT_COMPUTE_QUEUES);
-            (cf, n, 1u32, false)
+    let (
+        compute_queue_family,
+        compute_pool_size,
+        graphics_family_queue_count,
+        compute_queues_alias_graphics,
+    ) = if let Some(cf) = dedicated_compute_family {
+        let family_count = queue_families.at(cf as usize)?.queue_count;
+        let n = family_count.clamp(1, types::MAX_CONTEXT_COMPUTE_QUEUES);
+        (cf, n, 1u32, false)
+    } else {
+        let available = queue_families.at(queue_family_index as usize)?.queue_count;
+        let spare = available.saturating_sub(1);
+        if spare == 0 {
+            (
+                queue_family_index,
+                types::MAX_CONTEXT_COMPUTE_QUEUES,
+                1u32,
+                true,
+            )
         } else {
-            let available = queue_families.at(queue_family_index as usize)?.queue_count;
-            let spare = available.saturating_sub(1);
-            if spare == 0 {
-                (queue_family_index, types::MAX_CONTEXT_COMPUTE_QUEUES, 1u32, true)
-            } else {
-                let n = spare.min(types::MAX_CONTEXT_COMPUTE_QUEUES);
-                (queue_family_index, n, 1 + n, false)
-            }
-        };
+            let n = spare.min(types::MAX_CONTEXT_COMPUTE_QUEUES);
+            (queue_family_index, n, 1 + n, false)
+        }
+    };
 
     let mut queue_priority_storage: Vec<Vec<f32>> = Vec::new();
     let mut queue_family_counts: Vec<(u32, usize)> = Vec::new();
@@ -493,13 +526,17 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
                     created = Some(d);
                     break;
                 }
-                Err(e) if e == vk::Result::ERROR_INITIALIZATION_FAILED && attempt + 1 < ATTEMPTS => {
+                Err(e)
+                    if e == vk::Result::ERROR_INITIALIZATION_FAILED && attempt + 1 < ATTEMPTS =>
+                {
                     tracing::warn!(
                         attempt = attempt + 1,
                         attempts = ATTEMPTS,
                         "vkCreateDevice INITIALIZATION_FAILED; retrying"
                     );
-                    std::thread::sleep(std::time::Duration::from_millis(150 * (u64::from(attempt) + 1)));
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        150 * (u64::from(attempt) + 1),
+                    ));
                     last_err = Some(e);
                 }
                 Err(e) => {
@@ -537,8 +574,8 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     };
 
     if supports_sparse {
-        let sparse_buffer_block_size =
-            super::sparse::query_sparse_buffer_block_size(&device).context("query_sparse_buffer_block_size")?;
+        let sparse_buffer_block_size = super::sparse::query_sparse_buffer_block_size(&device)
+            .context("query_sparse_buffer_block_size")?;
         debug_assert_eq!(
             sparse_buffer_block_size,
             64 * 1024,
@@ -552,20 +589,32 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         .queue_family_index(queue_family_index)
         .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
 
-    let command_pool =
-        unsafe { device.create_command_pool(&pool_info, None) }.context("Failed to create command pool")?;
+    let command_pool = unsafe { device.create_command_pool(&pool_info, None) }
+        .context("Failed to create command pool")?;
 
-    let (bindless_descriptor_pool, bindless_descriptor_set_layout, bindless_descriptor_set, bindless_pipeline_layout) = {
+    let (
+        bindless_descriptor_pool,
+        bindless_descriptor_set_layout,
+        bindless_descriptor_set,
+        bindless_pipeline_layout,
+    ) = {
         let mut binding_flags = vec![
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
         ];
         if enable_accel {
-            binding_flags
-                .push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND);
+            binding_flags.push(
+                vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                    | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+            );
         }
 
         let mut binding_flags_info =
@@ -613,8 +662,9 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
             .push_next(&mut binding_flags_info);
 
-        let descriptor_set_layout = unsafe { device.create_descriptor_set_layout(&layout_info, None) }
-            .context("Failed to create bindless descriptor set layout")?;
+        let descriptor_set_layout =
+            unsafe { device.create_descriptor_set_layout(&layout_info, None) }
+                .context("Failed to create bindless descriptor set layout")?;
 
         let mut pool_sizes = vec![
             vk::DescriptorPoolSize {
@@ -694,10 +744,14 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     };
 
     let initial_pipeline_cache_bytes = dirs::cache_dir()
-        .map(|d| d.join("ngpu").join(format!("pipeline_cache_{adapter_id}.bin")))
+        .map(|d| {
+            d.join("ngpu")
+                .join(format!("pipeline_cache_{adapter_id}.bin"))
+        })
         .and_then(|path| std::fs::read(path).ok())
         .unwrap_or_default();
-    let pipeline_cache_ci = vk::PipelineCacheCreateInfo::default().initial_data(&initial_pipeline_cache_bytes);
+    let pipeline_cache_ci =
+        vk::PipelineCacheCreateInfo::default().initial_data(&initial_pipeline_cache_bytes);
     let pipeline_cache = unsafe { device.create_pipeline_cache(&pipeline_cache_ci, None) }
         .context("Failed to create VkPipelineCache")?;
 
@@ -705,12 +759,18 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     state.next_device_handle += 1;
 
     let accel_khr = if enable_accel {
-        Some(ash::khr::acceleration_structure::Device::new(&state.instance, &device))
+        Some(ash::khr::acceleration_structure::Device::new(
+            &state.instance,
+            &device,
+        ))
     } else {
         None
     };
     let rtp_khr = if enable_rtp {
-        Some(ash::khr::ray_tracing_pipeline::Device::new(&state.instance, &device))
+        Some(ash::khr::ray_tracing_pipeline::Device::new(
+            &state.instance,
+            &device,
+        ))
     } else {
         None
     };
@@ -719,8 +779,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     } else {
         None
     };
-    let (rt_shader_group_handle_size, rt_shader_group_handle_alignment, rt_shader_group_base_alignment) = if enable_rtp
-    {
+    let (
+        rt_shader_group_handle_size,
+        rt_shader_group_handle_alignment,
+        rt_shader_group_base_alignment,
+    ) = if enable_rtp {
         let mut rtp_props = vk::PhysicalDeviceRayTracingPipelinePropertiesKHR::default();
         let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut rtp_props);
         unsafe {
@@ -842,7 +905,9 @@ fn create_device_owner_context(
             free_cmd_buffers: Vec::new(),
             timeline_cmd_buffers: std::collections::HashMap::new(),
             graphics_timeline_cmd_buffers: std::collections::HashMap::new(),
-            staging_belt: super::staging::StagingBelt::new(super::staging::DEFAULT_STAGING_CHUNK_SIZE),
+            staging_belt: super::staging::StagingBelt::new(
+                super::staging::DEFAULT_STAGING_CHUNK_SIZE,
+            ),
             texture_staging_pool: super::staging::TextureStagingPool::new(),
             deletion_queue: types::DeletionQueue::new(),
             frame_table: super::frame_table::device_owner_frame_table_stub(),
@@ -880,7 +945,10 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
         unsafe {
             if matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST)) {
-                let pending = logical_device.deletion_queue.lock_unpoisoned().pending_len();
+                let pending = logical_device
+                    .deletion_queue
+                    .lock_unpoisoned()
+                    .pending_len();
                 tracing::warn!(
                     %device_handle,
                     pending_deferred = pending,
@@ -1014,10 +1082,14 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 let value = state.pipelines.write_unpoisoned().entries.remove(&handle);
                 if let Some(pipeline) = value {
                     if pipeline.pipeline != vk::Pipeline::null() {
-                        logical_device.device.destroy_pipeline(pipeline.pipeline, None);
+                        logical_device
+                            .device
+                            .destroy_pipeline(pipeline.pipeline, None);
                     }
                     if pipeline.owns_layout && pipeline.layout != vk::PipelineLayout::null() {
-                        logical_device.device.destroy_pipeline_layout(pipeline.layout, None);
+                        logical_device
+                            .device
+                            .destroy_pipeline_layout(pipeline.layout, None);
                     }
                 }
             }
@@ -1031,13 +1103,21 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in compute_pipeline_handles {
-                let value = state.compute_pipelines.write_unpoisoned().entries.remove(&handle);
+                let value = state
+                    .compute_pipelines
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
                 if let Some(pipeline) = value {
                     if pipeline.pipeline != vk::Pipeline::null() {
-                        logical_device.device.destroy_pipeline(pipeline.pipeline, None);
+                        logical_device
+                            .device
+                            .destroy_pipeline(pipeline.pipeline, None);
                     }
                     if pipeline.owns_layout && pipeline.layout != vk::PipelineLayout::null() {
-                        logical_device.device.destroy_pipeline_layout(pipeline.layout, None);
+                        logical_device
+                            .device
+                            .destroy_pipeline_layout(pipeline.layout, None);
                     }
                 }
             }
@@ -1077,7 +1157,11 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in target_handles {
-                let value = state.render_targets.write_unpoisoned().entries.remove(&handle);
+                let value = state
+                    .render_targets
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
                 if let Some(target) = value {
                     if let Some(depth_view) = target.depth_view {
                         logical_device.device.destroy_image_view(depth_view, None);
@@ -1150,7 +1234,9 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     logical_device.device.destroy_buffer(accel.buffer, None);
                     logical_device.device.free_memory(accel.memory, None);
                     logical_device.device.destroy_buffer(accel.scratch, None);
-                    logical_device.device.free_memory(accel.scratch_memory, None);
+                    logical_device
+                        .device
+                        .free_memory(accel.scratch_memory, None);
                 }
             }
 
@@ -1187,16 +1273,23 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             if let Some(pipeline_layout) = logical_device.bindless_pipeline_layout {
-                logical_device.device.destroy_pipeline_layout(pipeline_layout, None);
+                logical_device
+                    .device
+                    .destroy_pipeline_layout(pipeline_layout, None);
             }
             if let Some(pool) = logical_device.bindless_descriptor_pool {
                 logical_device.device.destroy_descriptor_pool(pool, None);
             }
             if let Some(layout) = logical_device.bindless_descriptor_set_layout {
-                logical_device.device.destroy_descriptor_set_layout(layout, None);
+                logical_device
+                    .device
+                    .destroy_descriptor_set_layout(layout, None);
             }
 
-            logical_device.free_device_cmd_buffers.lock_unpoisoned().clear();
+            logical_device
+                .free_device_cmd_buffers
+                .lock_unpoisoned()
+                .clear();
             logical_device
                 .device
                 .destroy_command_pool(logical_device.command_pool, None);

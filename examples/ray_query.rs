@@ -7,13 +7,18 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
-    AccelBuild, Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline, ComputePipelineDesc, Device,
-    Maintain, Queue, ResourceBarrier, ShaderDesc, Stage, SubmissionIndex, Texture, TextureDesc, Usage,
+    AccelBuild, Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline,
+    ComputePipelineDesc, Device, Maintain, Queue, ResourceBarrier, ShaderDesc, Stage,
+    SubmissionIndex, Texture, TextureDesc, Usage,
 };
 use ngpu::types::{BufferFlags, ResourceAccess, TextureFlags, TextureKind};
-use ngpu::{AccelInstance, AccelerationStructure, BufferKind, Instance, RequestAdapterOptions, RuntimeDescriptor};
+use ngpu::{
+    AccelInstance, AccelerationStructure, BufferKind, Instance, RequestAdapterOptions,
+    RuntimeDescriptor,
+};
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -134,6 +139,7 @@ fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
         format: output.format(),
         kind: TextureKind::Direct,
         flags: TextureFlags::COPY_SRC,
+        mip_levels: 1,
     })?)
 }
 
@@ -266,9 +272,15 @@ impl RenderState {
             pass.set_pipeline(&self.pipeline);
             pass.set_bindings(
                 &[
-                    binding(self.uniform_buffer.bindless_id(ResourceAccess::Read), "uniform buffer")?,
+                    binding(
+                        self.uniform_buffer.bindless_id(ResourceAccess::Read),
+                        "uniform buffer",
+                    )?,
                     self.tlas_id,
-                    binding(self.scratch.bindless_id(ResourceAccess::Write), "output texture")?,
+                    binding(
+                        self.scratch.bindless_id(ResourceAccess::Write, 0),
+                        "output texture",
+                    )?,
                 ],
                 &[],
             );
@@ -279,7 +291,11 @@ impl RenderState {
             before: usage(Access::Write, Stage::Compute),
             after: usage(Access::Read, Stage::Transfer),
         }]);
-        self.last_submission = Some(self.output.present_texture(&self.queue, encoder, &self.scratch)?);
+        self.last_submission = Some(self.output.present_texture(
+            &self.queue,
+            encoder,
+            &self.scratch,
+        )?);
         Ok(())
     }
 }
@@ -295,7 +311,9 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        let Some(window) = create_hidden_window(event_loop, WINDOW_TITLE, INITIAL_WIDTH, INITIAL_HEIGHT) else {
+        let Some(window) =
+            create_hidden_window(event_loop, WINDOW_TITLE, INITIAL_WIDTH, INITIAL_HEIGHT)
+        else {
             return;
         };
         let state = match self.init(Some(window.clone())) {

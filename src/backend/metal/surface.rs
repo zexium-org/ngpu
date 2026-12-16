@@ -47,7 +47,8 @@ use super::compute;
 use super::objc_id::YES;
 use super::objc_id::{NO, id, nil};
 use super::types::{
-    ARGUMENT_BUFFER_SIZE, MAX_FRAMES_IN_FLIGHT, MetalState, ResourceRegistry, SurfaceState, TextureState,
+    ARGUMENT_BUFFER_SIZE, MAX_FRAMES_IN_FLIGHT, MetalState, ResourceRegistry, SurfaceState,
+    TextureState,
 };
 use super::utils::depth_format_to_mtl;
 use crate::sync::MutexExt;
@@ -79,7 +80,10 @@ pub(super) fn create(
     config: &crate::types::SurfaceConfig,
 ) -> Result<SurfaceHandle> {
     let depth_format = config.depth_format;
-    let logical_device = state.devices.get_mut(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get_mut(&device_handle)
+        .context("Invalid device handle")?;
 
     let window_handle = window
         .window_handle()
@@ -116,7 +120,8 @@ pub(super) fn create(
             let scale: f64 = msg_send![view, contentScaleFactor];
             let () = msg_send![layer, setContentsScale: scale];
             let existing: id = msg_send![view, layer];
-            let is_metal: objc::runtime::BOOL = msg_send![existing, isKindOfClass: class!(CAMetalLayer)];
+            let is_metal: objc::runtime::BOOL =
+                msg_send![existing, isKindOfClass: class!(CAMetalLayer)];
             if is_metal != NO {
                 layer = existing;
                 let () = msg_send![layer, setDevice: logical_device.device.as_ptr()];
@@ -282,7 +287,10 @@ pub(super) fn acquire(
     let _tz = crate::tracy_zone!("mtl.surface.acquire");
 
     let (device_handle, width, height, format, frame_slot, bindless_slot) = {
-        let ss = state.surfaces.get_mut(&surface).context("Invalid surface handle")?;
+        let ss = state
+            .surfaces
+            .get_mut(&surface)
+            .context("Invalid surface handle")?;
         let layer = ss.layer as id;
         let size: CGSize = unsafe { msg_send![layer, drawableSize] };
         ss.width = (size.width as u32).max(1);
@@ -300,11 +308,19 @@ pub(super) fn acquire(
     };
 
     let slot_busy_until = {
-        let ss = state.surfaces.get(&surface).context("Invalid surface handle")?;
+        let ss = state
+            .surfaces
+            .get(&surface)
+            .context("Invalid surface handle")?;
         let mut tv = ss.bindless_slot_last_use[frame_slot];
         if ss.drawable_slots[frame_slot].is_some() {
             if let Some(sc_arc) = state.contexts.get(&ctx) {
-                tv = tv.max(sc_arc.lock_unpoisoned().last_committed_timeline.unwrap_or(0));
+                tv = tv.max(
+                    sc_arc
+                        .lock_unpoisoned()
+                        .last_committed_timeline
+                        .unwrap_or(0),
+                );
             }
         }
         tv
@@ -312,8 +328,15 @@ pub(super) fn acquire(
     if slot_busy_until > super::context::device_retired(state, device_handle) {
         let _wz = crate::tracy_zone!("mtl.surface.acquire.wait_slot");
         const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-        if !super::context::wait_until_device_seq_at_least(state, device_handle, slot_busy_until, TIMEOUT) {
-            anyhow::bail!("surface acquire timed out waiting for timeline {slot_busy_until} to free bindless slot");
+        if !super::context::wait_until_device_seq_at_least(
+            state,
+            device_handle,
+            slot_busy_until,
+            TIMEOUT,
+        ) {
+            anyhow::bail!(
+                "surface acquire timed out waiting for timeline {slot_busy_until} to free bindless slot"
+            );
         }
     }
 
@@ -335,27 +358,36 @@ pub(super) fn acquire(
     }
 
     let layer = state.surfaces.get(&surface).unwrap().layer as id;
-    let (drawable_ptr, tex_handle) = autoreleasepool(|| -> Result<(*mut std::ffi::c_void, TextureHandle)> {
-        let _dz = crate::tracy_zone!("mtl.surface.nextDrawable");
-        let drawable: id = unsafe { msg_send![layer, nextDrawable] };
+    let (drawable_ptr, tex_handle) =
+        autoreleasepool(|| -> Result<(*mut std::ffi::c_void, TextureHandle)> {
+            let _dz = crate::tracy_zone!("mtl.surface.nextDrawable");
+            let drawable: id = unsafe { msg_send![layer, nextDrawable] };
 
-        if super::api_log::enabled() {
-            super::api_log::log_next_drawable(drawable != nil);
-        }
+            if super::api_log::enabled() {
+                super::api_log::log_next_drawable(drawable != nil);
+            }
 
-        if drawable == nil {
-            anyhow::bail!(crate::error::SurfaceError::Timeout);
-        }
-        unsafe {
-            let () = msg_send![drawable, retain];
-        }
+            if drawable == nil {
+                anyhow::bail!(crate::error::SurfaceError::Timeout);
+            }
+            unsafe {
+                let () = msg_send![drawable, retain];
+            }
 
-        let texture_ptr: *mut Object = unsafe { msg_send![drawable, texture] };
-        let texture: &mtl::TextureRef = unsafe { &*(texture_ptr as *const mtl::TextureRef) };
+            let texture_ptr: *mut Object = unsafe { msg_send![drawable, texture] };
+            let texture: &mtl::TextureRef = unsafe { &*(texture_ptr as *const mtl::TextureRef) };
 
-        let tex_handle = register_surface_texture(state, device_handle, texture, width, height, format, bindless_slot)?;
-        Ok((drawable as *mut std::ffi::c_void, tex_handle))
-    })?;
+            let tex_handle = register_surface_texture(
+                state,
+                device_handle,
+                texture,
+                width,
+                height,
+                format,
+                bindless_slot,
+            )?;
+            Ok((drawable as *mut std::ffi::c_void, tex_handle))
+        })?;
 
     {
         let ss = state.surfaces.get_mut(&surface).unwrap();
@@ -363,7 +395,10 @@ pub(super) fn acquire(
     }
 
     let image_index = {
-        let ss = state.surfaces.get_mut(&surface).expect("surface registered above");
+        let ss = state
+            .surfaces
+            .get_mut(&surface)
+            .expect("surface registered above");
         let image_index = frame_slot as u32;
         ss.drawable_texture_handles[frame_slot] = Some(tex_handle);
         ss.current_texture_handle = Some(tex_handle);
@@ -388,7 +423,10 @@ pub(super) fn acquire(
         let retired = super::context::device_retired(state, device_handle);
         ld.process_deletion_queue_up_to(
             retired,
-            Some(&super::context::snapshot_context_completed_values(state, device_handle)),
+            Some(&super::context::snapshot_context_completed_values(
+                state,
+                device_handle,
+            )),
         );
     }
 
@@ -397,7 +435,10 @@ pub(super) fn acquire(
 
 /// Get the texture handle for the currently acquired surface frame.
 pub(super) fn frame_texture(state: &MetalState, surface: SurfaceHandle) -> Option<TextureHandle> {
-    state.surfaces.get(&surface).and_then(|s| s.current_texture_handle)
+    state
+        .surfaces
+        .get(&surface)
+        .and_then(|s| s.current_texture_handle)
 }
 
 /// Clone present resources under the global backend lock for lock-free GPU enqueue.
@@ -410,7 +451,10 @@ pub(super) fn prepare_present_work(
     let present_slot = frame.present_slot as usize;
     let ctx = frame.context;
 
-    let surface_state = state.surfaces.get_mut(&surface).context("Invalid surface handle")?;
+    let surface_state = state
+        .surfaces
+        .get_mut(&surface)
+        .context("Invalid surface handle")?;
     let device_handle = surface_state.device_handle;
     let return_image = surface_state.last_acquired_image_index;
     let drawable_ptr = surface_state.drawable_slots[present_slot].take();
@@ -437,7 +481,10 @@ pub(super) fn prepare_present_work(
         if let Some(ld) = state.devices.get(&device_handle) {
             ld.process_deletion_queue_up_to(
                 retired,
-                Some(&super::context::snapshot_context_completed_values(state, device_handle)),
+                Some(&super::context::snapshot_context_completed_values(
+                    state,
+                    device_handle,
+                )),
             );
         }
         return Ok(Box::new(MetalSkipPresentGpuWork {
@@ -451,7 +498,11 @@ pub(super) fn prepare_present_work(
         .get(&device_handle)
         .context("Runtime no longer valid")?
         .clone();
-    let sc_arc = state.contexts.get(&ctx).context("Invalid context handle")?.clone();
+    let sc_arc = state
+        .contexts
+        .get(&ctx)
+        .context("Invalid context handle")?
+        .clone();
     let (timeline_event, waiter, signal_queue_present, return_pending) = {
         let sc = sc_arc.lock_unpoisoned();
         (
@@ -521,7 +572,10 @@ pub(super) fn finish_present(
         let retired = super::context::device_retired(state, device_handle);
         ld.process_deletion_queue_up_to(
             retired,
-            Some(&super::context::snapshot_context_completed_values(state, device_handle)),
+            Some(&super::context::snapshot_context_completed_values(
+                state,
+                device_handle,
+            )),
         );
     }
 
@@ -541,7 +595,10 @@ pub(super) fn submit_frame(state: &mut MetalState, frame: &FrameToken) -> Result
         return compute::submit(state, frame.context, &pending, None);
     }
 
-    let sc_arc = state.contexts.get(&frame.context).context("Invalid context handle")?;
+    let sc_arc = state
+        .contexts
+        .get(&frame.context)
+        .context("Invalid context handle")?;
     let sc = sc_arc.lock_unpoisoned();
     Ok(sc
         .timeline_event
@@ -590,8 +647,12 @@ struct MetalPresentGpuWork {
 impl PresentGpuWork for MetalPresentGpuWork {
     fn run(self: Box<Self>) -> Result<PresentFinishState> {
         let _tz = crate::tracy_zone!("mtl.present.gpu");
-        let owned_command_buffer =
-            autoreleasepool(|| self.logical_device.command_queue.new_command_buffer().to_owned());
+        let owned_command_buffer = autoreleasepool(|| {
+            self.logical_device
+                .command_queue
+                .new_command_buffer()
+                .to_owned()
+        });
         let signal_value = super::pending_submit::preallocate_device_timeline(&self.logical_device);
         super::pending_submit::enqueue_metal_present(
             &self.logical_device,
@@ -623,9 +684,15 @@ impl PresentGpuWork for MetalPresentGpuWork {
 }
 
 /// Formats, present modes and alpha modes the layer supports.
-pub(super) fn capabilities(state: &MetalState, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+pub(super) fn capabilities(
+    state: &MetalState,
+    surface: SurfaceHandle,
+) -> Result<crate::types::SurfaceCapabilities> {
     use crate::types::{SurfaceAlphaMode, SurfaceCapabilities};
-    let surface_state = state.surfaces.get(&surface).context("Invalid surface handle")?;
+    let surface_state = state
+        .surfaces
+        .get(&surface)
+        .context("Invalid surface handle")?;
     Ok(SurfaceCapabilities {
         formats: vec![surface_state.format],
         present_modes: vec![PresentMode::Fifo, PresentMode::Immediate],
@@ -634,8 +701,15 @@ pub(super) fn capabilities(state: &MetalState, surface: SurfaceHandle) -> Result
 }
 
 /// Set the present mode on the CAMetalLayer.
-pub(super) fn set_present_mode(state: &mut MetalState, surface: SurfaceHandle, mode: PresentMode) -> Result<()> {
-    let surface_state = state.surfaces.get_mut(&surface).context("Invalid surface handle")?;
+pub(super) fn set_present_mode(
+    state: &mut MetalState,
+    surface: SurfaceHandle,
+    mode: PresentMode,
+) -> Result<()> {
+    let surface_state = state
+        .surfaces
+        .get_mut(&surface)
+        .context("Invalid surface handle")?;
 
     let layer = surface_state.layer as id;
     let sync_enabled = match mode {
@@ -656,8 +730,16 @@ pub(super) fn set_present_mode(state: &mut MetalState, surface: SurfaceHandle, m
 }
 
 /// Resize the surface.
-pub(super) fn resize(state: &mut MetalState, surface: SurfaceHandle, width: u32, height: u32) -> Result<()> {
-    let surface_state = state.surfaces.get_mut(&surface).context("Invalid surface handle")?;
+pub(super) fn resize(
+    state: &mut MetalState,
+    surface: SurfaceHandle,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    let surface_state = state
+        .surfaces
+        .get_mut(&surface)
+        .context("Invalid surface handle")?;
 
     surface_state.width = width;
     surface_state.height = height;
@@ -758,7 +840,10 @@ fn register_surface_texture(
     let texture_owned = unsafe { mtl::Texture::from_ptr(raw) };
 
     let global_idx = {
-        let logical_device = state.devices.get(&device_handle).context("Runtime no longer valid")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Runtime no longer valid")?;
 
         logical_device
             .descriptors

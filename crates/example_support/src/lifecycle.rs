@@ -10,7 +10,12 @@ use winit::window::Window;
 ///
 /// Logs the failure and stops the event loop when the window cannot be created.
 #[must_use]
-pub fn create_hidden_window(event_loop: &ActiveEventLoop, title: &str, width: u32, height: u32) -> Option<Arc<Window>> {
+pub fn create_hidden_window(
+    event_loop: &ActiveEventLoop,
+    title: &str,
+    width: u32,
+    height: u32,
+) -> Option<Arc<Window>> {
     let attributes = Window::default_attributes()
         .with_title(title)
         .with_inner_size(LogicalSize::new(width, height))

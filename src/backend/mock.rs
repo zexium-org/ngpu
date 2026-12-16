@@ -4,15 +4,17 @@
 //! enabling unit tests to run in CI environments.
 
 use super::{
-    AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle, ContextDestroyHandle, ContextHandle,
-    DeviceHandle, FrameToken, GpuAccelCreate, GpuBackend, GpuCommand, GraphCommand, PipelineHandle, RenderCommand,
-    RenderTargetHandle, SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
+    AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle,
+    ContextDestroyHandle, ContextHandle, DeviceHandle, FrameToken, GpuAccelCreate, GpuBackend,
+    GpuCommand, GraphCommand, PipelineHandle, RenderCommand, RenderTargetHandle, SamplerHandle,
+    ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
 };
 use crate::checked::{CheckedSpan, unorm8};
 use crate::sync::MutexExt;
 use crate::types::{
-    BackendType, BufferFlags, BufferKind, ColorTargetState, DepthFormat, DepthStencilState, DeviceType,
-    PrimitiveTopology, SamplerDesc, TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
+    BackendType, BufferFlags, BufferKind, ColorTargetState, DepthFormat, DepthStencilState,
+    DeviceType, PrimitiveTopology, SamplerDesc, TextureFlags, TextureFormat, TextureKind,
+    VertexBufferLayout,
 };
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;
@@ -203,16 +205,53 @@ struct MockRenderTarget {
     textures: Vec<TextureHandle>,
 }
 
-struct MockTexture {
-    device_handle: DeviceHandle,
+/// One mip level of a [`MockTexture`].
+struct MockLevel {
     width: u32,
     height: u32,
-    format: TextureFormat,
     data: Vec<u8>,
-    bindless_index: u32,
-    /// For `TextureKind::DirectInterpolated`, a second bindless index in the
-    /// sampled-texture pool. `None` for all other access modes.
+}
+
+struct MockTexture {
+    device_handle: DeviceHandle,
+    format: TextureFormat,
+    /// Pixel data per mip level; `levels[0]` is the largest.
+    levels: Vec<MockLevel>,
+    /// Storage (UAV) slots indexed by mip level. Empty for sampled-only textures.
+    storage_indices: Vec<u32>,
+    /// Sampled (SRV) slot covering all mip levels. `None` for storage-only textures.
     sampled_bindless_index: Option<u32>,
+}
+
+impl MockTexture {
+    fn new(
+        device_handle: DeviceHandle,
+        (extent, format): (crate::backend::TextureExtent, TextureFormat),
+        (storage_indices, sampled_bindless_index): (Vec<u32>, Option<u32>),
+    ) -> Self {
+        let levels = (0..extent.mip_levels)
+            .filter_map(|level| extent.level_size(level))
+            .map(|(width, height)| MockLevel {
+                width,
+                height,
+                data: vec![0u8; (width * height * format.bytes_per_pixel()) as usize],
+            })
+            .collect();
+        Self {
+            device_handle,
+            format,
+            levels,
+            storage_indices,
+            sampled_bindless_index,
+        }
+    }
+
+    fn level_mut(&mut self, mip_level: u32) -> Result<&mut MockLevel> {
+        usize::try_from(mip_level)
+            .ok()
+            .and_then(|level| self.levels.get_mut(level))
+            .ok_or_else(|| anyhow::anyhow!("mip_level {mip_level} out of range"))
+    }
 }
 
 struct MockSampler {
@@ -310,7 +349,10 @@ impl MockBackend {
         }
     }
 
-    fn context_state(&self, ctx: ContextHandle) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
+    fn context_state(
+        &self,
+        ctx: ContextHandle,
+    ) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
         Ok(self
             .contexts
             .get(&ctx)
@@ -318,7 +360,10 @@ impl MockBackend {
             .lock_unpoisoned())
     }
 
-    fn context_state_mut(&self, ctx: ContextHandle) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
+    fn context_state_mut(
+        &self,
+        ctx: ContextHandle,
+    ) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
         self.context_state(ctx)
     }
 
@@ -357,7 +402,11 @@ impl MockBackend {
         }
     }
 
-    fn mock_pending_submit(ctx: ContextHandle, tv: u64, backend: &Self) -> Result<MockPendingSubmit> {
+    fn mock_pending_submit(
+        ctx: ContextHandle,
+        tv: u64,
+        backend: &Self,
+    ) -> Result<MockPendingSubmit> {
         let context_state = Arc::clone(
             backend
                 .contexts
@@ -412,8 +461,10 @@ impl MockBackend {
     fn record_submit_sync(&mut self, sync: Option<&SubmitSync>) -> Result<()> {
         if let Some(s) = sync {
             self.recorded_waits.push(s.waits.clone());
-            self.recorded_host_observed_waits.push(s.host_observed_waits.clone());
-            self.recorded_deferred_host_writes.push(s.deferred_host_writes.clone());
+            self.recorded_host_observed_waits
+                .push(s.host_observed_waits.clone());
+            self.recorded_deferred_host_writes
+                .push(s.deferred_host_writes.clone());
             for epoch in &s.waits {
                 self.wait_until(epoch.context, epoch.value)?;
             }
@@ -493,8 +544,9 @@ impl MockBackend {
     ) -> Result<()> {
         let tex = self
             .textures
-            .get(&src)
+            .get_mut(&src)
             .ok_or_else(|| anyhow::anyhow!("CopyTextureToReadback: invalid src"))?;
+        let level = tex.level_mut(layout.mip_level)?;
         let row_bytes = layout.tight_row_bytes() as usize;
         let pitch = layout.row_pitch as usize;
         let dst_buf = self
@@ -510,7 +562,7 @@ impl MockBackend {
             dst_buf
                 .data
                 .span_mut(dst_off..dst_off + row_bytes)?
-                .copy_from_slice(tex.data.span(src_off..src_off + row_bytes)?);
+                .copy_from_slice(level.data.span(src_off..src_off + row_bytes)?);
         }
         Ok(())
     }
@@ -539,11 +591,13 @@ impl crate::backend::GpuBackendTimelineWait for MockBackend {
         if value == 0 || value > horizon {
             return Ok(None);
         }
-        Ok(Some(crate::backend::submission_worker::SubmissionEpochWait::new(
-            std::sync::Arc::clone(&dev.submission_worker),
-            value,
-            horizon,
-        )))
+        Ok(Some(
+            crate::backend::submission_worker::SubmissionEpochWait::new(
+                std::sync::Arc::clone(&dev.submission_worker),
+                value,
+                horizon,
+            ),
+        ))
     }
 
     fn take_timeline_blocking_wait(
@@ -554,12 +608,17 @@ impl crate::backend::GpuBackendTimelineWait for MockBackend {
         Ok(None)
     }
 
-    fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
+    fn finish_timeline_wait(
+        &mut self,
+        ctx: ContextHandle,
+        value: crate::timeline::TimelineValue,
+    ) -> Result<()> {
         let device = self.context_device(ctx)?;
         if let Some(dev) = self.devices.get(&device) {
             dev.submission_worker.flush()?;
             let horizon = self.mock_scheduled_horizon(device);
-            dev.submission_worker.wait_submitted_if_scheduled(value, horizon)?;
+            dev.submission_worker
+                .wait_submitted_if_scheduled(value, horizon)?;
         }
         self.wait_until_count += 1;
         let cur = self.gpu_progress(ctx);
@@ -613,7 +672,8 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
             .get(&device)
             .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
         let tv = crate::backend::submission_worker::allocate_timeline_value(&dev.timeline_next);
-        self.context_state_mut(finish.frame.context)?.last_submitted_seq = tv;
+        self.context_state_mut(finish.frame.context)?
+            .last_submitted_seq = tv;
         self.enqueue_mock_submit(finish.frame.context, tv)?;
         self.await_mock_submit(finish.frame.context, tv)?;
         Ok(tv)
@@ -701,9 +761,11 @@ impl GpuBackend for MockBackend {
             MockDevice {
                 adapter_id,
                 timeline_next: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-                submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
-                    crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-                )?),
+                submission_worker: Arc::new(
+                    crate::backend::submission_worker::SubmissionWorker::new(
+                        crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
+                    )?,
+                ),
             },
         );
         self.device_retired_floor
@@ -715,14 +777,16 @@ impl GpuBackend for MockBackend {
         if let Some(dev) = self.devices.remove(&device) {
             let _ = dev.submission_worker.flush();
         }
-        self.contexts.retain(|_, c| c.lock_unpoisoned().device != device);
+        self.contexts
+            .retain(|_, c| c.lock_unpoisoned().device != device);
         self.device_retired_floor.remove(&device);
 
         self.buffers.retain(|_, b| b.device_handle != device);
         self.shaders.retain(|_, s| s.device_handle != device);
         #[cfg(feature = "graphics")]
         self.pipelines.retain(|_, p| p.device_handle != device);
-        self.compute_pipelines.retain(|_, p| p.device_handle != device);
+        self.compute_pipelines
+            .retain(|_, p| p.device_handle != device);
         #[cfg(feature = "graphics")]
         self.render_targets.retain(|_, t| t.device_handle != device);
         self.textures.retain(|_, t| t.device_handle != device);
@@ -788,7 +852,9 @@ impl GpuBackend for MockBackend {
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextDeferredDeletionFlush>> {
         let _ = ctx;
-        Some(std::sync::Arc::new(crate::backend::NoOpDeferredDeletionFlush))
+        Some(std::sync::Arc::new(
+            crate::backend::NoOpDeferredDeletionFlush,
+        ))
     }
 
     fn clone_context_gpu_progress(
@@ -979,7 +1045,9 @@ impl GpuBackend for MockBackend {
             anyhow::bail!("read_readback_buffer requires a withdraw staging buffer");
         }
         let len = output.len().min(buf.data.len());
-        output.span_mut(..len)?.copy_from_slice(buf.data.span(..len)?);
+        output
+            .span_mut(..len)?
+            .copy_from_slice(buf.data.span(..len)?);
         Ok(())
     }
 
@@ -1035,7 +1103,12 @@ impl GpuBackend for MockBackend {
         let handle = self.next_pipeline_handle;
         self.next_pipeline_handle += 1;
 
-        self.pipelines.insert(handle, MockPipeline { device_handle: device });
+        self.pipelines.insert(
+            handle,
+            MockPipeline {
+                device_handle: device,
+            },
+        );
 
         Ok(handle)
     }
@@ -1056,7 +1129,14 @@ impl GpuBackend for MockBackend {
         targets: &[ColorTargetState],
         _depth_stencil: Option<&DepthStencilState>,
     ) -> Result<PipelineHandle> {
-        self.create_pipeline(device, vertex_shader, fragment_shader, vertex_layout, topology, targets)
+        self.create_pipeline(
+            device,
+            vertex_shader,
+            fragment_shader,
+            vertex_layout,
+            topology,
+            targets,
+        )
     }
 
     #[cfg(feature = "graphics")]
@@ -1097,8 +1177,7 @@ impl GpuBackend for MockBackend {
         for &format in spec.color_formats {
             textures.push(self.create_texture(
                 device,
-                width,
-                height,
+                crate::backend::TextureExtent::single_level(width, height),
                 format,
                 TextureKind::Interpolated,
                 TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
@@ -1122,15 +1201,24 @@ impl GpuBackend for MockBackend {
         self.targets_created.push((width, height, first_format));
         self.targets_with_depth_created
             .push((width, height, first_format, spec.depth));
-        self.target_format_lists_created.push(spec.color_formats.to_vec());
+        self.target_format_lists_created
+            .push(spec.color_formats.to_vec());
 
         Ok(handle)
     }
 
     #[cfg(feature = "graphics")]
-    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle> {
+    fn render_target_texture(
+        &self,
+        target: RenderTargetHandle,
+        index: u32,
+    ) -> Option<TextureHandle> {
         let index = usize::try_from(index).ok()?;
-        self.render_targets.get(&target)?.textures.get(index).copied()
+        self.render_targets
+            .get(&target)?
+            .textures
+            .get(index)
+            .copied()
     }
 
     #[cfg(feature = "graphics")]
@@ -1169,7 +1257,9 @@ impl GpuBackend for MockBackend {
                 let texture = usize::try_from(ops.index)
                     .ok()
                     .and_then(|index| render_target.textures.get(index).copied())
-                    .ok_or_else(|| anyhow::anyhow!("Color attachment {} out of range", ops.index))?;
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Color attachment {} out of range", ops.index)
+                    })?;
                 Ok((texture, ops.load))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1190,6 +1280,7 @@ impl GpuBackend for MockBackend {
                 .textures
                 .get_mut(&texture)
                 .context("Render target texture missing")?
+                .level_mut(0)?
                 .data;
             let (chunks, _) = data.as_chunks_mut::<4>();
             for chunk in chunks {
@@ -1239,7 +1330,11 @@ impl GpuBackend for MockBackend {
     }
 
     #[cfg(feature = "graphics")]
-    fn begin_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<(FrameToken, TextureHandle)> {
+    fn begin_frame(
+        &mut self,
+        surface: SurfaceHandle,
+        ctx: ContextHandle,
+    ) -> Result<(FrameToken, TextureHandle)> {
         if let Some(error) = self.next_acquire_error.take() {
             anyhow::bail!(error);
         }
@@ -1264,15 +1359,14 @@ impl GpuBackend for MockBackend {
 
         self.textures.insert(
             tex_handle,
-            MockTexture {
+            MockTexture::new(
                 device_handle,
-                width,
-                height,
-                format,
-                data: vec![0; (width * height * format.bytes_per_pixel()) as usize],
-                bindless_index,
-                sampled_bindless_index: None,
-            },
+                (
+                    crate::backend::TextureExtent::single_level(width, height),
+                    format,
+                ),
+                (vec![bindless_index], None),
+            ),
         );
 
         *self.surface_pending_acquire.entry(surface).or_insert(0) += 1;
@@ -1312,12 +1406,20 @@ impl GpuBackend for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn surface_size(&self, surface: SurfaceHandle) -> (u32, u32) {
-        self.surfaces.get(&surface).map_or((0, 0), |s| (s.width, s.height))
+        self.surfaces
+            .get(&surface)
+            .map_or((0, 0), |s| (s.width, s.height))
     }
 
     #[cfg(feature = "graphics")]
-    fn surface_capabilities(&self, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
-        let surf = self.surfaces.get(&surface).context("Invalid surface handle")?;
+    fn surface_capabilities(
+        &self,
+        surface: SurfaceHandle,
+    ) -> Result<crate::types::SurfaceCapabilities> {
+        let surf = self
+            .surfaces
+            .get(&surface)
+            .context("Invalid surface handle")?;
         Ok(crate::types::SurfaceCapabilities {
             formats: vec![surf.format],
             present_modes: vec![crate::types::PresentMode::Fifo],
@@ -1335,8 +1437,7 @@ impl GpuBackend for MockBackend {
     fn create_texture(
         &mut self,
         device: DeviceHandle,
-        width: u32,
-        height: u32,
+        extent: crate::backend::TextureExtent,
         format: TextureFormat,
         access: TextureKind,
         _flags: TextureFlags,
@@ -1344,33 +1445,38 @@ impl GpuBackend for MockBackend {
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
+        extent.validate()?;
 
         let handle = self.next_texture_handle;
         self.next_texture_handle += 1;
 
-        let bindless_index = self.next_bindless_index;
-        self.next_bindless_index += 1;
-
-        let sampled_bindless_index = if matches!(access, TextureKind::DirectInterpolated) {
-            let idx = self.next_bindless_index;
+        let mut next_slot = || {
+            let slot = self.next_bindless_index;
             self.next_bindless_index += 1;
-            Some(idx)
-        } else {
-            None
+            slot
         };
+        let has_storage = matches!(
+            access,
+            TextureKind::Direct | TextureKind::DirectInterpolated
+        );
+        let has_sampled = matches!(
+            access,
+            TextureKind::Interpolated | TextureKind::DirectInterpolated
+        );
+        let storage_indices: Vec<u32> = if has_storage {
+            (0..extent.mip_levels).map(|_| next_slot()).collect()
+        } else {
+            Vec::new()
+        };
+        let sampled_bindless_index = has_sampled.then(&mut next_slot);
 
-        let size = (width * height * format.bytes_per_pixel()) as usize;
         self.textures.insert(
             handle,
-            MockTexture {
-                device_handle: device,
-                width,
-                height,
-                format,
-                data: vec![0u8; size],
-                bindless_index,
-                sampled_bindless_index,
-            },
+            MockTexture::new(
+                device,
+                (extent, format),
+                (storage_indices, sampled_bindless_index),
+            ),
         );
 
         self.textures_created += 1;
@@ -1380,41 +1486,42 @@ impl GpuBackend for MockBackend {
     fn write_texture_region(
         &mut self,
         texture: TextureHandle,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
         let tex = self
             .textures
             .get_mut(&texture)
             .ok_or_else(|| anyhow::anyhow!("Invalid texture handle"))?;
+        let bpp = tex.format.bytes_per_pixel() as usize;
+        let level = tex.level_mut(region.mip_level)?;
+        let (x, y, width, height) = (region.x, region.y, region.width, region.height);
 
-        if x + width > tex.width || y + height > tex.height {
+        if x + width > level.width || y + height > level.height {
             anyhow::bail!(
-                "Region out of bounds: {}x{} at ({},{}) exceeds {}x{} texture",
-                width,
-                height,
-                x,
-                y,
-                tex.width,
-                tex.height
+                "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {}x{} mip {}",
+                level.width,
+                level.height,
+                region.mip_level
             );
         }
 
-        let bpp = tex.format.bytes_per_pixel() as usize;
         let expected_size = (width * height) as usize * bpp;
         if data.len() != expected_size {
-            anyhow::bail!("Data size mismatch: expected {}, got {}", expected_size, data.len());
+            anyhow::bail!(
+                "Data size mismatch: expected {}, got {}",
+                expected_size,
+                data.len()
+            );
         }
 
-        let tex_row_bytes = (tex.width * tex.format.bytes_per_pixel()) as usize;
+        let tex_row_bytes = level.width as usize * bpp;
         for row in 0..(height as usize) {
             let src_offset = row * (width as usize) * bpp;
             let dst_offset = ((y as usize + row) * tex_row_bytes) + (x as usize * bpp);
             let row_bytes = (width as usize) * bpp;
-            tex.data
+            level
+                .data
                 .span_mut(dst_offset..dst_offset + row_bytes)?
                 .copy_from_slice(data.span(src_offset..src_offset + row_bytes)?);
         }
@@ -1426,17 +1533,28 @@ impl GpuBackend for MockBackend {
     }
 
     fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32> {
-        if mip_level != 0 {
-            return None;
-        }
-        self.textures.get(&texture).map(|t| t.bindless_index)
+        let tex = self.textures.get(&texture)?;
+        let storage = usize::try_from(mip_level)
+            .ok()
+            .and_then(|level| tex.storage_indices.get(level).copied());
+        storage.or(if mip_level == 0 {
+            tex.sampled_bindless_index
+        } else {
+            None
+        })
     }
 
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32> {
-        self.textures.get(&texture).and_then(|t| t.sampled_bindless_index)
+        self.textures
+            .get(&texture)
+            .and_then(|t| t.sampled_bindless_index)
     }
 
-    fn create_sampler(&mut self, device: DeviceHandle, desc: &SamplerDesc) -> Result<SamplerHandle> {
+    fn create_sampler(
+        &mut self,
+        device: DeviceHandle,
+        desc: &SamplerDesc,
+    ) -> Result<SamplerHandle> {
         if !self.devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
@@ -1650,8 +1768,12 @@ impl GpuBackend for MockBackend {
         let handle = self.next_compute_pipeline_handle;
         self.next_compute_pipeline_handle += 1;
 
-        self.compute_pipelines
-            .insert(handle, MockComputePipeline { device_handle: device });
+        self.compute_pipelines.insert(
+            handle,
+            MockComputePipeline {
+                device_handle: device,
+            },
+        );
 
         Ok(handle)
     }
@@ -1721,11 +1843,23 @@ mod tests {
             store: StoreOp::Store,
         }];
         backend.render_to_target(device, target, &ops, &[]).unwrap();
-        assert!(backend.textures[&first].data.iter().all(|&byte| byte == 0));
-        assert_eq!(&backend.textures[&second].data[..4], &[255, 0, 0, 255]);
+        assert!(
+            backend.textures[&first].levels[0]
+                .data
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+        assert_eq!(
+            &backend.textures[&second].levels[0].data[..4],
+            &[255, 0, 0, 255]
+        );
 
         let out_of_range = [ColorPassOps { index: 2, ..ops[0] }];
-        assert!(backend.render_to_target(device, target, &out_of_range, &[]).is_err());
+        assert!(
+            backend
+                .render_to_target(device, target, &out_of_range, &[])
+                .is_err()
+        );
 
         backend.destroy_render_target(target);
         assert!(!backend.textures.contains_key(&first));
@@ -1733,7 +1867,11 @@ mod tests {
 
     #[cfg(feature = "graphics")]
     fn mock_pending_acquire(backend: &MockBackend, surface: SurfaceHandle) -> u32 {
-        backend.surface_pending_acquire.get(&surface).copied().unwrap_or(0)
+        backend
+            .surface_pending_acquire
+            .get(&surface)
+            .copied()
+            .unwrap_or(0)
     }
 
     #[cfg(feature = "graphics")]
@@ -1771,7 +1909,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(backend.targets_created.len(), 1);
-        assert_eq!(backend.targets_created[0], (800, 600, TextureFormat::Rgba8Unorm));
+        assert_eq!(
+            backend.targets_created[0],
+            (800, 600, TextureFormat::Rgba8Unorm)
+        );
     }
 
     #[cfg(feature = "graphics")]
@@ -1827,7 +1968,13 @@ mod tests {
             .unwrap();
 
         let index_buffer = backend
-            .create_buffer(device, 12, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                12,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
 
         let indices: [u16; 6] = [0, 1, 2, 2, 3, 0];
@@ -1858,7 +2005,11 @@ mod tests {
         assert_eq!(backend.recorded_commands[0].len(), 2);
 
         match &backend.recorded_commands[0][0] {
-            RenderCommand::SetIndexBuffer { buffer, offset, format } => {
+            RenderCommand::SetIndexBuffer {
+                buffer,
+                offset,
+                format,
+            } => {
                 assert_eq!(*buffer, index_buffer);
                 assert_eq!(*offset, 0);
                 assert_eq!(*format, IndexFormat::Uint16);
@@ -1895,7 +2046,13 @@ mod tests {
             .create_render_target_with_depth(device, &rgba_target(100, 100))
             .unwrap();
         let index_buffer = backend
-            .create_buffer(device, 24, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                24,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
 
         let commands = vec![
@@ -1944,20 +2101,30 @@ mod tests {
     #[test]
     fn test_surface_format_default() {
         impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
+                    raw_window_handle::DisplayHandle::borrow_raw(
+                        raw_window_handle::RawDisplayHandle::Web(
+                            raw_window_handle::WebDisplayHandle::new(),
+                        ),
+                    )
                 })
             }
         }
         impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
+                    raw_window_handle::WindowHandle::borrow_raw(
+                        raw_window_handle::RawWindowHandle::Web(
+                            raw_window_handle::WebWindowHandle::new(0),
+                        ),
+                    )
                 })
             }
         }
@@ -1974,27 +2141,40 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(backend.surface_format(surface), TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(
+            backend.surface_format(surface),
+            TextureFormat::Bgra8UnormSrgb
+        );
     }
 
     #[cfg(feature = "graphics")]
     #[test]
     fn test_surface_format_configurable() {
         impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
+                    raw_window_handle::DisplayHandle::borrow_raw(
+                        raw_window_handle::RawDisplayHandle::Web(
+                            raw_window_handle::WebDisplayHandle::new(),
+                        ),
+                    )
                 })
             }
         }
         impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
+                    raw_window_handle::WindowHandle::borrow_raw(
+                        raw_window_handle::RawWindowHandle::Web(
+                            raw_window_handle::WebWindowHandle::new(0),
+                        ),
+                    )
                 })
             }
         }
@@ -2021,20 +2201,30 @@ mod tests {
     #[test]
     fn begin_frame_propagates_each_surface_error_once() {
         impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
+                    raw_window_handle::DisplayHandle::borrow_raw(
+                        raw_window_handle::RawDisplayHandle::Web(
+                            raw_window_handle::WebDisplayHandle::new(),
+                        ),
+                    )
                 })
             }
         }
         impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
+                    raw_window_handle::WindowHandle::borrow_raw(
+                        raw_window_handle::RawWindowHandle::Web(
+                            raw_window_handle::WebWindowHandle::new(0),
+                        ),
+                    )
                 })
             }
         }
@@ -2059,7 +2249,10 @@ mod tests {
         ] {
             backend.next_acquire_error = Some(expected);
             let error = backend.begin_frame(surface, ctx).unwrap_err();
-            assert_eq!(error.downcast_ref::<crate::error::SurfaceError>(), Some(&expected));
+            assert_eq!(
+                error.downcast_ref::<crate::error::SurfaceError>(),
+                Some(&expected)
+            );
         }
         assert!(backend.begin_frame(surface, ctx).is_ok());
     }
@@ -2068,20 +2261,30 @@ mod tests {
     #[test]
     fn test_surface_format_multiple_formats() {
         impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
+                    raw_window_handle::DisplayHandle::borrow_raw(
+                        raw_window_handle::RawDisplayHandle::Web(
+                            raw_window_handle::WebDisplayHandle::new(),
+                        ),
+                    )
                 })
             }
         }
         impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
+                    raw_window_handle::WindowHandle::borrow_raw(
+                        raw_window_handle::RawWindowHandle::Web(
+                            raw_window_handle::WebWindowHandle::new(0),
+                        ),
+                    )
                 })
             }
         }
@@ -2097,7 +2300,10 @@ mod tests {
                 &crate::types::SurfaceConfig::default(),
             )
             .unwrap();
-        assert_eq!(backend.surface_format(surface1), TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(
+            backend.surface_format(surface1),
+            TextureFormat::Bgra8UnormSrgb
+        );
 
         backend.default_surface_format = TextureFormat::Rgba8UnormSrgb;
         let surface2 = backend
@@ -2109,8 +2315,14 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(backend.surface_format(surface1), TextureFormat::Bgra8UnormSrgb);
-        assert_eq!(backend.surface_format(surface2), TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(
+            backend.surface_format(surface1),
+            TextureFormat::Bgra8UnormSrgb
+        );
+        assert_eq!(
+            backend.surface_format(surface2),
+            TextureFormat::Rgba8UnormSrgb
+        );
     }
 
     #[test]
@@ -2119,13 +2331,31 @@ mod tests {
         let device = backend.create_device(0).unwrap();
 
         let buffer1 = backend
-            .create_buffer(device, 64, BufferKind::Broadcast, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                64,
+                BufferKind::Broadcast,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
         let buffer2 = backend
-            .create_buffer(device, 128, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                128,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
         let buffer3 = backend
-            .create_buffer(device, 256, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                256,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
 
         assert_eq!(backend.buffer_bindless_index(buffer1), Some(0));
@@ -2139,14 +2369,19 @@ mod tests {
         let device = backend.create_device(0).unwrap();
 
         let _buffer = backend
-            .create_buffer(device, 64, BufferKind::Broadcast, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                64,
+                BufferKind::Broadcast,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
 
         let texture1 = backend
             .create_texture(
                 device,
-                256,
-                256,
+                crate::backend::TextureExtent::single_level(256, 256),
                 TextureFormat::Rgba8Unorm,
                 TextureKind::Interpolated,
                 TextureFlags::empty(),
@@ -2155,8 +2390,7 @@ mod tests {
         let texture2 = backend
             .create_texture(
                 device,
-                512,
-                512,
+                crate::backend::TextureExtent::single_level(512, 512),
                 TextureFormat::Rgba8Unorm,
                 TextureKind::Interpolated,
                 TextureFlags::empty(),
@@ -2174,8 +2408,7 @@ mod tests {
         let texture = backend
             .create_texture(
                 device,
-                4,
-                4,
+                crate::backend::TextureExtent::single_level(4, 4),
                 TextureFormat::Rgba8Unorm,
                 TextureKind::Direct,
                 TextureFlags::empty(),
@@ -2186,13 +2419,152 @@ mod tests {
         assert_eq!(backend.texture_bindless_index(texture, 1), None);
     }
 
+    fn mip_texture(
+        backend: &mut MockBackend,
+        device: DeviceHandle,
+        kind: TextureKind,
+        mip_levels: u32,
+    ) -> TextureHandle {
+        backend
+            .create_texture(
+                device,
+                crate::backend::TextureExtent {
+                    width: 8,
+                    height: 4,
+                    mip_levels,
+                },
+                TextureFormat::Rgba8Unorm,
+                kind,
+                TextureFlags::empty(),
+            )
+            .unwrap()
+    }
+
+    /// Each mip level of a storage texture owns its own slot; the sampled slot is separate.
+    #[test]
+    fn test_texture_bindless_slots_per_mip() {
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+
+        let storage = mip_texture(&mut backend, device, TextureKind::Direct, 3);
+        let slots: Vec<_> = (0..4)
+            .map(|mip| backend.texture_bindless_index(storage, mip))
+            .collect();
+        assert_eq!(slots, [Some(0), Some(1), Some(2), None]);
+        assert_eq!(backend.texture_bindless_sampled_index(storage), None);
+
+        let dual = mip_texture(&mut backend, device, TextureKind::DirectInterpolated, 2);
+        assert_eq!(backend.texture_bindless_index(dual, 0), Some(3));
+        assert_eq!(backend.texture_bindless_index(dual, 1), Some(4));
+        assert_eq!(backend.texture_bindless_sampled_index(dual), Some(5));
+
+        let sampled = mip_texture(&mut backend, device, TextureKind::Interpolated, 3);
+        assert_eq!(backend.texture_bindless_index(sampled, 0), Some(6));
+        assert_eq!(backend.texture_bindless_index(sampled, 1), None);
+        assert_eq!(backend.texture_bindless_sampled_index(sampled), Some(6));
+    }
+
+    #[test]
+    fn test_create_texture_rejects_invalid_mip_count() {
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        for mip_levels in [0, 5] {
+            let result = backend.create_texture(
+                device,
+                crate::backend::TextureExtent {
+                    width: 8,
+                    height: 4,
+                    mip_levels,
+                },
+                TextureFormat::Rgba8Unorm,
+                TextureKind::Direct,
+                TextureFlags::empty(),
+            );
+            assert!(result.is_err(), "mip_levels {mip_levels} must be rejected");
+        }
+    }
+
+    /// A region write addresses one mip level, bounded by that level's extent.
+    #[test]
+    fn test_write_texture_region_targets_mip_level() {
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        let texture = mip_texture(&mut backend, device, TextureKind::Direct, 3);
+        let region = |mip_level, width, height| crate::backend::TextureRegion {
+            mip_level,
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+
+        backend
+            .write_texture_region(texture, region(1, 4, 2), &[7u8; 4 * 2 * 4])
+            .unwrap();
+        let levels = &backend.textures[&texture].levels;
+        assert!(levels[0].data.iter().all(|&byte| byte == 0));
+        assert!(levels[1].data.iter().all(|&byte| byte == 7));
+        assert!(levels[2].data.iter().all(|&byte| byte == 0));
+
+        assert!(
+            backend
+                .write_texture_region(texture, region(1, 5, 2), &[0u8; 40])
+                .is_err()
+        );
+        assert!(
+            backend
+                .write_texture_region(texture, region(3, 1, 1), &[0u8; 4])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_texture_readback_reads_requested_mip_level() {
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        let texture = mip_texture(&mut backend, device, TextureKind::Direct, 2);
+        backend
+            .write_texture_region(
+                texture,
+                crate::backend::TextureRegion {
+                    mip_level: 1,
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 2,
+                },
+                &[9u8; 4 * 2 * 4],
+            )
+            .unwrap();
+
+        let mut layout = backend
+            .query_texture_copy_footprint(device, 4, 2, TextureFormat::Rgba8Unorm)
+            .unwrap();
+        layout.mip_level = 1;
+        let staging = backend
+            .alloc_texture_readback_staging(device, layout)
+            .unwrap();
+        backend
+            .execute_copy_texture_to_readback(texture, staging, layout)
+            .unwrap();
+        let mut out = vec![0u8; usize::try_from(layout.logical_bytes).unwrap()];
+        backend
+            .read_texture_readback_staging(staging, layout, &mut out)
+            .unwrap();
+        assert!(out.iter().all(|&byte| byte == 9));
+    }
+
     #[test]
     fn test_sampler_bindless_index() {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
 
-        let sampler1 = backend.create_sampler(device, &SamplerDesc::default()).unwrap();
-        let sampler2 = backend.create_sampler(device, &SamplerDesc::default()).unwrap();
+        let sampler1 = backend
+            .create_sampler(device, &SamplerDesc::default())
+            .unwrap();
+        let sampler2 = backend
+            .create_sampler(device, &SamplerDesc::default())
+            .unwrap();
 
         assert_eq!(backend.sampler_bindless_index(sampler1), Some(0));
         assert_eq!(backend.sampler_bindless_index(sampler2), Some(1));
@@ -2204,21 +2576,34 @@ mod tests {
         let device = backend.create_device(0).unwrap();
 
         let buffer1 = backend
-            .create_buffer(device, 64, BufferKind::Broadcast, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                64,
+                BufferKind::Broadcast,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
         let texture1 = backend
             .create_texture(
                 device,
-                256,
-                256,
+                crate::backend::TextureExtent::single_level(256, 256),
                 TextureFormat::Rgba8Unorm,
                 TextureKind::Interpolated,
                 TextureFlags::empty(),
             )
             .unwrap();
-        let sampler1 = backend.create_sampler(device, &SamplerDesc::default()).unwrap();
+        let sampler1 = backend
+            .create_sampler(device, &SamplerDesc::default())
+            .unwrap();
         let buffer2 = backend
-            .create_buffer(device, 128, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                128,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
 
         assert_eq!(backend.buffer_bindless_index(buffer1), Some(0));
@@ -2246,10 +2631,22 @@ mod tests {
             .unwrap();
 
         let buffer1 = backend
-            .create_buffer(device, 64, BufferKind::Broadcast, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                64,
+                BufferKind::Broadcast,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
         let buffer2 = backend
-            .create_buffer(device, 128, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                128,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
 
         let commands = vec![RenderCommand::BindResources {
@@ -2309,10 +2706,22 @@ mod tests {
         let device = backend.create_device(0).unwrap();
 
         let buffer1 = backend
-            .create_buffer(device, 64, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                64,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
         let buffer2 = backend
-            .create_buffer(device, 128, BufferKind::Scattered, None, BufferFlags::empty())
+            .create_buffer(
+                device,
+                128,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
             .unwrap();
 
         let idx1 = backend.buffer_bindless_index(buffer1).unwrap();
@@ -2391,20 +2800,30 @@ mod tests {
     fn acquire_release_pairs_on_mock() {
         struct MockWindow;
         impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
+                    raw_window_handle::WindowHandle::borrow_raw(
+                        raw_window_handle::RawWindowHandle::Web(
+                            raw_window_handle::WebWindowHandle::new(0),
+                        ),
+                    )
                 })
             }
         }
         impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
+                    raw_window_handle::DisplayHandle::borrow_raw(
+                        raw_window_handle::RawDisplayHandle::Web(
+                            raw_window_handle::WebDisplayHandle::new(),
+                        ),
+                    )
                 })
             }
         }
@@ -2431,13 +2850,17 @@ mod tests {
         assert!(signals.iter().any(|s| {
             matches!(
                 s,
-                crate::signal::QueuedSignal::Client(crate::signal::Signal::SwapchainAcquired { .. })
+                crate::signal::QueuedSignal::Client(
+                    crate::signal::Signal::SwapchainAcquired { .. }
+                )
             )
         }));
         assert!(signals.iter().any(|s| {
             matches!(
                 s,
-                crate::signal::QueuedSignal::Client(crate::signal::Signal::SwapchainReturned { .. })
+                crate::signal::QueuedSignal::Client(
+                    crate::signal::Signal::SwapchainReturned { .. }
+                )
             )
         }));
     }
@@ -2447,20 +2870,30 @@ mod tests {
     fn surface_frame_signals_stay_on_presenting_context() {
         struct MockWindow;
         impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
+                    raw_window_handle::WindowHandle::borrow_raw(
+                        raw_window_handle::RawWindowHandle::Web(
+                            raw_window_handle::WebWindowHandle::new(0),
+                        ),
+                    )
                 })
             }
         }
         impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
+                    raw_window_handle::DisplayHandle::borrow_raw(
+                        raw_window_handle::RawDisplayHandle::Web(
+                            raw_window_handle::WebDisplayHandle::new(),
+                        ),
+                    )
                 })
             }
         }
@@ -2493,7 +2926,9 @@ mod tests {
         assert!(a_signals.iter().any(|s| {
             matches!(
                 s,
-                crate::signal::QueuedSignal::Client(crate::signal::Signal::SwapchainReturned { .. })
+                crate::signal::QueuedSignal::Client(
+                    crate::signal::Signal::SwapchainReturned { .. }
+                )
             )
         }));
         assert_eq!(
@@ -2507,20 +2942,30 @@ mod tests {
     fn counter_zero_after_resize() {
         struct MockWindow;
         impl raw_window_handle::HasWindowHandle for MockWindow {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                        raw_window_handle::WebWindowHandle::new(0),
-                    ))
+                    raw_window_handle::WindowHandle::borrow_raw(
+                        raw_window_handle::RawWindowHandle::Web(
+                            raw_window_handle::WebWindowHandle::new(0),
+                        ),
+                    )
                 })
             }
         }
         impl raw_window_handle::HasDisplayHandle for MockWindow {
-            fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
                 Ok(unsafe {
-                    raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                        raw_window_handle::WebDisplayHandle::new(),
-                    ))
+                    raw_window_handle::DisplayHandle::borrow_raw(
+                        raw_window_handle::RawDisplayHandle::Web(
+                            raw_window_handle::WebDisplayHandle::new(),
+                        ),
+                    )
                 })
             }
         }
@@ -2547,7 +2992,9 @@ mod tests {
         assert!(!signals.iter().any(|s| {
             matches!(
                 s,
-                crate::signal::QueuedSignal::Client(crate::signal::Signal::SwapchainReturned { .. })
+                crate::signal::QueuedSignal::Client(
+                    crate::signal::Signal::SwapchainReturned { .. }
+                )
             )
         }));
     }

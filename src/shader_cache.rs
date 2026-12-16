@@ -119,7 +119,9 @@ fn read_search_path_slang_files(search_paths: &[&str]) -> Vec<(String, Vec<u8>)>
             let Ok(bytes) = std::fs::read(&fp) else {
                 continue;
             };
-            let name = fp.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+            let name = fp
+                .file_name()
+                .map_or_default(|n| n.to_string_lossy().into_owned());
             files.push((name, bytes));
         }
     }
@@ -136,7 +138,9 @@ fn search_path_slang_files_cached(search_paths: &[&str]) -> Arc<Vec<(String, Vec
     }
     let key: Vec<String> = search_paths.iter().map(|s| (*s).to_string()).collect();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(hit) = guard.get(&key) {
         return Arc::clone(hit);
     }
@@ -218,7 +222,8 @@ fn encode_cached(value: &CompiledShaderWithReflection) -> Result<ArchiveBlob> {
 }
 
 fn decode_cached(blob: &ArchiveBlob) -> Result<CompiledShaderWithReflection> {
-    rkyv::from_bytes::<CompiledShaderWithReflection, ArchiveError>(blob).map_err(anyhow::Error::from)
+    rkyv::from_bytes::<CompiledShaderWithReflection, ArchiveError>(blob)
+        .map_err(anyhow::Error::from)
 }
 
 #[inline]
@@ -249,13 +254,14 @@ impl ShaderBytecodeDiskCache {
             return empty_shader_cache_shell(Some(path));
         };
 
-        let decompressed = match zstd::decode_all(std::io::Cursor::new(&bytes)).map_err(|e| anyhow::anyhow!(e)) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!(?e, "failed ZSTD-decompress shader cache; ignoring");
-                return empty_shader_cache_shell(Some(path));
-            }
-        };
+        let decompressed =
+            match zstd::decode_all(std::io::Cursor::new(&bytes)).map_err(|e| anyhow::anyhow!(e)) {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!(?e, "failed ZSTD-decompress shader cache; ignoring");
+                    return empty_shader_cache_shell(Some(path));
+                }
+            };
 
         let magic = NGPU_SHADER_CACHE_MAGIC.as_slice();
         let Some(body) = decompressed.strip_prefix(magic) else {
@@ -359,7 +365,9 @@ impl ShaderBytecodeDiskCache {
                     let seq = DISK_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let tmp_name = format!(
                         "{}.tmp.{}.{}",
-                        path.file_name().and_then(|s| s.to_str()).unwrap_or("shader_cache"),
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("shader_cache"),
                         std::process::id(),
                         seq
                     );
@@ -423,7 +431,9 @@ fn parse_flat_map(body: &[u8]) -> Result<HashMap<u64, ArchiveBlob>> {
     if cursor + 8 > body.len() {
         anyhow::bail!("shader cache truncate (count)");
     }
-    let n = usize::try_from(u64::from_le_bytes(body.span(cursor..cursor + 8)?.try_into()?))?;
+    let n = usize::try_from(u64::from_le_bytes(
+        body.span(cursor..cursor + 8)?.try_into()?,
+    ))?;
     cursor += 8;
     let mut out = HashMap::with_capacity(n);
     for _ in 0..n {
@@ -432,7 +442,9 @@ fn parse_flat_map(body: &[u8]) -> Result<HashMap<u64, ArchiveBlob>> {
         }
         let key = u64::from_le_bytes(body.span(cursor..cursor + 8)?.try_into()?);
         cursor += 8;
-        let len = usize::try_from(u32::from_le_bytes(body.span(cursor..cursor + 4)?.try_into()?))?;
+        let len = usize::try_from(u32::from_le_bytes(
+            body.span(cursor..cursor + 4)?.try_into()?,
+        ))?;
         cursor += 4;
         if cursor + len > body.len() {
             anyhow::bail!("shader cache truncate (blob)");
@@ -452,7 +464,8 @@ fn flatten_map_to_disk(dest: &mut Vec<u8>, map: &HashMap<u64, ArchiveBlob>) -> R
     entries.sort_unstable_by_key(|&(&k, _)| k);
     for (k, blob) in entries {
         dest.write_all(&k.to_le_bytes())?;
-        let len_u32 = u32::try_from(blob.len()).map_err(|_| anyhow::anyhow!("shader cache blob too large"))?;
+        let len_u32 = u32::try_from(blob.len())
+            .map_err(|_| anyhow::anyhow!("shader cache blob too large"))?;
         dest.write_all(&len_u32.to_le_bytes())?;
         dest.write_all(blob.as_slice())?;
     }
@@ -463,10 +476,12 @@ fn flatten_map_to_disk(dest: &mut Vec<u8>, map: &HashMap<u64, ArchiveBlob>) -> R
 mod tests {
     use super::*;
     use crate::slang::{
-        CompiledShader, CompiledShaderWithReflection, OwnedLayoutCheck, ShaderReflection, ShaderTarget,
+        CompiledShader, CompiledShaderWithReflection, OwnedLayoutCheck, ShaderReflection,
+        ShaderTarget,
         ffi::SlangStage,
         virtual_main::{
-            Stage, effective_slang_source_for_compile, transform_virtual_main, transform_virtual_main_with_remaps,
+            Stage, effective_slang_source_for_compile, transform_virtual_main,
+            transform_virtual_main_with_remaps,
         },
     };
     use crate::types::OptimizationLevel;
@@ -531,7 +546,10 @@ mod tests {
         let (src, tgt, eps, defs, layouts, opt) = base_compile_args();
         let base_key = compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, opt);
         let alt = "float4 main() : SV_Target0 { return 1; }";
-        assert_ne!(base_key, compile_cache_key(alt, tgt, &eps, &[], &defs, &layouts, opt));
+        assert_ne!(
+            base_key,
+            compile_cache_key(alt, tgt, &eps, &[], &defs, &layouts, opt)
+        );
     }
 
     #[test]
@@ -549,7 +567,10 @@ mod tests {
         let (src, tgt, eps, defs, layouts, opt) = base_compile_args();
         let base_key = compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, opt);
         let eps2 = vec![("other", SlangStage::Fragment)];
-        assert_ne!(base_key, compile_cache_key(src, tgt, &eps2, &[], &defs, &layouts, opt));
+        assert_ne!(
+            base_key,
+            compile_cache_key(src, tgt, &eps2, &[], &defs, &layouts, opt)
+        );
     }
 
     #[test]
@@ -557,7 +578,10 @@ mod tests {
         let (src, tgt, eps, defs, layouts, opt) = base_compile_args();
         let base_key = compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, opt);
         let defs2 = vec![("A", "2"), ("B", "2")];
-        assert_ne!(base_key, compile_cache_key(src, tgt, &eps, &[], &defs2, &layouts, opt));
+        assert_ne!(
+            base_key,
+            compile_cache_key(src, tgt, &eps, &[], &defs2, &layouts, opt)
+        );
     }
 
     #[test]
@@ -566,7 +590,15 @@ mod tests {
         let base_key = compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, opt);
         assert_ne!(
             base_key,
-            compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, OptimizationLevel::Maximal,),
+            compile_cache_key(
+                src,
+                tgt,
+                &eps,
+                &[],
+                &defs,
+                &layouts,
+                OptimizationLevel::Maximal,
+            ),
         );
     }
 
@@ -576,7 +608,10 @@ mod tests {
         let base_key = compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, opt);
         let mut layouts2 = layouts;
         layouts2[0].rust_size = 32;
-        assert_ne!(base_key, compile_cache_key(src, tgt, &eps, &[], &defs, &layouts2, opt));
+        assert_ne!(
+            base_key,
+            compile_cache_key(src, tgt, &eps, &[], &defs, &layouts2, opt)
+        );
     }
 
     /// Disk cache keys must follow the same effective source as Slang (`compile_with_reflection`).
@@ -607,7 +642,8 @@ void cs_main(Scattered<uint> data, ThreadId id) {
             &layouts,
             opt,
         );
-        let k_transformed_only = compile_cache_key(transformed.as_str(), tgt, &eps, &[], &defs, &layouts, opt);
+        let k_transformed_only =
+            compile_cache_key(transformed.as_str(), tgt, &eps, &[], &defs, &layouts, opt);
         assert_eq!(
             k_effective, k_transformed_only,
             "cache key must hash post-transform source, matching transform_virtual_main output"
@@ -848,7 +884,10 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         let mut blob = ArchiveBlob::with_capacity(64);
         blob.extend_from_slice(&[0xFF; 64]);
         c.map.insert(7, blob);
-        assert!(c.get(7).unwrap().is_err(), "garbage archive must fail validation");
+        assert!(
+            c.get(7).unwrap().is_err(),
+            "garbage archive must fail validation"
+        );
         assert!(c.get(8).is_none());
     }
 
@@ -927,14 +966,25 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         let (src, tgt, eps, defs, layouts, opt) = base_compile_args();
 
         let k1 = compile_cache_key(src, tgt, &eps, &[], &defs, &layouts, opt);
-        let k2 = compile_cache_key("// different library source", tgt, &eps, &[], &defs, &layouts, opt);
+        let k2 = compile_cache_key(
+            "// different library source",
+            tgt,
+            &eps,
+            &[],
+            &defs,
+            &layouts,
+            opt,
+        );
         assert_ne!(k1, k2);
     }
 
     /// Sanity-check: `NGPU_STD_HASH` is present and non-empty at build time.
     #[test]
     fn ngpu_std_hash_is_non_empty() {
-        assert!(!NGPU_STD_HASH.is_empty(), "NGPU_STD_HASH must be emitted by build.rs");
+        assert!(
+            !NGPU_STD_HASH.is_empty(),
+            "NGPU_STD_HASH must be emitted by build.rs"
+        );
         assert_eq!(
             NGPU_STD_HASH.len(),
             16,
@@ -947,7 +997,9 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
     fn ngpu_std_hash_matches_built_constant() {
         use std::path::Path;
 
-        let lib_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders").join("ngpu_std");
+        let lib_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("shaders")
+            .join("ngpu_std");
         let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&lib_dir)
             .expect("ngpu_std directory must exist")
             .filter_map(std::result::Result::ok)
@@ -963,9 +1015,13 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
             .collect();
         files.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let refs: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
         let computed = hash_ngpu_std_sources(&refs);
-        let built = u64::from_str_radix(NGPU_STD_HASH, 16).expect("NGPU_STD_HASH must be valid hex");
+        let built =
+            u64::from_str_radix(NGPU_STD_HASH, 16).expect("NGPU_STD_HASH must be valid hex");
         assert_eq!(
             computed, built,
             "runtime ngpu_std hash must match build.rs output; if you changed the hash \

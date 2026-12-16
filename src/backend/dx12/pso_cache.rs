@@ -11,7 +11,9 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use windows::Win32::Foundation::{D3D12_ERROR_ADAPTER_NOT_FOUND, D3D12_ERROR_DRIVER_VERSION_MISMATCH};
+use windows::Win32::Foundation::{
+    D3D12_ERROR_ADAPTER_NOT_FOUND, D3D12_ERROR_DRIVER_VERSION_MISMATCH,
+};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::D3D12_CACHED_PIPELINE_STATE;
 
@@ -42,9 +44,18 @@ pub(super) fn drop_matching_driver_stamp(cache: &mut PsoCache, rejected: &[u8]) 
     let Some(stamp) = rejected.get(..DRIVER_STAMP_PREFIX) else {
         return 0;
     };
-    let matches = |blob: &Vec<u8>| blob.len() >= DRIVER_STAMP_PREFIX && &blob[..DRIVER_STAMP_PREFIX] == stamp;
-    let graphics = cache.graphics_blobs.values().filter(|blob| matches(blob)).count();
-    let compute = cache.compute_blobs.values().filter(|blob| matches(blob)).count();
+    let matches =
+        |blob: &Vec<u8>| blob.len() >= DRIVER_STAMP_PREFIX && &blob[..DRIVER_STAMP_PREFIX] == stamp;
+    let graphics = cache
+        .graphics_blobs
+        .values()
+        .filter(|blob| matches(blob))
+        .count();
+    let compute = cache
+        .compute_blobs
+        .values()
+        .filter(|blob| matches(blob))
+        .count();
     if graphics + compute == 0 {
         return 0;
     }
@@ -66,9 +77,18 @@ pub(super) fn retain_live_driver_stamp(cache: &mut PsoCache, live: &[u8]) {
     let Some(stamp) = live.get(..DRIVER_STAMP_PREFIX) else {
         return;
     };
-    let foreign = |blob: &Vec<u8>| blob.len() >= DRIVER_STAMP_PREFIX && &blob[..DRIVER_STAMP_PREFIX] != stamp;
-    let graphics = cache.graphics_blobs.values().filter(|blob| foreign(blob)).count();
-    let compute = cache.compute_blobs.values().filter(|blob| foreign(blob)).count();
+    let foreign =
+        |blob: &Vec<u8>| blob.len() >= DRIVER_STAMP_PREFIX && &blob[..DRIVER_STAMP_PREFIX] != stamp;
+    let graphics = cache
+        .graphics_blobs
+        .values()
+        .filter(|blob| foreign(blob))
+        .count();
+    let compute = cache
+        .compute_blobs
+        .values()
+        .filter(|blob| foreign(blob))
+        .count();
     if graphics + compute == 0 {
         return;
     }
@@ -241,7 +261,10 @@ pub(super) fn compute_pso_key(cs: &[u8]) -> u64 {
 pub(super) type PsoBlobMaps = (HashMap<u64, Vec<u8>>, HashMap<u64, Vec<u8>>);
 
 pub(super) fn load_maps(path: &Path, identity: PsoCacheIdentity) -> PsoBlobMaps {
-    let empty = (HashMap::<u64, Vec<u8>>::new(), HashMap::<u64, Vec<u8>>::new());
+    let empty = (
+        HashMap::<u64, Vec<u8>>::new(),
+        HashMap::<u64, Vec<u8>>::new(),
+    );
     let data = match std::fs::read(path) {
         Ok(d) => d,
         Err(_) => return empty,
@@ -394,8 +417,8 @@ pub(super) fn save_maps(
 mod tests {
     use super::*;
     use crate::types::{
-        BlendState, ColorWrites, CompareFunction, DepthFormat, DepthStencilState, PrimitiveTopology, TextureFormat,
-        VertexAttribute, VertexBufferLayout, VertexFormat,
+        BlendState, ColorWrites, CompareFunction, DepthFormat, DepthStencilState,
+        PrimitiveTopology, TextureFormat, VertexAttribute, VertexBufferLayout, VertexFormat,
     };
     use tempfile::TempDir;
 
@@ -490,8 +513,22 @@ mod tests {
     fn graphics_pso_key_sensitive_to_target_format() {
         let (vs, fs, vl, topo, _, ds) = base_gfx_key_args();
         assert_ne!(
-            graphics_pso_key(vs, fs, &vl, topo, &tgt(TextureFormat::R8Unorm, None), ds.as_ref()),
-            graphics_pso_key(vs, fs, &vl, topo, &tgt(TextureFormat::Rgba32Float, None), ds.as_ref()),
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                topo,
+                &tgt(TextureFormat::R8Unorm, None),
+                ds.as_ref()
+            ),
+            graphics_pso_key(
+                vs,
+                fs,
+                &vl,
+                topo,
+                &tgt(TextureFormat::Rgba32Float, None),
+                ds.as_ref()
+            ),
         );
     }
 
@@ -513,8 +550,22 @@ mod tests {
     fn graphics_pso_key_sensitive_to_blend() {
         let (vs, fs, vl, topo, tf, ds) = base_gfx_key_args();
         let opaque = graphics_pso_key(vs, fs, &vl, topo, &tgt(tf, None), ds.as_ref());
-        let alpha = graphics_pso_key(vs, fs, &vl, topo, &tgt(tf, Some(BlendState::ALPHA)), ds.as_ref());
-        let additive = graphics_pso_key(vs, fs, &vl, topo, &tgt(tf, Some(BlendState::ADDITIVE)), ds.as_ref());
+        let alpha = graphics_pso_key(
+            vs,
+            fs,
+            &vl,
+            topo,
+            &tgt(tf, Some(BlendState::ALPHA)),
+            ds.as_ref(),
+        );
+        let additive = graphics_pso_key(
+            vs,
+            fs,
+            &vl,
+            topo,
+            &tgt(tf, Some(BlendState::ADDITIVE)),
+            ds.as_ref(),
+        );
         assert_ne!(opaque, alpha);
         assert_ne!(alpha, additive);
     }
@@ -528,8 +579,14 @@ mod tests {
             ..one
         };
         let base = graphics_pso_key(vs, fs, &vl, topo, &[one], ds.as_ref());
-        assert_ne!(base, graphics_pso_key(vs, fs, &vl, topo, &[one, one], ds.as_ref()));
-        assert_ne!(base, graphics_pso_key(vs, fs, &vl, topo, &[masked], ds.as_ref()));
+        assert_ne!(
+            base,
+            graphics_pso_key(vs, fs, &vl, topo, &[one, one], ds.as_ref())
+        );
+        assert_ne!(
+            base,
+            graphics_pso_key(vs, fs, &vl, topo, &[masked], ds.as_ref())
+        );
     }
 
     #[test]

@@ -12,7 +12,8 @@
 
 use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
-    RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
+    RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle,
+    TextureHandle,
 };
 use crate::checked::sat_u32;
 use crate::sync::{MutexExt, RwLockExt};
@@ -49,9 +50,11 @@ fn slot_requirements_met(
     requirements: &[(super::ContextHandle, u64)],
     completed_values: &HashMap<super::ContextHandle, u64>,
 ) -> bool {
-    requirements
-        .iter()
-        .all(|(ctx_id, required_seq)| completed_values.get(ctx_id).is_none_or(|&v| v >= *required_seq))
+    requirements.iter().all(|(ctx_id, required_seq)| {
+        completed_values
+            .get(ctx_id)
+            .is_none_or(|&v| v >= *required_seq)
+    })
 }
 
 /// Runtime-shared descriptor registry.
@@ -90,13 +93,19 @@ impl DescriptorRegistry {
         slots: impl IntoIterator<Item = SlotKey>,
     ) {
         for slot in slots {
-            self.slot_last_seen.entry(slot).or_default().mark_max(ctx, seq);
+            self.slot_last_seen
+                .entry(slot)
+                .or_default()
+                .mark_max(ctx, seq);
         }
     }
 
     /// Queue a slot for deferred reclamation once all referencing contexts retire.
     pub(crate) fn queue_slot_reclamation(&mut self, slot: SlotKey) {
-        let requirements: Vec<_> = self.slot_last_seen.remove(&slot).map_or_default(|m| m.iter().collect());
+        let requirements: Vec<_> = self
+            .slot_last_seen
+            .remove(&slot)
+            .map_or_default(|m| m.iter().collect());
         self.pending_slot_reclamations
             .push(PendingSlotReclamation { slot, requirements });
     }
@@ -149,13 +158,17 @@ impl DescriptorRegistry {
     /// than querying semaphores directly, so this method is safe to call while holding the
     /// descriptors lock without creating a semaphore-query → descriptors-lock ordering hazard.
     /// A missing entry means the context has been destroyed and is considered fully retired.
-    pub(crate) fn drain_ready_slot_reclamations(&mut self, completed_values: &HashMap<super::ContextHandle, u64>) {
+    pub(crate) fn drain_ready_slot_reclamations(
+        &mut self,
+        completed_values: &HashMap<super::ContextHandle, u64>,
+    ) {
         let mut i = 0;
         while let Some(pending) = self.pending_slot_reclamations.get(i) {
-            let gpu_ready = pending
-                .requirements
-                .iter()
-                .all(|(ctx_id, required_seq)| completed_values.get(ctx_id).is_none_or(|&v| v >= *required_seq));
+            let gpu_ready = pending.requirements.iter().all(|(ctx_id, required_seq)| {
+                completed_values
+                    .get(ctx_id)
+                    .is_none_or(|&v| v >= *required_seq)
+            });
             if gpu_ready {
                 let entry = self.pending_slot_reclamations.swap_remove(i);
                 self.resource_registry.free_slot(entry.slot);
@@ -196,7 +209,10 @@ impl DescriptorRegistry {
         for &slot in slots {
             if let Some(map) = self.slot_last_seen.get(&slot) {
                 for (ctx, seq) in map.iter() {
-                    merged.entry(ctx).and_modify(|v| *v = (*v).max(seq)).or_insert(seq);
+                    merged
+                        .entry(ctx)
+                        .and_modify(|v| *v = (*v).max(seq))
+                        .or_insert(seq);
                 }
             }
         }
@@ -221,7 +237,11 @@ pub(super) fn snapshot_context_completed_values(
             if sc.device != for_device {
                 return None;
             }
-            let v = unsafe { device.get_semaphore_counter_value(sc.timeline_semaphore).unwrap_or(0) };
+            let v = unsafe {
+                device
+                    .get_semaphore_counter_value(sc.timeline_semaphore)
+                    .unwrap_or(0)
+            };
             Some((id, v))
         })
         .collect()
@@ -341,15 +361,27 @@ impl ResourceRegistry {
     /// Register the SRV slot of `handle`. A texture holds at most one.
     pub fn register_sampled_texture(&mut self, handle: TextureHandle) -> u32 {
         let index = self.sampled_texture.alloc();
-        let previous = self.texture_indices.entry(handle).or_default().sampled.replace(index);
-        debug_assert!(previous.is_none(), "texture {handle} registered a second sampled slot");
+        let previous = self
+            .texture_indices
+            .entry(handle)
+            .or_default()
+            .sampled
+            .replace(index);
+        debug_assert!(
+            previous.is_none(),
+            "texture {handle} registered a second sampled slot"
+        );
         index
     }
 
     /// Register the UAV slot of the next mip level of `handle` (`storage[mip]` order).
     pub fn register_storage_texture(&mut self, handle: TextureHandle) -> u32 {
         let index = self.storage_image.alloc();
-        self.texture_indices.entry(handle).or_default().storage.push(index);
+        self.texture_indices
+            .entry(handle)
+            .or_default()
+            .storage
+            .push(index);
         index
     }
 
@@ -394,7 +426,9 @@ impl ResourceRegistry {
 
     /// Bindless slot keys for `handle` without removing the registry entry.
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<SlotKey> {
-        self.texture_indices.get(&handle).map_or_default(TextureSlots::keys)
+        self.texture_indices
+            .get(&handle)
+            .map_or_default(TextureSlots::keys)
     }
 
     /// Remove a buffer's handle mapping and return its slot key without recycling.
@@ -541,7 +575,10 @@ mod registry_tests {
         let handle = 1 as TextureHandle;
         let storage = reg.register_storage_texture(handle);
         let sampled = reg.register_sampled_texture(handle);
-        let expected = vec![SlotKey::SampledTexture(sampled), SlotKey::StorageImage(storage)];
+        let expected = vec![
+            SlotKey::SampledTexture(sampled),
+            SlotKey::StorageImage(storage),
+        ];
 
         assert_eq!(reg.texture_slot_keys(handle), expected);
         assert_eq!(reg.extract_texture_slots(handle), expected);
@@ -567,12 +604,17 @@ mod registry_tests {
     fn storage_slots_are_extracted_for_every_mip() {
         let mut reg = ResourceRegistry::new();
         let handle = 1 as TextureHandle;
-        let slots: Vec<u32> = (0..3).map(|_| reg.register_storage_texture(handle)).collect();
+        let slots: Vec<u32> = (0..3)
+            .map(|_| reg.register_storage_texture(handle))
+            .collect();
 
         assert_eq!(reg.texture_indices[&handle].storage, slots);
         assert_eq!(
             reg.extract_texture_slots(handle),
-            slots.into_iter().map(SlotKey::StorageImage).collect::<Vec<_>>()
+            slots
+                .into_iter()
+                .map(SlotKey::StorageImage)
+                .collect::<Vec<_>>()
         );
     }
 
@@ -594,7 +636,9 @@ mod registry_tests {
     fn live_resources_get_distinct_indices() {
         const N: u64 = 64;
         let mut reg = ResourceRegistry::new();
-        let mut indices: Vec<u32> = (0..N).map(|i| reg.register_buffer(i as BufferHandle, true)).collect();
+        let mut indices: Vec<u32> = (0..N)
+            .map(|i| reg.register_buffer(i as BufferHandle, true))
+            .collect();
         indices.sort_unstable();
         indices.dedup();
         assert_eq!(
@@ -695,23 +739,24 @@ mod registry_tests {
 
         let mut retired = HashMap::from([(CTX_A, 0u64), (CTX_B, 0u64)]);
 
-        let drain_pending = |retired: &HashMap<ContextHandle, u64>,
-                             reg: &mut ResourceRegistry,
-                             pending: &mut Vec<PendingSlotReclamation>| {
-            let mut i = 0;
-            while i < pending.len() {
-                let ready = pending[i]
-                    .requirements
-                    .iter()
-                    .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
-                if ready {
-                    let entry = pending.swap_remove(i);
-                    reg.free_slot(entry.slot);
-                } else {
-                    i += 1;
+        let drain_pending =
+            |retired: &HashMap<ContextHandle, u64>,
+             reg: &mut ResourceRegistry,
+             pending: &mut Vec<PendingSlotReclamation>| {
+                let mut i = 0;
+                while i < pending.len() {
+                    let ready = pending[i]
+                        .requirements
+                        .iter()
+                        .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
+                    if ready {
+                        let entry = pending.swap_remove(i);
+                        reg.free_slot(entry.slot);
+                    } else {
+                        i += 1;
+                    }
                 }
-            }
-        };
+            };
 
         drain_pending(&retired, &mut reg, &mut pending);
         assert_eq!(reg.storage_buffer.free_count(), 0);
@@ -934,10 +979,17 @@ impl LogicalDevice {
         size: vk::DeviceSize,
     ) -> ash::prelude::VkResult<*mut core::ffi::c_void> {
         unsafe {
-            let info = vk::MemoryMapInfoKHR::default().memory(memory).offset(offset).size(size);
+            let info = vk::MemoryMapInfoKHR::default()
+                .memory(memory)
+                .offset(offset)
+                .size(size);
             let mut ptr = core::ptr::null_mut();
-            (self.map_memory2.fp().map_memory2_khr)(self.device.handle(), &raw const info, &raw mut ptr)
-                .result_with_success(ptr)
+            (self.map_memory2.fp().map_memory2_khr)(
+                self.device.handle(),
+                &raw const info,
+                &raw mut ptr,
+            )
+            .result_with_success(ptr)
         }
     }
 
@@ -945,7 +997,8 @@ impl LogicalDevice {
     pub unsafe fn unmap_memory2(&self, memory: vk::DeviceMemory) -> ash::prelude::VkResult<()> {
         unsafe {
             let info = vk::MemoryUnmapInfoKHR::default().memory(memory);
-            (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &raw const info).result()
+            (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &raw const info)
+                .result()
         }
     }
 
@@ -1042,7 +1095,10 @@ impl LogicalDevice {
     }
 
     /// Acquire `count` primary command buffers from [`Self::command_pool`].
-    pub(crate) fn allocate_device_cmd_buffers(&self, count: u32) -> anyhow::Result<Vec<vk::CommandBuffer>> {
+    pub(crate) fn allocate_device_cmd_buffers(
+        &self,
+        count: u32,
+    ) -> anyhow::Result<Vec<vk::CommandBuffer>> {
         if count == 0 {
             return Ok(Vec::new());
         }
@@ -1075,7 +1131,9 @@ impl LogicalDevice {
 
     /// Return several device-pool command buffers for reuse.
     pub(crate) fn recycle_device_cmd_buffers(&self, cbs: &[vk::CommandBuffer]) {
-        self.free_device_cmd_buffers.lock_unpoisoned().extend_from_slice(cbs);
+        self.free_device_cmd_buffers
+            .lock_unpoisoned()
+            .extend_from_slice(cbs);
     }
 
     /// Free device-pool command buffers under the same lock as allocate/recycle.
@@ -1111,7 +1169,11 @@ impl BufferStateFlags {
     /// Flags of an owned buffer: [`Self::STORAGE`] when `is_storage`, otherwise empty.
     #[must_use]
     pub const fn owned(is_storage: bool) -> Self {
-        if is_storage { Self::STORAGE } else { Self::empty() }
+        if is_storage {
+            Self::STORAGE
+        } else {
+            Self::empty()
+        }
     }
 }
 
@@ -1321,7 +1383,12 @@ impl TextureState {
 
     /// Texel extent of `mip_level`, or `None` when the image has no such level.
     pub fn mip_extent(&self, mip_level: u32) -> Option<(u32, u32)> {
-        (mip_level < self.mip_levels).then(|| ((self.width >> mip_level).max(1), (self.height >> mip_level).max(1)))
+        (mip_level < self.mip_levels).then(|| {
+            (
+                (self.width >> mip_level).max(1),
+                (self.height >> mip_level).max(1),
+            )
+        })
     }
 
     /// Bindless slot for `mip_level`: the UAV of that level, or for a texture without
@@ -1357,7 +1424,8 @@ impl TextureState {
     }
 
     pub fn set_image_layout(&self, layout: vk::ImageLayout) {
-        self.current_layout.store(layout.as_raw(), Ordering::Relaxed);
+        self.current_layout
+            .store(layout.as_raw(), Ordering::Relaxed);
     }
 }
 
@@ -1633,7 +1701,11 @@ impl DeviceDeletionQueue {
         }
     }
 
-    pub fn queue(&mut self, requirements: Vec<(super::ContextHandle, u64)>, resource: PendingDeletion) {
+    pub fn queue(
+        &mut self,
+        requirements: Vec<(super::ContextHandle, u64)>,
+        resource: PendingDeletion,
+    ) {
         self.inner.push(requirements, resource);
     }
 
@@ -1658,7 +1730,11 @@ impl DeviceDeletionQueue {
 ///
 /// `registry` must be the already-locked `DescriptorRegistry` from `ld.descriptors`; passing it separately
 /// avoids holding the descriptors lock while the caller re-locks it (double-lock hazard).
-pub fn destroy_pending_deletion(ld: &LogicalDevice, registry: &mut DescriptorRegistry, resource: PendingDeletion) {
+pub fn destroy_pending_deletion(
+    ld: &LogicalDevice,
+    registry: &mut DescriptorRegistry,
+    resource: PendingDeletion,
+) {
     match resource {
         PendingDeletion::Buffer {
             buffer_handle,
@@ -1736,9 +1812,13 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                                 .flags(vk::SparseMemoryBindFlags::empty()),
                         );
                     }
-                    if let Err(e) =
-                        super::sparse::queue_bind_sparse_sync(device, &ld.queue_lock, bind_queue, buffer, &sparse_binds)
-                    {
+                    if let Err(e) = super::sparse::queue_bind_sparse_sync(
+                        device,
+                        &ld.queue_lock,
+                        bind_queue,
+                        buffer,
+                        &sparse_binds,
+                    ) {
                         tracing::warn!(?e, "sparse unbind on replaced buffer failed");
                     }
                 }
@@ -1816,9 +1896,13 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
                             .flags(vk::SparseMemoryBindFlags::empty()),
                     );
                 }
-                if let Err(e) =
-                    super::sparse::queue_bind_sparse_sync(device, &ld.queue_lock, bind_queue, buffer, &sparse_binds)
-                {
+                if let Err(e) = super::sparse::queue_bind_sparse_sync(
+                    device,
+                    &ld.queue_lock,
+                    bind_queue,
+                    buffer,
+                    &sparse_binds,
+                ) {
                     tracing::warn!(?e, "sparse unbind on buffer destroy failed");
                 }
             }
@@ -1842,14 +1926,19 @@ impl LogicalDevice {
         &self,
         completed_values: &HashMap<super::ContextHandle, u64>,
     ) -> Vec<PendingDeletion> {
-        self.deletion_queue.lock_unpoisoned().drain_ready(completed_values)
+        self.deletion_queue
+            .lock_unpoisoned()
+            .drain_ready(completed_values)
     }
 
     /// Drop deferred resources once every listed context requirement has retired.
     ///
     /// Locks the deletion queue and descriptor registry internally; takes `&self` so this
     /// can be called through an `Arc<LogicalDevice>` (Phase 5a).
-    pub(crate) fn process_deletion_queue_up_to(&self, completed_values: &HashMap<super::ContextHandle, u64>) {
+    pub(crate) fn process_deletion_queue_up_to(
+        &self,
+        completed_values: &HashMap<super::ContextHandle, u64>,
+    ) {
         let drained = self.drain_deletion_queue_ready(completed_values);
         if !drained.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
@@ -1870,7 +1959,8 @@ impl LogicalDevice {
         contexts: &SharedContextMap,
         device_handle: super::DeviceHandle,
     ) {
-        let completed_values = snapshot_context_completed_values(&self.device, contexts, device_handle);
+        let completed_values =
+            snapshot_context_completed_values(&self.device, contexts, device_handle);
         self.process_deletion_queue_up_to(&completed_values);
     }
 
@@ -1948,7 +2038,12 @@ macro_rules! handle_table {
 
 handle_table!(BufferTable, SharedBufferTable, BufferHandle, BufferState);
 handle_table!(ShaderTable, SharedShaderTable, ShaderHandle, ShaderState);
-handle_table!(PipelineTable, SharedPipelineTable, PipelineHandle, PipelineState);
+handle_table!(
+    PipelineTable,
+    SharedPipelineTable,
+    PipelineHandle,
+    PipelineState
+);
 handle_table!(
     ComputePipelineTable,
     SharedComputePipelineTable,
@@ -1961,9 +2056,24 @@ handle_table!(
     RenderTargetHandle,
     RenderTargetState
 );
-handle_table!(TextureTable, SharedTextureTable, TextureHandle, TextureState);
-handle_table!(SamplerTable, SharedSamplerTable, SamplerHandle, SamplerState);
-handle_table!(AccelTable, SharedAccelTable, AccelerationStructureHandle, AccelState);
+handle_table!(
+    TextureTable,
+    SharedTextureTable,
+    TextureHandle,
+    TextureState
+);
+handle_table!(
+    SamplerTable,
+    SharedSamplerTable,
+    SamplerHandle,
+    SamplerState
+);
+handle_table!(
+    AccelTable,
+    SharedAccelTable,
+    AccelerationStructureHandle,
+    AccelState
+);
 handle_table!(
     RayTracingPipelineTable,
     SharedRayTracingPipelineTable,

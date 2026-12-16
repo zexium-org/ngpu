@@ -7,7 +7,10 @@ mod common;
 
 use anyhow::{Result, anyhow};
 use common::Gpu;
-use ngpu::api::{AccelBuild, BindlessId, Buffer, BufferInitDesc, ComputePipelineDesc, Device, Maintain, ShaderDesc};
+use ngpu::api::{
+    AccelBuild, BindlessId, Buffer, BufferInitDesc, ComputePipelineDesc, Device, Maintain,
+    ShaderDesc,
+};
 use ngpu::types::{BufferFlags, ResourceAccess};
 use ngpu::{AccelInstance, AccelerationStructure, BufferKind, RayTracingPipelineDesc};
 
@@ -75,7 +78,9 @@ struct Scene {
 
 impl Scene {
     fn tlas_binding(&self) -> Result<BindlessId> {
-        self.tlas.bindless_id().ok_or_else(|| anyhow!("TLAS has no binding"))
+        self.tlas
+            .bindless_id()
+            .ok_or_else(|| anyhow!("TLAS has no binding"))
     }
 }
 
@@ -134,7 +139,8 @@ fn hit_binding(hits: &Buffer) -> Result<BindlessId> {
 
 fn read_hits(gpu: &Gpu, hits: &Buffer) -> Result<Vec<u32>> {
     let mut words = vec![u32::MAX; RAY_COUNT as usize];
-    gpu.queue.read_buffer(hits, 0, bytemuck::cast_slice_mut(&mut words))?;
+    gpu.queue
+        .read_buffer(hits, 0, bytemuck::cast_slice_mut(&mut words))?;
     Ok(words)
 }
 
@@ -225,11 +231,13 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
         source: RAY_TRACING_PIPELINE_SOURCE,
         gpu_types: &[],
     })?;
-    let pipeline = gpu.device.create_ray_tracing_pipeline(&RayTracingPipelineDesc {
-        raygen: &shader,
-        miss: &shader,
-        closest_hit: &shader,
-    })?;
+    let pipeline = gpu
+        .device
+        .create_ray_tracing_pipeline(&RayTracingPipelineDesc {
+            raygen: &shader,
+            miss: &shader,
+            closest_hit: &shader,
+        })?;
     let hits = hit_buffer(&gpu.device)?;
 
     let mut encoder = gpu.device.create_command_encoder(Some("trace_rays"));

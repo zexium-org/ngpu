@@ -48,7 +48,8 @@
 //! touched in that path.
 
 use super::types::{
-    self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState, TextureState,
+    self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState,
+    TextureState,
 };
 use super::utils::{depth_aspect_mask, depth_format_to_vk, find_memory_type, with_image_sharing};
 use super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle, TextureHandle};
@@ -57,8 +58,8 @@ use crate::error::SurfaceError;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{
-    DepthFormat, PresentMode, SurfaceAlphaMode, SurfaceCapabilities, SurfaceConfig, SurfaceFormatPreference,
-    TextureFormat,
+    DepthFormat, PresentMode, SurfaceAlphaMode, SurfaceCapabilities, SurfaceConfig,
+    SurfaceFormatPreference, TextureFormat,
 };
 use anyhow::{Context, Result};
 use ash::{Entry, Instance, khr, vk};
@@ -124,7 +125,9 @@ pub(super) fn create_platform_surface(
                 unsafe { wayland_surface.create_wayland_surface(&create_info, None) }
                     .context("Failed to create Wayland surface")
             }
-            _ => anyhow::bail!("Expected Wayland window/display handles on Linux (X11 not supported)"),
+            _ => anyhow::bail!(
+                "Expected Wayland window/display handles on Linux (X11 not supported)"
+            ),
         }
     }
 
@@ -132,7 +135,8 @@ pub(super) fn create_platform_surface(
     {
         match window_handle.as_raw() {
             RawWindowHandle::AndroidNdk(h) => {
-                let create_info = vk::AndroidSurfaceCreateInfoKHR::default().window(h.a_native_window.as_ptr().cast());
+                let create_info = vk::AndroidSurfaceCreateInfoKHR::default()
+                    .window(h.a_native_window.as_ptr().cast());
                 let android_surface = khr::android_surface::Instance::new(entry, instance);
                 unsafe { android_surface.create_android_surface(&create_info, None) }
                     .context("Failed to create Android surface")
@@ -144,7 +148,9 @@ pub(super) fn create_platform_surface(
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
     {
         let _ = (entry, instance);
-        anyhow::bail!("Surface creation not supported on this platform - use Metal backend on macOS")
+        anyhow::bail!(
+            "Surface creation not supported on this platform - use Metal backend on macOS"
+        )
     }
 }
 
@@ -180,8 +186,10 @@ impl RecreatedSwapchain {
         surface_state.swapchain_images = self.images;
         surface_state.swapchain_image_views = self.image_views;
         surface_state.swapchain_prep_command_buffers = self.command_buffers.prep;
-        surface_state.swapchain_compute_present_command_buffers = self.command_buffers.compute_present;
-        surface_state.swapchain_render_present_command_buffers = self.command_buffers.render_present;
+        surface_state.swapchain_compute_present_command_buffers =
+            self.command_buffers.compute_present;
+        surface_state.swapchain_render_present_command_buffers =
+            self.command_buffers.render_present;
         surface_state.swapchain_texture_handles = self.texture_handles;
         surface_state.width = self.extent.width;
         surface_state.height = self.extent.height;
@@ -198,7 +206,10 @@ impl RecreatedSwapchain {
 }
 
 /// Whether `candidate` belongs to the format class `preference` names.
-fn matches_preference(candidate: vk::SurfaceFormatKHR, preference: SurfaceFormatPreference) -> bool {
+fn matches_preference(
+    candidate: vk::SurfaceFormatKHR,
+    preference: SurfaceFormatPreference,
+) -> bool {
     let srgb_encoded = candidate.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR;
     match preference {
         SurfaceFormatPreference::Auto => matches!(
@@ -216,7 +227,11 @@ fn matches_preference(candidate: vk::SurfaceFormatKHR, preference: SurfaceFormat
                 )
         }
         SurfaceFormatPreference::Srgb => {
-            srgb_encoded && matches!(candidate.format, vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB)
+            srgb_encoded
+                && matches!(
+                    candidate.format,
+                    vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
+                )
         }
         SurfaceFormatPreference::Hdr => {
             candidate.format == vk::Format::R16G16B16A16_SFLOAT
@@ -317,7 +332,9 @@ fn swapchain_create_info(
         .image_extent(extent)
         .image_array_layers(1)
         .image_usage(
-            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_DST,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT
+                | vk::ImageUsageFlags::STORAGE
+                | vk::ImageUsageFlags::TRANSFER_DST,
         )
         .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
         .pre_transform(capabilities.current_transform)
@@ -353,16 +370,28 @@ fn create_swapchain_image_views(
 
 fn create_frame_sync_slot(logical_device: &LogicalDevice) -> Result<FrameSync> {
     let semaphore_info = vk::SemaphoreCreateInfo::default();
-    let image_available_semaphore = unsafe { logical_device.device.create_semaphore(&semaphore_info, None) }
-        .context("Failed to create image available semaphore")?;
-    let render_finished_semaphore = unsafe { logical_device.device.create_semaphore(&semaphore_info, None) }
-        .context("Failed to create render finished semaphore")?;
-    let work_done_semaphore = unsafe { logical_device.device.create_semaphore(&semaphore_info, None) }
-        .context("Failed to create work-done semaphore")?;
+    let image_available_semaphore = unsafe {
+        logical_device
+            .device
+            .create_semaphore(&semaphore_info, None)
+    }
+    .context("Failed to create image available semaphore")?;
+    let render_finished_semaphore = unsafe {
+        logical_device
+            .device
+            .create_semaphore(&semaphore_info, None)
+    }
+    .context("Failed to create render finished semaphore")?;
+    let work_done_semaphore = unsafe {
+        logical_device
+            .device
+            .create_semaphore(&semaphore_info, None)
+    }
+    .context("Failed to create work-done semaphore")?;
 
     let fence_info = vk::FenceCreateInfo::default();
-    let in_flight_fence =
-        unsafe { logical_device.device.create_fence(&fence_info, None) }.context("Failed to create in-flight fence")?;
+    let in_flight_fence = unsafe { logical_device.device.create_fence(&fence_info, None) }
+        .context("Failed to create in-flight fence")?;
 
     let command_buffers = logical_device
         .allocate_device_cmd_buffers(2)
@@ -448,7 +477,11 @@ fn create_depth_attachment(
     let view = unsafe { logical_device.device.create_image_view(&view_info, None) }
         .context("Failed to create surface depth view")?;
 
-    Ok(DepthAttachment { image, memory, view })
+    Ok(DepthAttachment {
+        image,
+        memory,
+        view,
+    })
 }
 
 fn alloc_present_command_buffers(
@@ -504,29 +537,43 @@ pub(super) fn create(
     config: &SurfaceConfig,
 ) -> Result<SurfaceHandle> {
     let depth_format = config.depth_format;
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let physical_device = logical_device.physical_device;
 
     let surface = create_platform_surface(entry, instance, window, display)?;
 
     let surface_loader = khr::surface::Instance::new(entry, instance);
-    let capabilities = unsafe { surface_loader.get_physical_device_surface_capabilities(physical_device, surface) }
-        .context("Failed to get surface capabilities")?;
-    let formats = unsafe { surface_loader.get_physical_device_surface_formats(physical_device, surface) }
-        .context("Failed to get surface formats")?;
+    let capabilities = unsafe {
+        surface_loader.get_physical_device_surface_capabilities(physical_device, surface)
+    }
+    .context("Failed to get surface capabilities")?;
+    let formats =
+        unsafe { surface_loader.get_physical_device_surface_formats(physical_device, surface) }
+            .context("Failed to get surface formats")?;
 
     let format = select_surface_format(&formats, config.format_preference)?;
-    let composite_alpha = select_composite_alpha(capabilities.supported_composite_alpha, config.alpha_mode)?;
+    let composite_alpha =
+        select_composite_alpha(capabilities.supported_composite_alpha, config.alpha_mode)?;
     let present_mode = vk::PresentModeKHR::FIFO;
     let extent = initial_swapchain_extent(&capabilities);
-    let swapchain_info = swapchain_create_info(surface, &capabilities, format, extent, present_mode, composite_alpha);
+    let swapchain_info = swapchain_create_info(
+        surface,
+        &capabilities,
+        format,
+        extent,
+        present_mode,
+        composite_alpha,
+    );
 
     let swapchain_loader = khr::swapchain::Device::new(instance, &logical_device.device);
-    let swapchain =
-        unsafe { swapchain_loader.create_swapchain(&swapchain_info, None) }.context("Failed to create swapchain")?;
-    let swapchain_images =
-        unsafe { swapchain_loader.get_swapchain_images(swapchain) }.context("Failed to get swapchain images")?;
-    let swapchain_image_views = create_swapchain_image_views(&logical_device.device, &swapchain_images, format.format)?;
+    let swapchain = unsafe { swapchain_loader.create_swapchain(&swapchain_info, None) }
+        .context("Failed to create swapchain")?;
+    let swapchain_images = unsafe { swapchain_loader.get_swapchain_images(swapchain) }
+        .context("Failed to get swapchain images")?;
+    let swapchain_image_views =
+        create_swapchain_image_views(&logical_device.device, &swapchain_images, format.format)?;
 
     let frame_sync = create_frame_sync(logical_device)?;
     let depth = depth_format
@@ -621,7 +668,9 @@ fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: Surf
     for frame in &surface_state.frame_sync {
         if frame.fence_pending {
             unsafe {
-                let _ = ld.device.wait_for_fences(&[frame.in_flight_fence], true, u64::MAX);
+                let _ = ld
+                    .device
+                    .wait_for_fences(&[frame.in_flight_fence], true, u64::MAX);
             }
         }
     }
@@ -636,7 +685,12 @@ fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: Surf
         .frame_sync
         .iter()
         .filter_map(|f| f.frame_timeline_value)
-        .chain(surface_state.frame_sync.iter().map(|f| f.last_compute_timeline_value))
+        .chain(
+            surface_state
+                .frame_sync
+                .iter()
+                .map(|f| f.last_compute_timeline_value),
+        )
         .max()
         .unwrap_or(0);
 
@@ -679,7 +733,9 @@ pub(super) fn destroy_with_logical_device(
     gpu_already_idle: bool,
 ) {
     if !gpu_already_idle {
-        tracing::warn!("destroy_with_logical_device called without gpu_already_idle during live teardown");
+        tracing::warn!(
+            "destroy_with_logical_device called without gpu_already_idle during live teardown"
+        );
     }
     destroy_impl(
         entry,
@@ -720,7 +776,11 @@ fn destroy_impl(
         .flatten()
         .map(|slot| {
             if let Some(logical_device) = device_ref.get_ld(device_handle) {
-                unregister_swapchain_texture_with_device(logical_device, textures, slot.texture_handle);
+                unregister_swapchain_texture_with_device(
+                    logical_device,
+                    textures,
+                    slot.texture_handle,
+                );
             }
             (slot.image, slot.memory)
         })
@@ -744,15 +804,22 @@ fn destroy_impl(
             }
 
             for frame in surface_state.frame_sync {
-                logical_device.free_device_cmd_buffers_now(&[frame.command_buffer, frame.copy_command_buffer]);
+                logical_device.free_device_cmd_buffers_now(&[
+                    frame.command_buffer,
+                    frame.copy_command_buffer,
+                ]);
                 logical_device
                     .device
                     .destroy_semaphore(frame.image_available_semaphore, None);
-                logical_device.device.destroy_semaphore(frame.work_done_semaphore, None);
+                logical_device
+                    .device
+                    .destroy_semaphore(frame.work_done_semaphore, None);
                 logical_device
                     .device
                     .destroy_semaphore(frame.render_finished_semaphore, None);
-                logical_device.device.destroy_fence(frame.in_flight_fence, None);
+                logical_device
+                    .device
+                    .destroy_fence(frame.in_flight_fence, None);
             }
 
             for view in surface_state.swapchain_image_views {
@@ -791,9 +858,15 @@ struct AcquireFrame {
     image_available_semaphore: vk::Semaphore,
 }
 
-fn read_acquire_frame(state: &super::types::VulkanState, surface_handle: SurfaceHandle) -> Result<AcquireFrame> {
+fn read_acquire_frame(
+    state: &super::types::VulkanState,
+    surface_handle: SurfaceHandle,
+) -> Result<AcquireFrame> {
     let _fz = crate::tracy_zone!("vk.surface.acquire.frame_state");
-    let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let surface_state = state
+        .surfaces
+        .get(&surface_handle)
+        .context("Invalid surface handle")?;
     let frame = surface_state.frame_sync.at(surface_state.current_frame)?;
     Ok(AcquireFrame {
         device_handle: surface_state.device_handle,
@@ -812,14 +885,20 @@ fn wait_frame_slot_timelines(
 ) -> Result<()> {
     let _wz = crate::tracy_zone!("vk.surface.wait_compute");
     let timeline_checks = state.validation.contains(crate::Validation::TIMELINE);
-    let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let surface_state = state
+        .surfaces
+        .get(&surface_handle)
+        .context("Invalid surface handle")?;
     let slot_copy = surface_state
         .frame_sync
         .at(current_frame)?
         .copy_timeline_value
         .unwrap_or(0);
     let next_slot = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
-    let next_compute = surface_state.frame_sync.at(next_slot)?.last_compute_timeline_value;
+    let next_compute = surface_state
+        .frame_sync
+        .at(next_slot)?
+        .last_compute_timeline_value;
     if slot_copy > 0 {
         super::context::wait_until_owner_seq_at_least(state, device_handle, slot_copy);
     }
@@ -837,7 +916,14 @@ fn wait_frame_slot_timelines(
              slot_copy={slot_copy} next_compute={next_compute})"
         );
     }
-    if timeline_checks && next_compute == 0 && surface_state.frame_sync.at(next_slot)?.copy_timeline_value.is_some() {
+    if timeline_checks
+        && next_compute == 0
+        && surface_state
+            .frame_sync
+            .at(next_slot)?
+            .copy_timeline_value
+            .is_some()
+    {
         tracing::warn!(
             current_frame,
             next_slot,
@@ -899,7 +985,10 @@ fn wait_frame_fence(
 }
 
 /// Releases command buffers of every context whose timeline has advanced.
-fn reap_completed_timelines(state: &super::types::VulkanState, device_handle: DeviceHandle) -> Result<()> {
+fn reap_completed_timelines(
+    state: &super::types::VulkanState,
+    device_handle: DeviceHandle,
+) -> Result<()> {
     let completed_by_ctx = super::types::snapshot_context_completed_values(
         &state
             .devices
@@ -917,13 +1006,19 @@ fn reap_completed_timelines(state: &super::types::VulkanState, device_handle: De
     Ok(())
 }
 
-fn reset_frame_slot(state: &mut super::types::VulkanState, surface_handle: SurfaceHandle) -> Result<()> {
+fn reset_frame_slot(
+    state: &mut super::types::VulkanState,
+    surface_handle: SurfaceHandle,
+) -> Result<()> {
     let _tz = crate::tracy_zone!("vk.surface.acquire.frame_slot_reset");
     let surface_state = state.surfaces.require_mut(&surface_handle)?;
     let cf = surface_state.current_frame;
     surface_state.frame_sync.at_mut(cf)?.render_pass_submitted = false;
     surface_state.frame_sync.at_mut(cf)?.frame_timeline_value = None;
-    surface_state.frame_sync.at_mut(cf)?.last_compute_timeline_value = 0;
+    surface_state
+        .frame_sync
+        .at_mut(cf)?
+        .last_compute_timeline_value = 0;
     surface_state.frame_pending_gpu_commands.clear();
     Ok(())
 }
@@ -936,9 +1031,17 @@ fn commit_acquired_image(
     frame: &AcquireFrame,
     image_index: u32,
 ) -> Result<()> {
-    state.surfaces.require_mut(&surface_handle)?.current_image_index = Some(image_index);
+    state
+        .surfaces
+        .require_mut(&surface_handle)?
+        .current_image_index = Some(image_index);
 
-    let scratch_handle = ensure_scratch_texture_slot(state, surface_handle, frame.device_handle, frame.current_frame)?;
+    let scratch_handle = ensure_scratch_texture_slot(
+        state,
+        surface_handle,
+        frame.device_handle,
+        frame.current_frame,
+    )?;
 
     let surface_state = state.surfaces.require_mut(&surface_handle)?;
     surface_state.current_texture_handle = Some(scratch_handle);
@@ -951,7 +1054,8 @@ fn commit_acquired_image(
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
 
-    state.surfaces.require_mut(&surface_handle)?.current_frame = (frame.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    state.surfaces.require_mut(&surface_handle)?.current_frame =
+        (frame.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
     Ok(())
 }
 
@@ -1039,7 +1143,10 @@ pub(super) fn capabilities(
     state: &super::types::VulkanState,
     surface_handle: SurfaceHandle,
 ) -> Result<SurfaceCapabilities> {
-    let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let surface_state = state
+        .surfaces
+        .get(&surface_handle)
+        .context("Invalid surface handle")?;
     let physical_device = state
         .devices
         .get(&surface_state.device_handle)
@@ -1049,7 +1156,8 @@ pub(super) fn capabilities(
     let (vk_formats, vk_modes, vk_capabilities) = unsafe {
         (
             loader.get_physical_device_surface_formats(physical_device, surface_state.surface),
-            loader.get_physical_device_surface_present_modes(physical_device, surface_state.surface),
+            loader
+                .get_physical_device_surface_present_modes(physical_device, surface_state.surface),
             loader.get_physical_device_surface_capabilities(physical_device, surface_state.surface),
         )
     };
@@ -1060,7 +1168,10 @@ pub(super) fn capabilities(
     );
 
     let mut formats = Vec::new();
-    for format in vk_formats.iter().filter_map(|f| super::utils::vk_to_format(f.format)) {
+    for format in vk_formats
+        .iter()
+        .filter_map(|f| super::utils::vk_to_format(f.format))
+    {
         if !formats.contains(&format) {
             formats.push(format);
         }
@@ -1107,7 +1218,9 @@ pub(super) fn frame_texture(
     surfaces: &HashMap<SurfaceHandle, SurfaceState>,
     surface_handle: SurfaceHandle,
 ) -> Option<TextureHandle> {
-    surfaces.get(&surface_handle).and_then(|s| s.current_texture_handle)
+    surfaces
+        .get(&surface_handle)
+        .and_then(|s| s.current_texture_handle)
 }
 
 pub(super) fn submit_frame(
@@ -1132,14 +1245,24 @@ pub(super) fn submit_frame(
         return super::compute::submit(state, frame.context, &pending, None);
     }
 
-    let ld = state.devices.get(&dh).context("Surface's device is invalid")?;
+    let ld = state
+        .devices
+        .get(&dh)
+        .context("Surface's device is invalid")?;
     Ok(ld.timeline_next.load(Ordering::Relaxed).saturating_sub(1))
 }
 
 /// Extent for a resized swapchain: the requested size clamped to the driver limits.
-fn clamp_swapchain_extent(capabilities: &vk::SurfaceCapabilitiesKHR, width: u32, height: u32) -> vk::Extent2D {
+fn clamp_swapchain_extent(
+    capabilities: &vk::SurfaceCapabilitiesKHR,
+    width: u32,
+    height: u32,
+) -> vk::Extent2D {
     vk::Extent2D {
-        width: width.clamp(capabilities.min_image_extent.width, capabilities.max_image_extent.width),
+        width: width.clamp(
+            capabilities.min_image_extent.width,
+            capabilities.max_image_extent.width,
+        ),
         height: height.clamp(
             capabilities.min_image_extent.height,
             capabilities.max_image_extent.height,
@@ -1158,7 +1281,9 @@ fn release_swapchain_resources(
     surface_handle: SurfaceHandle,
     device_handle: DeviceHandle,
 ) -> Result<()> {
-    let logical_device = devices.get(&device_handle).context("Surface's device is invalid")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Surface's device is invalid")?;
     let surface_state = surfaces.require_mut(&surface_handle)?;
 
     unsafe {
@@ -1215,8 +1340,19 @@ pub(super) fn resize(
     width: u32,
     height: u32,
 ) -> Result<()> {
-    let (device_handle, surface, old_swapchain, format, depth_fmt, stored_present_mode, color_space, composite_alpha) = {
-        let surface_state = surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let (
+        device_handle,
+        surface,
+        old_swapchain,
+        format,
+        depth_fmt,
+        stored_present_mode,
+        color_space,
+        composite_alpha,
+    ) = {
+        let surface_state = surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
         (
             surface_state.device_handle,
             surface_state.surface,
@@ -1229,17 +1365,25 @@ pub(super) fn resize(
         )
     };
 
-    let logical_device = devices.get(&device_handle).context("Surface's device is invalid")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Surface's device is invalid")?;
 
     let surface_loader = khr::surface::Instance::new(entry, instance);
-    let capabilities =
-        unsafe { surface_loader.get_physical_device_surface_capabilities(logical_device.physical_device, surface) }
-            .context("Failed to get surface capabilities")?;
+    let capabilities = unsafe {
+        surface_loader
+            .get_physical_device_surface_capabilities(logical_device.physical_device, surface)
+    }
+    .context("Failed to get surface capabilities")?;
 
     let extent = clamp_swapchain_extent(&capabilities, width, height);
 
-    let surface_state = surfaces.get(&surface_handle).context("Invalid surface handle")?;
-    if surface_state.width == extent.width && surface_state.height == extent.height && !surface_state.present_mode_dirty
+    let surface_state = surfaces
+        .get(&surface_handle)
+        .context("Invalid surface handle")?;
+    if surface_state.width == extent.width
+        && surface_state.height == extent.height
+        && !surface_state.present_mode_dirty
     {
         return Ok(());
     }
@@ -1247,7 +1391,10 @@ pub(super) fn resize(
     logical_device.synchronized_device_wait_idle()?;
     release_swapchain_resources(devices, textures, surfaces, surface_handle, device_handle)?;
 
-    let surface_format = vk::SurfaceFormatKHR { format, color_space };
+    let surface_format = vk::SurfaceFormatKHR {
+        format,
+        color_space,
+    };
     let swapchain_info = swapchain_create_info(
         surface,
         &capabilities,
@@ -1259,19 +1406,20 @@ pub(super) fn resize(
     .old_swapchain(old_swapchain);
 
     let swapchain_loader = khr::swapchain::Device::new(instance, &logical_device.device);
-    let new_swapchain =
-        unsafe { swapchain_loader.create_swapchain(&swapchain_info, None) }.context("Failed to recreate swapchain")?;
+    let new_swapchain = unsafe { swapchain_loader.create_swapchain(&swapchain_info, None) }
+        .context("Failed to recreate swapchain")?;
     unsafe { swapchain_loader.destroy_swapchain(old_swapchain, None) };
 
-    let images =
-        unsafe { swapchain_loader.get_swapchain_images(new_swapchain) }.context("Failed to get swapchain images")?;
+    let images = unsafe { swapchain_loader.get_swapchain_images(new_swapchain) }
+        .context("Failed to get swapchain images")?;
     let image_views = create_swapchain_image_views(&logical_device.device, &images, format)?;
     let depth = depth_fmt
         .map(|df| create_depth_attachment(instance, logical_device, df, extent))
         .transpose()
         .context("Failed to create surface depth attachment on resize")?;
     let command_buffers = alloc_present_command_buffers(logical_device, &images)?;
-    let texture_handles = register_swapchain_textures(devices, textures, device_handle, &images, format, extent)?;
+    let texture_handles =
+        register_swapchain_textures(devices, textures, device_handle, &images, format, extent)?;
 
     if let Some(surface_state) = surfaces.get_mut(&surface_handle) {
         RecreatedSwapchain {
@@ -1303,12 +1451,18 @@ pub(super) fn set_present_mode(
     mode: crate::types::PresentMode,
 ) -> Result<()> {
     let (w, h, current_vk) = {
-        let s = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+        let s = state
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
         (s.width, s.height, s.present_mode)
     };
 
     let (physical_device, vk_surface) = {
-        let surface_state = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+        let surface_state = state
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
         let pd = state
             .devices
             .get(&surface_state.device_handle)
@@ -1318,9 +1472,10 @@ pub(super) fn set_present_mode(
     };
 
     let surface_loader = khr::surface::Instance::new(&state.entry, &state.instance);
-    let present_modes =
-        unsafe { surface_loader.get_physical_device_surface_present_modes(physical_device, vk_surface) }
-            .context("Failed to get present modes")?;
+    let present_modes = unsafe {
+        surface_loader.get_physical_device_surface_present_modes(physical_device, vk_surface)
+    }
+    .context("Failed to get present modes")?;
 
     let vk_mode = pick_vk_present_mode(mode, &present_modes)?;
     if vk_mode == current_vk {
@@ -1372,12 +1527,20 @@ fn pick_vk_present_mode(
 }
 
 /// Get the current size of the surface.
-pub(super) fn size(surfaces: &HashMap<SurfaceHandle, SurfaceState>, surface_handle: SurfaceHandle) -> (u32, u32) {
-    surfaces.get(&surface_handle).map_or((0, 0), |s| (s.width, s.height))
+pub(super) fn size(
+    surfaces: &HashMap<SurfaceHandle, SurfaceState>,
+    surface_handle: SurfaceHandle,
+) -> (u32, u32) {
+    surfaces
+        .get(&surface_handle)
+        .map_or((0, 0), |s| (s.width, s.height))
 }
 
 /// Get the format of the surface.
-pub(super) fn format(surfaces: &HashMap<SurfaceHandle, SurfaceState>, surface_handle: SurfaceHandle) -> TextureFormat {
+pub(super) fn format(
+    surfaces: &HashMap<SurfaceHandle, SurfaceState>,
+    surface_handle: SurfaceHandle,
+) -> TextureFormat {
     surfaces
         .get(&surface_handle)
         .and_then(|s| super::utils::vk_to_format(s.format))
@@ -1420,7 +1583,10 @@ fn release_scratch_slot(
         return Ok(());
     };
     unregister_surface_texture(&state.devices, &state.textures, old.texture_handle);
-    let ld = state.devices.get(&device_handle).context("Runtime invalid")?;
+    let ld = state
+        .devices
+        .get(&device_handle)
+        .context("Runtime invalid")?;
     unsafe {
         ld.device.destroy_image(old.image, None);
         ld.device.free_memory(old.memory, None);
@@ -1450,13 +1616,17 @@ fn create_scratch_image(
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST)
+            .usage(
+                vk::ImageUsageFlags::STORAGE
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST,
+            )
             .initial_layout(vk::ImageLayout::UNDEFINED),
         qf.as_ref(),
     );
 
-    let image =
-        unsafe { ld.device.create_image(&image_info, None) }.context("Failed to create scratch texture image")?;
+    let image = unsafe { ld.device.create_image(&image_info, None) }
+        .context("Failed to create scratch texture image")?;
 
     let mem_reqs = unsafe { ld.device.get_image_memory_requirements(image) };
     let mem_type = find_memory_type(
@@ -1470,10 +1640,11 @@ fn create_scratch_image(
     let alloc_info = vk::MemoryAllocateInfo::default()
         .allocation_size(mem_reqs.size)
         .memory_type_index(mem_type);
-    let memory =
-        unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("Failed to allocate scratch texture memory")?;
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+        .context("Failed to allocate scratch texture memory")?;
 
-    unsafe { ld.device.bind_image_memory(image, memory, 0) }.context("Failed to bind scratch texture memory")?;
+    unsafe { ld.device.bind_image_memory(image, memory, 0) }
+        .context("Failed to bind scratch texture memory")?;
 
     Ok((image, memory))
 }
@@ -1482,7 +1653,8 @@ fn create_scratch_image(
 fn transition_scratch_image_to_general(ld: &LogicalDevice, image: vk::Image) -> Result<()> {
     let cb = ld.acquire_device_cmd_buffer()?;
     unsafe {
-        let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        let begin = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         ld.device
             .begin_command_buffer(cb, &begin)
             .context("begin scratch init CB")?;
@@ -1502,13 +1674,17 @@ fn transition_scratch_image_to_general(ld: &LogicalDevice, image: vk::Image) -> 
                 base_array_layer: 0,
                 layer_count: 1,
             });
-        let dep = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+        let dep =
+            vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
         ld.device.cmd_pipeline_barrier2(cb, &dep);
 
-        ld.device.end_command_buffer(cb).context("end scratch init CB")?;
+        ld.device
+            .end_command_buffer(cb)
+            .context("end scratch init CB")?;
 
         let cb_info = vk::CommandBufferSubmitInfo::default().command_buffer(cb);
-        let submit = vk::SubmitInfo2::default().command_buffer_infos(std::slice::from_ref(&cb_info));
+        let submit =
+            vk::SubmitInfo2::default().command_buffer_infos(std::slice::from_ref(&cb_info));
         ld.synchronized_queue_submit2(std::slice::from_ref(&submit), vk::Fence::null())
             .context("Failed to submit scratch texture init")?;
         ld.synchronized_queue_wait_idle()
@@ -1535,14 +1711,18 @@ fn ensure_scratch_texture_slot(
         (s.width, s.height, s.format)
     };
 
-    if let Some(handle) = reusable_scratch_handle(state, surface_handle, frame_slot, width, height) {
+    if let Some(handle) = reusable_scratch_handle(state, surface_handle, frame_slot, width, height)
+    {
         return Ok(handle);
     }
 
     release_scratch_slot(state, surface_handle, device_handle, frame_slot)?;
 
     let (image, memory) = {
-        let ld = state.devices.get(&device_handle).context("Runtime invalid")?;
+        let ld = state
+            .devices
+            .get(&device_handle)
+            .context("Runtime invalid")?;
         let (image, memory) = create_scratch_image(&state.instance, ld, format, width, height)?;
         transition_scratch_image_to_general(ld, image)?;
         (image, memory)
@@ -1597,7 +1777,9 @@ fn register_surface_texture(
 ) -> Result<TextureHandle> {
     let handle = textures.write_unpoisoned().alloc_handle();
 
-    let logical_device = devices.get(&device_handle).context("Runtime no longer valid")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Runtime no longer valid")?;
 
     let views = super::texture::create_texture_views(
         &logical_device.device,
@@ -1706,7 +1888,10 @@ fn unregister_swapchain_texture(
     let value = textures.write_unpoisoned().entries.remove(&tex_handle);
     if let Some(tex_state) = value {
         if let Some(device) = devices.get(&tex_state.device_handle) {
-            device.descriptors.lock_unpoisoned().reclaim_texture_slots(tex_handle);
+            device
+                .descriptors
+                .lock_unpoisoned()
+                .reclaim_texture_slots(tex_handle);
             unsafe {
                 tex_state.views.destroy_all(&device.device);
             }
@@ -1825,10 +2010,12 @@ fn alloc_and_record_present_cbs(
                 base_array_layer: 0,
                 layer_count: 1,
             });
-        let dep_info = vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+        let dep_info =
+            vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
         unsafe { logical_device.device.cmd_pipeline_barrier2(cb, &dep_info) };
 
-        unsafe { logical_device.device.end_command_buffer(cb) }.context("Failed to end barrier command buffer")?;
+        unsafe { logical_device.device.end_command_buffer(cb) }
+            .context("Failed to end barrier command buffer")?;
     }
 
     Ok(cbs)

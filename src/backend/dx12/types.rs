@@ -11,8 +11,9 @@
 //! - Shaders access resources by indexing into the descriptor heaps
 
 use super::super::{
-    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle, PipelineHandle,
-    RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
+    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle,
+    PipelineHandle, RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle,
+    SurfaceHandle, TextureHandle,
 };
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::SmallContextMap;
@@ -217,7 +218,9 @@ impl ResourceRegistry {
     /// same pool. Sampler has its own heap.
     pub fn available_slots(&self, category: crate::types::ResourceCategory) -> u32 {
         match category {
-            crate::types::ResourceCategory::Sampler => MAX_BINDLESS_SAMPLERS.saturating_sub(self.sampler.live_count()),
+            crate::types::ResourceCategory::Sampler => {
+                MAX_BINDLESS_SAMPLERS.saturating_sub(self.sampler.live_count())
+            }
             _ => MAX_BINDLESS_CBV_SRV_UAV.saturating_sub(self.cbv_srv_uav.live_count()),
         }
     }
@@ -283,7 +286,11 @@ mod registry_tests {
             2,
             "counter should only have advanced twice (one UAV + one SRV slot ever minted)"
         );
-        assert_eq!(reg.cbv_srv_uav.free_count(), 2, "both slots must be in the free list");
+        assert_eq!(
+            reg.cbv_srv_uav.free_count(),
+            2,
+            "both slots must be in the free list"
+        );
     }
 
     /// Textures with both SRV and UAV views (storage textures) must recycle both slots.
@@ -318,10 +325,16 @@ mod registry_tests {
     fn live_resources_get_distinct_slots() {
         let mut reg = ResourceRegistry::new();
         const N: u64 = 64;
-        let mut slots: Vec<u32> = (0..N).map(|i| reg.register_buffer_uav(i as BufferHandle)).collect();
+        let mut slots: Vec<u32> = (0..N)
+            .map(|i| reg.register_buffer_uav(i as BufferHandle))
+            .collect();
         slots.sort_unstable();
         slots.dedup();
-        assert_eq!(slots.len(), N as usize, "duplicate slots assigned to live resources");
+        assert_eq!(
+            slots.len(),
+            N as usize,
+            "duplicate slots assigned to live resources"
+        );
     }
 
     /// Slots freed by destroyed resources must be reused before the counter advances,
@@ -364,33 +377,42 @@ mod registry_tests {
             requirements: vec![(CTX_A, SEQ)],
         }];
 
-        assert_eq!(reg.cbv_srv_uav.free_count(), 0, "slot must not be freed yet");
+        assert_eq!(
+            reg.cbv_srv_uav.free_count(),
+            0,
+            "slot must not be freed yet"
+        );
 
         let mut retired = HashMap::from([(CTX_A, 4u64)]);
-        let drain_pending = |retired: &HashMap<ContextHandle, u64>,
-                             reg: &mut ResourceRegistry,
-                             pending: &mut Vec<PendingSlotReclamation>| {
-            let mut i = 0;
-            while i < pending.len() {
-                let ready = pending[i]
-                    .requirements
-                    .iter()
-                    .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
-                if ready {
-                    let entry = pending.swap_remove(i);
-                    reg.free_deferred_slot(entry.slot);
-                } else {
-                    i += 1;
+        let drain_pending =
+            |retired: &HashMap<ContextHandle, u64>,
+             reg: &mut ResourceRegistry,
+             pending: &mut Vec<PendingSlotReclamation>| {
+                let mut i = 0;
+                while i < pending.len() {
+                    let ready = pending[i]
+                        .requirements
+                        .iter()
+                        .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
+                    if ready {
+                        let entry = pending.swap_remove(i);
+                        reg.free_deferred_slot(entry.slot);
+                    } else {
+                        i += 1;
+                    }
                 }
-            }
-        };
+            };
 
         drain_pending(&retired, &mut reg, &mut pending);
         assert_eq!(reg.cbv_srv_uav.free_count(), 0, "still in flight at seq 4");
 
         retired.insert(CTX_A, SEQ);
         drain_pending(&retired, &mut reg, &mut pending);
-        assert_eq!(reg.cbv_srv_uav.free_count(), 1, "slot freed after context retires");
+        assert_eq!(
+            reg.cbv_srv_uav.free_count(),
+            1,
+            "slot freed after context retires"
+        );
     }
 
     /// Slot used by two contexts waits for both to retire.
@@ -411,23 +433,24 @@ mod registry_tests {
 
         let mut retired = HashMap::from([(CTX_A, 0u64), (CTX_B, 0u64)]);
 
-        let drain_pending = |retired: &HashMap<ContextHandle, u64>,
-                             reg: &mut ResourceRegistry,
-                             pending: &mut Vec<PendingSlotReclamation>| {
-            let mut i = 0;
-            while i < pending.len() {
-                let ready = pending[i]
-                    .requirements
-                    .iter()
-                    .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
-                if ready {
-                    let entry = pending.swap_remove(i);
-                    reg.free_deferred_slot(entry.slot);
-                } else {
-                    i += 1;
+        let drain_pending =
+            |retired: &HashMap<ContextHandle, u64>,
+             reg: &mut ResourceRegistry,
+             pending: &mut Vec<PendingSlotReclamation>| {
+                let mut i = 0;
+                while i < pending.len() {
+                    let ready = pending[i]
+                        .requirements
+                        .iter()
+                        .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
+                    if ready {
+                        let entry = pending.swap_remove(i);
+                        reg.free_deferred_slot(entry.slot);
+                    } else {
+                        i += 1;
+                    }
                 }
-            }
-        };
+            };
 
         drain_pending(&retired, &mut reg, &mut pending);
         assert_eq!(reg.cbv_srv_uav.free_count(), 0);
@@ -592,7 +615,8 @@ pub(crate) struct PendingBufferGpuRelease {
 /// Per-context fence + last-submitted seq shared with [`Dx12SubmissionContext`].
 pub(crate) type ContextFenceEntry = (DeviceHandle, Direct3D12::ID3D12Fence, Arc<AtomicU64>);
 
-pub(crate) type SharedContextFences = Arc<std::sync::RwLock<HashMap<super::ContextHandle, ContextFenceEntry>>>;
+pub(crate) type SharedContextFences =
+    Arc<std::sync::RwLock<HashMap<super::ContextHandle, ContextFenceEntry>>>;
 
 fn slot_requirements_met(
     requirements: &[(super::ContextHandle, u64)],
@@ -667,7 +691,11 @@ impl DeviceDeletionQueue {
         }
     }
 
-    pub fn queue(&mut self, requirements: Vec<(super::ContextHandle, u64)>, resource: PendingDeletion) {
+    pub fn queue(
+        &mut self,
+        requirements: Vec<(super::ContextHandle, u64)>,
+        resource: PendingDeletion,
+    ) {
         self.inner.push(requirements, resource);
     }
 
@@ -682,7 +710,9 @@ impl DeviceDeletionQueue {
             .drain_where_with_keys(|reqs| device_deletion_requirements_met(reqs, context_fences))
     }
 
-    pub(crate) fn drain_everything(&mut self) -> Vec<(Vec<(super::ContextHandle, u64)>, PendingDeletion)> {
+    pub(crate) fn drain_everything(
+        &mut self,
+    ) -> Vec<(Vec<(super::ContextHandle, u64)>, PendingDeletion)> {
         self.inner.drain_where_with_keys(|_| true)
     }
 
@@ -725,7 +755,10 @@ impl DescriptorRegistry {
         slots: impl IntoIterator<Item = DeferredSlot>,
     ) {
         for slot in slots {
-            self.slot_last_seen.entry(slot).or_default().mark_max(ctx, seq);
+            self.slot_last_seen
+                .entry(slot)
+                .or_default()
+                .mark_max(ctx, seq);
         }
     }
 
@@ -801,11 +834,16 @@ impl DescriptorRegistry {
     /// Takes the per-state `context_fences` index (not the full context map) so this
     /// method can be called while holding the descriptors lock without risking a lock-ordering
     /// deadlock with per-context `Mutex<Dx12SubmissionContext>`.
-    pub(crate) fn drain_ready_slot_reclamations(&mut self, context_fences: &HashMap<ContextHandle, ContextFenceEntry>) {
+    pub(crate) fn drain_ready_slot_reclamations(
+        &mut self,
+        context_fences: &HashMap<ContextHandle, ContextFenceEntry>,
+    ) {
         let mut i = 0;
         while i < self.pending_slot_reclamations.len() {
-            let gpu_ready =
-                device_deletion_requirements_met(&self.pending_slot_reclamations[i].requirements, context_fences);
+            let gpu_ready = device_deletion_requirements_met(
+                &self.pending_slot_reclamations[i].requirements,
+                context_fences,
+            );
             if gpu_ready {
                 let entry = self.pending_slot_reclamations.swap_remove(i);
                 self.resource_registry.free_deferred_slot(entry.slot);
@@ -863,7 +901,10 @@ impl DescriptorRegistry {
         for &slot in slots {
             if let Some(map) = self.slot_last_seen.get(&DeferredSlot::CbvSrvUav(slot)) {
                 for (ctx, seq) in map.iter() {
-                    merged.entry(ctx).and_modify(|v| *v = (*v).max(seq)).or_insert(seq);
+                    merged
+                        .entry(ctx)
+                        .and_modify(|v| *v = (*v).max(seq))
+                        .or_insert(seq);
                 }
             }
         }
@@ -998,7 +1039,8 @@ pub(crate) type SharedSubmissionContext = Arc<Mutex<Dx12SubmissionContext>>;
 
 /// Live contexts keyed by handle — `Arc<RwLock<>>` so submit sessions can scan
 /// contexts without the global backend mutex.
-pub(crate) type SharedContextMap = Arc<std::sync::RwLock<HashMap<super::ContextHandle, SharedSubmissionContext>>>;
+pub(crate) type SharedContextMap =
+    Arc<std::sync::RwLock<HashMap<super::ContextHandle, SharedSubmissionContext>>>;
 
 /// Per-context frame-table GPU state — cloned into submit sessions at context creation.
 pub(crate) type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTable>;
@@ -1058,7 +1100,10 @@ impl LogicalDevice {
         }
     }
 
-    pub(crate) fn flush_deletion_queue(&self, context_fences: &HashMap<super::ContextHandle, ContextFenceEntry>) {
+    pub(crate) fn flush_deletion_queue(
+        &self,
+        context_fences: &HashMap<super::ContextHandle, ContextFenceEntry>,
+    ) {
         let batch = self.deletion_queue.lock_unpoisoned().drain_everything();
         if !batch.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
@@ -1086,12 +1131,18 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
     if let Some(tiles) = reserved_tiles {
         {
             let mut pool = ld.tile_heap_pool.lock_unpoisoned();
-            super::tiles::teardown_reserved_mappings(&ld.command_queue, &mut pool, &resource, &tiles);
+            super::tiles::teardown_reserved_mappings(
+                &ld.command_queue,
+                &mut pool,
+                &resource,
+                &tiles,
+            );
         }
         let fv = ld.timeline_next.fetch_add(1, Ordering::Relaxed);
         let signaled = super::utils::with_queue_lock(ld, || {
-            unsafe { ld.command_queue.Signal(&ld.fence, fv) }
-                .map_err(|e| anyhow::anyhow!("Failed to signal device fence for reserved buffer deletion: {e:?}"))
+            unsafe { ld.command_queue.Signal(&ld.fence, fv) }.map_err(|e| {
+                anyhow::anyhow!("Failed to signal device fence for reserved buffer deletion: {e:?}")
+            })
         });
         if signaled.is_ok() {
             let _ = super::utils::wait_for_fence_on_device(&ld.fence, fv, Some(ld));
@@ -1131,7 +1182,9 @@ pub(crate) fn destroy_pending_deletion(
                 coherent_readback,
                 reserved_tiles,
             };
-            ld.pending_buffer_gpu_releases.lock_unpoisoned().push(release);
+            ld.pending_buffer_gpu_releases
+                .lock_unpoisoned()
+                .push(release);
         }
         PendingDeletion::BufferView { buffer_handle } => {
             registry.reclaim_buffer_slots(buffer_handle);
@@ -1155,12 +1208,18 @@ pub(crate) fn destroy_pending_deletion(
             let _ = queue_requirements;
             {
                 let mut pool = ld.tile_heap_pool.lock_unpoisoned();
-                super::tiles::teardown_reserved_mappings(&ld.command_queue, &mut pool, &resource, &tiles);
+                super::tiles::teardown_reserved_mappings(
+                    &ld.command_queue,
+                    &mut pool,
+                    &resource,
+                    &tiles,
+                );
             }
             let fv = ld.timeline_next.fetch_add(1, Ordering::Relaxed);
             let signaled = super::utils::with_queue_lock(ld, || {
-                unsafe { ld.command_queue.Signal(&ld.fence, fv) }
-                    .map_err(|e| anyhow::anyhow!("Failed to signal device fence for buffer deletion: {e:?}"))
+                unsafe { ld.command_queue.Signal(&ld.fence, fv) }.map_err(|e| {
+                    anyhow::anyhow!("Failed to signal device fence for buffer deletion: {e:?}")
+                })
             });
             if signaled.is_ok() {
                 let _ = super::utils::wait_for_fence(&ld.fence, fv);
@@ -1502,7 +1561,12 @@ macro_rules! handle_table {
 
 handle_table!(BufferTable, SharedBufferTable, BufferHandle, BufferState);
 handle_table!(ShaderTable, SharedShaderTable, ShaderHandle, ShaderState);
-handle_table!(PipelineTable, SharedPipelineTable, PipelineHandle, PipelineState);
+handle_table!(
+    PipelineTable,
+    SharedPipelineTable,
+    PipelineHandle,
+    PipelineState
+);
 handle_table!(
     ComputePipelineTable,
     SharedComputePipelineTable,
@@ -1515,9 +1579,24 @@ handle_table!(
     RenderTargetHandle,
     RenderTargetState
 );
-handle_table!(TextureTable, SharedTextureTable, TextureHandle, TextureState);
-handle_table!(SamplerTable, SharedSamplerTable, SamplerHandle, SamplerState);
-handle_table!(AccelTable, SharedAccelTable, AccelerationStructureHandle, AccelState);
+handle_table!(
+    TextureTable,
+    SharedTextureTable,
+    TextureHandle,
+    TextureState
+);
+handle_table!(
+    SamplerTable,
+    SharedSamplerTable,
+    SamplerHandle,
+    SamplerState
+);
+handle_table!(
+    AccelTable,
+    SharedAccelTable,
+    AccelerationStructureHandle,
+    AccelState
+);
 handle_table!(
     RayTracingPipelineTable,
     SharedRayTracingPipelineTable,
@@ -1548,7 +1627,8 @@ pub(super) struct Dx12State {
     ///
     /// Shared via [`Arc<RwLock<>>`] so [`ContextDeferredDeletionFlush`] clones can drain slots
     /// without the global backend mutex.
-    pub context_fences: std::sync::Arc<std::sync::RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
+    pub context_fences:
+        std::sync::Arc<std::sync::RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
     pub buffers: SharedBufferTable,
     pub shaders: SharedShaderTable,
     pub pipelines: SharedPipelineTable,

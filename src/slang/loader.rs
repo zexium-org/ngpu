@@ -10,26 +10,32 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use super::ffi::{
-    FnSlangCreateGlobalSession2, FnSpAddCodeGenTarget, FnSpAddEntryPoint, FnSpAddPreprocessorDefine, FnSpAddSearchPath,
-    FnSpAddTranslationUnit, FnSpAddTranslationUnitSourceString, FnSpCompile, FnSpCreateCompileRequest,
-    FnSpCreateSession, FnSpDestroyCompileRequest, FnSpDestroySession, FnSpFindProfile, FnSpGetContainerCode,
+    FnSlangCreateGlobalSession2, FnSpAddCodeGenTarget, FnSpAddEntryPoint,
+    FnSpAddPreprocessorDefine, FnSpAddSearchPath, FnSpAddTranslationUnit,
+    FnSpAddTranslationUnitSourceString, FnSpCompile, FnSpCreateCompileRequest, FnSpCreateSession,
+    FnSpDestroyCompileRequest, FnSpDestroySession, FnSpFindProfile, FnSpGetContainerCode,
     FnSpGetDiagnosticOutput, FnSpGetEntryPointCodeBlob, FnSpGetReflection, FnSpGetTargetCodeBlob,
-    FnSpProcessCommandLineArguments, FnSpReflectionEntryPointGetName, FnSpReflectionEntryPointGetParameterByIndex,
-    FnSpReflectionEntryPointGetParameterCount, FnSpReflectionEntryPointGetResultVarLayout,
-    FnSpReflectionEntryPointGetStage, FnSpReflectionFindTypeByName, FnSpReflectionGetEntryPointByIndex,
-    FnSpReflectionGetEntryPointCount, FnSpReflectionGetParameterByIndex, FnSpReflectionGetParameterCount,
-    FnSpReflectionGetTypeLayout, FnSpReflectionParameterGetBindingIndex, FnSpReflectionParameterGetBindingSpace,
-    FnSpReflectionParameterGetTypeLayout, FnSpReflectionTypeGetColumnCount, FnSpReflectionTypeGetElementType,
-    FnSpReflectionTypeGetFieldByIndex, FnSpReflectionTypeGetFieldCount, FnSpReflectionTypeGetKind,
-    FnSpReflectionTypeGetName, FnSpReflectionTypeGetScalarType, FnSpReflectionTypeLayoutGetAlignment,
+    FnSpProcessCommandLineArguments, FnSpReflectionEntryPointGetName,
+    FnSpReflectionEntryPointGetParameterByIndex, FnSpReflectionEntryPointGetParameterCount,
+    FnSpReflectionEntryPointGetResultVarLayout, FnSpReflectionEntryPointGetStage,
+    FnSpReflectionFindTypeByName, FnSpReflectionGetEntryPointByIndex,
+    FnSpReflectionGetEntryPointCount, FnSpReflectionGetParameterByIndex,
+    FnSpReflectionGetParameterCount, FnSpReflectionGetTypeLayout,
+    FnSpReflectionParameterGetBindingIndex, FnSpReflectionParameterGetBindingSpace,
+    FnSpReflectionParameterGetTypeLayout, FnSpReflectionTypeGetColumnCount,
+    FnSpReflectionTypeGetElementType, FnSpReflectionTypeGetFieldByIndex,
+    FnSpReflectionTypeGetFieldCount, FnSpReflectionTypeGetKind, FnSpReflectionTypeGetName,
+    FnSpReflectionTypeGetScalarType, FnSpReflectionTypeLayoutGetAlignment,
     FnSpReflectionTypeLayoutGetBindingType, FnSpReflectionTypeLayoutGetCategory,
     FnSpReflectionTypeLayoutGetElementTypeLayout, FnSpReflectionTypeLayoutGetFieldByIndex,
-    FnSpReflectionTypeLayoutGetFieldCount, FnSpReflectionTypeLayoutGetSize, FnSpReflectionTypeLayoutGetStride,
-    FnSpReflectionTypeLayoutGetType, FnSpReflectionVariableGetName, FnSpReflectionVariableGetType,
+    FnSpReflectionTypeLayoutGetFieldCount, FnSpReflectionTypeLayoutGetSize,
+    FnSpReflectionTypeLayoutGetStride, FnSpReflectionTypeLayoutGetType,
+    FnSpReflectionVariableGetName, FnSpReflectionVariableGetType,
     FnSpReflectionVariableLayoutGetOffset, FnSpReflectionVariableLayoutGetSemanticIndex,
     FnSpReflectionVariableLayoutGetSemanticName, FnSpReflectionVariableLayoutGetTypeLayout,
-    FnSpReflectionVariableLayoutGetVariable, FnSpSetOptimizationLevel, FnSpSetOutputContainerFormat,
-    FnSpSetTargetFlags, FnSpSetTargetFloatingPointMode, FnSpSetTargetProfile,
+    FnSpReflectionVariableLayoutGetVariable, FnSpSetOptimizationLevel,
+    FnSpSetOutputContainerFormat, FnSpSetTargetFlags, FnSpSetTargetFloatingPointMode,
+    FnSpSetTargetProfile,
 };
 use crate::{ngpu_event, ngpu_span};
 
@@ -332,7 +338,8 @@ impl SlangLibrary {
         let sentinel_path = cache_dir.join("version.txt");
 
         // Cache is valid only if the sentinel matches the embedded version.
-        let cache_valid = fs::read_to_string(&sentinel_path).is_ok_and(|v| v.trim() == SLANG_VERSION);
+        let cache_valid =
+            fs::read_to_string(&sentinel_path).is_ok_and(|v| v.trim() == SLANG_VERSION);
 
         if cache_valid && primary_path.exists() {
             return Some(primary_path);
@@ -358,11 +365,16 @@ impl SlangLibrary {
 
     /// Extract all embedded Slang files to the cache directory.
     fn extract_to_cache(cache_dir: &PathBuf) -> Result<()> {
-        tracing::info!("Extracting Slang {} to cache: {}", SLANG_VERSION, cache_dir.display());
+        tracing::info!(
+            "Extracting Slang {} to cache: {}",
+            SLANG_VERSION,
+            cache_dir.display()
+        );
 
         // Create cache directory
-        fs::create_dir_all(cache_dir)
-            .with_context(|| format!("Failed to create cache directory: {}", cache_dir.display()))?;
+        fs::create_dir_all(cache_dir).with_context(|| {
+            format!("Failed to create cache directory: {}", cache_dir.display())
+        })?;
 
         // Extract each file. PID-scoped temp names avoid conflicts when multiple
         // processes extract concurrently (e.g. cargo-nextest parallel workers).
@@ -371,8 +383,9 @@ impl SlangLibrary {
             let dest_path = cache_dir.join(filename);
             let temp_path = cache_dir.join(format!("{filename}.{pid}.tmp"));
 
-            fs::write(&temp_path, bytes)
-                .with_context(|| format!("Failed to write Slang library: {}", temp_path.display()))?;
+            fs::write(&temp_path, bytes).with_context(|| {
+                format!("Failed to write Slang library: {}", temp_path.display())
+            })?;
 
             // rename is atomic on POSIX; on Windows it replaces the target.
             // If another process already placed the file, that's fine.
@@ -382,7 +395,11 @@ impl SlangLibrary {
                     tracing::debug!("Extracted by another process: {filename}");
                 } else {
                     return Err(e).with_context(|| {
-                        format!("Failed to rename {} to {}", temp_path.display(), dest_path.display())
+                        format!(
+                            "Failed to rename {} to {}",
+                            temp_path.display(),
+                            dest_path.display()
+                        )
                     });
                 }
             } else {
@@ -392,7 +409,8 @@ impl SlangLibrary {
 
         // Write the sentinel last so a partial extraction never leaves a valid marker.
         let sentinel_tmp = cache_dir.join(format!("version.{pid}.txt"));
-        fs::write(&sentinel_tmp, SLANG_VERSION).context("Failed to write Slang version sentinel")?;
+        fs::write(&sentinel_tmp, SLANG_VERSION)
+            .context("Failed to write Slang version sentinel")?;
         let _ = fs::rename(&sentinel_tmp, cache_dir.join("version.txt"));
 
         ngpu_event!(

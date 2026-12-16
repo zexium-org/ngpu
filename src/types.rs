@@ -137,7 +137,12 @@ impl Color {
     /// Convert to RGBA u8 array.
     #[must_use]
     pub fn to_rgba8(&self) -> [u8; 4] {
-        [unorm8(self.r), unorm8(self.g), unorm8(self.b), unorm8(self.a)]
+        [
+            unorm8(self.r),
+            unorm8(self.g),
+            unorm8(self.b),
+            unorm8(self.a),
+        ]
     }
 }
 
@@ -301,7 +306,9 @@ pub enum BufferResizeCost {
 /// Capturing the category alongside the index lets the CPU API and the
 /// shader-side `ngpu_std` access functions be type-checked against each
 /// other — see [`ResourceHandle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 pub enum ResourceCategory {
     /// Storage-buffer slot. Used with `ngpu_scattered<T>` / `ngpu_buf_ro<T>`
     /// (both shader functions index the same pool).
@@ -757,7 +764,10 @@ impl Vertex2D {
     /// Get the vertex buffer layout for this vertex type.
     #[must_use]
     pub fn layout() -> VertexBufferLayout {
-        VertexBufferLayout::from_formats::<Self>(&[VertexFormat::Float32x2, VertexFormat::Float32x4])
+        VertexBufferLayout::from_formats::<Self>(&[
+            VertexFormat::Float32x2,
+            VertexFormat::Float32x4,
+        ])
     }
 }
 
@@ -782,7 +792,10 @@ impl Vertex2DUv {
     /// Get the vertex buffer layout for this vertex type.
     #[must_use]
     pub fn layout() -> VertexBufferLayout {
-        VertexBufferLayout::from_formats::<Self>(&[VertexFormat::Float32x2, VertexFormat::Float32x2])
+        VertexBufferLayout::from_formats::<Self>(&[
+            VertexFormat::Float32x2,
+            VertexFormat::Float32x2,
+        ])
     }
 }
 

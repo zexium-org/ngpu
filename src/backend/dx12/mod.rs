@@ -85,7 +85,9 @@ pub(crate) fn env_force_warp() -> bool {
 /// the device DIRECT queue; `DIRECT_QUEUE_*` / `COMPUTE_QUEUE_*` layouts are illegal as
 /// `LayoutBefore` on the other queue type, and remapping the enum without a matching
 /// transition fails the debug layer's layout tracker.
-pub(crate) fn storage_uav_layout(_on_direct_queue: bool) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
+pub(crate) fn storage_uav_layout(
+    _on_direct_queue: bool,
+) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
     windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS
 }
 
@@ -108,10 +110,12 @@ pub(crate) fn texture_layout_for_command_list(
 ) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
     use windows::Win32::Graphics::Direct3D12::*;
     match stored {
-        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS | D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS => {
+        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS
+        | D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS => {
             D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS
         }
-        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE | D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE => {
+        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE
+        | D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE => {
             D3D12_BARRIER_LAYOUT_SHADER_RESOURCE
         }
         _ => stored,
@@ -164,7 +168,11 @@ pub(super) fn install_debug_layer_exception_handler() {
             } else {
                 0
             };
-            if code == D3D12_DEBUG_LAYER_EXCEPTION { -1 } else { 0 }
+            if code == D3D12_DEBUG_LAYER_EXCEPTION {
+                -1
+            } else {
+                0
+            }
         }
         unsafe {
             SetUnhandledExceptionFilter(Some(d3d12_exception_filter));
@@ -175,14 +183,18 @@ pub(super) fn install_debug_layer_exception_handler() {
 /// True when the D3D12 debug layer will be enabled (debug build or NGPU_DX12_DEBUG=1).
 pub(crate) fn is_debug_mode() -> bool {
     let no_debug = std::env::var("NGPU_DX12_NO_DEBUG").is_ok_and(|v| v == "1" || v == "true");
-    !no_debug && (cfg!(debug_assertions) || std::env::var("NGPU_DX12_DEBUG").is_ok_and(|v| v == "1" || v == "true"))
+    !no_debug
+        && (cfg!(debug_assertions)
+            || std::env::var("NGPU_DX12_DEBUG").is_ok_and(|v| v == "1" || v == "true"))
 }
 
 pub(crate) fn env_enable_dred() -> bool {
-    if std::env::var("NGPU_DX12_NO_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+    if std::env::var("NGPU_DX12_NO_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
         return false;
     }
-    is_debug_mode() || std::env::var("NGPU_DX12_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    is_debug_mode()
+        || std::env::var("NGPU_DX12_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 /// Get or create a DX12 backend for one [`crate::Instance`].
@@ -190,9 +202,13 @@ pub(crate) fn env_enable_dred() -> bool {
 /// Each instance owns independent `Dx12State` (resource tables, contexts, devices) so
 /// lock-free submit sessions never share mutable backend state across concurrent clients.
 /// DXGI factory + adapter enumeration are process-wide via `process_shared::process_shared`.
-pub(crate) fn shared_backend(validation: crate::Validation) -> anyhow::Result<Arc<Mutex<Box<dyn super::GpuBackend>>>> {
+pub(crate) fn shared_backend(
+    validation: crate::Validation,
+) -> anyhow::Result<Arc<Mutex<Box<dyn super::GpuBackend>>>> {
     let backend = Dx12Backend::with_validation(validation)?;
-    Ok(Arc::new(Mutex::new(Box::new(backend) as Box<dyn super::GpuBackend>)))
+    Ok(Arc::new(Mutex::new(
+        Box::new(backend) as Box<dyn super::GpuBackend>
+    )))
 }
 
 /// DirectX 12 backend.
@@ -221,7 +237,8 @@ impl Dx12Backend {
             });
         }
 
-        let slang_compiler = crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
+        let slang_compiler =
+            crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
 
         let state = Dx12State {
             factory: shared.factory.clone(),
@@ -236,9 +253,15 @@ impl Dx12Backend {
             buffers: std::sync::Arc::new(std::sync::RwLock::new(types::BufferTable::new())),
             shaders: std::sync::Arc::new(std::sync::RwLock::new(types::ShaderTable::new())),
             pipelines: std::sync::Arc::new(std::sync::RwLock::new(types::PipelineTable::new())),
-            compute_pipelines: std::sync::Arc::new(std::sync::RwLock::new(types::ComputePipelineTable::new())),
-            rt_pipelines: std::sync::Arc::new(std::sync::RwLock::new(types::RayTracingPipelineTable::new())),
-            render_targets: std::sync::Arc::new(std::sync::RwLock::new(types::RenderTargetTable::new())),
+            compute_pipelines: std::sync::Arc::new(std::sync::RwLock::new(
+                types::ComputePipelineTable::new(),
+            )),
+            rt_pipelines: std::sync::Arc::new(std::sync::RwLock::new(
+                types::RayTracingPipelineTable::new(),
+            )),
+            render_targets: std::sync::Arc::new(std::sync::RwLock::new(
+                types::RenderTargetTable::new(),
+            )),
             surfaces: HashMap::new(),
             next_surface_handle: 1,
             textures: std::sync::Arc::new(std::sync::RwLock::new(types::TextureTable::new())),
@@ -261,8 +284,11 @@ impl Dx12Backend {
     /// any remaining device-attributed (non-context) work.
     fn wait_for_gpu(&self, device_handle: DeviceHandle, device: &LogicalDevice) -> Result<()> {
         context::wait_for_all_contexts_on_device(&self.state, device_handle);
-        let fence_value = device.timeline_next.load(std::sync::atomic::Ordering::Relaxed);
-        unsafe { device.command_queue.Signal(&device.fence, fence_value) }.context("Failed to signal fence")?;
+        let fence_value = device
+            .timeline_next
+            .load(std::sync::atomic::Ordering::Relaxed);
+        unsafe { device.command_queue.Signal(&device.fence, fence_value) }
+            .context("Failed to signal fence")?;
         utils::wait_for_fence_on_device(&device.fence, fence_value, Some(device))
     }
 }
@@ -312,9 +338,12 @@ impl Dx12Backend {
                         vendor_id: pso_cache.vendor_id,
                         device_id: pso_cache.device_id,
                     };
-                    if let Err(e) =
-                        pso_cache::save_maps(&path, identity, &pso_cache.graphics_blobs, &pso_cache.compute_blobs)
-                    {
+                    if let Err(e) = pso_cache::save_maps(
+                        &path,
+                        identity,
+                        &pso_cache.graphics_blobs,
+                        &pso_cache.compute_blobs,
+                    ) {
                         tracing::warn!(
                             error = ?e,
                             path = ?path,
@@ -334,7 +363,11 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in buffer_handles {
-                self.state.buffers.write_unpoisoned().entries.remove(&handle);
+                self.state
+                    .buffers
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
             }
 
             let shader_handles: Vec<_> = self
@@ -347,7 +380,11 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in shader_handles {
-                self.state.shaders.write_unpoisoned().entries.remove(&handle);
+                self.state
+                    .shaders
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
             }
 
             let pipeline_handles: Vec<_> = self
@@ -360,7 +397,11 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in pipeline_handles {
-                self.state.pipelines.write_unpoisoned().entries.remove(&handle);
+                self.state
+                    .pipelines
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
             }
 
             let target_handles: Vec<_> = self
@@ -373,7 +414,11 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in target_handles {
-                self.state.render_targets.write_unpoisoned().entries.remove(&handle);
+                self.state
+                    .render_targets
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
             }
 
             let surface_handles: Vec<_> = self
@@ -397,7 +442,11 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in texture_handles {
-                self.state.textures.write_unpoisoned().entries.remove(&handle);
+                self.state
+                    .textures
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
             }
 
             let sampler_handles: Vec<_> = self
@@ -410,7 +459,11 @@ impl Dx12Backend {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in sampler_handles {
-                self.state.samplers.write_unpoisoned().entries.remove(&handle);
+                self.state
+                    .samplers
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
             }
 
             tracing::info!("Destroyed DX12 device {}", device_handle);
@@ -447,11 +500,13 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         if value == 0 || value > horizon {
             return Ok(None);
         }
-        Ok(Some(crate::backend::submission_worker::SubmissionEpochWait::new(
-            std::sync::Arc::clone(&ld.submission_worker),
-            value,
-            horizon,
-        )))
+        Ok(Some(
+            crate::backend::submission_worker::SubmissionEpochWait::new(
+                std::sync::Arc::clone(&ld.submission_worker),
+                value,
+                horizon,
+            ),
+        ))
     }
 
     fn take_timeline_blocking_wait(
@@ -473,7 +528,11 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         Ok(Some(Box::new(Dx12TimelineBlockingWait { fence, value })))
     }
 
-    fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
+    fn finish_timeline_wait(
+        &mut self,
+        ctx: ContextHandle,
+        value: crate::timeline::TimelineValue,
+    ) -> Result<()> {
         let device_handle = self.context_device(ctx)?;
         if let Some(ld) = self.state.devices.get(&device_handle) {
             ld.submission_worker.flush()?;
@@ -511,7 +570,9 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
             ld.process_deletion_queue_up_to(&self.state.context_fences);
             let descriptors_arc = std::sync::Arc::clone(&ld.descriptors);
             let fences = self.state.context_fences.read_unpoisoned();
-            descriptors_arc.lock_unpoisoned().drain_ready_slot_reclamations(&fences);
+            descriptors_arc
+                .lock_unpoisoned()
+                .drain_ready_slot_reclamations(&fences);
         }
         Ok(())
     }
@@ -657,13 +718,15 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn is_device_lost(&self, _device: DeviceHandle) -> bool {
-        self.state.device_removed.load(std::sync::atomic::Ordering::Relaxed)
+        self.state
+            .device_removed
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn query_video_memory(&self, device: DeviceHandle) -> Option<crate::backend::VideoMemoryInfo> {
         use windows::Win32::Graphics::Dxgi::{
-            DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
-            IDXGIAdapter3,
+            DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+            DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
         };
         use windows::core::Interface;
 
@@ -692,7 +755,11 @@ impl GpuBackend for Dx12Backend {
         Some(crate::backend::VideoMemoryInfo {
             local_current_bytes: local.CurrentUsage,
             local_budget_bytes: local.Budget,
-            non_local_current_bytes: if non_local_ok { non_local.CurrentUsage } else { 0 },
+            non_local_current_bytes: if non_local_ok {
+                non_local.CurrentUsage
+            } else {
+                0
+            },
             non_local_budget_bytes: if non_local_ok { non_local.Budget } else { 0 },
         })
     }
@@ -720,7 +787,12 @@ impl GpuBackend for Dx12Backend {
         buffer::destroy(&mut self.state, buffer_handle);
     }
 
-    fn write_buffer(&mut self, buffer_handle: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
+    fn write_buffer(
+        &mut self,
+        buffer_handle: BufferHandle,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<()> {
         buffer::write(&mut self.state, buffer_handle, offset, data)
     }
 
@@ -737,7 +809,11 @@ impl GpuBackend for Dx12Backend {
     }
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
-        buffer::read_readback_buffer(&self.state.buffers.read_unpoisoned().entries, buffer, output)
+        buffer::read_readback_buffer(
+            &self.state.buffers.read_unpoisoned().entries,
+            buffer,
+            output,
+        )
     }
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
@@ -768,7 +844,12 @@ impl GpuBackend for Dx12Backend {
         layout: crate::backend::TextureCopyFootprint,
         output: &mut [u8],
     ) -> Result<()> {
-        buffer::read_texture_readback_staging(&self.state.buffers.read_unpoisoned().entries, buffer, layout, output)
+        buffer::read_texture_readback_staging(
+            &self.state.buffers.read_unpoisoned().entries,
+            buffer,
+            layout,
+            output,
+        )
     }
 
     fn create_shader_with_paths(
@@ -899,7 +980,12 @@ impl GpuBackend for Dx12Backend {
         ))
     }
 
-    fn surface_resize(&mut self, surface_handle: SurfaceHandle, width: u32, height: u32) -> Result<()> {
+    fn surface_resize(
+        &mut self,
+        surface_handle: SurfaceHandle,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
         surface::resize(&mut self.state, surface_handle, width, height)
     }
     fn surface_size(&self, surface_handle: SurfaceHandle) -> (u32, u32) {
@@ -910,7 +996,10 @@ impl GpuBackend for Dx12Backend {
         surface::format(&self.state, surface_handle)
     }
 
-    fn surface_capabilities(&self, surface_handle: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+    fn surface_capabilities(
+        &self,
+        surface_handle: SurfaceHandle,
+    ) -> Result<crate::types::SurfaceCapabilities> {
         surface::capabilities(&self.state, surface_handle)
     }
 
@@ -954,7 +1043,8 @@ impl GpuBackend for Dx12Backend {
             }
             surface.pending_swapchain_returns.retain(|&(idx, tv)| {
                 if progress >= tv {
-                    signal_queue.push(crate::signal::Signal::SwapchainReturned { image_index: idx });
+                    signal_queue
+                        .push(crate::signal::Signal::SwapchainReturned { image_index: idx });
                     surface.pending_acquire_count = surface.pending_acquire_count.saturating_sub(1);
                     false
                 } else {
@@ -1016,7 +1106,11 @@ impl GpuBackend for Dx12Backend {
         render_target::create_with_depth(&mut self.state, device_handle, spec)
     }
 
-    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle> {
+    fn render_target_texture(
+        &self,
+        target: RenderTargetHandle,
+        index: u32,
+    ) -> Option<TextureHandle> {
         let index = usize::try_from(index).ok()?;
         self.state
             .render_targets
@@ -1035,25 +1129,40 @@ impl GpuBackend for Dx12Backend {
     fn create_texture(
         &mut self,
         device_handle: DeviceHandle,
-        width: u32,
-        height: u32,
+        extent: crate::backend::TextureExtent,
         format: TextureFormat,
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        texture::create(&mut self.state, device_handle, width, height, format, access, flags)
+        extent.validate()?;
+        crate::backend::shared::ensure_single_mip_texture("create_texture", extent.mip_levels)?;
+        texture::create(
+            &mut self.state,
+            device_handle,
+            extent.width,
+            extent.height,
+            format,
+            access,
+            flags,
+        )
     }
 
     fn write_texture_region(
         &mut self,
         texture_handle: TextureHandle,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
-        texture::write_region(&mut self.state, texture_handle, x, y, width, height, data)
+        crate::backend::shared::ensure_base_mip_level("write_texture_region", region.mip_level)?;
+        texture::write_region(
+            &mut self.state,
+            texture_handle,
+            region.x,
+            region.y,
+            region.width,
+            region.height,
+            data,
+        )
     }
 
     fn destroy_texture(&mut self, texture_handle: TextureHandle) {
@@ -1189,12 +1298,22 @@ impl GpuBackend for Dx12Backend {
         stage: crate::slang::SlangStage,
         remap: std::collections::HashMap<String, u32>,
     ) {
-        if let Some(s) = self.state.shaders.write_unpoisoned().entries.get_mut(&shader) {
+        if let Some(s) = self
+            .state
+            .shaders
+            .write_unpoisoned()
+            .entries
+            .get_mut(&shader)
+        {
             s.stage_slot_remaps.insert(stage, remap);
         }
     }
 
-    fn compile_shader_stage(&mut self, shader: ShaderHandle, stage: crate::slang::SlangStage) -> Result<()> {
+    fn compile_shader_stage(
+        &mut self,
+        shader: ShaderHandle,
+        stage: crate::slang::SlangStage,
+    ) -> Result<()> {
         let _ = shader::ensure_stage_compiled(&mut self.state, shader, stage)?;
         Ok(())
     }
@@ -1213,7 +1332,11 @@ impl GpuBackend for Dx12Backend {
             crate::slang::SlangStage::Amplification => "amplification",
             _ => return None,
         };
-        reflection.stage_interfaces.iter().find(|s| s.stage == want).cloned()
+        reflection
+            .stage_interfaces
+            .iter()
+            .find(|s| s.stage == want)
+            .cloned()
     }
 
     fn apply_graphics_resource_contract(
@@ -1221,9 +1344,16 @@ impl GpuBackend for Dx12Backend {
         pipeline: PipelineHandle,
         contract: &crate::slang::graphics_link::PipelineResourceContract,
     ) {
-        if let Some(ps) = self.state.pipelines.write_unpoisoned().entries.get_mut(&pipeline) {
+        if let Some(ps) = self
+            .state
+            .pipelines
+            .write_unpoisoned()
+            .entries
+            .get_mut(&pipeline)
+        {
             ps.push_constant_categories = contract.categories();
-            ps.push_constant_slot_kinds = contract.resources.iter().map(|r| r.slot_kind()).collect();
+            ps.push_constant_slot_kinds =
+                contract.resources.iter().map(|r| r.slot_kind()).collect();
             if ps.binding_element_strides.len() != contract.resources.len() {
                 ps.binding_element_strides = vec![None; contract.resources.len()];
             }
@@ -1239,7 +1369,11 @@ impl GpuBackend for Dx12Backend {
         }
     }
 
-    fn available_bindless_slots(&self, device_handle: DeviceHandle, category: crate::types::ResourceCategory) -> u32 {
+    fn available_bindless_slots(
+        &self,
+        device_handle: DeviceHandle,
+        category: crate::types::ResourceCategory,
+    ) -> u32 {
         self.state
             .devices
             .get(&device_handle)
@@ -1318,14 +1452,16 @@ struct Dx12ContextDeferredDeletionFlush {
     ctx: ContextHandle,
     sc: types::SharedSubmissionContext,
     ld: types::SharedLogicalDevice,
-    context_fences:
-        std::sync::Arc<std::sync::RwLock<std::collections::HashMap<ContextHandle, types::ContextFenceEntry>>>,
+    context_fences: std::sync::Arc<
+        std::sync::RwLock<std::collections::HashMap<ContextHandle, types::ContextFenceEntry>>,
+    >,
 }
 
 struct Dx12ContextGpuProgress {
     ctx: ContextHandle,
-    context_fences:
-        std::sync::Arc<std::sync::RwLock<std::collections::HashMap<ContextHandle, types::ContextFenceEntry>>>,
+    context_fences: std::sync::Arc<
+        std::sync::RwLock<std::collections::HashMap<ContextHandle, types::ContextFenceEntry>>,
+    >,
 }
 
 impl crate::backend::ContextGpuProgress for Dx12ContextGpuProgress {
@@ -1360,6 +1496,8 @@ impl crate::backend::ContextDeferredDeletionFlush for Dx12ContextDeferredDeletio
         }
         self.ld.process_deletion_queue_up_to(&self.context_fences);
         let fences = self.context_fences.read_unpoisoned();
-        descriptors_arc.lock_unpoisoned().drain_ready_slot_reclamations(&fences);
+        descriptors_arc
+            .lock_unpoisoned()
+            .drain_ready_slot_reclamations(&fences);
     }
 }

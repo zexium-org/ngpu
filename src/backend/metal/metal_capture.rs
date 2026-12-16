@@ -54,13 +54,19 @@ impl MetalCaptureConfig {
             if part.is_empty() {
                 continue;
             }
-            if let Some(rest) = part.strip_prefix("skip=").or_else(|| part.strip_prefix("skip:")) {
+            if let Some(rest) = part
+                .strip_prefix("skip=")
+                .or_else(|| part.strip_prefix("skip:"))
+            {
                 if let Ok(n) = rest.trim().parse() {
                     skip = n;
                 }
                 continue;
             }
-            if let Some(rest) = part.strip_prefix("frames=").or_else(|| part.strip_prefix("frames:")) {
+            if let Some(rest) = part
+                .strip_prefix("frames=")
+                .or_else(|| part.strip_prefix("frames:"))
+            {
                 if let Ok(n) = rest.trim().parse::<u64>() {
                     frames = n.max(1);
                 }
@@ -80,7 +86,11 @@ impl MetalCaptureConfig {
             output = None;
         }
 
-        Some(Self { output, skip, frames })
+        Some(Self {
+            output,
+            skip,
+            frames,
+        })
     }
 }
 

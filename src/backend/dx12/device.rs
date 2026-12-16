@@ -100,7 +100,8 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             )
             .is_ok()
         {
-            features.ray_tracing_pipelines = options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_0.0;
+            features.ray_tracing_pipelines =
+                options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_0.0;
             features.ray_query = options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0;
         }
     }
@@ -157,16 +158,21 @@ pub(super) fn adapter_capabilities(
     if adapter.supports_reserved_buffers && !super::env_disable_reserved_buffers() {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
         caps.buffer_page_size = 64 * 1024;
-        caps.features.insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
+        caps.features
+            .insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
     }
-    caps.features
-        .set(crate::runtime::RuntimeFeatures::RAY_QUERY, adapter.ray_query);
+    caps.features.set(
+        crate::runtime::RuntimeFeatures::RAY_QUERY,
+        adapter.ray_query,
+    );
     caps.features.set(
         crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
         adapter.ray_tracing_pipelines,
     );
-    caps.features
-        .set(crate::runtime::RuntimeFeatures::MESH_SHADERS, adapter.mesh_shaders);
+    caps.features.set(
+        crate::runtime::RuntimeFeatures::MESH_SHADERS,
+        adapter.mesh_shaders,
+    );
     caps.features.set(
         crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
         adapter.amplification_shaders,
@@ -223,8 +229,8 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         NodeMask: 0,
     };
 
-    let command_queue: ID3D12CommandQueue =
-        unsafe { device.CreateCommandQueue(&queue_desc) }.context("Failed to create command queue")?;
+    let command_queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&queue_desc) }
+        .context("Failed to create command queue")?;
 
     let command_allocator: ID3D12CommandAllocator =
         unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }
@@ -237,10 +243,11 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         NodeMask: 0,
     };
 
-    let rtv_heap: ID3D12DescriptorHeap =
-        unsafe { device.CreateDescriptorHeap(&rtv_heap_desc) }.context("Failed to create RTV heap")?;
+    let rtv_heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&rtv_heap_desc) }
+        .context("Failed to create RTV heap")?;
 
-    let rtv_descriptor_size = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) };
+    let rtv_descriptor_size =
+        unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) };
 
     let dsv_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
@@ -249,10 +256,11 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         NodeMask: 0,
     };
 
-    let dsv_heap: ID3D12DescriptorHeap =
-        unsafe { device.CreateDescriptorHeap(&dsv_heap_desc) }.context("Failed to create DSV heap")?;
+    let dsv_heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&dsv_heap_desc) }
+        .context("Failed to create DSV heap")?;
 
-    let dsv_descriptor_size = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) };
+    let dsv_descriptor_size =
+        unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) };
 
     let cbv_srv_uav_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -262,7 +270,8 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     };
 
     let cbv_srv_uav_heap: ID3D12DescriptorHeap =
-        unsafe { device.CreateDescriptorHeap(&cbv_srv_uav_heap_desc) }.context("Failed to create CBV/SRV/UAV heap")?;
+        unsafe { device.CreateDescriptorHeap(&cbv_srv_uav_heap_desc) }
+            .context("Failed to create CBV/SRV/UAV heap")?;
 
     let cbv_srv_uav_descriptor_size =
         unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
@@ -275,7 +284,8 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     };
 
     let sampler_heap: ID3D12DescriptorHeap =
-        unsafe { device.CreateDescriptorHeap(&sampler_heap_desc) }.context("Failed to create sampler heap")?;
+        unsafe { device.CreateDescriptorHeap(&sampler_heap_desc) }
+            .context("Failed to create sampler heap")?;
 
     let sampler_descriptor_size =
         unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) };
@@ -315,14 +325,23 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         let mut signature_blob: Option<ID3DBlob> = None;
         let mut error_blob: Option<ID3DBlob> = None;
 
-        unsafe { D3D12SerializeVersionedRootSignature(&versioned_desc, &mut signature_blob, Some(&mut error_blob)) }
-            .context("Failed to serialize shared bindless root signature")?;
+        unsafe {
+            D3D12SerializeVersionedRootSignature(
+                &versioned_desc,
+                &mut signature_blob,
+                Some(&mut error_blob),
+            )
+        }
+        .context("Failed to serialize shared bindless root signature")?;
 
         let blob = signature_blob.context("Root signature serialization produced no output")?;
         let root_sig: ID3D12RootSignature = unsafe {
             device.CreateRootSignature(
                 0,
-                std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()),
+                std::slice::from_raw_parts(
+                    blob.GetBufferPointer() as *const u8,
+                    blob.GetBufferSize(),
+                ),
             )
         }
         .context("Failed to create shared bindless root signature")?;
@@ -399,7 +418,10 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN,
-        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
@@ -419,10 +441,11 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         )
     }
     .context("Failed to create zero buffer")?;
-    let zero_buffer = zero_buffer_opt.context("CreateCommittedResource returned null for zero buffer")?;
+    let zero_buffer =
+        zero_buffer_opt.context("CreateCommittedResource returned null for zero buffer")?;
 
-    let fence: ID3D12Fence =
-        unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.context("Failed to create fence")?;
+    let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
+        .context("Failed to create fence")?;
 
     let handle = state.next_device_handle;
     state.next_device_handle += 1;
@@ -438,7 +461,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         || (HashMap::new(), HashMap::new()),
         |cache_root| {
             pso_cache::load_maps(
-                &cache_root.join("ngpu").join(format!("dx12_pso_{adapter_id}.bin")),
+                &cache_root
+                    .join("ngpu")
+                    .join(format!("dx12_pso_{adapter_id}.bin")),
                 pso_identity,
             )
         },
@@ -477,7 +502,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             deletion_queue: std::sync::Mutex::new(super::types::DeviceDeletionQueue::new()),
             pending_buffer_gpu_releases: std::sync::Mutex::new(Vec::new()),
             device_removed: std::sync::Arc::clone(&state.device_removed),
-            descriptors: std::sync::Arc::new(std::sync::Mutex::new(super::types::DescriptorRegistry::new())),
+            descriptors: std::sync::Arc::new(std::sync::Mutex::new(
+                super::types::DescriptorRegistry::new(),
+            )),
             pso_cache: std::sync::Arc::new(std::sync::RwLock::new(super::types::PsoCache::new(
                 graphics_pso_blobs,
                 compute_pso_blobs,
@@ -489,19 +516,21 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             device_last_submitted_seq: std::sync::Arc::clone(&device_last_submitted_seq),
             device_direct_pool: std::sync::Mutex::new(Vec::new()),
             legacy_frame_table: std::sync::Mutex::new(None),
-            submission_worker: std::sync::Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
-                crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-            )?),
+            submission_worker: std::sync::Arc::new(
+                crate::backend::submission_worker::SubmissionWorker::new(
+                    crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
+                )?,
+            ),
         }),
     );
 
     let owner_id = state.next_context_id;
     state.next_context_id = state.next_context_id.saturating_add(1);
     let ld = state.devices.get(&handle).unwrap();
-    state
-        .context_fences
-        .write_unpoisoned()
-        .insert(owner_id, (handle, ld.fence.clone(), device_last_submitted_seq));
+    state.context_fences.write_unpoisoned().insert(
+        owner_id,
+        (handle, ld.fence.clone(), device_last_submitted_seq),
+    );
     state.device_owner_handles.insert(handle, owner_id);
 
     {

@@ -35,7 +35,8 @@ fn record_with_tables(
     for command in commands {
         match command {
             RenderCommand::ClearDepth(_) => {}
-            RenderCommand::SetPipeline(pipeline_handle) | RenderCommand::SetMeshPipeline(pipeline_handle) => {
+            RenderCommand::SetPipeline(pipeline_handle)
+            | RenderCommand::SetMeshPipeline(pipeline_handle) => {
                 let pipelines_read = record.pipelines.read_unpoisoned();
                 if let Some(pipeline) = pipelines_read.entries.get(pipeline_handle) {
                     current_vertex_stride = pipeline.vertex_stride;
@@ -49,22 +50,32 @@ fn record_with_tables(
                     }
                 }
             }
-            RenderCommand::SetVertexBuffer { slot, buffer, offset } => {
+            RenderCommand::SetVertexBuffer {
+                slot,
+                buffer,
+                offset,
+            } => {
                 let buffers_read = record.buffers.read_unpoisoned();
                 if let Some(buf_state) = buffers_read.entries.get(buffer) {
                     let view = D3D12_VERTEX_BUFFER_VIEW {
-                        BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() } + offset,
+                        BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() }
+                            + offset,
                         SizeInBytes: (buf_state.size - offset) as u32,
                         StrideInBytes: current_vertex_stride,
                     };
                     unsafe { cmd.IASetVertexBuffers(*slot, Some(&[view])) };
                 }
             }
-            RenderCommand::SetIndexBuffer { buffer, offset, format } => {
+            RenderCommand::SetIndexBuffer {
+                buffer,
+                offset,
+                format,
+            } => {
                 let buffers_read = record.buffers.read_unpoisoned();
                 if let Some(buf_state) = buffers_read.entries.get(buffer) {
                     let view = D3D12_INDEX_BUFFER_VIEW {
-                        BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() } + offset,
+                        BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() }
+                            + offset,
                         SizeInBytes: (buf_state.size - offset) as u32,
                         Format: index_format_to_dxgi(*format),
                     };
@@ -117,7 +128,9 @@ fn record_with_tables(
                     );
                 }
             }
-            RenderCommand::BindResourcesTyped { handles: typed_handles } => {
+            RenderCommand::BindResourcesTyped {
+                handles: typed_handles,
+            } => {
                 let pipelines_read = record.pipelines.read_unpoisoned();
                 if let Some(h) = current_pipeline_handle {
                     if let Some(pipeline) = pipelines_read.entries.get(&h) {
@@ -154,7 +167,12 @@ fn record_with_tables(
                 first_vertex,
                 first_instance,
             } => unsafe {
-                cmd.DrawInstanced(*vertex_count, *instance_count, *first_vertex, *first_instance);
+                cmd.DrawInstanced(
+                    *vertex_count,
+                    *instance_count,
+                    *first_vertex,
+                    *first_instance,
+                );
             },
             RenderCommand::DrawIndexed {
                 index_count,

@@ -3,13 +3,13 @@
 //! Format conversion and helper functions for Metal types.
 
 use crate::types::{
-    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat, PrimitiveTopology,
-    TextureFormat, VertexFormat,
+    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
+    PrimitiveTopology, TextureFormat, VertexFormat,
 };
 use ::metal as mtl;
 use mtl::{
-    MTLBlendFactor, MTLBlendOperation, MTLCompareFunction, MTLIndexType, MTLPixelFormat, MTLPrimitiveType,
-    MTLSamplerAddressMode, MTLSamplerMinMagFilter, MTLVertexFormat,
+    MTLBlendFactor, MTLBlendOperation, MTLCompareFunction, MTLIndexType, MTLPixelFormat,
+    MTLPrimitiveType, MTLSamplerAddressMode, MTLSamplerMinMagFilter, MTLVertexFormat,
 };
 
 /// Convert ngpu TextureFormat to Metal MTLPixelFormat.

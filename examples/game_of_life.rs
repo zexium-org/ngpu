@@ -8,16 +8,18 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferInitDesc, ColorAttachment, ComputePipeline, ComputePipelineDesc, Device, Queue,
-    RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, Usage,
+    Access, BindlessId, Buffer, BufferInitDesc, ColorAttachment, ComputePipeline,
+    ComputePipelineDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
+    ResourceBarrier, ShaderDesc, Stage, Usage,
 };
 use ngpu::types::ResourceAccess;
 use ngpu::{
-    BufferFlags, BufferKind, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, VertexBufferLayout,
+    BufferFlags, BufferKind, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
+    RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use winit::{
@@ -282,8 +284,9 @@ impl RenderState {
 
     fn render(&mut self) -> Result<()> {
         let now = std::time::Instant::now();
-        let should_step =
-            self.output.is_capture() || self.frame_count == 0 || now.duration_since(self.last_update).as_millis() > 33;
+        let should_step = self.output.is_capture()
+            || self.frame_count == 0
+            || now.duration_since(self.last_update).as_millis() > 33;
 
         if should_step {
             self.last_update = now;

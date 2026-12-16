@@ -5,14 +5,17 @@
 //! Run with: `cargo run --example solid_cube --features examples`
 
 use ngpu::api::{
-    Buffer, BufferDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
+    Buffer, BufferDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
+    RenderPipelineDesc, ShaderDesc,
 };
 use ngpu::{
-    BufferFlags, BufferKind, Color, ColorTargetState, IndexFormat, Instance, LoadOp, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, shader::builtins,
+    BufferFlags, BufferKind, Color, ColorTargetState, IndexFormat, Instance, LoadOp,
+    PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D,
+    shader::builtins,
 };
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, report_average_fps, reveal_window,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    report_average_fps, reveal_window,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -58,15 +61,30 @@ const FACES: [[[f32; 3]; VERTICES_PER_FACE]; FACE_COUNT] = [
         [1.0, 1.0, -1.0],
         [-1.0, 1.0, -1.0],
     ],
-    [[1.0, -1.0, 1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
+    [
+        [1.0, -1.0, 1.0],
+        [-1.0, -1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+    ],
     [
         [-1.0, -1.0, 1.0],
         [-1.0, -1.0, -1.0],
         [-1.0, 1.0, -1.0],
         [-1.0, 1.0, 1.0],
     ],
-    [[1.0, -1.0, -1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, -1.0]],
-    [[-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]],
+    [
+        [1.0, -1.0, -1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, -1.0],
+    ],
+    [
+        [-1.0, 1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ],
     [
         [-1.0, -1.0, 1.0],
         [1.0, -1.0, 1.0],
@@ -276,7 +294,9 @@ impl App {
             return;
         }
         if let Some(gpu) = self.gpu.as_mut()
-            && let Err(e) = gpu.output.resize(&gpu.device, new_size.width, new_size.height)
+            && let Err(e) = gpu
+                .output
+                .resize(&gpu.device, new_size.width, new_size.height)
         {
             tracing::error!("Failed to resize output: {e}");
         }

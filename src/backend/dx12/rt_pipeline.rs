@@ -30,16 +30,24 @@ pub(super) fn create(
         state
             .devices
             .get(&device_handle)
-            .and_then(|ld| state.adapters.iter().find(|a| a.adapter_id == ld.adapter_id))
+            .and_then(|ld| state
+                .adapters
+                .iter()
+                .find(|a| a.adapter_id == ld.adapter_id))
             .is_some_and(|a| a.ray_tracing_pipelines),
         "DX12 adapter has no DXR ray tracing pipelines"
     );
 
-    let rgen_dxil = shader::ensure_stage_compiled(state, raygen, crate::slang::SlangStage::RayGeneration)?;
+    let rgen_dxil =
+        shader::ensure_stage_compiled(state, raygen, crate::slang::SlangStage::RayGeneration)?;
     let miss_dxil = shader::ensure_stage_compiled(state, miss, crate::slang::SlangStage::Miss)?;
-    let chit_dxil = shader::ensure_stage_compiled(state, closest_hit, crate::slang::SlangStage::ClosestHit)?;
+    let chit_dxil =
+        shader::ensure_stage_compiled(state, closest_hit, crate::slang::SlangStage::ClosestHit)?;
 
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let root_signature = logical_device
         .bindless_root_signature
         .as_ref()
@@ -148,10 +156,11 @@ pub(super) fn create(
         pSubobjects: subobjects.as_ptr(),
     };
 
-    let state_object: ID3D12StateObject =
-        unsafe { logical_device.device.CreateStateObject(&desc) }.context("CreateStateObject (DXR pipeline)")?;
+    let state_object: ID3D12StateObject = unsafe { logical_device.device.CreateStateObject(&desc) }
+        .context("CreateStateObject (DXR pipeline)")?;
 
-    let props: ID3D12StateObjectProperties = state_object.cast().context("ID3D12StateObjectProperties")?;
+    let props: ID3D12StateObjectProperties =
+        state_object.cast().context("ID3D12StateObjectProperties")?;
     let id_size = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES as usize;
     let copy_id = |name: &[u16]| -> Result<Vec<u8>> {
         let ptr = unsafe { props.GetShaderIdentifier(PCWSTR(name.as_ptr())) };
@@ -162,7 +171,10 @@ pub(super) fn create(
     let miss_id = copy_id(&miss_name)?;
     let hit_id = copy_id(&hit_group_name)?;
 
-    let rec = align_up(id_size as u64, D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT as u64);
+    let rec = align_up(
+        id_size as u64,
+        D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT as u64,
+    );
     let region = align_up(rec, D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT as u64);
     let sbt_size = region * 3;
     let sbt = create_upload_buffer(&logical_device.device, sbt_size)?;
@@ -170,7 +182,8 @@ pub(super) fn create(
     unsafe {
         let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
         let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-        sbt.Map(0, Some(&no_read), Some(&mut mapped)).context("map DXR SBT")?;
+        sbt.Map(0, Some(&no_read), Some(&mut mapped))
+            .context("map DXR SBT")?;
         let bytes = std::slice::from_raw_parts_mut(mapped as *mut u8, sbt_size as usize);
         bytes.fill(0);
         bytes[..id_size].copy_from_slice(&rgen_id);
@@ -220,7 +233,10 @@ fn create_upload_buffer(device: &ID3D12Device10, size: u64) -> Result<ID3D12Reso
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
@@ -244,7 +260,11 @@ fn create_upload_buffer(device: &ID3D12Device10, size: u64) -> Result<ID3D12Reso
 }
 
 pub(super) fn destroy(state: &Dx12State, handle: RayTracingPipelineHandle) {
-    state.rt_pipelines.write_unpoisoned().entries.remove(&handle);
+    state
+        .rt_pipelines
+        .write_unpoisoned()
+        .entries
+        .remove(&handle);
 }
 
 pub(super) fn dispatch_rays(

@@ -36,12 +36,18 @@ pub fn queue_bind_sparse_sync(
     if binds.is_empty() {
         return Ok(());
     }
-    let buffer_bind = vk::SparseBufferMemoryBindInfo::default().buffer(buffer).binds(binds);
+    let buffer_bind = vk::SparseBufferMemoryBindInfo::default()
+        .buffer(buffer)
+        .binds(binds);
 
     let bind_info = vk::BindSparseInfo::default().buffer_binds(std::slice::from_ref(&buffer_bind));
 
     let fence_info = vk::FenceCreateInfo::default();
-    let fence = unsafe { device.create_fence(&fence_info, None).context("sparse fence")? };
+    let fence = unsafe {
+        device
+            .create_fence(&fence_info, None)
+            .context("sparse fence")?
+    };
 
     let queue_lock = Arc::clone(queue_lock);
     let _queue_guard = queue_lock.lock_unpoisoned();

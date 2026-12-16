@@ -14,14 +14,16 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context, Result, bail};
 
 use super::virtual_main::{
-    EntryDef, Param, ParamKind, Stage, find_all_entries, flatten_bindless_params, is_in_line_comment,
-    mesh_payload_type, mesh_vertices_type, stage_input_payload_type,
+    EntryDef, Param, ParamKind, Stage, find_all_entries, flatten_bindless_params,
+    is_in_line_comment, mesh_payload_type, mesh_vertices_type, stage_input_payload_type,
 };
 use crate::backend::shared::MAX_DISPATCH_RESOURCES;
 use crate::types::{ResourceAccess, ResourceCategory, VertexBufferLayout, VertexFormat};
 
 /// Interpolation mode on a stage I/O field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 pub enum InterpolationMode {
     /// Default perspective-correct interpolation (float types).
     Perspective,
@@ -36,10 +38,10 @@ pub enum InterpolationMode {
 impl InterpolationMode {
     const fn is_compatible_with(self, other: Self) -> bool {
         match (self, other) {
-            (Self::NoInterpolation, Self::NoInterpolation) | (Self::NoPerspective, Self::NoPerspective) => true,
-            (Self::NoInterpolation | Self::NoPerspective, _) | (_, Self::NoInterpolation | Self::NoPerspective) => {
-                false
-            }
+            (Self::NoInterpolation, Self::NoInterpolation)
+            | (Self::NoPerspective, Self::NoPerspective) => true,
+            (Self::NoInterpolation | Self::NoPerspective, _)
+            | (_, Self::NoInterpolation | Self::NoPerspective) => false,
             _ => true,
         }
     }
@@ -75,7 +77,8 @@ impl StageIoField {
     }
 
     fn shape_compatible(&self, other: &Self) -> bool {
-        self.scalar_type.eq_ignore_ascii_case(&other.scalar_type) && self.vector_size == other.vector_size
+        self.scalar_type.eq_ignore_ascii_case(&other.scalar_type)
+            && self.vector_size == other.vector_size
     }
 
     fn describe(&self) -> String {
@@ -89,7 +92,13 @@ impl StageIoField {
             self.struct_name,
             self.field_name,
             self.semantic,
-            if self.semantic_index == 0 && !self.semantic.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+            if self.semantic_index == 0
+                && !self
+                    .semantic
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_digit())
+            {
                 String::new()
             } else {
                 self.semantic_index.to_string()
@@ -100,7 +109,9 @@ impl StageIoField {
 }
 
 /// Reflected I/O for one compiled (or source-parsed) graphics stage.
-#[derive(Debug, Clone, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 pub struct StageInterface {
     pub stage: String,
     pub entry_name: String,
@@ -163,7 +174,10 @@ pub struct PipelineResourceContract {
 
 impl PipelineResourceContract {
     pub fn slot_access(&self) -> Vec<Option<ResourceAccess>> {
-        self.resources.iter().map(PipelineResource::slot_access).collect()
+        self.resources
+            .iter()
+            .map(PipelineResource::slot_access)
+            .collect()
     }
 
     #[must_use]
@@ -257,7 +271,9 @@ struct NamedResource {
     element_type: Option<String>,
 }
 
-fn category_and_access(param: &Param) -> Option<(ResourceCategory, ResourceAccess, Option<String>)> {
+fn category_and_access(
+    param: &Param,
+) -> Option<(ResourceCategory, ResourceAccess, Option<String>)> {
     match &param.kind {
         ParamKind::Resource => {
             let ty = param.ty.trim();
@@ -340,7 +356,13 @@ fn merge_named_resources(
     let mut order: Vec<String> = Vec::new();
 
     let mut ordered_stages: Vec<&(Stage, &str, Vec<NamedResource>)> = stages.iter().collect();
-    ordered_stages.sort_by_key(|(stage, _, _)| if *stage == primary { 0 } else { stage_order(*stage) });
+    ordered_stages.sort_by_key(|(stage, _, _)| {
+        if *stage == primary {
+            0
+        } else {
+            stage_order(*stage)
+        }
+    });
 
     for (stage, label, resources) in &ordered_stages {
         for res in resources {
@@ -514,9 +536,10 @@ fn parse_one_field(line: &str, struct_name: &str) -> Option<StageIoField> {
     let after_ty = after_ty.trim_start();
     let (name, after_name) = split_ident(after_ty)?;
     let after_name = after_name.trim_start();
-    let (semantic, semantic_index) = after_name
-        .strip_prefix(':')
-        .map_or_else(|| (name.to_ascii_uppercase(), 0), |sem| parse_semantic(sem.trim()));
+    let (semantic, semantic_index) = after_name.strip_prefix(':').map_or_else(
+        || (name.to_ascii_uppercase(), 0),
+        |sem| parse_semantic(sem.trim()),
+    );
     let (scalar_type, vector_size) = parse_value_shape(ty);
     Some(StageIoField {
         field_name: name.to_string(),
@@ -558,7 +581,9 @@ pub fn parse_semantic(raw: &str) -> (String, u32) {
     if name.is_empty() || name.len() == token.len() {
         return (token.to_ascii_uppercase(), 0);
     }
-    let index = token.get(name.len()..).and_then(|digits| digits.parse().ok());
+    let index = token
+        .get(name.len()..)
+        .and_then(|digits| digits.parse().ok());
     (name.to_ascii_uppercase(), index.unwrap_or(0))
 }
 
@@ -677,15 +702,23 @@ fn vertex_format_compatible(format: VertexFormat, field: &StageIoField) -> bool 
         | (VertexFormat::Float32x4, 4) => scalar == "float",
         (VertexFormat::Uint32, 1) => scalar == "uint",
         (VertexFormat::Sint32, 1) => scalar == "int",
-        (VertexFormat::Uint8x4 | VertexFormat::Unorm8x4, 4) => scalar == "float" || scalar == "uint" || scalar == "int",
+        (VertexFormat::Uint8x4 | VertexFormat::Unorm8x4, 4) => {
+            scalar == "float" || scalar == "uint" || scalar == "int"
+        }
         _ => false,
     }
 }
 
 /// # Errors
 /// Returns an error if the operation fails.
-pub fn validate_vertex_layout(layout: &VertexBufferLayout, vertex_inputs: &[StageIoField]) -> Result<()> {
-    let required: Vec<&StageIoField> = vertex_inputs.iter().filter(|f| !is_ia_system_value(f)).collect();
+pub fn validate_vertex_layout(
+    layout: &VertexBufferLayout,
+    vertex_inputs: &[StageIoField],
+) -> Result<()> {
+    let required: Vec<&StageIoField> = vertex_inputs
+        .iter()
+        .filter(|f| !is_ia_system_value(f))
+        .collect();
     if required.is_empty() {
         return Ok(());
     }
@@ -737,7 +770,9 @@ pub fn validate_vertex_layout(layout: &VertexBufferLayout, vertex_inputs: &[Stag
 // ---------------------------------------------------------------------------
 
 fn entry_for_stage(source: &str, stage: Stage) -> Option<EntryDef> {
-    find_all_entries(source).into_iter().find(|e| e.stage == stage)
+    find_all_entries(source)
+        .into_iter()
+        .find(|e| e.stage == stage)
 }
 
 fn payload_outputs_for(entry: &EntryDef, sources: &[&str]) -> Vec<StageIoField> {
@@ -747,7 +782,9 @@ fn payload_outputs_for(entry: &EntryDef, sources: &[&str]) -> Vec<StageIoField> 
             fields_for_type(sources, ty)
         }
         Stage::Mesh => mesh_vertices_type(entry).map_or_default(|ty| fields_for_type(sources, &ty)),
-        Stage::Amplification => mesh_payload_type(entry, true).map_or_default(|ty| fields_for_type(sources, &ty)),
+        Stage::Amplification => {
+            mesh_payload_type(entry, true).map_or_default(|ty| fields_for_type(sources, &ty))
+        }
         _ => Vec::new(),
     }
 }
@@ -757,7 +794,9 @@ fn payload_inputs_for(entry: &EntryDef, sources: &[&str]) -> Vec<StageIoField> {
         Stage::Fragment | Stage::Vertex => {
             stage_input_payload_type(entry).map_or_default(|ty| fields_for_type(sources, &ty))
         }
-        Stage::Mesh => mesh_payload_type(entry, false).map_or_default(|ty| fields_for_type(sources, &ty)),
+        Stage::Mesh => {
+            mesh_payload_type(entry, false).map_or_default(|ty| fields_for_type(sources, &ty))
+        }
         _ => Vec::new(),
     }
 }
@@ -795,7 +834,12 @@ fn link_or_same_type(
     consumer_fields: &[StageIoField],
 ) -> Result<Vec<(StageIoField, StageIoField)>> {
     if !producer_fields.is_empty() || !consumer_fields.is_empty() {
-        return link_payload_fields(producer_stage, consumer_stage, producer_fields, consumer_fields);
+        return link_payload_fields(
+            producer_stage,
+            consumer_stage,
+            producer_fields,
+            consumer_fields,
+        );
     }
     match (producer_ty, consumer_ty) {
         (Some(a), Some(b)) if a == b => Ok(Vec::new()),
@@ -840,7 +884,14 @@ pub fn link_raster_pipeline(
 
     let vs_out_ty = Some(vs.return_type.trim());
     let fs_in_ty = stage_input_payload_type(&fs);
-    let payload_links = link_or_same_type("vertex", "fragment", vs_out_ty, fs_in_ty.as_deref(), &vs_out, &fs_in)?;
+    let payload_links = link_or_same_type(
+        "vertex",
+        "fragment",
+        vs_out_ty,
+        fs_in_ty.as_deref(),
+        &vs_out,
+        &fs_in,
+    )?;
 
     if let Some(layout) = vertex_layout {
         validate_vertex_layout(layout, &vs_in)?;
@@ -922,7 +973,11 @@ pub fn link_mesh_pipeline(
         (Stage::Fragment, "fragment", named_resources_of(&fs)),
     ];
     if let Some(ref amp_entry) = amp {
-        stages.push((Stage::Amplification, "amplification", named_resources_of(amp_entry)));
+        stages.push((
+            Stage::Amplification,
+            "amplification",
+            named_resources_of(amp_entry),
+        ));
     }
     let (resources, remaps) = merge_named_resources(&stages, Stage::Mesh)?;
 
@@ -935,7 +990,10 @@ pub fn link_mesh_pipeline(
         },
         mesh_remap: remaps.get(&Stage::Mesh).cloned().unwrap_or_default(),
         fs_remap: remaps.get(&Stage::Fragment).cloned().unwrap_or_default(),
-        amp_remap: remaps.get(&Stage::Amplification).cloned().unwrap_or_default(),
+        amp_remap: remaps
+            .get(&Stage::Amplification)
+            .cloned()
+            .unwrap_or_default(),
     }))
 }
 
@@ -1132,7 +1190,10 @@ float4 fs_main(BufRO<uint> scene, Varying input) : SV_Target { return float4(1,0
 ";
         let err = link_raster_pipeline(vs, fs, None).unwrap_err().to_string();
         assert!(err.contains("scene"), "{err}");
-        assert!(err.contains("incompatibly") || err.contains("incompatible"), "{err}");
+        assert!(
+            err.contains("incompatibly") || err.contains("incompatible"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1172,7 +1233,9 @@ struct MeshOut { float4 pos : SV_Position; };
 [ngpu_fragment]
 float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
 ";
-        let err = link_mesh_pipeline(mesh, fs, Some(amp)).unwrap_err().to_string();
+        let err = link_mesh_pipeline(mesh, fs, Some(amp))
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("amplification") || err.contains("payload") || err.contains("AmpOut"),
             "{err}"
@@ -1190,8 +1253,13 @@ float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
                 offset: 0,
             }],
         };
-        let err = link_raster_pipeline(src, src, Some(&layout)).unwrap_err().to_string();
-        assert!(err.contains("vertex input") || err.contains("POSITION"), "{err}");
+        let err = link_raster_pipeline(src, src, Some(&layout))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("vertex input") || err.contains("POSITION"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1206,13 +1274,19 @@ float4 fs_main(MeshOut input) : SV_Target { return float4(1,0,0,1); }
     fn named_missing_and_extra_bindings() {
         let linked = link_raster_pipeline(VS_FS, VS_FS, None).unwrap().unwrap();
         let contract = &linked.interface.resources;
-        let provided: HashSet<&str> = ["tex", "smp", "scene", "unused_extra"].into_iter().collect();
+        let provided: HashSet<&str> = ["tex", "smp", "scene", "unused_extra"]
+            .into_iter()
+            .collect();
         assert_eq!(
             missing_required_bindings(contract, &provided),
             [] as [std::string::String; 0]
         );
-        let missing = missing_required_bindings(contract, &std::iter::once("tex").collect::<HashSet<_>>());
-        assert!(missing.iter().any(|n| n == "smp" || n == "scene"), "{missing:?}");
+        let missing =
+            missing_required_bindings(contract, &std::iter::once("tex").collect::<HashSet<_>>());
+        assert!(
+            missing.iter().any(|n| n == "smp" || n == "scene"),
+            "{missing:?}"
+        );
     }
 
     #[test]

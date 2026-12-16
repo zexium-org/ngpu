@@ -104,12 +104,16 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
                     for i in 0..max_slots {
                         let then_name = then_params
                             .iter()
-                            .filter(|p| matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast))
+                            .filter(|p| {
+                                matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
+                            })
                             .nth(i)
                             .and_then(type_name_for_param);
                         let else_name = else_params
                             .iter()
-                            .filter(|p| matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast))
+                            .filter(|p| {
+                                matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
+                            })
                             .nth(i)
                             .and_then(type_name_for_param);
                         if then_name == else_name {
@@ -174,7 +178,9 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
 /// `[ngpu_*]` annotations.  Multiple entry points (vertex + fragment) are
 /// merged: fragment takes precedence for shared slots.
 #[must_use]
-pub fn extract_push_constant_categories(source: &str) -> Vec<Option<crate::types::ResourceCategory>> {
+pub fn extract_push_constant_categories(
+    source: &str,
+) -> Vec<Option<crate::types::ResourceCategory>> {
     fn extract_from_params(params: &[ParamItem]) -> Vec<Option<ResourceCategory>> {
         let mut cats: Vec<Option<ResourceCategory>> = Vec::new();
         for item in params {
@@ -201,12 +207,16 @@ pub fn extract_push_constant_categories(source: &str) -> Vec<Option<crate::types
                     for i in 0..max_slots {
                         let then_cat = then_params
                             .iter()
-                            .filter(|p| matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast))
+                            .filter(|p| {
+                                matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
+                            })
                             .nth(i)
                             .and_then(category_for_param);
                         let else_cat = else_params
                             .iter()
-                            .filter(|p| matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast))
+                            .filter(|p| {
+                                matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
+                            })
                             .nth(i)
                             .and_then(category_for_param);
                         if then_cat == else_cat {
@@ -271,7 +281,9 @@ pub fn extract_push_constant_categories(source: &str) -> Vec<Option<crate::types
 ///
 /// Merging rules match [`extract_push_constant_categories`].
 #[cfg(all(feature = "dx12", target_os = "windows"))]
-pub(crate) fn extract_push_constant_slot_kinds(source: &str) -> Vec<Option<crate::types::BindlessSlotKind>> {
+pub(crate) fn extract_push_constant_slot_kinds(
+    source: &str,
+) -> Vec<Option<crate::types::BindlessSlotKind>> {
     use crate::types::BindlessSlotKind;
 
     let entries = find_all_entries(source);
@@ -322,12 +334,16 @@ pub(crate) fn extract_push_constant_slot_kinds(source: &str) -> Vec<Option<crate
                     for i in 0..max_slots {
                         let then_kind = then_params
                             .iter()
-                            .filter(|p| matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast))
+                            .filter(|p| {
+                                matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
+                            })
                             .nth(i)
                             .and_then(slot_kind_for_param);
                         let else_kind = else_params
                             .iter()
-                            .filter(|p| matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast))
+                            .filter(|p| {
+                                matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
+                            })
                             .nth(i)
                             .and_then(slot_kind_for_param);
                         if then_kind == else_kind {
@@ -423,10 +439,14 @@ impl WgpuComputeResourceKind {
     #[must_use]
     pub const fn default_access(self) -> crate::types::ResourceAccess {
         match self {
-            Self::StorageReadWrite | Self::StorageTexture => crate::types::ResourceAccess::ReadWrite,
-            Self::StorageRead | Self::Uniform | Self::SampledTexture | Self::Sampler | Self::AccelerationStructure => {
-                crate::types::ResourceAccess::Read
+            Self::StorageReadWrite | Self::StorageTexture => {
+                crate::types::ResourceAccess::ReadWrite
             }
+            Self::StorageRead
+            | Self::Uniform
+            | Self::SampledTexture
+            | Self::Sampler
+            | Self::AccelerationStructure => crate::types::ResourceAccess::Read,
         }
     }
 }
@@ -463,7 +483,11 @@ impl WgpuComputeLayout {
     #[must_use]
     pub fn slot_access(&self) -> Vec<Option<crate::types::ResourceAccess>> {
         self.resources.as_ref().map_or_else(Vec::new, |kinds| {
-            kinds.iter().copied().map(|kind| Some(kind.default_access())).collect()
+            kinds
+                .iter()
+                .copied()
+                .map(|kind| Some(kind.default_access()))
+                .collect()
         })
     }
 }
@@ -475,7 +499,10 @@ impl WgpuComputeLayout {
 ///
 /// # Errors
 /// Returns an error if the operation fails.
-pub fn extract_webgpu_compute_layout(source: &str, defines: &[(&str, &str)]) -> Result<WgpuComputeLayout, String> {
+pub fn extract_webgpu_compute_layout(
+    source: &str,
+    defines: &[(&str, &str)],
+) -> Result<WgpuComputeLayout, String> {
     fn resource_kind(param: &Param) -> Result<WgpuComputeResourceKind, String> {
         let ty = param.ty.trim();
         if ty.starts_with("Scattered<") || ty == "ByteAddress" {
@@ -594,7 +621,10 @@ pub fn extract_webgpu_graphics_layout_with_remaps(
             let mut sequential = 0u32;
             for item in &entry.params {
                 let ParamItem::Single(param) = item else {
-                    return Err("conditional parameters are not supported by the WebGPU prototype".to_string());
+                    return Err(
+                        "conditional parameters are not supported by the WebGPU prototype"
+                            .to_string(),
+                    );
                 };
                 match &param.kind {
                     ParamKind::Resource | ParamKind::Broadcast => {
@@ -626,7 +656,12 @@ pub fn extract_webgpu_graphics_layout_with_remaps(
     if use_remap {
         let max = by_slot.keys().copied().max().unwrap_or(0);
         resources = (0..=max)
-            .map(|i| by_slot.get(&i).copied().unwrap_or(WgpuComputeResourceKind::StorageRead))
+            .map(|i| {
+                by_slot
+                    .get(&i)
+                    .copied()
+                    .unwrap_or(WgpuComputeResourceKind::StorageRead)
+            })
             .collect();
     }
     Ok(WgpuComputeLayout {
@@ -639,7 +674,10 @@ pub fn extract_webgpu_graphics_layout_with_remaps(
 ///
 /// # Errors
 /// Returns an error if the operation fails.
-pub fn webgpu_direct_spatial_texels(source: &str, defines: &[(&str, &str)]) -> Result<Vec<String>, String> {
+pub fn webgpu_direct_spatial_texels(
+    source: &str,
+    defines: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
     let entries = find_all_entries(source);
     let mut texels = Vec::new();
     for entry in &entries {
@@ -651,7 +689,14 @@ pub fn webgpu_direct_spatial_texels(source: &str, defines: &[(&str, &str)]) -> R
             let ty = param.ty.trim();
             if ty.starts_with("DirectSpatial<") {
                 let logical = cuda_texture_element(ty, "DirectSpatial<")?;
-                texels.push(logical.split(',').next().unwrap_or(&logical).trim().to_string());
+                texels.push(
+                    logical
+                        .split(',')
+                        .next()
+                        .unwrap_or(&logical)
+                        .trim()
+                        .to_string(),
+                );
             }
         }
     }
@@ -712,7 +757,12 @@ fn write_numthreads_attribute(out: &mut String, entry: &EntryDef) {
 }
 
 /// Writes `ret name(signature)suffix { prologue; [return] user_fn(args); }` for `entry`.
-fn write_wrapper_function(out: &mut String, entry: &EntryDef, semantic_suffix: &str, parts: &WrapperParts) {
+fn write_wrapper_function(
+    out: &mut String,
+    entry: &EntryDef,
+    semantic_suffix: &str,
+    parts: &WrapperParts,
+) {
     let _ = write!(
         out,
         "{} {}({}){semantic_suffix} {{\n{}",
@@ -771,12 +821,20 @@ fn webgpu_compute_resource_decl(param: &Param, binding: u32, name: &str) -> Resu
     } else {
         return Err(format!("unsupported WebGPU resource parameter type `{ty}`"));
     };
-    Ok(format!("{decl_ty} {name} : register({register}{binding}, space0);"))
+    Ok(format!(
+        "{decl_ty} {name} : register({register}{binding}, space0);"
+    ))
 }
 
-fn webgpu_graphics_resource_decl(param: &Param, binding: u32, name: &str) -> Result<String, String> {
+fn webgpu_graphics_resource_decl(
+    param: &Param,
+    binding: u32,
+    name: &str,
+) -> Result<String, String> {
     let ty = param.ty.trim();
-    let (decl_ty, register) = if let Some(elem) = ty.strip_prefix("Scattered<").and_then(|rest| rest.strip_suffix('>'))
+    let (decl_ty, register) = if let Some(elem) = ty
+        .strip_prefix("Scattered<")
+        .and_then(|rest| rest.strip_suffix('>'))
     {
         (format!("BufRO<{elem}>"), 't')
     } else if ty == "ByteAddress" || ty.starts_with("BufRO<") || ty.starts_with("Interpolated<") {
@@ -792,7 +850,9 @@ fn webgpu_graphics_resource_decl(param: &Param, binding: u32, name: &str) -> Res
     } else {
         return Err(format!("unsupported WebGPU resource parameter type `{ty}`"));
     };
-    Ok(format!("{decl_ty} {name} : register({register}{binding}, space0);"))
+    Ok(format!(
+        "{decl_ty} {name} : register({register}{binding}, space0);"
+    ))
 }
 
 fn cuda_resource_param_ty(param: &Param) -> Result<String, String> {
@@ -824,7 +884,10 @@ struct WebgpuComputeEntry {
     scalar_count: u32,
 }
 
-fn lower_webgpu_compute_entry(entry: &EntryDef, defines: &[(&str, &str)]) -> Result<WebgpuComputeEntry, String> {
+fn lower_webgpu_compute_entry(
+    entry: &EntryDef,
+    defines: &[(&str, &str)],
+) -> Result<WebgpuComputeEntry, String> {
     let mut lowered = WebgpuComputeEntry::default();
     for param in resolve_cuda_params(&entry.params, defines) {
         match &param.kind {
@@ -849,7 +912,10 @@ fn lower_webgpu_compute_entry(entry: &EntryDef, defines: &[(&str, &str)]) -> Res
                 lowered.parts.push_local(&param, &init);
                 lowered.scalar_count += 1;
                 if lowered.scalar_count > WEBGPU_MAX_SCALAR_PARAMS {
-                    return Err("WebGPU prototype supports at most 8 scalar dispatch parameters".to_string());
+                    return Err(
+                        "WebGPU prototype supports at most 8 scalar dispatch parameters"
+                            .to_string(),
+                    );
                 }
             }
             ParamKind::PassThrough => {
@@ -863,7 +929,11 @@ fn lower_webgpu_compute_entry(entry: &EntryDef, defines: &[(&str, &str)]) -> Res
     Ok(lowered)
 }
 
-fn write_webgpu_compute_entry(generated: &mut String, entry: &EntryDef, lowered: &WebgpuComputeEntry) {
+fn write_webgpu_compute_entry(
+    generated: &mut String,
+    entry: &EntryDef,
+    lowered: &WebgpuComputeEntry,
+) {
     generated.push_str(&lowered.resource_decls);
     if lowered.scalar_count > 0 {
         write_webgpu_user_params(generated, lowered.resource_count);
@@ -898,7 +968,9 @@ impl<'a> WebgpuGraphicsLowering<'a> {
             binding: 0,
             scalar_count: 0,
             emitted_slots: HashSet::new(),
-            declarations: String::from("// [generated by ngpu virtual_main WebGPU graphics lowering — do not edit]\n"),
+            declarations: String::from(
+                "// [generated by ngpu virtual_main WebGPU graphics lowering — do not edit]\n",
+            ),
             wrappers: String::new(),
         }
     }
@@ -940,7 +1012,9 @@ impl<'a> WebgpuGraphicsLowering<'a> {
         let mut sequential = 0u32;
         for item in &entry.params {
             let ParamItem::Single(param) = item else {
-                return Err("conditional parameters are not supported by the WebGPU prototype".to_string());
+                return Err(
+                    "conditional parameters are not supported by the WebGPU prototype".to_string(),
+                );
             };
             match &param.kind {
                 ParamKind::Resource | ParamKind::Broadcast => {
@@ -954,7 +1028,10 @@ impl<'a> WebgpuGraphicsLowering<'a> {
                     parts.push_local(param, &init);
                     self.scalar_count += 1;
                     if self.scalar_count > WEBGPU_MAX_SCALAR_PARAMS {
-                        return Err("WebGPU prototype supports at most 8 scalar dispatch parameters".to_string());
+                        return Err(
+                            "WebGPU prototype supports at most 8 scalar dispatch parameters"
+                                .to_string(),
+                        );
                     }
                 }
                 ParamKind::PassThrough => {
@@ -1039,14 +1116,21 @@ impl<'a> CudaEntryLowering<'a> {
         if ty == "ByteAddress" {
             // CUDA/NVRTC has no RWByteAddressBuffer.Store; bind as
             // Scattered<uint> and wrap into ByteAddressView.
-            self.parts.signature.push(format!("uniform Scattered<uint> {global}"));
             self.parts
-                .push_typed_local("ByteAddress", &param.name, &format!("ByteAddress({global})"));
+                .signature
+                .push(format!("uniform Scattered<uint> {global}"));
+            self.parts.push_typed_local(
+                "ByteAddress",
+                &param.name,
+                &format!("ByteAddress({global})"),
+            );
         } else if ty.starts_with("DirectSpatial<") {
             self.lower_direct_spatial(param, ty, &global)?;
         } else {
             let param_ty = cuda_resource_param_ty(param)?;
-            self.parts.signature.push(format!("uniform {param_ty} {global}"));
+            self.parts
+                .signature
+                .push(format!("uniform {param_ty} {global}"));
             if matches!(param.kind, ParamKind::Broadcast) {
                 self.parts.push_local(param, &format!("{global}[0]"));
             } else {
@@ -1057,7 +1141,12 @@ impl<'a> CudaEntryLowering<'a> {
         Ok(())
     }
 
-    fn lower_direct_spatial(&mut self, param: &Param, ty: &str, global: &str) -> Result<(), String> {
+    fn lower_direct_spatial(
+        &mut self,
+        param: &Param,
+        ty: &str,
+        global: &str,
+    ) -> Result<(), String> {
         let spec = if self.storage_specs.is_empty() {
             CudaStorageTextureSpec::Identity
         } else {
@@ -1096,13 +1185,21 @@ impl<'a> CudaEntryLowering<'a> {
                 self.parts
                     .signature
                     .push(format!("uniform RWTexture2D<uint8_t4> {global}"));
-                self.parts
-                    .push_typed_local(wrapped_ty, &param.name, &format!("{wrapped_ty}({global})"));
-                self.user_param_rewrites
-                    .push((self.user_fn.clone(), param.name.clone(), wrapped_ty.to_string()));
+                self.parts.push_typed_local(
+                    wrapped_ty,
+                    &param.name,
+                    &format!("{wrapped_ty}({global})"),
+                );
+                self.user_param_rewrites.push((
+                    self.user_fn.clone(),
+                    param.name.clone(),
+                    wrapped_ty.to_string(),
+                ));
             }
             CudaStorageTextureSpec::Float4Bgra8Unorm => {
-                return Err("CUDA does not specialize DirectSpatial<float4> to Bgra8Unorm storage".into());
+                return Err(
+                    "CUDA does not specialize DirectSpatial<float4> to Bgra8Unorm storage".into(),
+                );
             }
         }
         Ok(())
@@ -1170,14 +1267,21 @@ impl<'a> CudaEntryLowering<'a> {
 ///
 /// # Errors
 /// Returns an error if the operation fails.
-pub fn transform_virtual_main_webgpu_compute(source: &str, defines: &[(&str, &str)]) -> Result<String, String> {
+pub fn transform_virtual_main_webgpu_compute(
+    source: &str,
+    defines: &[(&str, &str)],
+) -> Result<String, String> {
     let entries = find_all_entries(source);
     if entries.is_empty() {
         return Ok(source.to_string());
     }
 
-    let mut generated = String::from("// [generated by ngpu virtual_main WebGPU lowering — do not edit]\n");
-    let compute_entries: Vec<&EntryDef> = entries.iter().filter(|entry| entry.stage == Stage::Compute).collect();
+    let mut generated =
+        String::from("// [generated by ngpu virtual_main WebGPU lowering — do not edit]\n");
+    let compute_entries: Vec<&EntryDef> = entries
+        .iter()
+        .filter(|entry| entry.stage == Stage::Compute)
+        .collect();
     for entry in &compute_entries {
         let lowered = lower_webgpu_compute_entry(entry, defines)?;
         write_webgpu_compute_entry(&mut generated, entry, &lowered);
@@ -1226,7 +1330,10 @@ pub fn transform_virtual_main_webgpu_graphics_with_remaps(
         .filter(|entry| matches!(entry.stage, Stage::Vertex | Stage::Fragment))
         .collect();
     if graphics_entries.is_empty() {
-        return Err("WebGPU graphics lowering found no [ngpu_vertex]/[ngpu_fragment] entry point".to_string());
+        return Err(
+            "WebGPU graphics lowering found no [ngpu_vertex]/[ngpu_fragment] entry point"
+                .to_string(),
+        );
     }
 
     let mut lowering = WebgpuGraphicsLowering::new(remaps);
@@ -1305,15 +1412,19 @@ impl CudaStorageTextureSpec {
     ///
     /// # Errors
     /// Returns an error if the operation fails.
-    pub fn from_element_and_format(element: &str, format: crate::types::TextureFormat) -> Result<Self, String> {
+    pub fn from_element_and_format(
+        element: &str,
+        format: crate::types::TextureFormat,
+    ) -> Result<Self, String> {
         use crate::types::TextureFormat;
         let element = element.trim();
         match (element, format) {
             ("float4", TextureFormat::Rgba32Float)
             | ("half4", TextureFormat::Rgba16Float)
-            | ("uint8_t4" | "vector<uint8_t, 4>" | "vector<uint8_t,4>", TextureFormat::Rgba8Unorm) => {
-                Ok(Self::Identity)
-            }
+            | (
+                "uint8_t4" | "vector<uint8_t, 4>" | "vector<uint8_t,4>",
+                TextureFormat::Rgba8Unorm,
+            ) => Ok(Self::Identity),
             ("float4", TextureFormat::Rgba8Unorm) => Ok(Self::Float4Rgba8Unorm),
             ("float4", TextureFormat::Bgra8Unorm) => Ok(Self::Float4Bgra8Unorm),
             _ => Err(format!(
@@ -1362,7 +1473,9 @@ pub fn derive_cuda_storage_texture_specs(
             )
         })?;
         format_i += 1;
-        specs.push(CudaStorageTextureSpec::from_element_and_format(element, format)?);
+        specs.push(CudaStorageTextureSpec::from_element_and_format(
+            element, format,
+        )?);
     }
     if format_i != storage_formats.len() {
         return Err(format!(
@@ -1377,9 +1490,14 @@ pub fn derive_cuda_storage_texture_specs(
 fn cuda_texture_element(ty: &str, prefix: &str) -> Result<String, String> {
     let ty = ty.trim();
     if ty.starts_with(prefix) && ty.ends_with('>') {
-        let inner = ty.span(prefix.len()..ty.len() - 1).map_err(|e| e.to_string())?.trim();
+        let inner = ty
+            .span(prefix.len()..ty.len() - 1)
+            .map_err(|e| e.to_string())?
+            .trim();
         if inner.is_empty() {
-            return Err(format!("CUDA texture type `{ty}` has an empty element type"));
+            return Err(format!(
+                "CUDA texture type `{ty}` has an empty element type"
+            ));
         }
         Ok(inner.to_string())
     } else {
@@ -1449,7 +1567,10 @@ pub fn extract_cuda_compute_launch_layout(
                     });
                 } else if ty == "Filter" {
                     layout.push(CudaLaunchArgKind::Sampler);
-                } else if ty.starts_with("Scattered<") || ty == "ByteAddress" || ty.starts_with("BufRO<") {
+                } else if ty.starts_with("Scattered<")
+                    || ty == "ByteAddress"
+                    || ty.starts_with("BufRO<")
+                {
                     layout.push(CudaLaunchArgKind::Buffer);
                 } else {
                     return Err(format!("unsupported CUDA resource parameter type `{ty}`"));
@@ -1469,7 +1590,8 @@ pub fn extract_cuda_compute_launch_layout(
         }
     }
     if has_tensor_meta(entry) {
-        layout.extend((0..TENSOR_LAUNCH_WORDS).map(|index| CudaLaunchArgKind::LaunchWord { index }));
+        layout
+            .extend((0..TENSOR_LAUNCH_WORDS).map(|index| CudaLaunchArgKind::LaunchWord { index }));
     }
     Ok(layout)
 }
@@ -1509,7 +1631,10 @@ fn hlsl_scalar_from_uint_word(ty: &str, word: &str) -> Result<String, String> {
 ///
 /// # Errors
 /// Returns an error if the operation fails.
-pub fn transform_virtual_main_cuda_compute(source: &str, defines: &[(&str, &str)]) -> Result<String, String> {
+pub fn transform_virtual_main_cuda_compute(
+    source: &str,
+    defines: &[(&str, &str)],
+) -> Result<String, String> {
     transform_virtual_main_cuda_compute_specialized(source, defines, &[])
 }
 
@@ -1533,7 +1658,8 @@ pub fn transform_virtual_main_cuda_compute_specialized(
     // `(user_fn_name, param_name, new_type)` — rewrite user helper signatures after rename.
     let mut user_param_rewrites: Vec<(String, String, String)> = Vec::new();
 
-    let mut generated = String::from("// [generated by ngpu virtual_main CUDA lowering — do not edit]\n");
+    let mut generated =
+        String::from("// [generated by ngpu virtual_main CUDA lowering — do not edit]\n");
     for entry in &entries {
         if entry.stage != Stage::Compute {
             return Err("CUDA prototype only lowers [ngpu_compute] entry points".to_string());
@@ -1554,7 +1680,10 @@ pub fn transform_virtual_main_cuda_compute_specialized(
         rewrite_cuda_user_direct_spatial_param(&mut modified, user_fn, param_name, new_ty)?;
     }
     if needs_packed_helper_overloads {
-        inject_direct_spatial_float4_packed_overloads(&mut modified, "DirectSpatial<float4, uint8_t4>")?;
+        inject_direct_spatial_float4_packed_overloads(
+            &mut modified,
+            "DirectSpatial<float4, uint8_t4>",
+        )?;
     }
     Ok(generated + "#line 1\n" + &modified)
 }
@@ -1586,7 +1715,9 @@ fn rewrite_cuda_user_direct_spatial_param(
         i += 1;
     }
     if depth != 0 {
-        return Err(format!("CUDA specialization: could not parse signature of `{user_fn}`"));
+        return Err(format!(
+            "CUDA specialization: could not parse signature of `{user_fn}`"
+        ));
     }
     let sig_end = i - 1;
     let old_pat = format!("DirectSpatial<float4> {param_name}");
@@ -1608,14 +1739,21 @@ fn rewrite_cuda_user_direct_spatial_param(
 /// Skips Ngpu-generated `_ngpu_*` symbols. Each matching function body is duplicated
 /// with `DirectSpatial<float4>` → `DirectSpatial<float4, uint8_t4>` in the signature and body
 /// parameter types (body uses the same identifiers; only the signature types change).
-fn inject_direct_spatial_float4_packed_overloads(source: &mut String, packed: &str) -> Result<(), String> {
+fn inject_direct_spatial_float4_packed_overloads(
+    source: &mut String,
+    packed: &str,
+) -> Result<(), String> {
     const IDENTITY: &str = "DirectSpatial<float4>";
     let packed_ty = packed;
 
     // Collect unique function spans that need an overload.
     let mut fn_spans: Vec<(usize, usize)> = Vec::new();
     let mut search_from = 0usize;
-    while let Some(rel) = source.span(search_from..).map_err(|e| e.to_string())?.find(IDENTITY) {
+    while let Some(rel) = source
+        .span(search_from..)
+        .map_err(|e| e.to_string())?
+        .find(IDENTITY)
+    {
         let at = search_from + rel;
         // Skip already-packed forms (`DirectSpatial<float4, …>`).
         let after = at + IDENTITY.len();
@@ -1651,7 +1789,10 @@ fn inject_direct_spatial_float4_packed_overloads(source: &mut String, packed: &s
     // Insert overloads after each original, back-to-front so earlier offsets stay valid.
     fn_spans.sort_by_key(|(s, _)| *s);
     for &(fn_start, fn_end) in fn_spans.iter().rev() {
-        let original = source.span(fn_start..fn_end).map_err(|e| e.to_string())?.to_string();
+        let original = source
+            .span(fn_start..fn_end)
+            .map_err(|e| e.to_string())?
+            .to_string();
         if original.contains(packed_ty) {
             continue;
         }
@@ -1847,7 +1988,10 @@ impl Stage {
     }
 
     const fn payload_inout(self) -> bool {
-        matches!(self, Self::Miss | Self::ClosestHit | Self::AnyHit | Self::Intersection)
+        matches!(
+            self,
+            Self::Miss | Self::ClosestHit | Self::AnyHit | Self::Intersection
+        )
     }
 }
 
@@ -2050,7 +2194,13 @@ pub(crate) fn find_all_entries(source: &str) -> Vec<EntryDef> {
 }
 
 /// Parse a single entry, given the position of its `[ngpu_*]` attribute.
-fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _bytes: &[u8]) -> Option<EntryDef> {
+fn parse_entry(
+    source: &str,
+    attr_start: usize,
+    attr_end: usize,
+    stage: Stage,
+    _bytes: &[u8],
+) -> Option<EntryDef> {
     // -----------------------------------------------------------------------
     // 1. Scan backward from attr_start to find the beginning of the attribute
     //    group (so we can find [numthreads] that appears BEFORE [ngpu_*]).
@@ -2141,7 +2291,8 @@ fn parse_entry(source: &str, attr_start: usize, attr_end: usize, stage: Stage, _
     let (return_semantic, return_semantic_range) = if source.get(pos..)?.starts_with(':') {
         let colon_pos = pos;
         let pos = skip_whitespace_and_comments(source, colon_pos + 1);
-        let (semantic, end_pos) = scan_identifier(source, pos).unwrap_or_else(|| (String::new(), pos));
+        let (semantic, end_pos) =
+            scan_identifier(source, pos).unwrap_or_else(|| (String::new(), pos));
         if semantic.is_empty() {
             (None, None)
         } else {
@@ -2232,7 +2383,10 @@ pub(crate) fn parse_params(params_str: &str) -> Vec<Param> {
 /// returns [`ParamItem::Conditional`] items wrapping the alternative parameter sets.
 fn parse_params_items(params_str: &str) -> Vec<ParamItem> {
     if !params_str.contains("#ifdef") {
-        return parse_params(params_str).into_iter().map(ParamItem::Single).collect();
+        return parse_params(params_str)
+            .into_iter()
+            .map(ParamItem::Single)
+            .collect();
     }
 
     let mut items: Vec<ParamItem> = Vec::new();
@@ -2319,14 +2473,20 @@ fn parse_single_param(s: &str) -> Option<Param> {
     }
 
     // Skip `uniform` / `inout` / `in` / `out` keywords.
-    let (qualifier, s) = [("inout", "inout"), ("out", "out"), ("in", "in"), ("uniform", "")]
-        .into_iter()
-        .find_map(|(keyword, qualifier)| {
-            let rest = s.strip_prefix(keyword)?;
-            // `in` needs a following space: `int` / `Interpolated` are type names.
-            (keyword != "in" || rest.starts_with(char::is_whitespace)).then(|| (qualifier, rest.trim_start()))
-        })
-        .unwrap_or(("", s));
+    let (qualifier, s) = [
+        ("inout", "inout"),
+        ("out", "out"),
+        ("in", "in"),
+        ("uniform", ""),
+    ]
+    .into_iter()
+    .find_map(|(keyword, qualifier)| {
+        let rest = s.strip_prefix(keyword)?;
+        // `in` needs a following space: `int` / `Interpolated` are type names.
+        (keyword != "in" || rest.starts_with(char::is_whitespace))
+            .then(|| (qualifier, rest.trim_start()))
+    })
+    .unwrap_or(("", s));
 
     // Find the split point between type and name: the last "whitespace gap"
     // that is not inside angle brackets or parentheses.
@@ -2432,10 +2592,15 @@ fn reclassify_passthrough(params: &mut [ParamItem], stage: Stage) {
     // InstanceId, etc.) follow the last PassThrough, there is no stage-input struct
     // and all PassThroughs are broadcasts.
     let preserve_idx: Option<usize> = match stage {
-        Stage::Vertex | Stage::Fragment | Stage::Miss | Stage::ClosestHit | Stage::AnyHit | Stage::Intersection => {
-            let last_pt = params
-                .iter()
-                .rposition(|item| matches!(item, ParamItem::Single(p) if p.kind == ParamKind::PassThrough));
+        Stage::Vertex
+        | Stage::Fragment
+        | Stage::Miss
+        | Stage::ClosestHit
+        | Stage::AnyHit
+        | Stage::Intersection => {
+            let last_pt = params.iter().rposition(
+                |item| matches!(item, ParamItem::Single(p) if p.kind == ParamKind::PassThrough),
+            );
             last_pt.and_then(|idx| {
                 let has_sv_after = params
                     .iter()
@@ -2450,7 +2615,9 @@ fn reclassify_passthrough(params: &mut [ParamItem], stage: Stage) {
     for (i, item) in params.iter_mut().enumerate() {
         match item {
             ParamItem::Single(p)
-                if p.kind == ParamKind::PassThrough && Some(i) != preserve_idx && !is_mesh_io_type(&p.ty) =>
+                if p.kind == ParamKind::PassThrough
+                    && Some(i) != preserve_idx
+                    && !is_mesh_io_type(&p.ty) =>
             {
                 p.kind = ParamKind::Broadcast;
             }
@@ -2656,12 +2823,18 @@ impl WrapperBuilder {
             }
             ParamKind::SystemValue(sv) => {
                 if let Some(helper) = sv.ngpu_intrinsic() {
-                    self.push_body_stmt(&format!("    {} {} = {}({});", param.ty, param.name, param.ty, helper));
+                    self.push_body_stmt(&format!(
+                        "    {} {} = {}({});",
+                        param.ty, param.name, param.ty, helper
+                    ));
                 } else {
                     let gn = format!("_sv{}", *sv_idx);
                     *sv_idx += 1;
                     self.push_sig(&format!("{} {} : {}", sv.primitive(), gn, sv.semantic()));
-                    self.push_body_stmt(&format!("    {} {} = {}({});", param.ty, param.name, param.ty, gn));
+                    self.push_body_stmt(&format!(
+                        "    {} {} = {}({});",
+                        param.ty, param.name, param.ty, gn
+                    ));
                 }
                 self.push_call(&param.name);
             }
@@ -2851,7 +3024,12 @@ fn wrapper_word_names() -> Vec<String> {
 ///
 /// Slang places ray-tracing entry `uniform` parameters in the SBT shader record, not in
 /// push constants. On SPIR-V those stages read the same words from `ngpu_rt_push` instead.
-fn push_wrapper_words(wb: &mut WrapperBuilder, word_names: &[String], rt_entry: bool, launch_words: bool) {
+fn push_wrapper_words(
+    wb: &mut WrapperBuilder,
+    word_names: &[String],
+    rt_entry: bool,
+    launch_words: bool,
+) {
     if rt_entry {
         let mut locals = String::from("#ifdef __SPIRV__\n");
         for name in word_names {
@@ -2901,7 +3079,10 @@ fn wrapper_prelude(
     let mut prelude = String::new();
     for slot in &wb.scalar_slots {
         let macro_name = scalar_specialization_macro(&entry.fn_name, *slot);
-        let _ = writeln!(prelude, "#ifndef {macro_name}\n#define {macro_name} _uw{slot}\n#endif");
+        let _ = writeln!(
+            prelude,
+            "#ifndef {macro_name}\n#define {macro_name} _uw{slot}\n#endif"
+        );
     }
     if launch_words {
         prelude.push_str(&launch_word_prelude());
@@ -2936,7 +3117,13 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     for item in &entry.params {
         match item {
             ParamItem::Single(param) => {
-                wb.process_param(param, &mut bindless_idx, &mut user_idx, &mut sv_idx, &mut pt_idx);
+                wb.process_param(
+                    param,
+                    &mut bindless_idx,
+                    &mut user_idx,
+                    &mut sv_idx,
+                    &mut pt_idx,
+                );
             }
             ParamItem::Conditional {
                 condition,
@@ -2964,7 +3151,11 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
         .as_ref()
         .map_or_else(String::new, |sem| format!(" : {sem}"));
     let sig = wrapper_signature(&wb, &word_names, rt_entry);
-    let _ = write!(out, "{} {}({}){}", entry.return_type, entry.fn_name, sig, ret_sem);
+    let _ = write!(
+        out,
+        "{} {}({}){}",
+        entry.return_type, entry.fn_name, sig, ret_sem
+    );
     out.push_str(" {\n");
 
     // --- Body init statements ---
@@ -2980,7 +3171,10 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
 
     out.push('}');
 
-    out.insert_str(0, &wrapper_prelude(entry, &wb, &word_names, rt_entry, launch_words));
+    out.insert_str(
+        0,
+        &wrapper_prelude(entry, &wb, &word_names, rt_entry, launch_words),
+    );
     out
 }
 
@@ -3018,7 +3212,8 @@ fn launch_word_static(k: usize) -> String {
 /// Guarded so several entries of one source share the declarations; each entry writes
 /// the statics from its own launch words.
 fn launch_word_prelude() -> String {
-    let mut out = String::from("#ifndef _NGPU_TENSOR_LAUNCH_WORDS\n#define _NGPU_TENSOR_LAUNCH_WORDS\n");
+    let mut out =
+        String::from("#ifndef _NGPU_TENSOR_LAUNCH_WORDS\n#define _NGPU_TENSOR_LAUNCH_WORDS\n");
     for k in 0..TENSOR_LAUNCH_WORDS {
         let name = launch_word_static(k);
         let _ = writeln!(out, "static uint {name};");
@@ -3037,7 +3232,10 @@ fn launch_word_prelude() -> String {
 /// entry point so that sources with several entries specialize independently.
 #[must_use]
 pub fn scalar_specialization_macro(entry_fn_name: &str, slot: u32) -> String {
-    format!("_NGPU_SPEC_{}_UW{slot}", specialization_macro_stem(entry_fn_name))
+    format!(
+        "_NGPU_SPEC_{}_UW{slot}",
+        specialization_macro_stem(entry_fn_name)
+    )
 }
 
 /// User function name of the `[ngpu_compute]` entry when `source` declares exactly one.
@@ -3092,7 +3290,9 @@ fn apply_entry_transforms(source: &mut String, entry: &EntryDef) {
     // Removed spans keep their newlines so that, after the `#line 1` directive, user-source
     // line numbers in Slang diagnostics (and Ngpu's bounds analysis) stay accurate.
     let removal = |start: usize, end: usize, keep: &str| -> &'static str {
-        let newlines = source.get(start..end).map_or(0, |span| span.matches('\n').count());
+        let newlines = source
+            .get(start..end)
+            .map_or(0, |span| span.matches('\n').count());
         let text = match (keep.is_empty(), newlines) {
             (true, _) => "\n".repeat(newlines),
             (false, 0) => format!("{keep} "),
@@ -3148,7 +3348,10 @@ fn rewrite_graphics_scattered_as_bufro(source: &mut String, entries: &[&EntryDef
                 continue;
             };
             let ty = param.ty.trim();
-            let Some(elem) = ty.strip_prefix("Scattered<").and_then(|rest| rest.strip_suffix('>')) else {
+            let Some(elem) = ty
+                .strip_prefix("Scattered<")
+                .and_then(|rest| rest.strip_suffix('>'))
+            else {
                 continue;
             };
             let from = format!("Scattered<{elem}> {}", param.name);
@@ -3212,7 +3415,8 @@ pub(crate) fn scan_identifier(source: &str, pos: usize) -> Option<(String, usize
     let bytes = source.as_bytes();
     let start = pos;
     let mut end = pos;
-    while end < bytes.len() && (bytes.get(end)?.is_ascii_alphanumeric() || *bytes.get(end)? == b'_') {
+    while end < bytes.len() && (bytes.get(end)?.is_ascii_alphanumeric() || *bytes.get(end)? == b'_')
+    {
         end += 1;
     }
     if end == start {
@@ -3232,7 +3436,12 @@ pub(crate) fn scan_bracket_block(source: &str, pos: usize) -> Option<(String, us
 
 /// Find the matching closing bracket for the open bracket at `open_pos`.
 /// Handles nesting of the same pair; ignores other bracket types.
-pub(crate) fn find_matching_close(source: &str, open_pos: usize, open: char, close: char) -> Option<usize> {
+pub(crate) fn find_matching_close(
+    source: &str,
+    open_pos: usize,
+    open: char,
+    close: char,
+) -> Option<usize> {
     let bytes = source.as_bytes();
     if bytes.get(open_pos) != Some(&(open as u8)) {
         return None;
@@ -3281,7 +3490,9 @@ pub(crate) fn find_attr_group_start(source: &str, attr_start: usize) -> usize {
 /// Walk backward from `pos` past whitespace. Returns new position.
 fn skip_backward_whitespace(source: &str, pos: usize) -> usize {
     source.as_bytes().get(..pos).map_or(pos, |head| {
-        head.iter().rposition(|&b| !is_blank(b)).map_or(0, |i| i + 1)
+        head.iter()
+            .rposition(|&b| !is_blank(b))
+            .map_or(0, |i| i + 1)
     })
 }
 
@@ -3317,7 +3528,10 @@ pub(crate) fn find_numthreads_in_range(
     let needle = "numthreads";
     let rel_pos = slice.find(needle)?;
     // Find the opening `[` before this position.
-    let bracket_pos = source.get(start..start + rel_pos)?.rfind('[').map(|i| start + i)?;
+    let bracket_pos = source
+        .get(start..start + rel_pos)?
+        .rfind('[')
+        .map(|i| start + i)?;
     let (inner, close_pos) = scan_bracket_block(source, bracket_pos)?;
     let nt = parse_numthreads(inner.trim())?;
     Some((nt, bracket_pos..close_pos))
@@ -3372,7 +3586,9 @@ pub(crate) fn flatten_bindless_params(params: &[ParamItem]) -> Vec<Param> {
 /// Last pass-through struct on vertex/fragment (IA input or interpolated payload).
 pub(crate) fn stage_input_payload_type(entry: &EntryDef) -> Option<String> {
     entry.params.iter().rev().find_map(|item| match item {
-        ParamItem::Single(p) if p.kind == ParamKind::PassThrough && !is_mesh_io_type(&p.ty) => Some(p.ty.clone()),
+        ParamItem::Single(p) if p.kind == ParamKind::PassThrough && !is_mesh_io_type(&p.ty) => {
+            Some(p.ty.clone())
+        }
         _ => None,
     })
 }
@@ -3397,7 +3613,8 @@ pub(crate) fn mesh_payload_type(entry: &EntryDef, output: bool) -> Option<String
             let ty = p.ty.trim();
             if let Some(inner) = ty.strip_prefix("payload ") {
                 let is_out = p.qualifier == "out" || p.qualifier == "inout";
-                if output == is_out || (!output && (p.qualifier == "in" || p.qualifier.is_empty())) {
+                if output == is_out || (!output && (p.qualifier == "in" || p.qualifier.is_empty()))
+                {
                     return Some(inner.trim().to_string());
                 }
             }
@@ -3407,11 +3624,18 @@ pub(crate) fn mesh_payload_type(entry: &EntryDef, output: bool) -> Option<String
 }
 
 /// Find a `[outputtopology("...")]` attribute in `source[start..end]`.
-fn find_outputtopology_in_range(source: &str, start: usize, end: usize) -> Option<(String, Range<usize>)> {
+fn find_outputtopology_in_range(
+    source: &str,
+    start: usize,
+    end: usize,
+) -> Option<(String, Range<usize>)> {
     let slice = source.get(start..end)?;
     let needle = "outputtopology";
     let rel_pos = slice.find(needle)?;
-    let bracket_pos = source.get(start..start + rel_pos)?.rfind('[').map(|i| start + i)?;
+    let bracket_pos = source
+        .get(start..start + rel_pos)?
+        .rfind('[')
+        .map(|i| start + i)?;
     let (inner, close_pos) = scan_bracket_block(source, bracket_pos)?;
     let topo = parse_outputtopology(inner.trim())?;
     Some((topo, bracket_pos..close_pos))
@@ -3476,9 +3700,18 @@ mod tests {
             classify_type("GroupThreadId"),
             ParamKind::SystemValue(SvKind::GroupThreadId)
         );
-        assert_eq!(classify_type("GroupId"), ParamKind::SystemValue(SvKind::GroupId));
-        assert_eq!(classify_type("VertexId"), ParamKind::SystemValue(SvKind::VertexId));
-        assert_eq!(classify_type("InstanceId"), ParamKind::SystemValue(SvKind::InstanceId));
+        assert_eq!(
+            classify_type("GroupId"),
+            ParamKind::SystemValue(SvKind::GroupId)
+        );
+        assert_eq!(
+            classify_type("VertexId"),
+            ParamKind::SystemValue(SvKind::VertexId)
+        );
+        assert_eq!(
+            classify_type("InstanceId"),
+            ParamKind::SystemValue(SvKind::InstanceId)
+        );
         assert_eq!(
             classify_type("IsFrontFace"),
             ParamKind::SystemValue(SvKind::IsFrontFace)
@@ -3520,7 +3753,10 @@ void rchit_main(inout HitPayload p) { p.hit = 1; }
         assert!(out.contains("ngpu_accel"), "{out}");
         assert!(out.contains("ngpu_dispatch_rays_index()"), "{out}");
         assert!(out.contains("inout HitPayload"), "{out}");
-        assert!(out.contains("BuiltInTriangleIntersectionAttributes"), "{out}");
+        assert!(
+            out.contains("BuiltInTriangleIntersectionAttributes"),
+            "{out}"
+        );
         assert!(!out.contains("[ngpu_raygen]"), "{out}");
         assert!(out.contains("ngpu_rt_push._rs0"), "{out}");
     }
@@ -3593,7 +3829,10 @@ float4 fs_main() : SV_Target { return float4(1, 0, 0, 1); }
         let params = parse_params("ThreadId id");
         assert_eq!(params.len(), 1);
         assert_eq!(params[0].name, "id");
-        assert_eq!(params[0].kind, ParamKind::SystemValue(SvKind::DispatchThreadId));
+        assert_eq!(
+            params[0].kind,
+            ParamKind::SystemValue(SvKind::DispatchThreadId)
+        );
     }
 
     #[test]
@@ -3604,7 +3843,10 @@ float4 fs_main() : SV_Target { return float4(1, 0, 0, 1); }
         assert_eq!(params.len(), 4);
         assert_eq!(params[0].kind, ParamKind::Resource);
         assert_eq!(params[1].kind, ParamKind::PassThrough); // promoted to Broadcast by reclassify
-        assert_eq!(params[2].kind, ParamKind::SystemValue(SvKind::DispatchThreadId));
+        assert_eq!(
+            params[2].kind,
+            ParamKind::SystemValue(SvKind::DispatchThreadId)
+        );
         assert_eq!(params[3].kind, ParamKind::Scalar);
         assert_eq!(params[3].name, "scale");
     }
@@ -3660,7 +3902,10 @@ float4 fs_main() : SV_Target { return float4(1, 0, 0, 1); }
     fn numthreads_basic() {
         assert_eq!(parse_numthreads("numthreads(64, 1, 1)"), Some((64, 1, 1)));
         assert_eq!(parse_numthreads("numthreads(8, 8, 1)"), Some((8, 8, 1)));
-        assert_eq!(parse_numthreads("numthreads( 32 , 2 , 1 )"), Some((32, 2, 1)));
+        assert_eq!(
+            parse_numthreads("numthreads( 32 , 2 , 1 )"),
+            Some((32, 2, 1))
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -3697,19 +3942,34 @@ void cs_main(Scattered<uint> data, ThreadId id) {
             result.contains("[shader(\"compute\")]"),
             "Missing [shader(\"compute\")]"
         );
-        assert!(result.contains("[numthreads(64, 1, 1)]"), "Missing [numthreads]");
+        assert!(
+            result.contains("[numthreads(64, 1, 1)]"),
+            "Missing [numthreads]"
+        );
         // Fixed user and routing words in signature; resources use the frame table.
-        assert!(!result.contains("uniform uint _bw0"), "obsolete bindless push word");
+        assert!(
+            !result.contains("uniform uint _bw0"),
+            "obsolete bindless push word"
+        );
         assert!(result.contains("uniform uint _rs0"), "Missing _rs0");
         assert!(result.contains("uniform uint _uw0"), "Missing _uw0");
-        assert!(result.contains("SV_DispatchThreadID"), "Missing SV_DispatchThreadID");
+        assert!(
+            result.contains("SV_DispatchThreadID"),
+            "Missing SV_DispatchThreadID"
+        );
         assert!(
             result.contains("ngpu_scattered<uint>(ngpu_frame_table_index(_rs0, 0u, _rs1, _rs2))"),
             "Missing scattered init"
         );
-        assert!(result.contains("ThreadId id = ThreadId(_sv0)"), "Missing SV init");
+        assert!(
+            result.contains("ThreadId id = ThreadId(_sv0)"),
+            "Missing SV init"
+        );
         // User function must be renamed.
-        assert!(result.contains("_ngpu_user_cs_main"), "Missing renamed user fn");
+        assert!(
+            result.contains("_ngpu_user_cs_main"),
+            "Missing renamed user fn"
+        );
         // [ngpu_compute] must be removed from user function.
         let ngpu_count = result.matches("[ngpu_compute]").count();
         assert_eq!(ngpu_count, 0, "[ngpu_compute] should be removed");
@@ -3761,7 +4021,10 @@ void cs_main(Scattered<uint> data, ThreadId id, uint base) {
             result.contains("#define _NGPU_SPEC_CS_MAIN_UW0 _uw0"),
             "Missing default binding of the scalar specialization macro"
         );
-        assert!(result.contains("_ngpu_user_cs_main(data, id, base)"), "Wrong call args");
+        assert!(
+            result.contains("_ngpu_user_cs_main(data, id, base)"),
+            "Wrong call args"
+        );
     }
 
     #[test]
@@ -3829,7 +4092,9 @@ void copy(BufRW<float> dst, ThreadId id, uint n, BufRO<NgpuTensorLayout> _ngpu_t
         let define = result
             .find("#define _NGPU_TENSOR_OFF0 _ngpu_lw0")
             .expect("launch-word define");
-        let default = result.find("#ifndef _NGPU_TENSOR_OFF0").expect("canonical default");
+        let default = result
+            .find("#ifndef _NGPU_TENSOR_OFF0")
+            .expect("canonical default");
         assert!(define < default);
         // Kernels without tensors keep routing words 3.. free.
         let plain = transform_virtual_main(
@@ -3862,14 +4127,22 @@ void copy(BufRW<float> dst, ThreadId id, uint n, BufRO<NgpuTensorLayout> _ngpu_t
         let define = cuda
             .find("#define _NGPU_TENSOR_OFF0 _ngpu_lw0")
             .expect("launch-word define");
-        let default = cuda.find("#ifndef _NGPU_TENSOR_OFF0").expect("canonical default");
+        let default = cuda
+            .find("#ifndef _NGPU_TENSOR_OFF0")
+            .expect("canonical default");
         assert!(define < default);
     }
 
     #[test]
     fn scalar_specialization_macro_name_sanitizes_the_entry() {
-        assert_eq!(scalar_specialization_macro("cs_main", 0), "_NGPU_SPEC_CS_MAIN_UW0");
-        assert_eq!(scalar_specialization_macro("Tint2", 7), "_NGPU_SPEC_TINT2_UW7");
+        assert_eq!(
+            scalar_specialization_macro("cs_main", 0),
+            "_NGPU_SPEC_CS_MAIN_UW0"
+        );
+        assert_eq!(
+            scalar_specialization_macro("Tint2", 7),
+            "_NGPU_SPEC_TINT2_UW7"
+        );
     }
 
     #[cfg(feature = "graphics")]
@@ -3885,7 +4158,10 @@ VSOutput vs_main(Scattered<QuadInstance> instances, VertexId vid, InstanceId iid
 }
 ";
         let result = transform_virtual_main(src);
-        assert!(result.contains("[shader(\"vertex\")]"), "Missing vertex attr");
+        assert!(
+            result.contains("[shader(\"vertex\")]"),
+            "Missing vertex attr"
+        );
         assert!(result.contains("SV_VertexID"), "Missing SV_VertexID");
         assert!(result.contains("SV_InstanceID"), "Missing SV_InstanceID");
         assert!(result.contains("_ngpu_user_vs_main"), "Missing renamed fn");
@@ -3902,14 +4178,23 @@ float4 fs_main(Broadcast<MyUniforms> uniforms, VaryingInput input) : SV_Target {
 }
 ";
         let result = transform_virtual_main(src);
-        assert!(result.contains("[shader(\"fragment\")]"), "Missing fragment attr");
-        assert!(result.contains(": SV_Target"), "Wrapper must keep SV_Target");
+        assert!(
+            result.contains("[shader(\"fragment\")]"),
+            "Missing fragment attr"
+        );
+        assert!(
+            result.contains(": SV_Target"),
+            "Wrapper must keep SV_Target"
+        );
         // The user function body should no longer have : SV_Target.
         let user_fn_idx = result.find("_ngpu_user_fs_main(").unwrap();
         let (_, after_wrapper) = result.split_at(user_fn_idx);
         // user fn declaration should not have : SV_Target.
         let decl_line = after_wrapper.lines().next().unwrap_or("");
-        assert!(!decl_line.contains(": SV_Target"), "User fn should not have SV_Target");
+        assert!(
+            !decl_line.contains(": SV_Target"),
+            "User fn should not have SV_Target"
+        );
     }
 
     #[cfg(feature = "graphics")]
@@ -3931,7 +4216,8 @@ VSOutput vs_main(Scattered<float4> verts, VertexId vid) {
         assert!(result.contains("[shader(\"vertex\")]"), "Missing vertex");
         assert!(result.contains("_ngpu_user_cs_main"), "Missing cs rename");
         assert!(result.contains("_ngpu_user_vs_main"), "Missing vs rename");
-        let ngpu_count = result.matches("[ngpu_compute]").count() + result.matches("[ngpu_vertex]").count();
+        let ngpu_count =
+            result.matches("[ngpu_compute]").count() + result.matches("[ngpu_vertex]").count();
         assert_eq!(ngpu_count, 0, "All [ngpu_*] attrs should be removed");
     }
 
@@ -3947,7 +4233,10 @@ float4 fs_main(Broadcast<Uniforms> u, VaryingInput input) : SV_Target {
 ";
         let result = transform_virtual_main(src);
         // VaryingInput should appear in the generated signature.
-        assert!(result.contains("VaryingInput _pt0"), "Pass-through param missing");
+        assert!(
+            result.contains("VaryingInput _pt0"),
+            "Pass-through param missing"
+        );
     }
 
     #[test]
@@ -3970,11 +4259,20 @@ void cs_main(BufRO<uint> config,
         let result = transform_virtual_main(src);
 
         // Wrapper must be present.
-        assert!(result.contains("[shader(\"compute\")]"), "Missing compute attr");
-        assert!(result.contains("[numthreads(4, 16, 1)]"), "Missing numthreads");
+        assert!(
+            result.contains("[shader(\"compute\")]"),
+            "Missing compute attr"
+        );
+        assert!(
+            result.contains("[numthreads(4, 16, 1)]"),
+            "Missing numthreads"
+        );
 
         // Fixed user/routing words always present; resources use the frame table.
-        assert!(!result.contains("uniform uint _bw0"), "obsolete bindless push word");
+        assert!(
+            !result.contains("uniform uint _bw0"),
+            "obsolete bindless push word"
+        );
         assert!(result.contains("uniform uint _uw0"), "Missing _uw0");
 
         // Generated signature must contain the conditional block.
@@ -3983,17 +4281,29 @@ void cs_main(BufRO<uint> config,
         assert!(result.contains("#endif"), "Missing #endif in sig");
 
         // Both branches must appear in the wrapper (before preprocessing).
-        assert!(result.contains("mask_lut"), "Missing mask_lut (msaa branch)");
+        assert!(
+            result.contains("mask_lut"),
+            "Missing mask_lut (msaa branch)"
+        );
         assert!(result.contains("out_tex"), "Missing out_tex");
 
         // ThreadId SV param must follow.
-        assert!(result.contains("SV_DispatchThreadID"), "Missing SV_DispatchThreadID");
+        assert!(
+            result.contains("SV_DispatchThreadID"),
+            "Missing SV_DispatchThreadID"
+        );
 
         // The user function must be renamed.
-        assert!(result.contains("_ngpu_user_cs_main"), "Missing renamed user fn");
+        assert!(
+            result.contains("_ngpu_user_cs_main"),
+            "Missing renamed user fn"
+        );
 
         // The [ngpu_compute] attribute must be stripped.
-        assert!(!result.contains("[ngpu_compute]"), "[ngpu_compute] not removed");
+        assert!(
+            !result.contains("[ngpu_compute]"),
+            "[ngpu_compute] not removed"
+        );
 
         // #line 1 directive must appear between the generated wrapper and user source.
         assert!(result.contains("#line 1"), "Missing #line 1 directive");
@@ -4050,8 +4360,16 @@ void cs_main(Scattered<uint> data, ThreadId id) {
                 .unwrap_or_else(|| panic!("`{needle}` not found"))
                 + 1
         };
-        for needle in ["groupshared uint scratch", "scratch[id.x] = 0;", "data[id.x] = scratch"] {
-            assert_eq!(line_of(user_part, needle), line_of(src, needle), "line of `{needle}`");
+        for needle in [
+            "groupshared uint scratch",
+            "scratch[id.x] = 0;",
+            "data[id.x] = scratch",
+        ] {
+            assert_eq!(
+                line_of(user_part, needle),
+                line_of(src, needle),
+                "line of `{needle}`"
+            );
         }
         assert_eq!(
             line_of(user_part, "void _ngpu_user_cs_main("),
@@ -4071,10 +4389,19 @@ float4 fs_main(IsFrontFace front) : SV_Target {
 }
 ";
         let result = transform_virtual_main(src);
-        assert!(result.contains("[shader(\"fragment\")]"), "Missing fragment attr");
+        assert!(
+            result.contains("[shader(\"fragment\")]"),
+            "Missing fragment attr"
+        );
         assert!(result.contains("SV_IsFrontFace"), "Missing SV_IsFrontFace");
-        assert!(result.contains("IsFrontFace front"), "User fn must receive IsFrontFace");
-        assert!(!result.contains("[ngpu_fragment]"), "[ngpu_fragment] not removed");
+        assert!(
+            result.contains("IsFrontFace front"),
+            "User fn must receive IsFrontFace"
+        );
+        assert!(
+            !result.contains("[ngpu_fragment]"),
+            "[ngpu_fragment] not removed"
+        );
     }
 
     #[test]
@@ -4089,7 +4416,10 @@ void cs_main(TimeUniforms cfg, Scattered<uint> data, ThreadId id) {
 }
 ";
         let result = transform_virtual_main(src);
-        assert!(result.contains("[shader(\"compute\")]"), "Missing compute attr");
+        assert!(
+            result.contains("[shader(\"compute\")]"),
+            "Missing compute attr"
+        );
         // cfg resolves frame-table slot 0.
         assert!(
             result.contains(
@@ -4126,7 +4456,10 @@ float4 fs_main(TimeUniforms cfg, FullscreenVarying input) : SV_Target {
             "Missing broadcast init"
         );
         // input is the stage varying (PassThrough) — no bindless slot for it.
-        assert!(result.contains("FullscreenVarying _pt0"), "Missing passthrough param");
+        assert!(
+            result.contains("FullscreenVarying _pt0"),
+            "Missing passthrough param"
+        );
     }
 
     #[cfg(feature = "graphics")]
@@ -4150,8 +4483,14 @@ VSOutput vs_main(TimeUniforms cfg, VIn input) {
             "Missing broadcast init"
         );
         // VIn input → passthrough (vertex attribute struct).
-        assert!(result.contains("VIn _pt0"), "Missing passthrough vertex input");
-        assert!(!result.contains("ngpu_broadcast<VIn>"), "VIn must not be broadcast");
+        assert!(
+            result.contains("VIn _pt0"),
+            "Missing passthrough vertex input"
+        );
+        assert!(
+            !result.contains("ngpu_broadcast<VIn>"),
+            "VIn must not be broadcast"
+        );
     }
 
     #[test]
@@ -4170,7 +4509,9 @@ void cs_main(Interpolated<float4> src_tex, Filter samp, Scattered<float4> dst, T
         // All three resource params use frame-table slots.
         assert!(result.contains("uniform uint _rs0"), "Missing _rs0");
         assert!(
-            result.contains("ngpu_interpolated<float4>(ngpu_frame_table_index(_rs0, 0u, _rs1, _rs2))"),
+            result.contains(
+                "ngpu_interpolated<float4>(ngpu_frame_table_index(_rs0, 0u, _rs1, _rs2))"
+            ),
             "Missing src_tex init"
         );
         assert!(
@@ -4182,7 +4523,10 @@ void cs_main(Interpolated<float4> src_tex, Filter samp, Scattered<float4> dst, T
             "Missing dst init"
         );
         // SV param keeps its SV semantic.
-        assert!(result.contains("SV_DispatchThreadID"), "Missing SV_DispatchThreadID");
+        assert!(
+            result.contains("SV_DispatchThreadID"),
+            "Missing SV_DispatchThreadID"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -4273,7 +4617,10 @@ float4 fs_main(Interpolated<float4> tex, Filter samp) : SV_Target {
 void cs_main(uniform uint _bw0) {}
 "#;
         let cats = extract_push_constant_categories(source);
-        assert_eq!(cats, [] as [std::option::Option<crate::types::ResourceCategory>; 0]);
+        assert_eq!(
+            cats,
+            [] as [std::option::Option<crate::types::ResourceCategory>; 0]
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -4406,7 +4753,10 @@ void cs_main(Scattered<uint> values, ThreadId id) {
             "{result}"
         );
         assert!(!result.contains("[ngpu_compute]"), "{result}");
-        assert!(!result.contains("_bw0"), "must not use native push ABI: {result}");
+        assert!(
+            !result.contains("_bw0"),
+            "must not use native push ABI: {result}"
+        );
     }
 
     #[test]
@@ -4420,7 +4770,10 @@ void cs_main(BufRO<uint> input, Scattered<uint> output, ThreadId id) {
 }
 ";
         let result = transform_virtual_main_cuda_compute(src, &[]).unwrap();
-        assert!(result.contains("uniform BufRO<uint> _ngpu_cuda_binding_0"), "{result}");
+        assert!(
+            result.contains("uniform BufRO<uint> _ngpu_cuda_binding_0"),
+            "{result}"
+        );
         assert!(
             result.contains("uniform Scattered<uint> _ngpu_cuda_binding_1"),
             "{result}"
@@ -4450,7 +4803,10 @@ void cs_main(ByteAddress path_bboxes, ThreadId id) {
             result.contains("ByteAddress path_bboxes = ByteAddress(_ngpu_cuda_binding_0);"),
             "wrapper must construct ByteAddressView: {result}"
         );
-        assert!(result.contains("_ngpu_user_cs_main(path_bboxes, id)"), "{result}");
+        assert!(
+            result.contains("_ngpu_user_cs_main(path_bboxes, id)"),
+            "{result}"
+        );
         assert_eq!(
             extract_cuda_compute_launch_layout(src, &[]).unwrap(),
             vec![CudaLaunchArgKind::Buffer]
@@ -4531,14 +4887,19 @@ void cs_main(Scattered<uint> values, uint base, ThreadId id) {
             "{result}"
         );
         assert!(
-            result.contains("ConstantBuffer<_NgpuWgpuUserParams> _ngpu_wgpu_user : register(b1, space0);"),
+            result.contains(
+                "ConstantBuffer<_NgpuWgpuUserParams> _ngpu_wgpu_user : register(b1, space0);"
+            ),
             "{result}"
         );
         assert!(
             result.contains("#define _NGPU_SPEC_CS_MAIN_UW0 _ngpu_wgpu_user._uw0"),
             "{result}"
         );
-        assert!(result.contains("uint base = _NGPU_SPEC_CS_MAIN_UW0;"), "{result}");
+        assert!(
+            result.contains("uint base = _NGPU_SPEC_CS_MAIN_UW0;"),
+            "{result}"
+        );
         assert!(
             result.contains("_ngpu_user_cs_main(_ngpu_wgpu_binding_0, base, id)"),
             "{result}"
@@ -4586,7 +4947,10 @@ void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
             result.contains("ConstantBuffer<Params> _ngpu_wgpu_binding_0 : register(b0, space0);"),
             "{result}"
         );
-        assert!(result.contains("Params cfg = _ngpu_wgpu_binding_0;"), "{result}");
+        assert!(
+            result.contains("Params cfg = _ngpu_wgpu_binding_0;"),
+            "{result}"
+        );
         assert!(
             result.contains("_ngpu_user_cs_main(cfg, _ngpu_wgpu_binding_1, id)"),
             "{result}"
@@ -4739,11 +5103,19 @@ float4 fs_main(TimeUniforms uniforms, FullscreenVarying input) : SV_Target {
         );
         let result = transform_virtual_main_webgpu_graphics(src).unwrap();
         assert!(
-            result.contains("ConstantBuffer<TimeUniforms> _ngpu_wgpu_binding_0 : register(b0, space0);"),
+            result.contains(
+                "ConstantBuffer<TimeUniforms> _ngpu_wgpu_binding_0 : register(b0, space0);"
+            ),
             "{result}"
         );
-        assert!(result.contains("_ngpu_user_fs_main(uniforms, input)"), "{result}");
-        assert!(result.contains("VertexId vertex_id = VertexId(_sv0);"), "{result}");
+        assert!(
+            result.contains("_ngpu_user_fs_main(uniforms, input)"),
+            "{result}"
+        );
+        assert!(
+            result.contains("VertexId vertex_id = VertexId(_sv0);"),
+            "{result}"
+        );
     }
 
     #[cfg(feature = "graphics")]
@@ -4785,8 +5157,12 @@ float4 fs_main(VSOutput input) : SV_Target {
     #[test]
     fn webgpu_graphics_example_render_shaders_use_readonly_storage() {
         {
-            let (name, src) = ("particle_render", include_str!("../../shaders/particle_render.slang"));
-            let layout = extract_webgpu_graphics_layout(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (name, src) = (
+                "particle_render",
+                include_str!("../../shaders/particle_render.slang"),
+            );
+            let layout =
+                extract_webgpu_graphics_layout(src).unwrap_or_else(|e| panic!("{name}: {e}"));
             let kinds = layout
                 .resources
                 .as_ref()
@@ -4799,7 +5175,8 @@ float4 fs_main(VSOutput input) : SV_Target {
                 !kinds.contains(&WgpuComputeResourceKind::StorageReadWrite),
                 "{name}: writable storage in VS/FS {kinds:?}"
             );
-            let lowered = transform_virtual_main_webgpu_graphics(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let lowered = transform_virtual_main_webgpu_graphics(src)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(
                 lowered.contains("register(t0, space0)"),
                 "{name}: expected read-only t-register\n{lowered}"
@@ -4851,7 +5228,10 @@ void cs_main(Params cfg, Scattered<uint> values, ThreadId id) {
             result.contains("uniform StructuredBuffer<Params> _ngpu_cuda_binding_0"),
             "{result}"
         );
-        assert!(result.contains("Params cfg = _ngpu_cuda_binding_0[0];"), "{result}");
+        assert!(
+            result.contains("Params cfg = _ngpu_cuda_binding_0[0];"),
+            "{result}"
+        );
         assert!(
             result.contains("_ngpu_user_cs_main(cfg, _ngpu_cuda_binding_1, id)"),
             "{result}"
@@ -4873,12 +5253,18 @@ void cs_main(Scattered<uint> values, uint base, ThreadId id) {
             result.contains("uniform Scattered<uint> _ngpu_cuda_binding_0"),
             "{result}"
         );
-        assert!(result.contains("uniform uint _ngpu_cuda_user_0"), "{result}");
+        assert!(
+            result.contains("uniform uint _ngpu_cuda_user_0"),
+            "{result}"
+        );
         assert!(
             result.contains("#define _NGPU_SPEC_CS_MAIN_UW0 _ngpu_cuda_user_0"),
             "{result}"
         );
-        assert!(result.contains("uint base = _NGPU_SPEC_CS_MAIN_UW0;"), "{result}");
+        assert!(
+            result.contains("uint base = _NGPU_SPEC_CS_MAIN_UW0;"),
+            "{result}"
+        );
         assert!(
             result.contains("_ngpu_user_cs_main(_ngpu_cuda_binding_0, base, id)"),
             "{result}"
@@ -4904,13 +5290,18 @@ void cs_main(Scattered<uint> inp, uint offset, Scattered<uint> out, ThreadId id)
             result.contains("uniform Scattered<uint> _ngpu_cuda_binding_0"),
             "{result}"
         );
-        assert!(result.contains("uniform uint _ngpu_cuda_user_0"), "{result}");
+        assert!(
+            result.contains("uniform uint _ngpu_cuda_user_0"),
+            "{result}"
+        );
         assert!(
             result.contains("uniform Scattered<uint> _ngpu_cuda_binding_1"),
             "{result}"
         );
         assert!(
-            result.contains("_ngpu_user_cs_main(_ngpu_cuda_binding_0, offset, _ngpu_cuda_binding_1, id)"),
+            result.contains(
+                "_ngpu_user_cs_main(_ngpu_cuda_binding_0, offset, _ngpu_cuda_binding_1, id)"
+            ),
             "{result}"
         );
         assert_eq!(
@@ -4964,7 +5355,10 @@ void cs_main(Interpolated<float4> tex, Filter samp, DirectSpatial<float4> img, T
             result.contains("uniform Interpolated<float4> _ngpu_cuda_binding_0"),
             "{result}"
         );
-        assert!(result.contains("uniform Filter _ngpu_cuda_binding_1"), "{result}");
+        assert!(
+            result.contains("uniform Filter _ngpu_cuda_binding_1"),
+            "{result}"
+        );
         assert!(
             result.contains("uniform RWTexture2D<float4> _ngpu_cuda_binding_2"),
             "{result}"
@@ -4993,9 +5387,12 @@ void cs_main(DirectSpatial<float4> output, ThreadId id) {
     output[int2(id.x, id.y)] = float4(1.0, 0.0, 0.0, 1.0);
 }
 ";
-        let result =
-            transform_virtual_main_cuda_compute_specialized(src, &[], &[CudaStorageTextureSpec::Float4Rgba8Unorm])
-                .unwrap();
+        let result = transform_virtual_main_cuda_compute_specialized(
+            src,
+            &[],
+            &[CudaStorageTextureSpec::Float4Rgba8Unorm],
+        )
+        .unwrap();
         assert!(
             result.contains("uniform RWTexture2D<uint8_t4> _ngpu_cuda_binding_0"),
             "{result}"
@@ -5006,9 +5403,14 @@ void cs_main(DirectSpatial<float4> output, ThreadId id) {
             ),
             "{result}"
         );
-        assert!(result.contains("_ngpu_user_cs_main(output, id)"), "{result}");
         assert!(
-            result.contains("void _ngpu_user_cs_main(DirectSpatial<float4, uint8_t4> output, ThreadId id)"),
+            result.contains("_ngpu_user_cs_main(output, id)"),
+            "{result}"
+        );
+        assert!(
+            result.contains(
+                "void _ngpu_user_cs_main(DirectSpatial<float4, uint8_t4> output, ThreadId id)"
+            ),
             "user fn must index the packed DirectSpatial: {result}"
         );
         assert!(
@@ -5042,14 +5444,21 @@ void cs_main(DirectSpatial<float4> output,
             ],
         )
         .unwrap();
-        let user_sig_start = result.find("void _ngpu_user_cs_main(").expect("renamed user fn");
+        let user_sig_start = result
+            .find("void _ngpu_user_cs_main(")
+            .expect("renamed user fn");
         let (_, user_sig) = result.split_at(user_sig_start);
         assert_eq!(
-            user_sig.matches("DirectSpatial<float4, uint8_t4> filter_tex0").count(),
+            user_sig
+                .matches("DirectSpatial<float4, uint8_t4> filter_tex0")
+                .count(),
             2,
             "both #ifdef branches must be rewritten: {user_sig}"
         );
-        assert!(!user_sig.contains("DirectSpatial<float4> filter_tex0"), "{user_sig}");
+        assert!(
+            !user_sig.contains("DirectSpatial<float4> filter_tex0"),
+            "{user_sig}"
+        );
         assert!(
             user_sig.contains("DirectSpatial<float4, uint8_t4> output"),
             "output entry param must be rewritten per-binding: {user_sig}"
@@ -5087,7 +5496,9 @@ void cs_main(DirectSpatial<float4> output,
             "identity (float) slot binds raw float4 UAV: {result}"
         );
         assert!(
-            result.contains("DirectSpatial<float4> output = DirectSpatial<float4>(_ngpu_cuda_binding_0);"),
+            result.contains(
+                "DirectSpatial<float4> output = DirectSpatial<float4>(_ngpu_cuda_binding_0);"
+            ),
             "identity wraps DirectSpatial<float4>: {result}"
         );
         assert!(
@@ -5101,7 +5512,9 @@ void cs_main(DirectSpatial<float4> output,
             "rgba8 slot wraps packed DirectSpatial: {result}"
         );
 
-        let user_sig_start = result.find("void _ngpu_user_cs_main(").expect("renamed user fn");
+        let user_sig_start = result
+            .find("void _ngpu_user_cs_main(")
+            .expect("renamed user fn");
         let (_, tail) = result.split_at(user_sig_start);
         let (user_sig, _) = tail.split_at(tail.find(')').expect("sig end") + 1);
         assert!(
@@ -5130,18 +5543,24 @@ void cs_main(DirectSpatial<float4> output,
     fn cuda_storage_spec_from_element_and_format() {
         use crate::types::TextureFormat;
         assert_eq!(
-            CudaStorageTextureSpec::from_element_and_format("float4", TextureFormat::Rgba32Float).unwrap(),
+            CudaStorageTextureSpec::from_element_and_format("float4", TextureFormat::Rgba32Float)
+                .unwrap(),
             CudaStorageTextureSpec::Identity
         );
         assert_eq!(
-            CudaStorageTextureSpec::from_element_and_format("float4", TextureFormat::Rgba8Unorm).unwrap(),
+            CudaStorageTextureSpec::from_element_and_format("float4", TextureFormat::Rgba8Unorm)
+                .unwrap(),
             CudaStorageTextureSpec::Float4Rgba8Unorm
         );
         assert_eq!(
-            CudaStorageTextureSpec::from_element_and_format("float4", TextureFormat::Bgra8Unorm).unwrap(),
+            CudaStorageTextureSpec::from_element_and_format("float4", TextureFormat::Bgra8Unorm)
+                .unwrap(),
             CudaStorageTextureSpec::Float4Bgra8Unorm
         );
-        assert!(CudaStorageTextureSpec::from_element_and_format("uint8_t4", TextureFormat::Rgba32Float).is_err());
+        assert!(
+            CudaStorageTextureSpec::from_element_and_format("uint8_t4", TextureFormat::Rgba32Float)
+                .is_err()
+        );
     }
 
     #[test]

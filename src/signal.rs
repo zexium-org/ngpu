@@ -80,7 +80,9 @@ impl SignalQueue {
     }
 
     pub(crate) fn drain_queued(&self) -> Vec<QueuedSignal> {
-        self.inner.lock().map_or_default(|mut q| std::mem::take(&mut *q))
+        self.inner
+            .lock()
+            .map_or_default(|mut q| std::mem::take(&mut *q))
     }
 
     pub fn drain(&self) -> Vec<Signal> {
@@ -141,7 +143,10 @@ mod tests {
         q.push(Signal::SwapchainAcquired { image_index: 0 });
         let drained = q.drain_queued();
         assert_eq!(drained.len(), 2);
-        assert!(matches!(drained[0], QueuedSignal::BoundaryCrossed { epoch: 1 }));
+        assert!(matches!(
+            drained[0],
+            QueuedSignal::BoundaryCrossed { epoch: 1 }
+        ));
     }
 
     #[test]
@@ -171,6 +176,9 @@ mod tests {
         q.push(Signal::SwapchainReturned { image_index: 1 });
         let client = drain_all_signals(&q);
         assert_eq!(client.len(), 1);
-        assert!(matches!(client[0], Signal::SwapchainReturned { image_index: 1 }));
+        assert!(matches!(
+            client[0],
+            Signal::SwapchainReturned { image_index: 1 }
+        ));
     }
 }

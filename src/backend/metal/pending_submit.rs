@@ -64,8 +64,12 @@ fn apply_host_sidecar_before_gpu(sidecar: &MetalHostSidecar) -> Result<()> {
                 w.logical_size
             );
         }
-        let offset_usize = usize::try_from(w.offset)
-            .map_err(|_| anyhow::anyhow!("deferred host write: offset {} does not fit usize", w.offset))?;
+        let offset_usize = usize::try_from(w.offset).map_err(|_| {
+            anyhow::anyhow!(
+                "deferred host write: offset {} does not fit usize",
+                w.offset
+            )
+        })?;
         if w.buffer.storage_mode() == mtl::MTLStorageMode::Private {
             anyhow::bail!("deferred host write: buffer is Private and has no CPU mapping");
         }
@@ -74,7 +78,11 @@ fn apply_host_sidecar_before_gpu(sidecar: &MetalHostSidecar) -> Result<()> {
             anyhow::bail!("deferred host write: MTLBuffer contents() returned null");
         }
         unsafe {
-            std::ptr::copy_nonoverlapping(w.data.as_ptr(), ptr.add(offset_usize) as *mut u8, w.data.len());
+            std::ptr::copy_nonoverlapping(
+                w.data.as_ptr(),
+                ptr.add(offset_usize) as *mut u8,
+                w.data.len(),
+            );
         }
     }
     Ok(())
@@ -258,7 +266,8 @@ impl PendingSubmit for MetalPresentPendingSubmit {
             let _queue_guard = self.logical_device.queue_lock.lock_unpoisoned();
             let signal_value = self.signal_value;
             let drawable_ptr = self.drawable_ptr as id;
-            let drawable_ref: &mtl::DrawableRef = unsafe { &*(drawable_ptr as *const mtl::DrawableRef) };
+            let drawable_ref: &mtl::DrawableRef =
+                unsafe { &*(drawable_ptr as *const mtl::DrawableRef) };
 
             command_buffer.encode_signal_event(self.timeline_event.as_ref(), signal_value);
             let return_image = self.return_image;
@@ -273,7 +282,8 @@ impl PendingSubmit for MetalPresentPendingSubmit {
                 gpu_timing.record_interval_secs(gpu_start, gpu_end);
                 waiter.signal(signal_value);
                 if let Some(idx) = return_image {
-                    signal_queue_present.push(crate::signal::Signal::SwapchainReturned { image_index: idx });
+                    signal_queue_present
+                        .push(crate::signal::Signal::SwapchainReturned { image_index: idx });
                     if let Ok(mut pending) = return_pending.lock() {
                         pending.push((surface, idx));
                     }
@@ -313,7 +323,8 @@ pub(super) fn enqueue_metal_present(
     signal_queue_present: std::sync::Arc<crate::signal::SignalQueue>,
     return_pending: std::sync::Arc<std::sync::Mutex<Vec<(SurfaceHandle, u32)>>>,
 ) -> Result<()> {
-    ld.timeline_scheduled_max.fetch_max(signal_value, Ordering::Relaxed);
+    ld.timeline_scheduled_max
+        .fetch_max(signal_value, Ordering::Relaxed);
     ld.submission_worker.check_error()?;
     let gpu_timing = track_in_flight_cb(&sc_arc, signal_value, &command_buffer);
     match ld.submission_worker.enqueue(

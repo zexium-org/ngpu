@@ -105,7 +105,10 @@ impl ShaderProvenance {
 
 /// `defines` plus the facts of `device` that generated kernels test at compile time,
 /// unless the caller already set them.
-fn with_device_defines(device: &Runtime, defines: Arc<[(String, String)]>) -> Arc<[(String, String)]> {
+fn with_device_defines(
+    device: &Runtime,
+    defines: Arc<[(String, String)]>,
+) -> Arc<[(String, String)]> {
     let width_define = SUBGROUP_WIDTH_DEFINE;
     let Some(width) = device.capabilities().subgroup_width else {
         return defines;
@@ -163,7 +166,11 @@ impl ShaderModule {
     }
 
     #[cfg(test)]
-    pub(crate) fn from_slang_with_arithmetic(device: &Runtime, source: &str, precise: bool) -> Result<Self> {
+    pub(crate) fn from_slang_with_arithmetic(
+        device: &Runtime,
+        source: &str,
+        precise: bool,
+    ) -> Result<Self> {
         let defines = precise.then_some((PRECISE_MATH_DEFINE, "1"));
         Self::from_slang_with_options(
             device,
@@ -179,7 +186,11 @@ impl ShaderModule {
     ///
     /// # Errors
     /// Returns an error if the operation fails.
-    pub fn from_slang_with_gpu_types(device: &Runtime, source: &str, gpu_types: &[GpuType<'_>]) -> Result<Self> {
+    pub fn from_slang_with_gpu_types(
+        device: &Runtime,
+        source: &str,
+        gpu_types: &[GpuType<'_>],
+    ) -> Result<Self> {
         Self::from_slang_with_gpu_types_and_options(
             device,
             source,
@@ -213,8 +224,19 @@ impl ShaderModule {
     ///
     /// # Errors
     /// Returns an error if the operation fails.
-    pub fn from_slang_with_paths(device: &Runtime, source: &str, extra_paths: &[&str]) -> Result<Self> {
-        Self::from_slang_with_options(device, source, extra_paths, &[], OptimizationLevel::default(), &[])
+    pub fn from_slang_with_paths(
+        device: &Runtime,
+        source: &str,
+        extra_paths: &[&str],
+    ) -> Result<Self> {
+        Self::from_slang_with_options(
+            device,
+            source,
+            extra_paths,
+            &[],
+            OptimizationLevel::default(),
+            &[],
+        )
     }
 
     /// Create a shader module with search paths and preprocessor defines.
@@ -229,7 +251,14 @@ impl ShaderModule {
         extra_paths: &[&str],
         defines: &[(&str, &str)],
     ) -> Result<Self> {
-        Self::from_slang_with_options(device, source, extra_paths, defines, OptimizationLevel::default(), &[])
+        Self::from_slang_with_options(
+            device,
+            source,
+            extra_paths,
+            defines,
+            OptimizationLevel::default(),
+            &[],
+        )
     }
 
     /// Create a shader module with full control over compilation options.
@@ -274,7 +303,11 @@ impl ShaderModule {
     ///
     /// # Errors
     /// Returns an error if the operation fails.
-    pub fn validate_existing_gpu_types(device: &Runtime, source: &str, gpu_types: &[GpuType<'_>]) -> Result<()> {
+    pub fn validate_existing_gpu_types(
+        device: &Runtime,
+        source: &str,
+        gpu_types: &[GpuType<'_>],
+    ) -> Result<()> {
         let mut generated_checks = Vec::with_capacity(gpu_types.len());
         let mut names = std::collections::HashSet::with_capacity(gpu_types.len());
         for gpu_type in gpu_types {
@@ -290,7 +323,10 @@ impl ShaderModule {
         let library_paths = device
             .get_shader_search_paths()
             .context("Failed to prepare shader library paths")?;
-        let all_paths: Vec<String> = library_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let all_paths: Vec<String> = library_paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         let path_refs: Vec<&str> = all_paths.iter().map(std::string::String::as_str).collect();
 
         let mut backend = device.inner.backend.lock_unpoisoned();
@@ -340,7 +376,8 @@ impl ShaderModule {
             effective_source.as_str()
         };
 
-        let validate_authored = device.validation().contains(crate::Validation::LAYOUT) && !layout_checks.is_empty();
+        let validate_authored =
+            device.validation().contains(crate::Validation::LAYOUT) && !layout_checks.is_empty();
         let validate = validate_authored || !generated_checks.is_empty();
 
         tracing::debug!(
@@ -370,7 +407,11 @@ impl ShaderModule {
             .collect();
         let mut owned_checks = generated_checks;
         if validate_authored {
-            owned_checks.extend(layout_checks.iter().map(OwnedLayoutCheck::from_layout_check));
+            owned_checks.extend(
+                layout_checks
+                    .iter()
+                    .map(OwnedLayoutCheck::from_layout_check),
+            );
         }
 
         Self::create_retained(
@@ -422,8 +463,14 @@ impl ShaderModule {
         layout_checks: Arc<[OwnedLayoutCheck]>,
     ) -> Result<Self> {
         let defines = with_device_defines(device, defines);
-        let path_refs: Vec<&str> = search_paths.iter().map(std::string::String::as_str).collect();
-        let define_refs: Vec<(&str, &str)> = defines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let path_refs: Vec<&str> = search_paths
+            .iter()
+            .map(std::string::String::as_str)
+            .collect();
+        let define_refs: Vec<(&str, &str)> = defines
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
 
         let mut backend = device.inner.backend.lock_unpoisoned();
         let handle = if layout_checks.is_empty() {
@@ -487,7 +534,9 @@ impl ShaderModule {
     pub(crate) fn effective_source(&self) -> &str {
         self.effective_source
             .get_or_init(|| {
-                match crate::slang::virtual_main::effective_slang_source_for_compile(&self.provenance.source) {
+                match crate::slang::virtual_main::effective_slang_source_for_compile(
+                    &self.provenance.source,
+                ) {
                     Cow::Borrowed(_) => Arc::clone(&self.provenance.source),
                     Cow::Owned(transformed) => Arc::from(transformed),
                 }
@@ -582,15 +631,22 @@ mod tests {
     #[test]
     fn variant_merges_defines_and_keeps_original() {
         let device = mock_runtime();
-        let base =
-            ShaderModule::from_slang_with_paths_and_defines(&device, "void main() {}", &[], &[("A", "1"), ("B", "2")])
-                .expect("shader");
+        let base = ShaderModule::from_slang_with_paths_and_defines(
+            &device,
+            "void main() {}",
+            &[],
+            &[("A", "1"), ("B", "2")],
+        )
+        .expect("shader");
         let variant = base.variant(&[("B", "9"), ("C", "3")]).expect("variant");
 
         assert_ne!(base.handle, variant.handle);
         assert_eq!(
             base.defines(),
-            &[("A".to_string(), "1".to_string()), ("B".to_string(), "2".to_string())]
+            &[
+                ("A".to_string(), "1".to_string()),
+                ("B".to_string(), "2".to_string())
+            ]
         );
         assert_eq!(
             variant.defines(),
@@ -607,14 +663,21 @@ mod tests {
     #[test]
     fn precise_arithmetic_marker_survives_variants() {
         let device = mock_runtime();
-        let precise =
-            ShaderModule::from_slang_with_arithmetic(&device, "void main() {}", true).expect("precise shader");
-        let relaxed =
-            ShaderModule::from_slang_with_arithmetic(&device, "void main() {}", false).expect("relaxed shader");
-        let marked = |module: &ShaderModule| module.defines().iter().any(|(name, _)| name == PRECISE_MATH_DEFINE);
+        let precise = ShaderModule::from_slang_with_arithmetic(&device, "void main() {}", true)
+            .expect("precise shader");
+        let relaxed = ShaderModule::from_slang_with_arithmetic(&device, "void main() {}", false)
+            .expect("relaxed shader");
+        let marked = |module: &ShaderModule| {
+            module
+                .defines()
+                .iter()
+                .any(|(name, _)| name == PRECISE_MATH_DEFINE)
+        };
         assert!(marked(&precise));
         assert!(!marked(&relaxed));
-        assert!(marked(&precise.variant(&[("SPECIALIZED", "1")]).expect("variant")));
+        assert!(marked(
+            &precise.variant(&[("SPECIALIZED", "1")]).expect("variant")
+        ));
     }
 
     #[test]
@@ -669,7 +732,14 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[0] = 1; }
     fn compute_pipeline_new_on_mock_does_not_need_slang_target() {
         let device = mock_runtime();
         let shader = ShaderModule::from_slang(&device, "void main() {}").expect("shader");
-        assert!(device.inner.backend.lock_unpoisoned().compute_shader_target().is_none());
+        assert!(
+            device
+                .inner
+                .backend
+                .lock_unpoisoned()
+                .compute_shader_target()
+                .is_none()
+        );
         ComputePipeline::new(&device, &shader).expect("mock compute pipeline");
     }
 }

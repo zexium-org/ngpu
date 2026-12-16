@@ -25,9 +25,11 @@ impl Recorder<'_> {
             return;
         };
         unsafe {
-            self.ld
-                .device
-                .cmd_bind_pipeline(self.cmd, vk::PipelineBindPoint::GRAPHICS, pipeline.pipeline);
+            self.ld.device.cmd_bind_pipeline(
+                self.cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline,
+            );
             if let Some(bindless_set) = self.ld.bindless_descriptor_set {
                 self.ld.device.cmd_bind_descriptor_sets(
                     self.cmd,
@@ -55,21 +57,38 @@ impl Recorder<'_> {
         }
     }
 
-    fn set_index_buffer(&self, buffer: BufferHandle, offset: u64, format: crate::types::IndexFormat) {
+    fn set_index_buffer(
+        &self,
+        buffer: BufferHandle,
+        offset: u64,
+        format: crate::types::IndexFormat,
+    ) {
         let Some(buf_state) = self.buffers.get(&buffer) else {
             return;
         };
         unsafe {
-            self.ld
-                .device
-                .cmd_bind_index_buffer(self.cmd, buf_state.buffer, offset, index_format_to_vk(format));
+            self.ld.device.cmd_bind_index_buffer(
+                self.cmd,
+                buf_state.buffer,
+                offset,
+                index_format_to_vk(format),
+            );
         }
     }
 
-    fn push_frame_table(&self, pipeline: &types::PipelineState, frame_table_base: u32, user: &[u32]) {
+    fn push_frame_table(
+        &self,
+        pipeline: &types::PipelineState,
+        frame_table_base: u32,
+        user: &[u32],
+    ) {
         let mut layout = PushLayout::default();
         shared::fill_frame_table_dispatch(&mut layout, frame_table_base, user);
-        shared::set_frame_table_slots(&mut layout, self.frame_table_slots.0, self.frame_table_slots.1);
+        shared::set_frame_table_slots(
+            &mut layout,
+            self.frame_table_slots.0,
+            self.frame_table_slots.1,
+        );
         unsafe {
             self.ld.device.cmd_push_constants(
                 self.cmd,
@@ -118,7 +137,11 @@ pub(super) fn record(
                 *current_pipeline = Some(*handle);
                 rec.bind_pipeline(*handle);
             }
-            RenderCommand::SetVertexBuffer { slot, buffer, offset } => rec.set_vertex_buffer(*slot, *buffer, *offset),
+            RenderCommand::SetVertexBuffer {
+                slot,
+                buffer,
+                offset,
+            } => rec.set_vertex_buffer(*slot, *buffer, *offset),
             RenderCommand::BindResources { .. } => {
                 anyhow::bail!(
                     "RenderCommand::BindResources must be lowered before Vulkan record; \
@@ -134,7 +157,9 @@ pub(super) fn record(
                     rec.push_frame_table(pipeline, *frame_table_base, user);
                 }
             }
-            RenderCommand::BindResourcesTyped { handles: typed_handles } => {
+            RenderCommand::BindResourcesTyped {
+                handles: typed_handles,
+            } => {
                 if let Some(pipeline) = current_pipeline.and_then(|p| pipelines.get(&p)) {
                     crate::backend::validate_typed_push_constants(
                         typed_handles,
@@ -147,14 +172,24 @@ pub(super) fn record(
                      use frame_table::lower_render_pass_commands or prepare_render_commands"
                 );
             }
-            RenderCommand::SetIndexBuffer { buffer, offset, format } => rec.set_index_buffer(*buffer, *offset, *format),
+            RenderCommand::SetIndexBuffer {
+                buffer,
+                offset,
+                format,
+            } => rec.set_index_buffer(*buffer, *offset, *format),
             RenderCommand::Draw {
                 vertex_count,
                 instance_count,
                 first_vertex,
                 first_instance,
             } => unsafe {
-                device.cmd_draw(cmd, *vertex_count, *instance_count, *first_vertex, *first_instance);
+                device.cmd_draw(
+                    cmd,
+                    *vertex_count,
+                    *instance_count,
+                    *first_vertex,
+                    *first_instance,
+                );
             },
             RenderCommand::DrawIndexed {
                 index_count,

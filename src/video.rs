@@ -34,7 +34,11 @@ struct PlaneLayout {
 impl VideoFormat {
     fn layout(self, width: u32, height: u32) -> Vec<PlaneLayout> {
         let (half_width, half_height) = (width / 2, height / 2);
-        let plane = |width, height, format| PlaneLayout { width, height, format };
+        let plane = |width, height, format| PlaneLayout {
+            width,
+            height,
+            format,
+        };
         match self {
             Self::Nv12 => vec![
                 plane(width, height, TextureFormat::R8Unorm),
@@ -92,6 +96,7 @@ impl PlanarVideoFrame {
                     format: plane.format,
                     kind: TextureKind::Interpolated,
                     flags: TextureFlags::COPY_DST,
+                    mip_levels: 1,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -139,18 +144,22 @@ impl PlanarVideoFrame {
                 planes.len()
             )));
         }
-        self.planes.iter().zip(planes).try_for_each(|(texture, data)| {
-            queue.write_texture(
-                texture,
-                data,
-                &TextureDataLayout {
-                    x: 0,
-                    y: 0,
-                    width: texture.width(),
-                    height: texture.height(),
-                },
-            )
-        })
+        self.planes
+            .iter()
+            .zip(planes)
+            .try_for_each(|(texture, data)| {
+                queue.write_texture(
+                    texture,
+                    data,
+                    &TextureDataLayout {
+                        mip_level: 0,
+                        x: 0,
+                        y: 0,
+                        width: texture.width(),
+                        height: texture.height(),
+                    },
+                )
+            })
     }
 
     /// プレーンの読み取り用バインドレス ID。
@@ -161,9 +170,9 @@ impl PlanarVideoFrame {
         self.planes
             .iter()
             .map(|plane| {
-                plane
-                    .bindless_id(ResourceAccess::Read)
-                    .ok_or_else(|| NgpuError::Validation("video plane has no read descriptor".to_owned()))
+                plane.bindless_id(ResourceAccess::Read, 0).ok_or_else(|| {
+                    NgpuError::Validation("video plane has no read descriptor".to_owned())
+                })
             })
             .collect()
     }

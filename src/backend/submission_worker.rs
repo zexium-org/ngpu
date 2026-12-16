@@ -15,7 +15,12 @@ pub trait PendingSubmit: Send {
 enum WorkerMessage {
     /// Used by present-at-submit (graphics) and by real GPU backends (Vulkan/DX12/Metal).
     #[cfg_attr(
-        not(any(feature = "graphics", feature = "vulkan", feature = "dx12", feature = "metal",)),
+        not(any(
+            feature = "graphics",
+            feature = "vulkan",
+            feature = "dx12",
+            feature = "metal",
+        )),
         allow(dead_code)
     )]
     Submit {
@@ -39,11 +44,16 @@ pub struct SubmissionEpochWait {
 
 impl SubmissionEpochWait {
     pub const fn new(worker: std::sync::Arc<SubmissionWorker>, tv: u64, horizon: u64) -> Self {
-        Self { worker, tv, horizon }
+        Self {
+            worker,
+            tv,
+            horizon,
+        }
     }
 
     pub fn wait(self) -> Result<()> {
-        self.worker.wait_submitted_if_scheduled(self.tv, self.horizon)?;
+        self.worker
+            .wait_submitted_if_scheduled(self.tv, self.horizon)?;
         self.worker.check_error()
     }
 }
@@ -74,7 +84,13 @@ impl SubmissionWorker {
         let thread = thread::Builder::new()
             .name("ngpu-submit".into())
             .spawn(move || {
-                worker_loop(&receiver, &epoch_worker, &pending_worker, &err_worker, &notify_worker);
+                worker_loop(
+                    &receiver,
+                    &epoch_worker,
+                    &pending_worker,
+                    &err_worker,
+                    &notify_worker,
+                );
             })
             .context("spawn ngpu submission worker")?;
         Ok(Self {
@@ -111,16 +127,23 @@ impl SubmissionWorker {
     /// Dead only in mock-only builds (`--no-default-features`); real backends and
     /// graphics present-at-submit always use this path.
     #[cfg_attr(
-        not(any(feature = "graphics", feature = "vulkan", feature = "dx12", feature = "metal",)),
+        not(any(
+            feature = "graphics",
+            feature = "vulkan",
+            feature = "dx12",
+            feature = "metal",
+        )),
         allow(dead_code)
     )]
     pub fn enqueue(&self, tv: u64, work: Box<dyn PendingSubmit>) -> Result<()> {
         self.check_error()?;
         self.pending.fetch_add(1, Ordering::Relaxed);
-        self.sender.send(WorkerMessage::Submit { tv, work }).map_err(|e| {
-            self.pending.fetch_sub(1, Ordering::Relaxed);
-            anyhow::anyhow!("submission worker channel closed: {e}")
-        })
+        self.sender
+            .send(WorkerMessage::Submit { tv, work })
+            .map_err(|e| {
+                self.pending.fetch_sub(1, Ordering::Relaxed);
+                anyhow::anyhow!("submission worker channel closed: {e}")
+            })
     }
 
     /// Run one submit job on the calling thread and advance the submitted epoch.
@@ -162,7 +185,13 @@ impl SubmissionWorker {
         if tv == 0 {
             return Ok(());
         }
-        wait_for_submitted_epoch(&self.submitted_epoch, &self.wait_notify, &self.latched_error, tv, None)?;
+        wait_for_submitted_epoch(
+            &self.submitted_epoch,
+            &self.wait_notify,
+            &self.latched_error,
+            tv,
+            None,
+        )?;
         Ok(())
     }
 
@@ -206,7 +235,11 @@ impl Drop for SubmissionWorker {
     }
 }
 
-fn advance_submitted_epoch(submitted_epoch: &AtomicU64, wait_notify: &Arc<(Mutex<()>, Condvar)>, tv: u64) {
+fn advance_submitted_epoch(
+    submitted_epoch: &AtomicU64,
+    wait_notify: &Arc<(Mutex<()>, Condvar)>,
+    tv: u64,
+) {
     submitted_epoch.fetch_max(tv, Ordering::Release);
     notify_waiters(wait_notify);
 }
@@ -265,7 +298,10 @@ fn wait_for_submitted_epoch(
                         .wait_timeout(guard, remaining)
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard = g;
-                    if timeout.timed_out() && submitted_epoch.load(Ordering::Acquire) < tv && Instant::now() >= d {
+                    if timeout.timed_out()
+                        && submitted_epoch.load(Ordering::Acquire) < tv
+                        && Instant::now() >= d
+                    {
                         drop(guard);
                         return Ok(false);
                     }

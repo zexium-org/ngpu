@@ -56,8 +56,13 @@ pub(crate) fn init_context(
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
-    let (selector, selector_slot) =
-        create_scattered_u32_buffer_registered(state, device_handle, ld, 1, "ngpu_frame_table_selector")?;
+    let (selector, selector_slot) = create_scattered_u32_buffer_registered(
+        state,
+        device_handle,
+        ld,
+        1,
+        "ngpu_frame_table_selector",
+    )?;
 
     let (device_table, table_slot) = create_scattered_u32_buffer_registered(
         state,
@@ -145,13 +150,25 @@ pub(crate) fn bind_to_bindless_heap(
     buffers: &HashMap<BufferHandle, BufferState>,
 ) -> Result<()> {
     let selector = buffers.get(&ft.selector).context("frame table selector")?;
-    let device_table = buffers.get(&ft.device_table).context("frame table device table")?;
+    let device_table = buffers
+        .get(&ft.device_table)
+        .context("frame table device table")?;
     write_uav_at_slot(ld, ft.selector_slot, &selector.resource, 1)?;
-    write_uav_at_slot(ld, ft.table_slot, &device_table.resource, FRAME_TABLE_TABLE_U32S as u32)?;
+    write_uav_at_slot(
+        ld,
+        ft.table_slot,
+        &device_table.resource,
+        FRAME_TABLE_TABLE_U32S as u32,
+    )?;
     Ok(())
 }
 
-fn write_uav_at_slot(ld: &LogicalDevice, bindless_slot: u32, resource: &ID3D12Resource, num_u32s: u32) -> Result<()> {
+fn write_uav_at_slot(
+    ld: &LogicalDevice,
+    bindless_slot: u32,
+    resource: &ID3D12Resource,
+    num_u32s: u32,
+) -> Result<()> {
     let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: DXGI_FORMAT_UNKNOWN,
         ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
@@ -181,7 +198,11 @@ fn write_uav_at_slot(ld: &LogicalDevice, bindless_slot: u32, resource: &ID3D12Re
 /// table buffer entries, and their per-context bindless slots.
 ///
 /// Caller guarantees the context's GPU work has fully retired.
-pub(crate) fn destroy_context(state: &Dx12State, device_handle: super::DeviceHandle, ft: &ContextFrameTable) {
+pub(crate) fn destroy_context(
+    state: &Dx12State,
+    device_handle: super::DeviceHandle,
+    ft: &ContextFrameTable,
+) {
     let ld = state
         .devices
         .get(&device_handle)
@@ -235,7 +256,10 @@ fn create_upload_table_buffer(ld: &LogicalDevice) -> Result<(ID3D12Resource, usi
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
@@ -254,7 +278,8 @@ fn create_upload_table_buffer(ld: &LogicalDevice) -> Result<(ID3D12Resource, usi
     let resource = resource.context("frame table staging null")?;
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let range = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { resource.Map(0, Some(&range), Some(&mut mapped)) }.context("frame table staging Map")?;
+    unsafe { resource.Map(0, Some(&range), Some(&mut mapped)) }
+        .context("frame table staging Map")?;
     let ptr = mapped as *mut u8;
     if ptr.is_null() {
         anyhow::bail!("frame table staging Map returned null");
@@ -286,7 +311,10 @@ fn create_scattered_u32_buffer_registered(
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     };
@@ -344,7 +372,9 @@ fn create_scattered_u32_buffer_registered(
     Ok((handle, bindless_slot))
 }
 
-fn legacy_state_to_barrier(state: D3D12_RESOURCE_STATES) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS) {
+fn legacy_state_to_barrier(
+    state: D3D12_RESOURCE_STATES,
+) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS) {
     if state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
         (
             D3D12_BARRIER_SYNC_COMPUTE_SHADING,
@@ -433,7 +463,11 @@ impl Drop for RowReservation<'_> {
 }
 
 /// Wait until `fence` has reached `token`, then claim the row with [`ROW_IN_USE`].
-fn reserve_row_with_backpressure(ft: &ContextFrameTable, row: u32, fence: &ID3D12Fence) -> Result<()> {
+fn reserve_row_with_backpressure(
+    ft: &ContextFrameTable,
+    row: u32,
+    fence: &ID3D12Fence,
+) -> Result<()> {
     loop {
         let prev = ft.last_token_for_row[row as usize].load(Ordering::Acquire);
         if prev == ROW_IN_USE {
@@ -463,8 +497,8 @@ fn write_row_payload(ft: &ContextFrameTable, data: &[u32], row: u32) {
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
     let staging_ptr = ft.staging_mapped as *mut u32;
     unsafe {
-        let payload_dst =
-            staging_ptr.add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
+        let payload_dst = staging_ptr
+            .add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
         std::ptr::copy_nonoverlapping(data.as_ptr(), payload_dst, copy_u32s);
         std::ptr::write(staging_ptr.add(row as usize), row);
     }
@@ -481,7 +515,9 @@ pub(crate) fn write_staging_for_submission(
     frame_table: &ContextFrameTable,
     data: &[u32],
 ) -> Result<u32> {
-    let sub = frame_table.submission_counter.fetch_add(1, Ordering::Relaxed);
+    let sub = frame_table
+        .submission_counter
+        .fetch_add(1, Ordering::Relaxed);
     let row = sub % FRAME_TABLE_ROWS;
     let fence = {
         let contexts_read = contexts.read_unpoisoned();
@@ -508,13 +544,16 @@ pub(crate) fn sync_table_row_to_device(
 ) -> Result<()> {
     let ft = &record.frame_table;
     let buffers_read = record.buffers.read_unpoisoned();
-    let device_table = buffers_read.entries.get(&ft.device_table).context("device table")?;
+    let device_table = buffers_read
+        .entries
+        .get(&ft.device_table)
+        .context("device table")?;
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
     let staging_ptr = ft.staging_mapped as *mut u32;
     unsafe {
-        let payload_dst =
-            staging_ptr.add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
+        let payload_dst = staging_ptr
+            .add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
         std::ptr::copy_nonoverlapping(data.as_ptr(), payload_dst, copy_u32s);
         std::ptr::write(staging_ptr.add(row as usize), row);
     }
@@ -559,8 +598,14 @@ pub(crate) fn sync_table_row_to_device(
 }
 
 /// CPU staging write for legacy standalone render (no context eviction).
-fn write_staging_standalone(frame_table: &ContextFrameTable, fence: &ID3D12Fence, data: &[u32]) -> Result<u32> {
-    let sub = frame_table.submission_counter.fetch_add(1, Ordering::Relaxed);
+fn write_staging_standalone(
+    frame_table: &ContextFrameTable,
+    fence: &ID3D12Fence,
+    data: &[u32],
+) -> Result<u32> {
+    let sub = frame_table
+        .submission_counter
+        .fetch_add(1, Ordering::Relaxed);
     let row = sub % FRAME_TABLE_ROWS;
     reserve_row_with_backpressure(frame_table, row, fence)?;
     write_row_payload(frame_table, data, row);
@@ -574,7 +619,9 @@ fn record_prologue_gpu_copies(
     data: &[u32],
     row: u32,
 ) -> Result<()> {
-    let device_table = buffers.get(&frame_table.device_table).context("device table")?;
+    let device_table = buffers
+        .get(&frame_table.device_table)
+        .context("device table")?;
     let selector_state = buffers.get(&frame_table.selector).context("selector")?;
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
@@ -610,7 +657,13 @@ fn record_prologue_gpu_copies(
             src_payload,
             (copy_u32s * 4) as u64,
         );
-        cl.CopyBufferRegion(&selector_state.resource, 0, &frame_table.staging, src_selector, 4);
+        cl.CopyBufferRegion(
+            &selector_state.resource,
+            0,
+            &frame_table.staging,
+            src_selector,
+            4,
+        );
     }
 
     transition_buffer(
@@ -680,12 +733,12 @@ pub(crate) fn prepare_render_commands(
         crate::backend::validate_render_pass_bind_resources(
             commands,
             |h| {
-                record
-                    .pipelines
-                    .read_unpoisoned()
-                    .entries
-                    .get(&h)
-                    .map(|p| (p.binding_element_strides.clone(), p.shader_debug_name.clone()))
+                record.pipelines.read_unpoisoned().entries.get(&h).map(|p| {
+                    (
+                        p.binding_element_strides.clone(),
+                        p.shader_debug_name.clone(),
+                    )
+                })
             },
             |h| {
                 record
@@ -712,7 +765,9 @@ pub(crate) fn prepare_render_commands(
                             .entries
                             .get(h)
                             .and_then(|b| b.bindless_offset)
-                            .with_context(|| format!("BindResources: buffer handle {h:?} has no bindless offset"))
+                            .with_context(|| {
+                                format!("BindResources: buffer handle {h:?} has no bindless offset")
+                            })
                     })
                     .collect::<Result<_>>()?;
                 let frame_table_base = staging.alloc_dispatch(indices.len() as u32);
@@ -724,7 +779,10 @@ pub(crate) fn prepare_render_commands(
                 })
             }
             other => {
-                let batch = crate::frame_table::lower_render_pass_commands(&mut staging, std::slice::from_ref(other));
+                let batch = crate::frame_table::lower_render_pass_commands(
+                    &mut staging,
+                    std::slice::from_ref(other),
+                );
                 Ok(batch.into_iter().next().unwrap_or_else(|| other.clone()))
             }
         })

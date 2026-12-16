@@ -13,11 +13,20 @@ use std::time::Duration;
 
 const UPLOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn submit_texture_upload_sync(state: &mut MetalState, device_handle: DeviceHandle, command: GpuCommand) -> Result<()> {
+fn submit_texture_upload_sync(
+    state: &mut MetalState,
+    device_handle: DeviceHandle,
+    command: GpuCommand,
+) -> Result<()> {
     let ctx = super::context::create(state, device_handle)?;
     let result = (|| {
         let signal = super::compute::submit(state, ctx, std::slice::from_ref(&command), None)?;
-        if !super::context::wait_until_device_seq_at_least(state, device_handle, signal, UPLOAD_WAIT_TIMEOUT) {
+        if !super::context::wait_until_device_seq_at_least(
+            state,
+            device_handle,
+            signal,
+            UPLOAD_WAIT_TIMEOUT,
+        ) {
             anyhow::bail!("Timed out waiting for texture upload to complete");
         }
         Ok(())
@@ -41,8 +50,15 @@ fn allocate_mtl_texture(
     descriptor: &mtl::TextureDescriptorRef,
 ) -> Result<(mtl::Texture, bool)> {
     {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
-        if let Some(tex) = logical_device.texture_heap.lock_unpoisoned().allocate(descriptor) {
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
+        if let Some(tex) = logical_device
+            .texture_heap
+            .lock_unpoisoned()
+            .allocate(descriptor)
+        {
             return Ok((tex, true));
         }
     }
@@ -50,14 +66,27 @@ fn allocate_mtl_texture(
     {
         let _tz = crate::tracy_zone!("mtl.texture_heap_allocator.drain_reclaim");
         let retired = super::context::device_retired(state, device_handle);
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
         logical_device.process_deletion_queue_up_to(retired, Some(&completed));
-        logical_device.texture_heap.lock_unpoisoned().compact_overflow();
+        logical_device
+            .texture_heap
+            .lock_unpoisoned()
+            .compact_overflow();
     }
     {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
-        if let Some(tex) = logical_device.texture_heap.lock_unpoisoned().allocate(descriptor) {
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
+        if let Some(tex) = logical_device
+            .texture_heap
+            .lock_unpoisoned()
+            .allocate(descriptor)
+        {
             return Ok((tex, true));
         }
     }
@@ -72,7 +101,10 @@ fn allocate_mtl_texture(
         );
         cb.wait_until_completed();
         let retired = super::context::device_retired(state, device_handle);
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
         logical_device.process_deletion_queue_up_to(retired, Some(&completed));
         let mut th = logical_device.texture_heap.lock_unpoisoned();
@@ -86,7 +118,10 @@ fn allocate_mtl_texture(
         reason: crate::signal::OversubscribedReason::TextureHeap,
         size_hint: descriptor.width() * descriptor.height(),
     });
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let tex = logical_device.device.new_texture(descriptor);
     Ok((tex, false))
 }
@@ -129,7 +164,10 @@ pub(super) fn create(
     }
     descriptor.set_usage(mtl_usage);
     let storage_mode = {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         crate::backend::metal_storage::debug_refuse_shared_resource(
             logical_device.memory.discrete,
             matches!(
@@ -144,9 +182,15 @@ pub(super) fn create(
 
     let (texture, is_heap_allocated) = allocate_mtl_texture(state, device_handle, &descriptor)?;
 
-    let logical_device = state.devices.get_mut(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get_mut(&device_handle)
+        .context("Invalid device handle")?;
 
-    let is_storage_image = matches!(access, TextureKind::Direct | TextureKind::DirectInterpolated);
+    let is_storage_image = matches!(
+        access,
+        TextureKind::Direct | TextureKind::DirectInterpolated
+    );
     let (arg_buffer_index, encoding_index) = if is_storage_image {
         let local = logical_device
             .descriptors
@@ -229,7 +273,13 @@ pub(super) fn create(
         },
     );
 
-    tracing::debug!("Created texture {} ({}x{}, {:?})", handle, width, height, format);
+    tracing::debug!(
+        "Created texture {} ({}x{}, {:?})",
+        handle,
+        width,
+        height,
+        format
+    );
     Ok(handle)
 }
 
@@ -249,7 +299,10 @@ pub(super) fn write_region(
         .get(&texture_handle)
         .context("Invalid texture handle")?
         .device_handle;
-    let texture = state.textures.get(&texture_handle).context("Invalid texture handle")?;
+    let texture = state
+        .textures
+        .get(&texture_handle)
+        .context("Invalid texture handle")?;
     let bytes_per_pixel = texture.format.bytes_per_pixel();
     let expected = (width as usize) * (height as usize) * (bytes_per_pixel as usize);
     anyhow::ensure!(
@@ -321,27 +374,43 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
         };
         if let Some(h) = ctx_h {
             if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc.lock_unpoisoned().deletion_queue.queue(barrier, deletion);
+                sc_arc
+                    .lock_unpoisoned()
+                    .deletion_queue
+                    .queue(barrier, deletion);
                 return;
             }
         }
         if let Some(device) = state.devices.get(&device_handle) {
-            device.deletion_queue.lock_unpoisoned().queue(barrier, deletion);
+            device
+                .deletion_queue
+                .lock_unpoisoned()
+                .queue(barrier, deletion);
         }
     }
 }
 
 /// Get the bindless index for a texture.
-pub(super) fn bindless_index(state: &MetalState, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
+pub(super) fn bindless_index(
+    state: &MetalState,
+    texture_handle: TextureHandle,
+    mip_level: u32,
+) -> Option<u32> {
     if mip_level != 0 {
         return None;
     }
-    state.textures.get(&texture_handle).map(|t| t.arg_buffer_index)
+    state
+        .textures
+        .get(&texture_handle)
+        .map(|t| t.arg_buffer_index)
 }
 
 /// Return the LOCAL sampled-texture-pool index for a `DirectInterpolated` texture.
 /// Returns `None` for textures that don't have a secondary sampled-SRV slot.
-pub(super) fn bindless_sampled_index(state: &MetalState, texture_handle: TextureHandle) -> Option<u32> {
+pub(super) fn bindless_sampled_index(
+    state: &MetalState,
+    texture_handle: TextureHandle,
+) -> Option<u32> {
     state
         .textures
         .get(&texture_handle)

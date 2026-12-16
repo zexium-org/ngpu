@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Mip levels (S4).** `TextureDesc::mip_levels` (0 = full chain),
+  `TextureDataLayout::mip_level`, `Texture::mip_levels` / `mip_extent`,
+  `Texture::bindless_id(access, mip_level)` (one UAV slot per level, one SRV for all levels),
+  `CommandEncoder::generate_mipmaps` (Slang compute, 2x2 box filter) and `ReadbackRing::for_mip`.
+  Vulkan and the mock backend support multiple levels; DX12 and Metal reject `mip_levels > 1`
+  and `mip_level != 0` with an explicit error until their slot management is verified.
 - **Multiple render targets (S3).** `RenderTargetDesc::color_formats` (1 to 8),
   `RenderPassDesc::colors: &[ColorAttachment { target, index, load, store }]`,
   `RenderPipelineDesc::targets: &[ColorTargetState { format, blend, write_mask }]`,
@@ -17,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Texture::bindless_id` takes a `mip_level` argument. `TextureDesc` and `TextureDataLayout` gain
+  `mip_levels` / `mip_level` (use `1` / `0` for the previous behavior).
 - `TargetLoad` is replaced by `LoadOp<Color>`. `RenderTargetDesc::format`,
   `RenderPipelineDesc::target_format` and `RenderPipelineDesc::blend` are removed.
   `copy_render_target_to_texture` copies color attachment 0.

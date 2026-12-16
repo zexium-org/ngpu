@@ -99,7 +99,11 @@ impl ShaderLibrary {
     ///
     /// # Errors
     /// Returns an error if the operation fails.
-    pub fn from_source_with_gpu_types(name: &str, source: &str, gpu_types: &[GpuType<'_>]) -> Result<Self> {
+    pub fn from_source_with_gpu_types(
+        name: &str,
+        source: &str,
+        gpu_types: &[GpuType<'_>],
+    ) -> Result<Self> {
         let mut generated = String::new();
         let mut seen = std::collections::HashSet::with_capacity(gpu_types.len());
         for gpu_type in gpu_types {
@@ -133,7 +137,10 @@ impl ShaderLibrary {
     /// ```
     #[must_use]
     pub fn from_embedded(name: &str, modules: &[(&str, &str)]) -> Self {
-        let modules = modules.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let modules = modules
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         Self {
             name: name.to_string(),
             modules,
@@ -171,8 +178,9 @@ impl ShaderLibrary {
         let mut modules = HashMap::new();
 
         let primary_path = path.join(format!("{name}.slang"));
-        let primary_source = std::fs::read_to_string(&primary_path)
-            .with_context(|| format!("Failed to read primary module: {}", primary_path.display()))?;
+        let primary_source = std::fs::read_to_string(&primary_path).with_context(|| {
+            format!("Failed to read primary module: {}", primary_path.display())
+        })?;
         modules.insert(name.to_string(), primary_source);
 
         let subdir = path.join(name);
@@ -186,7 +194,11 @@ impl ShaderLibrary {
         })
     }
 
-    fn read_submodules(modules: &mut HashMap<String, String>, prefix: &str, dir: &Path) -> Result<()> {
+    fn read_submodules(
+        modules: &mut HashMap<String, String>,
+        prefix: &str,
+        dir: &Path,
+    ) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
@@ -269,10 +281,22 @@ impl ShaderLibrary {
             "ngpu_std",
             &[
                 ("ngpu_std", include_str!("../shaders/ngpu_std.slang")),
-                ("ngpu_std/math", include_str!("../shaders/ngpu_std/math.slang")),
-                ("ngpu_std/color", include_str!("../shaders/ngpu_std/color.slang")),
-                ("ngpu_std/vertex", include_str!("../shaders/ngpu_std/vertex.slang")),
-                ("ngpu_std/types", include_str!("../shaders/ngpu_std/types.slang")),
+                (
+                    "ngpu_std/math",
+                    include_str!("../shaders/ngpu_std/math.slang"),
+                ),
+                (
+                    "ngpu_std/color",
+                    include_str!("../shaders/ngpu_std/color.slang"),
+                ),
+                (
+                    "ngpu_std/vertex",
+                    include_str!("../shaders/ngpu_std/vertex.slang"),
+                ),
+                (
+                    "ngpu_std/types",
+                    include_str!("../shaders/ngpu_std/types.slang"),
+                ),
                 (
                     "ngpu_std/interlocked",
                     include_str!("../shaders/ngpu_std/interlocked.slang"),
@@ -281,7 +305,10 @@ impl ShaderLibrary {
                     "ngpu_std/primitives",
                     include_str!("../shaders/ngpu_std/primitives.slang"),
                 ),
-                ("ngpu_std/bindless", include_str!("../shaders/ngpu_std/bindless.slang")),
+                (
+                    "ngpu_std/bindless",
+                    include_str!("../shaders/ngpu_std/bindless.slang"),
+                ),
                 (
                     "ngpu_std/descriptor_handle",
                     include_str!("../shaders/ngpu_std/descriptor_handle.slang"),
@@ -290,7 +317,10 @@ impl ShaderLibrary {
                     "ngpu_std/bindless_resources",
                     include_str!("../shaders/ngpu_std/bindless_resources.slang"),
                 ),
-                ("ngpu_std/access", include_str!("../shaders/ngpu_std/access.slang")),
+                (
+                    "ngpu_std/access",
+                    include_str!("../shaders/ngpu_std/access.slang"),
+                ),
             ],
         )
     }
@@ -314,7 +344,10 @@ mod tests {
     fn test_from_embedded_creates_multiple_modules() {
         let lib = ShaderLibrary::from_embedded(
             "mylib",
-            &[("mylib", "module mylib;"), ("mylib/sub", "implementing mylib;")],
+            &[
+                ("mylib", "module mylib;"),
+                ("mylib/sub", "implementing mylib;"),
+            ],
         );
 
         assert_eq!(lib.name(), "mylib");

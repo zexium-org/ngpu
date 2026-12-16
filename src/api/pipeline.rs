@@ -25,8 +25,11 @@ pub struct ComputePipeline {
 
 impl ComputePipeline {
     pub(super) fn create(runtime: &Runtime, desc: &ComputePipelineDesc<'_>) -> Result<Self> {
-        let inner = crate::compute::ComputePipeline::new_with_label(runtime, desc.shader, desc.label)?;
-        Ok(Self { inner: Arc::new(inner) })
+        let inner =
+            crate::compute::ComputePipeline::new_with_label(runtime, desc.shader, desc.label)?;
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -45,9 +48,14 @@ pub struct RayTracingPipeline {
 }
 
 impl RayTracingPipeline {
-    pub(super) fn create(runtime: &Runtime, desc: &crate::rt_pipeline::RayTracingPipelineDesc<'_>) -> Result<Self> {
+    pub(super) fn create(
+        runtime: &Runtime,
+        desc: &crate::rt_pipeline::RayTracingPipelineDesc<'_>,
+    ) -> Result<Self> {
         let inner = crate::rt_pipeline::RayTracingPipeline::new(runtime, desc)?;
-        Ok(Self { inner: Arc::new(inner) })
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -95,7 +103,9 @@ impl RenderPipeline {
             .targets(desc.targets.to_vec())
             .depth_stencil(desc.depth_stencil.clone())
             .build()?;
-        Ok(Self { inner: Arc::new(inner) })
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     pub(super) fn targets(&self) -> &[crate::types::ColorTargetState] {
@@ -142,7 +152,9 @@ impl RenderTarget {
             &desc.color_formats,
             desc.depth,
         )?;
-        Ok(Self { inner: Arc::new(inner) })
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -184,20 +196,17 @@ impl RenderTarget {
     /// カラーアタッチメント `index` をコピーなしでサンプル可能なテクスチャとして返す。
     ///
     /// 返したテクスチャはレンダーターゲットが所有する資源を参照し、生存中はレンダーターゲットを保持する。
-    /// 描画パスの完了後に `bindless_id(ResourceAccess::Read)` で読める。
+    /// 描画パスの完了後に `bindless_id(ResourceAccess::Read, 0)` で読める。
     ///
     /// # Errors
     /// `index` が範囲外、またはバックエンドが資源を公開しない場合。
     pub fn texture(&self, index: usize) -> Result<super::Texture> {
-        let format = *self
-            .inner
-            .formats()
-            .get(index)
-            .ok_or_else(|| NgpuError::Validation(format!("color attachment {index} out of range")))?;
-        let handle = self
-            .inner
-            .color_texture(index)
-            .ok_or_else(|| NgpuError::Validation(format!("color attachment {index} has no texture")))?;
+        let format = *self.inner.formats().get(index).ok_or_else(|| {
+            NgpuError::Validation(format!("color attachment {index} out of range"))
+        })?;
+        let handle = self.inner.color_texture(index).ok_or_else(|| {
+            NgpuError::Validation(format!("color attachment {index} has no texture"))
+        })?;
         super::Texture::borrowed(
             self.inner.runtime(),
             handle,

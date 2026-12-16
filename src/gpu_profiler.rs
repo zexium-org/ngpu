@@ -63,7 +63,8 @@ impl GpuProfileConfig {
     }
 }
 
-pub static GPU_PROFILE_CONFIG: LazyLock<GpuProfileConfig> = LazyLock::new(GpuProfileConfig::from_env);
+pub static GPU_PROFILE_CONFIG: LazyLock<GpuProfileConfig> =
+    LazyLock::new(GpuProfileConfig::from_env);
 
 #[inline]
 pub fn gpu_profile_enabled() -> bool {
@@ -100,7 +101,9 @@ pub fn log_dispatch_timings(backend: &str, timeline: u64, dispatches: &[Dispatch
         chrome_record_complete(backend, timeline, Some(&d.label), ms * 1_000_000.0);
     }
     let total_millis = crate::checked::f64_from_u64(total_ns) / 1_000_000.0;
-    tracing::info!("[GPU] backend={backend} timeline={timeline} total_dispatch_gpu={total_millis:.3}ms");
+    tracing::info!(
+        "[GPU] backend={backend} timeline={timeline} total_dispatch_gpu={total_millis:.3}ms"
+    );
 }
 
 fn wall_ts_us() -> f64 {

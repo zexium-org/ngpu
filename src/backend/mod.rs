@@ -30,7 +30,10 @@ pub mod mock;
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
 pub(crate) mod metal;
 
-#[cfg(any(test, all(feature = "metal", any(target_os = "macos", target_os = "ios"))))]
+#[cfg(any(
+    test,
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
     expect(dead_code)
@@ -38,8 +41,9 @@ pub(crate) mod metal;
 mod metal_storage;
 
 pub use crate::handles::{
-    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle, PipelineHandle,
-    RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, TextureHandle,
+    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle,
+    PipelineHandle, RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle,
+    TextureHandle,
 };
 #[cfg(feature = "graphics")]
 pub use crate::handles::{SurfaceHandle, SwapchainImageHandle};
@@ -71,6 +75,51 @@ impl TextureRegion {
     }
 }
 
+/// 新規テクスチャの寸法とミップ段数。`mip_levels` は 1 以上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureExtent {
+    pub width: u32,
+    pub height: u32,
+    pub mip_levels: u32,
+}
+
+impl TextureExtent {
+    /// ミップ段が 1 枚だけの寸法。
+    pub const fn single_level(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            mip_levels: 1,
+        }
+    }
+
+    /// 幅・高さが非 0 で、`mip_levels` が 1 以上かつ全段数以下であることを検証する。
+    ///
+    /// # Errors
+    /// 寸法が 0、または段数が範囲外。
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.width > 0 && self.height > 0,
+            "texture extent must be non-zero"
+        );
+        let full = crate::texture::full_mip_chain_len(self.width, self.height);
+        anyhow::ensure!(
+            (1..=full).contains(&self.mip_levels),
+            "mip_levels {} is outside 1..={full} for {}x{}",
+            self.mip_levels,
+            self.width,
+            self.height
+        );
+        Ok(())
+    }
+
+    /// `level` 段の寸法。段が存在しなければ `None`。
+    pub fn level_size(&self, level: u32) -> Option<(u32, u32)> {
+        (level < self.mip_levels)
+            .then(|| ((self.width >> level).max(1), (self.height >> level).max(1)))
+    }
+}
+
 /// Shared primitives reused across Vulkan, DX12, and Metal backends, and by
 /// task-graph command emission (e.g. `DispatchBatch` argument packing).
 pub mod shared;
@@ -85,8 +134,8 @@ pub mod signal_fence;
 
 use crate::sync::MutexExt;
 use crate::types::{
-    BackendType, BufferFlags, BufferKind, IndexFormat, ResourceHandle, SamplerDesc, TextureFlags, TextureFormat,
-    TextureKind,
+    BackendType, BufferFlags, BufferKind, IndexFormat, ResourceHandle, SamplerDesc, TextureFlags,
+    TextureFormat, TextureKind,
 };
 #[cfg(feature = "graphics")]
 use crate::types::{DepthStencilState, PresentMode, PrimitiveTopology, VertexBufferLayout};
@@ -303,12 +352,18 @@ pub fn validate_raw_binding_strides(
             continue;
         }
         match indices.get(slot) {
-            Some(&idx) => *crate::checked::CheckedAt::at_mut(actual.as_mut_slice(), slot)? = resolve_stride(idx, cat),
+            Some(&idx) => {
+                *crate::checked::CheckedAt::at_mut(actual.as_mut_slice(), slot)? =
+                    resolve_stride(idx, cat)
+            }
             None => missing_slots.push(slot),
         }
     }
     if !missing_slots.is_empty() {
-        let slots: Vec<String> = missing_slots.iter().map(std::string::ToString::to_string).collect();
+        let slots: Vec<String> = missing_slots
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         anyhow::bail!(
             "bind_resources_raw for shader `{shader_name}` is missing indices for \
              slot(s) {}: shader has {} reflected binding slot(s) but only {} index/indices \
@@ -346,7 +401,9 @@ where
     let mut current_pipeline: Option<PipelineHandle> = None;
     for cmd in commands {
         match cmd {
-            RenderCommand::SetPipeline(h) | RenderCommand::SetMeshPipeline(h) => current_pipeline = Some(*h),
+            RenderCommand::SetPipeline(h) | RenderCommand::SetMeshPipeline(h) => {
+                current_pipeline = Some(*h)
+            }
             RenderCommand::BindResources { buffers } => {
                 if let Some(ph) = current_pipeline
                     && let Some((expected, name)) = pipeline_strides(ph)
@@ -354,7 +411,8 @@ where
                     if expected.is_empty() {
                         continue;
                     }
-                    let actual: Vec<Option<u32>> = buffers.iter().map(|h| buffer_stride(*h)).collect();
+                    let actual: Vec<Option<u32>> =
+                        buffers.iter().map(|h| buffer_stride(*h)).collect();
                     validate_binding_strides(&actual, &expected, &name)?;
                 }
             }
@@ -504,7 +562,9 @@ mod submit_sync_tests {
 
     #[test]
     fn use_legacy_acquire_from_some_means_scoped() {
-        assert!(!SubmitSync::use_legacy_acquire_from(Some(&SubmitSync::default())));
+        assert!(!SubmitSync::use_legacy_acquire_from(Some(
+            &SubmitSync::default()
+        )));
     }
 }
 
@@ -590,7 +650,10 @@ pub enum GpuCommand {
     ///
     /// Both textures must have compatible formats and identical dimensions.
     /// The backend inserts appropriate layout transitions and memory barriers.
-    CopyTexture { src: TextureHandle, dst: TextureHandle },
+    CopyTexture {
+        src: TextureHandle,
+        dst: TextureHandle,
+    },
     /// Copy a rectangular texel region from `src` into `dst`.
     ///
     /// Formats must match. Regions must be non-empty and in-bounds, and
@@ -786,7 +849,10 @@ pub fn destroy_context_mut(backend: &mut dyn GpuBackend, ctx: ContextHandle) {
     }
 }
 /// Destroy `ctx` without holding the global backend lock across blocking GPU work.
-pub fn destroy_context(backend: &std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>, ctx: ContextHandle) {
+pub fn destroy_context(
+    backend: &std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
+    ctx: ContextHandle,
+) {
     let Ok(mut guard) = backend.lock() else {
         return;
     };
@@ -964,7 +1030,11 @@ pub trait GpuBackendTimelineWait {
         value: crate::timeline::TimelineValue,
     ) -> Result<Option<Box<dyn TimelineBlockingWait>>>;
 
-    fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()>;
+    fn finish_timeline_wait(
+        &mut self,
+        ctx: ContextHandle,
+        value: crate::timeline::TimelineValue,
+    ) -> Result<()>;
 }
 
 /// Work a backend hands out to prepare a compute pipeline off the backend lock.
@@ -974,7 +1044,9 @@ pub type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::A
 
 /// GPU backend trait - implemented by Vulkan, Metal, DX12.
 #[expect(private_bounds)]
-pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics + GpuBackendSubmitSession {
+pub trait GpuBackend:
+    Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics + GpuBackendSubmitSession
+{
     /// Downcast to `&mut dyn std::any::Any` for test introspection.
     #[doc(hidden)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
@@ -1009,7 +1081,10 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// [`ContextDestroyHandle::finish`]. Prefer [`destroy_context`] when destroying
     /// from code that holds the wrapping `Arc<Mutex<Box<dyn GpuBackend>>>`.
     #[doc(hidden)]
-    fn detach_context_for_destroy(&mut self, ctx: ContextHandle) -> Option<Box<dyn ContextDestroyHandle>>;
+    fn detach_context_for_destroy(
+        &mut self,
+        ctx: ContextHandle,
+    ) -> Option<Box<dyn ContextDestroyHandle>>;
 
     /// Clone the per-context deferred-deletion flusher for [`Context::boundary_crossed`].
     #[doc(hidden)]
@@ -1020,21 +1095,30 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
 
     /// Clone a lock-free GPU progress query for [`Context::gpu_progress`].
     #[doc(hidden)]
-    fn clone_context_gpu_progress(&self, ctx: ContextHandle) -> Option<std::sync::Arc<dyn ContextGpuProgress>> {
+    fn clone_context_gpu_progress(
+        &self,
+        ctx: ContextHandle,
+    ) -> Option<std::sync::Arc<dyn ContextGpuProgress>> {
         let _ = ctx;
         None
     }
 
     /// Clone the per-context cumulative GPU execution timing accumulator.
     #[doc(hidden)]
-    fn clone_context_gpu_timing(&self, ctx: ContextHandle) -> std::sync::Arc<crate::context::GpuTimingAccumulator> {
+    fn clone_context_gpu_timing(
+        &self,
+        ctx: ContextHandle,
+    ) -> std::sync::Arc<crate::context::GpuTimingAccumulator> {
         let _ = ctx;
         std::sync::Arc::default()
     }
 
     /// Clone the per-context reclamation scope for [`Context::boundary_crossed`].
     #[doc(hidden)]
-    fn clone_context_reclamation_scope(&self, ctx: ContextHandle) -> std::sync::Arc<dyn ContextReclamationScope> {
+    fn clone_context_reclamation_scope(
+        &self,
+        ctx: ContextHandle,
+    ) -> std::sync::Arc<dyn ContextReclamationScope> {
         let _ = ctx;
         std::sync::Arc::new(NoOpReclamationScope)
     }
@@ -1127,7 +1211,13 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
     ) -> Result<ShaderHandle> {
         if layout_checks.is_empty() {
-            self.create_shader_with_paths(device, slang_source, search_paths, defines, optimization_level)
+            self.create_shader_with_paths(
+                device,
+                slang_source,
+                search_paths,
+                defines,
+                optimization_level,
+            )
         } else {
             anyhow::bail!("Layout validation requires the Vulkan, DX12, or Metal backend")
         }
@@ -1176,7 +1266,11 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// The texture stays owned by the render target; callers must not destroy it.
     /// After a render pass it rests in the sampled layout, so it can be bound as a bindless texture.
     #[cfg(feature = "graphics")]
-    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle>;
+    fn render_target_texture(
+        &self,
+        target: RenderTargetHandle,
+        index: u32,
+    ) -> Option<TextureHandle>;
     /// Destroy a render target created by [`Self::create_render_target_with_depth`].
     ///
     /// Must free backend GPU resources and recycle descriptor-heap slots (DX12 RTV/DSV).
@@ -1192,24 +1286,23 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         commands: &[RenderCommand],
     ) -> Result<()>;
 
+    /// Create a texture with `extent.mip_levels` mip levels.
+    ///
+    /// Backends without multi-level support reject `mip_levels > 1` with an error.
     fn create_texture(
         &mut self,
         device: DeviceHandle,
-        width: u32,
-        height: u32,
+        extent: TextureExtent,
         format: TextureFormat,
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle>;
-    /// Write pixel data to a subregion of the texture.
-    /// The data must match width*height*bpp for the texture's format.
+    /// Write pixel data to a subregion of one texture mip level.
+    /// The data must match `region.width * region.height * bpp` for the texture's format.
     fn write_texture_region(
         &mut self,
         texture: TextureHandle,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        region: TextureRegion,
         data: &[u8],
     ) -> Result<()>;
     fn destroy_texture(&mut self, texture: TextureHandle);
@@ -1234,7 +1327,8 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// without a SRV slot.
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32>;
 
-    fn create_sampler(&mut self, device: DeviceHandle, desc: &SamplerDesc) -> Result<SamplerHandle>;
+    fn create_sampler(&mut self, device: DeviceHandle, desc: &SamplerDesc)
+    -> Result<SamplerHandle>;
     fn destroy_sampler(&mut self, sampler: SamplerHandle);
     /// Get the sampler's index in the global bindless descriptor set.
     /// Returns None if the sampler is not registered.
@@ -1292,7 +1386,10 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
 
     /// Formats, present modes and alpha modes the surface supports.
     #[cfg(feature = "graphics")]
-    fn surface_capabilities(&self, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities>;
+    fn surface_capabilities(
+        &self,
+        surface: SurfaceHandle,
+    ) -> Result<crate::types::SurfaceCapabilities>;
 
     /// Whether the last acquired frame reported a suboptimal swapchain. Clears the flag.
     #[cfg(feature = "graphics")]
@@ -1303,7 +1400,11 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// Set the present mode for a surface.
     /// Returns an error if the mode is not supported by the backend.
     #[cfg(feature = "graphics")]
-    fn surface_set_present_mode(&mut self, _surface: SurfaceHandle, _mode: PresentMode) -> Result<()> {
+    fn surface_set_present_mode(
+        &mut self,
+        _surface: SurfaceHandle,
+        _mode: PresentMode,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -1321,7 +1422,11 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
         progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal>;
 
-    fn wait_until(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
+    fn wait_until(
+        &mut self,
+        ctx: ContextHandle,
+        value: crate::timeline::TimelineValue,
+    ) -> Result<()> {
         if let Some(wait) = self.take_timeline_blocking_wait(ctx, value)? {
             wait.block()?;
         }
@@ -1398,7 +1503,11 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     ///
     /// Recoverable failures carry a [`crate::SurfaceError`] inside the returned error.
     #[cfg(feature = "graphics")]
-    fn begin_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<(FrameToken, TextureHandle)>;
+    fn begin_frame(
+        &mut self,
+        surface: SurfaceHandle,
+        ctx: ContextHandle,
+    ) -> Result<(FrameToken, TextureHandle)>;
 
     /// Submit all recorded GPU work for this frame bracket. Does not present.
     ///
@@ -1460,7 +1569,11 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     }
 
     /// Install the output of an [`Self::unlocked_compute_prepare`] job.
-    fn seed_compute_pipeline(&mut self, _shader: ShaderHandle, _prepared: Box<dyn std::any::Any + Send>) -> Result<()> {
+    fn seed_compute_pipeline(
+        &mut self,
+        _shader: ShaderHandle,
+        _prepared: Box<dyn std::any::Any + Send>,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -1506,7 +1619,11 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
 
     /// Compile a graphics shader stage so its reflection (including stage I/O) is available.
     #[cfg(feature = "graphics")]
-    fn compile_shader_stage(&mut self, shader: ShaderHandle, stage: crate::slang::SlangStage) -> Result<()> {
+    fn compile_shader_stage(
+        &mut self,
+        shader: ShaderHandle,
+        stage: crate::slang::SlangStage,
+    ) -> Result<()> {
         let _ = (shader, stage);
         Ok(())
     }
@@ -1559,14 +1676,22 @@ pub trait GpuBackend: Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics 
     /// timeline release) count as live until they are actually recycled.
     ///
     /// Returns `u32::MAX` by default (unlimited / not tracked).
-    fn available_bindless_slots(&self, _device: DeviceHandle, _category: crate::types::ResourceCategory) -> u32 {
+    fn available_bindless_slots(
+        &self,
+        _device: DeviceHandle,
+        _category: crate::types::ResourceCategory,
+    ) -> u32 {
         u32::MAX
     }
 
     /// Maximum number of bindless descriptor slots per category for this backend.
     ///
     /// Returns `u32::MAX` by default (unlimited / not tracked).
-    fn max_bindless_slots_per_category(&self, _device: DeviceHandle, _category: crate::types::ResourceCategory) -> u32 {
+    fn max_bindless_slots_per_category(
+        &self,
+        _device: DeviceHandle,
+        _category: crate::types::ResourceCategory,
+    ) -> u32 {
         u32::MAX
     }
 
@@ -1634,9 +1759,14 @@ pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn G
             "vulkan" | "vk" => BackendType::Vulkan,
             "dx12" | "d3d12" | "directx" => BackendType::Dx12,
             "metal" | "mtl" => BackendType::Metal,
-            other => anyhow::bail!("Unknown NGPU_BACKEND value '{other}'. Valid options: vulkan, dx12, metal"),
+            other => anyhow::bail!(
+                "Unknown NGPU_BACKEND value '{other}'. Valid options: vulkan, dx12, metal"
+            ),
         };
-        tracing::info!("Using backend from NGPU_BACKEND env var: {:?}", backend_type);
+        tracing::info!(
+            "Using backend from NGPU_BACKEND env var: {:?}",
+            backend_type
+        );
         return create_backend(backend_type, validation);
     }
 
@@ -1663,7 +1793,9 @@ pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn G
     ))]
     {
         tracing::info!("Creating Vulkan backend");
-        Ok(Box::new(vulkan::VulkanBackend::with_validation(validation)?))
+        Ok(Box::new(vulkan::VulkanBackend::with_validation(
+            validation,
+        )?))
     }
 
     #[cfg(not(any(
@@ -1701,12 +1833,17 @@ pub fn create_shared_backend(
 }
 
 /// Create a specific backend by type.
-pub fn create_backend(backend_type: BackendType, validation: crate::Validation) -> Result<Box<dyn GpuBackend>> {
+pub fn create_backend(
+    backend_type: BackendType,
+    validation: crate::Validation,
+) -> Result<Box<dyn GpuBackend>> {
     match backend_type {
         #[cfg(feature = "vulkan")]
         BackendType::Vulkan => {
             tracing::info!("Creating Vulkan backend");
-            Ok(Box::new(vulkan::VulkanBackend::with_validation(validation)?))
+            Ok(Box::new(vulkan::VulkanBackend::with_validation(
+                validation,
+            )?))
         }
         #[cfg(all(feature = "dx12", target_os = "windows"))]
         BackendType::Dx12 => {
@@ -1733,7 +1870,10 @@ mod push_constant_validation_tests {
             ResourceHandle::new(ResourceCategory::Scattered, 0),
             ResourceHandle::new(ResourceCategory::Broadcast, 1),
         ];
-        let expectations = vec![Some(ResourceCategory::Scattered), Some(ResourceCategory::Broadcast)];
+        let expectations = vec![
+            Some(ResourceCategory::Scattered),
+            Some(ResourceCategory::Broadcast),
+        ];
         validate_typed_push_constants(&handles, &expectations, "test_shader").unwrap();
     }
 
@@ -1768,7 +1908,10 @@ mod push_constant_validation_tests {
             err.contains("broadcast"),
             "error should mention expected category: {err}"
         );
-        assert!(err.contains("scattered"), "error should mention actual category: {err}");
+        assert!(
+            err.contains("scattered"),
+            "error should mention actual category: {err}"
+        );
     }
 
     #[test]
@@ -1777,12 +1920,18 @@ mod push_constant_validation_tests {
             ResourceHandle::new(ResourceCategory::Scattered, 0),
             ResourceHandle::new(ResourceCategory::Texture, 3),
         ];
-        let expectations = vec![Some(ResourceCategory::Scattered), Some(ResourceCategory::Scattered)];
+        let expectations = vec![
+            Some(ResourceCategory::Scattered),
+            Some(ResourceCategory::Scattered),
+        ];
         let err = validate_typed_push_constants(&handles, &expectations, "compute_cs")
             .unwrap_err()
             .to_string();
         assert!(err.contains("slot 1"), "error should name slot 1: {err}");
-        assert!(err.contains("texture"), "error should mention actual: {err}");
+        assert!(
+            err.contains("texture"),
+            "error should mention actual: {err}"
+        );
     }
 
     #[test]
@@ -1791,7 +1940,10 @@ mod push_constant_validation_tests {
             ResourceHandle::new(ResourceCategory::Texture, 0),
             ResourceHandle::new(ResourceCategory::Sampler, 1),
         ];
-        let expectations = vec![Some(ResourceCategory::Scattered), Some(ResourceCategory::Broadcast)];
+        let expectations = vec![
+            Some(ResourceCategory::Scattered),
+            Some(ResourceCategory::Broadcast),
+        ];
         let err = validate_typed_push_constants(&handles, &expectations, "sh")
             .unwrap_err()
             .to_string();
@@ -1807,7 +1959,10 @@ mod bindless_slot_validation_tests {
 
     #[test]
     fn matching_srv_uav_passes() {
-        let expectations = vec![Some(BindlessSlotKind::StorageUav), Some(BindlessSlotKind::ReadOnlySrv)];
+        let expectations = vec![
+            Some(BindlessSlotKind::StorageUav),
+            Some(BindlessSlotKind::ReadOnlySrv),
+        ];
         validate_bindless_slot_kinds(
             &[10, 20],
             &expectations,
@@ -1921,7 +2076,10 @@ mod binding_stride_validation_tests {
         use crate::types::ResourceCategory;
 
         let indices = vec![42u32];
-        let categories = vec![Some(ResourceCategory::Scattered), Some(ResourceCategory::Scattered)];
+        let categories = vec![
+            Some(ResourceCategory::Scattered),
+            Some(ResourceCategory::Scattered),
+        ];
         let expected = vec![Some(16u32), Some(16u32)];
 
         let err = validate_raw_binding_strides(
@@ -1935,7 +2093,10 @@ mod binding_stride_validation_tests {
         .to_string();
 
         assert!(err.contains("slot"), "error must name missing slot: {err}");
-        assert!(err.contains("my_compute_shader"), "error must name the shader: {err}");
+        assert!(
+            err.contains("my_compute_shader"),
+            "error must name the shader: {err}"
+        );
         assert!(err.contains('1'), "error must mention slot index 1: {err}");
     }
 
@@ -1947,7 +2108,10 @@ mod binding_stride_validation_tests {
         use crate::types::ResourceCategory;
 
         let indices = vec![0u32, 1u32];
-        let categories = vec![Some(ResourceCategory::Scattered), Some(ResourceCategory::Broadcast)];
+        let categories = vec![
+            Some(ResourceCategory::Scattered),
+            Some(ResourceCategory::Broadcast),
+        ];
         let expected = vec![Some(16u32), Some(4u32)];
 
         validate_raw_binding_strides(
@@ -1971,7 +2135,10 @@ mod binding_stride_validation_tests {
         use crate::types::ResourceCategory;
 
         let indices = vec![0u32, 1u32];
-        let categories = vec![Some(ResourceCategory::Broadcast), Some(ResourceCategory::Scattered)];
+        let categories = vec![
+            Some(ResourceCategory::Broadcast),
+            Some(ResourceCategory::Scattered),
+        ];
         let expected = vec![Some(16u32), Some(16u32)];
 
         let err = validate_raw_binding_strides(
@@ -1999,10 +2166,20 @@ mod binding_stride_validation_tests {
         use crate::types::ResourceCategory;
 
         let indices = vec![0u32, 1u32];
-        let categories = vec![Some(ResourceCategory::Broadcast), Some(ResourceCategory::Scattered)];
+        let categories = vec![
+            Some(ResourceCategory::Broadcast),
+            Some(ResourceCategory::Scattered),
+        ];
         let expected = vec![Some(16u32), Some(16u32)];
 
-        validate_raw_binding_strides(&indices, &categories, &expected, |_idx, _cat| Some(16), "struct_shader").unwrap();
+        validate_raw_binding_strides(
+            &indices,
+            &categories,
+            &expected,
+            |_idx, _cat| Some(16),
+            "struct_shader",
+        )
+        .unwrap();
     }
 
     /// `SimParams` natural stride 4 (not cbuffer-padded 16).
@@ -2012,7 +2189,10 @@ mod binding_stride_validation_tests {
         use crate::types::ResourceCategory;
 
         let indices = vec![0u32, 1u32];
-        let categories = vec![Some(ResourceCategory::Scattered), Some(ResourceCategory::Broadcast)];
+        let categories = vec![
+            Some(ResourceCategory::Scattered),
+            Some(ResourceCategory::Broadcast),
+        ];
         let expected = vec![Some(4u32), Some(4u32)];
 
         validate_raw_binding_strides(
@@ -2035,7 +2215,10 @@ mod binding_stride_validation_tests {
         use crate::types::ResourceCategory;
 
         let indices = vec![0u32, 1u32];
-        let categories = vec![Some(ResourceCategory::Scattered), Some(ResourceCategory::Broadcast)];
+        let categories = vec![
+            Some(ResourceCategory::Scattered),
+            Some(ResourceCategory::Broadcast),
+        ];
         let expected = vec![Some(4u32), Some(4u32)];
 
         let err = validate_raw_binding_strides(

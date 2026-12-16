@@ -31,7 +31,8 @@ use super::barriers;
 use super::texture;
 use super::types::{FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SendSyncHandle, SurfaceState};
 use super::utils::{
-    depth_format_to_dxgi, dxgi_to_format, execute_command_lists_and_signal_device, execute_with_waits_and_signal_device,
+    depth_format_to_dxgi, dxgi_to_format, execute_command_lists_and_signal_device,
+    execute_with_waits_and_signal_device,
 };
 use super::{DeviceHandle, Dx12State, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use crate::backend::FrameToken;
@@ -70,7 +71,10 @@ pub(super) fn create(
         config.alpha_mode != crate::types::SurfaceAlphaMode::PreMultiplied,
         "DX12 surfaces support only opaque composite alpha"
     );
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let window_handle = window
         .window_handle()
@@ -99,7 +103,10 @@ pub(super) fn create(
         Height: height,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
         Stereo: false.into(),
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
         BufferCount: MAX_FRAMES_IN_FLIGHT as u32,
         Scaling: DXGI_SCALING_STRETCH,
@@ -109,9 +116,13 @@ pub(super) fn create(
     };
 
     let swapchain: IDXGISwapChain1 = unsafe {
-        state
-            .factory
-            .CreateSwapChainForHwnd(&logical_device.command_queue, hwnd, &swap_chain_desc, None, None)
+        state.factory.CreateSwapChainForHwnd(
+            &logical_device.command_queue,
+            hwnd,
+            &swap_chain_desc,
+            None,
+            None,
+        )
     }
     .context("Failed to create swapchain")?;
 
@@ -154,7 +165,9 @@ pub(super) fn create(
         };
 
         unsafe {
-            logical_device.device.CreateRenderTargetView(&buffer, None, rtv_handle);
+            logical_device
+                .device
+                .CreateRenderTargetView(&buffer, None, rtv_handle);
         }
 
         render_targets.push(buffer);
@@ -178,7 +191,10 @@ pub(super) fn create(
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: depth_format_to_dxgi(df),
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
         };
@@ -186,7 +202,10 @@ pub(super) fn create(
         let depth_clear = D3D12_CLEAR_VALUE {
             Format: depth_format_to_dxgi(df),
             Anonymous: D3D12_CLEAR_VALUE_0 {
-                DepthStencil: D3D12_DEPTH_STENCIL_VALUE { Depth: 1.0, Stencil: 0 },
+                DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
+                    Depth: 1.0,
+                    Stencil: 0,
+                },
             },
         };
 
@@ -233,12 +252,16 @@ pub(super) fn create(
         .context("Failed to create command allocator")?;
 
         let command_list: ID3D12GraphicsCommandList = unsafe {
-            logical_device
-                .device
-                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &command_allocator, None)
+            logical_device.device.CreateCommandList(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &command_allocator,
+                None,
+            )
         }
         .context("Failed to create command list")?;
-        let command_list: ID3D12GraphicsCommandList7 = command_list.cast().context("ID3D12GraphicsCommandList7")?;
+        let command_list: ID3D12GraphicsCommandList7 =
+            command_list.cast().context("ID3D12GraphicsCommandList7")?;
 
         unsafe { command_list.Close() }.ok();
 
@@ -288,7 +311,12 @@ pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
     let scratch_handles: Vec<TextureHandle> = state
         .surfaces
         .get(&surface_handle)
-        .map(|s| s.compute_scratch_textures.iter().filter_map(|x| *x).collect())
+        .map(|s| {
+            s.compute_scratch_textures
+                .iter()
+                .filter_map(|x| *x)
+                .collect()
+        })
         .unwrap_or_default();
 
     if state
@@ -297,7 +325,9 @@ pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
         .and_then(|s| s.current_texture_handle)
         .is_some()
     {
-        tracing::warn!("Surface destroyed with an acquired frame; scratch textures freed separately");
+        tracing::warn!(
+            "Surface destroyed with an acquired frame; scratch textures freed separately"
+        );
     }
 
     for h in scratch_handles {
@@ -340,7 +370,10 @@ pub(super) fn acquire(
     }
 
     let (present_slot, device_handle, waitable, prev_fence) = {
-        let surface = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+        let surface = state
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
         let present_slot = surface.current_frame;
         (
             present_slot,
@@ -393,7 +426,15 @@ pub(super) fn acquire(
 
     let tex_handle = {
         let _tz = crate::tracy_zone!("surface.acquire.ensure_scratch");
-        ensure_compute_scratch_texture(state, surface_handle, idx, width, height, ngpu_format, device_handle)?
+        ensure_compute_scratch_texture(
+            state,
+            surface_handle,
+            idx,
+            width,
+            height,
+            ngpu_format,
+            device_handle,
+        )?
     };
 
     {
@@ -443,7 +484,10 @@ pub(super) fn submit_frame(state: &mut Dx12State, frame: &FrameToken) -> Result<
 }
 
 /// Get the texture handle for the currently acquired surface frame.
-pub(super) fn frame_texture(state: &Dx12State, surface_handle: SurfaceHandle) -> Option<super::TextureHandle> {
+pub(super) fn frame_texture(
+    state: &Dx12State,
+    surface_handle: SurfaceHandle,
+) -> Option<super::TextureHandle> {
     state
         .surfaces
         .get(&surface_handle)
@@ -463,7 +507,10 @@ pub(super) fn prepare_present_work(
         s.current_texture_handle = None;
     }
 
-    let surface = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let surface = state
+        .surfaces
+        .get(&surface_handle)
+        .context("Invalid surface handle")?;
     let scratch_handle = surface
         .compute_scratch_textures
         .get(image_index)
@@ -475,7 +522,10 @@ pub(super) fn prepare_present_work(
     let backbuffer = surface.render_targets[image_index].clone();
     let (cmd7, cmd_alloc) = {
         let frame_sync = &surface.frame_sync[present_slot];
-        (frame_sync.command_list.clone(), frame_sync.command_allocator.clone())
+        (
+            frame_sync.command_list.clone(),
+            frame_sync.command_allocator.clone(),
+        )
     };
     let swapchain = surface.swapchain.clone();
     let present_mode = surface.present_mode;
@@ -554,7 +604,8 @@ pub(super) fn finish_present(
     let return_fence = finish.return_fence;
     if return_fence > 0 {
         if let Some(surf) = state.surfaces.get_mut(&surface_handle) {
-            surf.pending_swapchain_returns.push((image_index, return_fence));
+            surf.pending_swapchain_returns
+                .push((image_index, return_fence));
         }
     } else if let Some(surf) = state.surfaces.get_mut(&surface_handle) {
         surf.pending_acquire_count = surf.pending_acquire_count.saturating_sub(1);
@@ -602,9 +653,11 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
             );
         } else {
             let _tz = crate::tracy_zone!("dx12.present.copy_to_backbuffer");
-            unsafe { self.cmd_alloc.Reset() }.context("Failed to reset command allocator for present copy")?;
+            unsafe { self.cmd_alloc.Reset() }
+                .context("Failed to reset command allocator for present copy")?;
             let cmd_gfx: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(&self.cmd7) };
-            unsafe { cmd_gfx.Reset(&self.cmd_alloc, None) }.context("Failed to reset command list for present copy")?;
+            unsafe { cmd_gfx.Reset(&self.cmd_alloc, None) }
+                .context("Failed to reset command list for present copy")?;
 
             unsafe { cmd_gfx.DiscardResource(&self.backbuffer, None) };
 
@@ -658,10 +711,15 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
 
             unsafe { cmd_gfx.Close() }.context("Failed to close present copy command list")?;
 
-            let cmd_list: ID3D12CommandList = cmd_gfx.cast().context("Failed to cast command list")?;
+            let cmd_list: ID3D12CommandList =
+                cmd_gfx.cast().context("Failed to cast command list")?;
             return_fence = if self.submit_tv > 0 {
                 let waits = [(self.ctx_fence.clone(), self.submit_tv)];
-                execute_with_waits_and_signal_device(&self.logical_device, &waits, &[Some(cmd_list)])?
+                execute_with_waits_and_signal_device(
+                    &self.logical_device,
+                    &waits,
+                    &[Some(cmd_list)],
+                )?
             } else {
                 execute_command_lists_and_signal_device(&self.logical_device, &[Some(cmd_list)])?
             };
@@ -670,7 +728,8 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
 
         {
             let _tz = crate::tracy_zone!("dx12.present.swapchain_present");
-            let (sync_interval, present_flags) = present_args(self.present_mode, self.allow_tearing);
+            let (sync_interval, present_flags) =
+                present_args(self.present_mode, self.allow_tearing);
             let hr = unsafe { self.swapchain.Present(sync_interval, present_flags) };
             if hr.is_err() {
                 anyhow::bail!("Present failed with HRESULT: {:?}", hr);
@@ -704,9 +763,17 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
 
 /// Resize a surface.
 #[allow(clippy::too_many_lines)]
-pub(super) fn resize(state: &mut Dx12State, surface_handle: SurfaceHandle, width: u32, height: u32) -> Result<()> {
+pub(super) fn resize(
+    state: &mut Dx12State,
+    surface_handle: SurfaceHandle,
+    width: u32,
+    height: u32,
+) -> Result<()> {
     let (device_handle, surface_format) = {
-        let surface = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+        let surface = state
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
         (surface.device_handle, surface.format)
     };
 
@@ -750,9 +817,13 @@ pub(super) fn resize(state: &mut Dx12State, surface_handle: SurfaceHandle, width
             flags
         };
         unsafe {
-            surface
-                .swapchain
-                .ResizeBuffers(MAX_FRAMES_IN_FLIGHT as u32, width, height, surface_format, resize_flags)
+            surface.swapchain.ResizeBuffers(
+                MAX_FRAMES_IN_FLIGHT as u32,
+                width,
+                height,
+                surface_format,
+                resize_flags,
+            )
         }
         .context("Failed to resize swapchain")?;
 
@@ -775,8 +846,8 @@ pub(super) fn resize(state: &mut Dx12State, surface_handle: SurfaceHandle, width
 
     for i in 0..MAX_FRAMES_IN_FLIGHT {
         let surface = state.surfaces.get(&surface_handle).unwrap();
-        let buffer: ID3D12Resource =
-            unsafe { surface.swapchain.GetBuffer(i as u32) }.context("Failed to get swapchain buffer")?;
+        let buffer: ID3D12Resource = unsafe { surface.swapchain.GetBuffer(i as u32) }
+            .context("Failed to get swapchain buffer")?;
 
         let rtv_offset = state.free_rtv_offsets.pop().unwrap_or_else(|| {
             let off = state.next_rtv_offset;
@@ -823,7 +894,10 @@ pub(super) fn resize(state: &mut Dx12State, surface_handle: SurfaceHandle, width
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: depth_format_to_dxgi(df),
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
         };
@@ -831,7 +905,10 @@ pub(super) fn resize(state: &mut Dx12State, surface_handle: SurfaceHandle, width
         let depth_clear = D3D12_CLEAR_VALUE {
             Format: depth_format_to_dxgi(df),
             Anonymous: D3D12_CLEAR_VALUE_0 {
-                DepthStencil: D3D12_DEPTH_STENCIL_VALUE { Depth: 1.0, Stencil: 0 },
+                DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
+                    Depth: 1.0,
+                    Stencil: 0,
+                },
             },
         };
 
@@ -894,7 +971,10 @@ fn ensure_compute_scratch_texture(
     device_handle: DeviceHandle,
 ) -> Result<TextureHandle> {
     let reuse = {
-        let surface = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+        let surface = state
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
         let slot = surface.compute_scratch_textures.get(idx).copied().flatten();
         if let Some(h) = slot {
             {
@@ -955,7 +1035,10 @@ pub(super) fn capabilities(
     surface_handle: SurfaceHandle,
 ) -> Result<crate::types::SurfaceCapabilities> {
     use crate::types::{PresentMode, SurfaceAlphaMode, SurfaceCapabilities};
-    let surface = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let surface = state
+        .surfaces
+        .get(&surface_handle)
+        .context("Invalid surface handle")?;
     let mut present_modes = vec![PresentMode::Fifo];
     if state.allow_tearing {
         present_modes.push(PresentMode::Immediate);
@@ -968,16 +1051,21 @@ pub(super) fn capabilities(
 }
 
 fn wait_for_fence(fence: &ID3D12Fence, value: u64) -> Result<()> {
-    let event = unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
-    unsafe { fence.SetEventOnCompletion(value, event) }.context("Failed to set event on completion")?;
+    let event =
+        unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
+    unsafe { fence.SetEventOnCompletion(value, event) }
+        .context("Failed to set event on completion")?;
     unsafe { WaitForSingleObject(event, INFINITE) };
     unsafe { CloseHandle(event) }.ok();
     Ok(())
 }
 
 fn wait_for_gpu(device: &LogicalDevice) -> Result<()> {
-    let fence_value = device.timeline_next.load(std::sync::atomic::Ordering::Relaxed);
-    unsafe { device.command_queue.Signal(&device.fence, fence_value) }.context("Failed to signal fence")?;
+    let fence_value = device
+        .timeline_next
+        .load(std::sync::atomic::Ordering::Relaxed);
+    unsafe { device.command_queue.Signal(&device.fence, fence_value) }
+        .context("Failed to signal fence")?;
     wait_for_fence(&device.fence, fence_value)
 }
 

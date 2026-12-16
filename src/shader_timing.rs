@@ -40,7 +40,9 @@ pub fn record(phase: &'static str, detail: &str, dur: Duration) {
     } else {
         eprintln!("NGPU_SHADER_TIMING {phase} {detail} {ms:.3}ms");
     }
-    let mut t = totals().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut t = totals()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *t.ns.entry(phase).or_insert(0) += u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
     *t.n.entry(phase).or_insert(0) += 1;
 }
@@ -77,7 +79,9 @@ pub fn dump_totals(label: &str) {
     if !enabled() {
         return;
     }
-    let t = totals().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let t = totals()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     eprintln!("NGPU_SHADER_TIMING TOTALS {label}");
     for (phase, ns) in &t.ns {
         let n = t.n.get(phase).copied().unwrap_or(0);
@@ -92,7 +96,9 @@ pub fn reset_totals() {
     if !enabled() {
         return;
     }
-    let mut t = totals().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut t = totals()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     t.ns.clear();
     t.n.clear();
 }

@@ -15,8 +15,8 @@
 //! - Shaders access resources by index into the argument buffer
 
 use super::super::{
-    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle, RenderTargetHandle,
-    SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
+    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
+    RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
@@ -24,9 +24,10 @@ use crate::timeline::TimelineValue;
 use crate::types::{DepthFormat, TextureFormat};
 use ::metal as mtl;
 use mtl::{
-    ArgumentEncoder, Buffer as MTLBuffer, CommandQueue, ComputePipelineState as MTLComputePipelineState,
-    DepthStencilState as MTLDepthStencilState, Device as MTLDevice, Heap, Library, MTLPrimitiveType,
-    MTLResourceOptions, RenderPipelineState, SamplerState, SharedEvent, Texture as MTLTexture,
+    ArgumentEncoder, Buffer as MTLBuffer, CommandQueue,
+    ComputePipelineState as MTLComputePipelineState, DepthStencilState as MTLDepthStencilState,
+    Device as MTLDevice, Heap, Library, MTLPrimitiveType, MTLResourceOptions, RenderPipelineState,
+    SamplerState, SharedEvent, Texture as MTLTexture,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,7 +43,8 @@ use std::sync::{Arc, Condvar, Mutex};
 pub const MAX_RESOURCES_PER_CATEGORY: u32 = 16_384;
 
 /// Maximum size of the six-category argument buffer.
-pub const ARGUMENT_BUFFER_SIZE: u64 = 6 * MAX_RESOURCES_PER_CATEGORY as u64 * std::mem::size_of::<u64>() as u64;
+pub const ARGUMENT_BUFFER_SIZE: u64 =
+    6 * MAX_RESOURCES_PER_CATEGORY as u64 * std::mem::size_of::<u64>() as u64;
 
 /// Buffer slot for resource binding indices in shaders.
 /// Slang assigns uniform entry-point params to [[buffer(1)]] (gNgpu ParameterBlock takes [[buffer(0)]]).
@@ -223,7 +225,11 @@ impl HeapAllocator {
     }
 
     /// Declare all buffer heaps resident for a render encoder at the given stages.
-    pub fn use_heaps_for_render(&self, encoder: &mtl::RenderCommandEncoderRef, stages: mtl::MTLRenderStages) {
+    pub fn use_heaps_for_render(
+        &self,
+        encoder: &mtl::RenderCommandEncoderRef,
+        stages: mtl::MTLRenderStages,
+    ) {
         if !self.has_buffers() {
             return;
         }
@@ -459,7 +465,11 @@ impl TextureHeapAllocator {
     }
 
     /// Declare all texture heaps resident for a render encoder at the given stages.
-    pub fn use_heaps_for_render(&self, encoder: &mtl::RenderCommandEncoderRef, stages: mtl::MTLRenderStages) {
+    pub fn use_heaps_for_render(
+        &self,
+        encoder: &mtl::RenderCommandEncoderRef,
+        stages: mtl::MTLRenderStages,
+    ) {
         if !self.has_textures() {
             return;
         }
@@ -480,7 +490,8 @@ impl TextureHeapAllocator {
 }
 
 fn resource_storage_mode(options: MTLResourceOptions) -> mtl::MTLStorageMode {
-    let bits = (options.bits() & mtl::MTLResourceStorageModeMask) >> mtl::MTLResourceStorageModeShift;
+    let bits =
+        (options.bits() & mtl::MTLResourceStorageModeMask) >> mtl::MTLResourceStorageModeShift;
     if bits == mtl::MTLStorageMode::Managed as u64 {
         mtl::MTLStorageMode::Managed
     } else if bits == mtl::MTLStorageMode::Private as u64 {
@@ -494,7 +505,11 @@ fn resource_storage_mode(options: MTLResourceOptions) -> mtl::MTLStorageMode {
 
 /// Tracked automatic heap. `storage` is Shared on Apple-family GPUs and
 /// Private otherwise. Managed is not a heap mode.
-pub(super) fn new_tracked_heap(device: &MTLDevice, size: u64, storage: mtl::MTLStorageMode) -> Heap {
+pub(super) fn new_tracked_heap(
+    device: &MTLDevice,
+    size: u64,
+    storage: mtl::MTLStorageMode,
+) -> Heap {
     let desc = mtl::HeapDescriptor::new();
     desc.set_size(size);
     desc.set_storage_mode(storage);
@@ -762,7 +777,9 @@ pub(crate) struct LogicalDevice {
 impl LogicalDevice {
     /// Buffer bound as `[[buffer(0)]]`. The Private copy when discrete placement stages uploads.
     pub(crate) fn gpu_argument_buffer(&self) -> &MTLBuffer {
-        self.argument_device.as_ref().unwrap_or(&self.argument_buffer)
+        self.argument_device
+            .as_ref()
+            .unwrap_or(&self.argument_buffer)
     }
 
     /// Drop deferred resources whose barrier is `<= completed`.
@@ -775,9 +792,13 @@ impl LogicalDevice {
         completed: u64,
         completed_by_context: Option<&HashMap<super::ContextHandle, u64>>,
     ) {
-        self.deletion_queue.lock_unpoisoned().process_up_to(completed);
+        self.deletion_queue
+            .lock_unpoisoned()
+            .process_up_to(completed);
         if let Some(map) = completed_by_context {
-            self.descriptors.lock_unpoisoned().drain_ready_slot_reclamations(map);
+            self.descriptors
+                .lock_unpoisoned()
+                .drain_ready_slot_reclamations(map);
         }
     }
 }
@@ -875,7 +896,8 @@ impl ResourceRegistry {
     /// Failing fast surfaces the leak instead of producing corrupt frames.
     pub fn register_storage_buffer(&mut self, handle: BufferHandle) -> u32 {
         assert!(
-            self.storage_buffer.next_fresh() < MAX_RESOURCES_PER_CATEGORY || self.storage_buffer.free_count() > 0,
+            self.storage_buffer.next_fresh() < MAX_RESOURCES_PER_CATEGORY
+                || self.storage_buffer.free_count() > 0,
             "storage-buffer bindless slots exhausted ({MAX_RESOURCES_PER_CATEGORY} max). \
              next_index={} free={} pending_free={} live_indices={} \
              (Scattered={}, Broadcast={}). \
@@ -897,7 +919,8 @@ impl ResourceRegistry {
                 .count(),
         );
         let local_index = self.storage_buffer.alloc();
-        self.buffer_indices.insert(handle, (local_index, BufferKind::Scattered));
+        self.buffer_indices
+            .insert(handle, (local_index, BufferKind::Scattered));
         local_index
     }
 
@@ -913,12 +936,14 @@ impl ResourceRegistry {
     /// and cause silent shader-side garbage reads.
     pub fn register_uniform_buffer(&mut self, handle: BufferHandle) -> u32 {
         assert!(
-            self.uniform_buffer.next_fresh() < MAX_RESOURCES_PER_CATEGORY || self.uniform_buffer.free_count() > 0,
+            self.uniform_buffer.next_fresh() < MAX_RESOURCES_PER_CATEGORY
+                || self.uniform_buffer.free_count() > 0,
             "uniform-buffer bindless slots exhausted ({MAX_RESOURCES_PER_CATEGORY} max). \
              Likely a per-frame leak in bind_map for Broadcast buffers."
         );
         let local_index = self.uniform_buffer.alloc();
-        self.buffer_indices.insert(handle, (local_index, BufferKind::Broadcast));
+        self.buffer_indices
+            .insert(handle, (local_index, BufferKind::Broadcast));
         local_index
     }
 
@@ -946,7 +971,12 @@ impl ResourceRegistry {
     /// the pending list until `drain_pending_slots_up_to(signaled)` promotes
     /// it. Pass `None` when the GPU is known idle.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn release_texture_slot(&mut self, local_index: u32, barrier: Option<TimelineValue>, slot_pinned: bool) {
+    pub fn release_texture_slot(
+        &mut self,
+        local_index: u32,
+        barrier: Option<TimelineValue>,
+        slot_pinned: bool,
+    ) {
         release_slot(
             local_index,
             barrier,
@@ -1023,7 +1053,10 @@ impl ResourceRegistry {
             .unwrap_or_default()
     }
 
-    pub fn extract_accel_slots(&mut self, handle: AccelerationStructureHandle) -> Vec<MetalSlotKey> {
+    pub fn extract_accel_slots(
+        &mut self,
+        handle: AccelerationStructureHandle,
+    ) -> Vec<MetalSlotKey> {
         self.accel_indices
             .remove(&handle)
             .map(|index| vec![MetalSlotKey::Accel(index)])
@@ -1041,7 +1074,12 @@ impl ResourceRegistry {
     /// list and is promoted by `drain_pending_slots_up_to(signaled)` once
     /// `signaled >= barrier`. Pass `None` when the GPU is known idle.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn unregister_buffer(&mut self, handle: BufferHandle, barrier: Option<TimelineValue>, slot_pinned: bool) {
+    pub fn unregister_buffer(
+        &mut self,
+        handle: BufferHandle,
+        barrier: Option<TimelineValue>,
+        slot_pinned: bool,
+    ) {
         if let Some((local_index, access)) = self.buffer_indices.remove(&handle) {
             match access {
                 BufferKind::Scattered => release_slot(
@@ -1133,7 +1171,11 @@ impl ResourceRegistry {
             self.uniform_buffer,
             MetalSlotKey::UniformBuffer
         );
-        drain_to_allocator!(self.pending_free_texture_slots, self.texture, MetalSlotKey::Texture);
+        drain_to_allocator!(
+            self.pending_free_texture_slots,
+            self.texture,
+            MetalSlotKey::Texture
+        );
         drain_to_allocator!(
             self.pending_free_storage_image_slots,
             self.storage_image,
@@ -1281,13 +1323,19 @@ impl DescriptorRegistry {
     /// Return pending slots to the free list once every referencing context has retired.
     ///
     /// A missing context entry means the context was destroyed and is treated as retired.
-    pub(crate) fn drain_ready_slot_reclamations(&mut self, completed_values: &HashMap<super::ContextHandle, u64>) {
+    pub(crate) fn drain_ready_slot_reclamations(
+        &mut self,
+        completed_values: &HashMap<super::ContextHandle, u64>,
+    ) {
         let mut i = 0;
         while i < self.pending_slot_reclamations.len() {
-            let gpu_ready = self.pending_slot_reclamations[i]
-                .requirements
-                .iter()
-                .all(|(ctx_id, required_seq)| completed_values.get(ctx_id).is_none_or(|&v| v >= *required_seq));
+            let gpu_ready = self.pending_slot_reclamations[i].requirements.iter().all(
+                |(ctx_id, required_seq)| {
+                    completed_values
+                        .get(ctx_id)
+                        .is_none_or(|&v| v >= *required_seq)
+                },
+            );
             if gpu_ready {
                 let entry = self.pending_slot_reclamations.swap_remove(i);
                 self.resource_registry.free_slot(entry.slot);
@@ -1309,7 +1357,10 @@ impl DescriptorRegistry {
         for &slot in &slots {
             if let Some(map) = self.slot_last_seen.get(&slot) {
                 for (ctx, seq) in map.iter() {
-                    merged.entry(*ctx).and_modify(|v| *v = (*v).max(*seq)).or_insert(*seq);
+                    merged
+                        .entry(*ctx)
+                        .and_modify(|v| *v = (*v).max(*seq))
+                        .or_insert(*seq);
                 }
             }
         }
@@ -1341,7 +1392,10 @@ impl DescriptorRegistry {
         self.reclaim_texture_slot(MetalSlotKey::StorageImage(local_index));
     }
 
-    pub(crate) fn reclaim_accel_slots(&mut self, handle: AccelerationStructureHandle) -> Vec<MetalSlotKey> {
+    pub(crate) fn reclaim_accel_slots(
+        &mut self,
+        handle: AccelerationStructureHandle,
+    ) -> Vec<MetalSlotKey> {
         let slots = self.resource_registry.extract_accel_slots(handle);
         for slot in slots.iter().copied() {
             self.queue_slot_reclamation(slot);
@@ -1355,11 +1409,15 @@ impl DescriptorRegistry {
         base: Vec<(super::ContextHandle, u64)>,
     ) -> Vec<(super::ContextHandle, u64)> {
         let slots = self.resource_registry.accel_slot_keys(handle);
-        let mut merged: std::collections::HashMap<super::ContextHandle, u64> = base.into_iter().collect();
+        let mut merged: std::collections::HashMap<super::ContextHandle, u64> =
+            base.into_iter().collect();
         for &slot in &slots {
             if let Some(map) = self.slot_last_seen.get(&slot) {
                 for (ctx, seq) in map.iter() {
-                    merged.entry(*ctx).and_modify(|v| *v = (*v).max(*seq)).or_insert(*seq);
+                    merged
+                        .entry(*ctx)
+                        .and_modify(|v| *v = (*v).max(*seq))
+                        .or_insert(*seq);
                 }
             }
         }
@@ -1611,7 +1669,8 @@ pub(super) struct MetalState {
     pub next_texture_handle: TextureHandle,
     pub samplers: std::collections::HashMap<SamplerHandle, SamplerState_>,
     pub next_sampler_handle: SamplerHandle,
-    pub accels: crate::observer::ObservableTable<AccelerationStructureHandle, AccelState, DeviceHandle>,
+    pub accels:
+        crate::observer::ObservableTable<AccelerationStructureHandle, AccelState, DeviceHandle>,
     pub next_accel_handle: AccelerationStructureHandle,
     /// `None` after release via [`crate::runtime::Runtime::release_idle_shader_compiler`].
     /// Re-created automatically on demand when a shader must be lazily compiled.
@@ -1621,10 +1680,14 @@ pub(super) struct MetalState {
 
 impl MetalState {
     #[inline]
-    pub(super) fn slang_compiler_mut_or_init(&mut self) -> anyhow::Result<&mut crate::slang::SlangCompiler> {
+    pub(super) fn slang_compiler_mut_or_init(
+        &mut self,
+    ) -> anyhow::Result<&mut crate::slang::SlangCompiler> {
         use anyhow::Context;
         if self.slang_compiler.is_none() {
-            self.slang_compiler = Some(crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?);
+            self.slang_compiler = Some(
+                crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?,
+            );
         }
         Ok(self.slang_compiler.as_mut().expect("just set"))
     }
@@ -1766,11 +1829,18 @@ mod tests {
         assert_eq!(i0, 0);
 
         reg.unregister_buffer(h0, Some(1), false);
-        assert_eq!(reg.pending_buffer_slot_count(), 1, "expected slot to land in pending");
+        assert_eq!(
+            reg.pending_buffer_slot_count(),
+            1,
+            "expected slot to land in pending"
+        );
 
         let h1: BufferHandle = 2;
         let i1 = reg.register_storage_buffer(h1);
-        assert_eq!(i1, 1, "register_storage_buffer must not recycle a still-pending slot");
+        assert_eq!(
+            i1, 1,
+            "register_storage_buffer must not recycle a still-pending slot"
+        );
 
         reg.drain_pending_slots();
         assert_eq!(reg.pending_buffer_slot_count(), 0);
@@ -1814,7 +1884,10 @@ mod tests {
 
         let h1: TextureHandle = 101;
         let i1 = reg.register_texture(h1);
-        assert_ne!(i1, i0, "texture slot must not be recycled while still pending");
+        assert_ne!(
+            i1, i0,
+            "texture slot must not be recycled while still pending"
+        );
 
         reg.drain_pending_slots();
         reg.release_texture_slot(i1, None, false);

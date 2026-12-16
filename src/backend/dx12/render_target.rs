@@ -4,7 +4,9 @@
 
 use super::barriers;
 use super::types::RenderTargetState;
-use super::utils::{depth_format_to_dxgi, execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence};
+use super::utils::{
+    depth_format_to_dxgi, execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence,
+};
 use super::{DeviceHandle, Dx12State, RenderTargetHandle, TextureHandle, render_commands};
 use crate::backend::ContextHandle;
 use crate::backend::RenderCommand;
@@ -44,40 +46,46 @@ fn create_color_attachments(
 ) -> Result<(Vec<TextureHandle>, Vec<u32>)> {
     let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
     let mut offsets: Vec<u32> = Vec::with_capacity(spec.color_formats.len());
-    let result = spec.color_formats.iter().try_for_each(|&format| -> Result<()> {
-        let handle = super::texture::create(
-            state,
-            device_handle,
-            spec.width,
-            spec.height,
-            format,
-            TextureKind::Interpolated,
-            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
-        )?;
-        colors.push(handle);
-        let offset = alloc_rtv_offset(state)?;
-        offsets.push(offset);
-        let resource = state
-            .textures
-            .read_unpoisoned()
-            .entries
-            .get(&handle)
-            .context("Render target color texture missing")?
-            .resource
-            .clone();
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
-        let rtv_handle = unsafe {
-            let mut cpu = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
-            cpu.ptr += (offset * logical_device.rtv_descriptor_size) as usize;
-            cpu
-        };
-        unsafe {
-            logical_device
-                .device
-                .CreateRenderTargetView(&resource, None, rtv_handle)
-        };
-        Ok(())
-    });
+    let result = spec
+        .color_formats
+        .iter()
+        .try_for_each(|&format| -> Result<()> {
+            let handle = super::texture::create(
+                state,
+                device_handle,
+                spec.width,
+                spec.height,
+                format,
+                TextureKind::Interpolated,
+                TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+            )?;
+            colors.push(handle);
+            let offset = alloc_rtv_offset(state)?;
+            offsets.push(offset);
+            let resource = state
+                .textures
+                .read_unpoisoned()
+                .entries
+                .get(&handle)
+                .context("Render target color texture missing")?
+                .resource
+                .clone();
+            let logical_device = state
+                .devices
+                .get(&device_handle)
+                .context("Invalid device handle")?;
+            let rtv_handle = unsafe {
+                let mut cpu = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
+                cpu.ptr += (offset * logical_device.rtv_descriptor_size) as usize;
+                cpu
+            };
+            unsafe {
+                logical_device
+                    .device
+                    .CreateRenderTargetView(&resource, None, rtv_handle)
+            };
+            Ok(())
+        });
     match result {
         Ok(()) => Ok((colors, offsets)),
         Err(error) => {
@@ -107,9 +115,15 @@ pub(super) fn create_with_depth(
     spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
     let (width, height, depth_format) = (spec.width, spec.height, spec.depth);
-    anyhow::ensure!(state.devices.contains_key(&device_handle), "Invalid device handle");
+    anyhow::ensure!(
+        state.devices.contains_key(&device_handle),
+        "Invalid device handle"
+    );
     let (colors, rtv_offsets) = create_color_attachments(state, device_handle, spec)?;
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let heap_properties = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
@@ -128,7 +142,10 @@ pub(super) fn create_with_depth(
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: depth_format_to_dxgi(df),
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
         };
@@ -136,7 +153,10 @@ pub(super) fn create_with_depth(
         let depth_clear = D3D12_CLEAR_VALUE {
             Format: depth_format_to_dxgi(df),
             Anonymous: D3D12_CLEAR_VALUE_0 {
-                DepthStencil: D3D12_DEPTH_STENCIL_VALUE { Depth: 1.0, Stencil: 0 },
+                DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
+                    Depth: 1.0,
+                    Stencil: 0,
+                },
             },
         };
 
@@ -185,7 +205,8 @@ pub(super) fn create_with_depth(
         )
     }
     .context("Failed to create command list")?;
-    let command_list: ID3D12GraphicsCommandList7 = command_list.cast().context("ID3D12GraphicsCommandList7")?;
+    let command_list: ID3D12GraphicsCommandList7 =
+        command_list.cast().context("ID3D12GraphicsCommandList7")?;
 
     unsafe { command_list.Close() }.ok();
 
@@ -218,7 +239,12 @@ pub(super) fn create_with_depth(
 
 /// Destroy an offscreen render target and recycle its RTV/DSV descriptor slots.
 pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
-    let Some(rt) = state.render_targets.write_unpoisoned().entries.remove(&target) else {
+    let Some(rt) = state
+        .render_targets
+        .write_unpoisoned()
+        .entries
+        .remove(&target)
+    else {
         return;
     };
     state.free_rtv_offsets.extend(rt.rtv_offsets);
@@ -246,7 +272,10 @@ pub(super) fn record_render_pass_to_list_with_record(
     frame_table_prologue_already_recorded: bool,
     existing_row: Option<u32>,
 ) -> Result<(bool, Option<u32>)> {
-    let logical_device = record.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = record
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let render_targets_read = record.render_targets.read_unpoisoned();
     let render_target = render_targets_read
@@ -265,7 +294,8 @@ pub(super) fn record_render_pass_to_list_with_record(
     let attachments = color_ops
         .iter()
         .map(|ops| {
-            let index = usize::try_from(ops.index).context("Color attachment index out of range")?;
+            let index =
+                usize::try_from(ops.index).context("Color attachment index out of range")?;
             let offset = *render_target
                 .rtv_offsets
                 .get(index)
@@ -314,7 +344,11 @@ pub(super) fn record_render_pass_to_list_with_record(
                     D3D12_BARRIER_LAYOUT_UNDEFINED,
                 )
             } else {
-                (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON, a.last_layout)
+                (
+                    D3D12_BARRIER_SYNC_ALL,
+                    D3D12_BARRIER_ACCESS_COMMON,
+                    a.last_layout,
+                )
             };
             barriers::texture_barrier_full(
                 &a.resource,
@@ -367,7 +401,12 @@ pub(super) fn record_render_pass_to_list_with_record(
         };
         unsafe {
             cmd_gfx.ClearDepthStencilView(dsv_handle, D3D12_CLEAR_FLAG_DEPTH, clear_depth, 0, None);
-            cmd_gfx.OMSetRenderTargets(rtv_count, Some(rtv_handles.as_ptr()), false, Some(&dsv_handle));
+            cmd_gfx.OMSetRenderTargets(
+                rtv_count,
+                Some(rtv_handles.as_ptr()),
+                false,
+                Some(&dsv_handle),
+            );
         }
     } else {
         unsafe {
@@ -401,7 +440,8 @@ pub(super) fn record_render_pass_to_list_with_record(
         ]);
     }
 
-    let (staging_data, lowered, has_bindings) = super::frame_table::prepare_render_commands(record, commands)?;
+    let (staging_data, lowered, has_bindings) =
+        super::frame_table::prepare_render_commands(record, commands)?;
     let mut prologue_row = None;
     if has_bindings {
         if frame_table_prologue_already_recorded {
@@ -498,9 +538,13 @@ pub(super) fn render(
     color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
 ) -> Result<()> {
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
-    unsafe { logical_device.command_allocator.Reset() }.context("Failed to reset command allocator")?;
+    unsafe { logical_device.command_allocator.Reset() }
+        .context("Failed to reset command allocator")?;
 
     let cmd = {
         let render_targets_read = state.render_targets.read_unpoisoned();
@@ -517,11 +561,20 @@ pub(super) fn render(
     };
     let cmd_gfx: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(&cmd) };
 
-    unsafe { cmd_gfx.Reset(&logical_device.command_allocator, None) }.context("Failed to reset command list")?;
+    unsafe { cmd_gfx.Reset(&logical_device.command_allocator, None) }
+        .context("Failed to reset command list")?;
 
     let ft = super::frame_table::ensure_legacy_frame_table(state, device_handle)?;
     let mut row_guard = super::frame_table::RowReservation::new(&ft);
-    let (_, prologue_row) = record_render_pass_to_list(state, device_handle, target, color_ops, commands, &cmd, false)?;
+    let (_, prologue_row) = record_render_pass_to_list(
+        state,
+        device_handle,
+        target,
+        color_ops,
+        commands,
+        &cmd,
+        false,
+    )?;
     if let Some(row) = prologue_row {
         row_guard.set(row);
     }
@@ -529,7 +582,10 @@ pub(super) fn render(
     let cmd_gfx: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(&cmd) };
     unsafe { cmd_gfx.Close() }.context("Failed to close command list")?;
 
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let cmd_list: ID3D12CommandList = cmd_gfx.cast().context("Failed to cast command list")?;
     let fence_value = execute_command_lists_and_signal_device(logical_device, &[Some(cmd_list)])?;

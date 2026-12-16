@@ -4,14 +4,15 @@
 //! [`CommandEncoder::finish`] で返す。
 
 use super::Result;
-use super::pipeline::{ComputePipeline, RayTracingPipeline};
+use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout};
 use crate::backend::{BarrierResource, GpuCommand, GraphCommand, TextureRegion};
 pub use crate::barrier::{Access, Stage, Usage};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
+use crate::types::{ResourceAccess, TextureKind};
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 mod accel;
 #[cfg(feature = "graphics")]
@@ -69,6 +70,7 @@ pub struct CommandEncoder {
     commands: Vec<GraphCommand>,
     keepalive: Vec<Keepalive>,
     error: Option<NgpuError>,
+    mip_pipeline: Arc<OnceLock<ComputePipeline>>,
 }
 
 /// 提出可能な記録済みコマンド。
@@ -79,13 +81,18 @@ pub struct CommandBuffer {
 }
 
 impl CommandEncoder {
-    pub(super) fn new(runtime: &Runtime, label: Option<&str>) -> Self {
+    pub(super) fn new(
+        runtime: &Runtime,
+        label: Option<&str>,
+        mip_pipeline: Arc<OnceLock<ComputePipeline>>,
+    ) -> Self {
         tracing::trace!(?label, "begin command encoder");
         Self {
             runtime: runtime.clone(),
             commands: Vec::new(),
             keepalive: Vec::new(),
             error: None,
+            mip_pipeline,
         }
     }
 
@@ -150,16 +157,30 @@ impl CommandEncoder {
         if barriers.is_empty() {
             return;
         }
-        let lowered = barriers.iter().map(|barrier| self.lower_barrier(barrier)).collect();
+        let lowered = barriers
+            .iter()
+            .map(|barrier| self.lower_barrier(barrier))
+            .collect();
         self.push(GpuCommand::ResourceBarrier(lowered));
     }
 
     fn lower_barrier(&mut self, barrier: &ResourceBarrier<'_>) -> crate::backend::ResourceBarrier {
         let (resource, keepalive, before, after) = match *barrier {
-            ResourceBarrier::Buffer { buffer, before, after } => {
-                (BarrierResource::Buffer(buffer.raw()), buffer.keepalive(), before, after)
-            }
-            ResourceBarrier::Texture { texture, before, after } => (
+            ResourceBarrier::Buffer {
+                buffer,
+                before,
+                after,
+            } => (
+                BarrierResource::Buffer(buffer.raw()),
+                buffer.keepalive(),
+                before,
+                after,
+            ),
+            ResourceBarrier::Texture {
+                texture,
+                before,
+                after,
+            } => (
                 BarrierResource::Texture(texture.raw()),
                 texture.keepalive(),
                 before,
@@ -175,7 +196,14 @@ impl CommandEncoder {
     }
 
     /// バッファ間コピー。
-    pub fn copy_buffer_to_buffer(&mut self, src: &Buffer, src_offset: u64, dst: &Buffer, dst_offset: u64, size: u64) {
+    pub fn copy_buffer_to_buffer(
+        &mut self,
+        src: &Buffer,
+        src_offset: u64,
+        dst: &Buffer,
+        dst_offset: u64,
+        size: u64,
+    ) {
         let in_range = src
             .check_range(src_offset, size)
             .and_then(|()| dst.check_range(dst_offset, size));
@@ -198,7 +226,13 @@ impl CommandEncoder {
     }
 
     /// 密詰めバッファからテクスチャ矩形へコピー。
-    pub fn copy_buffer_to_texture(&mut self, src: &Buffer, src_offset: u64, dst: &Texture, region: &TextureDataLayout) {
+    pub fn copy_buffer_to_texture(
+        &mut self,
+        src: &Buffer,
+        src_offset: u64,
+        dst: &Texture,
+        region: &TextureDataLayout,
+    ) {
         let valid = dst
             .check_region(region)
             .and_then(|()| src.check_range(src_offset, dst.region_bytes(region)));
@@ -212,25 +246,34 @@ impl CommandEncoder {
             src_offset,
             src_row_pitch: 0,
             dst: dst.raw(),
-            region: TextureRegion::base_level(region.x, region.y, region.width, region.height),
+            region: region.into(),
         });
     }
 
     /// テクスチャ間コピー。同一テクスチャ内コピーは不可。
-    pub fn copy_texture_to_texture(&mut self, src: &Texture, dst: &Texture, region: &TextureCopyRegion) {
+    pub fn copy_texture_to_texture(
+        &mut self,
+        src: &Texture,
+        dst: &Texture,
+        region: &TextureCopyRegion,
+    ) {
         let src_rect = TextureDataLayout {
+            mip_level: 0,
             x: region.src_x,
             y: region.src_y,
             width: region.width,
             height: region.height,
         };
         let dst_rect = TextureDataLayout {
+            mip_level: 0,
             x: region.dst_x,
             y: region.dst_y,
             width: region.width,
             height: region.height,
         };
-        let valid = src.check_region(&src_rect).and_then(|()| dst.check_region(&dst_rect));
+        let valid = src
+            .check_region(&src_rect)
+            .and_then(|()| dst.check_region(&dst_rect));
         if !self.check(valid) {
             return;
         }
@@ -246,16 +289,105 @@ impl CommandEncoder {
         self.hold(dst.keepalive());
         self.push(GpuCommand::CopyTextureRegion {
             src: src.raw(),
-            src_region: TextureRegion::base_level(region.src_x, region.src_y, region.width, region.height),
+            src_region: TextureRegion::base_level(
+                region.src_x,
+                region.src_y,
+                region.width,
+                region.height,
+            ),
             dst: dst.raw(),
-            dst_region: TextureRegion::base_level(region.dst_x, region.dst_y, region.width, region.height),
+            dst_region: TextureRegion::base_level(
+                region.dst_x,
+                region.dst_y,
+                region.width,
+                region.height,
+            ),
         });
+    }
+
+    /// ミップ 0 から全段を 2×2 ボックス平均で生成する。Slang の compute で 3 バックエンド共通。
+    ///
+    /// 対象は `Direct` / `DirectInterpolated`（段ごとの UAV を使う）。段間に自動でバリアを入れる。
+    /// 奇数寸法の端は最終画素へクランプする。生成後に読む側は、自身でバリアを挿入すること。
+    pub fn generate_mipmaps(&mut self, texture: &Texture) {
+        if !matches!(
+            texture.kind(),
+            TextureKind::Direct | TextureKind::DirectInterpolated
+        ) {
+            self.fail_validation(
+                "generate_mipmaps requires a Direct or DirectInterpolated texture",
+            );
+            return;
+        }
+        if texture.mip_levels() < 2 {
+            return;
+        }
+        let pipeline = match self.mip_pipeline() {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+        self.hold(texture.keepalive());
+        let compute = |access| Usage {
+            access,
+            stage: Stage::Compute,
+        };
+        for level in 1..texture.mip_levels() {
+            let slots = (
+                texture.bindless_id(ResourceAccess::ReadWrite, level - 1),
+                texture.bindless_id(ResourceAccess::Write, level),
+                texture.mip_extent(level),
+            );
+            let (Some(src), Some(dst), Some((width, height))) = slots else {
+                self.fail_validation(
+                    "generate_mipmaps: texture lacks a storage slot for a mip level",
+                );
+                return;
+            };
+            self.barrier(&[ResourceBarrier::Texture {
+                texture,
+                before: compute(Access::Write),
+                after: compute(Access::Read),
+            }]);
+            let mut pass = self.begin_compute_pass(Some("generate_mipmaps"));
+            pass.set_pipeline(&pipeline);
+            pass.set_bindings(&[src, dst], &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+    }
+
+    fn mip_pipeline(&self) -> Result<ComputePipeline> {
+        if let Some(pipeline) = self.mip_pipeline.get() {
+            return Ok(pipeline.clone());
+        }
+        let shader = crate::shader::ShaderModule::from_slang_with_gpu_types(
+            &self.runtime,
+            crate::shaders::GENERATE_MIPMAP,
+            &[],
+        )?;
+        let created = ComputePipeline::create(
+            &self.runtime,
+            &ComputePipelineDesc {
+                label: Some("generate_mipmap"),
+                shader: &shader,
+            },
+        )?;
+        Ok(self.mip_pipeline.get_or_init(|| created).clone())
     }
 
     /// 完了済みレンダーターゲットをテクスチャへコピー。寸法と形式は一致が必要。
     #[cfg(feature = "graphics")]
-    pub fn copy_render_target_to_texture(&mut self, src: &super::pipeline::RenderTarget, dst: &Texture) {
-        if src.width() != dst.width() || src.height() != dst.height() || src.format() != dst.format() {
+    pub fn copy_render_target_to_texture(
+        &mut self,
+        src: &super::pipeline::RenderTarget,
+        dst: &Texture,
+    ) {
+        if src.width() != dst.width()
+            || src.height() != dst.height()
+            || src.format() != dst.format()
+        {
             self.fail_validation("copy_render_target_to_texture requires equal extent and format");
             return;
         }
@@ -285,7 +417,13 @@ impl CommandEncoder {
     /// バッファ範囲からホスト可視ステージングへのコピーを記録する（`Queue::read_buffer` 用）。
     ///
     /// 範囲検証は呼び出し側が済ませる。
-    pub(super) fn copy_buffer_to_staging(&mut self, src: &Buffer, src_offset: u64, staging: u64, size: u64) {
+    pub(super) fn copy_buffer_to_staging(
+        &mut self,
+        src: &Buffer,
+        src_offset: u64,
+        staging: u64,
+        size: u64,
+    ) {
         self.hold(src.keepalive());
         self.push(GpuCommand::CopyBuffer {
             src: src.raw(),
@@ -331,7 +469,8 @@ impl ComputePass<'_> {
     /// 空スライスは何も記録しない。直前の設定は次の設定まで維持される。
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.pipeline_bound {
-            self.encoder.fail_validation("set_push_constants before set_pipeline");
+            self.encoder
+                .fail_validation("set_push_constants before set_pipeline");
             return;
         }
         self.encoder.bind(&[], words);
@@ -344,7 +483,8 @@ impl ComputePass<'_> {
     /// 両方空なら何も記録しない。
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
-            self.encoder.fail_validation("set_bindings before set_pipeline");
+            self.encoder
+                .fail_validation("set_bindings before set_pipeline");
             return;
         }
         self.encoder.bind(resources, words);
@@ -353,7 +493,8 @@ impl ComputePass<'_> {
     /// ワークグループ数を直接指定してディスパッチする。
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
         if !self.pipeline_bound {
-            self.encoder.fail_validation("dispatch_workgroups before set_pipeline");
+            self.encoder
+                .fail_validation("dispatch_workgroups before set_pipeline");
             return;
         }
         self.encoder.push(GpuCommand::Dispatch {
@@ -394,14 +535,16 @@ impl RayTracingPass<'_> {
     /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &RayTracingPipeline) {
         self.encoder.hold(pipeline.keepalive());
-        self.encoder.push(GpuCommand::SetRayTracingPipeline(pipeline.raw()));
+        self.encoder
+            .push(GpuCommand::SetRayTracingPipeline(pipeline.raw()));
         self.pipeline_bound = true;
     }
 
     /// push constants（user words）を設定する。
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.pipeline_bound {
-            self.encoder.fail_validation("set_push_constants before set_pipeline");
+            self.encoder
+                .fail_validation("set_push_constants before set_pipeline");
             return;
         }
         self.encoder.bind(&[], words);
@@ -414,7 +557,8 @@ impl RayTracingPass<'_> {
     /// 両方空なら何も記録しない。
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
-            self.encoder.fail_validation("set_bindings before set_pipeline");
+            self.encoder
+                .fail_validation("set_bindings before set_pipeline");
             return;
         }
         self.encoder.bind(resources, words);
@@ -423,7 +567,8 @@ impl RayTracingPass<'_> {
     /// レイ数（ワークグループではない）を指定して `TraceRays` する。
     pub fn trace_rays(&mut self, width: u32, height: u32, depth: u32) {
         if !self.pipeline_bound {
-            self.encoder.fail_validation("trace_rays before set_pipeline");
+            self.encoder
+                .fail_validation("trace_rays before set_pipeline");
             return;
         }
         self.encoder.push(GpuCommand::TraceRays {
@@ -485,6 +630,84 @@ mod tests {
         let mut invalid = device.create_command_encoder(None);
         invalid.copy_buffer_to_buffer(&a, 32, &b, 0, 64);
         assert!(invalid.finish().is_err());
+        Ok(())
+    }
+
+    fn mip_texture(device: &Device, kind: TextureKind, mip_levels: u32) -> Result<Texture> {
+        device.create_texture(&crate::api::TextureDesc {
+            label: None,
+            width: 8,
+            height: 4,
+            format: crate::types::TextureFormat::Rgba8Unorm,
+            kind,
+            flags: crate::types::TextureFlags::empty(),
+            mip_levels,
+        })
+    }
+
+    #[test]
+    fn generate_mipmaps_records_one_dispatch_and_barrier_per_level() -> Result<()> {
+        let device = device()?;
+        let texture = mip_texture(&device, TextureKind::Direct, 0)?;
+        assert_eq!(texture.mip_levels(), 4);
+        let mut encoder = device.create_command_encoder(None);
+        encoder.generate_mipmaps(&texture);
+        let recorded = encoder.finish()?;
+        let count = |matches: fn(&GpuCommand) -> bool| {
+            recorded
+                .commands
+                .iter()
+                .filter(|command| matches!(command, GraphCommand::Compute(c) if matches(c)))
+                .count()
+        };
+        assert_eq!(count(|c| matches!(c, GpuCommand::Dispatch { .. })), 3);
+        assert_eq!(count(|c| matches!(c, GpuCommand::ResourceBarrier(_))), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn generate_mipmaps_rejects_sampled_only_and_skips_single_level() -> Result<()> {
+        let device = device()?;
+        let sampled = mip_texture(&device, TextureKind::Interpolated, 3)?;
+        let mut encoder = device.create_command_encoder(None);
+        encoder.generate_mipmaps(&sampled);
+        assert!(encoder.finish().is_err());
+
+        let single = mip_texture(&device, TextureKind::Direct, 1)?;
+        let mut encoder = device.create_command_encoder(None);
+        encoder.generate_mipmaps(&single);
+        assert!(encoder.finish()?.commands.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn texture_slots_are_per_mip_and_region_checks_use_mip_extent() -> Result<()> {
+        let device = device()?;
+        let texture = mip_texture(&device, TextureKind::DirectInterpolated, 3)?;
+        let ids: Vec<_> = (0..3)
+            .map(|mip| texture.bindless_id(ResourceAccess::Write, mip))
+            .collect();
+        assert!(ids.iter().all(Option::is_some));
+        assert_eq!(
+            ids.iter()
+                .flatten()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3
+        );
+        assert_eq!(texture.bindless_id(ResourceAccess::Write, 3), None);
+        assert_ne!(texture.bindless_id(ResourceAccess::Read, 0), ids[0]);
+        let layout = |mip_level, width| TextureDataLayout {
+            mip_level,
+            x: 0,
+            y: 0,
+            width,
+            height: 1,
+        };
+        assert!(texture.check_region(&layout(1, 4)).is_ok());
+        assert!(texture.check_region(&layout(1, 5)).is_err());
+        assert!(texture.check_region(&layout(3, 1)).is_err());
+        assert!(mip_texture(&device, TextureKind::Direct, 5).is_err());
         Ok(())
     }
 }

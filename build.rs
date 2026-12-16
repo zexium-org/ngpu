@@ -88,7 +88,10 @@ fn emit_ngpu_std_hash(manifest_dir: &Path) {
         let contents = match fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                println!("cargo:warning=ngpu_std hash: cannot read {}: {e}", path.display());
+                println!(
+                    "cargo:warning=ngpu_std hash: cannot read {}: {e}",
+                    path.display()
+                );
                 continue;
             }
         };
@@ -139,13 +142,20 @@ fn main() -> io::Result<()> {
         return Ok(());
     };
 
-    let Some(slang_bin_dir) = resolve_slang_bin_dir(&manifest_dir, &platform_dir, &manifest, platform_info)? else {
+    let Some(slang_bin_dir) =
+        resolve_slang_bin_dir(&manifest_dir, &platform_dir, &manifest, platform_info)?
+    else {
         generate_empty_embedded_module(&platform_dir)?;
         emit_ngpu_cache_version(Some(manifest.version.as_str()));
         return Ok(());
     };
 
-    generate_embedded_module(&manifest.version, &slang_bin_dir, platform_info, &platform_dir)?;
+    generate_embedded_module(
+        &manifest.version,
+        &slang_bin_dir,
+        platform_info,
+        &platform_dir,
+    )?;
     emit_ngpu_cache_version(Some(manifest.version.as_str()));
     Ok(())
 }
@@ -172,8 +182,12 @@ fn resolve_slang_bin_dir(
             platform_dir,
             vendored_dir.display()
         );
-        if let Err(e) = download_slang_to_vendored(&vendored_dir, platform_dir, &manifest.version, &platform_info.files)
-        {
+        if let Err(e) = download_slang_to_vendored(
+            &vendored_dir,
+            platform_dir,
+            &manifest.version,
+            &platform_info.files,
+        ) {
             println!("cargo:warning=Failed to download Slang: {}", e);
             println!("cargo:warning=Run: cd slang && ./download.sh");
             println!(
@@ -196,7 +210,12 @@ fn resolve_slang_bin_dir(
         vendored_dir.display(),
         manifest.version
     );
-    if let Err(e) = download_slang_to_vendored(&out_bin_dir, platform_dir, &manifest.version, &platform_info.files) {
+    if let Err(e) = download_slang_to_vendored(
+        &out_bin_dir,
+        platform_dir,
+        &manifest.version,
+        &platform_info.files,
+    ) {
         println!("cargo:warning=Failed to download Slang: {}", e);
         println!("cargo:warning=Run: cd slang && ./download.sh");
         println!(
@@ -291,16 +310,23 @@ fn generate_embedded_module(
     for file in &platform_info.files {
         let file_path = vendored_dir.join(file);
         if file_path.exists() {
-            let abs_path = file_path.canonicalize().unwrap_or_else(|_| file_path.clone());
+            let abs_path = file_path
+                .canonicalize()
+                .unwrap_or_else(|_| file_path.clone());
 
             let path_str = abs_path.display().to_string();
             let path_str = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
 
             let escaped_path = path_str.replace('\\', "/");
 
-            parts.push(format!("    (\"{file}\", include_bytes!(\"{escaped_path}\")),\n"));
+            parts.push(format!(
+                "    (\"{file}\", include_bytes!(\"{escaped_path}\")),\n"
+            ));
         } else {
-            println!("cargo:warning=Slang file not found: {}", file_path.display());
+            println!(
+                "cargo:warning=Slang file not found: {}",
+                file_path.display()
+            );
         }
     }
 
@@ -391,7 +417,9 @@ fn get_platform_dir() -> io::Result<String> {
         (os, arch) => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("Unsupported Slang target {os}-{arch} (set NGPU_SLANG_PLATFORM to override)"),
+                format!(
+                    "Unsupported Slang target {os}-{arch} (set NGPU_SLANG_PLATFORM to override)"
+                ),
             ));
         }
     };
@@ -401,11 +429,14 @@ fn get_platform_dir() -> io::Result<String> {
 fn slang_download_url(platform_dir: &str, version: &str) -> (String, String) {
     if platform_dir == "android-aarch64" {
         let zip_name = format!("slang-android-v{version}.zip");
-        let url = format!("https://github.com/zeozeozeo/slang-android/releases/download/v{version}/{zip_name}");
+        let url = format!(
+            "https://github.com/zeozeozeo/slang-android/releases/download/v{version}/{zip_name}"
+        );
         return (zip_name, url);
     }
     let zip_name = format!("slang-{version}-{platform_dir}.zip");
-    let url = format!("https://github.com/shader-slang/slang/releases/download/v{version}/{zip_name}");
+    let url =
+        format!("https://github.com/shader-slang/slang/releases/download/v{version}/{zip_name}");
     (zip_name, url)
 }
 
@@ -430,7 +461,10 @@ fn download_slang_to_vendored(
         .status()?;
 
     if !status.success() {
-        return Err(io::Error::other(format!("curl download failed for {}", url)));
+        return Err(io::Error::other(format!(
+            "curl download failed for {}",
+            url
+        )));
     }
 
     let extract_dir = out_dir.join("slang_extract");
@@ -481,7 +515,10 @@ fn download_slang_to_vendored(
             fs::copy(&src_path, &dest)?;
             copied += 1;
         } else {
-            println!("cargo:warning=Slang file not found in archive: {}", file_name);
+            println!(
+                "cargo:warning=Slang file not found in archive: {}",
+                file_name
+            );
         }
     }
 
@@ -527,7 +564,10 @@ fn warn_extract_listing(dir: &Path) {
     let mut shown = 0;
     walk_extract_listing(dir, &mut shown);
     if shown == 0 {
-        println!("cargo:warning=Slang extract directory is empty: {}", dir.display());
+        println!(
+            "cargo:warning=Slang extract directory is empty: {}",
+            dir.display()
+        );
     }
 }
 

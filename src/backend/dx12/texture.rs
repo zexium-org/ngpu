@@ -72,7 +72,10 @@ fn access_for_layout(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_ACCESS {
     }
 }
 
-fn post_copy_texture_state(is_storage: bool, on_direct_queue: bool) -> (D3D12_BARRIER_ACCESS, D3D12_BARRIER_LAYOUT) {
+fn post_copy_texture_state(
+    is_storage: bool,
+    on_direct_queue: bool,
+) -> (D3D12_BARRIER_ACCESS, D3D12_BARRIER_LAYOUT) {
     if is_storage {
         (
             D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
@@ -109,7 +112,8 @@ pub(super) fn init_storage_texture_uav_layout(
         )
     }
     .context("Failed to create init barrier command list")?;
-    let init_cmd7: ID3D12GraphicsCommandList7 = init_cmd.cast().context("ID3D12GraphicsCommandList7")?;
+    let init_cmd7: ID3D12GraphicsCommandList7 =
+        init_cmd.cast().context("ID3D12GraphicsCommandList7")?;
 
     let after_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
     let b = barriers::texture_barrier_full(
@@ -127,7 +131,9 @@ pub(super) fn init_storage_texture_uav_layout(
     }
     .context("Failed to close init barrier command list")?;
 
-    let cmd_list: ID3D12CommandList = init_cmd.cast().context("Failed to cast init command list")?;
+    let cmd_list: ID3D12CommandList = init_cmd
+        .cast()
+        .context("Failed to cast init command list")?;
     let fence_value = execute_command_lists_and_signal_device(logical_device, &[Some(cmd_list)])?;
     super::utils::wait_for_fence(&logical_device.fence, fence_value)?;
 
@@ -144,10 +150,16 @@ pub(super) fn create(
     access: TextureKind,
     flags: TextureFlags,
 ) -> Result<TextureHandle> {
-    let is_storage = matches!(access, TextureKind::Direct | TextureKind::DirectInterpolated);
+    let is_storage = matches!(
+        access,
+        TextureKind::Direct | TextureKind::DirectInterpolated
+    );
     let is_dual_access = matches!(access, TextureKind::DirectInterpolated);
 
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let heap_properties = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
@@ -174,7 +186,10 @@ pub(super) fn create(
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: format_to_dxgi(format),
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
         Flags: resource_flags,
     };
@@ -203,7 +218,10 @@ pub(super) fn create(
 
     let handle = state.textures.write_unpoisoned().alloc_handle();
 
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let srv_offset = logical_device
         .descriptors
         .lock_unpoisoned()
@@ -225,7 +243,9 @@ pub(super) fn create(
     };
 
     let srv_cpu_handle = unsafe {
-        let mut cpu_handle = logical_device.cbv_srv_uav_heap.GetCPUDescriptorHandleForHeapStart();
+        let mut cpu_handle = logical_device
+            .cbv_srv_uav_heap
+            .GetCPUDescriptorHandleForHeapStart();
         cpu_handle.ptr += (srv_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
         cpu_handle
     };
@@ -252,14 +272,19 @@ pub(super) fn create(
             },
         };
         let uav_cpu_handle = unsafe {
-            let mut cpu_handle = logical_device.cbv_srv_uav_heap.GetCPUDescriptorHandleForHeapStart();
+            let mut cpu_handle = logical_device
+                .cbv_srv_uav_heap
+                .GetCPUDescriptorHandleForHeapStart();
             cpu_handle.ptr += (uav_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
             cpu_handle
         };
         unsafe {
-            logical_device
-                .device
-                .CreateUnorderedAccessView(Some(&resource), None, Some(&uav_desc), uav_cpu_handle);
+            logical_device.device.CreateUnorderedAccessView(
+                Some(&resource),
+                None,
+                Some(&uav_desc),
+                uav_cpu_handle,
+            );
         }
         Some(uav_offset)
     } else {
@@ -267,14 +292,19 @@ pub(super) fn create(
     };
 
     let sampled_bindless_offset = if is_dual_access {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         let srv2_offset = logical_device
             .descriptors
             .lock_unpoisoned()
             .resource_registry
             .register_texture_srv(handle);
         let srv2_cpu_handle = unsafe {
-            let mut cpu_handle = logical_device.cbv_srv_uav_heap.GetCPUDescriptorHandleForHeapStart();
+            let mut cpu_handle = logical_device
+                .cbv_srv_uav_heap
+                .GetCPUDescriptorHandleForHeapStart();
             cpu_handle.ptr += (srv2_offset * logical_device.cbv_srv_uav_descriptor_size) as usize;
             cpu_handle
         };
@@ -292,9 +322,11 @@ pub(super) fn create(
             },
         };
         unsafe {
-            logical_device
-                .device
-                .CreateShaderResourceView(&resource, Some(&srv2_desc), srv2_cpu_handle);
+            logical_device.device.CreateShaderResourceView(
+                &resource,
+                Some(&srv2_desc),
+                srv2_cpu_handle,
+            );
         }
         Some(srv2_offset)
     } else {
@@ -345,14 +377,18 @@ pub(super) fn stage_texture_upload_full(
     width: u32,
     height: u32,
 ) -> Result<StagedTextureUpload> {
-    let texture = textures.get(&texture_handle).context("Invalid texture handle")?;
+    let texture = textures
+        .get(&texture_handle)
+        .context("Invalid texture handle")?;
 
     if texture.width != width || texture.height != height {
         anyhow::bail!("Texture dimensions mismatch");
     }
 
     let device_handle = texture.device_handle;
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let resource_desc = unsafe { texture.resource.GetDesc() };
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
@@ -383,7 +419,11 @@ pub(super) fn stage_texture_upload_full(
         let src_offset = (row as usize) * bytes_per_row;
         let dst_offset = (footprint.Offset + row as u64 * row_pitch_bytes as u64) as usize;
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr().add(src_offset), mapped_ptr.add(dst_offset), bytes_per_row);
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr().add(src_offset),
+                mapped_ptr.add(dst_offset),
+                bytes_per_row,
+            );
         }
     }
 
@@ -414,7 +454,9 @@ pub(super) fn stage_texture_upload_region(
         height,
         data,
     } = region;
-    let texture = textures.get(&texture_handle).context("Invalid texture handle")?;
+    let texture = textures
+        .get(&texture_handle)
+        .context("Invalid texture handle")?;
 
     if x + width > texture.width || y + height > texture.height {
         anyhow::bail!(
@@ -430,11 +472,17 @@ pub(super) fn stage_texture_upload_region(
 
     let expected_size = (width * height * texture.format.bytes_per_pixel()) as usize;
     if data.len() != expected_size {
-        anyhow::bail!("Data size mismatch: expected {}, got {}", expected_size, data.len());
+        anyhow::bail!(
+            "Data size mismatch: expected {}, got {}",
+            expected_size,
+            data.len()
+        );
     }
 
     let device_handle = texture.device_handle;
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let region_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -444,7 +492,10 @@ pub(super) fn stage_texture_upload_region(
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: format_to_dxgi(texture.format),
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
@@ -477,7 +528,11 @@ pub(super) fn stage_texture_upload_region(
         let src_offset = (row as usize) * bytes_per_row;
         let dst_offset = (footprint.Offset + row as u64 * row_pitch_bytes as u64) as usize;
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr().add(src_offset), mapped_ptr.add(dst_offset), bytes_per_row);
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr().add(src_offset),
+                mapped_ptr.add(dst_offset),
+                bytes_per_row,
+            );
         }
     }
 
@@ -520,7 +575,9 @@ pub(super) fn stage_copy_buffer_to_texture_upload(
     width: u32,
     height: u32,
 ) -> Result<StagedTextureUpload> {
-    let texture = textures.get(&texture_handle).context("Invalid texture handle")?;
+    let texture = textures
+        .get(&texture_handle)
+        .context("Invalid texture handle")?;
 
     if src_row_pitch > 0 {
         let buffer_state = buffers
@@ -589,7 +646,8 @@ pub(super) fn record_staged_texture_upload(
         .get(&upload.texture_handle)
         .context("record_staged_texture_upload: invalid texture")?;
     let layout_before = upload.layout_before;
-    let layout_before_barrier = super::texture_layout_for_command_list(layout_before, on_direct_queue);
+    let layout_before_barrier =
+        super::texture_layout_for_command_list(layout_before, on_direct_queue);
     let is_storage = texture.is_storage;
     let (post_access, after_layout) = post_copy_texture_state(is_storage, on_direct_queue);
 
@@ -619,11 +677,20 @@ pub(super) fn record_staged_texture_upload(
     let dst_location = D3D12_TEXTURE_COPY_LOCATION {
         pResource: unsafe { std::mem::transmute_copy(&texture.resource) },
         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
     };
 
     unsafe {
-        command_list.CopyTextureRegion(&dst_location, upload.dst_x, upload.dst_y, 0, &src_location, None);
+        command_list.CopyTextureRegion(
+            &dst_location,
+            upload.dst_x,
+            upload.dst_y,
+            0,
+            &src_location,
+            None,
+        );
     }
 
     let mut b_to_shader = [barriers::texture_barrier_full(
@@ -683,7 +750,10 @@ pub(super) fn write_region(
 }
 
 /// Execute staged texture uploads on a dedicated command list and wait (sync path).
-pub(super) fn execute_staged_uploads_sync(state: &mut Dx12State, uploads: Vec<StagedTextureUpload>) -> Result<()> {
+pub(super) fn execute_staged_uploads_sync(
+    state: &mut Dx12State,
+    uploads: Vec<StagedTextureUpload>,
+) -> Result<()> {
     if uploads.is_empty() {
         return Ok(());
     }
@@ -717,10 +787,12 @@ pub(super) fn execute_staged_uploads_sync(state: &mut Dx12State, uploads: Vec<St
         )
     }
     .context("flush_pending_copies: failed to create command list")?;
-    let command_list7: ID3D12GraphicsCommandList7 = command_list.cast().context("ID3D12GraphicsCommandList7")?;
+    let command_list7: ID3D12GraphicsCommandList7 =
+        command_list.cast().context("ID3D12GraphicsCommandList7")?;
 
     let mut texture_order: Vec<TextureHandle> = Vec::new();
-    let mut groups: std::collections::HashMap<TextureHandle, Vec<usize>> = std::collections::HashMap::new();
+    let mut groups: std::collections::HashMap<TextureHandle, Vec<usize>> =
+        std::collections::HashMap::new();
     for (i, copy) in copies.iter().enumerate() {
         groups
             .entry(copy.texture_handle)
@@ -776,11 +848,20 @@ pub(super) fn execute_staged_uploads_sync(state: &mut Dx12State, uploads: Vec<St
             let dst_location = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: unsafe { std::mem::transmute_copy(&resource) },
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    SubresourceIndex: 0,
+                },
             };
 
             unsafe {
-                command_list.CopyTextureRegion(&dst_location, copy.dst_x, copy.dst_y, 0, &src_location, None);
+                command_list.CopyTextureRegion(
+                    &dst_location,
+                    copy.dst_x,
+                    copy.dst_y,
+                    0,
+                    &src_location,
+                    None,
+                );
             }
         }
 
@@ -804,7 +885,8 @@ pub(super) fn execute_staged_uploads_sync(state: &mut Dx12State, uploads: Vec<St
         }
     }
 
-    unsafe { command_list.Close() }.context("flush_pending_copies: failed to close command list")?;
+    unsafe { command_list.Close() }
+        .context("flush_pending_copies: failed to close command list")?;
 
     let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast command list")?;
     let logical_device = state.devices.get(&device_handle).unwrap();
@@ -829,7 +911,10 @@ pub(super) fn query_texture_copy_footprint(
     height: u32,
     format: TextureFormat,
 ) -> Result<crate::backend::TextureCopyFootprint> {
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let dxgi_format = format_to_dxgi(format);
     let res_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -839,7 +924,10 @@ pub(super) fn query_texture_copy_footprint(
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: dxgi_format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
         Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     };
@@ -862,7 +950,8 @@ pub(super) fn query_texture_copy_footprint(
     let logical_bytes = (width as u64) * (height as u64) * (format.bytes_per_pixel() as u64);
     let row_pitch = footprint.Footprint.RowPitch;
     let footprint_offset = footprint.Offset;
-    let min_from_pitch = footprint_offset.saturating_add((row_pitch as u64).saturating_mul(height as u64));
+    let min_from_pitch =
+        footprint_offset.saturating_add((row_pitch as u64).saturating_mul(height as u64));
     Ok(crate::backend::TextureCopyFootprint {
         width,
         height,
@@ -904,7 +993,8 @@ pub(super) fn record_copy_texture_to_readback(
         )
     };
 
-    let layout_before_barrier = super::texture_layout_for_command_list(layout_before, on_direct_queue);
+    let layout_before_barrier =
+        super::texture_layout_for_command_list(layout_before, on_direct_queue);
 
     let b_to_src = barriers::texture_barrier_full(
         &src_resource,
@@ -920,7 +1010,9 @@ pub(super) fn record_copy_texture_to_readback(
     let src_location = D3D12_TEXTURE_COPY_LOCATION {
         pResource: unsafe { std::mem::transmute_copy(&src_resource) },
         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
     };
     let dst_location = D3D12_TEXTURE_COPY_LOCATION {
         pResource: unsafe { std::mem::transmute_copy(&dst_resource) },
@@ -962,10 +1054,17 @@ pub(super) fn record_copy_texture_to_readback(
 /// Destroy a texture, queueing the D3D12 resource and bindless descriptor slots
 /// for deferred deletion after in-flight GPU work completes.
 pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
-    if let Some(tex) = state.textures.write_unpoisoned().entries.remove(&texture_handle) {
+    if let Some(tex) = state
+        .textures
+        .write_unpoisoned()
+        .entries
+        .remove(&texture_handle)
+    {
         if let Some(dev) = state.devices.get(&tex.device_handle) {
             if tex.transient_placed {
-                dev.descriptors.lock_unpoisoned().reclaim_texture_slots(texture_handle);
+                dev.descriptors
+                    .lock_unpoisoned()
+                    .reclaim_texture_slots(texture_handle);
                 return;
             }
             let ctx_h = super::context::destroy_attribution_context(state, tex.device_handle);
@@ -986,7 +1085,11 @@ pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
 }
 
 /// Get the bindless index for a texture.
-pub(super) fn bindless_index(state: &Dx12State, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
+pub(super) fn bindless_index(
+    state: &Dx12State,
+    texture_handle: TextureHandle,
+    mip_level: u32,
+) -> Option<u32> {
     if mip_level != 0 {
         return None;
     }
@@ -999,7 +1102,10 @@ pub(super) fn bindless_index(state: &Dx12State, texture_handle: TextureHandle, m
 }
 
 /// For `TextureKind::DirectInterpolated` textures, return the sampled-texture (SRV) slot.
-pub(super) fn bindless_sampled_index(state: &Dx12State, texture_handle: TextureHandle) -> Option<u32> {
+pub(super) fn bindless_sampled_index(
+    state: &Dx12State,
+    texture_handle: TextureHandle,
+) -> Option<u32> {
     state
         .textures
         .read_unpoisoned()

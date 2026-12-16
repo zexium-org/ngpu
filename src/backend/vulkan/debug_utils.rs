@@ -40,7 +40,9 @@ impl ValidationSink {
     }
 }
 
-pub(super) fn messenger_create_info(user_data: *mut c_void) -> vk::DebugUtilsMessengerCreateInfoEXT<'static> {
+pub(super) fn messenger_create_info(
+    user_data: *mut c_void,
+) -> vk::DebugUtilsMessengerCreateInfoEXT<'static> {
     vk::DebugUtilsMessengerCreateInfoEXT::default()
         .message_severity(
             vk::DebugUtilsMessageSeverityFlagsEXT::ERROR
@@ -73,7 +75,9 @@ unsafe extern "system" fn debug_callback(
     let msg = if data.p_message.is_null() {
         "<null message>".to_string()
     } else {
-        unsafe { CStr::from_ptr(data.p_message) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(data.p_message) }
+            .to_string_lossy()
+            .into_owned()
     };
     let name = if data.p_message_id_name.is_null() {
         String::new()
@@ -120,7 +124,10 @@ pub(super) fn fail_if_validation_fatal(sink: Option<&Arc<ValidationSink>>) -> Re
     sink.map_or_else(|| Ok(()), |sink| fail_if_sink_fatal(sink))
 }
 
-pub(super) fn combine_validation<T>(sink: Option<&Arc<ValidationSink>>, result: Result<T>) -> Result<T> {
+pub(super) fn combine_validation<T>(
+    sink: Option<&Arc<ValidationSink>>,
+    result: Result<T>,
+) -> Result<T> {
     match fail_if_validation_fatal(sink) {
         Ok(()) => result,
         Err(val_err) => match result {

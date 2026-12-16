@@ -7,7 +7,9 @@ use crate::backend::FrameToken;
 use crate::context::Context;
 use crate::error::{NgpuError, SurfaceError};
 use crate::runtime::Runtime;
-use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureFormat, TextureKind};
+use crate::types::{
+    PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureFormat, TextureKind,
+};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,7 +27,12 @@ impl Surface {
     ///
     /// # Errors
     /// バックエンドがサーフェスを作れない場合。
-    pub fn new<W>(device: &Device, queue: &Queue, window: &W, config: &SurfaceConfig) -> Result<Self>
+    pub fn new<W>(
+        device: &Device,
+        queue: &Queue,
+        window: &W,
+        config: &SurfaceConfig,
+    ) -> Result<Self>
     where
         W: HasWindowHandle + HasDisplayHandle,
     {
@@ -204,11 +211,14 @@ mod tests {
     impl HasWindowHandle for MockWindow {
         fn window_handle(
             &self,
-        ) -> std::result::Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        ) -> std::result::Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+        {
             Ok(unsafe {
-                raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Web(
-                    raw_window_handle::WebWindowHandle::new(0),
-                ))
+                raw_window_handle::WindowHandle::borrow_raw(
+                    raw_window_handle::RawWindowHandle::Web(
+                        raw_window_handle::WebWindowHandle::new(0),
+                    ),
+                )
             })
         }
     }
@@ -216,11 +226,14 @@ mod tests {
     impl HasDisplayHandle for MockWindow {
         fn display_handle(
             &self,
-        ) -> std::result::Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        ) -> std::result::Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+        {
             Ok(unsafe {
-                raw_window_handle::DisplayHandle::borrow_raw(raw_window_handle::RawDisplayHandle::Web(
-                    raw_window_handle::WebDisplayHandle::new(),
-                ))
+                raw_window_handle::DisplayHandle::borrow_raw(
+                    raw_window_handle::RawDisplayHandle::Web(
+                        raw_window_handle::WebDisplayHandle::new(),
+                    ),
+                )
             })
         }
     }
@@ -234,7 +247,10 @@ mod tests {
         assert_eq!(surface.size()?, (640, 480));
 
         let frame = surface.begin_frame()?;
-        assert_eq!((frame.texture().width(), frame.texture().height()), (640, 480));
+        assert_eq!(
+            (frame.texture().width(), frame.texture().height()),
+            (640, 480)
+        );
         assert!(!frame.suboptimal());
         frame.present(None)?;
         Ok(())

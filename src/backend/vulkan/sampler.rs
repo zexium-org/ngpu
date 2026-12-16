@@ -17,7 +17,9 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &SamplerDesc,
 ) -> Result<SamplerHandle> {
-    let logical_device = devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let sampler_info = vk::SamplerCreateInfo::default()
         .mag_filter(filter_to_vk(desc.mag_filter))
@@ -36,8 +38,8 @@ pub(super) fn create(
         .border_color(vk::BorderColor::FLOAT_TRANSPARENT_BLACK)
         .unnormalized_coordinates(false);
 
-    let sampler =
-        unsafe { logical_device.device.create_sampler(&sampler_info, None) }.context("Failed to create sampler")?;
+    let sampler = unsafe { logical_device.device.create_sampler(&sampler_info, None) }
+        .context("Failed to create sampler")?;
 
     let bindless_descriptor_set = logical_device.bindless_descriptor_set;
 
@@ -108,7 +110,10 @@ pub(super) fn destroy(
 }
 
 /// Get the bindless descriptor index for a sampler, if any.
-pub(super) fn bindless_index(samplers: &SharedSamplerTable, sampler_handle: SamplerHandle) -> Option<u32> {
+pub(super) fn bindless_index(
+    samplers: &SharedSamplerTable,
+    sampler_handle: SamplerHandle,
+) -> Option<u32> {
     samplers
         .read_unpoisoned()
         .entries

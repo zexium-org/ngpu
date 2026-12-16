@@ -3,8 +3,8 @@
 //! Format conversions and memory helpers.
 
 use crate::types::{
-    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat, PrimitiveTopology,
-    TextureFormat, VertexFormat,
+    AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
+    PrimitiveTopology, TextureFormat, VertexFormat,
 };
 use ash::vk;
 
@@ -83,7 +83,10 @@ pub fn with_buffer_sharing<'a>(
 ) -> vk::BufferCreateInfo<'a> {
     families.map_or_else(
         || info.sharing_mode(vk::SharingMode::EXCLUSIVE),
-        |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f),
+        |f| {
+            info.sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(f)
+        },
     )
 }
 
@@ -94,7 +97,10 @@ pub fn with_image_sharing<'a>(
 ) -> vk::ImageCreateInfo<'a> {
     families.map_or_else(
         || info.sharing_mode(vk::SharingMode::EXCLUSIVE),
-        |f| info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(f),
+        |f| {
+            info.sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(f)
+        },
     )
 }
 
@@ -234,5 +240,6 @@ pub(super) fn create_view_2d_mips(
             base_array_layer: 0,
             layer_count: 1,
         });
-    unsafe { device.create_image_view(&view_info, None) }.with_context(|| format!("Failed to create {label} view"))
+    unsafe { device.create_image_view(&view_info, None) }
+        .with_context(|| format!("Failed to create {label} view"))
 }

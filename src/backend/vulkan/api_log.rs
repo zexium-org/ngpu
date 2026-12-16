@@ -15,13 +15,17 @@ const API_DUMP_LAYER: &str = "VK_LAYER_LUNARG_api_dump";
 /// If `NGPU_API_LOG` is set to a `.json` path and the `api_dump` layer is available,
 /// configure layer env vars and return its name for `enabled_layer_names`.
 pub(super) fn configure_and_layer(entry: &Entry) -> Option<*const c_char> {
-    let path = std::env::var("NGPU_API_LOG").ok().filter(|s| !s.is_empty())?;
+    let path = std::env::var("NGPU_API_LOG")
+        .ok()
+        .filter(|s| !s.is_empty())?;
 
     if !std::path::Path::new(&path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
     {
-        tracing::warn!("NGPU_API_LOG for Vulkan requires a `.json` path (got {path:?}); skipping api_dump");
+        tracing::warn!(
+            "NGPU_API_LOG for Vulkan requires a `.json` path (got {path:?}); skipping api_dump"
+        );
         return None;
     }
 

@@ -1,7 +1,9 @@
 //! Buffer management logic.
 
 use super::super::{BufferHandle, DeviceHandle};
-use super::types::{ARGUMENT_BUFFER_SIZE, BufferState, MAX_HEAP_SIZE, MetalState, ResourceRegistry};
+use super::types::{
+    ARGUMENT_BUFFER_SIZE, BufferState, MAX_HEAP_SIZE, MetalState, ResourceRegistry,
+};
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
 use crate::types::BufferFlags;
@@ -27,7 +29,11 @@ fn allocate_mtl_storage_buffer(
     allocation_size: u64,
     kind: BufferKind,
     flags: BufferFlags,
-) -> Result<(mtl::Buffer, bool, crate::backend::metal_storage::MetalBufferPlacement)> {
+) -> Result<(
+    mtl::Buffer,
+    bool,
+    crate::backend::metal_storage::MetalBufferPlacement,
+)> {
     use crate::backend::metal_storage::{MetalBufferPlacement, buffer_is_host_visible};
 
     let discrete = state
@@ -54,14 +60,20 @@ fn allocate_mtl_storage_buffer(
     };
 
     if !placement.is_from_heap() {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         let buf = logical_device.device.new_buffer(allocation_size, options);
         debug_assert_not_managed(&buf);
         return Ok((buf, true, placement));
     }
 
     {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         if let Some(buf) = logical_device
             .heap_allocator
             .lock_unpoisoned()
@@ -75,13 +87,22 @@ fn allocate_mtl_storage_buffer(
     {
         let _tz = crate::tracy_zone!("mtl.heap_allocator.drain_reclaim");
         let retired = super::context::device_retired(state, device_handle);
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
         logical_device.process_deletion_queue_up_to(retired, Some(&completed));
-        logical_device.heap_allocator.lock_unpoisoned().compact_overflow();
+        logical_device
+            .heap_allocator
+            .lock_unpoisoned()
+            .compact_overflow();
     }
     {
-        let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+        let logical_device = state
+            .devices
+            .get(&device_handle)
+            .context("Invalid device handle")?;
         if let Some(buf) = logical_device
             .heap_allocator
             .lock_unpoisoned()
@@ -96,7 +117,10 @@ fn allocate_mtl_storage_buffer(
         reason: crate::signal::OversubscribedReason::BufferHeap,
         size_hint: allocation_size,
     });
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let buf = logical_device.device.new_buffer(allocation_size, options);
     debug_assert_not_managed(&buf);
     let placement = match placement {
@@ -135,7 +159,10 @@ fn insert_buffer_common(
     let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
     let is_storage = access == BufferKind::Scattered;
 
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let arg_buffer_index = {
         let mut registry = logical_device.descriptors.lock_unpoisoned();
@@ -213,10 +240,14 @@ pub(super) fn create(
     let cpu_writable = flags.contains(BufferFlags::CPU_WRITABLE);
     let is_storage = access == BufferKind::Scattered;
     if cpu_readable && !is_storage {
-        anyhow::bail!("BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers");
+        anyhow::bail!(
+            "BufferFlags::CPU_READABLE is only valid for BufferKind::Scattered (storage) buffers"
+        );
     }
     if cpu_writable && !is_storage {
-        anyhow::bail!("BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers");
+        anyhow::bail!(
+            "BufferFlags::CPU_WRITABLE is only valid for BufferKind::Scattered (storage) buffers"
+        );
     }
     if cpu_readable && flags.contains(BufferFlags::GPU_ONLY) {
         anyhow::bail!("BufferFlags::GPU_ONLY cannot be combined with CPU_READABLE");
@@ -273,7 +304,8 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
 
         let barrier = if let Some(device) = state.devices.get(&device_handle) {
             let mut registry = device.descriptors.lock_unpoisoned();
-            let requirements = registry.bindless_retirement_requirements_for_buffer(buffer_handle, base);
+            let requirements =
+                registry.bindless_retirement_requirements_for_buffer(buffer_handle, base);
             let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
             registry.reclaim_buffer_slots(buffer_handle);
             barrier
@@ -281,15 +313,23 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
             base_barrier
         };
 
-        let deletion = super::types::PendingDeletion::Buffer { buffer: buffer.buffer };
+        let deletion = super::types::PendingDeletion::Buffer {
+            buffer: buffer.buffer,
+        };
         if let Some(h) = ctx_h {
             if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc.lock_unpoisoned().deletion_queue.queue(barrier, deletion);
+                sc_arc
+                    .lock_unpoisoned()
+                    .deletion_queue
+                    .queue(barrier, deletion);
                 return;
             }
         }
         if let Some(device) = state.devices.get(&device_handle) {
-            device.deletion_queue.lock_unpoisoned().queue(barrier, deletion);
+            device
+                .deletion_queue
+                .lock_unpoisoned()
+                .queue(barrier, deletion);
         }
     }
 }
@@ -310,7 +350,12 @@ pub(super) fn cpu_writable_flat_slice(
     if offset + len as u64 > buffer.size {
         anyhow::bail!("cpu_writable_flat_slice: slice exceeds buffer bounds");
     }
-    Ok(unsafe { std::slice::from_raw_parts(buffer.buffer.contents().add(offset as usize) as *const u8, len) })
+    Ok(unsafe {
+        std::slice::from_raw_parts(
+            buffer.buffer.contents().add(offset as usize) as *const u8,
+            len,
+        )
+    })
 }
 
 /// Write data to a buffer at the specified offset.
@@ -330,8 +375,16 @@ pub(super) fn cpu_writable_flat_slice(
 /// flagged `STAGE_FLATTEN` overflow even when the actual flatten output was tiny — only
 /// visible around scene transitions where the previous frame's config had happened to be
 /// re-uploaded into the same pool-recycled physical buffer.
-pub(super) fn write(state: &MetalState, buffer_handle: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
-    let buffer = state.buffers.get(&buffer_handle).context("Invalid buffer handle")?;
+pub(super) fn write(
+    state: &MetalState,
+    buffer_handle: BufferHandle,
+    offset: u64,
+    data: &[u8],
+) -> Result<()> {
+    let buffer = state
+        .buffers
+        .get(&buffer_handle)
+        .context("Invalid buffer handle")?;
 
     if offset + data.len() as u64 > buffer.size {
         anyhow::bail!("Write would exceed buffer bounds");
@@ -353,7 +406,10 @@ pub(super) fn write(state: &MetalState, buffer_handle: BufferHandle, offset: u64
     }
 
     let device_handle = buffer.device_handle;
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
 
     let staging = logical_device.device.new_buffer_with_data(
         data.as_ptr() as *const _,
@@ -373,12 +429,19 @@ pub(super) fn write(state: &MetalState, buffer_handle: BufferHandle, offset: u64
 
 /// Get the size of a buffer in bytes.
 pub(super) fn size(state: &MetalState, buffer_handle: BufferHandle) -> u64 {
-    state.buffers.get(&buffer_handle).map(|b| b.size).unwrap_or(0)
+    state
+        .buffers
+        .get(&buffer_handle)
+        .map(|b| b.size)
+        .unwrap_or(0)
 }
 
 /// Get the bindless index for a buffer.
 pub(super) fn bindless_index(state: &MetalState, buffer_handle: BufferHandle) -> Option<u32> {
-    state.buffers.get(&buffer_handle).map(|b| b.arg_buffer_index)
+    state
+        .buffers
+        .get(&buffer_handle)
+        .map(|b| b.arg_buffer_index)
 }
 
 /// Allocate a shared-storage staging buffer for withdraw staging (no argument-buffer slot).
@@ -388,10 +451,14 @@ pub(super) fn alloc_readback_buffer(
     size: u64,
 ) -> Result<BufferHandle> {
     use metal as mtl;
-    let logical_device = state.devices.get(&device_handle).context("Invalid device handle")?;
+    let logical_device = state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let buffer = logical_device.device.new_buffer(
         size,
-        mtl::MTLResourceOptions::StorageModeShared | mtl::MTLResourceOptions::CPUCacheModeDefaultCache,
+        mtl::MTLResourceOptions::StorageModeShared
+            | mtl::MTLResourceOptions::CPUCacheModeDefaultCache,
     );
     let handle = state.next_buffer_handle;
     state.next_buffer_handle += 1;
@@ -459,7 +526,10 @@ pub(super) fn read_texture_readback_staging(
     if output.len() as u64 != layout.logical_bytes {
         anyhow::bail!("read_texture_readback_staging size mismatch");
     }
-    let buffer = state.buffers.get(&buffer_handle).context("Invalid buffer handle")?;
+    let buffer = state
+        .buffers
+        .get(&buffer_handle)
+        .context("Invalid buffer handle")?;
     if !buffer.is_withdraw_staging {
         anyhow::bail!("read_texture_readback_staging requires a withdraw staging buffer");
     }
@@ -470,15 +540,26 @@ pub(super) fn read_texture_readback_staging(
         for row in 0..layout.height as usize {
             let src_offset = layout.footprint_offset as usize + row * pitch;
             let dst_offset = row * row_bytes;
-            std::ptr::copy_nonoverlapping(ptr.add(src_offset), output.as_mut_ptr().add(dst_offset), row_bytes);
+            std::ptr::copy_nonoverlapping(
+                ptr.add(src_offset),
+                output.as_mut_ptr().add(dst_offset),
+                row_bytes,
+            );
         }
     }
     Ok(())
 }
 
 /// Read bytes from a withdraw staging staging buffer.
-pub(super) fn read_readback_buffer(state: &MetalState, buffer_handle: BufferHandle, output: &mut [u8]) -> Result<()> {
-    let buffer = state.buffers.get(&buffer_handle).context("Invalid buffer handle")?;
+pub(super) fn read_readback_buffer(
+    state: &MetalState,
+    buffer_handle: BufferHandle,
+    output: &mut [u8],
+) -> Result<()> {
+    let buffer = state
+        .buffers
+        .get(&buffer_handle)
+        .context("Invalid buffer handle")?;
     if !buffer.is_withdraw_staging {
         anyhow::bail!("read_readback_buffer requires a withdraw staging buffer");
     }

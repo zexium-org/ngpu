@@ -6,9 +6,9 @@
 use super::compute;
 use super::frame_table::ContextFrameTable;
 use super::types::{
-    Dx12State, SharedBufferTable, SharedComputePipelineTable, SharedContextFrameTable, SharedContextMap,
-    SharedLogicalDevice, SharedPipelineTable, SharedRenderTargetTable, SharedSamplerTable, SharedShaderTable,
-    SharedSubmissionContext, SharedTextureTable,
+    Dx12State, SharedBufferTable, SharedComputePipelineTable, SharedContextFrameTable,
+    SharedContextMap, SharedLogicalDevice, SharedPipelineTable, SharedRenderTargetTable,
+    SharedSamplerTable, SharedShaderTable, SharedSubmissionContext, SharedTextureTable,
 };
 use super::{ContextHandle, DeviceHandle, GraphCommand, SubmitSync};
 use crate::sync::{MutexExt, RwLockExt};
@@ -55,7 +55,10 @@ pub(crate) struct Dx12SubmitScope<'a> {
 impl<'a> Dx12SubmitScope<'a> {
     /// Session methods pass a redundant `ctx`; must match the scope's bound context.
     pub(crate) fn assert_ctx(&self, ctx: ContextHandle) {
-        debug_assert_eq!(self.ctx, ctx, "ContextSubmitSession invoked with wrong context handle");
+        debug_assert_eq!(
+            self.ctx, ctx,
+            "ContextSubmitSession invoked with wrong context handle"
+        );
     }
 
     pub fn ld(&self) -> &'a SharedLogicalDevice {

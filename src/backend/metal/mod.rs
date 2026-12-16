@@ -45,9 +45,13 @@ use types::MetalState;
 /// Returns `true` when each device's GPU timeline has caught up to all scheduled work.
 pub(in crate::backend::metal) fn gpu_is_idle(state: &MetalState) -> bool {
     state.devices.iter().all(|(device, ld)| {
-        ld.timeline_scheduled_max.load(std::sync::atomic::Ordering::Relaxed) == 0
+        ld.timeline_scheduled_max
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 0
             || context::device_retired(state, *device)
-                >= ld.timeline_scheduled_max.load(std::sync::atomic::Ordering::Relaxed)
+                >= ld
+                    .timeline_scheduled_max
+                    .load(std::sync::atomic::Ordering::Relaxed)
     })
 }
 
@@ -97,7 +101,10 @@ pub(in crate::backend::metal) fn drain_completed_cbs(sc: &mut types::MetalSubmis
 }
 
 /// Block until scheduled timeline values have been signaled on one device, or timeout.
-pub(in crate::backend::metal) fn wait_device_idle(state: &MetalState, device: DeviceHandle) -> Result<()> {
+pub(in crate::backend::metal) fn wait_device_idle(
+    state: &MetalState,
+    device: DeviceHandle,
+) -> Result<()> {
     use std::sync::atomic::Ordering;
     if state.device_lost.load(Ordering::Relaxed) {
         anyhow::bail!("GPU device is lost; refusing to wait for in-flight work");
@@ -106,11 +113,14 @@ pub(in crate::backend::metal) fn wait_device_idle(state: &MetalState, device: De
         .devices
         .get(&device)
         .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-    let target = ld.timeline_scheduled_max.load(std::sync::atomic::Ordering::Relaxed);
+    let target = ld
+        .timeline_scheduled_max
+        .load(std::sync::atomic::Ordering::Relaxed);
     if target == 0 {
         return Ok(());
     }
-    ld.submission_worker.wait_submitted_if_scheduled(target, target)?;
+    ld.submission_worker
+        .wait_submitted_if_scheduled(target, target)?;
     ld.submission_worker.check_error()?;
     const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
     let reached = context::wait_until_device_seq_at_least(state, device, target, IDLE_TIMEOUT);
@@ -159,7 +169,9 @@ impl MetalBackend {
         api_log::init();
 
         METAL_VALIDATION_INIT.call_once(|| {
-            if validation.contains(crate::Validation::GPU_API) && std::env::var_os("MTL_SHADER_VALIDATION").is_none() {
+            if validation.contains(crate::Validation::GPU_API)
+                && std::env::var_os("MTL_SHADER_VALIDATION").is_none()
+            {
                 unsafe { std::env::set_var("MTL_SHADER_VALIDATION", "1") };
                 tracing::info!("Set MTL_SHADER_VALIDATION=1 (NGPU_VALIDATION api)");
             }
@@ -182,7 +194,8 @@ impl MetalBackend {
             });
         }
 
-        let slang_compiler = crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
+        let slang_compiler =
+            crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
 
         let adapters: Vec<types::MetalAdapterInfo> = ::metal::Device::all()
             .into_iter()
@@ -251,15 +264,19 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         let Some(ld) = self.state.devices.get(&device) else {
             return Ok(None);
         };
-        let horizon = ld.timeline_scheduled_max.load(std::sync::atomic::Ordering::Acquire);
+        let horizon = ld
+            .timeline_scheduled_max
+            .load(std::sync::atomic::Ordering::Acquire);
         if value == 0 || value > horizon {
             return Ok(None);
         }
-        Ok(Some(crate::backend::submission_worker::SubmissionEpochWait::new(
-            std::sync::Arc::clone(&ld.submission_worker),
-            value,
-            horizon,
-        )))
+        Ok(Some(
+            crate::backend::submission_worker::SubmissionEpochWait::new(
+                std::sync::Arc::clone(&ld.submission_worker),
+                value,
+                horizon,
+            ),
+        ))
     }
 
     fn take_timeline_blocking_wait(
@@ -310,7 +327,11 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         })))
     }
 
-    fn finish_timeline_wait(&mut self, ctx: ContextHandle, value: crate::timeline::TimelineValue) -> Result<()> {
+    fn finish_timeline_wait(
+        &mut self,
+        ctx: ContextHandle,
+        value: crate::timeline::TimelineValue,
+    ) -> Result<()> {
         use std::sync::atomic::Ordering;
         let device = self.context_device(ctx)?;
         if let Some(ld) = self.state.devices.get(&device) {
@@ -433,7 +454,10 @@ impl GpuBackend for MetalBackend {
         Some(std::sync::Arc::new(MetalContextGpuProgress { sc }))
     }
 
-    fn clone_context_gpu_timing(&self, ctx: ContextHandle) -> std::sync::Arc<crate::context::GpuTimingAccumulator> {
+    fn clone_context_gpu_timing(
+        &self,
+        ctx: ContextHandle,
+    ) -> std::sync::Arc<crate::context::GpuTimingAccumulator> {
         self.state
             .contexts
             .get(&ctx)
@@ -462,7 +486,9 @@ impl GpuBackend for MetalBackend {
     }
 
     fn is_device_lost(&self, _device: DeviceHandle) -> bool {
-        self.state.device_lost.load(std::sync::atomic::Ordering::Relaxed)
+        self.state
+            .device_lost
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn create_buffer(
@@ -539,7 +565,14 @@ impl GpuBackend for MetalBackend {
         defines: &[(&str, &str)],
         optimization_level: crate::types::OptimizationLevel,
     ) -> Result<ShaderHandle> {
-        self.create_shader_with_checks(device, slang_source, search_paths, defines, optimization_level, vec![])
+        self.create_shader_with_checks(
+            device,
+            slang_source,
+            search_paths,
+            defines,
+            optimization_level,
+            vec![],
+        )
     }
 
     fn create_shader_with_checks(
@@ -555,8 +588,14 @@ impl GpuBackend for MetalBackend {
             &self.state.devices,
             &mut self.state.shaders,
             &mut self.state.next_shader_handle,
-            crate::backend::shared::ShaderDesc::new(device, slang_source, search_paths, defines, optimization_level)
-                .with_layout_checks(layout_checks),
+            crate::backend::shared::ShaderDesc::new(
+                device,
+                slang_source,
+                search_paths,
+                defines,
+                optimization_level,
+            )
+            .with_layout_checks(layout_checks),
         )
     }
 
@@ -619,7 +658,11 @@ impl GpuBackend for MetalBackend {
         }
     }
 
-    fn compile_shader_stage(&mut self, shader: ShaderHandle, stage: crate::slang::SlangStage) -> Result<()> {
+    fn compile_shader_stage(
+        &mut self,
+        shader: ShaderHandle,
+        stage: crate::slang::SlangStage,
+    ) -> Result<()> {
         shader::ensure_stage_compiled(&mut self.state, shader, stage)
     }
 
@@ -636,7 +679,11 @@ impl GpuBackend for MetalBackend {
             crate::slang::SlangStage::Amplification => "amplification",
             _ => return None,
         };
-        reflection.stage_interfaces.iter().find(|s| s.stage == want).cloned()
+        reflection
+            .stage_interfaces
+            .iter()
+            .find(|s| s.stage == want)
+            .cloned()
     }
 
     fn apply_graphics_resource_contract(
@@ -683,9 +730,18 @@ impl GpuBackend for MetalBackend {
         render_target::create_with_depth(&mut self.state, device, spec)
     }
 
-    fn render_target_texture(&self, target: RenderTargetHandle, index: u32) -> Option<TextureHandle> {
+    fn render_target_texture(
+        &self,
+        target: RenderTargetHandle,
+        index: u32,
+    ) -> Option<TextureHandle> {
         let index = usize::try_from(index).ok()?;
-        self.state.render_targets.get(&target)?.colors.get(index).copied()
+        self.state
+            .render_targets
+            .get(&target)?
+            .colors
+            .get(index)
+            .copied()
     }
 
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
@@ -705,25 +761,40 @@ impl GpuBackend for MetalBackend {
     fn create_texture(
         &mut self,
         device: DeviceHandle,
-        width: u32,
-        height: u32,
+        extent: crate::backend::TextureExtent,
         format: TextureFormat,
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        texture::create(&mut self.state, device, width, height, format, access, flags)
+        extent.validate()?;
+        crate::backend::shared::ensure_single_mip_texture("create_texture", extent.mip_levels)?;
+        texture::create(
+            &mut self.state,
+            device,
+            extent.width,
+            extent.height,
+            format,
+            access,
+            flags,
+        )
     }
 
     fn write_texture_region(
         &mut self,
         texture: TextureHandle,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
-        texture::write_region(&mut self.state, texture, x, y, width, height, data)
+        crate::backend::shared::ensure_base_mip_level("write_texture_region", region.mip_level)?;
+        texture::write_region(
+            &mut self.state,
+            texture,
+            region.x,
+            region.y,
+            region.width,
+            region.height,
+            data,
+        )
     }
 
     fn destroy_texture(&mut self, texture: TextureHandle) {
@@ -738,7 +809,11 @@ impl GpuBackend for MetalBackend {
         texture::bindless_sampled_index(&self.state, texture)
     }
 
-    fn create_sampler(&mut self, device: DeviceHandle, desc: &SamplerDesc) -> Result<SamplerHandle> {
+    fn create_sampler(
+        &mut self,
+        device: DeviceHandle,
+        desc: &SamplerDesc,
+    ) -> Result<SamplerHandle> {
         sampler::create(&mut self.state, device, desc)
     }
 
@@ -780,10 +855,14 @@ impl GpuBackend for MetalBackend {
         surface::destroy(&mut self.state, surface);
     }
 
-    fn begin_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<(FrameToken, TextureHandle)> {
+    fn begin_frame(
+        &mut self,
+        surface: SurfaceHandle,
+        ctx: ContextHandle,
+    ) -> Result<(FrameToken, TextureHandle)> {
         let (image, present_slot) = surface::acquire(&mut self.state, surface, ctx)?;
-        let tex =
-            surface::frame_texture(&self.state, surface).context("begin_frame: surface frame texture unavailable")?;
+        let tex = surface::frame_texture(&self.state, surface)
+            .context("begin_frame: surface frame texture unavailable")?;
         Ok((
             FrameToken {
                 surface,
@@ -808,11 +887,18 @@ impl GpuBackend for MetalBackend {
         surface::format(&self.state, surface)
     }
 
-    fn surface_capabilities(&self, surface: SurfaceHandle) -> Result<crate::types::SurfaceCapabilities> {
+    fn surface_capabilities(
+        &self,
+        surface: SurfaceHandle,
+    ) -> Result<crate::types::SurfaceCapabilities> {
         surface::capabilities(&self.state, surface)
     }
 
-    fn surface_set_present_mode(&mut self, surface: SurfaceHandle, mode: crate::types::PresentMode) -> Result<()> {
+    fn surface_set_present_mode(
+        &mut self,
+        surface: SurfaceHandle,
+        mode: crate::types::PresentMode,
+    ) -> Result<()> {
         surface::set_present_mode(&mut self.state, surface, mode)
     }
 
@@ -846,7 +932,8 @@ impl GpuBackend for MetalBackend {
             None => return Vec::new(),
         };
         let sc = sc_arc.lock_unpoisoned();
-        let returns: Vec<(SurfaceHandle, u32)> = std::mem::take(&mut *sc.pending_swapchain_returns.lock_unpoisoned());
+        let returns: Vec<(SurfaceHandle, u32)> =
+            std::mem::take(&mut *sc.pending_swapchain_returns.lock_unpoisoned());
         drop(sc);
         for (surface_handle, _image_index) in returns {
             if let Some(surf) = self.state.surfaces.get_mut(&surface_handle) {
@@ -885,7 +972,11 @@ impl GpuBackend for MetalBackend {
         compute::destroy(&mut self.state, pipeline);
     }
 
-    fn available_bindless_slots(&self, device: DeviceHandle, category: crate::types::ResourceCategory) -> u32 {
+    fn available_bindless_slots(
+        &self,
+        device: DeviceHandle,
+        category: crate::types::ResourceCategory,
+    ) -> u32 {
         self.state
             .devices
             .get(&device)
@@ -898,7 +989,11 @@ impl GpuBackend for MetalBackend {
             .unwrap_or(0)
     }
 
-    fn max_bindless_slots_per_category(&self, _device: DeviceHandle, _category: crate::types::ResourceCategory) -> u32 {
+    fn max_bindless_slots_per_category(
+        &self,
+        _device: DeviceHandle,
+        _category: crate::types::ResourceCategory,
+    ) -> u32 {
         types::MAX_RESOURCES_PER_CATEGORY
     }
 
@@ -909,7 +1004,10 @@ impl GpuBackend for MetalBackend {
         }
         drain_all_pending_slots(&mut self.state);
         if let Some(logical_device) = self.state.devices.get(&device) {
-            logical_device.heap_allocator.lock_unpoisoned().reset_for_frame();
+            logical_device
+                .heap_allocator
+                .lock_unpoisoned()
+                .reset_for_frame();
         }
     }
 
@@ -924,8 +1022,14 @@ impl GpuBackend for MetalBackend {
 
     fn compact_overflow_heaps(&mut self, device: DeviceHandle) {
         if let Some(logical_device) = self.state.devices.get(&device) {
-            logical_device.heap_allocator.lock_unpoisoned().compact_overflow();
-            logical_device.texture_heap.lock_unpoisoned().compact_overflow();
+            logical_device
+                .heap_allocator
+                .lock_unpoisoned()
+                .compact_overflow();
+            logical_device
+                .texture_heap
+                .lock_unpoisoned()
+                .compact_overflow();
         }
     }
 
@@ -1034,7 +1138,8 @@ impl MetalCommandBufferBlockingWait {
         while self.event.signaled_value() < self.value {
             polls = polls.wrapping_add(1);
             if polls.is_multiple_of(256)
-                && (start.elapsed() >= poll_until || self.cb.status() == MTLCommandBufferStatus::Error)
+                && (start.elapsed() >= poll_until
+                    || self.cb.status() == MTLCommandBufferStatus::Error)
             {
                 return false;
             }
@@ -1146,7 +1251,11 @@ mod tests {
     #[test]
     fn test_metal_backend_creation() {
         let backend = MetalBackend::new();
-        assert!(backend.is_ok(), "Failed to create Metal backend: {:?}", backend.err());
+        assert!(
+            backend.is_ok(),
+            "Failed to create Metal backend: {:?}",
+            backend.err()
+        );
         let backend = backend.unwrap();
         assert_eq!(backend.backend_type(), BackendType::Metal);
     }
@@ -1165,7 +1274,11 @@ mod tests {
     fn test_metal_device_creation() {
         let mut backend = MetalBackend::new().unwrap();
         let device = backend.create_device(0);
-        assert!(device.is_ok(), "Failed to create Metal device: {:?}", device.err());
+        assert!(
+            device.is_ok(),
+            "Failed to create Metal device: {:?}",
+            device.err()
+        );
         let device = device.unwrap();
         assert!(backend.is_device_valid(device));
         backend.destroy_device(device);
@@ -1250,18 +1363,30 @@ mod tests {
 
         let host_state = backend.state.buffers.get(&host).unwrap();
         if shared_heaps {
-            assert_eq!(host_state.buffer.storage_mode(), ::metal::MTLStorageMode::Shared);
-            assert!(!host_state.buffer.contents().is_null(), "host-visible buffer is mapped");
+            assert_eq!(
+                host_state.buffer.storage_mode(),
+                ::metal::MTLStorageMode::Shared
+            );
+            assert!(
+                !host_state.buffer.contents().is_null(),
+                "host-visible buffer is mapped"
+            );
             assert!(!host_state.is_device_allocated);
             assert!(host_state.placement.host_mapped());
         } else {
-            assert_eq!(host_state.buffer.storage_mode(), ::metal::MTLStorageMode::Private);
+            assert_eq!(
+                host_state.buffer.storage_mode(),
+                ::metal::MTLStorageMode::Private
+            );
             assert!(!host_state.is_device_allocated);
             assert!(!host_state.placement.host_mapped());
         }
 
         let gpu_state = backend.state.buffers.get(&gpu).unwrap();
-        assert_eq!(gpu_state.buffer.storage_mode(), ::metal::MTLStorageMode::Private);
+        assert_eq!(
+            gpu_state.buffer.storage_mode(),
+            ::metal::MTLStorageMode::Private
+        );
         assert_eq!(gpu_state.is_device_allocated, shared_heaps);
         assert!(!gpu_state.placement.host_mapped());
 

@@ -17,7 +17,10 @@ pub(super) fn prepare_present_work(
     let image_index = u32::try_from(frame.image)?;
     let present_slot = frame.present_slot as usize;
 
-    let s = state.surfaces.get(&surface_handle).context("Invalid surface handle")?;
+    let s = state
+        .surfaces
+        .get(&surface_handle)
+        .context("Invalid surface handle")?;
     let render_pass_submitted = s.frame_sync.at(present_slot)?.render_pass_submitted;
     let device_handle = s.device_handle;
     let render_finished_sem = s.frame_sync.at(present_slot)?.render_finished_semaphore;
@@ -42,7 +45,13 @@ pub(super) fn prepare_present_work(
         .context("device-owner context missing for present")?;
 
     let (copy_cb, scratch_image, swapchain_image, width, height) = if render_pass_submitted {
-        (vk::CommandBuffer::null(), vk::Image::null(), vk::Image::null(), 0, 0)
+        (
+            vk::CommandBuffer::null(),
+            vk::Image::null(),
+            vk::Image::null(),
+            0,
+            0,
+        )
     } else {
         let s = state.surfaces.require(&surface_handle)?;
         let scratch = s
@@ -81,7 +90,10 @@ pub(super) fn prepare_present_work(
     }))
 }
 
-pub(super) fn finish_present(state: &mut VulkanState, finish: &crate::backend::PresentFinishState) -> Result<u64> {
+pub(super) fn finish_present(
+    state: &mut VulkanState,
+    finish: &crate::backend::PresentFinishState,
+) -> Result<u64> {
     let surface_handle = finish.frame.surface;
     let present_slot = finish.frame.present_slot as usize;
     let ctx = finish.frame.context;
@@ -103,7 +115,10 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: &crate::backend::P
     if let Some(frame_compute) = finish.frame_compute_timeline
         && let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle)
     {
-        surface_state_mut.frame_sync.at_mut(present_slot)?.frame_timeline_value = Some(frame_compute);
+        surface_state_mut
+            .frame_sync
+            .at_mut(present_slot)?
+            .frame_timeline_value = Some(frame_compute);
         surface_state_mut
             .frame_sync
             .at_mut(present_slot)?
@@ -112,7 +127,10 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: &crate::backend::P
 
     if let Some(copy_timeline) = finish.copy_timeline {
         if let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
-            surface_state_mut.frame_sync.at_mut(present_slot)?.copy_timeline_value = Some(copy_timeline);
+            surface_state_mut
+                .frame_sync
+                .at_mut(present_slot)?
+                .copy_timeline_value = Some(copy_timeline);
         }
         if !finish.render_pass_submitted
             && let Some(scratch) = state
@@ -120,7 +138,11 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: &crate::backend::P
                 .get(&surface_handle)
                 .and_then(|s| s.scratch_texture_slots.get(present_slot))
                 .and_then(|slot| slot.as_ref())
-            && let Some(tex) = state.textures.read_unpoisoned().entries.get(&scratch.texture_handle)
+            && let Some(tex) = state
+                .textures
+                .read_unpoisoned()
+                .entries
+                .get(&scratch.texture_handle)
         {
             tex.set_image_layout(vk::ImageLayout::GENERAL);
         }
@@ -135,7 +157,9 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: &crate::backend::P
 
     if let Some(tv) = copy_tv {
         if let Some(surface_state) = state.surfaces.get_mut(&surface_handle) {
-            surface_state.pending_swapchain_returns.push((image_index, tv));
+            surface_state
+                .pending_swapchain_returns
+                .push((image_index, tv));
         }
     } else if let Some(surface_state) = state.surfaces.get_mut(&surface_handle) {
         surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_sub(1);
@@ -149,10 +173,13 @@ pub(super) fn finish_present(state: &mut VulkanState, finish: &crate::backend::P
 
     if finish.present_ok {
         let easement_tv = finish.copy_timeline.or_else(|| {
-            state
-                .surfaces
-                .get_mut(&surface_handle)
-                .and_then(|s| s.frame_sync.at_mut(present_slot).ok()?.frame_timeline_value.take())
+            state.surfaces.get_mut(&surface_handle).and_then(|s| {
+                s.frame_sync
+                    .at_mut(present_slot)
+                    .ok()?
+                    .frame_timeline_value
+                    .take()
+            })
         });
         easement_tv.context("present: easement timeline value missing (internal error)")
     } else {
@@ -223,32 +250,62 @@ impl VulkanPresentGpuWork {
         let pre_barriers = [
             color_layout_barrier(
                 self.scratch_image,
-                (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_WRITE),
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_READ),
-                (vk::ImageLayout::GENERAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL),
+                (
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_WRITE,
+                ),
+                (
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                ),
+                (
+                    vk::ImageLayout::GENERAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                ),
             ),
             color_layout_barrier(
                 self.swapchain_image,
                 (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE),
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
-                (vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL),
+                (
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                ),
+                (
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                ),
             ),
         ];
         let post_barriers = [
             color_layout_barrier(
                 self.scratch_image,
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_READ),
+                (
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                ),
                 (
                     vk::PipelineStageFlags2::COMPUTE_SHADER,
                     vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
                 ),
-                (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::GENERAL),
+                (
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::ImageLayout::GENERAL,
+                ),
             ),
             color_layout_barrier(
                 self.swapchain_image,
-                (vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
-                (vk::PipelineStageFlags2::BOTTOM_OF_PIPE, vk::AccessFlags2::NONE),
-                (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR),
+                (
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                ),
+                (
+                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                ),
+                (
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                ),
             ),
         ];
         let region = vk::ImageCopy::default()
@@ -266,7 +323,8 @@ impl VulkanPresentGpuWork {
             device
                 .reset_command_buffer(self.copy_cb, vk::CommandBufferResetFlags::empty())
                 .context("Failed to reset copy command buffer")?;
-            let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            let begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             device
                 .begin_command_buffer(self.copy_cb, &begin_info)
                 .context("Failed to begin copy command buffer")?;
@@ -330,7 +388,8 @@ impl VulkanPresentGpuWork {
 
     /// Presents the swapchain image; returns the raw `vkQueuePresentKHR` result.
     fn queue_present(&self) -> std::result::Result<bool, vk::Result> {
-        let swapchain_loader = khr::swapchain::Device::new(&self.instance, &self.logical_device.device);
+        let swapchain_loader =
+            khr::swapchain::Device::new(&self.instance, &self.logical_device.device);
         let swapchains = [self.swapchain];
         let image_indices = [self.image_index];
         let wait_semaphores = [self.render_finished_sem];
@@ -345,7 +404,10 @@ impl VulkanPresentGpuWork {
     }
 
     fn log_present_failure(&self, result: vk::Result) {
-        let expected_during_resize = matches!(result, vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR);
+        let expected_during_resize = matches!(
+            result,
+            vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR
+        );
         if expected_during_resize {
             tracing::debug!(
                 self.surface_handle,
@@ -390,7 +452,8 @@ impl crate::backend::PresentGpuWork for VulkanPresentGpuWork {
             scratch_layout_updated: !self.render_pass_submitted,
             present_timeline: copy_timeline.unwrap_or(self.frame_compute_timeline_value),
             copy_timeline,
-            frame_compute_timeline: (!self.render_pass_submitted).then_some(self.frame_compute_timeline_value),
+            frame_compute_timeline: (!self.render_pass_submitted)
+                .then_some(self.frame_compute_timeline_value),
             signal_timeline: copy_timeline,
             render_pass_submitted: self.render_pass_submitted,
             present_ok,

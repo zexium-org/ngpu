@@ -22,9 +22,30 @@ pub struct TextureCopyFootprint {
     pub footprint_offset: u64,
 }
 
+/// 幅 `width`・高さ `height` の画像が持つ全ミップ段数（1×1 まで）。0 を渡すと 0。
+#[must_use]
+pub(crate) const fn full_mip_chain_len(width: u32, height: u32) -> u32 {
+    let longest = if width > height { width } else { height };
+    u32::BITS - longest.leading_zeros()
+}
+
 impl TextureCopyFootprint {
     #[must_use]
     pub const fn tight_row_bytes(&self) -> u32 {
         self.width.saturating_mul(self.format.bytes_per_pixel())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::full_mip_chain_len;
+
+    #[test]
+    fn full_chain_ends_at_one_by_one() {
+        assert_eq!(full_mip_chain_len(1, 1), 1);
+        assert_eq!(full_mip_chain_len(2, 2), 2);
+        assert_eq!(full_mip_chain_len(256, 64), 9);
+        assert_eq!(full_mip_chain_len(5, 3), 3);
+        assert_eq!(full_mip_chain_len(0, 0), 0);
     }
 }

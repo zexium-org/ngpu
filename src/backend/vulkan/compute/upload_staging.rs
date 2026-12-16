@@ -1,6 +1,8 @@
 //! Host-side upload staging shared by the compute-only and graph submit paths.
 
-use super::{Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope, reap_signaled_fences, vk};
+use super::{
+    Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope, reap_signaled_fences, vk,
+};
 use crate::backend::TextureRegion;
 
 /// Staging results consumed while recording: belt slices for `DEVICE_LOCAL` buffer writes and
@@ -14,7 +16,11 @@ pub(super) struct StagedUploads {
 impl StagedUploads {
     /// Applies a host-visible `WriteBuffer` immediately, or stages a `DEVICE_LOCAL` one on the belt.
     /// Other commands are ignored.
-    pub(super) fn stage_write_buffer(&mut self, scope: &VulkanSubmitScope<'_>, command: &GpuCommand) -> Result<()> {
+    pub(super) fn stage_write_buffer(
+        &mut self,
+        scope: &VulkanSubmitScope<'_>,
+        command: &GpuCommand,
+    ) -> Result<()> {
         let view = &scope.view;
         let GpuCommand::WriteBuffer {
             buffer: buf_handle,
@@ -32,7 +38,8 @@ impl StagedUploads {
             .map(|buf| {
                 (
                     buf.host_mapped,
-                    buf.state.contains(super::super::types::BufferStateFlags::STORAGE),
+                    buf.state
+                        .contains(super::super::types::BufferStateFlags::STORAGE),
                     buf.device_handle,
                     buf.memory,
                 )
@@ -41,19 +48,30 @@ impl StagedUploads {
         if let Some(base) = host_mapped {
             let p = base as *mut u8;
             unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), p.add(usize::try_from(*offset)?), data.len());
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    p.add(usize::try_from(*offset)?),
+                    data.len(),
+                );
             }
         } else if !is_storage {
-            let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
+            let dev = view
+                .devices
+                .get(&buf_device)
+                .context("WriteBuffer: device invalid")?;
             unsafe {
                 let ptr = dev
                     .map_memory2(buf_memory, *offset, data.len() as u64)
                     .context("WriteBuffer: map failed")?;
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
-                dev.unmap_memory2(buf_memory).context("WriteBuffer: unmap failed")?;
+                dev.unmap_memory2(buf_memory)
+                    .context("WriteBuffer: unmap failed")?;
             }
         } else {
-            let dev = view.devices.get(&buf_device).context("WriteBuffer: device invalid")?;
+            let dev = view
+                .devices
+                .get(&buf_device)
+                .context("WriteBuffer: device invalid")?;
             let mut sc = scope.sc.lock_unpoisoned();
             let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
             drop(sc);
@@ -63,7 +81,11 @@ impl StagedUploads {
     }
 
     /// Allocates staging images for texture uploads. Other commands are ignored.
-    pub(super) fn stage_texture_upload(&mut self, scope: &VulkanSubmitScope<'_>, command: &GpuCommand) -> Result<()> {
+    pub(super) fn stage_texture_upload(
+        &mut self,
+        scope: &VulkanSubmitScope<'_>,
+        command: &GpuCommand,
+    ) -> Result<()> {
         let view = &scope.view;
         match command {
             GpuCommand::WriteTexture {
@@ -83,7 +105,11 @@ impl StagedUploads {
                 )?;
                 self.texture_scratch.push(scratch);
             }
-            GpuCommand::WriteTextureRegion { texture, region, data } => {
+            GpuCommand::WriteTextureRegion {
+                texture,
+                region,
+                data,
+            } => {
                 let scratch = super::super::texture::allocate_compute_texture_staging(
                     view.instance,
                     view.devices,
@@ -138,11 +164,11 @@ pub(super) fn reclaim_upload_staging(
     let view = &scope.view;
     let completed_timeline = scope.completed_timeline_value();
     if reclaim_belt {
-        scope
-            .sc
-            .lock_unpoisoned()
-            .staging_belt
-            .reclaim(view.compute_fence_pool, view.devices, completed_timeline)?;
+        scope.sc.lock_unpoisoned().staging_belt.reclaim(
+            view.compute_fence_pool,
+            view.devices,
+            completed_timeline,
+        )?;
         reap_signaled_fences(view);
     }
     if reclaim_textures {

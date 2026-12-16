@@ -32,8 +32,12 @@ pub struct ApiLogConfig {
 
 impl ApiLogConfig {
     fn from_env() -> Option<Self> {
-        let path = std::env::var("NGPU_API_LOG").ok().filter(|s| !s.is_empty())?;
-        let sync = std::env::var("NGPU_API_LOG_SYNC").map(|v| v == "1").unwrap_or(false);
+        let path = std::env::var("NGPU_API_LOG")
+            .ok()
+            .filter(|s| !s.is_empty())?;
+        let sync = std::env::var("NGPU_API_LOG_SYNC")
+            .map(|v| v == "1")
+            .unwrap_or(false);
         Some(Self {
             path: PathBuf::from(path),
             sync,

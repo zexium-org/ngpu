@@ -3,7 +3,9 @@
 //! 手順: [`ReadbackRing::record_copy`] → `Queue::submit` → [`ReadbackRing::commit`]
 //! → 後続フレームで [`ReadbackRing::try_read`]。
 
-use crate::api::{CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, lock_backend};
+use crate::api::{
+    CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, lock_backend,
+};
 use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;
 use crate::types::TextureFormat;
@@ -40,15 +42,54 @@ impl ReadbackRing {
     ///
     /// # Errors
     /// 寸法が 0、またはステージング確保に失敗した場合。
-    pub fn new(device: &Device, queue: &Queue, width: u32, height: u32, format: TextureFormat) -> Result<Self> {
+    pub fn new(
+        device: &Device,
+        queue: &Queue,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+    ) -> Result<Self> {
+        Self::for_extent(device, queue, (width, height, format), 0)
+    }
+
+    /// `texture` の `mip_level` 段用のリングを確保する。
+    ///
+    /// # Errors
+    /// `mip_level` が範囲外、またはステージング確保に失敗した場合。
+    pub fn for_mip(
+        device: &Device,
+        queue: &Queue,
+        texture: &Texture,
+        mip_level: u32,
+    ) -> Result<Self> {
+        let (width, height) = texture.mip_extent(mip_level).ok_or_else(|| {
+            NgpuError::Validation(format!(
+                "mip_level {mip_level} is out of range for the texture"
+            ))
+        })?;
+        Self::for_extent(device, queue, (width, height, texture.format()), mip_level)
+    }
+
+    fn for_extent(
+        device: &Device,
+        queue: &Queue,
+        (width, height, format): (u32, u32, TextureFormat),
+        mip_level: u32,
+    ) -> Result<Self> {
         if width == 0 || height == 0 {
-            return Err(NgpuError::Validation("readback extent must be non-zero".to_owned()));
+            return Err(NgpuError::Validation(
+                "readback extent must be non-zero".to_owned(),
+            ));
         }
         let runtime = device.runtime();
         let layout = {
             let backend = lock_backend(runtime)?;
             backend.query_texture_copy_footprint(runtime.inner.handle, width, height, format)
-        }?;
+        }
+        .map(|footprint| TextureCopyFootprint {
+            mip_level,
+            ..footprint
+        })?;
         let mut ring = Self {
             queue: queue.clone(),
             layout,
@@ -80,9 +121,13 @@ impl ReadbackRing {
     ///
     /// # Errors
     /// 寸法・形式がリングと不一致、または空きスロットが無い場合。
-    pub fn record_copy(&mut self, encoder: &mut CommandEncoder, texture: &Texture) -> Result<ReadbackTicket> {
-        if texture.width() != self.layout.width
-            || texture.height() != self.layout.height
+    pub fn record_copy(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        texture: &Texture,
+    ) -> Result<ReadbackTicket> {
+        if texture.mip_extent(self.layout.mip_level)
+            != Some((self.layout.width, self.layout.height))
             || texture.format() != self.layout.format
         {
             return Err(NgpuError::Validation(
@@ -95,7 +140,11 @@ impl ReadbackRing {
             .slots
             .get_mut(index)
             .filter(|slot| matches!(slot.state, SlotState::Free))
-            .ok_or_else(|| NgpuError::Validation("readback ring is full; read or drop pending copies".to_owned()))?;
+            .ok_or_else(|| {
+                NgpuError::Validation(
+                    "readback ring is full; read or drop pending copies".to_owned(),
+                )
+            })?;
         encoder.copy_texture_to_staging(texture, slot.staging, layout);
         slot.state = SlotState::Recorded;
         self.next = (index + 1) % READBACK_SLOTS;
@@ -103,9 +152,9 @@ impl ReadbackRing {
     }
 
     fn slot_in(&mut self, ticket: ReadbackTicket, expected: &str) -> Result<&mut Slot> {
-        self.slots
-            .get_mut(ticket.0)
-            .ok_or_else(|| NgpuError::Validation(format!("unknown readback ticket; expected {expected}")))
+        self.slots.get_mut(ticket.0).ok_or_else(|| {
+            NgpuError::Validation(format!("unknown readback ticket; expected {expected}"))
+        })
     }
 
     /// 提出済みコピーを `index` に紐付ける。
@@ -115,7 +164,9 @@ impl ReadbackRing {
     pub fn commit(&mut self, ticket: ReadbackTicket, index: SubmissionIndex) -> Result<()> {
         let slot = self.slot_in(ticket, "a recorded ticket")?;
         if !matches!(slot.state, SlotState::Recorded) {
-            return Err(NgpuError::Validation("ticket is not in the recorded state".to_owned()));
+            return Err(NgpuError::Validation(
+                "ticket is not in the recorded state".to_owned(),
+            ));
         }
         slot.state = SlotState::InFlight(index);
         Ok(())
@@ -158,7 +209,10 @@ impl Drop for ReadbackRing {
             if let SlotState::InFlight(index) = slot.state
                 && let Err(error) = self.queue.poll(Maintain::WaitForSubmission(index))
             {
-                tracing::warn!(?error, "readback ring dropped while a copy could not be awaited");
+                tracing::warn!(
+                    ?error,
+                    "readback ring dropped while a copy could not be awaited"
+                );
             }
         }
         if let Ok(mut backend) = self.queue.context().runtime().inner.backend.lock() {
