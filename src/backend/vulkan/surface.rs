@@ -715,7 +715,6 @@ pub(super) fn destroy(state: &mut super::types::VulkanState, surface_handle: Sur
 
 /// Like [`destroy`], but uses an already-resolved logical device (required during
 /// `device::destroy`, which removes the device from the map before tearing down surfaces).
-#[expect(clippy::too_many_arguments)]
 pub(super) fn destroy_with_logical_device(
     instance: &sys::Instance,
     logical_device: &types::LogicalDevice,
@@ -1320,7 +1319,6 @@ fn release_swapchain_resources(
 }
 
 /// Resize the surface's swapchain.
-#[expect(clippy::too_many_arguments)]
 pub(super) fn resize(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,

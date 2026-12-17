@@ -1146,7 +1146,7 @@ pub(super) fn set_debug_name(
     };
     let name_info = sys::vk_struct!(sys::VkDebugUtilsObjectNameInfoEXT {
         objectHandle: image.raw(),
-        pObjectName: (&name_cstr).as_ptr()
+        pObjectName: name_cstr.as_ptr()
     });
     unsafe {
         let _ = debug_utils.set_debug_utils_object_name(&name_info);

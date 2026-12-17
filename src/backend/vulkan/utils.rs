@@ -267,7 +267,7 @@ pub(super) const fn samples_to_vk(samples: crate::types::SampleCount) -> sys::Sa
 }
 
 /// Logs a failed Vulkan command from a recording path that cannot propagate errors.
-pub fn log_failed<T>(result: sys::Result<T>, command: &'static str) {
+pub fn log_failed(result: sys::Result<()>, command: &'static str) {
     if let Err(error) = result {
         tracing::error!(?error, command, "Vulkan command failed");
     }

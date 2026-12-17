@@ -101,7 +101,7 @@ fn create_geometry(
             let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
                 geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_TRIANGLES_KHR,
                 geometry: sys::VkAccelerationStructureGeometryDataKHR {
-                    triangles: triangles
+                    triangles
                 },
                 flags: sys::GeometryFlags::OPAQUE.bits()
             });
@@ -118,7 +118,7 @@ fn create_geometry(
             let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
                 geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_INSTANCES_KHR,
                 geometry: sys::VkAccelerationStructureGeometryDataKHR {
-                    instances: instances
+                    instances
                 }
             });
             (
@@ -366,7 +366,7 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
     let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
         geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_TRIANGLES_KHR,
         geometry: sys::VkAccelerationStructureGeometryDataKHR {
-            triangles: triangles
+            triangles
         },
         flags: sys::GeometryFlags::OPAQUE.bits()
     });
@@ -630,7 +630,7 @@ fn instance_bytes(
         "instance custom index {custom_index} exceeds 24 bits"
     );
     let mut bytes = [0u8; 64];
-    for (chunk, value) in bytes[..48].chunks_exact_mut(4).zip(transform) {
+    for (chunk, value) in bytes[..48].as_chunks_mut::<4>().0.iter_mut().zip(transform) {
         chunk.copy_from_slice(&value.to_ne_bytes());
     }
     let custom_and_mask = custom_index | (u32::from(mask) << 24);

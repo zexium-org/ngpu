@@ -11,23 +11,41 @@ use core::ptr;
 use vulkane::raw::PNextChainable;
 use vulkane::raw::bindings::VkBaseOutStructure;
 
+/// `base` with the listed fields assigned. Used by the construction macros instead of struct
+/// update syntax, which clippy rejects when every field is listed.
+#[inline]
+pub fn with_fields<T>(mut base: T, assign: impl FnOnce(&mut T)) -> T {
+    assign(&mut base);
+    base
+}
+
 /// Structure with `sType` set by `PNextChainable::new_pnext`; unlisted fields are zero.
 macro_rules! vk_struct {
-    ($($ty:ident)::+ { $($field:ident : $value:expr),* $(,)? }) => {
-        $($ty)::+ {
-            $($field: $value,)*
-            ..<$($ty)::+ as $crate::backend::vulkan::sys::PNextChainable>::new_pnext()
-        }
+    ($($ty:ident)::+ {}) => {
+        <$($ty)::+ as $crate::backend::vulkan::sys::PNextChainable>::new_pnext()
+    };
+    ($($ty:ident)::+ { $($field:ident : $value:expr),+ $(,)? }) => {
+        $crate::backend::vulkan::sys::with_fields(
+            <$($ty)::+ as $crate::backend::vulkan::sys::PNextChainable>::new_pnext(),
+            |built| {
+                $(built.$field = $value;)+
+            },
+        )
     };
 }
 
 /// Structure without `sType`; unlisted fields are zero.
 macro_rules! vk_plain {
-    ($($ty:ident)::+ { $($field:ident : $value:expr),* $(,)? }) => {
-        $($ty)::+ {
-            $($field: $value,)*
-            ..<$($ty)::+ as ::core::default::Default>::default()
-        }
+    ($($ty:ident)::+ {}) => {
+        <$($ty)::+ as ::core::default::Default>::default()
+    };
+    ($($ty:ident)::+ { $($field:ident : $value:expr),+ $(,)? }) => {
+        $crate::backend::vulkan::sys::with_fields(
+            <$($ty)::+ as ::core::default::Default>::default(),
+            |built| {
+                $(built.$field = $value;)+
+            },
+        )
     };
 }
 

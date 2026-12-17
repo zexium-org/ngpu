@@ -242,6 +242,7 @@ fn color_layout_barrier(
 
 impl VulkanPresentGpuWork {
     /// Records `scratch -> swapchain` copy with the layout transitions around it.
+    #[expect(clippy::too_many_lines)]
     fn record_copy_command_buffer(&self) -> Result<()> {
         let _rcz = crate::tracy_zone!("vk.present.record_copy_cb");
         let device = &self.logical_device.device;

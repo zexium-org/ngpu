@@ -315,7 +315,7 @@ fn create_vulkan_instance(
         .map(|sink| debug_utils::messenger_create_info(debug_utils::sink_user_data(sink)));
 
     let create_info = sys::chain!(sys::vk_struct!(sys::VkInstanceCreateInfo {
-        pApplicationInfo: &app_info,
+        pApplicationInfo: &raw const app_info,
         enabledExtensionCount: sys::slice_len(&extensions),
         ppEnabledExtensionNames: sys::slice_ptr(&extensions).cast(),
         enabledLayerCount: sys::slice_len(&enabled_layers),
@@ -1803,11 +1803,11 @@ mod validation_fatal_tests {
             usage: sys::BufferUsage::STORAGE_BUFFER.bits(),
             sharingMode: sys::VkSharingMode::SHARING_MODE_EXCLUSIVE
         });
-        let created = unsafe { ash_dev.create_buffer(&info, None) };
+        let created = unsafe { ash_dev.create_buffer(&info) };
         eprintln!("vkCreateBuffer(size=0) => {created:?}");
         if let Ok(buf) = created {
             unsafe {
-                ash_dev.destroy_buffer(buf, None);
+                ash_dev.destroy_buffer(buf);
             }
         }
         device::destroy(&mut backend.state, handle);

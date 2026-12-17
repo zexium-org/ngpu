@@ -388,8 +388,8 @@ mod tests {
     /// These entries must never be `destroy()`ed.
     fn dummy_entry(capacity: u64) -> TextureStagingEntry {
         TextureStagingEntry {
-            buffer: sys::Buffer::null(),
-            memory: sys::DeviceMemory::null(),
+            buffer: sys::Buffer::NULL,
+            memory: sys::DeviceMemory::NULL,
             capacity,
             mapped: 0,
         }

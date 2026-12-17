@@ -31,7 +31,7 @@ pub use flags::*;
 pub use handle::*;
 pub use instance::Instance;
 pub use library::Library;
-pub use pnext::Chained;
+pub use pnext::{Chained, with_fields};
 pub(super) use pnext::{chain, vk_plain, vk_struct};
 pub use reported::{KnownSurfaceFormat, Reported, SurfaceFormat, VkEnum};
 pub use slice::{slice_bytes, slice_len, slice_ptr};

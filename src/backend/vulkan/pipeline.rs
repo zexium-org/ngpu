@@ -292,7 +292,7 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
 
     let mut robustness = robustness_info();
 
-    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pVertexInputState: &vertex_input, pInputAssemblyState: &input_assembly, pViewportState: &viewport_state, pRasterizationState: &rasterization, pMultisampleState: &multisampling, pColorBlendState: &color_blending, pDynamicState: &dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
+    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pVertexInputState: &raw const vertex_input, pInputAssemblyState: &raw const input_assembly, pViewportState: &raw const viewport_state, pRasterizationState: &raw const rasterization, pMultisampleState: &raw const multisampling, pColorBlendState: &raw const color_blending, pDynamicState: &raw const dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
 
     let pipeline = submit_pipeline(logical_device, &pipeline_info, "pipeline")?;
 
@@ -390,7 +390,7 @@ pub(super) fn create_with_depth(
 
     let mut robustness = robustness_info();
 
-    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pVertexInputState: &vertex_input, pInputAssemblyState: &input_assembly, pViewportState: &viewport_state, pRasterizationState: &rasterization, pMultisampleState: &multisampling, pDepthStencilState: &depth_stencil_state, pColorBlendState: &color_blending, pDynamicState: &dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
+    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pVertexInputState: &raw const vertex_input, pInputAssemblyState: &raw const input_assembly, pViewportState: &raw const viewport_state, pRasterizationState: &raw const rasterization, pMultisampleState: &raw const multisampling, pDepthStencilState: &raw const depth_stencil_state, pColorBlendState: &raw const color_blending, pDynamicState: &raw const dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
 
     let pipeline = submit_pipeline(logical_device, &pipeline_info, "pipeline")?;
 
@@ -480,9 +480,9 @@ pub(super) fn create_mesh(
 
     let mut robustness = robustness_info();
 
-    let mut pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pViewportState: &viewport_state, pRasterizationState: &rasterization, pMultisampleState: &multisampling, pColorBlendState: &color_blending, pDynamicState: &dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
+    let mut pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pViewportState: &raw const viewport_state, pRasterizationState: &raw const rasterization, pMultisampleState: &raw const multisampling, pColorBlendState: &raw const color_blending, pDynamicState: &raw const dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
     if depth_stencil.is_some() {
-        pipeline_info.pDepthStencilState = &depth_stencil_state;
+        pipeline_info.pDepthStencilState = &raw const depth_stencil_state;
     }
 
     let pipeline = submit_pipeline(logical_device, &pipeline_info, "mesh pipeline")?;

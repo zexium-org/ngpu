@@ -251,6 +251,7 @@ pub(super) struct VulkanGpuProfileWork {
     pub prof: super::compute::VulkanGpuProfilePool,
 }
 
+#[expect(clippy::non_send_fields_in_send_ty, reason = "pNext pointers are null")]
 unsafe impl Send for VulkanQueueSubmitPending {}
 
 impl PendingSubmit for VulkanQueueSubmitPending {
@@ -398,6 +399,7 @@ struct VulkanPresentCopyPendingSubmit {
     signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
 }
 
+#[expect(clippy::non_send_fields_in_send_ty, reason = "pNext pointers are null")]
 unsafe impl Send for VulkanPresentCopyPendingSubmit {}
 
 impl PendingSubmit for VulkanPresentCopyPendingSubmit {
