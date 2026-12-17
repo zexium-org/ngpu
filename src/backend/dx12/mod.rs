@@ -204,10 +204,10 @@ pub(crate) fn env_enable_dred() -> bool {
 /// DXGI factory + adapter enumeration are process-wide via `process_shared::process_shared`.
 pub(crate) fn shared_backend(
     validation: crate::Validation,
-) -> anyhow::Result<Arc<Mutex<Box<dyn super::GpuBackend>>>> {
+) -> anyhow::Result<Arc<Mutex<Box<dyn super::GpuBackendMut>>>> {
     let backend = Dx12Backend::with_validation(validation)?;
     Ok(Arc::new(Mutex::new(
-        Box::new(backend) as Box<dyn super::GpuBackend>
+        Box::new(backend) as Box<dyn super::GpuBackendMut>
     )))
 }
 
@@ -596,7 +596,7 @@ impl crate::backend::GpuBackendPresentSplit for Dx12Backend {
     }
 }
 
-impl GpuBackend for Dx12Backend {
+impl GpuBackendMut for Dx12Backend {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -1394,7 +1394,7 @@ impl crate::backend::GpuBackendSubmitSession for Dx12Backend {
     fn clone_context_submit_session(
         &self,
         ctx: ContextHandle,
-        _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
+        _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
     ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
         let session = submit_session::Dx12SubmitSession::clone_from_state(&self.state, ctx)?;
         Ok(session)

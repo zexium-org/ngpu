@@ -919,7 +919,7 @@ impl ResourceRegistry {
     /// from a wrong heap entry — observed as binning's
     /// `config.lines_size == 0` and a spurious `STAGE_FLATTEN` overflow.
     /// Reserve low storage-buffer slots (frame-table selector + device table).
-    pub fn ensure_storage_start(&mut self, min: u32) {
+    pub fn ensure_storage_start(&self, min: u32) {
         self.storage_buffer.ensure_minimum_next(min);
     }
 
@@ -1040,7 +1040,7 @@ impl ResourceRegistry {
     /// but belong to a long-lived owner (e.g. a `Surface` that re-encodes a
     /// fresh drawable into the same slot every frame). The owner must release
     /// the slot via [`DescriptorRegistry::release_storage_image_slot`] when destroyed.
-    pub fn reserve_storage_image_slot(&mut self) -> u32 {
+    pub fn reserve_storage_image_slot(&self) -> u32 {
         self.storage_image.alloc()
     }
 
@@ -1182,7 +1182,7 @@ impl ResourceRegistry {
     }
 
     /// Return a slot to its category free list.
-    pub fn free_slot(&mut self, key: MetalSlotKey) {
+    pub fn free_slot(&self, key: MetalSlotKey) {
         match key {
             MetalSlotKey::StorageBuffer(i) => self.storage_buffer.free(i),
             MetalSlotKey::UniformBuffer(i) => self.uniform_buffer.free(i),
@@ -1299,7 +1299,7 @@ fn release_slot(
     barrier: Option<TimelineValue>,
     slot_pinned: bool,
     pending: &mut Vec<(u32, TimelineValue)>,
-    alloc: &mut SlotAllocator,
+    alloc: &SlotAllocator,
 ) {
     if slot_pinned || barrier.is_some() {
         let b = barrier.unwrap_or(0);

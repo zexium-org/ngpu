@@ -224,7 +224,7 @@ impl RenderTarget {
         let handle = self.inner.color_texture(index).ok_or_else(|| {
             NgpuError::Validation(format!("color attachment {index} has no texture"))
         })?;
-        super::Texture::borrowed(
+        Ok(super::Texture::borrowed(
             self.inner.runtime(),
             handle,
             (self.width(), self.height(), format),
@@ -233,6 +233,6 @@ impl RenderTarget {
                 TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
             ),
             Some(self.keepalive()),
-        )
+        ))
     }
 }

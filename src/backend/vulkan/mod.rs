@@ -51,7 +51,7 @@ use types::{
 
 use super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind,
-    ComputePipelineHandle, ContextHandle, DeviceHandle, FrameToken, GpuBackend, GpuCommand,
+    ComputePipelineHandle, ContextHandle, DeviceHandle, FrameToken, GpuBackendMut, GpuCommand,
     GraphCommand, PipelineHandle, RayTracingPipelineHandle, RenderCommand, RenderTargetHandle,
     SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureFlags,
     TextureFormat, TextureHandle, TextureKind,
@@ -634,7 +634,7 @@ impl crate::backend::GpuBackendPresentSplit for VulkanBackend {
     }
 }
 
-impl GpuBackend for VulkanBackend {
+impl GpuBackendMut for VulkanBackend {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -1702,7 +1702,7 @@ impl crate::backend::GpuBackendSubmitSession for VulkanBackend {
     fn clone_context_submit_session(
         &self,
         ctx: ContextHandle,
-        _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
+        _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
     ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
         let session = submit_session::VulkanSubmitSession::clone_from_state(&self.state, ctx)?;
         Ok(session)

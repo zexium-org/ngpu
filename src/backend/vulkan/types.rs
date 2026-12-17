@@ -355,7 +355,7 @@ impl ResourceRegistry {
     }
 
     /// Reserve storage-array indices `[0, min)` for frame-table protocol slots.
-    pub const fn ensure_storage_start(&mut self, min: u32) {
+    pub fn ensure_storage_start(&self, min: u32) {
         self.storage_buffer.ensure_minimum_next(min);
     }
 
@@ -452,7 +452,7 @@ impl ResourceRegistry {
             .map_or_default(|slots| slots.keys())
     }
 
-    pub fn free_slot(&mut self, key: SlotKey) {
+    pub fn free_slot(&self, key: SlotKey) {
         match key {
             SlotKey::StorageBuffer(i) => self.storage_buffer.free(i),
             SlotKey::UniformBuffer(i) => self.uniform_buffer.free(i),
@@ -1164,7 +1164,7 @@ bitflags::bitflags! {
         const STORAGE = 1 << 0;
         /// View into another buffer; the `VkBuffer` and memory are not freed on destroy.
         const VIEW = 1 << 1;
-        /// Sub-allocated from [`crate::backend::GpuBackend::create_transient_heap`]; `memory` is shared.
+        /// Sub-allocated from [`crate::backend::GpuBackendMut::create_transient_heap`]; `memory` is shared.
         const TRANSIENT_HEAP_SUBALLOC = 1 << 2;
         /// Device-local storage using sparse binding (`VkBuffer` sparse flags; no single `memory`).
         const SPARSE = 1 << 3;
@@ -1207,7 +1207,7 @@ pub struct BufferState {
     /// Set when the buffer was created with [`crate::types::BufferFlags::CPU_READABLE`]:
     /// persistent host mapping of the entire buffer for CPU read/write.
     /// Opaque address of the persistent `map_memory2` region for `CPU_READABLE` storage.
-    /// Stored as [`usize`] so `BufferState` is `Send`/`Sync` for `GpuBackend` (raw pointers and
+    /// Stored as [`usize`] so `BufferState` is `Send`/`Sync` for `GpuBackendMut` (raw pointers and
     /// `NonNull` are not in this environment).
     pub host_mapped: Option<usize>,
     /// Mirror of create-time flags.
@@ -2205,7 +2205,7 @@ pub(super) struct VulkanState {
     /// The command buffer is kept alive until the fence signals (Vulkan spec: must not free a pending CB).
     pub compute_fence_pool: SharedComputeFencePool,
     /// Set to `true` when any Vulkan call returns `VK_ERROR_DEVICE_LOST`.
-    /// Polled by [`GpuBackend::is_device_lost`] without holding any lock.
+    /// Polled by [`GpuBackendMut::is_device_lost`] without holding any lock.
     pub device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// `true` when `VK_EXT_debug_utils` was loaded (i.e. validation layers are
     /// active).  Guards `set_texture_debug_name` so we never call a null fp.

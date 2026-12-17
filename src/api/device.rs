@@ -5,7 +5,7 @@ use super::encoder::CommandEncoder;
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::queue::Queue;
 use super::resource::{
-    Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDesc, lock_backend,
+    Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDesc, backend_of,
 };
 use crate::accel::AccelerationStructure;
 use crate::error::NgpuError;
@@ -66,7 +66,7 @@ impl Device {
             flags: desc.flags,
         })?;
         let written = {
-            let mut backend = lock_backend(&self.runtime)?;
+            let backend = backend_of(&self.runtime);
             backend.write_buffer(buffer.raw(), 0, desc.contents)
         };
         written?;

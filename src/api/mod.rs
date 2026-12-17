@@ -23,7 +23,7 @@ pub use pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 #[cfg(feature = "graphics")]
 pub use pipeline::{RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTargetDesc};
 pub use queue::{Maintain, Queue, SubmissionIndex};
-pub(crate) use resource::lock_backend;
+pub(crate) use resource::backend_of;
 pub use resource::{
     BindlessId, Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture,
     TextureDataLayout, TextureDesc,

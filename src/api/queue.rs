@@ -2,7 +2,7 @@
 
 use super::Result;
 use super::encoder::{CommandBuffer, CommandEncoder};
-use super::resource::{Buffer, Texture, TextureDataLayout, lock_backend};
+use super::resource::{Buffer, Texture, TextureDataLayout, backend_of};
 use crate::backend::{GpuCommand, GraphCommand};
 use crate::checked::sat_u32;
 use crate::context::Context;
@@ -117,7 +117,7 @@ impl Queue {
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
         let len = u64::try_from(data.len()).map_err(|error| NgpuError::Backend(error.into()))?;
         buffer.check_range(offset, len)?;
-        let mut backend = lock_backend(self.context.runtime())?;
+        let backend = backend_of(self.context.runtime());
         Ok(backend.write_buffer(buffer.raw(), offset, data)?)
     }
 
@@ -140,7 +140,7 @@ impl Queue {
                 "texture data is {actual} bytes, expected {expected}"
             )));
         }
-        let mut backend = lock_backend(self.context.runtime())?;
+        let backend = backend_of(self.context.runtime());
         Ok(backend.write_texture_region(texture.raw(), region.into(), data)?)
     }
 
@@ -158,9 +158,10 @@ impl Queue {
         }
         buffer.check_range(offset, size)?;
         let runtime = self.context.runtime();
-        let staging = lock_backend(runtime)?.alloc_readback_buffer(runtime.inner.handle, size)?;
+        let staging = backend_of(runtime).alloc_readback_buffer(runtime.inner.handle, size)?;
         let read = self.copy_and_read(buffer, offset, staging, out);
-        if let Ok(mut backend) = lock_backend(runtime) {
+        {
+            let backend = backend_of(runtime);
             backend.free_readback_buffer(staging);
         }
         read
@@ -179,7 +180,7 @@ impl Queue {
         encoder.copy_buffer_to_staging(buffer, offset, staging, size);
         let index = self.submit([encoder.finish()?])?;
         self.poll(Maintain::WaitForSubmission(index))?;
-        let backend = lock_backend(self.context.runtime())?;
+        let backend = backend_of(self.context.runtime());
         Ok(backend.read_readback_buffer(staging, out)?)
     }
 

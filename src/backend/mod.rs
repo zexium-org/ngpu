@@ -1,6 +1,6 @@
 //! GPU backend abstraction.
 //!
-//! This module defines the `GpuBackend` trait that each graphics API
+//! This module defines the `GpuBackendMut` trait that each graphics API
 //! (Vulkan, Metal, DX12) must implement.
 //!
 //! ## Backend Selection
@@ -122,6 +122,8 @@ impl TextureExtent {
 
 /// Shared primitives reused across Vulkan, DX12, and Metal backends, and by
 /// task-graph command emission (e.g. `DispatchBatch` argument packing).
+mod serial;
+pub use serial::{GpuBackend, SerialBackend, SharedBackend};
 pub mod shared;
 
 /// Per-device FIFO worker for async GPU queue submission.
@@ -742,7 +744,7 @@ pub enum GpuCommand {
     },
 }
 
-/// Create-time sizing for [`GpuBackend::create_acceleration_structure`].
+/// Create-time sizing for [`GpuBackendMut::create_acceleration_structure`].
 #[derive(Debug, Clone, Copy)]
 pub enum GpuAccelCreate {
     BlasTriangles {
@@ -843,22 +845,14 @@ pub fn run_context_destroy(handle: Box<dyn ContextDestroyHandle>) {
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
-pub fn destroy_context_mut(backend: &mut dyn GpuBackend, ctx: ContextHandle) {
+pub fn destroy_context_mut(backend: &mut dyn GpuBackendMut, ctx: ContextHandle) {
     if let Some(handle) = backend.detach_context_for_destroy(ctx) {
         run_context_destroy(handle);
     }
 }
 /// Destroy `ctx` without holding the global backend lock across blocking GPU work.
-pub fn destroy_context(
-    backend: &std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
-    ctx: ContextHandle,
-) {
-    let Ok(mut guard) = backend.lock() else {
-        return;
-    };
-    let detached = guard.detach_context_for_destroy(ctx);
-    drop(guard);
-    if let Some(handle) = detached {
+pub fn destroy_context(backend: &SharedBackend, ctx: ContextHandle) {
+    if let Some(handle) = backend.detach_context_for_destroy(ctx) {
         run_context_destroy(handle);
     }
 }
@@ -948,20 +942,20 @@ pub trait GpuBackendSubmitSession {
     fn clone_context_submit_session(
         &self,
         ctx: ContextHandle,
-        backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
+        backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
     ) -> Result<std::sync::Arc<dyn ContextSubmitSession>>;
 }
 
 /// Per-context submit session that acquires the global backend mutex around every
 /// submit call. Used by Metal (until lock-free recording lands) and [`mock::MockBackend`].
 pub struct LockedSubmitSession {
-    backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
+    backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
 }
 
 impl LockedSubmitSession {
     /// Build a session while the global backend lock is already held (must not re-lock).
     pub fn shared(
-        backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>,
+        backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
     ) -> std::sync::Arc<dyn ContextSubmitSession> {
         std::sync::Arc::new(Self { backend })
     }
@@ -1039,12 +1033,12 @@ pub trait GpuBackendTimelineWait {
 
 /// Work a backend hands out to prepare a compute pipeline off the backend lock.
 ///
-/// See [`GpuBackend::unlocked_compute_prepare`].
+/// See [`GpuBackendMut::unlocked_compute_prepare`].
 pub type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::Any + Send>> + Send>;
 
 /// GPU backend trait - implemented by Vulkan, Metal, DX12.
 #[expect(private_bounds)]
-pub trait GpuBackend:
+pub trait GpuBackendMut:
     Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics + GpuBackendSubmitSession
 {
     /// Downcast to `&mut dyn std::any::Any` for test introspection.
@@ -1079,7 +1073,7 @@ pub trait GpuBackend:
     ///
     /// The caller should release the lock before [`ContextDestroyHandle::wait`] /
     /// [`ContextDestroyHandle::finish`]. Prefer [`destroy_context`] when destroying
-    /// from code that holds the wrapping `Arc<Mutex<Box<dyn GpuBackend>>>`.
+    /// from code that holds the wrapping `Arc<Mutex<Box<dyn GpuBackendMut>>>`.
     #[doc(hidden)]
     fn detach_context_for_destroy(
         &mut self,
@@ -1750,7 +1744,7 @@ pub trait GpuBackend:
 /// - macOS: Metal
 /// - Windows: DX12
 /// - Linux: Vulkan
-pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn GpuBackend>> {
+pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn GpuBackendMut>> {
     if let Ok(backend_str) = std::env::var("NGPU_BACKEND") {
         let backend_type = match backend_str.to_lowercase().as_str() {
             "vulkan" | "vk" => BackendType::Vulkan,
@@ -1805,15 +1799,11 @@ pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn G
     }
 }
 
-/// Create the default backend wrapped in an `Arc<Mutex<...>>`.
+/// Create the default backend as a [`SharedBackend`].
 ///
 /// For DX12, each [`crate::Instance`] gets its own backend with independent mutable state;
 /// DXGI factory/adapters are shared process-wide. Other backends create a fresh instance.
-pub fn create_shared_backend(
-    validation: crate::Validation,
-) -> Result<std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackend>>>> {
-    use std::sync::{Arc, Mutex};
-
+pub fn create_shared_backend(validation: crate::Validation) -> Result<SharedBackend> {
     #[cfg(all(feature = "dx12", target_os = "windows"))]
     {
         let wants_dx12 = match std::env::var("NGPU_BACKEND") {
@@ -1821,19 +1811,19 @@ pub fn create_shared_backend(
             Err(_) => true,
         };
         if wants_dx12 {
-            return dx12::shared_backend(validation);
+            return dx12::shared_backend(validation).map(SerialBackend::from_shared);
         }
     }
 
     let backend = create_default_backend(validation)?;
-    Ok(Arc::new(Mutex::new(backend)))
+    Ok(SerialBackend::shared(backend))
 }
 
 /// Create a specific backend by type.
 pub fn create_backend(
     backend_type: BackendType,
     validation: crate::Validation,
-) -> Result<Box<dyn GpuBackend>> {
+) -> Result<Box<dyn GpuBackendMut>> {
     match backend_type {
         #[cfg(feature = "vulkan")]
         BackendType::Vulkan => {

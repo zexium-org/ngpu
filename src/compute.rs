@@ -1,23 +1,23 @@
 //! Compute pipeline management.
 
-use crate::backend::{ComputePipelineHandle, GpuBackend};
+use crate::backend::{ComputePipelineHandle, SharedBackend};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
-use crate::sync::MutexExt;
 use anyhow::Result;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Native compute PSO lifetime. [`ComputePipeline`] and recorded commands share this
 /// so dropping the caller's pipeline does not destroy a handle a command buffer still references.
 pub(crate) struct ComputePipelineGpu {
-    backend: Arc<Mutex<Box<dyn GpuBackend>>>,
+    backend: SharedBackend,
     handle: ComputePipelineHandle,
 }
 
 impl Drop for ComputePipelineGpu {
     fn drop(&mut self) {
         tracing::trace!("Destroying compute pipeline");
-        if let Ok(mut backend) = self.backend.lock() {
+        {
+            let backend = &self.backend;
             backend.destroy_compute_pipeline(self.handle);
         }
     }
@@ -102,12 +102,11 @@ impl ComputePipeline {
             let job = device
                 .inner
                 .backend
-                .lock_unpoisoned()
                 .unlocked_compute_prepare(compute_shader.handle);
             job.map(|job| job()).transpose()?
         };
 
-        let mut backend = device.inner.backend.lock_unpoisoned();
+        let backend = &device.inner.backend;
         if let Some((bytecode, reflection)) = seeded {
             backend.seed_compute_stage(compute_shader.handle, &bytecode, reflection)?;
         }
@@ -121,8 +120,6 @@ impl ComputePipeline {
         };
 
         tracing::debug!("Compute pipeline created");
-
-        drop(backend);
 
         Ok(Self {
             _device: device.clone(),
@@ -138,14 +135,14 @@ impl ComputePipeline {
 /// Compile the compute stage without holding `device.inner.backend`.
 ///
 /// Returns `None` when the backend has no Slang compute target (mock, CPU, Metal/WebGPU/CUDA
-/// until those implement [`GpuBackend::seed_compute_stage`]) or when a frontend Slang session
+/// until those implement [`crate::backend::GpuBackend::seed_compute_stage`]) or when a frontend Slang session
 /// cannot be created; PSO creation then compiles under the lock as before.
 fn compile_compute_stage_unlocked(
     device: &Runtime,
     shader: &ShaderModule,
 ) -> Result<Option<(Vec<u8>, crate::slang::ShaderReflection)>> {
     let target = {
-        let backend = device.inner.backend.lock_unpoisoned();
+        let backend = &device.inner.backend;
         backend.compute_shader_target()
     };
     let Some(target) = target else {

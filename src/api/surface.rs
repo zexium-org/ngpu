@@ -1,7 +1,7 @@
 //! ウィンドウ表示: スワップチェーン取得 → 提出 → present。
 
 use super::queue::{Queue, SubmissionIndex};
-use super::resource::{Texture, lock_backend};
+use super::resource::{Texture, backend_of};
 use super::{Device, Result};
 use crate::backend::FrameToken;
 use crate::context::Context;
@@ -38,7 +38,7 @@ impl Surface {
     {
         let runtime = device.runtime().clone();
         let handle = {
-            let mut backend = lock_backend(&runtime)?;
+            let backend = backend_of(&runtime);
             backend.create_surface(runtime.inner.handle, window, window, config)
         }?;
         let surface = Self {
@@ -63,21 +63,20 @@ impl Surface {
         if self.occluded.load(Ordering::Relaxed) {
             return Err(SurfaceError::Occluded.into());
         }
-        let mut backend = lock_backend(&self.runtime)?;
+        let backend = backend_of(&self.runtime);
         let (token, texture_handle) = backend
             .begin_frame(self.handle, self.context.backend_handle())
             .map_err(NgpuError::from_backend)?;
         let suboptimal = backend.surface_take_suboptimal(self.handle);
         let (width, height) = backend.surface_size(self.handle);
         let format = backend.surface_format(self.handle);
-        drop(backend);
         let texture = Texture::borrowed(
             &self.runtime,
             texture_handle,
             (width, height, format),
             (TextureKind::Direct, TextureFlags::empty()),
             None,
-        )?;
+        );
         Ok(SurfaceFrame {
             runtime: self.runtime.clone(),
             context: self.context.clone(),
@@ -100,7 +99,7 @@ impl Surface {
         if zero_area {
             return Ok(());
         }
-        let mut backend = lock_backend(&self.runtime)?;
+        let backend = backend_of(&self.runtime);
         Ok(backend.surface_resize(self.handle, width, height)?)
     }
 
@@ -109,7 +108,7 @@ impl Surface {
     /// # Errors
     /// バックエンドのロックに失敗した場合。
     pub fn size(&self) -> Result<(u32, u32)> {
-        Ok(lock_backend(&self.runtime)?.surface_size(self.handle))
+        Ok(backend_of(&self.runtime).surface_size(self.handle))
     }
 
     /// スワップチェーンのピクセル形式。パイプラインの `target_format` と一致させる。
@@ -117,7 +116,7 @@ impl Surface {
     /// # Errors
     /// バックエンドのロックに失敗した場合。
     pub fn format(&self) -> Result<TextureFormat> {
-        Ok(lock_backend(&self.runtime)?.surface_format(self.handle))
+        Ok(backend_of(&self.runtime).surface_format(self.handle))
     }
 
     /// サーフェスが対応する形式・表示モード・アルファモード。
@@ -125,7 +124,7 @@ impl Surface {
     /// # Errors
     /// バックエンドが問い合わせに失敗した場合。
     pub fn capabilities(&self) -> Result<SurfaceCapabilities> {
-        Ok(lock_backend(&self.runtime)?.surface_capabilities(self.handle)?)
+        Ok(backend_of(&self.runtime).surface_capabilities(self.handle)?)
     }
 
     /// 表示モードを変更する。
@@ -133,14 +132,15 @@ impl Surface {
     /// # Errors
     /// バックエンドが非対応のモードの場合。
     pub fn set_present_mode(&self, mode: PresentMode) -> Result<()> {
-        let mut backend = lock_backend(&self.runtime)?;
+        let backend = backend_of(&self.runtime);
         Ok(backend.surface_set_present_mode(self.handle, mode)?)
     }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        if let Ok(mut backend) = self.runtime.inner.backend.lock() {
+        {
+            let backend = &self.runtime.inner.backend;
             backend.destroy_surface(self.handle);
         }
     }
@@ -181,11 +181,11 @@ impl SurfaceFrame {
         self.presented = true;
         let submit_value = match after {
             Some(index) => index.value(),
-            None => lock_backend(&self.runtime)?.submit_frame(&self.token)?,
+            None => backend_of(&self.runtime).submit_frame(&self.token)?,
         };
-        let work = lock_backend(&self.runtime)?.take_present_gpu_work(self.token, submit_value)?;
+        let work = backend_of(&self.runtime).take_present_gpu_work(self.token, submit_value)?;
         let finish = work.run()?;
-        let present_value = lock_backend(&self.runtime)?.finish_present(finish, submit_value)?;
+        let present_value = backend_of(&self.runtime).finish_present(finish, submit_value)?;
         self.context.advance_high_water_timeline(present_value);
         Ok(SubmissionIndex::from_value(present_value))
     }

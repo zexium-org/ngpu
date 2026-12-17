@@ -157,7 +157,7 @@ impl ResourceRegistry {
     }
 
     /// Reserve the low bindless indices for runtime protocol (frame table).
-    pub fn ensure_cbv_start(&mut self, start: u32) {
+    pub fn ensure_cbv_start(&self, start: u32) {
         self.cbv_srv_uav.ensure_minimum_next(start);
     }
 
@@ -168,7 +168,7 @@ impl ResourceRegistry {
 
     /// Allocate a raw descriptor slot not tied to any resource handle.
     /// Used for permanent device-lifetime slots that need a reserved CBV/SRV/UAV index.
-    pub fn alloc_cbv_srv_uav_slot(&mut self) -> u32 {
+    pub fn alloc_cbv_srv_uav_slot(&self) -> u32 {
         self.cbv_srv_uav.alloc()
     }
 
@@ -195,7 +195,7 @@ impl ResourceRegistry {
     }
 
     /// Return a CBV/SRV/UAV slot to the free list (immediate reclaim).
-    pub fn free_cbv_srv_uav_slot(&mut self, slot: u32) {
+    pub fn free_cbv_srv_uav_slot(&self, slot: u32) {
         self.cbv_srv_uav.free(slot);
     }
 
@@ -209,12 +209,12 @@ impl ResourceRegistry {
     }
 
     /// Return a sampler slot to the free list (immediate reclaim).
-    pub fn free_sampler_slot(&mut self, slot: u32) {
+    pub fn free_sampler_slot(&self, slot: u32) {
         self.sampler.free(slot);
     }
 
     /// Free a [`DeferredSlot`] — dispatches to the correct heap allocator.
-    pub fn free_deferred_slot(&mut self, slot: DeferredSlot) {
+    pub fn free_deferred_slot(&self, slot: DeferredSlot) {
         match slot {
             DeferredSlot::CbvSrvUav(s) => self.cbv_srv_uav.free(s),
             DeferredSlot::Sampler(s) => self.sampler.free(s),
@@ -1316,7 +1316,7 @@ pub(crate) struct BufferState {
     pub cpu_writable_upload_mapped: Option<usize>,
     /// Creation-time flags.
     pub flags: crate::types::BufferFlags,
-    /// Created with [`crate::backend::GpuBackend::place_buffer_in_transient_heap`] (placed resource).
+    /// Created with [`crate::backend::GpuBackendMut::place_buffer_in_transient_heap`] (placed resource).
     pub transient_placed: bool,
     /// Parent buffer handle when [`Self::is_view`]; [`None`] for root buffers.
     pub parent_for_view: Option<BufferHandle>,
@@ -1685,7 +1685,7 @@ pub(super) struct Dx12State {
     pub slang_compiler: crate::slang::SlangCompiler,
     /// Set to `true` when a TDR / device-removal is detected (fence completed with `u64::MAX`
     /// or `GetDeviceRemovedReason` returns a non-ok HRESULT).
-    /// Polled by [`GpuBackend::is_device_lost`] without holding any lock.
+    /// Polled by [`GpuBackendMut::is_device_lost`] without holding any lock.
     pub device_removed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The validation this backend was created with.
     pub validation: crate::Validation,

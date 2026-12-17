@@ -6,7 +6,6 @@
 use crate::backend::ContextHandle;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
-use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use std::sync::Arc;
 #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -154,27 +153,26 @@ impl Drop for ContextInner {
 impl Context {
     pub(crate) fn new(device: Runtime) -> Result<Self, NgpuError> {
         let handle = {
-            let mut backend = device.inner.backend.lock_unpoisoned();
+            let backend = &device.inner.backend;
             backend
                 .create_context(device.inner.handle)
                 .map_err(NgpuError::Backend)?
         };
         let (deletion_flush, reclamation_scope) = {
-            let backend = device.inner.backend.lock_unpoisoned();
+            let backend = &device.inner.backend;
             let deletion_flush = backend
                 .clone_context_deletion_flush(handle)
                 .ok_or_else(|| {
                     NgpuError::Backend(anyhow::anyhow!("missing context deletion flush"))
                 })?;
             let reclamation_scope = backend.clone_context_reclamation_scope(handle);
-            drop(backend);
             (deletion_flush, reclamation_scope)
         };
         let (submit_session, gpu_progress, gpu_timing) = {
-            let backend = device.inner.backend.lock_unpoisoned();
+            let backend = &device.inner.backend;
             (
                 backend
-                    .clone_context_submit_session(handle, Arc::clone(&device.inner.backend))
+                    .clone_context_submit_session(handle)
                     .map_err(NgpuError::Backend)?,
                 backend.clone_context_gpu_progress(handle),
                 backend.clone_context_gpu_timing(handle),
@@ -240,7 +238,6 @@ impl Context {
             .device
             .inner
             .backend
-            .lock_unpoisoned()
             .gpu_progress(self.inner.handle)
     }
 
@@ -261,24 +258,15 @@ impl Context {
         } else {
             self.inner.device.context_gpu_progress(ctx) >= value
         };
-        let backend_mutex = &self.inner.device.inner.backend;
+        let backend = &self.inner.device.inner.backend;
         if !already_complete {
-            let submission_wait = {
-                let _lock = crate::tracy_zone!("context.wait_until.lock");
-                let backend = backend_mutex.lock_unpoisoned();
-                backend.take_timeline_submission_epoch_wait(ctx, value)
-            };
+            let submission_wait = backend.take_timeline_submission_epoch_wait(ctx, value);
             let submission_wait = submission_wait.map_err(|e| self.classify(e))?;
             if let Some(wait) = submission_wait {
                 let _sw = crate::tracy_zone!("context.wait_until.submission_worker");
                 wait.wait().map_err(|e| self.classify(e))?;
             }
-            let blocking = {
-                let _lock = crate::tracy_zone!("context.wait_until.lock");
-                let backend = backend_mutex.lock_unpoisoned();
-                let _prepare = crate::tracy_zone!("context.wait_until.prepare");
-                backend.take_timeline_blocking_wait(ctx, value)
-            };
+            let blocking = backend.take_timeline_blocking_wait(ctx, value);
             let blocking = blocking.map_err(|e| self.classify(e))?;
             if let Some(wait) = blocking {
                 let _block = crate::tracy_zone!("context.wait_until.block");
@@ -286,13 +274,10 @@ impl Context {
             }
         }
         {
-            let _lock = crate::tracy_zone!("context.wait_until.lock");
-            let mut backend = backend_mutex.lock_unpoisoned();
             let _finish = crate::tracy_zone!("context.wait_until.finish");
-            backend.finish_timeline_wait(ctx, value).map_err(|e| {
-                drop(backend);
-                self.classify(e)
-            })?;
+            backend
+                .finish_timeline_wait(ctx, value)
+                .map_err(|e| self.classify(e))?;
         }
         Ok(())
     }
@@ -330,7 +315,7 @@ impl Context {
     /// [`Self::poll_signals_and_service`] which reclaims and returns client-visible signals.
     pub(crate) fn poll_signals_queued(&self) -> Vec<crate::signal::QueuedSignal> {
         let progress = self.gpu_progress();
-        let mut backend = self.inner.device.inner.backend.lock_unpoisoned();
+        let backend = &self.inner.device.inner.backend;
         backend.poll_signals(self.inner.handle, progress)
     }
 
@@ -392,14 +377,14 @@ impl Context {
     #[doc(hidden)]
     #[must_use]
     pub fn deferred_deletion_pending_count(&self) -> usize {
-        let backend = self.inner.device.inner.backend.lock_unpoisoned();
+        let backend = &self.inner.device.inner.backend;
         backend.deferred_deletion_pending_count(self.inner.handle)
     }
 
     #[doc(hidden)]
     #[must_use]
     pub fn in_flight_command_buffer_count(&self) -> usize {
-        let backend = self.inner.device.inner.backend.lock_unpoisoned();
+        let backend = &self.inner.device.inner.backend;
         backend.in_flight_command_buffer_count(self.inner.handle)
     }
 }

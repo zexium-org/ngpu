@@ -2,7 +2,6 @@
 
 use crate::backend::{RenderTargetHandle, TextureHandle};
 use crate::runtime::Runtime;
-use crate::sync::MutexExt;
 use crate::types::{DepthFormat, MAX_COLOR_TARGETS, RenderTargetSpec, SampleCount, TextureFormat};
 use anyhow::{Context, Result};
 
@@ -53,7 +52,7 @@ impl RenderTarget {
             "Creating render target"
         );
         let handle = {
-            let mut backend = device.inner.backend.lock_unpoisoned();
+            let backend = &device.inner.backend;
             backend.create_render_target_with_depth(
                 device.inner.handle,
                 &RenderTargetSpec {
@@ -87,7 +86,6 @@ impl RenderTarget {
         self.device
             .inner
             .backend
-            .lock_unpoisoned()
             .render_target_texture(self.handle, index)
     }
 
@@ -121,7 +119,8 @@ impl RenderTarget {
 
 impl Drop for RenderTarget {
     fn drop(&mut self) {
-        if let Ok(mut backend) = self.device.inner.backend.lock() {
+        {
+            let backend = &self.device.inner.backend;
             backend.destroy_render_target(self.handle);
         }
     }

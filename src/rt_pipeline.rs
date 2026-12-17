@@ -1,11 +1,10 @@
 //! Ray-tracing pipelines (`TraceRays` / `DispatchRays`) with an internal SBT.
 
-use crate::backend::{GpuBackend, GpuRayTracingPipelineDesc, RayTracingPipelineHandle};
+use crate::backend::{GpuRayTracingPipelineDesc, RayTracingPipelineHandle, SharedBackend};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
-use crate::sync::MutexExt;
 use anyhow::Result;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// DX12 `D3D12_RAYTRACING_SHADER_CONFIG::MaxPayloadSizeInBytes`.
 ///
@@ -25,7 +24,7 @@ pub const MAX_RAY_PAYLOAD_BYTES: u32 = 128;
 /// payload size.
 pub struct RayTracingPipeline {
     _device: Runtime,
-    backend: Arc<Mutex<Box<dyn GpuBackend>>>,
+    backend: SharedBackend,
     pub(crate) handle: RayTracingPipelineHandle,
 }
 
@@ -72,7 +71,7 @@ impl RayTracingPipeline {
              or DXR. Query device.capabilities().features."
         );
         tracing::debug!(?label, "Creating ray tracing pipeline");
-        let mut backend = device.inner.backend.lock_unpoisoned();
+        let backend = &device.inner.backend;
         let handle = backend.create_ray_tracing_pipeline(
             device.inner.handle,
             GpuRayTracingPipelineDesc {
@@ -82,7 +81,6 @@ impl RayTracingPipeline {
             },
             label,
         )?;
-        drop(backend);
         Ok(Self {
             _device: device.clone(),
             backend: Arc::clone(&device.inner.backend),
@@ -93,7 +91,8 @@ impl RayTracingPipeline {
 
 impl Drop for RayTracingPipeline {
     fn drop(&mut self) {
-        if let Ok(mut backend) = self.backend.lock() {
+        {
+            let backend = &self.backend;
             backend.destroy_ray_tracing_pipeline(self.handle);
         }
     }

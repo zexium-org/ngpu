@@ -15,12 +15,12 @@
     allow(dead_code)
 )]
 
-use crate::checked::sat_u32;
 use crate::slang::OwnedLayoutCheck;
 use crate::types::{
     ColorTargetState, DepthStencilState, OptimizationLevel, PrimitiveTopology, VertexBufferLayout,
 };
 use anyhow::Result;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::DeviceHandle;
 #[cfg(any(
@@ -161,14 +161,38 @@ pub fn patch_dispatch_batch_frame_table_slots(
     }
 }
 
-/// A simple free-list slot allocator.
+/// Slots addressable by one [`SlotAllocator`]. Equals the per-category bindless heap limit
+/// of every backend (`MAX_BINDLESS_RESOURCES`, `MAX_BINDLESS_CBV_SRV_UAV`,
+/// `MAX_RESOURCES_PER_CATEGORY`).
+const SLOT_CAPACITY: usize = 16_384;
+
+/// Lock-free slot allocator (Treiber stack free list with ABA tag).
 ///
 /// Allocates monotonically-increasing `u32` indices, recycling freed slots
 /// via a LIFO free list so the live counter stays bounded under churn.
-#[derive(Debug, Clone)]
+///
+/// Concurrency proof:
+/// - `head` packs `(tag << 32) | (slot + 1)`; `0` in the low word means empty.
+///   Every successful CAS increments `tag`, so a stale `(head, below)` pair read
+///   before a concurrent pop/push of the same slot fails its CAS (no ABA).
+/// - `links[slot]` is written only by the thread that owns `slot` (between its pop
+///   and its next push), then published by the `Release` CAS in [`Self::free`] and
+///   observed through the `Acquire` load in [`Self::alloc`].
+/// - Fresh slots come from `fetch_add`, unique by atomicity.
 pub struct SlotAllocator {
-    next: u32,
-    free: Vec<u32>,
+    next: AtomicU32,
+    free_len: AtomicU32,
+    head: AtomicU64,
+    links: Box<[AtomicU32]>,
+}
+
+impl std::fmt::Debug for SlotAllocator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlotAllocator")
+            .field("next", &self.next.load(Ordering::Relaxed))
+            .field("free_len", &self.free_len.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for SlotAllocator {
@@ -177,40 +201,94 @@ impl Default for SlotAllocator {
     }
 }
 
+fn pack_head(tag: u32, link: u32) -> u64 {
+    (u64::from(tag) << 32) | u64::from(link)
+}
+
+fn unpack_head(head: u64) -> (u32, u32) {
+    let tag = u32::try_from(head >> 32).unwrap_or(u32::MAX);
+    let link = u32::try_from(head & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    (tag, link)
+}
+
 impl SlotAllocator {
     /// Create an allocator whose first fresh slot is `start`.
     ///
     /// Use `start = 0` for the common case. Non-zero starts are used by the
     /// Metal backend where each resource category is offset within a single
     /// flat argument buffer.
-    pub const fn new(start: u32) -> Self {
+    pub fn new(start: u32) -> Self {
         Self {
-            next: start,
-            free: Vec::new(),
+            next: AtomicU32::new(start),
+            free_len: AtomicU32::new(0),
+            head: AtomicU64::new(0),
+            links: (0..SLOT_CAPACITY).map(|_| AtomicU32::new(0)).collect(),
         }
     }
 
     /// Allocate a slot. Pops a recycled slot if available, otherwise mints a
     /// new one by incrementing the internal counter.
     #[inline]
-    pub fn alloc(&mut self) -> u32 {
-        self.free.pop().unwrap_or_else(|| {
-            let i = self.next;
-            self.next += 1;
-            i
-        })
+    pub fn alloc(&self) -> u32 {
+        self.pop_free()
+            .unwrap_or_else(|| self.next.fetch_add(1, Ordering::Relaxed))
     }
 
     /// Return a slot to the free list for future reuse.
+    ///
+    /// Slots outside the [`SLOT_CAPACITY`] range were never recyclable and are dropped.
     #[inline]
-    pub fn free(&mut self, slot: u32) {
-        self.free.push(slot);
+    pub fn free(&self, slot: u32) {
+        let Some(link) = self.links.get(slot as usize) else {
+            debug_assert!(false, "slot {slot} exceeds allocator capacity");
+            return;
+        };
+        let mut head = self.head.load(Ordering::Relaxed);
+        loop {
+            let (tag, top) = unpack_head(head);
+            link.store(top, Ordering::Relaxed);
+            let desired = pack_head(tag.wrapping_add(1), slot + 1);
+            match self.head.compare_exchange_weak(
+                head,
+                desired,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(current) => head = current,
+            }
+        }
+        self.free_len.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn pop_free(&self) -> Option<u32> {
+        let mut head = self.head.load(Ordering::Acquire);
+        loop {
+            let (tag, top) = unpack_head(head);
+            let slot = top.checked_sub(1)?;
+            let below = self.links.get(slot as usize)?.load(Ordering::Relaxed);
+            let desired = pack_head(tag.wrapping_add(1), below);
+            match self.head.compare_exchange_weak(
+                head,
+                desired,
+                Ordering::Acquire,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.free_len.fetch_sub(1, Ordering::Relaxed);
+                    return Some(slot);
+                }
+                Err(current) => head = current,
+            }
+        }
     }
 
     /// Number of slots currently live (allocated and not yet freed).
     #[inline]
     pub fn live_count(&self) -> u32 {
-        self.next - sat_u32(self.free.len())
+        self.next
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.free_len.load(Ordering::Relaxed))
     }
 
     /// Number of slots currently on the free list.
@@ -223,8 +301,8 @@ impl SlotAllocator {
         all(feature = "metal", any(target_os = "macos", target_os = "ios"))
     ))]
     #[inline]
-    pub const fn free_count(&self) -> usize {
-        self.free.len()
+    pub fn free_count(&self) -> usize {
+        self.free_len.load(Ordering::Relaxed) as usize
     }
 
     /// The next fresh slot that would be minted if the free list were empty.
@@ -233,16 +311,14 @@ impl SlotAllocator {
         all(feature = "metal", any(target_os = "macos", target_os = "ios"))
     ))]
     #[inline]
-    pub const fn next_fresh(&self) -> u32 {
-        self.next
+    pub fn next_fresh(&self) -> u32 {
+        self.next.load(Ordering::Relaxed)
     }
 
     /// Ensure the next allocated slot is at least `min` (reserves low indices).
     #[inline]
-    pub const fn ensure_minimum_next(&mut self, min: u32) {
-        if self.next < min {
-            self.next = min;
-        }
+    pub fn ensure_minimum_next(&self, min: u32) {
+        self.next.fetch_max(min, Ordering::Relaxed);
     }
 }
 
@@ -509,6 +585,42 @@ pub const fn align_up(x: u64, a: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slot_allocator_concurrent_alloc_free_yields_unique_live_slots() {
+        use super::SlotAllocator;
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 2_000;
+        let allocator = SlotAllocator::default();
+        let held: Vec<Vec<u32>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut kept = Vec::new();
+                        for round in 0..ROUNDS {
+                            let slot = allocator.alloc();
+                            if round % 2 == 0 {
+                                allocator.free(slot);
+                            } else {
+                                kept.push(slot);
+                            }
+                        }
+                        kept
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("worker panicked"))
+                .collect()
+        });
+        let mut live: Vec<u32> = held.into_iter().flatten().collect();
+        let live_len = live.len();
+        live.sort_unstable();
+        live.dedup();
+        assert_eq!(live.len(), live_len, "duplicate live slot");
+        assert_eq!(allocator.live_count() as usize, live_len);
+    }
+
     use super::*;
 
     #[test]

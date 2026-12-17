@@ -1,7 +1,7 @@
 //! 参照カウント式 GPU 資源。最後の参照が落ちた時点でバックエンド資源を破棄する。
 
 use super::Result;
-use crate::backend::{GpuBackend, TextureExtent, TextureRegion};
+use crate::backend::{GpuBackend, SharedBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::runtime::RuntimeFeatures;
@@ -9,15 +9,11 @@ use crate::types::{
     BufferFlags, BufferKind, ExternalTextureDesc, ResourceAccess, TextureFlags, TextureFormat,
     TextureKind,
 };
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
-/// バックエンドをロックする。ポイズン時は [`NgpuError`] を返す。
-pub fn lock_backend(runtime: &Runtime) -> Result<MutexGuard<'_, Box<dyn GpuBackend>>> {
-    runtime
-        .inner
-        .backend
-        .lock()
-        .map_err(|_| NgpuError::Validation("backend mutex poisoned".to_owned()))
+/// ランタイムの共有バックエンドを返す。
+pub fn backend_of(runtime: &Runtime) -> &SharedBackend {
+    &runtime.inner.backend
 }
 
 /// 資源参照用バインドレス ID。push constants へ生の `u32` として渡す。
@@ -36,11 +32,11 @@ impl BindlessId {
 struct Owned {
     runtime: Runtime,
     handle: u64,
-    destroy: fn(&mut dyn GpuBackend, u64),
+    destroy: fn(&dyn GpuBackend, u64),
 }
 
 impl Owned {
-    fn new(runtime: &Runtime, handle: u64, destroy: fn(&mut dyn GpuBackend, u64)) -> Self {
+    fn new(runtime: &Runtime, handle: u64, destroy: fn(&dyn GpuBackend, u64)) -> Self {
         Self {
             runtime: runtime.clone(),
             handle,
@@ -51,8 +47,9 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        if let Ok(mut backend) = self.runtime.inner.backend.lock() {
-            (self.destroy)(&mut **backend, self.handle);
+        {
+            let backend = &self.runtime.inner.backend;
+            (self.destroy)(&**backend, self.handle);
         }
     }
 }
@@ -111,7 +108,7 @@ impl Buffer {
             ));
         }
         tracing::trace!(label = ?desc.label, size = desc.size, "creating buffer");
-        let mut backend = lock_backend(runtime)?;
+        let backend = backend_of(runtime);
         let handle = backend.create_buffer(
             runtime.inner.handle,
             desc.size,
@@ -127,7 +124,6 @@ impl Buffer {
                 None,
             ),
         };
-        drop(backend);
         Ok(Self {
             shared: Arc::new(BufferShared {
                 owned: Owned::new(runtime, handle, |backend, handle| {
@@ -308,7 +304,7 @@ impl Texture {
             )));
         }
         tracing::trace!(label = ?desc.label, mip_levels, "creating texture");
-        let mut backend = lock_backend(runtime)?;
+        let backend = backend_of(runtime);
         let handle = backend.create_texture(
             runtime.inner.handle,
             TextureExtent {
@@ -324,7 +320,6 @@ impl Texture {
             backend.set_texture_debug_name(handle, label);
         }
         let slots = TextureSlots::query(&**backend, handle, desc.kind, mip_levels);
-        drop(backend);
         Ok(Self {
             shared: Arc::new(TextureShared {
                 owned: Owned::new(runtime, handle, |backend, handle| {
@@ -367,7 +362,7 @@ impl Texture {
                 crate::video::MAX_PLANES
             )));
         }
-        let handles = lock_backend(runtime)?
+        let handles = backend_of(runtime)
             .import_external_texture(runtime.inner.handle, desc)
             .map_err(NgpuError::from_backend)?;
         let owned = |handle: u64| {
@@ -383,7 +378,7 @@ impl Texture {
                 "backend returned a plane count different from the descriptor".to_owned(),
             ));
         }
-        let backend = lock_backend(runtime)?;
+        let backend = backend_of(runtime);
         Ok(handles
             .into_iter()
             .zip(desc.planes)
@@ -412,11 +407,10 @@ impl Texture {
         (width, height, format): (u32, u32, TextureFormat),
         (kind, flags): (TextureKind, TextureFlags),
         parent: Option<super::encoder::Keepalive>,
-    ) -> Result<Self> {
-        let backend = lock_backend(runtime)?;
+    ) -> Self {
+        let backend = backend_of(runtime);
         let slots = TextureSlots::query(&**backend, handle, kind, 1);
-        drop(backend);
-        Ok(Self {
+        Self {
             shared: Arc::new(TextureShared {
                 owned: Owned::new(runtime, handle, |_backend, _handle| {}),
                 width,
@@ -428,7 +422,7 @@ impl Texture {
                 slots,
                 _parent: parent,
             }),
-        })
+        }
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -568,10 +562,9 @@ pub struct Sampler {
 
 impl Sampler {
     pub(super) fn create(runtime: &Runtime, desc: &crate::types::SamplerDesc) -> Result<Self> {
-        let mut backend = lock_backend(runtime)?;
+        let backend = backend_of(runtime);
         let handle = backend.create_sampler(runtime.inner.handle, desc)?;
         let id = backend.sampler_bindless_index(handle);
-        drop(backend);
         Ok(Self {
             shared: Arc::new(SamplerShared {
                 _owned: Owned::new(runtime, handle, |backend, handle| {

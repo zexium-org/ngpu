@@ -42,13 +42,12 @@
 //! ```
 
 use crate::OptimizationLevel;
-use crate::backend::{GpuBackend, ShaderHandle};
+use crate::backend::{ShaderHandle, SharedBackend};
 use crate::runtime::Runtime;
 use crate::slang::{GpuType, LayoutCheck, OwnedLayoutCheck};
-use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// Internal compile marker for a kernel whose dispatch boundaries are observable
 /// floating-point rounding points.
@@ -124,7 +123,7 @@ fn with_device_defines(
 /// A compiled shader module.
 pub struct ShaderModule {
     device: Runtime,
-    backend: Arc<Mutex<Box<dyn GpuBackend>>>,
+    backend: SharedBackend,
     pub(crate) handle: ShaderHandle,
     /// Everything needed to compile this module again (or a variant of it).
     provenance: Arc<ShaderProvenance>,
@@ -329,7 +328,7 @@ impl ShaderModule {
             .collect();
         let path_refs: Vec<&str> = all_paths.iter().map(std::string::String::as_str).collect();
 
-        let mut backend = device.inner.backend.lock_unpoisoned();
+        let backend = &device.inner.backend;
         let handle = backend.create_shader_with_checks(
             device.inner.handle,
             source,
@@ -339,7 +338,6 @@ impl ShaderModule {
             generated_checks,
         )?;
         backend.destroy_shader(handle);
-        drop(backend);
         Ok(())
     }
 
@@ -472,7 +470,7 @@ impl ShaderModule {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
 
-        let mut backend = device.inner.backend.lock_unpoisoned();
+        let backend = &device.inner.backend;
         let handle = if layout_checks.is_empty() {
             backend.create_shader_with_paths(
                 device.inner.handle,
@@ -491,7 +489,6 @@ impl ShaderModule {
                 layout_checks.to_vec(),
             )?
         };
-        drop(backend);
 
         tracing::debug!("Shader module created");
 
@@ -554,7 +551,8 @@ impl ShaderModule {
 impl Drop for ShaderModule {
     fn drop(&mut self) {
         tracing::trace!("Destroying shader module");
-        if let Ok(mut backend) = self.backend.lock() {
+        {
+            let backend = &self.backend;
             backend.destroy_shader(self.handle);
         }
     }
@@ -732,14 +730,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[0] = 1; }
     fn compute_pipeline_new_on_mock_does_not_need_slang_target() {
         let device = mock_runtime();
         let shader = ShaderModule::from_slang(&device, "void main() {}").expect("shader");
-        assert!(
-            device
-                .inner
-                .backend
-                .lock_unpoisoned()
-                .compute_shader_target()
-                .is_none()
-        );
+        assert!(device.inner.backend.compute_shader_target().is_none());
         ComputePipeline::new(&device, &shader).expect("mock compute pipeline");
     }
 }

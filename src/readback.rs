@@ -4,7 +4,7 @@
 //! → 後続フレームで [`ReadbackRing::try_read`]。
 
 use crate::api::{
-    CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, lock_backend,
+    CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, backend_of,
 };
 use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;
@@ -83,7 +83,7 @@ impl ReadbackRing {
         }
         let runtime = device.runtime();
         let layout = {
-            let backend = lock_backend(runtime)?;
+            let backend = backend_of(runtime);
             backend.query_texture_copy_footprint(runtime.inner.handle, width, height, format)
         }
         .map(|footprint| TextureCopyFootprint {
@@ -98,7 +98,7 @@ impl ReadbackRing {
         };
         for _ in 0..READBACK_SLOTS {
             let allocated = {
-                let mut backend = lock_backend(runtime)?;
+                let backend = backend_of(runtime);
                 backend.alloc_texture_readback_staging(runtime.inner.handle, layout)
             };
             ring.slots.push(Slot {
@@ -194,7 +194,7 @@ impl ReadbackRing {
             return Ok(false);
         }
         let read = {
-            let backend = lock_backend(queue.context().runtime())?;
+            let backend = backend_of(queue.context().runtime());
             backend.read_texture_readback_staging(slot.staging, layout, out)
         };
         read?;
@@ -215,7 +215,8 @@ impl Drop for ReadbackRing {
                 );
             }
         }
-        if let Ok(mut backend) = self.queue.context().runtime().inner.backend.lock() {
+        {
+            let backend = &self.queue.context().runtime().inner.backend;
             for slot in &self.slots {
                 backend.free_readback_buffer(slot.staging);
             }

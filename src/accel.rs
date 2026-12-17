@@ -4,7 +4,7 @@
 //! record [`crate::api::CommandEncoder::build_acceleration_structure`], then bind
 //! [`AccelerationStructure::bindless_id`].
 
-use crate::backend::{GpuAccelCreate, GpuBackend};
+use crate::backend::{GpuAccelCreate, SharedBackend};
 use crate::handles::AccelerationStructureHandle;
 use crate::runtime::Runtime;
 use crate::sync::MutexExt;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 struct AccelerationStructureInner {
     _device: Runtime,
-    backend: Arc<Mutex<Box<dyn GpuBackend>>>,
+    backend: SharedBackend,
     handle: AccelerationStructureHandle,
     bindless: Option<u32>,
     /// BLASes this TLAS still needs on the GPU. Empty for BLAS objects.
@@ -26,7 +26,8 @@ struct AccelerationStructureInner {
 
 impl Drop for AccelerationStructureInner {
     fn drop(&mut self) {
-        if let Ok(mut backend) = self.backend.lock() {
+        {
+            let backend = &self.backend;
             backend.destroy_acceleration_structure(self.handle);
         }
     }
@@ -93,7 +94,7 @@ impl AccelerationStructure {
             "invalid BLAS sizing"
         );
         let (handle, bindless) = {
-            let mut backend = device.inner.backend.lock_unpoisoned();
+            let backend = &device.inner.backend;
             let handle = backend.create_acceleration_structure(
                 device.inner.handle,
                 &GpuAccelCreate::BlasTriangles {
@@ -103,7 +104,6 @@ impl AccelerationStructure {
                 },
             )?;
             let bindless = backend.accel_bindless_index(handle);
-            drop(backend);
             (handle, bindless)
         };
         Ok(Self {
@@ -137,13 +137,12 @@ impl AccelerationStructure {
         );
         anyhow::ensure!(max_instances > 0, "TLAS max_instances must be > 0");
         let (handle, bindless) = {
-            let mut backend = device.inner.backend.lock_unpoisoned();
+            let backend = &device.inner.backend;
             let handle = backend.create_acceleration_structure(
                 device.inner.handle,
                 &GpuAccelCreate::Tlas { max_instances },
             )?;
             let bindless = backend.accel_bindless_index(handle);
-            drop(backend);
             (handle, bindless)
         };
         Ok(Self {

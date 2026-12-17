@@ -79,7 +79,7 @@ pub(in crate::backend::metal) fn process_device_deletions_up_to(
 /// Promote all pending bindless slots unconditionally.
 ///
 /// Only safe after [`wait_all_in_flight`] has confirmed device-wide GPU idle
-/// (e.g. [`GpuBackend::reset_buffer_heaps`]). Per-context [`finish_timeline_wait`]
+/// (e.g. [`GpuBackendMut::reset_buffer_heaps`]). Per-context [`finish_timeline_wait`]
 /// must use [`LogicalDevice::process_deletion_queue_up_to`] instead.
 pub(in crate::backend::metal) fn drain_all_pending_slots(state: &mut MetalState) {
     for device in state.devices.values() {
@@ -373,7 +373,7 @@ impl crate::backend::GpuBackendPresentSplit for MetalBackend {
     }
 }
 
-impl GpuBackend for MetalBackend {
+impl GpuBackendMut for MetalBackend {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -1054,7 +1054,7 @@ impl crate::backend::GpuBackendSubmitSession for MetalBackend {
     fn clone_context_submit_session(
         &self,
         _ctx: ContextHandle,
-        backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
+        backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
     ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
         Ok(crate::backend::LockedSubmitSession::shared(backend))
     }

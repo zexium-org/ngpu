@@ -5,7 +5,7 @@
 
 use super::{
     AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle,
-    ContextDestroyHandle, ContextHandle, DeviceHandle, FrameToken, GpuAccelCreate, GpuBackend,
+    ContextDestroyHandle, ContextHandle, DeviceHandle, FrameToken, GpuAccelCreate, GpuBackendMut,
     GpuCommand, GraphCommand, PipelineHandle, RenderCommand, RenderTargetHandle, SamplerHandle,
     ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
 };
@@ -87,7 +87,7 @@ pub struct MockBackend {
     pub wait_until_count: usize,
     /// Count of withdraw staging staging buffer allocations
     pub readback_alloc_count: usize,
-    /// Withdraw staging buffers freed via [`GpuBackend::free_readback_buffer`].
+    /// Withdraw staging buffers freed via [`GpuBackendMut::free_readback_buffer`].
     pub readback_free_count: usize,
     /// Count of `create_buffer_view` calls (for verifying transient view cache hit rate)
     pub buffer_view_create_count: usize,
@@ -707,13 +707,13 @@ impl crate::backend::GpuBackendSubmitSession for MockBackend {
     fn clone_context_submit_session(
         &self,
         _ctx: ContextHandle,
-        backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackend>>>,
+        backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
     ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
         Ok(crate::backend::LockedSubmitSession::shared(backend))
     }
 }
 
-impl GpuBackend for MockBackend {
+impl GpuBackendMut for MockBackend {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

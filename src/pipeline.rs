@@ -1,6 +1,6 @@
 //! Render pipeline management.
 
-use crate::backend::{GpuBackend, PipelineHandle};
+use crate::backend::{GpuBackend, PipelineHandle, SharedBackend};
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use crate::slang::ffi::SlangStage;
@@ -9,14 +9,13 @@ use crate::slang::graphics_link::{
     remap_is_identity,
 };
 use crate::slang::virtual_main::Stage;
-use crate::sync::MutexExt;
 use crate::types::{
     ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, SampleCount,
     TextureFormat, VertexBufferLayout,
 };
 use anyhow::Result;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Description for creating a render pipeline.
 ///
@@ -82,7 +81,7 @@ impl Default for VertexBufferLayout {
 /// A render pipeline.
 pub struct RenderPipeline {
     _device: Runtime,
-    backend: Arc<Mutex<Box<dyn GpuBackend>>>,
+    backend: SharedBackend,
     pub(crate) handle: PipelineHandle,
     interface: GraphicsPipelineInterface,
     targets: Vec<ColorTargetState>,
@@ -234,17 +233,17 @@ impl<'a> RenderPipelineBuilder<'a> {
             Some(&desc.vertex_layout),
         )?;
 
-        let mut backend = self.device.inner.backend.lock_unpoisoned();
+        let backend = &self.device.inner.backend;
         if let Some(ref mut link) = linked {
             apply_stage_remap(
-                &mut **backend,
+                &**backend,
                 vertex_shader,
                 SlangStage::Vertex,
                 Stage::Vertex,
                 &link.vs_remap,
             );
             apply_stage_remap(
-                &mut **backend,
+                &**backend,
                 fragment_shader,
                 SlangStage::Fragment,
                 Stage::Fragment,
@@ -277,7 +276,6 @@ impl<'a> RenderPipelineBuilder<'a> {
 
         let interface = if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
-            drop(backend);
             link.interface
         } else {
             GraphicsPipelineInterface::default()
@@ -299,7 +297,8 @@ impl<'a> RenderPipelineBuilder<'a> {
 impl Drop for RenderPipeline {
     fn drop(&mut self) {
         tracing::trace!("Destroying render pipeline");
-        if let Ok(mut backend) = self.backend.lock() {
+        {
+            let backend = &self.backend;
             backend.destroy_pipeline(self.handle);
         }
     }
@@ -311,7 +310,7 @@ impl Drop for RenderPipeline {
 /// the backend mesh-draw command.
 pub struct MeshPipeline {
     _device: Runtime,
-    backend: Arc<Mutex<Box<dyn GpuBackend>>>,
+    backend: SharedBackend,
     pub(crate) handle: PipelineHandle,
     interface: GraphicsPipelineInterface,
 }
@@ -481,17 +480,17 @@ impl<'a> MeshPipelineBuilder<'a> {
             crate::types::PrimitiveTopology::TriangleList,
             &targets,
         );
-        let mut backend = self.device.inner.backend.lock_unpoisoned();
+        let backend = &self.device.inner.backend;
         if let Some(ref mut link) = linked {
             apply_stage_remap(
-                &mut **backend,
+                &**backend,
                 mesh,
                 SlangStage::Mesh,
                 Stage::Mesh,
                 &link.mesh_remap,
             );
             apply_stage_remap(
-                &mut **backend,
+                &**backend,
                 fragment,
                 SlangStage::Fragment,
                 Stage::Fragment,
@@ -499,7 +498,7 @@ impl<'a> MeshPipelineBuilder<'a> {
             );
             if let Some(amp) = self.amplification {
                 apply_stage_remap(
-                    &mut **backend,
+                    &**backend,
                     amp,
                     SlangStage::Amplification,
                     Stage::Amplification,
@@ -524,7 +523,6 @@ impl<'a> MeshPipelineBuilder<'a> {
         )?;
         let interface = if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
-            drop(backend);
             link.interface
         } else {
             GraphicsPipelineInterface::default()
@@ -541,14 +539,15 @@ impl<'a> MeshPipelineBuilder<'a> {
 impl Drop for MeshPipeline {
     fn drop(&mut self) {
         tracing::trace!("Destroying mesh pipeline");
-        if let Ok(mut backend) = self.backend.lock() {
+        {
+            let backend = &self.backend;
             backend.destroy_pipeline(self.handle);
         }
     }
 }
 
 fn apply_stage_remap(
-    backend: &mut dyn GpuBackend,
+    backend: &dyn GpuBackend,
     shader: &ShaderModule,
     slang_stage: SlangStage,
     vm_stage: Stage,
