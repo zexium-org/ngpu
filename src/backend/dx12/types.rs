@@ -1157,6 +1157,7 @@ impl LogicalDevice {
                 i += 1;
             }
         }
+        drop(pending);
         ready
     }
 

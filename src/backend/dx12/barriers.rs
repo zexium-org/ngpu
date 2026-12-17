@@ -178,7 +178,7 @@ pub unsafe fn drop_buffer_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
 /// `0xffffffff` means "all subresources" (same as `CD3DX12_BARRIER_SUBRESOURCE_RANGE(0xffffffff)`).
 pub const fn texture_subresource_all() -> D3D12_BARRIER_SUBRESOURCE_RANGE {
     D3D12_BARRIER_SUBRESOURCE_RANGE {
-        IndexOrFirstMipLevel: 0xffffffff,
+        IndexOrFirstMipLevel: 0xffff_ffff,
         NumMipLevels: 0,
         FirstArraySlice: 0,
         NumArraySlices: 0,

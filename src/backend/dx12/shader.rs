@@ -6,7 +6,7 @@ use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 
 pub(super) fn create_with_checks(
-    state: &mut Dx12State,
+    state: &Dx12State,
     desc: crate::backend::shared::ShaderDesc<'_>,
 ) -> Result<ShaderHandle> {
     let _ = state
@@ -52,7 +52,7 @@ pub(super) fn create_with_checks(
 }
 
 /// Destroy a shader.
-pub(super) fn destroy(state: &mut Dx12State, shader_handle: ShaderHandle) {
+pub(super) fn destroy(state: &Dx12State, shader_handle: ShaderHandle) {
     state
         .resources
         .shaders
@@ -64,7 +64,7 @@ pub(super) fn destroy(state: &mut Dx12State, shader_handle: ShaderHandle) {
 /// Compile a shader for a specific stage on demand.
 /// Uses Slang to compile directly to DXIL (SM 6.6) for bindless support.
 pub(super) fn ensure_stage_compiled(
-    state: &mut Dx12State,
+    state: &Dx12State,
     shader_handle: ShaderHandle,
     stage: crate::slang::SlangStage,
 ) -> Result<Vec<u8>> {
@@ -74,6 +74,7 @@ pub(super) fn ensure_stage_compiled(
             .entries
             .get(&shader_handle)
             .context("Invalid shader handle")?;
+        drop(shaders_read);
         let remap = shader.stage_slot_remaps.get(&stage);
         let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
         if fp != 0 {
@@ -113,6 +114,7 @@ pub(super) fn ensure_stage_compiled(
             .entries
             .get(&shader_handle)
             .context("Invalid shader handle")?;
+        drop(shaders_read);
         let remap = shader.stage_slot_remaps.get(&stage);
         let source = crate::backend::shared::shader_source_with_stage_remap(
             &shader.slang_source,
@@ -212,7 +214,11 @@ pub(super) fn ensure_stage_compiled(
 
     {
         let mut shaders_write = state.resources.shaders.write_unpoisoned();
-        let shader = shaders_write.entries.get_mut(&shader_handle).unwrap();
+        let shader = shaders_write
+            .entries
+            .get_mut(&shader_handle)
+            .context("Invalid shader handle")?;
+        drop(shaders_write);
         if remap_fp != 0 {
             shader
                 .remapped_bytecode
@@ -278,7 +284,7 @@ pub(super) fn ensure_stage_compiled(
 
 /// Install DXIL compiled outside the backend mutex.
 pub(super) fn seed_compute_stage(
-    state: &mut Dx12State,
+    state: &Dx12State,
     shader_handle: ShaderHandle,
     bytecode: &[u8],
     new_reflection: crate::slang::ShaderReflection,
@@ -288,6 +294,7 @@ pub(super) fn seed_compute_stage(
         .entries
         .get_mut(&shader_handle)
         .context("Invalid shader handle")?;
+    drop(shaders_write);
     if shader.compute_bytecode.is_some() {
         return Ok(());
     }

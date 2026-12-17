@@ -137,7 +137,7 @@ const fn post_copy_texture_state(
 
 /// Initial enhanced barrier for a storage 2D texture in COMMON → UAV layout (shared by committed + placed creates).
 pub(super) fn init_storage_texture_uav_layout(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     resource: &ID3D12Resource,
 ) -> Result<D3D12_BARRIER_LAYOUT> {
@@ -288,7 +288,7 @@ fn create_texture_views(
 /// reference. There is no release barrier: D3D12 shared resources are synchronized by the
 /// producer's shared fence, waited on here before the first GPU use.
 pub(super) fn import_external(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     desc: &crate::types::ExternalTextureDesc<'_>,
 ) -> Result<Vec<TextureHandle>> {
@@ -398,7 +398,7 @@ pub(super) fn import_external(
 /// Slot layout: `storage_offsets[mip]` is the UAV of level `mip`; `sampled_offset` is a single
 /// SRV over all levels. Layout tracking is whole-resource (all barriers cover every subresource).
 pub(super) fn create(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     extent: crate::backend::TextureExtent,
     format: TextureFormat,
@@ -651,8 +651,8 @@ pub(super) fn stage_texture_upload_region(
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
-    let mut _num_rows: u32 = 0;
-    let mut _row_size: u64 = 0;
+    let mut num_rows: u32 = 0;
+    let mut row_size: u64 = 0;
     let mut total_bytes: u64 = 0;
     unsafe {
         logical_device.device.GetCopyableFootprints(
@@ -661,8 +661,8 @@ pub(super) fn stage_texture_upload_region(
             1,
             0,
             Some(&raw mut footprint),
-            Some(&raw mut _num_rows),
-            Some(&raw mut _row_size),
+            Some(&raw mut num_rows),
+            Some(&raw mut row_size),
             Some(&raw mut total_bytes),
         );
     }
@@ -875,7 +875,7 @@ pub(super) fn record_staged_texture_upload(
 
 /// Write data to a subregion of one mip level of a texture (synchronous).
 pub(super) fn write_region(
-    state: &mut Dx12State,
+    state: &Dx12State,
     texture_handle: TextureHandle,
     region: crate::backend::TextureRegion,
     data: &[u8],
@@ -911,7 +911,7 @@ pub(super) fn write_region(
 
 /// Execute staged texture uploads on a dedicated command list and wait (sync path).
 pub(super) fn execute_staged_uploads_sync(
-    state: &mut Dx12State,
+    state: &Dx12State,
     uploads: Vec<StagedTextureUpload>,
 ) -> Result<()> {
     if uploads.is_empty() {
@@ -1050,7 +1050,11 @@ pub(super) fn execute_staged_uploads_sync(
         .context("flush_pending_copies: failed to close command list")?;
 
     let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast command list")?;
-    let logical_device = state.devices.logical.get(&device_handle).unwrap();
+    let logical_device = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle")?;
     let fence_value = execute_command_lists_and_signal_device(logical_device, &[Some(cmd_list)])?;
     wait_for_fence(&logical_device.fence, fence_value)?;
 
@@ -1224,7 +1228,7 @@ pub(super) fn record_copy_texture_to_readback(
 
 /// Destroy a texture, queueing the D3D12 resource and bindless descriptor slots
 /// for deferred deletion after in-flight GPU work completes.
-pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
+pub(super) fn destroy(state: &Dx12State, texture_handle: TextureHandle) {
     if let Some(tex) = state
         .resources
         .textures
@@ -1264,6 +1268,7 @@ pub(super) fn bindless_index(
 ) -> Option<u32> {
     let textures = state.resources.textures.read_unpoisoned();
     let texture = textures.entries.get(&texture_handle)?;
+    drop(textures);
     let storage = usize::try_from(mip_level)
         .ok()
         .and_then(|level| texture.storage_offsets.get(level).copied());

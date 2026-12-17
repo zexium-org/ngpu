@@ -656,7 +656,7 @@ impl GpuBackendMut for Dx12Backend {
         bytecode: &[u8],
         reflection: crate::slang::ShaderReflection,
     ) -> Result<()> {
-        shader::seed_compute_stage(&mut self.state, shader, bytecode, reflection)
+        shader::seed_compute_stage(&self.state, shader, bytecode, reflection)
     }
 
     fn enumerate_adapters(&self) -> Vec<super::AdapterInfo> {
@@ -812,7 +812,7 @@ impl GpuBackendMut for Dx12Backend {
         flags: crate::types::BufferFlags,
     ) -> Result<BufferHandle> {
         buffer::create(
-            &mut self.state,
+            &self.state,
             device_handle,
             size,
             size,
@@ -823,7 +823,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn destroy_buffer(&mut self, buffer_handle: BufferHandle) {
-        buffer::destroy(&mut self.state, buffer_handle);
+        buffer::destroy(&self.state, buffer_handle);
     }
 
     fn write_buffer(
@@ -832,7 +832,7 @@ impl GpuBackendMut for Dx12Backend {
         offset: u64,
         data: &[u8],
     ) -> Result<()> {
-        buffer::write(&mut self.state, buffer_handle, offset, data)
+        buffer::write(&self.state, buffer_handle, offset, data)
     }
 
     fn buffer_bindless_index(&self, buffer_handle: BufferHandle) -> Option<u32> {
@@ -844,7 +844,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle> {
-        buffer::alloc_readback_buffer(&mut self.state, device, size)
+        buffer::alloc_readback_buffer(&self.state, device, size)
     }
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
@@ -856,7 +856,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
-        buffer::destroy(&mut self.state, buffer);
+        buffer::destroy(&self.state, buffer);
     }
 
     fn query_texture_copy_footprint(
@@ -874,7 +874,7 @@ impl GpuBackendMut for Dx12Backend {
         device: DeviceHandle,
         layout: crate::backend::TextureCopyFootprint,
     ) -> Result<BufferHandle> {
-        buffer::alloc_texture_readback_staging(&mut self.state, device, layout)
+        buffer::alloc_texture_readback_staging(&self.state, device, layout)
     }
 
     fn read_texture_readback_staging(
@@ -919,7 +919,7 @@ impl GpuBackendMut for Dx12Backend {
         layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
     ) -> Result<ShaderHandle> {
         shader::create_with_checks(
-            &mut self.state,
+            &self.state,
             crate::backend::shared::ShaderDesc::new(
                 device_handle,
                 slang_source,
@@ -932,7 +932,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn destroy_shader(&mut self, shader_handle: ShaderHandle) {
-        shader::destroy(&mut self.state, shader_handle);
+        shader::destroy(&self.state, shader_handle);
     }
 
     fn create_pipeline(
@@ -949,13 +949,13 @@ impl GpuBackendMut for Dx12Backend {
             raster,
         };
         if raster.depth_stencil.is_some() {
-            pipeline::create_with_depth(&mut self.state, &desc)
+            pipeline::create_with_depth(&self.state, &desc)
         } else {
-            pipeline::create(&mut self.state, &desc)
+            pipeline::create(&self.state, &desc)
         }
     }
     fn destroy_pipeline(&mut self, pipeline_handle: PipelineHandle) {
-        pipeline::destroy(&mut self.state, pipeline_handle);
+        pipeline::destroy(&self.state, pipeline_handle);
     }
 
     fn create_mesh_pipeline(
@@ -967,7 +967,7 @@ impl GpuBackendMut for Dx12Backend {
         debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
         pipeline::create_mesh(
-            &mut self.state,
+            &self.state,
             device_handle,
             desc.mesh,
             desc.fragment,
@@ -985,7 +985,7 @@ impl GpuBackendMut for Dx12Backend {
         colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()> {
-        render_target::render(&mut self.state, device_handle, target, colors, commands)
+        render_target::render(&self.state, device_handle, target, colors, commands)
     }
     fn create_surface(
         &mut self,
@@ -1102,7 +1102,7 @@ impl GpuBackendMut for Dx12Backend {
         commands: &[GpuCommand],
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit(&mut self.state, ctx, commands, sync)
+        compute::submit(&self.state, ctx, commands, sync)
     }
 
     fn submit_graph(
@@ -1111,7 +1111,7 @@ impl GpuBackendMut for Dx12Backend {
         commands: &[GraphCommand],
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit_graph(&mut self.state, ctx, commands, sync)
+        compute::submit_graph(&self.state, ctx, commands, sync)
     }
 
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
@@ -1152,7 +1152,7 @@ impl GpuBackendMut for Dx12Backend {
         device_handle: DeviceHandle,
         desc: &crate::types::ExternalTextureDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
-        texture::import_external(&mut self.state, device_handle, desc)
+        texture::import_external(&self.state, device_handle, desc)
     }
 
     fn create_texture(
@@ -1163,14 +1163,7 @@ impl GpuBackendMut for Dx12Backend {
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        texture::create(
-            &mut self.state,
-            device_handle,
-            extent,
-            format,
-            access,
-            flags,
-        )
+        texture::create(&self.state, device_handle, extent, format, access, flags)
     }
 
     fn write_texture_region(
@@ -1179,11 +1172,11 @@ impl GpuBackendMut for Dx12Backend {
         region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
-        texture::write_region(&mut self.state, texture_handle, region, data)
+        texture::write_region(&self.state, texture_handle, region, data)
     }
 
     fn destroy_texture(&mut self, texture_handle: TextureHandle) {
-        texture::destroy(&mut self.state, texture_handle);
+        texture::destroy(&self.state, texture_handle);
     }
 
     fn texture_bindless_index(&self, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
@@ -1199,11 +1192,11 @@ impl GpuBackendMut for Dx12Backend {
         device_handle: DeviceHandle,
         desc: &crate::types::SamplerDesc,
     ) -> Result<SamplerHandle> {
-        sampler::create(&mut self.state, device_handle, desc)
+        sampler::create(&self.state, device_handle, desc)
     }
 
     fn destroy_sampler(&mut self, sampler_handle: SamplerHandle) {
-        sampler::destroy(&mut self.state, sampler_handle);
+        sampler::destroy(&self.state, sampler_handle);
     }
 
     fn sampler_bindless_index(&self, sampler_handle: SamplerHandle) -> Option<u32> {
@@ -1215,7 +1208,7 @@ impl GpuBackendMut for Dx12Backend {
         device: DeviceHandle,
         desc: &crate::backend::GpuAccelCreate,
     ) -> Result<AccelerationStructureHandle> {
-        accel::create(&mut self.state, device, desc)
+        accel::create(&self.state, device, desc)
     }
 
     fn destroy_acceleration_structure(&mut self, accel: AccelerationStructureHandle) {
@@ -1232,7 +1225,7 @@ impl GpuBackendMut for Dx12Backend {
         compute_shader: ShaderHandle,
         debug_name: Option<&str>,
     ) -> Result<ComputePipelineHandle> {
-        let handle = compute::create(&mut self.state, device_handle, compute_shader, debug_name)?;
+        let handle = compute::create(&self.state, device_handle, compute_shader, debug_name)?;
 
         let (cats, slot_kinds, strides) = self
             .state
@@ -1263,7 +1256,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn destroy_compute_pipeline(&mut self, pipeline_handle: ComputePipelineHandle) {
-        compute::destroy(&mut self.state, pipeline_handle);
+        compute::destroy(&self.state, pipeline_handle);
     }
 
     fn create_ray_tracing_pipeline(
@@ -1273,7 +1266,7 @@ impl GpuBackendMut for Dx12Backend {
         debug_name: Option<&str>,
     ) -> Result<RayTracingPipelineHandle> {
         let handle = rt_pipeline::create(
-            &mut self.state,
+            &self.state,
             device_handle,
             desc.raygen,
             desc.miss,
@@ -1333,7 +1326,7 @@ impl GpuBackendMut for Dx12Backend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Result<()> {
-        let _ = shader::ensure_stage_compiled(&mut self.state, shader, stage)?;
+        let _ = shader::ensure_stage_compiled(&self.state, shader, stage)?;
         Ok(())
     }
 
@@ -1344,6 +1337,7 @@ impl GpuBackendMut for Dx12Backend {
     ) -> Option<crate::slang::graphics_link::StageInterface> {
         let shaders = self.state.resources.shaders.read_unpoisoned();
         let reflection = shaders.entries.get(&shader)?.reflection.as_ref()?;
+        drop(shaders);
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
             crate::slang::SlangStage::Fragment => "fragment",

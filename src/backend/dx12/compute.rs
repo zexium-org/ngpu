@@ -15,6 +15,7 @@ use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
+use std::fmt::Write as _;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
     D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
@@ -165,12 +166,11 @@ const fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIE
         Stage::Compute if on_direct_queue => D3D12_BARRIER_SYNC(
             D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_RAYTRACING.0,
         ),
-        Stage::Compute => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+        Stage::Compute | Stage::Render => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
         Stage::Transfer => D3D12_BARRIER_SYNC_COPY,
         Stage::Render if on_direct_queue => D3D12_BARRIER_SYNC(
             D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0,
         ),
-        Stage::Render => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
     }
 }
 
@@ -426,10 +426,10 @@ pub(super) fn dx12_readback_gpu_profile(
     let n = profile.dispatch_labels.len();
     if n > 0 {
         let mut dispatches = Vec::with_capacity(n);
-        for i in 0..n {
+        for (i, slot_label) in profile.dispatch_labels.iter().enumerate() {
             let si = 2 + 2 * i;
             let ns = dx12_decode_duration_ns(vals[si], vals[si + 1], freq);
-            let label = profile.dispatch_labels[i]
+            let label = slot_label
                 .clone()
                 .unwrap_or_else(|| std::sync::Arc::from("dispatch"));
             dispatches.push(DispatchGpuNs { label, gpu_ns: ns });
@@ -485,10 +485,7 @@ fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
                 D3D12_MESSAGE_SEVERITY_MESSAGE => "MSG",
                 _ => "?",
             };
-            out.push_str(&format!(
-                "  [D3D12 {}] id={} {}\n",
-                severity, msg.ID.0, text
-            ));
+            let _ = writeln!(out, "  [D3D12 {}] id={} {}", severity, msg.ID.0, text);
         }
     }
     unsafe { info_queue.ClearStoredMessages() };
@@ -497,7 +494,7 @@ fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
 
 /// Create a compute pipeline.
 pub(super) fn create(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     compute_shader: ShaderHandle,
     debug_name: Option<&str>,
@@ -600,6 +597,7 @@ pub(super) fn create(
             _ => {
                 cache.compute_blobs.insert(key, new_blob.clone());
                 cache.dirty = true;
+                drop(cache);
             }
         }
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
@@ -650,7 +648,7 @@ pub(super) fn create(
 }
 
 /// Destroy a compute pipeline.
-pub(super) fn destroy(state: &mut Dx12State, pipeline_handle: ComputePipelineHandle) {
+pub(super) fn destroy(state: &Dx12State, pipeline_handle: ComputePipelineHandle) {
     state
         .resources
         .compute_pipelines
@@ -684,6 +682,7 @@ fn apply_cpu_epoch_waits(scope: &Dx12SubmitScope<'_>, sync: Option<&SubmitSync>)
             })?;
             out.push((producer_fence.clone(), epoch.value, epoch.context));
         }
+        drop(fences);
         out
     };
     for (producer_fence, value, _) in pending {
@@ -715,6 +714,7 @@ fn resolve_gpu_epoch_waits(
         })?;
         resolved.push((producer_fence.clone(), epoch.value));
     }
+    drop(fences);
     Ok(resolved)
 }
 
@@ -955,6 +955,7 @@ fn acquire_allocator_slot(
         });
         let idx = pool.len() - 1;
         sc.allocator_recycle_hint = (idx + 1) % pool.len();
+        drop(sc);
         (new_list, idx)
     };
     Ok((cmd_list, slot_idx))
@@ -1029,7 +1030,7 @@ struct CmdCtx<'a> {
 fn record_gpu_command(
     scope: &Dx12SubmitScope<'_>,
     device_handle: DeviceHandle,
-    _ctx_handle: super::ContextHandle,
+    ctx_handle: super::ContextHandle,
     ctx: &mut CmdCtx<'_>,
     cmd: &GpuCommand,
 ) -> Result<()> {
@@ -1040,7 +1041,7 @@ fn record_gpu_command(
             let row = super::frame_table::record_prologue(
                 scope.contexts(),
                 scope.ld(),
-                _ctx_handle,
+                ctx_handle,
                 scope.frame_table(),
                 &scope.buffers().read_unpoisoned().entries,
                 cl7,
@@ -1181,6 +1182,7 @@ fn record_gpu_command(
                 .entries
                 .get(buffer)
                 .context("DispatchIndirect: invalid buffer handle")?;
+            drop(buffers_read);
             let signature = logical_device
                 .compute_dispatch_indirect_signature
                 .as_ref()
@@ -1316,11 +1318,16 @@ fn record_gpu_command(
                     let base = i * stride;
                     let layout_bytes = &arg_data[base..base + push_size];
                     let wg_off = base + push_size;
-                    let wg_x = u32::from_ne_bytes(arg_data[wg_off..wg_off + 4].try_into().unwrap());
-                    let wg_y =
-                        u32::from_ne_bytes(arg_data[wg_off + 4..wg_off + 8].try_into().unwrap());
-                    let wg_z =
-                        u32::from_ne_bytes(arg_data[wg_off + 8..wg_off + 12].try_into().unwrap());
+                    let Some(&[x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3]) =
+                        arg_data.get(wg_off..).and_then(<[u8]>::first_chunk::<12>)
+                    else {
+                        anyhow::bail!(
+                            "dispatch batch argument buffer truncated at workgroup counts"
+                        );
+                    };
+                    let wg_x = u32::from_ne_bytes([x0, x1, x2, x3]);
+                    let wg_y = u32::from_ne_bytes([y0, y1, y2, y3]);
+                    let wg_z = u32::from_ne_bytes([z0, z1, z2, z3]);
                     unsafe {
                         cl.SetComputeRoot32BitConstants(
                             0,
@@ -1414,6 +1421,7 @@ fn record_gpu_command(
                 .entries
                 .get(buffer)
                 .context("ClearBuffer: invalid buffer handle")?;
+            drop(buffers_read);
             let clear_size = if *size == 0 {
                 buf_state.size.saturating_sub(*offset)
             } else {
@@ -1489,6 +1497,7 @@ fn record_gpu_command(
                     .entries
                     .get(buf_handle)
                     .context("WriteBuffer: invalid buffer handle")?;
+                drop(buffers_read);
                 (buf_state.is_storage, buf_state.resource.clone())
             };
             if is_storage {
@@ -1562,6 +1571,7 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyTexture: src texture not found")?;
+                drop(textures_read);
                 (ts.resource.clone(), ts.last_layout, ts.is_storage)
             };
             let (dst_res, dst_layout, dst_is_storage) = {
@@ -1570,6 +1580,7 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyTexture: dst texture not found")?;
+                drop(textures_read);
                 (ts.resource.clone(), ts.last_layout, ts.is_storage)
             };
 
@@ -1671,6 +1682,7 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyTextureRegion: src texture not found")?;
+                drop(textures_read);
                 anyhow::ensure!(
                     src_region.mip_level < ts.mip_levels,
                     "CopyTextureRegion: src mip_level {} out of range",
@@ -1684,6 +1696,7 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyTextureRegion: dst texture not found")?;
+                drop(textures_read);
                 anyhow::ensure!(
                     dst_region.mip_level < ts.mip_levels,
                     "CopyTextureRegion: dst mip_level {} out of range",
@@ -1826,6 +1839,7 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyBuffer: invalid dst")?;
+                drop(buffers_read);
                 if src_offset.saturating_add(*size) > src_buf.size
                     || dst_offset.saturating_add(*size) > dst_buf.size
                 {
@@ -1880,6 +1894,7 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyToCpuReadableTwin: invalid src")?;
+                drop(buffers_read);
                 if src_offset.saturating_add(*size) > src_buf.size {
                     anyhow::bail!("CopyToCpuReadableTwin: size exceeds buffer bounds");
                 }
@@ -1923,6 +1938,7 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyRenderTarget: src render target not found")?;
+                drop(render_targets_read);
                 *rt.colors
                     .first()
                     .context("CopyRenderTarget: render target has no color attachment")?
@@ -1933,6 +1949,7 @@ fn record_gpu_command(
                     .entries
                     .get(&src_texture)
                     .context("CopyRenderTarget: src color texture not found")?;
+                drop(textures_read);
                 (ts.resource.clone(), ts.last_layout)
             };
             let (src_sync_before, src_access_before, src_layout_before) =
@@ -1943,6 +1960,7 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyRenderTarget: dst texture not found")?;
+                drop(textures_read);
                 (ts.resource.clone(), ts.last_layout, ts.is_storage)
             };
 
@@ -2413,6 +2431,7 @@ pub(super) fn submit_with_scope(
                             .entries
                             .get(buf_handle)
                             .context("WriteBuffer pre-pass: invalid handle")?;
+                        drop(buffers_read);
                         (buf.is_storage, buf.device_handle)
                     };
                     if is_storage {
@@ -2422,6 +2441,7 @@ pub(super) fn submit_with_scope(
                             .context("WriteBuffer pre-pass: device missing")?;
                         let mut sc = scope.sc.lock_unpoisoned();
                         let (res, off) = sc.staging_belt.write(ld, data)?;
+                        drop(sc);
                         belt_slices.push((res, off));
                     }
                 }
@@ -2614,7 +2634,7 @@ pub(super) fn submit_with_scope(
 }
 
 pub(super) fn submit(
-    state: &mut Dx12State,
+    state: &Dx12State,
     ctx: ContextHandle,
     commands: &[GpuCommand],
     sync: Option<&SubmitSync>,
@@ -2708,6 +2728,7 @@ pub(super) fn submit_graph_with_scope(
                                 .entries
                                 .get(buf_handle)
                                 .context("WriteBuffer pre-pass: invalid handle")?;
+                            drop(buffers_read);
                             (buf.is_storage, buf.device_handle)
                         };
                         if is_storage {
@@ -2717,6 +2738,7 @@ pub(super) fn submit_graph_with_scope(
                                 .context("WriteBuffer pre-pass: device missing")?;
                             let mut sc = scope.sc.lock_unpoisoned();
                             let (res, off) = sc.staging_belt.write(ld, data)?;
+                            drop(sc);
                             belt_slices.push((res, off));
                         }
                     }
@@ -2987,7 +3009,7 @@ pub(super) fn submit_graph_with_scope(
 }
 
 pub(super) fn submit_graph(
-    state: &mut Dx12State,
+    state: &Dx12State,
     ctx: ContextHandle,
     commands: &[GraphCommand],
     sync: Option<&SubmitSync>,
@@ -3005,9 +3027,8 @@ pub(super) fn is_fence_complete(
     device_handle: DeviceHandle,
     token: TimelineValue,
 ) -> bool {
-    let logical_device = match state.devices.logical.get(&device_handle) {
-        Some(dev) => dev,
-        None => return false,
+    let Some(logical_device) = state.devices.logical.get(&device_handle) else {
+        return false;
     };
     (unsafe { logical_device.fence.GetCompletedValue() }) >= token
 }

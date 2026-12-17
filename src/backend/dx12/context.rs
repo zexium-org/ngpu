@@ -185,10 +185,10 @@ pub(super) fn reclamation_requirements(
     device: DeviceHandle,
     ctx_h: Option<ContextHandle>,
 ) -> Vec<(ContextHandle, u64)> {
-    match ctx_h {
-        Some(ctx) => vec![(ctx, reclamation_barrier_for_context(state, ctx))],
-        None => reclamation_requirements_all_contexts(state, device),
-    }
+    ctx_h.map_or_else(
+        || reclamation_requirements_all_contexts(state, device),
+        |ctx| vec![(ctx, reclamation_barrier_for_context(state, ctx))],
+    )
 }
 
 /// Returns the `ContextHandle` whose reclamation context is installed on the current thread.
@@ -210,6 +210,7 @@ pub(super) fn context_handle_for_thread(
         {
             return Some(h);
         }
+        drop(sc);
         None
     })
 }
@@ -223,12 +224,22 @@ pub(super) fn context_handle_for_thread(
 /// device has retired" barrier (device-wide idle wait, device teardown) must drain every
 /// context's own fence explicitly first.
 pub(super) fn wait_for_all_contexts_on_device(state: &Dx12State, device: DeviceHandle) {
-    let fences = state.contexts.fences.read_unpoisoned();
     for ctx in contexts_on_device(state, device) {
-        let Some((_, fence, seq)) = fences.get(&ctx) else {
+        let Some((fence, seq)) =
+            state
+                .contexts
+                .fences
+                .read_unpoisoned()
+                .get(&ctx)
+                .map(|(_, fence, seq)| {
+                    (
+                        fence.clone(),
+                        seq.load(std::sync::atomic::Ordering::Relaxed),
+                    )
+                })
+        else {
             continue;
         };
-        let seq = seq.load(std::sync::atomic::Ordering::Relaxed);
         if seq > 0 {
             let _ = super::utils::wait_for_fence(fence, seq);
         }

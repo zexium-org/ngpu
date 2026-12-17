@@ -35,7 +35,7 @@ fn align_up(v: u64, a: u64) -> u64 {
 }
 
 pub(super) fn create(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     raygen: ShaderHandle,
     miss: ShaderHandle,

@@ -32,7 +32,7 @@ fn record_with_tables(
     record: &Dx12RecordState<'_>,
 ) -> anyhow::Result<()> {
     let cmd7 = cmd;
-    let cmd: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(cmd7) };
+    let cmd: &ID3D12GraphicsCommandList = cmd7;
     let mut current_vertex_stride = 24u32;
     let mut current_pipeline_handle: Option<super::PipelineHandle> = None;
     for command in commands {
@@ -115,6 +115,7 @@ fn record_with_tables(
                         )
                     })?;
                 }
+                drop(pipelines_read);
                 let mut layout = types::PushLayout::default();
                 shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
                 shared::set_frame_table_slots(
@@ -159,6 +160,7 @@ fn record_with_tables(
                         )
                     })?;
                 }
+                drop(pipelines_read);
                 anyhow::bail!(
                     "RenderCommand::BindResourcesTyped must be lowered before DX12 record; \
                      use frame_table::lower_render_pass_commands or prepare_render_commands"

@@ -42,7 +42,7 @@ use windows::Win32::Graphics::{
 use windows::core::Interface;
 
 /// Query enhanced barriers support and upgrade the device to [`ID3D12Device10`].
-fn device_with_enhanced_barriers(device: ID3D12Device) -> Result<ID3D12Device10> {
+fn device_with_enhanced_barriers(device: &ID3D12Device) -> Result<ID3D12Device10> {
     let mut options12 = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     unsafe {
         device
@@ -256,7 +256,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         .context("Failed to create D3D12 device")?;
 
     let device = device.context("D3D12CreateDevice returned null")?;
-    let device = device_with_enhanced_barriers(device)?;
+    let device = device_with_enhanced_barriers(&device)?;
 
     super::install_debug_layer_exception_handler();
 
@@ -593,7 +593,11 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
 
     let owner_id = state.contexts.next_id;
     state.contexts.next_id = state.contexts.next_id.saturating_add(1);
-    let ld = state.devices.logical.get(&handle).unwrap();
+    let ld = state
+        .devices
+        .logical
+        .get(&handle)
+        .context("Invalid device handle")?;
     state.contexts.fences.write_unpoisoned().insert(
         owner_id,
         (handle, ld.fence.clone(), device_last_submitted_seq),
@@ -601,7 +605,11 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     state.devices.owners.insert(handle, owner_id);
 
     {
-        let ld = state.devices.logical.get(&handle).unwrap();
+        let ld = state
+            .devices
+            .logical
+            .get(&handle)
+            .context("Invalid device handle")?;
         super::frame_table::reserve_device_bindless_slots(ld);
     }
 

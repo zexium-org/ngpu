@@ -105,9 +105,8 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
             unsafe { factory.EnumAdapters1(adapter_index) };
         match adapter_result {
             Ok(adapter) => {
-                let desc = match unsafe { adapter.GetDesc1() } {
-                    Ok(d) => d,
-                    Err(_) => continue,
+                let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                    continue;
                 };
 
                 let flags = DXGI_ADAPTER_FLAG(desc.Flags as i32);

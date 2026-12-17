@@ -33,6 +33,7 @@ pub(super) fn resolve_queue_waits(
                 epoch.context
             )
         })?;
+        drop(fences);
         waits.push((producer_fence.clone(), epoch.value));
     }
     Ok(waits)
@@ -57,6 +58,7 @@ fn resolve_epoch_host_waits(
             value: epoch.value,
         });
     }
+    drop(fences);
     Ok(waits)
 }
 
@@ -81,6 +83,7 @@ fn apply_deferred_host_writes(
             .entries
             .get(&w.buffer)
             .with_context(|| format!("deferred host write: invalid buffer handle {}", w.buffer))?;
+        drop(buffers_read);
         if let Some(base) = buffer.cpu_writable_upload_mapped {
             unsafe {
                 std::ptr::copy_nonoverlapping(

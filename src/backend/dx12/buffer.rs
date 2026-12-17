@@ -43,7 +43,7 @@ fn uniform_buffer_allocation_width(logical_size: u64, requested_width: u64) -> u
 
 /// Create a buffer with the given size and access pattern.
 pub(super) fn create(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     logical_size: u64,
     allocation_size: u64,
@@ -428,7 +428,7 @@ pub(super) fn create(
 /// Destroy a buffer, queueing both the D3D12 resources and the bindless
 /// descriptor slots for deferred deletion after in-flight GPU work completes.
 /// For views, only the descriptor slots are deferred.
-pub(super) fn destroy(state: &mut Dx12State, buffer_handle: BufferHandle) {
+pub(super) fn destroy(state: &Dx12State, buffer_handle: BufferHandle) {
     let Some(buffer) = ({
         let mut buffers = state.resources.buffers.write_unpoisoned();
         buffers.entries.remove(&buffer_handle)
@@ -507,7 +507,7 @@ pub(super) const ZERO_BUFFER_SIZE: u64 = UPLOAD_CHUNK_SIZE;
 /// Called by `ComputeCommand::WriteBuffer` handling in `compute::submit` so the
 /// upload resource is ready before command recording begins.
 pub(super) fn ensure_upload_buffer(
-    state: &mut Dx12State,
+    state: &Dx12State,
     buffer_handle: BufferHandle,
     min_size: u64,
 ) -> Result<()> {
@@ -518,6 +518,7 @@ pub(super) fn ensure_upload_buffer(
             .entries
             .get(&buffer_handle)
             .context("ensure_upload_buffer: invalid handle")?;
+        drop(buffers_read);
         if let Some(existing) = buffer.upload_buffer.as_ref() {
             let width = unsafe { existing.GetDesc().Width };
             if width >= needed {
@@ -572,7 +573,7 @@ pub(super) fn ensure_upload_buffer(
         .write_unpoisoned()
         .entries
         .get_mut(&buffer_handle)
-        .unwrap()
+        .context("Invalid buffer handle")?
         .upload_buffer = Some(upload.context("Upload buffer is null")?);
     Ok(())
 }
@@ -605,7 +606,7 @@ pub(super) fn cpu_writable_flat_slice(
 /// in chunks to avoid doubling memory for huge buffers. For UPLOAD heap buffers
 /// (uniform), maps directly.
 pub(super) fn write(
-    state: &mut Dx12State,
+    state: &Dx12State,
     buffer_handle: BufferHandle,
     offset: u64,
     data: &[u8],
@@ -690,10 +691,10 @@ pub(super) fn write(
         .read_unpoisoned()
         .entries
         .get(&buffer_handle)
-        .unwrap()
+        .context("Invalid buffer handle")?
         .upload_buffer
         .as_ref()
-        .unwrap()
+        .context("Upload buffer not allocated")?
         .clone();
     let upload_buf_size = unsafe { upload_buf.GetDesc().Width }.clamp(1, UPLOAD_CHUNK_SIZE);
 
@@ -824,7 +825,7 @@ pub(super) fn bindless_srv_index(state: &Dx12State, buffer_handle: BufferHandle)
 
 /// Allocate a persistently mapped READBACK staging buffer for withdraw staging.
 pub(super) fn alloc_readback_buffer(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     size: u64,
 ) -> Result<BufferHandle> {
@@ -917,7 +918,7 @@ pub(super) fn alloc_readback_buffer(
 
 /// Allocate a persistently mapped READBACK staging buffer for texture withdraw staging.
 pub(super) fn alloc_texture_readback_staging(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<BufferHandle> {

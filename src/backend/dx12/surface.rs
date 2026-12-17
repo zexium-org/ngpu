@@ -467,7 +467,11 @@ pub(super) fn acquire(
     };
 
     {
-        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
         surface.current_texture_handle = Some(tex_handle);
         surface.pending_acquire_count = surface.pending_acquire_count.saturating_add(1);
         surface.current_frame = (present_slot + 1) % MAX_FRAMES_IN_FLIGHT;
@@ -577,6 +581,7 @@ pub(super) fn prepare_present_work(
         .context("Scratch texture not found")?
         .resource
         .clone();
+    drop(textures_read);
     let existing_fence = surface.frame_sync[present_slot].fence_value;
     let ctx_fence = {
         let contexts_read = state.contexts.map.read_unpoisoned();
@@ -690,7 +695,7 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
             let _tz = crate::tracy_zone!("dx12.present.copy_to_backbuffer");
             unsafe { self.cmd_alloc.Reset() }
                 .context("Failed to reset command allocator for present copy")?;
-            let cmd_gfx: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(&self.cmd7) };
+            let cmd_gfx: &ID3D12GraphicsCommandList = &self.cmd7;
             unsafe { cmd_gfx.Reset(&self.cmd_alloc, None) }
                 .context("Failed to reset command list for present copy")?;
 
@@ -823,7 +828,11 @@ pub(super) fn resize(
     }
 
     let scratch_destroy: Vec<TextureHandle> = {
-        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
         surface
             .compute_scratch_textures
             .iter_mut()
@@ -835,7 +844,11 @@ pub(super) fn resize(
     }
 
     let depth_format = {
-        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
         for old_offset in surface.rtv_offsets.drain(..) {
             state.rtv_dsv.free_rtv.push(old_offset);
         }
@@ -883,7 +896,11 @@ pub(super) fn resize(
     };
 
     for i in 0..MAX_FRAMES_IN_FLIGHT {
-        let surface = state.resources.surfaces.get(&surface_handle).unwrap();
+        let surface = state
+            .resources
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
         let buffer: ID3D12Resource = unsafe { surface.swapchain.GetBuffer(i as u32) }
             .context("Failed to get swapchain buffer")?;
 
@@ -903,7 +920,11 @@ pub(super) fn resize(
             device.CreateRenderTargetView(&buffer, None, rtv_handle);
         }
 
-        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
         surface.render_targets.push(buffer);
         surface.rtv_offsets.push(rtv_offset);
     }
@@ -982,12 +1003,20 @@ pub(super) fn resize(
                 .CreateDepthStencilView(&depth_tex, None, dsv_handle);
         }
 
-        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
         surface.depth_texture = Some(depth_tex);
         surface.dsv_offset = Some(dsv_off);
     }
 
-    let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+    let surface = state
+        .resources
+        .surfaces
+        .get_mut(&surface_handle)
+        .context("Invalid surface handle")?;
     surface.current_frame = 0;
     surface.current_image_index = None;
     surface.current_texture_handle = None;
@@ -1035,7 +1064,11 @@ fn ensure_compute_scratch_texture(
 
     if let Some(old) = reuse {
         texture::destroy(state, old);
-        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
         surface.compute_scratch_textures[idx] = None;
     }
 
@@ -1047,7 +1080,11 @@ fn ensure_compute_scratch_texture(
         TextureKind::Direct,
         TextureFlags::empty(),
     )?;
-    let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
+    let surface = state
+        .resources
+        .surfaces
+        .get_mut(&surface_handle)
+        .context("Invalid surface handle")?;
     surface.compute_scratch_textures[idx] = Some(h);
     Ok(h)
 }

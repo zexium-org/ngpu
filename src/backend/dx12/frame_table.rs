@@ -63,7 +63,7 @@ pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
 /// and no rebinding at execute time is needed. The slot indices reach shaders
 /// via push constants (`_rs1`/`_rs2`).
 pub fn init_context(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
@@ -96,7 +96,7 @@ pub fn init_context(
         .write_unpoisoned()
         .entries
         .get_mut(&selector)
-        .unwrap()
+        .context("Invalid frame table buffer")?
         .element_stride = Some(4);
     state
         .resources
@@ -104,7 +104,7 @@ pub fn init_context(
         .write_unpoisoned()
         .entries
         .get_mut(&device_table)
-        .unwrap()
+        .context("Invalid frame table buffer")?
         .element_stride = Some(4);
 
     let ft = SharedContextFrameTable::new(ContextFrameTable {
@@ -135,7 +135,7 @@ pub fn init_context(
 /// Standalone render passes have no submission context; they must not borrow a
 /// live context's ring buffer or advance its `submission_counter`.
 pub fn ensure_legacy_frame_table(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: super::DeviceHandle,
 ) -> Result<SharedContextFrameTable> {
     let ld = state
@@ -150,6 +150,7 @@ pub fn ensure_legacy_frame_table(
     }
     let ft = init_context(state, device_handle, &ld)?;
     *guard = Some(std::sync::Arc::clone(&ft));
+    drop(guard);
     Ok(ft)
 }
 
@@ -303,7 +304,7 @@ fn create_upload_table_buffer(ld: &LogicalDevice) -> Result<(ID3D12Resource, usi
 }
 
 fn create_scattered_u32_buffer_registered(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
     num_u32s: u32,
@@ -559,6 +560,7 @@ pub fn sync_table_row_to_device(
         .entries
         .get(&ft.device_table)
         .context("device table")?;
+    drop(buffers_read);
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
     let staging_ptr = ft.staging_mapped as *mut u32;

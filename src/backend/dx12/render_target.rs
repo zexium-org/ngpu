@@ -433,12 +433,13 @@ pub(super) fn record_render_pass_to_list_with_record(
         .entries
         .get(&target)
         .context("Invalid render target handle")?;
+    drop(render_targets_read);
 
     if render_target.device_handle != device_handle {
         anyhow::bail!("Render target belongs to a different device");
     }
 
-    let cmd_gfx: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(cmd_list) };
+    let cmd_gfx: &ID3D12GraphicsCommandList = cmd_list;
     let width = render_target.width;
     let height = render_target.height;
 
@@ -458,6 +459,7 @@ pub(super) fn record_render_pass_to_list_with_record(
                     .entries
                     .get(&texture_handle)
                     .context("Render target color texture missing")?;
+                drop(textures);
                 (ts.resource.clone(), ts.last_layout, ts.format)
             };
             let rtv = unsafe {
@@ -675,7 +677,7 @@ pub(super) fn record_render_pass_to_list_with_record(
 
 /// Record an offscreen render pass into an existing command list without closing/executing.
 pub(super) fn record_render_pass_to_list(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
     color_ops: &[ColorPassOps],
@@ -699,7 +701,7 @@ pub(super) fn record_render_pass_to_list(
 
 /// Render commands to a render target.
 pub(super) fn render(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
     color_ops: &[ColorPassOps],
@@ -720,6 +722,7 @@ pub(super) fn render(
             .entries
             .get(&target)
             .context("Invalid render target handle")?;
+        drop(render_targets_read);
 
         if render_target.device_handle != device_handle {
             anyhow::bail!("Render target belongs to a different device");
@@ -727,7 +730,7 @@ pub(super) fn render(
 
         render_target.command_list.clone()
     };
-    let cmd_gfx: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(&cmd) };
+    let cmd_gfx: &ID3D12GraphicsCommandList = &cmd;
 
     unsafe { cmd_gfx.Reset(&logical_device.command_allocator, None) }
         .context("Failed to reset command list")?;
@@ -747,7 +750,7 @@ pub(super) fn render(
         row_guard.set(row);
     }
 
-    let cmd_gfx: &ID3D12GraphicsCommandList = unsafe { std::mem::transmute(&cmd) };
+    let cmd_gfx: &ID3D12GraphicsCommandList = &cmd;
     unsafe { cmd_gfx.Close() }.context("Failed to close command list")?;
 
     let logical_device = state

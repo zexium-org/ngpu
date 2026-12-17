@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct3D12::{D3D12_COMPARISON_FUNC_ALWAYS, D3D12_S
 
 /// Create a sampler.
 pub(super) fn create(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     desc: &SamplerDesc,
 ) -> Result<SamplerHandle> {
@@ -67,7 +67,7 @@ pub(super) fn create(
 }
 
 /// Destroy a sampler.
-pub(super) fn destroy(state: &mut Dx12State, sampler_handle: SamplerHandle) {
+pub(super) fn destroy(state: &Dx12State, sampler_handle: SamplerHandle) {
     if let Some(sampler) = state
         .resources
         .samplers

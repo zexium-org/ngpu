@@ -30,7 +30,7 @@ use windows::Win32::Graphics::{
 
 #[expect(clippy::too_many_lines)]
 pub(super) fn create(
-    state: &mut Dx12State,
+    state: &Dx12State,
     desc: &crate::backend::shared::GraphicsPipelineCreateDesc<'_>,
 ) -> Result<PipelineHandle> {
     let device_handle = desc.device_handle;
@@ -205,6 +205,7 @@ pub(super) fn create(
             _ => {
                 cache.graphics_blobs.insert(key, new_blob.clone());
                 cache.dirty = true;
+                drop(cache);
             }
         }
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
@@ -230,6 +231,7 @@ pub(super) fn create(
                 r.binding_element_strides.clone(),
             )
         });
+    drop(shaders_read);
 
     state.resources.pipelines.write_unpoisoned().entries.insert(
         handle,
@@ -255,7 +257,7 @@ pub(super) fn create(
 /// Create a graphics pipeline with depth testing.
 #[expect(clippy::too_many_lines)]
 pub(super) fn create_with_depth(
-    state: &mut Dx12State,
+    state: &Dx12State,
     desc: &crate::backend::shared::GraphicsPipelineCreateDesc<'_>,
 ) -> Result<PipelineHandle> {
     let device_handle = desc.device_handle;
@@ -453,6 +455,7 @@ pub(super) fn create_with_depth(
             _ => {
                 cache.graphics_blobs.insert(key, new_blob.clone());
                 cache.dirty = true;
+                drop(cache);
             }
         }
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
@@ -478,6 +481,7 @@ pub(super) fn create_with_depth(
                 r.binding_element_strides.clone(),
             )
         });
+    drop(shaders_read);
 
     state.resources.pipelines.write_unpoisoned().entries.insert(
         handle,
@@ -599,7 +603,7 @@ const fn mesh_pso_tail(
 /// Create a mesh (+ optional amplification) graphics pipeline via a PSO stream.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create_mesh(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     mesh_shader: super::ShaderHandle,
     fragment_shader: super::ShaderHandle,
@@ -761,7 +765,7 @@ pub(super) fn create_mesh(
 }
 
 /// Destroy a pipeline.
-pub(super) fn destroy(state: &mut Dx12State, pipeline_handle: PipelineHandle) {
+pub(super) fn destroy(state: &Dx12State, pipeline_handle: PipelineHandle) {
     state
         .resources
         .pipelines

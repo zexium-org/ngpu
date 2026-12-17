@@ -185,7 +185,7 @@ fn prebuild_sizes(
 }
 
 pub(super) fn create(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     desc: &GpuAccelCreate,
 ) -> Result<AccelerationStructureHandle> {
@@ -458,6 +458,7 @@ pub(super) fn record_build_list(
             geom.Anonymous.Triangles.VertexCount = *vertex_count;
             if let Some(ib) = index_buffer {
                 let idx = buffers.entries.get(ib).context("invalid index buffer")?;
+                drop(buffers);
                 geom.Anonymous.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
                 geom.Anonymous.Triangles.IndexCount = *index_count;
                 geom.Anonymous.Triangles.IndexBuffer =
@@ -587,6 +588,7 @@ pub(super) fn record_build_list(
                     .entries
                     .get(&inst.blas)
                     .context("invalid instance BLAS")?;
+                drop(accels);
                 pre.push(barriers::buffer_barrier_full(
                     &blas.resource,
                     D3D12_BARRIER_SYNC_ALL,

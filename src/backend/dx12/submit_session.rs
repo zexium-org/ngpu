@@ -154,7 +154,7 @@ pub fn record_state_from_backend(
 }
 
 pub fn record_state_for_legacy_render(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
 ) -> Result<Dx12RecordState<'_>> {
     let frame_table = super::frame_table::ensure_legacy_frame_table(state, device_handle)?;

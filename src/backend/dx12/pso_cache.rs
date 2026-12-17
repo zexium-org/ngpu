@@ -177,8 +177,8 @@ const fn texture_format_tag(f: TextureFormat) -> u8 {
 /// FNV-1a 64-bit hash of concatenated blobs (delimiter-separated sections).
 #[must_use]
 pub(super) fn fnv1a64(bytes: &[u8]) -> u64 {
-    const OFFSET: u64 = 14695981039346656037;
-    const PRIME: u64 = 1099511628211;
+    const OFFSET: u64 = 14_695_981_039_346_656_037;
+    const PRIME: u64 = 1_099_511_628_211;
     let mut hash = OFFSET;
     for byte in bytes {
         hash ^= u64::from(*byte);
@@ -271,9 +271,8 @@ pub(super) fn load_maps(path: &Path, identity: PsoCacheIdentity) -> PsoBlobMaps 
         HashMap::<u64, Vec<u8>>::new(),
         HashMap::<u64, Vec<u8>>::new(),
     );
-    let data = match std::fs::read(path) {
-        Ok(d) => d,
-        Err(_) => return empty,
+    let Ok(data) = std::fs::read(path) else {
+        return empty;
     };
     match parse_file(&data, Some(identity)) {
         Ok(parsed) => parsed,

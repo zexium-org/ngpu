@@ -286,11 +286,6 @@ pub(crate) fn extract_push_constant_slot_kinds(
 ) -> Vec<Option<crate::types::BindlessSlotKind>> {
     use crate::types::BindlessSlotKind;
 
-    let entries = find_all_entries(source);
-    if entries.is_empty() {
-        return Vec::new();
-    }
-
     fn slot_kind_for_param(param: &Param) -> Option<BindlessSlotKind> {
         match &param.kind {
             ParamKind::Resource => {
@@ -356,6 +351,11 @@ pub(crate) fn extract_push_constant_slot_kinds(
             }
         }
         kinds
+    }
+
+    let entries = find_all_entries(source);
+    if entries.is_empty() {
+        return Vec::new();
     }
 
     let mut fragment_kinds: Option<Vec<Option<BindlessSlotKind>>> = None;

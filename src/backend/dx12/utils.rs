@@ -123,9 +123,8 @@ pub const fn device_type_from_flags(flags: Dxgi::DXGI_ADAPTER_FLAG) -> crate::ty
 pub const fn depth_format_to_dxgi(format: DepthFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         DepthFormat::Depth16Unorm => Dxgi::Common::DXGI_FORMAT_D16_UNORM,
-        DepthFormat::Depth24Plus => Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
         DepthFormat::Depth24PlusStencil8 => Dxgi::Common::DXGI_FORMAT_D24_UNORM_S8_UINT,
-        DepthFormat::Depth32Float => Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
+        DepthFormat::Depth24Plus | DepthFormat::Depth32Float => Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
         DepthFormat::Depth32FloatStencil8 => Dxgi::Common::DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
     }
 }
