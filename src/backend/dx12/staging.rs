@@ -57,22 +57,18 @@ impl StagingBelt {
     }
 
     /// Call at the beginning of [`super::compute::submit`].
-    pub fn reclaim(&mut self, fence: &ID3D12Fence) -> Result<()> {
+    pub fn reclaim(&mut self, fence: &ID3D12Fence) {
         let completed = unsafe { fence.GetCompletedValue() };
-        let mut i = 0;
-        while i < self.core.in_flight.len() {
-            let token = self.core.in_flight[i].0;
-            if completed >= token {
-                let (_, mut chunks) = self.core.in_flight.remove(i);
-                for ch in &mut chunks {
-                    ch.reset();
-                }
-                self.core.free.extend(chunks);
-            } else {
-                i += 1;
+        for (_, mut chunks) in self
+            .core
+            .in_flight
+            .extract_if(.., |(token, _)| completed >= *token)
+        {
+            for ch in &mut chunks {
+                ch.reset();
             }
+            self.core.free.extend(chunks);
         }
-        Ok(())
     }
 
     /// Copy `data` into belt memory; return Upload resource + source offset for `CopyBufferRegion`.
@@ -84,7 +80,12 @@ impl StagingBelt {
         let (idx, start) = self
             .core
             .write(data, |size| allocate_chunk(logical_device, size))?;
-        Ok((self.core.active[idx].resource.clone(), start))
+        let chunk = self
+            .core
+            .active
+            .get(idx)
+            .context("staging belt active chunk index out of range")?;
+        Ok((chunk.resource.clone(), start))
     }
 
     pub fn finish(&mut self, fence_token: u64) {
@@ -232,14 +233,11 @@ impl TextureStagingPool {
     /// Move entries whose fence has completed back to the free list.
     pub fn reclaim(&mut self, completed_fence_value: u64) {
         let _tz = tracy_zone!("dx12.texture_staging.reclaim");
-        let mut i = 0;
-        while i < self.in_flight.len() {
-            if self.in_flight[i].0 <= completed_fence_value {
-                let (_, entries) = self.in_flight.swap_remove(i);
-                self.free.extend(entries);
-            } else {
-                i += 1;
-            }
+        for (_, entries) in self
+            .in_flight
+            .extract_if(.., |(token, _)| *token <= completed_fence_value)
+        {
+            self.free.extend(entries);
         }
     }
 

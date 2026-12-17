@@ -15,7 +15,6 @@
 use super::cast::saturating_u32;
 use std::ffi::c_void;
 
-use anyhow::Result;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_TILE_MAPPING_FLAGS, D3D12_TILE_RANGE_FLAG_NULL, D3D12_TILE_REGION_SIZE,
     D3D12_TILED_RESOURCE_COORDINATE, ID3D12CommandQueue, ID3D12Heap, ID3D12Resource,
@@ -66,9 +65,9 @@ pub fn unmap_tile_run(
     resource: &ID3D12Resource,
     start_tile: u32,
     num_tiles: u32,
-) -> Result<()> {
+) {
     if num_tiles == 0 {
-        return Ok(());
+        return;
     }
     let coord = D3D12_TILED_RESOURCE_COORDINATE {
         X: start_tile,
@@ -99,7 +98,6 @@ pub fn unmap_tile_run(
             D3D12_TILE_MAPPING_FLAGS::default(),
         );
     }
-    Ok(())
 }
 
 /// Unmap every mapped tile and return heap slots to `pool` (if any).
@@ -111,22 +109,21 @@ pub fn teardown_reserved_mappings(
     resource: &ID3D12Resource,
     tiles: &[Option<(ID3D12Heap, u64)>],
 ) {
-    let mut i = 0usize;
-    while i < tiles.len() {
-        while i < tiles.len() && tiles[i].is_none() {
-            i += 1;
+    let mut start = 0usize;
+    for run in tiles.chunk_by(|a, b| a.is_some() == b.is_some()) {
+        let run_start = start;
+        start += run.len();
+        if !run.first().is_some_and(Option::is_some) {
+            continue;
         }
-        if i >= tiles.len() {
-            break;
-        }
-        let run_start = i;
-        while i < tiles.len() && tiles[i].is_some() {
-            i += 1;
-        }
-        let num_tiles = saturating_u32(i - run_start);
-        let _ = unmap_tile_run(queue, resource, saturating_u32(run_start), num_tiles);
+        unmap_tile_run(
+            queue,
+            resource,
+            saturating_u32(run_start),
+            saturating_u32(run.len()),
+        );
         if let Some(p) = pool.as_mut() {
-            for (heap, off) in tiles[run_start..i].iter().flatten() {
+            for (heap, off) in run.iter().flatten() {
                 p.free_tile(heap, *off);
             }
         }

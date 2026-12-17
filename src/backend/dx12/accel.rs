@@ -169,7 +169,7 @@ fn prebuild_sizes(
             1
         },
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-        Anonymous: Default::default(),
+        Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0::default(),
     };
     if let Some(geom) = geom {
         inputs.Anonymous.pGeometryDescs = geom;

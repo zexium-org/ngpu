@@ -10,7 +10,7 @@ use super::cast::saturating_u32;
 use crate::types::{
     ColorTargetState, DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -47,8 +47,7 @@ pub(super) fn drop_matching_driver_stamp(cache: &mut PsoCache, rejected: &[u8]) 
     let Some(stamp) = rejected.get(..DRIVER_STAMP_PREFIX) else {
         return 0;
     };
-    let matches =
-        |blob: &Vec<u8>| blob.len() >= DRIVER_STAMP_PREFIX && &blob[..DRIVER_STAMP_PREFIX] == stamp;
+    let matches = |blob: &Vec<u8>| blob.starts_with(stamp);
     let graphics = cache
         .graphics_blobs
         .values()
@@ -101,8 +100,7 @@ pub(super) fn retain_live_driver_stamp(cache: &mut PsoCache, live: &[u8]) {
     let Some(stamp) = live.get(..DRIVER_STAMP_PREFIX) else {
         return;
     };
-    let foreign =
-        |blob: &Vec<u8>| blob.len() >= DRIVER_STAMP_PREFIX && &blob[..DRIVER_STAMP_PREFIX] != stamp;
+    let foreign = |blob: &Vec<u8>| blob.len() >= DRIVER_STAMP_PREFIX && !blob.starts_with(stamp);
     let graphics = cache
         .graphics_blobs
         .values()
@@ -309,28 +307,69 @@ pub(super) fn load_maps(path: &Path, identity: PsoCacheIdentity) -> PsoBlobMaps 
     }
 }
 
-fn parse_file(data: &[u8], expected: Option<PsoCacheIdentity>) -> Result<PsoBlobMaps> {
-    if data.len() < 8 + 4 + 8 + 8 {
-        anyhow::bail!("truncated DX12 PSO cache");
+/// Bounds-checked cursor over the cache file bytes.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.0.split_at_checked(len)?;
+        self.0 = tail;
+        Some(head)
     }
-    let mut cursor = 0usize;
-    if data[cursor..cursor + 8] != FILE_MAGIC[..] {
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        self.array().map(u64::from_le_bytes)
+    }
+
+    fn count(&mut self) -> Option<Result<usize>> {
+        self.u64().map(|n| Ok(usize::try_from(n)?))
+    }
+}
+
+fn read_section(
+    reader: &mut Reader<'_>,
+    count: usize,
+    kind: &str,
+) -> Result<HashMap<u64, Vec<u8>>> {
+    let mut map = HashMap::with_capacity(count);
+    for _ in 0..count {
+        let entry = reader
+            .u64()
+            .zip(reader.u32())
+            .with_context(|| format!("truncated DX12 {kind} PSO entries"))?;
+        let (key, blob_len) = (entry.0, usize::try_from(entry.1)?);
+        let blob = reader
+            .take(blob_len)
+            .with_context(|| format!("truncated DX12 {kind} PSO blob"))?;
+        map.insert(key, blob.to_vec());
+    }
+    Ok(map)
+}
+
+fn parse_file(data: &[u8], expected: Option<PsoCacheIdentity>) -> Result<PsoBlobMaps> {
+    const TRUNCATED: &str = "truncated DX12 PSO cache";
+    if data.len() < 8 + 4 + 8 + 8 {
+        anyhow::bail!(TRUNCATED);
+    }
+    let mut reader = Reader(data);
+    if reader.take(FILE_MAGIC.len()).context(TRUNCATED)? != FILE_MAGIC.as_slice() {
         anyhow::bail!("bad DX12 PSO cache magic");
     }
-    cursor += 8;
 
-    let version = u32::from_le_bytes(data[cursor..cursor + 4].try_into()?);
-    cursor += 4;
+    let version = reader.u32().context(TRUNCATED)?;
     if version == FILE_VERSION {
-        if cursor + 8 + 4 + 4 > data.len() {
+        let identity = (reader.u64(), reader.u32(), reader.u32());
+        let (Some(driver_version), Some(vendor_id), Some(device_id)) = identity else {
             anyhow::bail!("truncated DX12 PSO cache identity");
-        }
-        let driver_version = u64::from_le_bytes(data[cursor..cursor + 8].try_into()?);
-        cursor += 8;
-        let vendor_id = u32::from_le_bytes(data[cursor..cursor + 4].try_into()?);
-        cursor += 4;
-        let device_id = u32::from_le_bytes(data[cursor..cursor + 4].try_into()?);
-        cursor += 4;
+        };
         if let Some(expected) = expected {
             let got = PsoCacheIdentity {
                 driver_version,
@@ -350,49 +389,11 @@ fn parse_file(data: &[u8], expected: Option<PsoCacheIdentity>) -> Result<PsoBlob
         anyhow::bail!("unsupported DX12 PSO cache version {version}");
     }
 
-    if cursor + 8 > data.len() {
-        anyhow::bail!("truncated DX12 PSO cache");
-    }
-    let n_graphics = usize::try_from(u64::from_le_bytes(data[cursor..cursor + 8].try_into()?))?;
-    cursor += 8;
+    let n_graphics = reader.count().context(TRUNCATED)??;
+    let graphics = read_section(&mut reader, n_graphics, "graphics")?;
 
-    let mut graphics = HashMap::with_capacity(n_graphics);
-    for _ in 0..n_graphics {
-        if cursor + 8 + 4 > data.len() {
-            anyhow::bail!("truncated DX12 graphics PSO entries");
-        }
-        let key = u64::from_le_bytes(data[cursor..cursor + 8].try_into()?);
-        cursor += 8;
-        let blob_len = usize::try_from(u32::from_le_bytes(data[cursor..cursor + 4].try_into()?))?;
-        cursor += 4;
-        if cursor + blob_len > data.len() {
-            anyhow::bail!("truncated DX12 graphics PSO blob");
-        }
-        graphics.insert(key, data[cursor..cursor + blob_len].to_vec());
-        cursor += blob_len;
-    }
-
-    if cursor + 8 > data.len() {
-        anyhow::bail!("missing compute section");
-    }
-    let n_compute = usize::try_from(u64::from_le_bytes(data[cursor..cursor + 8].try_into()?))?;
-    cursor += 8;
-
-    let mut compute = HashMap::with_capacity(n_compute);
-    for _ in 0..n_compute {
-        if cursor + 8 + 4 > data.len() {
-            anyhow::bail!("truncated DX12 compute PSO entries");
-        }
-        let key = u64::from_le_bytes(data[cursor..cursor + 8].try_into()?);
-        cursor += 8;
-        let blob_len = usize::try_from(u32::from_le_bytes(data[cursor..cursor + 4].try_into()?))?;
-        cursor += 4;
-        if cursor + blob_len > data.len() {
-            anyhow::bail!("truncated DX12 compute PSO blob");
-        }
-        compute.insert(key, data[cursor..cursor + blob_len].to_vec());
-        cursor += blob_len;
-    }
+    let n_compute = reader.count().context("missing compute section")??;
+    let compute = read_section(&mut reader, n_compute, "compute")?;
 
     Ok((graphics, compute))
 }
@@ -413,29 +414,24 @@ pub(super) fn save_maps(
     out.write_all(&identity.vendor_id.to_le_bytes())?;
     out.write_all(&identity.device_id.to_le_bytes())?;
 
-    let n_g = u64::try_from(graphics.len()).unwrap_or(u64::MAX);
-    out.write_all(&n_g.to_le_bytes())?;
-    for (&key, blob) in graphics {
-        out.write_all(&key.to_le_bytes())?;
-        let len = blob
-            .len()
-            .min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
-        out.write_all(&saturating_u32(len).to_le_bytes())?;
-        out.write_all(&blob[..len])?;
-    }
-
-    let n_c = u64::try_from(compute.len()).unwrap_or(u64::MAX);
-    out.write_all(&n_c.to_le_bytes())?;
-    for (&key, blob) in compute {
-        out.write_all(&key.to_le_bytes())?;
-        let len = blob
-            .len()
-            .min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
-        out.write_all(&saturating_u32(len).to_le_bytes())?;
-        out.write_all(&blob[..len])?;
-    }
+    write_section(&mut out, graphics)?;
+    write_section(&mut out, compute)?;
 
     std::fs::write(path, out)
+}
+
+fn write_section(out: &mut Vec<u8>, map: &HashMap<u64, Vec<u8>>) -> std::io::Result<()> {
+    let count = u64::try_from(map.len()).unwrap_or(u64::MAX);
+    out.write_all(&count.to_le_bytes())?;
+    for (&key, blob) in map {
+        out.write_all(&key.to_le_bytes())?;
+        let len = blob
+            .len()
+            .min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+        out.write_all(&saturating_u32(len).to_le_bytes())?;
+        out.write_all(blob.get(..len).unwrap_or(blob))?;
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "windows"))]

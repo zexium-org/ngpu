@@ -917,18 +917,10 @@ impl DescriptorRegistry {
         &mut self,
         context_fences: &HashMap<ContextHandle, ContextFenceEntry>,
     ) {
-        let mut i = 0;
-        while i < self.pending_slot_reclamations.len() {
-            let gpu_ready = device_deletion_requirements_met(
-                &self.pending_slot_reclamations[i].requirements,
-                context_fences,
-            );
-            if gpu_ready {
-                let entry = self.pending_slot_reclamations.swap_remove(i);
-                self.resource_registry.free_deferred_slot(entry.slot);
-            } else {
-                i += 1;
-            }
+        for entry in self.pending_slot_reclamations.extract_if(.., |entry| {
+            device_deletion_requirements_met(&entry.requirements, context_fences)
+        }) {
+            self.resource_registry.free_deferred_slot(entry.slot);
         }
     }
 
@@ -1148,15 +1140,11 @@ impl LogicalDevice {
         context_fences: &HashMap<super::ContextHandle, ContextFenceEntry>,
     ) -> Vec<PendingBufferGpuRelease> {
         let mut pending = self.pending_buffer_gpu_releases.lock_unpoisoned();
-        let mut ready = Vec::new();
-        let mut i = 0;
-        while i < pending.len() {
-            if device_deletion_requirements_met(&pending[i].requirements, context_fences) {
-                ready.push(pending.swap_remove(i));
-            } else {
-                i += 1;
-            }
-        }
+        let ready: Vec<_> = pending
+            .extract_if(.., |release| {
+                device_deletion_requirements_met(&release.requirements, context_fences)
+            })
+            .collect();
         drop(pending);
         ready
     }

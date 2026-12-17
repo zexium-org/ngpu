@@ -1806,10 +1806,9 @@ pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn G
 pub fn create_shared_backend(validation: crate::Validation) -> Result<SharedBackend> {
     #[cfg(all(feature = "dx12", target_os = "windows"))]
     {
-        let wants_dx12 = match std::env::var("NGPU_BACKEND") {
-            Ok(v) => matches!(v.to_lowercase().as_str(), "dx12" | "d3d12" | "directx"),
-            Err(_) => true,
-        };
+        let wants_dx12 = std::env::var("NGPU_BACKEND").map_or(true, |v| {
+            matches!(v.to_lowercase().as_str(), "dx12" | "d3d12" | "directx")
+        });
         if wants_dx12 {
             return dx12::shared_backend(validation).map(SerialBackend::from_shared);
         }

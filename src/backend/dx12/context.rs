@@ -391,7 +391,7 @@ pub(super) fn drain_pending_gpu_profiles_up_to(
         .partition(|(tv, _)| *tv <= completed);
     sc.pending_gpu_profiles = pending;
     for (tv, prof) in ready {
-        if let Err(e) = super::compute::dx12_readback_gpu_profile(&ld.command_queue, tv, prof) {
+        if let Err(e) = super::compute::dx12_readback_gpu_profile(&ld.command_queue, tv, &prof) {
             tracing::warn!("NGPU_GPU_PROFILE: DX12 readback failed: {e}");
         }
     }

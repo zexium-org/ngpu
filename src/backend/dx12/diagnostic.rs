@@ -142,7 +142,8 @@ pub fn log_dred_on_device_removed(device: &windows::Win32::Graphics::Direct3D12:
         let state = unsafe { dred.GetDeviceState() };
         tracing::error!(target: "ngpu::dx12::dred", ?state, "DRED device state");
 
-        let mut fault = Default::default();
+        let mut fault =
+            windows::Win32::Graphics::Direct3D12::D3D12_DRED_PAGE_FAULT_OUTPUT2::default();
         if unsafe { dred.GetPageFaultAllocationOutput2(&raw mut fault) }.is_ok() {
             tracing::error!(
                 target: "ngpu::dx12::dred",
@@ -187,7 +188,7 @@ mod windows_impl {
             return None;
         }
         Some(
-            OsString::from_wide(&buf[..len])
+            OsString::from_wide(buf.get(..len)?)
                 .to_string_lossy()
                 .into_owned(),
         )

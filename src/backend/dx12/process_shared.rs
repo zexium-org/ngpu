@@ -27,15 +27,18 @@ pub struct Dx12ProcessShared {
     pub adapters: Vec<DxgiAdapterInfo>,
 }
 
-static PROCESS: OnceLock<Arc<Dx12ProcessShared>> = OnceLock::new();
+static PROCESS: OnceLock<Result<Arc<Dx12ProcessShared>, String>> = OnceLock::new();
 
 pub fn process_shared() -> Result<Arc<Dx12ProcessShared>> {
-    Ok(Arc::clone(PROCESS.get_or_init(|| {
-        Arc::new(
+    PROCESS
+        .get_or_init(|| {
             init_process_shared()
-                .unwrap_or_else(|e| panic!("Failed to initialize DX12 process resources: {e:#}")),
-        )
-    })))
+                .map(Arc::new)
+                .map_err(|e| format!("{e:#}"))
+        })
+        .as_ref()
+        .map(Arc::clone)
+        .map_err(|e| anyhow::anyhow!("Failed to initialize DX12 process resources: {e}"))
 }
 
 fn init_process_shared() -> Result<Dx12ProcessShared> {

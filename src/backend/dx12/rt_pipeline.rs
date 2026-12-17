@@ -206,11 +206,14 @@ pub(super) fn create(
             .context("map DXR SBT")?;
         let bytes = std::slice::from_raw_parts_mut(mapped.cast::<u8>(), usize::try_from(sbt_size)?);
         bytes.fill(0);
-        bytes[..id_size].copy_from_slice(&rgen_id);
-        let miss_off = usize::try_from(region)?;
-        bytes[miss_off..miss_off + id_size].copy_from_slice(&miss_id);
-        let hit_off = usize::try_from(region * 2)?;
-        bytes[hit_off..hit_off + id_size].copy_from_slice(&hit_id);
+        let region_bytes = usize::try_from(region)?;
+        for (slot, id) in [&rgen_id, &miss_id, &hit_id].into_iter().enumerate() {
+            let offset = slot * region_bytes;
+            bytes
+                .get_mut(offset..offset + id_size)
+                .context("DXR SBT record out of range")?
+                .copy_from_slice(id.as_slice());
+        }
         sbt.Unmap(0, None);
     }
 

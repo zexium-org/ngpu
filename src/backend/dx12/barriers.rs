@@ -66,47 +66,25 @@ pub unsafe fn barrier_groups(
     buffers: &[D3D12_BUFFER_BARRIER],
     textures: &[D3D12_TEXTURE_BARRIER],
 ) {
-    let mut groups: [D3D12_BARRIER_GROUP; 2] = [
-        D3D12_BARRIER_GROUP {
-            Type: D3D12_BARRIER_TYPE_BUFFER,
-            NumBarriers: 0,
-            Anonymous: D3D12_BARRIER_GROUP_0 {
-                pBufferBarriers: std::ptr::null(),
-            },
+    let buffer_group = (!buffers.is_empty()).then(|| D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: saturating_u32(buffers.len()),
+        Anonymous: D3D12_BARRIER_GROUP_0 {
+            pBufferBarriers: buffers.as_ptr(),
         },
-        D3D12_BARRIER_GROUP {
-            Type: D3D12_BARRIER_TYPE_TEXTURE,
-            NumBarriers: 0,
-            Anonymous: D3D12_BARRIER_GROUP_0 {
-                pTextureBarriers: std::ptr::null(),
-            },
+    });
+    let texture_group = (!textures.is_empty()).then(|| D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_TEXTURE,
+        NumBarriers: saturating_u32(textures.len()),
+        Anonymous: D3D12_BARRIER_GROUP_0 {
+            pTextureBarriers: textures.as_ptr(),
         },
-    ];
-    let mut count = 0usize;
-    if !buffers.is_empty() {
-        groups[count] = D3D12_BARRIER_GROUP {
-            Type: D3D12_BARRIER_TYPE_BUFFER,
-            NumBarriers: saturating_u32(buffers.len()),
-            Anonymous: D3D12_BARRIER_GROUP_0 {
-                pBufferBarriers: buffers.as_ptr(),
-            },
-        };
-        count += 1;
+    });
+    match (buffer_group, texture_group) {
+        (Some(buffer), Some(texture)) => unsafe { cmd.Barrier(&[buffer, texture]) },
+        (Some(group), None) | (None, Some(group)) => unsafe { cmd.Barrier(&[group]) },
+        (None, None) => {}
     }
-    if !textures.is_empty() {
-        groups[count] = D3D12_BARRIER_GROUP {
-            Type: D3D12_BARRIER_TYPE_TEXTURE,
-            NumBarriers: saturating_u32(textures.len()),
-            Anonymous: D3D12_BARRIER_GROUP_0 {
-                pTextureBarriers: textures.as_ptr(),
-            },
-        };
-        count += 1;
-    }
-    if count == 0 {
-        return;
-    }
-    unsafe { cmd.Barrier(&groups[..count]) };
 }
 
 /// Record one or more texture barriers.

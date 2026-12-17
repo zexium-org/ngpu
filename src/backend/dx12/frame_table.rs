@@ -169,13 +169,13 @@ pub fn bind_to_bindless_heap(
     let device_table = buffers
         .get(&ft.device_table)
         .context("frame table device table")?;
-    write_uav_at_slot(ld, ft.selector_slot, &selector.resource, 1)?;
+    write_uav_at_slot(ld, ft.selector_slot, &selector.resource, 1);
     write_uav_at_slot(
         ld,
         ft.table_slot,
         &device_table.resource,
         saturating_u32(FRAME_TABLE_TABLE_U32S),
-    )?;
+    );
     Ok(())
 }
 
@@ -184,7 +184,7 @@ fn write_uav_at_slot(
     bindless_slot: u32,
     resource: &ID3D12Resource,
     num_u32s: u32,
-) -> Result<()> {
+) {
     let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: DXGI_FORMAT_UNKNOWN,
         ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
@@ -207,7 +207,6 @@ fn write_uav_at_slot(
         ld.device
             .CreateUnorderedAccessView(resource, None, Some(&raw const uav_desc), cpu_handle);
     }
-    Ok(())
 }
 
 /// Destroy per-context frame-table resources: staging memory, the selector and
@@ -395,9 +394,9 @@ fn legacy_state_to_barrier(
         )
     } else if state == D3D12_RESOURCE_STATE_COPY_DEST {
         (D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST)
-    } else if state == D3D12_RESOURCE_STATE_COPY_SOURCE {
-        (D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_SOURCE)
-    } else if state == D3D12_RESOURCE_STATE_GENERIC_READ {
+    } else if state == D3D12_RESOURCE_STATE_COPY_SOURCE
+        || state == D3D12_RESOURCE_STATE_GENERIC_READ
+    {
         (D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_SOURCE)
     } else {
         (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON)
@@ -493,14 +492,11 @@ fn reserve_row_with_backpressure(
                 super::utils::wait_for_fence(fence, prev)?;
             }
         }
-        match ft.last_token_for_row[row as usize].compare_exchange(
-            prev,
-            ROW_IN_USE,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return Ok(()),
-            Err(_) => continue,
+        if ft.last_token_for_row[row as usize]
+            .compare_exchange(prev, ROW_IN_USE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return Ok(());
         }
     }
 }

@@ -27,12 +27,11 @@ pub(super) fn record(
 }
 
 fn record_with_tables(
-    cmd: &ID3D12GraphicsCommandList7,
+    cmd7: &ID3D12GraphicsCommandList7,
     commands: &[RenderCommand],
     device_handle: DeviceHandle,
     record: &Dx12RecordState<'_>,
 ) -> anyhow::Result<()> {
-    let cmd7 = cmd;
     let cmd: &ID3D12GraphicsCommandList = cmd7;
     let mut current_vertex_stride = 24u32;
     let mut current_pipeline_handle: Option<super::PipelineHandle> = None;

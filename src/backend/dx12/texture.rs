@@ -1206,7 +1206,7 @@ pub(super) fn record_copy_texture_to_readback(
             0,
             &raw const src_location,
             None,
-        )
+        );
     };
 
     let (post_access, post_layout) = post_copy_texture_state(is_storage, on_direct_queue);

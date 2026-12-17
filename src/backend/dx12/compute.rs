@@ -398,7 +398,7 @@ fn dx12_decode_duration_ns(start: u64, end: u64, freq: u64) -> u64 {
 pub(super) fn dx12_readback_gpu_profile(
     command_queue: &ID3D12CommandQueue,
     fence_value: u64,
-    profile: Dx12GpuProfileResources,
+    profile: &Dx12GpuProfileResources,
 ) -> Result<()> {
     use crate::gpu_profiler::{self, DispatchGpuNs};
 
@@ -421,7 +421,11 @@ pub(super) fn dx12_readback_gpu_profile(
         profile.readback.Unmap(0, None);
     }
 
-    let cb_ns = dx12_decode_duration_ns(vals[0], vals[1], freq);
+    let mut durations = vals.chunks_exact(2).map(|pair| match *pair {
+        [begin, end] => dx12_decode_duration_ns(begin, end, freq),
+        _ => 0,
+    });
+    let cb_ns = durations.next().unwrap_or(0);
     gpu_profiler::log_cb_timing(
         "dx12",
         fence_value,
@@ -431,9 +435,7 @@ pub(super) fn dx12_readback_gpu_profile(
     let n = profile.dispatch_labels.len();
     if n > 0 {
         let mut dispatches = Vec::with_capacity(n);
-        for (i, slot_label) in profile.dispatch_labels.iter().enumerate() {
-            let si = 2 + 2 * i;
-            let ns = dx12_decode_duration_ns(vals[si], vals[si + 1], freq);
+        for (slot_label, ns) in profile.dispatch_labels.iter().zip(durations) {
             let label = slot_label
                 .clone()
                 .unwrap_or_else(|| std::sync::Arc::from("dispatch"));
@@ -863,7 +865,6 @@ pub(super) fn pre_reset_retired_compute_slots(
 fn acquire_allocator_slot(
     scope: &Dx12SubmitScope<'_>,
 ) -> Result<(ID3D12GraphicsCommandList, usize)> {
-    let _device_handle = scope.device_handle;
     let logical_device = scope.ld();
 
     let completed = {
@@ -2403,7 +2404,7 @@ pub(super) fn submit_with_scope(
         let _tz_reclaim = tracy_zone!("dx12.submit.staging_reclaim");
         let completed = device_retired_for_scope(scope);
         let mut sc = scope.sc.lock_unpoisoned();
-        sc.staging_belt.reclaim(ctx_fence)?;
+        sc.staging_belt.reclaim(ctx_fence);
         sc.texture_staging_pool.reclaim(completed);
     }
 
@@ -2700,7 +2701,7 @@ pub(super) fn submit_graph_with_scope(
     if has_upload {
         let completed = device_retired_for_scope(scope);
         let mut sc = scope.sc.lock_unpoisoned();
-        sc.staging_belt.reclaim(ctx_fence)?;
+        sc.staging_belt.reclaim(ctx_fence);
         sc.texture_staging_pool.reclaim(completed);
     }
 
