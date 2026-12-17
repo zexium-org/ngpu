@@ -784,7 +784,7 @@ pub fn prepare_render_commands(
                             })
                     })
                     .collect::<Result<_>>()?;
-                let frame_table_base = staging.alloc_dispatch(indices.lensaturating_u32());
+                let frame_table_base = staging.alloc_dispatch(saturating_u32(indices.len()));
                 staging.write_dispatch_indices(frame_table_base, &indices);
                 Ok(RenderCommand::BindResourcesRaw {
                     indices: Vec::new(),

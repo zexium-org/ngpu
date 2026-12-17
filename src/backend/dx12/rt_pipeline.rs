@@ -171,7 +171,7 @@ pub(super) fn create(
 
     let desc = D3D12_STATE_OBJECT_DESC {
         Type: D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
-        NumSubobjects: subobjects.lensaturating_u32(),
+        NumSubobjects: saturating_u32(subobjects.len()),
         pSubobjects: subobjects.as_ptr(),
     };
 

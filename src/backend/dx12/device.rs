@@ -50,7 +50,7 @@ fn device_with_enhanced_barriers(device: &ID3D12Device) -> Result<ID3D12Device10
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS12,
                 (&raw mut options12).cast(),
-                std::mem::size_of_valsaturating_u32(&options12),
+                saturating_u32(std::mem::size_of_val(&options12)),
             )
             .context("CheckFeatureSupport(D3D12_OPTIONS12) failed")?;
     }
@@ -115,7 +115,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS,
                 (&raw mut d3d12_options).cast(),
-                std::mem::size_of_valsaturating_u32(&d3d12_options),
+                saturating_u32(std::mem::size_of_val(&d3d12_options)),
             )
             .is_ok()
         {
@@ -129,7 +129,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS5,
                 (&raw mut options5).cast(),
-                std::mem::size_of_valsaturating_u32(&options5),
+                saturating_u32(std::mem::size_of_val(&options5)),
             )
             .is_ok()
         {
@@ -145,7 +145,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS7,
                 (&raw mut options7).cast(),
-                std::mem::size_of_valsaturating_u32(&options7),
+                saturating_u32(std::mem::size_of_val(&options7)),
             )
             .is_ok()
         {
@@ -161,7 +161,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS1,
                 (&raw mut options1).cast(),
-                std::mem::size_of_valsaturating_u32(&options1),
+                saturating_u32(std::mem::size_of_val(&options1)),
             )
             .is_ok()
             && options1.WaveOps.as_bool()
@@ -192,7 +192,7 @@ fn query_sample_support(device: &ID3D12Device) -> crate::types::SampleSupport {
                     device.CheckFeatureSupport(
                         D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
                         std::ptr::from_mut(&mut levels).cast(),
-                        size_of_valsaturating_u32(&levels),
+                        saturating_u32(size_of_val(&levels)),
                     )
                 };
                 queried.is_ok() && levels.NumQualityLevels > 0
@@ -271,7 +271,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
                     .CheckFeatureSupport(
                         D3D12_FEATURE_D3D12_OPTIONS,
                         (&raw mut d3d12_options).cast(),
-                        std::mem::size_of_valsaturating_u32(&d3d12_options),
+                        saturating_u32(std::mem::size_of_val(&d3d12_options)),
                     )
                     .is_ok()
                 {
@@ -455,7 +455,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         let stride = saturating_u32(TOTAL_PUSH_BYTES + 3 * 4);
         let cmd_sig_desc = D3D12_COMMAND_SIGNATURE_DESC {
             ByteStride: stride,
-            NumArgumentDescs: arg_descs.lensaturating_u32(),
+            NumArgumentDescs: saturating_u32(arg_descs.len()),
             pArgumentDescs: arg_descs.as_ptr(),
             NodeMask: 0,
         };

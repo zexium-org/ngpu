@@ -146,7 +146,7 @@ pub(super) fn create(
         },
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: input_elements.as_ptr(),
-            NumElements: input_elements.lensaturating_u32(),
+            NumElements: saturating_u32(input_elements.len()),
         },
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
         NumRenderTargets: rtv_count,
@@ -385,7 +385,7 @@ pub(super) fn create_with_depth(
         DSVFormat: dsv_format,
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: input_elements.as_ptr(),
-            NumElements: input_elements.lensaturating_u32(),
+            NumElements: saturating_u32(input_elements.len()),
         },
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
         NumRenderTargets: rtv_count,

@@ -47,7 +47,7 @@ pub unsafe fn barrier_buffers(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
     }
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_BUFFER,
-        NumBarriers: barriers.lensaturating_u32(),
+        NumBarriers: saturating_u32(barriers.len()),
         Anonymous: D3D12_BARRIER_GROUP_0 {
             pBufferBarriers: barriers.as_ptr(),
         },
@@ -86,7 +86,7 @@ pub unsafe fn barrier_groups(
     if !buffers.is_empty() {
         groups[count] = D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_BUFFER,
-            NumBarriers: buffers.lensaturating_u32(),
+            NumBarriers: saturating_u32(buffers.len()),
             Anonymous: D3D12_BARRIER_GROUP_0 {
                 pBufferBarriers: buffers.as_ptr(),
             },
@@ -96,7 +96,7 @@ pub unsafe fn barrier_groups(
     if !textures.is_empty() {
         groups[count] = D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_TEXTURE,
-            NumBarriers: textures.lensaturating_u32(),
+            NumBarriers: saturating_u32(textures.len()),
             Anonymous: D3D12_BARRIER_GROUP_0 {
                 pTextureBarriers: textures.as_ptr(),
             },
@@ -122,7 +122,7 @@ pub unsafe fn barrier_textures(
     }
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_TEXTURE,
-        NumBarriers: barriers.lensaturating_u32(),
+        NumBarriers: saturating_u32(barriers.len()),
         Anonymous: D3D12_BARRIER_GROUP_0 {
             pTextureBarriers: barriers.as_ptr(),
         },
@@ -140,7 +140,7 @@ pub unsafe fn barrier_globals(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
     }
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_GLOBAL,
-        NumBarriers: barriers.lensaturating_u32(),
+        NumBarriers: saturating_u32(barriers.len()),
         Anonymous: D3D12_BARRIER_GROUP_0 {
             pGlobalBarriers: barriers.as_ptr(),
         },

@@ -90,7 +90,7 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
                 f5.CheckFeatureSupport(
                     DXGI_FEATURE_PRESENT_ALLOW_TEARING,
                     (&raw mut allow).cast(),
-                    std::mem::size_of::<i32>().saturating_u32(),
+                    saturating_u32(std::mem::size_of::<i32>()),
                 )
             };
             hr.ok().map(|()| allow != 0)

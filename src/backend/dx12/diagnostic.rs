@@ -1,6 +1,5 @@
 //! One-off diagnostics for the DX12 WARP path (e.g. which `d3d10warp.dll` loaded).
 
-use super::cast::saturating_u32;
 use std::sync::Once;
 
 static WARP_LOG_ONCE: Once = Once::new();
@@ -166,6 +165,7 @@ pub(crate) fn log_dred_on_device_removed(_device: &()) {}
 
 #[cfg(windows)]
 mod windows_impl {
+    use super::super::cast::saturating_u32;
     use std::ffi::{OsString, c_void};
     use std::os::windows::ffi::OsStringExt;
 
@@ -181,7 +181,7 @@ mod windows_impl {
             return None;
         }
         let mut buf = vec![0u16; 1024];
-        let len = unsafe { GetModuleFileNameW(handle, buf.as_mut_ptr(), buf.lensaturating_u32()) }
+        let len = unsafe { GetModuleFileNameW(handle, buf.as_mut_ptr(), saturating_u32(buf.len())) }
             as usize;
         if len == 0 || len >= buf.len() {
             return None;

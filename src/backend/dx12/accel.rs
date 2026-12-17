@@ -515,7 +515,7 @@ pub(super) fn record_build_list(
             let dest_as = accels.entries.get(dest).context("invalid TLAS")?;
             anyhow::ensure!(dest_as.is_tlas, "build_tlas destination is a BLAS");
             anyhow::ensure!(
-                instances.lensaturating_u32() <= dest_as.max_primitives,
+                saturating_u32(instances.len()) <= dest_as.max_primitives,
                 "build_tlas instance count {} exceeds create-time max {}",
                 instances.len(),
                 dest_as.max_primitives
@@ -606,7 +606,7 @@ pub(super) fn record_build_list(
                 Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
                     Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
                     Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
-                    NumDescs: instances.lensaturating_u32(),
+                    NumDescs: saturating_u32(instances.len()),
                     DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
                     Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
                         InstanceDescs: inst_va,
