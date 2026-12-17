@@ -12,6 +12,7 @@
 //! and executed on that queue while source tiles are still mapped; teardown of the old reserved
 //! resource is deferred until the fence passes.
 
+use super::cast::saturating_u32;
 use std::ffi::c_void;
 
 use anyhow::Result;
@@ -122,8 +123,8 @@ pub fn teardown_reserved_mappings(
         while i < tiles.len() && tiles[i].is_some() {
             i += 1;
         }
-        let num_tiles = (i - run_start) as u32;
-        let _ = unmap_tile_run(queue, resource, run_start as u32, num_tiles);
+        let num_tiles = saturating_u32(i - run_start);
+        let _ = unmap_tile_run(queue, resource, saturating_u32(run_start), num_tiles);
         if let Some(p) = pool.as_mut() {
             for (heap, off) in tiles[run_start..i].iter().flatten() {
                 p.free_tile(heap, *off);

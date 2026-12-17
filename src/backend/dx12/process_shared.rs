@@ -5,6 +5,7 @@
 //! creation with `DXGI_CREATE_FACTORY_DEBUG` must not run concurrently — parallel
 //! `Instance::new` calls would otherwise hit `DXGI_ERROR_INVALID_CALL`.
 
+use super::cast::saturating_u32;
 use super::device;
 use super::types::DxgiAdapterInfo;
 use super::{WARP_ADAPTER_ID, env_allow_warp, env_enable_dred, is_debug_mode};
@@ -89,7 +90,7 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
                 f5.CheckFeatureSupport(
                     DXGI_FEATURE_PRESENT_ALLOW_TEARING,
                     (&raw mut allow).cast(),
-                    std::mem::size_of::<i32>() as u32,
+                    std::mem::size_of::<i32>().saturating_u32(),
                 )
             };
             hr.ok().map(|()| allow != 0)
@@ -109,7 +110,7 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
                     continue;
                 };
 
-                let flags = DXGI_ADAPTER_FLAG(desc.Flags as i32);
+                let flags = DXGI_ADAPTER_FLAG(desc.Flags.cast_signed());
                 if !flags.contains(DXGI_ADAPTER_FLAG_SOFTWARE) {
                     let name = String::from_utf16_lossy(&desc.Description)
                         .trim_end_matches('\0')

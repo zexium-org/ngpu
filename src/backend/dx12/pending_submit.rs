@@ -26,15 +26,17 @@ pub(super) fn resolve_queue_waits(
     };
     let mut waits = Vec::with_capacity(s.waits.len());
     for epoch in &s.waits {
-        let fences = context_fences.read_unpoisoned();
-        let (_, producer_fence, _) = fences.get(&epoch.context).with_context(|| {
-            format!(
-                "cross-submit wait: unknown producer context {:?}",
-                epoch.context
-            )
-        })?;
-        drop(fences);
-        waits.push((producer_fence.clone(), epoch.value));
+        let producer_fence = context_fences
+            .read_unpoisoned()
+            .get(&epoch.context)
+            .map(|(_, fence, _)| fence.clone())
+            .with_context(|| {
+                format!(
+                    "cross-submit wait: unknown producer context {:?}",
+                    epoch.context
+                )
+            })?;
+        waits.push((producer_fence, epoch.value));
     }
     Ok(waits)
 }
@@ -83,12 +85,11 @@ fn apply_deferred_host_writes(
             .entries
             .get(&w.buffer)
             .with_context(|| format!("deferred host write: invalid buffer handle {}", w.buffer))?;
-        drop(buffers_read);
         if let Some(base) = buffer.cpu_writable_upload_mapped {
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     w.data.as_ptr(),
-                    (base as *mut u8).add(w.offset as usize),
+                    (base as *mut u8).add(usize::try_from(w.offset)?),
                     w.data.len(),
                 );
             }
@@ -98,6 +99,7 @@ fn apply_deferred_host_writes(
                 w.buffer
             );
         }
+        drop(buffers_read);
     }
     Ok(())
 }

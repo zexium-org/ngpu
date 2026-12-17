@@ -1,5 +1,6 @@
 //! DXR state objects, shader-binding tables, and `DispatchRays`.
 
+use super::cast::saturating_u32;
 use super::shader;
 use super::types::{Dx12State, RayTracingPipelineState};
 use super::{DeviceHandle, RayTracingPipelineHandle, ShaderHandle};
@@ -170,7 +171,7 @@ pub(super) fn create(
 
     let desc = D3D12_STATE_OBJECT_DESC {
         Type: D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
-        NumSubobjects: subobjects.len() as u32,
+        NumSubobjects: subobjects.lensaturating_u32(),
         pSubobjects: subobjects.as_ptr(),
     };
 
@@ -203,12 +204,12 @@ pub(super) fn create(
         let no_read = D3D12_RANGE { Begin: 0, End: 0 };
         sbt.Map(0, Some(&raw const no_read), Some(&raw mut mapped))
             .context("map DXR SBT")?;
-        let bytes = std::slice::from_raw_parts_mut(mapped.cast::<u8>(), sbt_size as usize);
+        let bytes = std::slice::from_raw_parts_mut(mapped.cast::<u8>(), usize::try_from(sbt_size)?);
         bytes.fill(0);
         bytes[..id_size].copy_from_slice(&rgen_id);
-        let miss_off = region as usize;
+        let miss_off = usize::try_from(region)?;
         bytes[miss_off..miss_off + id_size].copy_from_slice(&miss_id);
-        let hit_off = (region * 2) as usize;
+        let hit_off = usize::try_from(region * 2)?;
         bytes[hit_off..hit_off + id_size].copy_from_slice(&hit_id);
         sbt.Unmap(0, None);
     }

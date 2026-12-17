@@ -30,7 +30,7 @@ pub(super) fn create(
         AddressV: utils::address_mode_to_d3d12(desc.address_mode_v),
         AddressW: utils::address_mode_to_d3d12(desc.address_mode_w),
         MipLODBias: 0.0,
-        MaxAnisotropy: desc.max_anisotropy as u32,
+        MaxAnisotropy: anisotropy_level(desc.max_anisotropy),
         ComparisonFunc: desc
             .compare
             .map_or(D3D12_COMPARISON_FUNC_ALWAYS, utils::compare_to_d3d12),
@@ -91,4 +91,12 @@ pub(super) fn bindless_index(state: &Dx12State, sampler_handle: SamplerHandle) -
         .entries
         .get(&sampler_handle)
         .and_then(|s| s.bindless_offset)
+}
+
+/// Maps a requested anisotropy ratio to the D3D12 level `1..=16`, rounding down.
+fn anisotropy_level(ratio: f32) -> u32 {
+    (1..=16u8)
+        .rev()
+        .find(|level| f32::from(*level) <= ratio)
+        .map_or(1, u32::from)
 }

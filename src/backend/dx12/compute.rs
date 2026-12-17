@@ -2,6 +2,7 @@
 
 use super::super::shared;
 use super::barriers;
+use super::cast::saturating_u32;
 use super::pso_cache;
 use super::shader;
 use super::submit_session::{Dx12SubmitScope, record_state_from_backend};
@@ -166,11 +167,11 @@ const fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIE
         Stage::Compute if on_direct_queue => D3D12_BARRIER_SYNC(
             D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_RAYTRACING.0,
         ),
-        Stage::Compute | Stage::Render => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-        Stage::Transfer => D3D12_BARRIER_SYNC_COPY,
         Stage::Render if on_direct_queue => D3D12_BARRIER_SYNC(
             D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0,
         ),
+        Stage::Compute | Stage::Render => D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+        Stage::Transfer => D3D12_BARRIER_SYNC_COPY,
     }
 }
 
@@ -330,7 +331,7 @@ fn dx12_try_create_gpu_profile(
         return Ok(None);
     }
     debug_assert_eq!(dispatch_labels.len(), dispatch_count);
-    let query_count = 2u32.saturating_add((dispatch_count as u32).saturating_mul(2));
+    let query_count = 2u32.saturating_add(saturating_u32(dispatch_count).saturating_mul(2));
 
     let heap_desc = D3D12_QUERY_HEAP_DESC {
         Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
@@ -391,7 +392,7 @@ fn dx12_decode_duration_ns(start: u64, end: u64, freq: u64) -> u64 {
         return 0;
     }
     let delta = end.wrapping_sub(start);
-    ((delta as f64 / freq as f64) * 1e9) as u64
+    u64::try_from(u128::from(delta) * 1_000_000_000 / u128::from(freq)).unwrap_or(u64::MAX)
 }
 
 pub(super) fn dx12_readback_gpu_profile(
@@ -421,7 +422,11 @@ pub(super) fn dx12_readback_gpu_profile(
     }
 
     let cb_ns = dx12_decode_duration_ns(vals[0], vals[1], freq);
-    gpu_profiler::log_cb_timing("dx12", fence_value, cb_ns as f64 / 1_000_000.0);
+    gpu_profiler::log_cb_timing(
+        "dx12",
+        fence_value,
+        std::time::Duration::from_nanos(cb_ns).as_secs_f64() * 1_000.0,
+    );
 
     let n = profile.dispatch_labels.len();
     if n > 0 {
@@ -462,7 +467,7 @@ fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
                 continue;
             }
         }
-        let mut buf = vec![0u8; len];
+        let mut buf = vec![0u64; len.div_ceil(std::mem::size_of::<u64>())];
         let msg_ptr = buf.as_mut_ptr().cast::<D3D12_MESSAGE>();
         unsafe {
             if info_queue
@@ -590,18 +595,7 @@ pub(super) fn create(
     };
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
 
-    {
-        let mut cache = pso_cache_arc.write_unpoisoned();
-        match cache.compute_blobs.get(&key) {
-            Some(prev) if *prev == new_blob => {}
-            _ => {
-                cache.compute_blobs.insert(key, new_blob.clone());
-                cache.dirty = true;
-                drop(cache);
-            }
-        }
-        pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
-    }
+    pso_cache::record_compute_blob(&mut pso_cache_arc.write_unpoisoned(), key, &new_blob);
 
     let handle = state
         .resources
@@ -1143,7 +1137,7 @@ fn record_gpu_command(
             unsafe {
                 cl.SetComputeRoot32BitConstants(
                     0,
-                    (types::TOTAL_PUSH_BYTES / 4) as u32,
+                    saturating_u32(types::TOTAL_PUSH_BYTES / 4),
                     (&raw const layout).cast::<std::ffi::c_void>(),
                     0,
                 );
@@ -1182,7 +1176,6 @@ fn record_gpu_command(
                 .entries
                 .get(buffer)
                 .context("DispatchIndirect: invalid buffer handle")?;
-            drop(buffers_read);
             let signature = logical_device
                 .compute_dispatch_indirect_signature
                 .as_ref()
@@ -1220,6 +1213,7 @@ fn record_gpu_command(
             )];
             unsafe { barriers::barrier_buffers(cl7, &to_uav) };
             unsafe { barriers::drop_buffer_barriers(&mut to_uav) };
+            drop(buffers_read);
         }
         GpuCommand::DispatchBatch {
             label: _,
@@ -1331,7 +1325,7 @@ fn record_gpu_command(
                     unsafe {
                         cl.SetComputeRoot32BitConstants(
                             0,
-                            (push_size / 4) as u32,
+                            saturating_u32(push_size / 4),
                             layout_bytes.as_ptr().cast(),
                             0,
                         );
@@ -1421,7 +1415,6 @@ fn record_gpu_command(
                 .entries
                 .get(buffer)
                 .context("ClearBuffer: invalid buffer handle")?;
-            drop(buffers_read);
             let clear_size = if *size == 0 {
                 buf_state.size.saturating_sub(*offset)
             } else {
@@ -1472,18 +1465,19 @@ fn record_gpu_command(
                     .context("ClearBuffer: failed to map buffer")?;
                     unsafe {
                         std::ptr::write_bytes(
-                            mapped.cast::<u8>().add(*offset as usize),
+                            mapped.cast::<u8>().add(usize::try_from(*offset)?),
                             0,
-                            clear_size as usize,
+                            usize::try_from(clear_size)?,
                         );
                     }
                     let written = D3D12_RANGE {
-                        Begin: *offset as usize,
-                        End: (*offset + clear_size) as usize,
+                        Begin: usize::try_from(*offset)?,
+                        End: usize::try_from(*offset + clear_size)?,
                     };
                     unsafe { buf_state.resource.Unmap(0, Some(&raw const written)) };
                 }
             }
+            drop(buffers_read);
         }
         GpuCommand::WriteBuffer {
             buffer: buf_handle,
@@ -1497,8 +1491,9 @@ fn record_gpu_command(
                     .entries
                     .get(buf_handle)
                     .context("WriteBuffer: invalid buffer handle")?;
+                let owned = (buf_state.is_storage, buf_state.resource.clone());
                 drop(buffers_read);
-                (buf_state.is_storage, buf_state.resource.clone())
+                owned
             };
             if is_storage {
                 let belt_entry = ctx
@@ -1535,13 +1530,13 @@ fn record_gpu_command(
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data.as_ptr(),
-                        mapped.cast::<u8>().add(*offset as usize),
+                        mapped.cast::<u8>().add(usize::try_from(*offset)?),
                         data.len(),
                     );
                 }
                 let written_range = D3D12_RANGE {
-                    Begin: *offset as usize,
-                    End: (*offset as usize) + data.len(),
+                    Begin: usize::try_from(*offset)?,
+                    End: usize::try_from(*offset)? + data.len(),
                 };
                 unsafe { resource.Unmap(0, Some(&raw const written_range)) };
             }
@@ -1571,8 +1566,9 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyTexture: src texture not found")?;
+                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
                 drop(textures_read);
-                (ts.resource.clone(), ts.last_layout, ts.is_storage)
+                owned
             };
             let (dst_res, dst_layout, dst_is_storage) = {
                 let textures_read = scope.textures().read_unpoisoned();
@@ -1580,8 +1576,9 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyTexture: dst texture not found")?;
+                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
                 drop(textures_read);
-                (ts.resource.clone(), ts.last_layout, ts.is_storage)
+                owned
             };
 
             let (src_sync_before, src_access_before, src_layout_before) =
@@ -1682,13 +1679,14 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyTextureRegion: src texture not found")?;
-                drop(textures_read);
                 anyhow::ensure!(
                     src_region.mip_level < ts.mip_levels,
                     "CopyTextureRegion: src mip_level {} out of range",
                     src_region.mip_level
                 );
-                (ts.resource.clone(), ts.last_layout, ts.is_storage)
+                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
+                drop(textures_read);
+                owned
             };
             let (dst_res, dst_layout, dst_is_storage) = {
                 let textures_read = scope.textures().read_unpoisoned();
@@ -1696,13 +1694,14 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyTextureRegion: dst texture not found")?;
-                drop(textures_read);
                 anyhow::ensure!(
                     dst_region.mip_level < ts.mip_levels,
                     "CopyTextureRegion: dst mip_level {} out of range",
                     dst_region.mip_level
                 );
-                (ts.resource.clone(), ts.last_layout, ts.is_storage)
+                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
+                drop(textures_read);
+                owned
             };
 
             let (src_sync_before, src_access_before, src_layout_before) =
@@ -1839,7 +1838,6 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyBuffer: invalid dst")?;
-                drop(buffers_read);
                 if src_offset.saturating_add(*size) > src_buf.size
                     || dst_offset.saturating_add(*size) > dst_buf.size
                 {
@@ -1856,13 +1854,15 @@ fn record_gpu_command(
                 } else {
                     src_buf.resource.clone()
                 };
-                (
+                let owned = (
                     src_resource,
                     dst_buf.resource.clone(),
                     *src_offset,
                     *dst_offset,
                     src_is_upload,
-                )
+                );
+                drop(buffers_read);
+                owned
             };
             let src_access_before = if src_is_upload {
                 D3D12_BARRIER_ACCESS_COPY_SOURCE
@@ -1894,7 +1894,6 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyToCpuReadableTwin: invalid src")?;
-                drop(buffers_read);
                 if src_offset.saturating_add(*size) > src_buf.size {
                     anyhow::bail!("CopyToCpuReadableTwin: size exceeds buffer bounds");
                 }
@@ -1902,7 +1901,9 @@ fn record_gpu_command(
                     .coherent_readback
                     .clone()
                     .context("CopyToCpuReadableTwin: buffer has no CPU_READABLE twin")?;
-                (src_buf.resource.clone(), dst, *src_offset)
+                let owned = (src_buf.resource.clone(), dst, *src_offset);
+                drop(buffers_read);
+                owned
             };
             let mut b_to_copy = [barriers::buffer_barrier_full(
                 &src_resource,
@@ -1938,10 +1939,12 @@ fn record_gpu_command(
                     .entries
                     .get(src)
                     .context("CopyRenderTarget: src render target not found")?;
-                drop(render_targets_read);
-                *rt.colors
+                let owned = *rt
+                    .colors
                     .first()
-                    .context("CopyRenderTarget: render target has no color attachment")?
+                    .context("CopyRenderTarget: render target has no color attachment")?;
+                drop(render_targets_read);
+                owned
             };
             let (src_res, src_layout) = {
                 let textures_read = scope.textures().read_unpoisoned();
@@ -1949,8 +1952,9 @@ fn record_gpu_command(
                     .entries
                     .get(&src_texture)
                     .context("CopyRenderTarget: src color texture not found")?;
+                let owned = (ts.resource.clone(), ts.last_layout);
                 drop(textures_read);
-                (ts.resource.clone(), ts.last_layout)
+                owned
             };
             let (src_sync_before, src_access_before, src_layout_before) =
                 texture_barrier_state_for_layout(src_layout, ctx.on_direct_queue);
@@ -1960,8 +1964,9 @@ fn record_gpu_command(
                     .entries
                     .get(dst)
                     .context("CopyRenderTarget: dst texture not found")?;
+                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
                 drop(textures_read);
-                (ts.resource.clone(), ts.last_layout, ts.is_storage)
+                owned
             };
 
             let (dst_sync_before, dst_access_before, dst_layout_before) =
@@ -2431,8 +2436,9 @@ pub(super) fn submit_with_scope(
                             .entries
                             .get(buf_handle)
                             .context("WriteBuffer pre-pass: invalid handle")?;
+                        let owned = (buf.is_storage, buf.device_handle);
                         drop(buffers_read);
-                        (buf.is_storage, buf.device_handle)
+                        owned
                     };
                     if is_storage {
                         let ld = scope
@@ -2728,8 +2734,9 @@ pub(super) fn submit_graph_with_scope(
                                 .entries
                                 .get(buf_handle)
                                 .context("WriteBuffer pre-pass: invalid handle")?;
+                            let owned = (buf.is_storage, buf.device_handle);
                             drop(buffers_read);
-                            (buf.is_storage, buf.device_handle)
+                            owned
                         };
                         if is_storage {
                             let ld = scope

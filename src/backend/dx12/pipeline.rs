@@ -1,5 +1,6 @@
 //! Pipeline creation and management.
 
+use super::cast::saturating_u32;
 use super::types::PipelineState;
 use super::{DeviceHandle, Dx12State, PipelineHandle, pso_cache, shader, utils};
 use crate::sync::RwLockExt;
@@ -145,7 +146,7 @@ pub(super) fn create(
         },
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: input_elements.as_ptr(),
-            NumElements: input_elements.len() as u32,
+            NumElements: input_elements.lensaturating_u32(),
         },
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
         NumRenderTargets: rtv_count,
@@ -198,18 +199,7 @@ pub(super) fn create(
     };
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
 
-    {
-        let mut cache = pso_cache_arc.write_unpoisoned();
-        match cache.graphics_blobs.get(&key) {
-            Some(prev) if *prev == new_blob => {}
-            _ => {
-                cache.graphics_blobs.insert(key, new_blob.clone());
-                cache.dirty = true;
-                drop(cache);
-            }
-        }
-        pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
-    }
+    pso_cache::record_graphics_blob(&mut pso_cache_arc.write_unpoisoned(), key, &new_blob);
 
     let handle = state.resources.pipelines.write_unpoisoned().alloc_handle();
 
@@ -395,7 +385,7 @@ pub(super) fn create_with_depth(
         DSVFormat: dsv_format,
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: input_elements.as_ptr(),
-            NumElements: input_elements.len() as u32,
+            NumElements: input_elements.lensaturating_u32(),
         },
         PrimitiveTopologyType: utils::topology_type_to_d3d12(topology),
         NumRenderTargets: rtv_count,
@@ -448,18 +438,7 @@ pub(super) fn create_with_depth(
     };
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
 
-    {
-        let mut cache = pso_cache_arc.write_unpoisoned();
-        match cache.graphics_blobs.get(&key) {
-            Some(prev) if *prev == new_blob => {}
-            _ => {
-                cache.graphics_blobs.insert(key, new_blob.clone());
-                cache.dirty = true;
-                drop(cache);
-            }
-        }
-        pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
-    }
+    pso_cache::record_graphics_blob(&mut pso_cache_arc.write_unpoisoned(), key, &new_blob);
 
     let handle = state.resources.pipelines.write_unpoisoned().alloc_handle();
 

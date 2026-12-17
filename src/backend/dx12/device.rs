@@ -1,5 +1,6 @@
 //! Runtime management logic.
 
+use super::cast::saturating_u32;
 use super::pso_cache;
 use super::types::{self, DxgiAdapterInfo, LogicalDevice};
 use super::{DeviceHandle, Dx12State, utils};
@@ -49,7 +50,7 @@ fn device_with_enhanced_barriers(device: &ID3D12Device) -> Result<ID3D12Device10
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS12,
                 (&raw mut options12).cast(),
-                std::mem::size_of_val(&options12) as u32,
+                std::mem::size_of_valsaturating_u32(&options12),
             )
             .context("CheckFeatureSupport(D3D12_OPTIONS12) failed")?;
     }
@@ -71,7 +72,7 @@ pub(super) fn enumerate(adapters: &[DxgiAdapterInfo]) -> Vec<AdapterInfo> {
             let name = String::from_utf16_lossy(&adapter.desc.Description)
                 .trim_end_matches('\0')
                 .to_string();
-            let flags = DXGI_ADAPTER_FLAG(adapter.desc.Flags as i32);
+            let flags = DXGI_ADAPTER_FLAG(adapter.desc.Flags.cast_signed());
             let device_type = utils::device_type_from_flags(flags);
             let vendor = utils::vendor_name(adapter.desc.VendorId);
 
@@ -114,7 +115,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS,
                 (&raw mut d3d12_options).cast(),
-                std::mem::size_of_val(&d3d12_options) as u32,
+                std::mem::size_of_valsaturating_u32(&d3d12_options),
             )
             .is_ok()
         {
@@ -128,7 +129,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS5,
                 (&raw mut options5).cast(),
-                std::mem::size_of_val(&options5) as u32,
+                std::mem::size_of_valsaturating_u32(&options5),
             )
             .is_ok()
         {
@@ -144,7 +145,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS7,
                 (&raw mut options7).cast(),
-                std::mem::size_of_val(&options7) as u32,
+                std::mem::size_of_valsaturating_u32(&options7),
             )
             .is_ok()
         {
@@ -160,7 +161,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS1,
                 (&raw mut options1).cast(),
-                std::mem::size_of_val(&options1) as u32,
+                std::mem::size_of_valsaturating_u32(&options1),
             )
             .is_ok()
             && options1.WaveOps.as_bool()
@@ -191,7 +192,7 @@ fn query_sample_support(device: &ID3D12Device) -> crate::types::SampleSupport {
                     device.CheckFeatureSupport(
                         D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
                         std::ptr::from_mut(&mut levels).cast(),
-                        size_of_val(&levels) as u32,
+                        size_of_valsaturating_u32(&levels),
                     )
                 };
                 queried.is_ok() && levels.NumQualityLevels > 0
@@ -270,7 +271,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
                     .CheckFeatureSupport(
                         D3D12_FEATURE_D3D12_OPTIONS,
                         (&raw mut d3d12_options).cast(),
-                        std::mem::size_of_val(&d3d12_options) as u32,
+                        std::mem::size_of_valsaturating_u32(&d3d12_options),
                     )
                     .is_ok()
                 {
@@ -363,7 +364,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
                 Constants: D3D12_ROOT_CONSTANTS {
                     ShaderRegister: 0,
                     RegisterSpace: 0,
-                    Num32BitValues: (types::TOTAL_PUSH_BYTES / 4) as u32,
+                    Num32BitValues: saturating_u32(types::TOTAL_PUSH_BYTES / 4),
                 },
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
@@ -442,7 +443,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
                     Constant: D3D12_INDIRECT_ARGUMENT_DESC_0_1 {
                         RootParameterIndex: 0,
                         DestOffsetIn32BitValues: 0,
-                        Num32BitValuesToSet: (TOTAL_PUSH_BYTES / 4) as u32,
+                        Num32BitValuesToSet: saturating_u32(TOTAL_PUSH_BYTES / 4),
                     },
                 },
             },
@@ -451,10 +452,10 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
                 Anonymous: unsafe { std::mem::zeroed() },
             },
         ];
-        let stride = (TOTAL_PUSH_BYTES + 3 * 4) as u32;
+        let stride = saturating_u32(TOTAL_PUSH_BYTES + 3 * 4);
         let cmd_sig_desc = D3D12_COMMAND_SIGNATURE_DESC {
             ByteStride: stride,
-            NumArgumentDescs: arg_descs.len() as u32,
+            NumArgumentDescs: arg_descs.lensaturating_u32(),
             pArgumentDescs: arg_descs.as_ptr(),
             NodeMask: 0,
         };

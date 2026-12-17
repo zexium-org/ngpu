@@ -3,6 +3,7 @@
 //! Handles creation, destruction, rendering, and readback of off-screen render targets.
 
 use super::barriers;
+use super::cast::exact_f32;
 use super::types::RenderTargetState;
 use super::utils::{depth_format_to_dxgi, execute_command_lists_and_signal_device, wait_for_fence};
 use super::{DeviceHandle, Dx12State, RenderTargetHandle, TextureHandle, render_commands};
@@ -433,7 +434,6 @@ pub(super) fn record_render_pass_to_list_with_record(
         .entries
         .get(&target)
         .context("Invalid render target handle")?;
-    drop(render_targets_read);
 
     if render_target.device_handle != device_handle {
         anyhow::bail!("Render target belongs to a different device");
@@ -459,8 +459,9 @@ pub(super) fn record_render_pass_to_list_with_record(
                     .entries
                     .get(&texture_handle)
                     .context("Render target color texture missing")?;
+                let owned = (ts.resource.clone(), ts.last_layout, ts.format);
                 drop(textures);
-                (ts.resource.clone(), ts.last_layout, ts.format)
+                owned
             };
             let rtv = unsafe {
                 let mut handle = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -586,16 +587,16 @@ pub(super) fn record_render_pass_to_list_with_record(
     let viewport = D3D12_VIEWPORT {
         TopLeftX: 0.0,
         TopLeftY: 0.0,
-        Width: width as f32,
-        Height: height as f32,
+        Width: exact_f32(width),
+        Height: exact_f32(height),
         MinDepth: 0.0,
         MaxDepth: 1.0,
     };
     let scissor = RECT {
         left: 0,
         top: 0,
-        right: width as i32,
-        bottom: height as i32,
+        right: width.cast_signed(),
+        bottom: height.cast_signed(),
     };
     unsafe {
         cmd_gfx.RSSetViewports(&[viewport]);
@@ -672,6 +673,7 @@ pub(super) fn record_render_pass_to_list_with_record(
         }
     }
 
+    drop(render_targets_read);
     Ok((has_bindings, prologue_row))
 }
 
@@ -722,13 +724,14 @@ pub(super) fn render(
             .entries
             .get(&target)
             .context("Invalid render target handle")?;
-        drop(render_targets_read);
 
         if render_target.device_handle != device_handle {
             anyhow::bail!("Render target belongs to a different device");
         }
 
-        render_target.command_list.clone()
+        let owned = render_target.command_list.clone();
+        drop(render_targets_read);
+        owned
     };
     let cmd_gfx: &ID3D12GraphicsCommandList = &cmd;
 

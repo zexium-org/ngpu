@@ -66,7 +66,7 @@ pub(super) fn destroy(state: &Dx12State, shader_handle: ShaderHandle) {
 pub(super) fn ensure_stage_compiled(
     state: &Dx12State,
     shader_handle: ShaderHandle,
-    stage: crate::slang::SlangStage,
+    shader_stage: crate::slang::SlangStage,
 ) -> Result<Vec<u8>> {
     let remap_fp = {
         let shaders_read = state.resources.shaders.read_unpoisoned();
@@ -74,15 +74,14 @@ pub(super) fn ensure_stage_compiled(
             .entries
             .get(&shader_handle)
             .context("Invalid shader handle")?;
-        drop(shaders_read);
-        let remap = shader.stage_slot_remaps.get(&stage);
+        let remap = shader.stage_slot_remaps.get(&shader_stage);
         let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
         if fp != 0 {
-            if let Some(bytecode) = shader.remapped_bytecode.get(&(stage as u32, fp)) {
+            if let Some(bytecode) = shader.remapped_bytecode.get(&(shader_stage as u32, fp)) {
                 return Ok(bytecode.clone());
             }
         } else {
-            let cached_bytecode = match stage {
+            let cached_bytecode = match shader_stage {
                 crate::slang::SlangStage::Vertex => shader.vertex_bytecode.clone(),
                 crate::slang::SlangStage::Fragment => shader.fragment_bytecode.clone(),
                 crate::slang::SlangStage::Compute => shader.compute_bytecode.clone(),
@@ -94,7 +93,7 @@ pub(super) fn ensure_stage_compiled(
                 | crate::slang::SlangStage::Callable
                 | crate::slang::SlangStage::Mesh
                 | crate::slang::SlangStage::Amplification => {
-                    shader.extra_bytecode.get(&stage).cloned()
+                    shader.extra_bytecode.get(&shader_stage).cloned()
                 }
                 other => anyhow::bail!("Unsupported shader stage: {other:?}"),
             };
@@ -102,11 +101,13 @@ pub(super) fn ensure_stage_compiled(
                 return Ok(bytecode);
             }
         }
-        fp
+        let owned = fp;
+        drop(shaders_read);
+        owned
     };
 
-    let entry_point_name = crate::slang::canonical_entry_point(stage)
-        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
+    let entry_point_name = crate::slang::canonical_entry_point(shader_stage)
+        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {shader_stage:?}"))?;
 
     let (slang_source, search_paths, optimization_level, extra_defines, layout_checks_snapshot) = {
         let shaders_read = state.resources.shaders.read_unpoisoned();
@@ -114,21 +115,22 @@ pub(super) fn ensure_stage_compiled(
             .entries
             .get(&shader_handle)
             .context("Invalid shader handle")?;
-        drop(shaders_read);
-        let remap = shader.stage_slot_remaps.get(&stage);
+        let remap = shader.stage_slot_remaps.get(&shader_stage);
         let source = crate::backend::shared::shader_source_with_stage_remap(
             &shader.slang_source,
-            stage,
+            shader_stage,
             remap,
         )
         .into_owned();
-        (
+        let owned = (
             source,
             shader.search_paths.clone(),
             shader.optimization_level,
             shader.defines.clone(),
             shader.layout_checks.clone(),
-        )
+        );
+        drop(shaders_read);
+        owned
     };
 
     let search_path_refs: Vec<&str> = search_paths
@@ -165,7 +167,7 @@ pub(super) fn ensure_stage_compiled(
         state.slang_compiler.compile_with_reflection(
             &slang_source,
             crate::slang::ShaderTarget::Dxil,
-            &[(entry_point_name, stage)],
+            &[(entry_point_name, shader_stage)],
             &search_path_refs,
             &defines,
             &layout_checks_snapshot,
@@ -218,13 +220,12 @@ pub(super) fn ensure_stage_compiled(
             .entries
             .get_mut(&shader_handle)
             .context("Invalid shader handle")?;
-        drop(shaders_write);
         if remap_fp != 0 {
             shader
                 .remapped_bytecode
-                .insert((stage as u32, remap_fp), bytecode.clone());
+                .insert((shader_stage as u32, remap_fp), bytecode.clone());
         } else {
-            match stage {
+            match shader_stage {
                 crate::slang::SlangStage::Vertex => shader.vertex_bytecode = Some(bytecode.clone()),
                 crate::slang::SlangStage::Fragment => {
                     shader.fragment_bytecode = Some(bytecode.clone());
@@ -240,7 +241,7 @@ pub(super) fn ensure_stage_compiled(
                 | crate::slang::SlangStage::Callable
                 | crate::slang::SlangStage::Mesh
                 | crate::slang::SlangStage::Amplification => {
-                    shader.extra_bytecode.insert(stage, bytecode.clone());
+                    shader.extra_bytecode.insert(shader_stage, bytecode.clone());
                 }
                 _ => {}
             }
@@ -277,6 +278,7 @@ pub(super) fn ensure_stage_compiled(
         } else {
             shader.reflection = Some(new_reflection);
         }
+        drop(shaders_write);
     }
 
     Ok(bytecode)
@@ -294,7 +296,6 @@ pub(super) fn seed_compute_stage(
         .entries
         .get_mut(&shader_handle)
         .context("Invalid shader handle")?;
-    drop(shaders_write);
     if shader.compute_bytecode.is_some() {
         return Ok(());
     }
@@ -318,6 +319,7 @@ pub(super) fn seed_compute_stage(
     } else {
         shader.reflection = Some(new_reflection);
     }
+    drop(shaders_write);
     tracing::debug!("Seeded compute DXIL ({} bytes)", bytecode.len());
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! DXR 1.1 acceleration structures and `BuildRaytracingAccelerationStructure`.
 
 use super::barriers;
+use super::cast::saturating_u32;
 use super::submit_session::Dx12SubmitScope;
 use super::types::{AccelState, Dx12State};
 use super::{AccelerationStructureHandle, DeviceHandle};
@@ -458,7 +459,6 @@ pub(super) fn record_build_list(
             geom.Anonymous.Triangles.VertexCount = *vertex_count;
             if let Some(ib) = index_buffer {
                 let idx = buffers.entries.get(ib).context("invalid index buffer")?;
-                drop(buffers);
                 geom.Anonymous.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
                 geom.Anonymous.Triangles.IndexCount = *index_count;
                 geom.Anonymous.Triangles.IndexBuffer =
@@ -515,7 +515,7 @@ pub(super) fn record_build_list(
             let dest_as = accels.entries.get(dest).context("invalid TLAS")?;
             anyhow::ensure!(dest_as.is_tlas, "build_tlas destination is a BLAS");
             anyhow::ensure!(
-                instances.len() as u32 <= dest_as.max_primitives,
+                instances.lensaturating_u32() <= dest_as.max_primitives,
                 "build_tlas instance count {} exceeds create-time max {}",
                 instances.len(),
                 dest_as.max_primitives
@@ -549,7 +549,7 @@ pub(super) fn record_build_list(
                 std::ptr::copy_nonoverlapping(
                     packed.as_ptr().cast::<u8>(),
                     mapped.cast::<u8>(),
-                    byte_len as usize,
+                    usize::try_from(byte_len)?,
                 );
                 inst_res.Unmap(0, None);
             }
@@ -588,7 +588,6 @@ pub(super) fn record_build_list(
                     .entries
                     .get(&inst.blas)
                     .context("invalid instance BLAS")?;
-                drop(accels);
                 pre.push(barriers::buffer_barrier_full(
                     &blas.resource,
                     D3D12_BARRIER_SYNC_ALL,
@@ -607,7 +606,7 @@ pub(super) fn record_build_list(
                 Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
                     Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
                     Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
-                    NumDescs: instances.len() as u32,
+                    NumDescs: instances.lensaturating_u32(),
                     DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
                     Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
                         InstanceDescs: inst_va,
@@ -649,5 +648,7 @@ pub(super) fn record_build_list(
             pending_deletions.push(super::types::PendingDeletion::StandaloneResource(inst_res));
         }
     }
+    drop(buffers);
+    drop(accels);
     Ok(())
 }

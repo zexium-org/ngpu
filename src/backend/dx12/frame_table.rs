@@ -1,6 +1,7 @@
 //! DX12 frame-table buffers and prologue (staging upload + device-local copy).
 
 use super::BufferHandle;
+use super::cast::saturating_u32;
 use super::types::{BufferState, Dx12State, LogicalDevice, SharedContextFrameTable};
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
@@ -79,7 +80,7 @@ pub fn init_context(
         state,
         device_handle,
         ld,
-        FRAME_TABLE_TABLE_U32S as u32,
+        saturating_u32(FRAME_TABLE_TABLE_U32S),
         "ngpu_frame_table_device",
     )
     .inspect_err(|_| {
@@ -173,7 +174,7 @@ pub fn bind_to_bindless_heap(
         ld,
         ft.table_slot,
         &device_table.resource,
-        FRAME_TABLE_TABLE_U32S as u32,
+        saturating_u32(FRAME_TABLE_TABLE_U32S),
     )?;
     Ok(())
 }
@@ -560,7 +561,6 @@ pub fn sync_table_row_to_device(
         .entries
         .get(&ft.device_table)
         .context("device table")?;
-    drop(buffers_read);
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
     let staging_ptr = ft.staging_mapped as *mut u32;
@@ -601,6 +601,7 @@ pub fn sync_table_row_to_device(
         D3D12_RESOURCE_STATE_COPY_DEST,
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
     );
+    drop(buffers_read);
     transition_buffer(
         cl,
         &ft.staging,
@@ -783,7 +784,7 @@ pub fn prepare_render_commands(
                             })
                     })
                     .collect::<Result<_>>()?;
-                let frame_table_base = staging.alloc_dispatch(indices.len() as u32);
+                let frame_table_base = staging.alloc_dispatch(indices.lensaturating_u32());
                 staging.write_dispatch_indices(frame_table_base, &indices);
                 Ok(RenderCommand::BindResourcesRaw {
                     indices: Vec::new(),

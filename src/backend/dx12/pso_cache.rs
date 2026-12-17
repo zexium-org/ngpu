@@ -6,6 +6,7 @@
 //! driver generation share a 24-byte prefix (header GUID plus driver id), so a
 //! single rejection drops that whole generation instead of failing every PSO.
 
+use super::cast::saturating_u32;
 use crate::types::{
     ColorTargetState, DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout,
 };
@@ -65,6 +66,27 @@ pub(super) fn drop_matching_driver_stamp(cache: &mut PsoCache, rejected: &[u8]) 
     cache.compute_blobs.retain(|_, blob| !matches(blob));
     cache.dirty = true;
     graphics + compute
+}
+
+/// Inserts `blob` under `key` unless an identical blob is stored. Returns whether the table changed.
+fn store_blob(table: &mut HashMap<u64, Vec<u8>>, key: u64, blob: &[u8]) -> bool {
+    if table.get(&key).is_some_and(|prev| prev == blob) {
+        return false;
+    }
+    table.insert(key, blob.to_vec());
+    true
+}
+
+/// Records a compute PSO blob and refreshes the driver stamp.
+pub(super) fn record_compute_blob(cache: &mut PsoCache, key: u64, blob: &[u8]) {
+    cache.dirty |= store_blob(&mut cache.compute_blobs, key, blob);
+    retain_live_driver_stamp(cache, blob);
+}
+
+/// Records a graphics PSO blob and refreshes the driver stamp.
+pub(super) fn record_graphics_blob(cache: &mut PsoCache, key: u64, blob: &[u8]) {
+    cache.dirty |= store_blob(&mut cache.graphics_blobs, key, blob);
+    retain_live_driver_stamp(cache, blob);
 }
 
 /// Keep only blobs from the same driver generation as `live`.
@@ -391,27 +413,25 @@ pub(super) fn save_maps(
     out.write_all(&identity.vendor_id.to_le_bytes())?;
     out.write_all(&identity.device_id.to_le_bytes())?;
 
-    let n_g = graphics.len().min(u64::MAX as usize) as u64;
+    let n_g = u64::try_from(graphics.len()).unwrap_or(u64::MAX);
     out.write_all(&n_g.to_le_bytes())?;
     for (&key, blob) in graphics {
         out.write_all(&key.to_le_bytes())?;
-        let len = blob.len().min(u64::from(u32::MAX) as usize);
-        #[expect(clippy::cast_possible_truncation)]
-        {
-            out.write_all(&(len as u32).to_le_bytes())?;
-        }
+        let len = blob
+            .len()
+            .min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+        out.write_all(&saturating_u32(len).to_le_bytes())?;
         out.write_all(&blob[..len])?;
     }
 
-    let n_c = compute.len().min(u64::MAX as usize) as u64;
+    let n_c = u64::try_from(compute.len()).unwrap_or(u64::MAX);
     out.write_all(&n_c.to_le_bytes())?;
     for (&key, blob) in compute {
         out.write_all(&key.to_le_bytes())?;
-        let len = blob.len().min(u64::from(u32::MAX) as usize);
-        #[expect(clippy::cast_possible_truncation)]
-        {
-            out.write_all(&(len as u32).to_le_bytes())?;
-        }
+        let len = blob
+            .len()
+            .min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+        out.write_all(&saturating_u32(len).to_le_bytes())?;
         out.write_all(&blob[..len])?;
     }
 

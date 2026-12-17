@@ -28,6 +28,7 @@
 //! Handles window surface creation, presentation, and resize.
 
 use super::barriers;
+use super::cast::saturating_u32;
 use super::texture;
 use super::types::{FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SendSyncHandle, SurfaceState};
 use super::utils::{
@@ -112,8 +113,8 @@ pub(super) fn create(
     let mut rect = RECT::default();
     unsafe { GetClientRect(hwnd, &raw mut rect) }.context("Failed to get window rect")?;
 
-    let width = (rect.right - rect.left) as u32;
-    let height = (rect.bottom - rect.top) as u32;
+    let width = (rect.right - rect.left).max(0).cast_unsigned();
+    let height = (rect.bottom - rect.top).max(0).cast_unsigned();
 
     let swap_chain_flags = {
         let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -132,11 +133,11 @@ pub(super) fn create(
             Quality: 0,
         },
         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-        BufferCount: MAX_FRAMES_IN_FLIGHT as u32,
+        BufferCount: saturating_u32(MAX_FRAMES_IN_FLIGHT),
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
         AlphaMode: DXGI_ALPHA_MODE_UNSPECIFIED,
-        Flags: swap_chain_flags.0 as u32,
+        Flags: swap_chain_flags.0.cast_unsigned(),
     };
 
     let swapchain: IDXGISwapChain1 = unsafe {
@@ -158,7 +159,7 @@ pub(super) fn create(
         let sc2: IDXGISwapChain2 = swapchain
             .cast()
             .context("Failed to cast swapchain to IDXGISwapChain2")?;
-        unsafe { sc2.SetMaximumFrameLatency(MAX_FRAMES_IN_FLIGHT as u32) }
+        unsafe { sc2.SetMaximumFrameLatency(saturating_u32(MAX_FRAMES_IN_FLIGHT)) }
             .context("Failed to set swapchain maximum frame latency")?;
         let handle = unsafe { sc2.GetFrameLatencyWaitableObject() };
         if handle.0.is_null() {
@@ -173,8 +174,8 @@ pub(super) fn create(
     let mut rtv_offsets = Vec::new();
 
     for i in 0..MAX_FRAMES_IN_FLIGHT {
-        let buffer: ID3D12Resource =
-            unsafe { swapchain.GetBuffer(i as u32) }.context("Failed to get swapchain buffer")?;
+        let buffer: ID3D12Resource = unsafe { swapchain.GetBuffer(saturating_u32(i)) }
+            .context("Failed to get swapchain buffer")?;
 
         let rtv_offset = state.rtv_dsv.free_rtv.pop().unwrap_or_else(|| {
             let off = state.rtv_dsv.next_rtv;
@@ -484,7 +485,10 @@ pub(super) fn acquire(
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
 
-    Ok((image_index as SwapchainImageHandle, present_slot as u32))
+    Ok((
+        image_index as SwapchainImageHandle,
+        saturating_u32(present_slot),
+    ))
 }
 
 pub(super) fn submit_frame(state: &mut Dx12State, frame: &FrameToken) -> Result<u64> {
@@ -537,7 +541,7 @@ pub(super) fn prepare_present_work(
     submit_tv: u64,
 ) -> Result<Box<dyn crate::backend::PresentGpuWork>> {
     let surface_handle = frame.surface;
-    let image_index = frame.image as usize;
+    let image_index = usize::try_from(frame.image)?;
     let present_slot = frame.present_slot as usize;
 
     if let Some(s) = state.resources.surfaces.get_mut(&surface_handle) {
@@ -621,7 +625,7 @@ pub(super) fn finish_present(
 ) -> Result<u64> {
     let surface_handle = finish.frame.surface;
     let present_slot = finish.frame.present_slot as usize;
-    let image_index = finish.frame.image as u32;
+    let image_index = u32::try_from(finish.frame.image)?;
     let ctx = finish.frame.context;
 
     if finish.return_fence > 0
@@ -868,7 +872,7 @@ pub(super) fn resize(
         };
         unsafe {
             surface.swapchain.ResizeBuffers(
-                MAX_FRAMES_IN_FLIGHT as u32,
+                saturating_u32(MAX_FRAMES_IN_FLIGHT),
                 width,
                 height,
                 surface_format,
@@ -901,7 +905,7 @@ pub(super) fn resize(
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?;
-        let buffer: ID3D12Resource = unsafe { surface.swapchain.GetBuffer(i as u32) }
+        let buffer: ID3D12Resource = unsafe { surface.swapchain.GetBuffer(saturating_u32(i)) }
             .context("Failed to get swapchain buffer")?;
 
         let rtv_offset = state.rtv_dsv.free_rtv.pop().unwrap_or_else(|| {

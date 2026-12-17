@@ -571,7 +571,8 @@ pub(super) fn stage_texture_upload_full(
     let row_pitch_bytes = footprint.Footprint.RowPitch as usize;
     for row in 0..height {
         let src_offset = (row as usize) * bytes_per_row;
-        let dst_offset = (footprint.Offset + u64::from(row) * row_pitch_bytes as u64) as usize;
+        let dst_offset =
+            usize::try_from(footprint.Offset + u64::from(row) * row_pitch_bytes as u64)?;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr().add(src_offset),
@@ -677,7 +678,8 @@ pub(super) fn stage_texture_upload_region(
     let row_pitch_bytes = footprint.Footprint.RowPitch as usize;
     for row in 0..height {
         let src_offset = (row as usize) * bytes_per_row;
-        let dst_offset = (footprint.Offset + u64::from(row) * row_pitch_bytes as u64) as usize;
+        let dst_offset =
+            usize::try_from(footprint.Offset + u64::from(row) * row_pitch_bytes as u64)?;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr().add(src_offset),
@@ -1268,15 +1270,16 @@ pub(super) fn bindless_index(
 ) -> Option<u32> {
     let textures = state.resources.textures.read_unpoisoned();
     let texture = textures.entries.get(&texture_handle)?;
-    drop(textures);
     let storage = usize::try_from(mip_level)
         .ok()
         .and_then(|level| texture.storage_offsets.get(level).copied());
-    storage.or(if mip_level == 0 {
+    let owned = storage.or(if mip_level == 0 {
         texture.sampled_offset
     } else {
         None
-    })
+    });
+    drop(textures);
+    owned
 }
 
 /// Return the sampled-texture (SRV) slot covering all mip levels, if the texture has one.

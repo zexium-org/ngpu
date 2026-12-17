@@ -3,6 +3,7 @@
 //! Spec: <https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html>
 //! Reference impl: <https://github.com/microsoft/DirectX-Graphics-Samples> (enhanced-barriers commits)
 
+use super::cast::saturating_u32;
 use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_GROUP,
@@ -46,7 +47,7 @@ pub unsafe fn barrier_buffers(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
     }
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_BUFFER,
-        NumBarriers: barriers.len() as u32,
+        NumBarriers: barriers.lensaturating_u32(),
         Anonymous: D3D12_BARRIER_GROUP_0 {
             pBufferBarriers: barriers.as_ptr(),
         },
@@ -85,7 +86,7 @@ pub unsafe fn barrier_groups(
     if !buffers.is_empty() {
         groups[count] = D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_BUFFER,
-            NumBarriers: buffers.len() as u32,
+            NumBarriers: buffers.lensaturating_u32(),
             Anonymous: D3D12_BARRIER_GROUP_0 {
                 pBufferBarriers: buffers.as_ptr(),
             },
@@ -95,7 +96,7 @@ pub unsafe fn barrier_groups(
     if !textures.is_empty() {
         groups[count] = D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_TEXTURE,
-            NumBarriers: textures.len() as u32,
+            NumBarriers: textures.lensaturating_u32(),
             Anonymous: D3D12_BARRIER_GROUP_0 {
                 pTextureBarriers: textures.as_ptr(),
             },
@@ -121,7 +122,7 @@ pub unsafe fn barrier_textures(
     }
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_TEXTURE,
-        NumBarriers: barriers.len() as u32,
+        NumBarriers: barriers.lensaturating_u32(),
         Anonymous: D3D12_BARRIER_GROUP_0 {
             pTextureBarriers: barriers.as_ptr(),
         },
@@ -139,7 +140,7 @@ pub unsafe fn barrier_globals(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
     }
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_GLOBAL,
-        NumBarriers: barriers.len() as u32,
+        NumBarriers: barriers.lensaturating_u32(),
         Anonymous: D3D12_BARRIER_GROUP_0 {
             pGlobalBarriers: barriers.as_ptr(),
         },

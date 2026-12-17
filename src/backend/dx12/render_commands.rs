@@ -4,6 +4,7 @@
 //! `render_to_target` and `surface_render` to avoid code duplication.
 
 use super::super::shared;
+use super::cast::saturating_u32;
 use super::submit_session::Dx12RecordState;
 use super::types;
 use super::utils::{index_format_to_dxgi, topology_to_d3d12};
@@ -63,7 +64,7 @@ fn record_with_tables(
                     let view = D3D12_VERTEX_BUFFER_VIEW {
                         BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() }
                             + offset,
-                        SizeInBytes: (buf_state.size - offset) as u32,
+                        SizeInBytes: u32::try_from(buf_state.size - offset)?,
                         StrideInBytes: current_vertex_stride,
                     };
                     unsafe { cmd.IASetVertexBuffers(*slot, Some(&[view])) };
@@ -79,7 +80,7 @@ fn record_with_tables(
                     let view = D3D12_INDEX_BUFFER_VIEW {
                         BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() }
                             + offset,
-                        SizeInBytes: (buf_state.size - offset) as u32,
+                        SizeInBytes: u32::try_from(buf_state.size - offset)?,
                         Format: index_format_to_dxgi(*format),
                     };
                     unsafe { cmd.IASetIndexBuffer(Some(&raw const view)) };
@@ -126,7 +127,7 @@ fn record_with_tables(
                 unsafe {
                     cmd.SetGraphicsRoot32BitConstants(
                         0,
-                        (types::TOTAL_PUSH_BYTES / 4) as u32,
+                        saturating_u32(types::TOTAL_PUSH_BYTES / 4),
                         (&raw const layout).cast(),
                         0,
                     );

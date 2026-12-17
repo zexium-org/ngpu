@@ -241,7 +241,7 @@ pub(super) fn wait_for_all_contexts_on_device(state: &Dx12State, device: DeviceH
             continue;
         };
         if seq > 0 {
-            let _ = super::utils::wait_for_fence(fence, seq);
+            let _ = super::utils::wait_for_fence(&fence, seq);
         }
     }
 }

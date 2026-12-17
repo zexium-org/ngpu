@@ -34,6 +34,7 @@
 mod api_log;
 mod barriers;
 mod buffer;
+mod cast;
 mod compute;
 mod context;
 mod diagnostic;
@@ -345,7 +346,8 @@ impl Dx12Backend {
             let fences = self.state.contexts.fences.read_unpoisoned();
             logical_device.flush_deletion_queue(&fences);
 
-            if let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take() {
+            let legacy_frame_table = logical_device.legacy_frame_table.lock_unpoisoned().take();
+            if let Some(ft) = legacy_frame_table {
                 frame_table::destroy_context(&self.state, device_handle, &ft);
             }
 
@@ -599,7 +601,8 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         }
         let drain_to = value.min(completed);
         if let Some(ld) = self.state.devices.logical.get(&device_handle) {
-            if let Some(sc_arc) = self.state.contexts.map.read_unpoisoned().get(&ctx).cloned() {
+            let context_arc = self.state.contexts.map.read_unpoisoned().get(&ctx).cloned();
+            if let Some(sc_arc) = context_arc {
                 let mut sc = sc_arc.lock_unpoisoned();
                 context::drain_context_deletion_queue_up_to(ld, &mut sc, drain_to);
                 context::drain_pending_gpu_profiles_up_to(ld, &mut sc, completed);
@@ -1013,7 +1016,7 @@ impl GpuBackendMut for Dx12Backend {
                 surface: surface_handle,
                 image,
                 context: ctx,
-                frame_slot: image as u32,
+                frame_slot: u32::try_from(image)?,
                 present_slot,
             },
             tex,
@@ -1337,7 +1340,6 @@ impl GpuBackendMut for Dx12Backend {
     ) -> Option<crate::slang::graphics_link::StageInterface> {
         let shaders = self.state.resources.shaders.read_unpoisoned();
         let reflection = shaders.entries.get(&shader)?.reflection.as_ref()?;
-        drop(shaders);
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
             crate::slang::SlangStage::Fragment => "fragment",
@@ -1345,11 +1347,13 @@ impl GpuBackendMut for Dx12Backend {
             crate::slang::SlangStage::Amplification => "amplification",
             _ => return None,
         };
-        reflection
+        let owned = reflection
             .stage_interfaces
             .iter()
             .find(|s| s.stage == want)
-            .cloned()
+            .cloned();
+        drop(shaders);
+        owned
     }
 
     fn apply_graphics_resource_contract(

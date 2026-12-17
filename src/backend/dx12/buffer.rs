@@ -1,6 +1,7 @@
 //! Buffer management logic.
 
 use super::barriers;
+use super::cast::saturating_u32;
 use super::types::{BufferState, Dx12State};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
@@ -271,12 +272,13 @@ pub(super) fn create(
         if is_storage {
             let stride = element_stride.unwrap_or(4);
             debug_assert!(
-                stride > 0 && (logical_size as u32).is_multiple_of(stride),
+                stride > 0
+                    && u32::try_from(logical_size).is_ok_and(|size| size.is_multiple_of(stride)),
                 "buffer logical size {logical_size} not evenly divisible by element stride {stride} — \
                  likely a stride mismatch (set BufferProxy::element_stride or \
                  update element_stride_for_buffer)"
             );
-            let num_elements = (logical_size as u32) / stride;
+            let num_elements = saturating_u32(logical_size) / stride;
 
             let uav_offset = logical_device.resource_registry.register_buffer_uav(handle);
 
@@ -365,7 +367,7 @@ pub(super) fn create(
 
             let cbv_desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
                 BufferLocation: unsafe { resource.GetGPUVirtualAddress() },
-                SizeInBytes: aligned_size as u32,
+                SizeInBytes: saturating_u32(aligned_size),
             };
 
             let cbv_handle = unsafe {
@@ -518,14 +520,15 @@ pub(super) fn ensure_upload_buffer(
             .entries
             .get(&buffer_handle)
             .context("ensure_upload_buffer: invalid handle")?;
-        drop(buffers_read);
         if let Some(existing) = buffer.upload_buffer.as_ref() {
             let width = unsafe { existing.GetDesc().Width };
             if width >= needed {
                 return Ok(());
             }
         }
-        buffer.device_handle
+        let owned = buffer.device_handle;
+        drop(buffers_read);
+        owned
     };
     let chunk_size = UPLOAD_CHUNK_SIZE;
     let logical_device = state
@@ -597,7 +600,9 @@ pub(super) fn cpu_writable_flat_slice(
     let base = buffer
         .cpu_writable_upload_mapped
         .context("cpu_writable_flat_slice: missing upload mapping")?;
-    Ok(unsafe { std::slice::from_raw_parts((base as *const u8).add(offset as usize), len) })
+    Ok(unsafe {
+        std::slice::from_raw_parts((base as *const u8).add(usize::try_from(offset)?), len)
+    })
 }
 
 /// Write data to a buffer at the specified offset.
@@ -628,7 +633,7 @@ pub(super) fn write(
     if buffer.is_storage
         && let Some(stride) = buffer.element_stride
         && stride > 0
-        && !(data.len() as u32).is_multiple_of(stride)
+        && !u32::try_from(data.len())?.is_multiple_of(stride)
     {
         tracing::warn!(
             "write of {} bytes to buffer (handle={}) with element stride {} \
@@ -645,7 +650,7 @@ pub(super) fn write(
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr(),
-                (base as *mut u8).add(offset as usize),
+                (base as *mut u8).add(usize::try_from(offset)?),
                 data.len(),
             );
         }
@@ -664,13 +669,13 @@ pub(super) fn write(
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr(),
-                mapped_ptr.cast::<u8>().add(offset as usize),
+                mapped_ptr.cast::<u8>().add(usize::try_from(offset)?),
                 data.len(),
             );
         }
         let written_range = D3D12_RANGE {
-            Begin: offset as usize,
-            End: (offset as usize) + data.len(),
+            Begin: usize::try_from(offset)?,
+            End: usize::try_from(offset)? + data.len(),
         };
         unsafe { buffer.resource.Unmap(0, Some(&raw const written_range)) };
         return Ok(());
@@ -701,7 +706,9 @@ pub(super) fn write(
     let mut written = 0u64;
     while written < data_len {
         let this_chunk = (data_len - written).min(upload_buf_size);
-        let src_slice = &data[(written as usize)..((written + this_chunk) as usize)];
+        let src_slice = data
+            .get(usize::try_from(written)?..usize::try_from(written + this_chunk)?)
+            .context("upload write range out of bounds")?;
 
         let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
         let no_read = D3D12_RANGE { Begin: 0, End: 0 };
@@ -711,12 +718,12 @@ pub(super) fn write(
             std::ptr::copy_nonoverlapping(
                 src_slice.as_ptr(),
                 mapped.cast::<u8>(),
-                this_chunk as usize,
+                usize::try_from(this_chunk)?,
             );
         }
         let write_range = D3D12_RANGE {
             Begin: 0,
-            End: this_chunk as usize,
+            End: usize::try_from(this_chunk)?,
         };
         unsafe { upload_buf.Unmap(0, Some(&raw const write_range)) };
 
@@ -1032,7 +1039,7 @@ pub(super) fn read_texture_readback_staging(
     let pitch = layout.row_pitch as usize;
     let p = base as *const u8;
     for row in 0..layout.height as usize {
-        let src_offset = layout.footprint_offset as usize + row * pitch;
+        let src_offset = usize::try_from(layout.footprint_offset)? + row * pitch;
         let dst_offset = row * row_bytes;
         unsafe {
             std::ptr::copy_nonoverlapping(
