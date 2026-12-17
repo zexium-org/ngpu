@@ -19,8 +19,8 @@ use crate::types::{
 };
 use windows::Win32::Graphics::{Direct3D, Direct3D12, Dxgi};
 
-/// Convert Ngpu TextureFormat to DXGI format.
-pub fn format_to_dxgi(format: TextureFormat) -> Dxgi::Common::DXGI_FORMAT {
+/// Convert Ngpu `TextureFormat` to DXGI format.
+pub const fn format_to_dxgi(format: TextureFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         TextureFormat::R8Unorm => Dxgi::Common::DXGI_FORMAT_R8_UNORM,
         TextureFormat::Rg8Unorm => Dxgi::Common::DXGI_FORMAT_R8G8_UNORM,
@@ -33,8 +33,8 @@ pub fn format_to_dxgi(format: TextureFormat) -> Dxgi::Common::DXGI_FORMAT {
     }
 }
 
-/// Convert DXGI format to Ngpu TextureFormat.
-pub fn dxgi_to_format(format: Dxgi::Common::DXGI_FORMAT) -> Option<TextureFormat> {
+/// Convert DXGI format to Ngpu `TextureFormat`.
+pub const fn dxgi_to_format(format: Dxgi::Common::DXGI_FORMAT) -> Option<TextureFormat> {
     match format {
         Dxgi::Common::DXGI_FORMAT_R8_UNORM => Some(TextureFormat::R8Unorm),
         Dxgi::Common::DXGI_FORMAT_R8G8_UNORM => Some(TextureFormat::Rg8Unorm),
@@ -48,8 +48,8 @@ pub fn dxgi_to_format(format: Dxgi::Common::DXGI_FORMAT) -> Option<TextureFormat
     }
 }
 
-/// Convert Ngpu VertexFormat to DXGI format.
-pub fn vertex_format_to_dxgi(format: VertexFormat) -> Dxgi::Common::DXGI_FORMAT {
+/// Convert Ngpu `VertexFormat` to DXGI format.
+pub const fn vertex_format_to_dxgi(format: VertexFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         VertexFormat::Float32 => Dxgi::Common::DXGI_FORMAT_R32_FLOAT,
         VertexFormat::Float32x2 => Dxgi::Common::DXGI_FORMAT_R32G32_FLOAT,
@@ -62,8 +62,8 @@ pub fn vertex_format_to_dxgi(format: VertexFormat) -> Dxgi::Common::DXGI_FORMAT 
     }
 }
 
-/// Convert Ngpu PrimitiveTopology to D3D12 topology.
-pub fn topology_to_d3d12(topology: PrimitiveTopology) -> Direct3D::D3D_PRIMITIVE_TOPOLOGY {
+/// Convert Ngpu `PrimitiveTopology` to D3D12 topology.
+pub const fn topology_to_d3d12(topology: PrimitiveTopology) -> Direct3D::D3D_PRIMITIVE_TOPOLOGY {
     match topology {
         PrimitiveTopology::PointList => Direct3D::D3D_PRIMITIVE_TOPOLOGY_POINTLIST,
         PrimitiveTopology::LineList => Direct3D::D3D_PRIMITIVE_TOPOLOGY_LINELIST,
@@ -73,8 +73,8 @@ pub fn topology_to_d3d12(topology: PrimitiveTopology) -> Direct3D::D3D_PRIMITIVE
     }
 }
 
-/// Convert Ngpu PrimitiveTopology to D3D12 topology type for PSO.
-pub fn topology_type_to_d3d12(
+/// Convert Ngpu `PrimitiveTopology` to D3D12 topology type for PSO.
+pub const fn topology_type_to_d3d12(
     topology: PrimitiveTopology,
 ) -> Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE {
     match topology {
@@ -88,8 +88,8 @@ pub fn topology_type_to_d3d12(
     }
 }
 
-/// Convert Ngpu IndexFormat to DXGI index format.
-pub fn index_format_to_dxgi(format: IndexFormat) -> Dxgi::Common::DXGI_FORMAT {
+/// Convert Ngpu `IndexFormat` to DXGI index format.
+pub const fn index_format_to_dxgi(format: IndexFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         IndexFormat::Uint16 => Dxgi::Common::DXGI_FORMAT_R16_UINT,
         IndexFormat::Uint32 => Dxgi::Common::DXGI_FORMAT_R32_UINT,
@@ -97,7 +97,7 @@ pub fn index_format_to_dxgi(format: IndexFormat) -> Dxgi::Common::DXGI_FORMAT {
 }
 
 /// Map vendor ID to vendor name.
-pub fn vendor_name(vendor_id: u32) -> &'static str {
+pub const fn vendor_name(vendor_id: u32) -> &'static str {
     match vendor_id {
         0x1002 | 0x1022 => "AMD",
         0x10DE => "NVIDIA",
@@ -110,8 +110,8 @@ pub fn vendor_name(vendor_id: u32) -> &'static str {
     }
 }
 
-/// Map DXGI adapter flags to Ngpu DeviceType.
-pub fn device_type_from_flags(flags: Dxgi::DXGI_ADAPTER_FLAG) -> crate::types::DeviceType {
+/// Map DXGI adapter flags to Ngpu `DeviceType`.
+pub const fn device_type_from_flags(flags: Dxgi::DXGI_ADAPTER_FLAG) -> crate::types::DeviceType {
     if flags.contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE) {
         crate::types::DeviceType::Cpu
     } else {
@@ -119,8 +119,8 @@ pub fn device_type_from_flags(flags: Dxgi::DXGI_ADAPTER_FLAG) -> crate::types::D
     }
 }
 
-/// Convert Ngpu DepthFormat to DXGI format.
-pub fn depth_format_to_dxgi(format: DepthFormat) -> Dxgi::Common::DXGI_FORMAT {
+/// Convert Ngpu `DepthFormat` to DXGI format.
+pub const fn depth_format_to_dxgi(format: DepthFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         DepthFormat::Depth16Unorm => Dxgi::Common::DXGI_FORMAT_D16_UNORM,
         DepthFormat::Depth24Plus => Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
@@ -130,9 +130,9 @@ pub fn depth_format_to_dxgi(format: DepthFormat) -> Dxgi::Common::DXGI_FORMAT {
     }
 }
 
-/// Convert ngpu BlendFactor to D3D12 blend. D3D12 rejects color factors on the alpha channel,
+/// Convert ngpu `BlendFactor` to D3D12 blend. D3D12 rejects color factors on the alpha channel,
 /// so `alpha` maps them to their alpha counterparts.
-pub fn blend_factor_to_d3d12(factor: BlendFactor, alpha: bool) -> Direct3D12::D3D12_BLEND {
+pub const fn blend_factor_to_d3d12(factor: BlendFactor, alpha: bool) -> Direct3D12::D3D12_BLEND {
     match (factor, alpha) {
         (BlendFactor::Zero, _) => Direct3D12::D3D12_BLEND_ZERO,
         (BlendFactor::One, _) => Direct3D12::D3D12_BLEND_ONE,
@@ -152,8 +152,8 @@ pub fn blend_factor_to_d3d12(factor: BlendFactor, alpha: bool) -> Direct3D12::D3
     }
 }
 
-/// Convert ngpu BlendOp to D3D12 blend op.
-pub fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
+/// Convert ngpu `BlendOp` to D3D12 blend op.
+pub const fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
     match op {
         BlendOp::Add => Direct3D12::D3D12_BLEND_OP_ADD,
         BlendOp::Subtract => Direct3D12::D3D12_BLEND_OP_SUBTRACT,
@@ -232,8 +232,8 @@ pub fn rtv_formats_for_targets(
     (formats, u32::try_from(targets.len().min(8)).unwrap_or(8))
 }
 
-/// Convert Ngpu CompareFunction to D3D12 comparison func.
-pub fn compare_to_d3d12(compare: CompareFunction) -> Direct3D12::D3D12_COMPARISON_FUNC {
+/// Convert Ngpu `CompareFunction` to D3D12 comparison func.
+pub const fn compare_to_d3d12(compare: CompareFunction) -> Direct3D12::D3D12_COMPARISON_FUNC {
     match compare {
         CompareFunction::Never => Direct3D12::D3D12_COMPARISON_FUNC_NEVER,
         CompareFunction::Less => Direct3D12::D3D12_COMPARISON_FUNC_LESS,
@@ -246,8 +246,8 @@ pub fn compare_to_d3d12(compare: CompareFunction) -> Direct3D12::D3D12_COMPARISO
     }
 }
 
-/// Convert Ngpu FilterMode to D3D12 filter.
-pub fn filter_to_d3d12(
+/// Convert Ngpu `FilterMode` to D3D12 filter.
+pub const fn filter_to_d3d12(
     min: FilterMode,
     mag: FilterMode,
     mip: FilterMode,
@@ -280,8 +280,8 @@ pub fn filter_to_d3d12(
     }
 }
 
-/// Convert Ngpu AddressMode to D3D12 texture address mode.
-pub fn address_mode_to_d3d12(mode: AddressMode) -> Direct3D12::D3D12_TEXTURE_ADDRESS_MODE {
+/// Convert Ngpu `AddressMode` to D3D12 texture address mode.
+pub const fn address_mode_to_d3d12(mode: AddressMode) -> Direct3D12::D3D12_TEXTURE_ADDRESS_MODE {
     match mode {
         AddressMode::ClampToEdge => Direct3D12::D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
         AddressMode::Repeat => Direct3D12::D3D12_TEXTURE_ADDRESS_MODE_WRAP,
@@ -377,7 +377,7 @@ pub(super) fn execute_preallocated_context_submit(
             unsafe {
                 queue
                     .Wait(fence, *value)
-                    .context("cross-submit GPU queue Wait")?
+                    .context("cross-submit GPU queue Wait")?;
             };
         }
     }
@@ -389,7 +389,7 @@ pub(super) fn execute_preallocated_context_submit(
         unsafe {
             queue
                 .Signal(ctx_fence, tv)
-                .context("Failed to signal context fence")?
+                .context("Failed to signal context fence")?;
         };
     }
     Ok(())

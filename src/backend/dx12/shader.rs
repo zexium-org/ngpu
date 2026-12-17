@@ -17,7 +17,11 @@ pub(super) fn create_with_checks(
 
     let handle = state.resources.shaders.write_unpoisoned().alloc_handle();
 
-    let stored_paths: Vec<String> = desc.search_paths.iter().map(|s| s.to_string()).collect();
+    let stored_paths: Vec<String> = desc
+        .search_paths
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
     let stored_defines: Vec<(String, String)> = desc
         .defines
         .iter()
@@ -71,9 +75,7 @@ pub(super) fn ensure_stage_compiled(
             .get(&shader_handle)
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
-        let fp = remap
-            .map(crate::slang::graphics_link::slot_remap_fingerprint)
-            .unwrap_or(0);
+        let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
         if fp != 0 {
             if let Some(bytecode) = shader.remapped_bytecode.get(&(stage as u32, fp)) {
                 return Ok(bytecode.clone());
@@ -93,7 +95,7 @@ pub(super) fn ensure_stage_compiled(
                 | crate::slang::SlangStage::Amplification => {
                     shader.extra_bytecode.get(&stage).cloned()
                 }
-                other => anyhow::bail!("Unsupported shader stage: {:?}", other),
+                other => anyhow::bail!("Unsupported shader stage: {other:?}"),
             };
             if let Some(bytecode) = cached_bytecode {
                 return Ok(bytecode);
@@ -103,7 +105,7 @@ pub(super) fn ensure_stage_compiled(
     };
 
     let entry_point_name = crate::slang::canonical_entry_point(stage)
-        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {:?}", stage))?;
+        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
 
     let (slang_source, search_paths, optimization_level, extra_defines, layout_checks_snapshot) = {
         let shaders_read = state.resources.shaders.read_unpoisoned();
@@ -127,7 +129,10 @@ pub(super) fn ensure_stage_compiled(
         )
     };
 
-    let search_path_refs: Vec<&str> = search_paths.iter().map(|s| s.as_str()).collect();
+    let search_path_refs: Vec<&str> = search_paths
+        .iter()
+        .map(std::string::String::as_str)
+        .collect();
 
     let mut defines: Vec<(&str, &str)> = vec![("__DX12__", "1")];
     for (k, v) in &extra_defines {
@@ -136,25 +141,20 @@ pub(super) fn ensure_stage_compiled(
     if extra_defines
         .iter()
         .all(|(k, _)| k.as_str() != "NGPU_RAY_QUERY")
-    {
-        if let Some(shader) = state
+        && let Some(shader) = state
             .resources
             .shaders
             .read_unpoisoned()
             .entries
             .get(&shader_handle)
-        {
-            if let Some(ld) = state.devices.logical.get(&shader.device_handle) {
-                if state
-                    .adapters
-                    .iter()
-                    .find(|a| a.adapter_id == ld.adapter_id)
-                    .is_some_and(|a| a.ray_query || a.ray_tracing_pipelines)
-                {
-                    defines.push(("NGPU_RAY_QUERY", "1"));
-                }
-            }
-        }
+        && let Some(ld) = state.devices.logical.get(&shader.device_handle)
+        && state
+            .adapters
+            .iter()
+            .find(|a| a.adapter_id == ld.adapter_id)
+            .is_some_and(|a| a.ray_query || a.ray_tracing_pipelines)
+    {
+        defines.push(("NGPU_RAY_QUERY", "1"));
     }
 
     let compile_result = {
@@ -172,10 +172,7 @@ pub(super) fn ensure_stage_compiled(
     };
 
     let result = compile_result.with_context(|| {
-        format!(
-            "Failed to compile {} shader to DXIL (bindless)",
-            entry_point_name
-        )
+        format!("Failed to compile {entry_point_name} shader to DXIL (bindless)")
     })?;
 
     let bytecode = result
@@ -206,7 +203,7 @@ pub(super) fn ensure_stage_compiled(
         use std::io::Write;
         let dir = std::path::Path::new(&dump_dir);
         let _ = std::fs::create_dir_all(dir);
-        let path = dir.join(format!("{}_h{}_dx12.dxil", entry_point_name, shader_handle));
+        let path = dir.join(format!("{entry_point_name}_h{shader_handle}_dx12.dxil"));
         if let Ok(mut file) = std::fs::File::create(&path) {
             let _ = file.write_all(&bytecode);
             tracing::info!("Dumped DXIL bytecode to {}", path.display());
@@ -224,10 +221,10 @@ pub(super) fn ensure_stage_compiled(
             match stage {
                 crate::slang::SlangStage::Vertex => shader.vertex_bytecode = Some(bytecode.clone()),
                 crate::slang::SlangStage::Fragment => {
-                    shader.fragment_bytecode = Some(bytecode.clone())
+                    shader.fragment_bytecode = Some(bytecode.clone());
                 }
                 crate::slang::SlangStage::Compute => {
-                    shader.compute_bytecode = Some(bytecode.clone())
+                    shader.compute_bytecode = Some(bytecode.clone());
                 }
                 crate::slang::SlangStage::RayGeneration
                 | crate::slang::SlangStage::Intersection

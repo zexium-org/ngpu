@@ -20,7 +20,7 @@ use windows::core::Interface;
 
 static DEBUG_LAYER_INIT: Once = Once::new();
 
-pub(crate) struct Dx12ProcessShared {
+pub struct Dx12ProcessShared {
     pub factory: IDXGIFactory4,
     pub allow_tearing: bool,
     pub adapters: Vec<DxgiAdapterInfo>,
@@ -28,7 +28,7 @@ pub(crate) struct Dx12ProcessShared {
 
 static PROCESS: OnceLock<Arc<Dx12ProcessShared>> = OnceLock::new();
 
-pub(crate) fn process_shared() -> Result<Arc<Dx12ProcessShared>> {
+pub fn process_shared() -> Result<Arc<Dx12ProcessShared>> {
     Ok(Arc::clone(PROCESS.get_or_init(|| {
         Arc::new(
             init_process_shared()
@@ -45,26 +45,26 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
             }
 
             let mut debug_interface: Option<ID3D12Debug> = None;
-            if unsafe { D3D12GetDebugInterface(&mut debug_interface) }.is_ok() {
-                if let Some(d) = debug_interface {
-                    unsafe { d.EnableDebugLayer() };
-                    tracing::info!("D3D12 debug layer enabled");
+            if unsafe { D3D12GetDebugInterface(&raw mut debug_interface) }.is_ok()
+                && let Some(d) = debug_interface
+            {
+                unsafe { d.EnableDebugLayer() };
+                tracing::info!("D3D12 debug layer enabled");
 
-                    if env_enable_dred() {
-                        super::diagnostic::enable_dred_settings();
-                    }
+                if env_enable_dred() {
+                    super::diagnostic::enable_dred_settings();
+                }
 
-                    let enable_gbv = std::env::var("NGPU_DX12_GBV")
-                        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-                    if enable_gbv {
-                        if let Ok(debug1) = d.cast::<ID3D12Debug1>() {
-                            unsafe { debug1.SetEnableGPUBasedValidation(true) };
-                            tracing::info!("D3D12 GPU-Based Validation (GBV) enabled");
-                        } else {
-                            tracing::warn!(
-                                "ID3D12Debug1 not available — GPU-Based Validation unavailable"
-                            );
-                        }
+                let enable_gbv = std::env::var("NGPU_DX12_GBV")
+                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                if enable_gbv {
+                    if let Ok(debug1) = d.cast::<ID3D12Debug1>() {
+                        unsafe { debug1.SetEnableGPUBasedValidation(true) };
+                        tracing::info!("D3D12 GPU-Based Validation (GBV) enabled");
+                    } else {
+                        tracing::warn!(
+                            "ID3D12Debug1 not available — GPU-Based Validation unavailable"
+                        );
                     }
                 }
             }
@@ -88,7 +88,7 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
             let hr = unsafe {
                 f5.CheckFeatureSupport(
                     DXGI_FEATURE_PRESENT_ALLOW_TEARING,
-                    &mut allow as *mut _ as *mut _,
+                    (&raw mut allow).cast(),
                     std::mem::size_of::<i32>() as u32,
                 )
             };

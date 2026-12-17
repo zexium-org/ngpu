@@ -15,7 +15,37 @@ use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
+    D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+    D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE, D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
+    D3D12_BARRIER_ACCESS_RENDER_TARGET, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT,
+    D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE,
+    D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_COPY_DEST,
+    D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
+    D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE,
+    D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+    D3D12_BARRIER_LAYOUT_SHADER_RESOURCE, D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+    D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+    D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
+    D3D12_BARRIER_SYNC_PIXEL_SHADING, D3D12_BARRIER_SYNC_RAYTRACING,
+    D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_VERTEX_SHADING, D3D12_BOX,
+    D3D12_BUFFER_BARRIER, D3D12_CACHED_PIPELINE_STATE, D3D12_COMMAND_LIST_TYPE_COMPUTE,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_GLOBAL_BARRIER,
+    D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD,
+    D3D12_MESSAGE, D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR,
+    D3D12_MESSAGE_SEVERITY_INFO, D3D12_MESSAGE_SEVERITY_MESSAGE, D3D12_MESSAGE_SEVERITY_WARNING,
+    D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_QUERY_HEAP_DESC, D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+    D3D12_QUERY_TYPE_TIMESTAMP, D3D12_RANGE, D3D12_RAYTRACING_GEOMETRY_DESC, D3D12_RESOURCE_DESC,
+    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
+    D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_SHADER_BYTECODE, D3D12_TEXTURE_BARRIER,
+    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+    ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue, ID3D12Device10, ID3D12Fence,
+    ID3D12GraphicsCommandList, ID3D12GraphicsCommandList4, ID3D12GraphicsCommandList7,
+    ID3D12InfoQueue, ID3D12PipelineState, ID3D12QueryHeap, ID3D12Resource,
+};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::core::Interface;
 
@@ -24,7 +54,7 @@ use crate::barrier::{Access, Stage, Usage};
 use crate::types::ResourceCategory;
 
 /// Post-record tail barrier: make UAV and copy writes visible to subsequent operations.
-fn compute_submit_tail_barrier(on_direct_queue: bool) -> D3D12_GLOBAL_BARRIER {
+const fn compute_submit_tail_barrier(on_direct_queue: bool) -> D3D12_GLOBAL_BARRIER {
     let mut sync_before = D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_COPY.0;
     if on_direct_queue {
         sync_before |= D3D12_BARRIER_SYNC_RAYTRACING.0;
@@ -73,11 +103,8 @@ fn collect_bindless_slots_from_gpu_commands(
 ) -> Vec<DeferredSlot> {
     let mut slots = Vec::new();
     for cmd in commands {
-        match cmd {
-            GpuCommand::BindResourcesRaw { indices, .. } => {
-                slots.extend(indices.iter().copied().map(DeferredSlot::CbvSrvUav));
-            }
-            _ => {}
+        if let GpuCommand::BindResourcesRaw { indices, .. } = cmd {
+            slots.extend(indices.iter().copied().map(DeferredSlot::CbvSrvUav));
         }
     }
     slots
@@ -133,7 +160,7 @@ fn collect_bindless_slots_from_graph_commands(
 ///
 /// COMPUTE command lists (`on_direct_queue == false`) reject vertex/pixel sync
 /// (debug layer ID 1333), so `Render` maps to compute shading there.
-fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
+const fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
     match usage.stage {
         Stage::Compute if on_direct_queue => D3D12_BARRIER_SYNC(
             D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_RAYTRACING.0,
@@ -209,7 +236,7 @@ fn texture_barrier_state_for_layout(
     }
 }
 
-fn texture_barrier_state_for_usage(
+const fn texture_barrier_state_for_usage(
     usage: Usage,
     is_storage: bool,
     on_direct_queue: bool,
@@ -311,11 +338,11 @@ fn dx12_try_create_gpu_profile(
         NodeMask: 0,
     };
     let mut heap_opt: Option<ID3D12QueryHeap> = None;
-    unsafe { device.CreateQueryHeap(&heap_desc, &mut heap_opt) }
+    unsafe { device.CreateQueryHeap(&raw const heap_desc, &raw mut heap_opt) }
         .context("CreateQueryHeap for NGPU_GPU_PROFILE")?;
     let heap = heap_opt.context("CreateQueryHeap returned null")?;
 
-    let data_bytes = (query_count as u64).saturating_mul(8);
+    let data_bytes = u64::from(query_count).saturating_mul(8);
     let aligned_width = data_bytes.max(256).next_multiple_of(256);
 
     let buffer_desc = D3D12_RESOURCE_DESC {
@@ -340,12 +367,12 @@ fn dx12_try_create_gpu_profile(
     let mut readback_opt: Option<ID3D12Resource> = None;
     unsafe {
         device.CreateCommittedResource(
-            &heap_props,
+            &raw const heap_props,
             D3D12_HEAP_FLAG_NONE,
-            &buffer_desc,
+            &raw const buffer_desc,
             D3D12_RESOURCE_STATE_COPY_DEST,
             None,
-            &mut readback_opt,
+            &raw mut readback_opt,
         )
     }
     .context("CreateCommittedResource readback for NGPU_GPU_PROFILE")?;
@@ -378,8 +405,12 @@ pub(super) fn dx12_readback_gpu_profile(
 
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { profile.readback.Map(0, Some(&no_read), Some(&mut mapped)) }
-        .context("Map gpu profile readback")?;
+    unsafe {
+        profile
+            .readback
+            .Map(0, Some(&raw const no_read), Some(&raw mut mapped))
+    }
+    .context("Map gpu profile readback")?;
 
     let vals: Vec<u64> = unsafe {
         std::slice::from_raw_parts(mapped as *const u64, profile.query_count as usize).to_vec()
@@ -427,14 +458,17 @@ fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
     for i in 0..count {
         let mut len: usize = 0;
         unsafe {
-            if info_queue.GetMessage(i, None, &mut len).is_err() {
+            if info_queue.GetMessage(i, None, &raw mut len).is_err() {
                 continue;
             }
         }
         let mut buf = vec![0u8; len];
-        let msg_ptr = buf.as_mut_ptr() as *mut D3D12_MESSAGE;
+        let msg_ptr = buf.as_mut_ptr().cast::<D3D12_MESSAGE>();
         unsafe {
-            if info_queue.GetMessage(i, Some(msg_ptr), &mut len).is_err() {
+            if info_queue
+                .GetMessage(i, Some(msg_ptr), &raw mut len)
+                .is_err()
+            {
                 continue;
             }
             let msg = &*msg_ptr;
@@ -471,9 +505,8 @@ pub(super) fn create(
     let cs_bytecode =
         shader::ensure_stage_compiled(state, compute_shader, crate::slang::SlangStage::Compute)?;
 
-    let shader_debug_name = debug_name
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("compute_shader#{compute_shader}"));
+    let shader_debug_name =
+        debug_name.map_or_else(|| format!("compute_shader#{compute_shader}"), str::to_owned);
 
     let key = pso_cache::compute_pso_key(&cs_bytecode);
 
@@ -500,13 +533,12 @@ pub(super) fn create(
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
-        .map(|b| pso_cache::d3d12_cached_pso(b.as_slice()))
-        .unwrap_or_default();
+        .map_or_default(|b| pso_cache::d3d12_cached_pso(b.as_slice()));
 
     let mut pso_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: unsafe { std::mem::transmute_copy(&root_signature) },
         CS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: cs_bytecode.as_ptr() as *const _,
+            pShaderBytecode: cs_bytecode.as_ptr().cast(),
             BytecodeLength: cs_bytecode.len(),
         },
         NodeMask: 0,
@@ -521,7 +553,11 @@ pub(super) fn create(
             shader_debug_name.as_str(),
         );
         loop {
-            match unsafe { logical_device.device.CreateComputePipelineState(&pso_desc) } {
+            match unsafe {
+                logical_device
+                    .device
+                    .CreateComputePipelineState(&raw const pso_desc)
+            } {
                 Ok(p) => break p,
                 Err(e) if try_drop_stale_cached_blob => {
                     let mut cache = pso_cache_arc.write_unpoisoned();
@@ -545,7 +581,7 @@ pub(super) fn create(
                     pso_desc.CachedPSO = D3D12_CACHED_PIPELINE_STATE::default();
                     try_drop_stale_cached_blob = false;
                 }
-                Err(e) => anyhow::bail!("Failed to create compute pipeline state: {:?}", e),
+                Err(e) => anyhow::bail!("Failed to create compute pipeline state: {e:?}"),
             }
         }
     };
@@ -582,14 +618,13 @@ pub(super) fn create(
         .entries
         .get(&compute_shader)
         .and_then(|s| s.reflection.as_ref())
-        .map(|r| {
+        .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
                 r.push_constant_slot_kinds.clone(),
                 r.binding_element_strides.clone(),
             )
-        })
-        .unwrap_or_default();
+        });
 
     state
         .resources
@@ -746,7 +781,7 @@ pub(super) fn scope_from_state(
 
 /// Acquire (or create) a compute allocator slot.
 ///
-fn texture_post_copy_layout(is_storage: bool, on_direct_queue: bool) -> D3D12_BARRIER_LAYOUT {
+const fn texture_post_copy_layout(is_storage: bool, on_direct_queue: bool) -> D3D12_BARRIER_LAYOUT {
     if is_storage {
         super::storage_uav_layout(on_direct_queue)
     } else {
@@ -980,7 +1015,7 @@ struct CmdCtx<'a> {
     /// Frame table row chosen at prologue record time (stable under concurrent submits).
     frame_table_row: Option<u32>,
     /// CPU `pGeometryDescs` must remain valid until `Close()` (DXR spec).
-    #[allow(clippy::vec_box)]
+    #[expect(clippy::vec_box)]
     rt_geom_descs: Vec<Box<D3D12_RAYTRACING_GEOMETRY_DESC>>,
 }
 
@@ -990,7 +1025,7 @@ struct CmdCtx<'a> {
 /// safe without per-context layout tracking: resource exclusivity prevents two contexts
 /// from recording against the same texture concurrently (see the field doc on
 /// `last_layout`).
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn record_gpu_command(
     scope: &Dx12SubmitScope<'_>,
     device_handle: DeviceHandle,
@@ -1108,7 +1143,7 @@ fn record_gpu_command(
                 cl.SetComputeRoot32BitConstants(
                     0,
                     (types::TOTAL_PUSH_BYTES / 4) as u32,
-                    &layout as *const _ as *const std::ffi::c_void,
+                    (&raw const layout).cast::<std::ffi::c_void>(),
                     0,
                 );
             }
@@ -1237,12 +1272,12 @@ fn record_gpu_command(
                 let mut arg_resource: Option<ID3D12Resource> = None;
                 unsafe {
                     logical_device.device.CreateCommittedResource(
-                        &upload_heap,
+                        &raw const upload_heap,
                         D3D12_HEAP_FLAG_NONE,
-                        &arg_buf_desc,
+                        &raw const arg_buf_desc,
                         D3D12_RESOURCE_STATE_GENERIC_READ,
                         None,
-                        &mut arg_resource,
+                        &raw mut arg_resource,
                     )
                 }
                 .context("DispatchBatch: failed to create arg buffer")?;
@@ -1252,18 +1287,18 @@ fn record_gpu_command(
                 let no_read = D3D12_RANGE { Begin: 0, End: 0 };
                 unsafe {
                     arg_resource
-                        .Map(0, Some(&no_read), Some(&mut mapped))
+                        .Map(0, Some(&raw const no_read), Some(&raw mut mapped))
                         .context("DispatchBatch: failed to map arg buffer")?;
                     std::ptr::copy_nonoverlapping(
                         arg_data.as_ptr(),
-                        mapped as *mut u8,
+                        mapped.cast::<u8>(),
                         arg_data.len(),
                     );
                     let written = D3D12_RANGE {
                         Begin: 0,
                         End: arg_data.len(),
                     };
-                    arg_resource.Unmap(0, Some(&written));
+                    arg_resource.Unmap(0, Some(&raw const written));
                 }
                 unsafe {
                     cl.ExecuteIndirect(&batch_sig, *count, &arg_resource, 0, None, 0);
@@ -1290,7 +1325,7 @@ fn record_gpu_command(
                         cl.SetComputeRoot32BitConstants(
                             0,
                             (push_size / 4) as u32,
-                            layout_bytes.as_ptr() as *const _,
+                            layout_bytes.as_ptr().cast(),
                             0,
                         );
                         cl.Dispatch(wg_x, wg_y, wg_z);
@@ -1421,11 +1456,15 @@ fn record_gpu_command(
                 } else {
                     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
                     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-                    unsafe { buf_state.resource.Map(0, Some(&no_read), Some(&mut mapped)) }
-                        .context("ClearBuffer: failed to map buffer")?;
+                    unsafe {
+                        buf_state
+                            .resource
+                            .Map(0, Some(&raw const no_read), Some(&raw mut mapped))
+                    }
+                    .context("ClearBuffer: failed to map buffer")?;
                     unsafe {
                         std::ptr::write_bytes(
-                            (mapped as *mut u8).add(*offset as usize),
+                            mapped.cast::<u8>().add(*offset as usize),
                             0,
                             clear_size as usize,
                         );
@@ -1434,7 +1473,7 @@ fn record_gpu_command(
                         Begin: *offset as usize,
                         End: (*offset + clear_size) as usize,
                     };
-                    unsafe { buf_state.resource.Unmap(0, Some(&written)) };
+                    unsafe { buf_state.resource.Unmap(0, Some(&raw const written)) };
                 }
             }
         }
@@ -1452,24 +1491,7 @@ fn record_gpu_command(
                     .context("WriteBuffer: invalid buffer handle")?;
                 (buf_state.is_storage, buf_state.resource.clone())
             };
-            if !is_storage {
-                let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
-                let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-                unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }
-                    .context("WriteBuffer: map failed")?;
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        data.as_ptr(),
-                        (mapped as *mut u8).add(*offset as usize),
-                        data.len(),
-                    );
-                }
-                let written_range = D3D12_RANGE {
-                    Begin: *offset as usize,
-                    End: (*offset as usize) + data.len(),
-                };
-                unsafe { resource.Unmap(0, Some(&written_range)) };
-            } else {
+            if is_storage {
                 let belt_entry = ctx
                     .belt_slices
                     .get(ctx.belt_idx)
@@ -1496,6 +1518,23 @@ fn record_gpu_command(
                         data.len() as u64,
                     );
                 }
+            } else {
+                let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
+                let no_read = D3D12_RANGE { Begin: 0, End: 0 };
+                unsafe { resource.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
+                    .context("WriteBuffer: map failed")?;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        mapped.cast::<u8>().add(*offset as usize),
+                        data.len(),
+                    );
+                }
+                let written_range = D3D12_RANGE {
+                    Begin: *offset as usize,
+                    End: (*offset as usize) + data.len(),
+                };
+                unsafe { resource.Unmap(0, Some(&raw const written_range)) };
             }
         }
         GpuCommand::WriteTexture { .. }
@@ -1705,12 +1744,12 @@ fn record_gpu_command(
             };
             unsafe {
                 cl.CopyTextureRegion(
-                    &dst_location,
+                    &raw const dst_location,
                     dst_region.x,
                     dst_region.y,
                     0,
-                    &src_location,
-                    Some(&src_box),
+                    &raw const src_location,
+                    Some(&raw const src_box),
                 );
             }
 
@@ -2002,13 +2041,13 @@ fn record_gpu_command(
             ..
         } => {
             let rt_read = scope.rt_pipelines().read_unpoisoned();
-            if let Some(h) = ctx.current_rt {
-                if let Some(ps) = rt_read.entries.get(&h) {
-                    let cl4: ID3D12GraphicsCommandList4 = cl
-                        .cast()
-                        .context("DispatchRays requires ID3D12GraphicsCommandList4")?;
-                    super::rt_pipeline::dispatch_rays(&cl4, ps, *width, *height, *depth);
-                }
+            if let Some(h) = ctx.current_rt
+                && let Some(ps) = rt_read.entries.get(&h)
+            {
+                let cl4: ID3D12GraphicsCommandList4 = cl
+                    .cast()
+                    .context("DispatchRays requires ID3D12GraphicsCommandList4")?;
+                super::rt_pipeline::dispatch_rays(&cl4, ps, *width, *height, *depth);
             }
         }
     }
@@ -2201,7 +2240,7 @@ fn execute_signal_and_finish(
 
 /// Close, execute on the device DIRECT queue, and signal [`LogicalDevice::fence`].
 ///
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn execute_signal_and_finish_device(
     scope: &Dx12SubmitScope<'_>,
     command_list: &ID3D12GraphicsCommandList,
@@ -2833,7 +2872,7 @@ pub(super) fn submit_graph_with_scope(
                         ),
                     };
                     unsafe {
-                        barriers::barrier_globals(cmd_ctx.command_list7, &[compute_to_render])
+                        barriers::barrier_globals(cmd_ctx.command_list7, &[compute_to_render]);
                     };
 
                     let (touched, prologue_row) =
@@ -2855,23 +2894,20 @@ pub(super) fn submit_graph_with_scope(
                     frame_table_prologue_in_cb |= touched;
                     {
                         let render_targets_read = scope.render_targets().read_unpoisoned();
-                        if let Some(rt) = render_targets_read.entries.get(target) {
-                            if let Some(ref depth_res) = rt.depth_texture {
-                                let depth_after = barriers::texture_barrier_full(
-                                    depth_res,
-                                    D3D12_BARRIER_SYNC_DEPTH_STENCIL,
-                                    D3D12_BARRIER_SYNC_ALL,
-                                    D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
-                                    D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
-                                    D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
-                                    D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
-                                );
-                                unsafe {
-                                    barriers::barrier_textures(
-                                        cmd_ctx.command_list7,
-                                        &[depth_after],
-                                    );
-                                }
+                        if let Some(rt) = render_targets_read.entries.get(target)
+                            && let Some(ref depth_res) = rt.depth_texture
+                        {
+                            let depth_after = barriers::texture_barrier_full(
+                                depth_res,
+                                D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+                                D3D12_BARRIER_SYNC_ALL,
+                                D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
+                                D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+                                D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
+                                D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
+                            );
+                            unsafe {
+                                barriers::barrier_textures(cmd_ctx.command_list7, &[depth_after]);
                             }
                         }
                     }
@@ -2960,7 +2996,7 @@ pub(super) fn submit_graph(
 }
 
 /// Check if the fence for the given token has signaled.
-#[allow(
+#[expect(
     dead_code,
     reason = "retained for deprecated fence-based paths; timeline uses fence internally"
 )]
@@ -2977,7 +3013,7 @@ pub(super) fn is_fence_complete(
 }
 
 /// Block until the fence signals.
-#[allow(dead_code, reason = "retained for deprecated fence-based paths")]
+#[expect(dead_code, reason = "retained for deprecated fence-based paths")]
 pub(super) fn wait_fence(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -2993,13 +3029,13 @@ pub(super) fn wait_fence(
     let completed = unsafe { logical_device.fence.GetCompletedValue() };
     if completed == u64::MAX {
         let reason = unsafe { logical_device.device.GetDeviceRemovedReason() };
-        anyhow::bail!("GPU device removed (TDR) after fence wait: {:?}", reason);
+        anyhow::bail!("GPU device removed (TDR) after fence wait: {reason:?}");
     }
     Ok(())
 }
 
 /// Wait with timeout. Returns Ok(true) if signaled, Ok(false) if timeout elapsed.
-#[allow(dead_code, reason = "retained for deprecated fence-based paths")]
+#[expect(dead_code, reason = "retained for deprecated fence-based paths")]
 pub(super) fn wait_fence_timeout(
     state: &Dx12State,
     device_handle: DeviceHandle,

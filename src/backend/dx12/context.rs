@@ -5,7 +5,11 @@ use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context as _, Result};
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
+    D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_FENCE_FLAG_NONE, ID3D12CommandAllocator,
+    ID3D12CommandQueue, ID3D12Fence,
+};
 
 pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<ContextHandle> {
     let ld = state
@@ -25,8 +29,9 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
         Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
         NodeMask: 0,
     };
-    let command_queue: ID3D12CommandQueue = unsafe { ld.device.CreateCommandQueue(&queue_desc) }
-        .context("Failed to create per-context DX12 compute command queue")?;
+    let command_queue: ID3D12CommandQueue =
+        unsafe { ld.device.CreateCommandQueue(&raw const queue_desc) }
+            .context("Failed to create per-context DX12 compute command queue")?;
     let queue_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
 
     let compute_initial_allocator: ID3D12CommandAllocator = unsafe {
@@ -151,8 +156,9 @@ pub(super) fn reclamation_barrier_for_context(state: &Dx12State, ctx: ContextHan
         .fences
         .read_unpoisoned()
         .get(&ctx)
-        .map(|(_, _, seq)| seq.load(std::sync::atomic::Ordering::Relaxed))
-        .unwrap_or(0)
+        .map_or(0, |(_, _, seq)| {
+            seq.load(std::sync::atomic::Ordering::Relaxed)
+        })
 }
 
 /// Per-context requirement snapshot when destroy could not be attributed to one context.
@@ -186,7 +192,7 @@ pub(super) fn reclamation_requirements(
 }
 
 /// Returns the `ContextHandle` whose reclamation context is installed on the current thread.
-#[allow(
+#[expect(
     dead_code,
     reason = "reserved for thread-pinned reclamation scope (Metal parity)"
 )]
@@ -199,10 +205,10 @@ pub(super) fn context_handle_for_thread(
     contexts_on_device(state, device).into_iter().find_map(|h| {
         let sc_arc = contexts.get(&h)?;
         let sc = sc_arc.lock_unpoisoned();
-        if let Some((t, _)) = sc.reclamation_context {
-            if t == thread {
-                return Some(h);
-            }
+        if let Some((t, _)) = sc.reclamation_context
+            && t == thread
+        {
+            return Some(h);
         }
         None
     })

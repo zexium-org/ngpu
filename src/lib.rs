@@ -104,6 +104,7 @@ pub use backend::dx12::WARP_ADAPTER_ID;
 
 /// Whether the DX12 backend is running with the D3D12 debug layer enabled.
 #[cfg(all(feature = "dx12", target_os = "windows"))]
+#[must_use]
 pub fn dx12_debug_mode() -> bool {
     backend::dx12::is_debug_mode()
 }

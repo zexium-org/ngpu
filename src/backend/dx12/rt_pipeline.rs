@@ -5,7 +5,23 @@ use super::types::{Dx12State, RayTracingPipelineState};
 use super::{DeviceHandle, RayTracingPipelineHandle, ShaderHandle};
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_DISPATCH_RAYS_DESC, D3D12_DXIL_LIBRARY_DESC, D3D12_EXPORT_DESC, D3D12_EXPORT_FLAGS,
+    D3D12_GLOBAL_ROOT_SIGNATURE, D3D12_GPU_VIRTUAL_ADDRESS_RANGE,
+    D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+    D3D12_HEAP_TYPE_UPLOAD, D3D12_HIT_GROUP_DESC, D3D12_HIT_GROUP_TYPE_TRIANGLES, D3D12_RANGE,
+    D3D12_RAYTRACING_PIPELINE_CONFIG, D3D12_RAYTRACING_SHADER_CONFIG,
+    D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT, D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT,
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_SHADER_BYTECODE,
+    D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES, D3D12_STATE_OBJECT_DESC,
+    D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, D3D12_STATE_SUBOBJECT,
+    D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE,
+    D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG,
+    D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+    ID3D12Device10, ID3D12GraphicsCommandList4, ID3D12Resource, ID3D12StateObject,
+    ID3D12StateObjectProperties,
+};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
 use windows::core::{Interface, PCWSTR};
 
@@ -79,27 +95,27 @@ pub(super) fn create(
 
     let lib_rgen = D3D12_DXIL_LIBRARY_DESC {
         DXILLibrary: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: rgen_dxil.as_ptr() as *const _,
+            pShaderBytecode: rgen_dxil.as_ptr().cast(),
             BytecodeLength: rgen_dxil.len(),
         },
         NumExports: 1,
-        pExports: &export_rgen,
+        pExports: &raw const export_rgen,
     };
     let lib_miss = D3D12_DXIL_LIBRARY_DESC {
         DXILLibrary: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: miss_dxil.as_ptr() as *const _,
+            pShaderBytecode: miss_dxil.as_ptr().cast(),
             BytecodeLength: miss_dxil.len(),
         },
         NumExports: 1,
-        pExports: &export_miss,
+        pExports: &raw const export_miss,
     };
     let lib_chit = D3D12_DXIL_LIBRARY_DESC {
         DXILLibrary: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: chit_dxil.as_ptr() as *const _,
+            pShaderBytecode: chit_dxil.as_ptr().cast(),
             BytecodeLength: chit_dxil.len(),
         },
         NumExports: 1,
-        pExports: &export_chit,
+        pExports: &raw const export_chit,
     };
 
     let hit_group = D3D12_HIT_GROUP_DESC {
@@ -124,31 +140,31 @@ pub(super) fn create(
     let subobjects = [
         D3D12_STATE_SUBOBJECT {
             Type: D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY,
-            pDesc: &lib_rgen as *const _ as *const _,
+            pDesc: (&raw const lib_rgen).cast(),
         },
         D3D12_STATE_SUBOBJECT {
             Type: D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY,
-            pDesc: &lib_miss as *const _ as *const _,
+            pDesc: (&raw const lib_miss).cast(),
         },
         D3D12_STATE_SUBOBJECT {
             Type: D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY,
-            pDesc: &lib_chit as *const _ as *const _,
+            pDesc: (&raw const lib_chit).cast(),
         },
         D3D12_STATE_SUBOBJECT {
             Type: D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP,
-            pDesc: &hit_group as *const _ as *const _,
+            pDesc: (&raw const hit_group).cast(),
         },
         D3D12_STATE_SUBOBJECT {
             Type: D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG,
-            pDesc: &shader_config as *const _ as *const _,
+            pDesc: (&raw const shader_config).cast(),
         },
         D3D12_STATE_SUBOBJECT {
             Type: D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG,
-            pDesc: &pipeline_config as *const _ as *const _,
+            pDesc: (&raw const pipeline_config).cast(),
         },
         D3D12_STATE_SUBOBJECT {
             Type: D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE,
-            pDesc: &global_rs as *const _ as *const _,
+            pDesc: (&raw const global_rs).cast(),
         },
     ];
 
@@ -158,8 +174,9 @@ pub(super) fn create(
         pSubobjects: subobjects.as_ptr(),
     };
 
-    let state_object: ID3D12StateObject = unsafe { logical_device.device.CreateStateObject(&desc) }
-        .context("CreateStateObject (DXR pipeline)")?;
+    let state_object: ID3D12StateObject =
+        unsafe { logical_device.device.CreateStateObject(&raw const desc) }
+            .context("CreateStateObject (DXR pipeline)")?;
 
     let props: ID3D12StateObjectProperties =
         state_object.cast().context("ID3D12StateObjectProperties")?;
@@ -175,18 +192,18 @@ pub(super) fn create(
 
     let rec = align_up(
         id_size as u64,
-        D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT as u64,
+        u64::from(D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT),
     );
-    let region = align_up(rec, D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT as u64);
+    let region = align_up(rec, u64::from(D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT));
     let sbt_size = region * 3;
     let sbt = create_upload_buffer(&logical_device.device, sbt_size)?;
 
     unsafe {
         let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
         let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-        sbt.Map(0, Some(&no_read), Some(&mut mapped))
+        sbt.Map(0, Some(&raw const no_read), Some(&raw mut mapped))
             .context("map DXR SBT")?;
-        let bytes = std::slice::from_raw_parts_mut(mapped as *mut u8, sbt_size as usize);
+        let bytes = std::slice::from_raw_parts_mut(mapped.cast::<u8>(), sbt_size as usize);
         bytes.fill(0);
         bytes[..id_size].copy_from_slice(&rgen_id);
         let miss_off = region as usize;
@@ -197,9 +214,8 @@ pub(super) fn create(
     }
 
     let base = unsafe { sbt.GetGPUVirtualAddress() };
-    let shader_debug_name = debug_name
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("rt_pipeline#{raygen}"));
+    let shader_debug_name =
+        debug_name.map_or_else(|| format!("rt_pipeline#{raygen}"), str::to_owned);
 
     let handle = state
         .resources
@@ -258,12 +274,12 @@ fn create_upload_buffer(device: &ID3D12Device10, size: u64) -> Result<ID3D12Reso
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         device.CreateCommittedResource(
-            &heap,
+            &raw const heap,
             D3D12_HEAP_FLAG_NONE,
-            &desc,
+            &raw const desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("DXR SBT CreateCommittedResource")?;
@@ -308,6 +324,6 @@ pub(super) fn dispatch_rays(
     };
     unsafe {
         cl4.SetPipelineState1(&ps.state_object);
-        cl4.DispatchRays(&desc);
+        cl4.DispatchRays(&raw const desc);
     }
 }

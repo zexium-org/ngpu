@@ -15,11 +15,14 @@
 use std::ffi::c_void;
 
 use anyhow::Result;
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_TILE_MAPPING_FLAGS, D3D12_TILE_RANGE_FLAG_NULL, D3D12_TILE_REGION_SIZE,
+    D3D12_TILED_RESOURCE_COORDINATE, ID3D12CommandQueue, ID3D12Heap, ID3D12Resource,
+};
 use windows::core::Interface;
 
 #[inline]
-pub(crate) fn heap_ptr(h: &ID3D12Heap) -> *mut c_void {
+pub fn heap_ptr(h: &ID3D12Heap) -> *mut c_void {
     h.as_raw()
 }
 
@@ -32,12 +35,12 @@ struct HeapChunk {
 }
 
 /// Sub-allocates 64 KiB tiles from [`ID3D12Heap`] chunks for reserved buffer mappings.
-pub(crate) struct TileHeapPool {
+pub struct TileHeapPool {
     chunks: Vec<HeapChunk>,
 }
 
 impl TileHeapPool {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self { chunks: Vec::new() }
     }
 
@@ -57,7 +60,7 @@ impl TileHeapPool {
 }
 
 /// Unmap a contiguous run (NULL heap mappings).
-pub(crate) fn unmap_tile_run(
+pub fn unmap_tile_run(
     queue: &ID3D12CommandQueue,
     resource: &ID3D12Resource,
     start_tile: u32,
@@ -85,13 +88,13 @@ pub(crate) fn unmap_tile_run(
         queue.UpdateTileMappings(
             resource,
             1,
-            Some(&coord),
-            Some(&region),
+            Some(&raw const coord),
+            Some(&raw const region),
             None,
             1,
-            Some(&range_flag),
+            Some(&raw const range_flag),
             None,
-            Some(&num_tiles),
+            Some(&raw const num_tiles),
             D3D12_TILE_MAPPING_FLAGS::default(),
         );
     }
@@ -101,7 +104,7 @@ pub(crate) fn unmap_tile_run(
 /// Unmap every mapped tile and return heap slots to `pool` (if any).
 ///
 /// Coalesces adjacent mapped tiles into fewer `UpdateTileMappings` calls.
-pub(crate) fn teardown_reserved_mappings(
+pub fn teardown_reserved_mappings(
     queue: &ID3D12CommandQueue,
     pool: &mut Option<TileHeapPool>,
     resource: &ID3D12Resource,

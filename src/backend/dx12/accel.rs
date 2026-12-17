@@ -7,11 +7,41 @@ use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, GpuAccelCreate};
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::Direct3D12::*;
-use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+    D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+    D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL,
+    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+    D3D12_BARRIER_SYNC_RAYTRACING, D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_ELEMENTS_LAYOUT_ARRAY,
+    D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD, D3D12_MEMORY_POOL_UNKNOWN,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_GEOMETRY_DESC,
+    D3D12_RAYTRACING_GEOMETRY_DESC_0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+    D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC, D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+    D3D12_RAYTRACING_INSTANCE_DESC, D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE,
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
+    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAGS,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATES,
+    D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
+    D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+    ID3D12Device10, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList4,
+    ID3D12GraphicsCommandList7, ID3D12Resource,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+};
 use windows::core::Interface;
 
-fn default_heap() -> D3D12_HEAP_PROPERTIES {
+const fn default_heap() -> D3D12_HEAP_PROPERTIES {
     D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -21,7 +51,7 @@ fn default_heap() -> D3D12_HEAP_PROPERTIES {
     }
 }
 
-fn upload_heap() -> D3D12_HEAP_PROPERTIES {
+const fn upload_heap() -> D3D12_HEAP_PROPERTIES {
     D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_UPLOAD,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -58,12 +88,12 @@ fn create_committed(
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         device.CreateCommittedResource(
-            &heap,
+            &raw const heap,
             D3D12_HEAP_FLAG_NONE,
-            &desc,
+            &raw const desc,
             state,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("CreateCommittedResource (accel)")?;
@@ -84,7 +114,8 @@ fn write_as_srv(ld: &super::types::LogicalDevice, gpu_va: u64, offset: u32) {
         },
     };
     unsafe {
-        ld.device.CreateShaderResourceView(None, Some(&srv), cpu);
+        ld.device
+            .CreateShaderResourceView(None, Some(&raw const srv), cpu);
     }
 }
 
@@ -115,7 +146,7 @@ fn dummy_triangle_geom(
                 IndexBuffer: 0,
                 VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
                     StartAddress: 0,
-                    StrideInBytes: vertex_stride as u64,
+                    StrideInBytes: u64::from(vertex_stride),
                 },
             },
         },
@@ -144,7 +175,7 @@ fn prebuild_sizes(
     }
     let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
     unsafe {
-        device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info);
+        device.GetRaytracingAccelerationStructurePrebuildInfo(&raw const inputs, &raw mut info);
     }
     anyhow::ensure!(
         info.ResultDataMaxSizeInBytes > 0,
@@ -309,7 +340,7 @@ pub(super) fn bindless_index(
 /// Record an AS build onto an already-open compute/direct list.
 ///
 /// `geom_keep` holds CPU `pGeometryDescs` until the command list is `Close()`d.
-#[allow(clippy::vec_box)]
+#[expect(clippy::vec_box)]
 pub(super) fn record_build_list(
     scope: &Dx12SubmitScope<'_>,
     cl: &ID3D12GraphicsCommandList,
@@ -423,7 +454,7 @@ pub(super) fn record_build_list(
                 indexed,
             );
             geom.Anonymous.Triangles.VertexBuffer.StartAddress = vaddr;
-            geom.Anonymous.Triangles.VertexBuffer.StrideInBytes = *vertex_stride as u64;
+            geom.Anonymous.Triangles.VertexBuffer.StrideInBytes = u64::from(*vertex_stride);
             geom.Anonymous.Triangles.VertexCount = *vertex_count;
             if let Some(ib) = index_buffer {
                 let idx = buffers.entries.get(ib).context("invalid index buffer")?;
@@ -449,7 +480,7 @@ pub(super) fn record_build_list(
                 ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
             };
             unsafe {
-                cl4.BuildRaytracingAccelerationStructure(&desc, None);
+                cl4.BuildRaytracingAccelerationStructure(&raw const desc, None);
             }
             let mut post = [
                 barriers::buffer_barrier_full(
@@ -513,10 +544,10 @@ pub(super) fn record_build_list(
             )?;
             unsafe {
                 let mut mapped = std::ptr::null_mut();
-                inst_res.Map(0, None, Some(&mut mapped))?;
+                inst_res.Map(0, None, Some(&raw mut mapped))?;
                 std::ptr::copy_nonoverlapping(
-                    packed.as_ptr() as *const u8,
-                    mapped as *mut u8,
+                    packed.as_ptr().cast::<u8>(),
+                    mapped.cast::<u8>(),
                     byte_len as usize,
                 );
                 inst_res.Unmap(0, None);
@@ -584,7 +615,7 @@ pub(super) fn record_build_list(
                 ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
             };
             unsafe {
-                cl4.BuildRaytracingAccelerationStructure(&desc, None);
+                cl4.BuildRaytracingAccelerationStructure(&raw const desc, None);
             }
             let mut post = [
                 barriers::buffer_barrier_full(

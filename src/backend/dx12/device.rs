@@ -7,7 +7,38 @@ use crate::backend::{AdapterInfo, BackendType};
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
-use windows::Win32::Graphics::{Direct3D::*, Direct3D12::*, Dxgi::*};
+use windows::Win32::Graphics::{
+    Direct3D::{D3D_FEATURE_LEVEL_12_0, ID3DBlob},
+    Direct3D12::{
+        D3D_ROOT_SIGNATURE_VERSION_1_1, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC,
+        D3D12_COMMAND_QUEUE_FLAG_NONE, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+        D3D12_COMMAND_SIGNATURE_DESC, D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+        D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_FEATURE_D3D12_OPTIONS,
+        D3D12_FEATURE_D3D12_OPTIONS1, D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS7,
+        D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS,
+        D3D12_FEATURE_DATA_D3D12_OPTIONS1, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
+        D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_FEATURE_DATA_D3D12_OPTIONS12,
+        D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+        D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_INDIRECT_ARGUMENT_DESC, D3D12_INDIRECT_ARGUMENT_DESC_0,
+        D3D12_INDIRECT_ARGUMENT_DESC_0_1, D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT,
+        D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, D3D12_MESH_SHADER_TIER_1, D3D12_RAYTRACING_TIER_1_0,
+        D3D12_RAYTRACING_TIER_1_1, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_ROOT_CONSTANTS,
+        D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER1, D3D12_ROOT_PARAMETER1_0,
+        D3D12_ROOT_SIGNATURE_DESC1, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+        D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED,
+        D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED, D3D12_SHADER_VISIBILITY_ALL,
+        D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_VERSIONED_ROOT_SIGNATURE_DESC,
+        D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0, D3D12CreateDevice,
+        D3D12SerializeVersionedRootSignature, ID3D12CommandAllocator, ID3D12CommandQueue,
+        ID3D12CommandSignature, ID3D12DescriptorHeap, ID3D12Device, ID3D12Device10, ID3D12Fence,
+        ID3D12Resource, ID3D12RootSignature,
+    },
+    Dxgi::{DXGI_ADAPTER_FLAG, IDXGIAdapter1, IDXGIDevice},
+};
 use windows::core::Interface;
 
 /// Query enhanced barriers support and upgrade the device to [`ID3D12Device10`].
@@ -17,7 +48,7 @@ fn device_with_enhanced_barriers(device: ID3D12Device) -> Result<ID3D12Device10>
         device
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS12,
-                &mut options12 as *mut _ as *mut _,
+                (&raw mut options12).cast(),
                 std::mem::size_of_val(&options12) as u32,
             )
             .context("CheckFeatureSupport(D3D12_OPTIONS12) failed")?;
@@ -69,7 +100,7 @@ pub(super) struct AdapterGpuFeatures {
 
 pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuFeatures {
     let mut device: Option<ID3D12Device> = None;
-    if unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+    if unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &raw mut device) }.is_err() {
         return AdapterGpuFeatures::default();
     }
     let Some(device) = device else {
@@ -82,7 +113,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
         if device
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS,
-                &mut d3d12_options as *mut _ as *mut _,
+                (&raw mut d3d12_options).cast(),
                 std::mem::size_of_val(&d3d12_options) as u32,
             )
             .is_ok()
@@ -96,7 +127,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
         if device
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS5,
-                &mut options5 as *mut _ as *mut _,
+                (&raw mut options5).cast(),
                 std::mem::size_of_val(&options5) as u32,
             )
             .is_ok()
@@ -112,7 +143,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
         if device
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS7,
-                &mut options7 as *mut _ as *mut _,
+                (&raw mut options7).cast(),
                 std::mem::size_of_val(&options7) as u32,
             )
             .is_ok()
@@ -128,7 +159,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
         if device
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS1,
-                &mut options1 as *mut _ as *mut _,
+                (&raw mut options1).cast(),
                 std::mem::size_of_val(&options1) as u32,
             )
             .is_ok()
@@ -212,7 +243,7 @@ pub(super) fn adapter_capabilities(
 }
 
 /// Create a logical device from an adapter ID.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHandle> {
     let adapter = state
         .adapters
@@ -221,7 +252,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         .context("Invalid adapter ID")?;
 
     let mut device: Option<ID3D12Device> = None;
-    unsafe { D3D12CreateDevice(&adapter.adapter, D3D_FEATURE_LEVEL_12_0, &mut device) }
+    unsafe { D3D12CreateDevice(&adapter.adapter, D3D_FEATURE_LEVEL_12_0, &raw mut device) }
         .context("Failed to create D3D12 device")?;
 
     let device = device.context("D3D12CreateDevice returned null")?;
@@ -238,7 +269,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
                 if device
                     .CheckFeatureSupport(
                         D3D12_FEATURE_D3D12_OPTIONS,
-                        &mut d3d12_options as *mut _ as *mut _,
+                        (&raw mut d3d12_options).cast(),
                         std::mem::size_of_val(&d3d12_options) as u32,
                     )
                     .is_ok()
@@ -259,8 +290,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         NodeMask: 0,
     };
 
-    let command_queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&queue_desc) }
-        .context("Failed to create command queue")?;
+    let command_queue: ID3D12CommandQueue =
+        unsafe { device.CreateCommandQueue(&raw const queue_desc) }
+            .context("Failed to create command queue")?;
 
     let command_allocator: ID3D12CommandAllocator =
         unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }
@@ -273,8 +305,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         NodeMask: 0,
     };
 
-    let rtv_heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&rtv_heap_desc) }
-        .context("Failed to create RTV heap")?;
+    let rtv_heap: ID3D12DescriptorHeap =
+        unsafe { device.CreateDescriptorHeap(&raw const rtv_heap_desc) }
+            .context("Failed to create RTV heap")?;
 
     let rtv_descriptor_size =
         unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) };
@@ -286,8 +319,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         NodeMask: 0,
     };
 
-    let dsv_heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&dsv_heap_desc) }
-        .context("Failed to create DSV heap")?;
+    let dsv_heap: ID3D12DescriptorHeap =
+        unsafe { device.CreateDescriptorHeap(&raw const dsv_heap_desc) }
+            .context("Failed to create DSV heap")?;
 
     let dsv_descriptor_size =
         unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) };
@@ -300,7 +334,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     };
 
     let cbv_srv_uav_heap: ID3D12DescriptorHeap =
-        unsafe { device.CreateDescriptorHeap(&cbv_srv_uav_heap_desc) }
+        unsafe { device.CreateDescriptorHeap(&raw const cbv_srv_uav_heap_desc) }
             .context("Failed to create CBV/SRV/UAV heap")?;
 
     let cbv_srv_uav_descriptor_size =
@@ -314,7 +348,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     };
 
     let sampler_heap: ID3D12DescriptorHeap =
-        unsafe { device.CreateDescriptorHeap(&sampler_heap_desc) }
+        unsafe { device.CreateDescriptorHeap(&raw const sampler_heap_desc) }
             .context("Failed to create sampler heap")?;
 
     let sampler_descriptor_size =
@@ -357,9 +391,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
 
         unsafe {
             D3D12SerializeVersionedRootSignature(
-                &versioned_desc,
-                &mut signature_blob,
-                Some(&mut error_blob),
+                &raw const versioned_desc,
+                &raw mut signature_blob,
+                Some(&raw mut error_blob),
             )
         }
         .context("Failed to serialize shared bindless root signature")?;
@@ -393,7 +427,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             NodeMask: 0,
         };
         let mut sig: Option<ID3D12CommandSignature> = None;
-        unsafe { device.CreateCommandSignature(&cmd_sig_desc, None, &mut sig) }
+        unsafe { device.CreateCommandSignature(&raw const cmd_sig_desc, None, &raw mut sig) }
             .context("Failed to create compute indirect command signature")?;
         tracing::debug!("Created compute indirect dispatch command signature");
         sig
@@ -425,7 +459,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             NodeMask: 0,
         };
         let mut sig: Option<ID3D12CommandSignature> = None;
-        let result = unsafe { device.CreateCommandSignature(&cmd_sig_desc, root_sig, &mut sig) };
+        let result = unsafe {
+            device.CreateCommandSignature(&raw const cmd_sig_desc, root_sig, &raw mut sig)
+        };
         if let Err(e) = result {
             tracing::warn!(
                 "Failed to create batch dispatch command signature: {e}; DispatchBatch will use per-dispatch fallback"
@@ -462,12 +498,12 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     let mut zero_buffer_opt: Option<ID3D12Resource> = None;
     unsafe {
         device.CreateCommittedResource(
-            &zero_heap_props,
+            &raw const zero_heap_props,
             D3D12_HEAP_FLAG_NONE,
-            &zero_buffer_desc,
+            &raw const zero_buffer_desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             None,
-            &mut zero_buffer_opt,
+            &raw mut zero_buffer_opt,
         )
     }
     .context("Failed to create zero buffer")?;
@@ -482,8 +518,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
 
     let pso_identity = pso_cache::PsoCacheIdentity {
         driver_version: unsafe { adapter.adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
-            .map(|version| u64::from_ne_bytes(version.to_ne_bytes()))
-            .unwrap_or(0),
+            .map_or(0, |version| u64::from_ne_bytes(version.to_ne_bytes())),
         vendor_id: adapter.desc.VendorId,
         device_id: adapter.desc.DeviceId,
     };

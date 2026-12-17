@@ -163,7 +163,7 @@ impl PendingSubmit for Dx12ComputePendingSubmit {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn enqueue_compute_submit(
     logical_device: &SharedLogicalDevice,
     context_fences: &Arc<RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
@@ -180,9 +180,7 @@ pub(super) fn enqueue_compute_submit(
     logical_device.submission_worker.check_error()?;
     let queue_waits = resolve_queue_waits(logical_device, context_fences, sync)?;
     let host_waits = resolve_host_observed_waits(context_fences, sync)?;
-    let deferred_host_writes = sync
-        .map(|s| s.deferred_host_writes.clone())
-        .unwrap_or_default();
+    let deferred_host_writes = sync.map_or_default(|s| s.deferred_host_writes.clone());
     logical_device.submission_worker.enqueue(
         fence_value,
         Box::new(Dx12ComputePendingSubmit {

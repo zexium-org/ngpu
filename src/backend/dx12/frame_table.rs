@@ -10,7 +10,20 @@ use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
+    D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_SYNC,
+    D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY,
+    D3D12_BUFFER_UAV, D3D12_BUFFER_UAV_FLAG_NONE, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+    D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD,
+    D3D12_MEMORY_POOL_UNKNOWN, D3D12_RANGE, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
+    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+    D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    D3D12_RESOURCE_STATES, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_UAV_DIMENSION_BUFFER,
+    D3D12_UNORDERED_ACCESS_VIEW_DESC, D3D12_UNORDERED_ACCESS_VIEW_DESC_0, ID3D12Fence,
+    ID3D12GraphicsCommandList7, ID3D12Resource,
+};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 
 /// Sentinel in [`ContextFrameTable::last_token_for_row`]: row is reserved for CPU
@@ -19,7 +32,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DE
 const ROW_IN_USE: u64 = u64::MAX;
 
 /// Per-context frame-table GPU resources and ring state.
-pub(crate) struct ContextFrameTable {
+pub struct ContextFrameTable {
     pub selector: BufferHandle,
     pub device_table: BufferHandle,
     /// Bindless heap slot of this context's selector cell (shader `_rs1`).
@@ -38,7 +51,7 @@ pub(crate) struct ContextFrameTable {
 }
 
 /// Reserve user bindless slots once per device (low protocol slots stay unused).
-pub(crate) fn reserve_device_bindless_slots(ld: &LogicalDevice) {
+pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
     ld.resource_registry
         .ensure_cbv_start(FRAME_TABLE_USER_SLOT_BASE);
 }
@@ -49,7 +62,7 @@ pub(crate) fn reserve_device_bindless_slots(ld: &LogicalDevice) {
 /// so concurrent contexts on one device never share mutable descriptor slots
 /// and no rebinding at execute time is needed. The slot indices reach shaders
 /// via push constants (`_rs1`/`_rs2`).
-pub(crate) fn init_context(
+pub fn init_context(
     state: &mut Dx12State,
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
@@ -121,7 +134,7 @@ pub(crate) fn init_context(
 ///
 /// Standalone render passes have no submission context; they must not borrow a
 /// live context's ring buffer or advance its `submission_counter`.
-pub(crate) fn ensure_legacy_frame_table(
+pub fn ensure_legacy_frame_table(
     state: &mut Dx12State,
     device_handle: super::DeviceHandle,
 ) -> Result<SharedContextFrameTable> {
@@ -145,7 +158,7 @@ pub(crate) fn ensure_legacy_frame_table(
 /// Called once at context init. Each context owns disjoint heap indices from the
 /// registry, so concurrent inits may write the shared heap safely (non-overlapping
 /// descriptor regions). No rebinding at execute time is ever needed.
-pub(crate) fn bind_to_bindless_heap(
+pub fn bind_to_bindless_heap(
     ld: &LogicalDevice,
     ft: &ContextFrameTable,
     buffers: &HashMap<BufferHandle, BufferState>,
@@ -190,7 +203,7 @@ fn write_uav_at_slot(
     };
     unsafe {
         ld.device
-            .CreateUnorderedAccessView(resource, None, Some(&uav_desc), cpu_handle);
+            .CreateUnorderedAccessView(resource, None, Some(&raw const uav_desc), cpu_handle);
     }
     Ok(())
 }
@@ -199,7 +212,7 @@ fn write_uav_at_slot(
 /// table buffer entries, and their per-context bindless slots.
 ///
 /// Caller guarantees the context's GPU work has fully retired.
-pub(crate) fn destroy_context(
+pub fn destroy_context(
     state: &Dx12State,
     device_handle: super::DeviceHandle,
     ft: &ContextFrameTable,
@@ -212,7 +225,7 @@ pub(crate) fn destroy_context(
     destroy_context_resources(&state.resources.buffers, ld, ft);
 }
 
-pub(crate) fn destroy_context_resources(
+pub fn destroy_context_resources(
     buffers: &super::types::SharedBufferTable,
     ld: &super::types::LogicalDevice,
     ft: &ContextFrameTable,
@@ -268,21 +281,21 @@ fn create_upload_table_buffer(ld: &LogicalDevice) -> Result<(ID3D12Resource, usi
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         ld.device.CreateCommittedResource(
-            &heap,
+            &raw const heap,
             D3D12_HEAP_FLAG_NONE,
-            &desc,
+            &raw const desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("frame table staging CreateCommittedResource")?;
     let resource = resource.context("frame table staging null")?;
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let range = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { resource.Map(0, Some(&range), Some(&mut mapped)) }
+    unsafe { resource.Map(0, Some(&raw const range), Some(&raw mut mapped)) }
         .context("frame table staging Map")?;
-    let ptr = mapped as *mut u8;
+    let ptr = mapped.cast::<u8>();
     if ptr.is_null() {
         anyhow::bail!("frame table staging Map returned null");
     }
@@ -296,7 +309,7 @@ fn create_scattered_u32_buffer_registered(
     num_u32s: u32,
     debug_name: &str,
 ) -> Result<(BufferHandle, u32)> {
-    let logical_size = (num_u32s as u64) * 4;
+    let logical_size = u64::from(num_u32s) * 4;
     let size = logical_size.max(256);
     let heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
@@ -323,12 +336,12 @@ fn create_scattered_u32_buffer_registered(
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         ld.device.CreateCommittedResource(
-            &heap,
+            &raw const heap,
             D3D12_HEAP_FLAG_NONE,
-            &desc,
+            &raw const desc,
             D3D12_RESOURCE_STATE_COMMON,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("frame table buffer CreateCommittedResource")?;
@@ -344,7 +357,7 @@ fn create_scattered_u32_buffer_registered(
         handle,
         BufferState {
             device_handle,
-            resource: resource.clone(),
+            resource,
             size,
             allocation_size: size,
             bindless_offset: Some(bindless_slot),
@@ -414,7 +427,7 @@ fn transition_buffer(
 }
 
 /// Record the GPU timeline value that owns `row` after Signal (or `0` to abort a reservation).
-pub(crate) fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
+pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     debug_assert!(
         token != ROW_IN_USE,
         "frame table row token must not be the in-use sentinel"
@@ -426,22 +439,22 @@ pub(crate) fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
 ///
 /// Use around record paths that may `?`-bail after [`record_prologue`] so a failed
 /// submit cannot leave a row permanently reserved.
-pub(crate) struct RowReservation<'a> {
+pub struct RowReservation<'a> {
     ft: &'a ContextFrameTable,
     row: Option<u32>,
 }
 
 impl<'a> RowReservation<'a> {
-    pub(crate) fn new(ft: &'a ContextFrameTable) -> Self {
+    pub(crate) const fn new(ft: &'a ContextFrameTable) -> Self {
         Self { ft, row: None }
     }
 
-    pub(crate) fn set(&mut self, row: u32) {
+    pub(crate) const fn set(&mut self, row: u32) {
         self.row = Some(row);
     }
 
     /// Disarm without recording (caller will [`record_submission`] itself).
-    pub(crate) fn take(&mut self) -> Option<u32> {
+    pub(crate) const fn take(&mut self) -> Option<u32> {
         self.row.take()
     }
 
@@ -506,7 +519,7 @@ fn write_row_payload(ft: &ContextFrameTable, data: &[u32], row: u32) {
 ///
 /// When the ring wraps onto a row still referenced by in-flight GPU work, this blocks on
 /// that work's fence value (bounded pipeline backpressure) before overwriting upload bytes.
-pub(crate) fn write_staging_for_submission(
+pub fn write_staging_for_submission(
     contexts: &super::types::SharedContextMap,
     _ld: &super::types::SharedLogicalDevice,
     ctx: super::ContextHandle,
@@ -524,8 +537,8 @@ pub(crate) fn write_staging_for_submission(
             .with_context(|| format!("frame table staging: invalid context {ctx}"))?
             .clone();
         drop(contexts_read);
-        let fence = sc_arc.lock_unpoisoned().fence.clone();
-        fence
+
+        sc_arc.lock_unpoisoned().fence.clone()
     };
     reserve_row_with_backpressure(frame_table, row, &fence)?;
     write_row_payload(frame_table, data, row);
@@ -533,7 +546,7 @@ pub(crate) fn write_staging_for_submission(
 }
 
 /// Refresh the active row in the device-local table without advancing the selector.
-pub(crate) fn sync_table_row_to_device(
+pub fn sync_table_row_to_device(
     record: &super::submit_session::Dx12RecordState<'_>,
     _device_handle: super::DeviceHandle,
     cl: &ID3D12GraphicsCommandList7,
@@ -555,8 +568,8 @@ pub(crate) fn sync_table_row_to_device(
         std::ptr::copy_nonoverlapping(data.as_ptr(), payload_dst, copy_u32s);
         std::ptr::write(staging_ptr.add(row as usize), row);
     }
-    let row_bytes = (FRAME_TABLE_ROW_STRIDE as u64) * 4;
-    let dest_offset = (row as u64) * row_bytes;
+    let row_bytes = u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
+    let dest_offset = u64::from(row) * row_bytes;
     let src_payload = crate::frame_table::staging_row_payload_byte_offset(row);
 
     transition_buffer(
@@ -623,8 +636,8 @@ fn record_prologue_gpu_copies(
     let selector_state = buffers.get(&frame_table.selector).context("selector")?;
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
-    let row_bytes = (FRAME_TABLE_ROW_STRIDE as u64) * 4;
-    let dest_offset = (row as u64) * row_bytes;
+    let row_bytes = u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
+    let dest_offset = u64::from(row) * row_bytes;
     let src_payload = crate::frame_table::staging_row_payload_byte_offset(row);
     let src_selector = crate::frame_table::staging_selector_byte_offset(row);
 
@@ -686,7 +699,7 @@ fn record_prologue_gpu_copies(
 }
 
 /// CPU staging write + GPU copy prologue for legacy `render_to_target`.
-pub(crate) fn record_prologue_legacy(
+pub fn record_prologue_legacy(
     frame_table: &ContextFrameTable,
     fence: &ID3D12Fence,
     buffers: &HashMap<BufferHandle, BufferState>,
@@ -705,7 +718,7 @@ pub(crate) fn record_prologue_legacy(
 /// assumes every submission for the context runs on the same FIFO queue so
 /// command lists retire in submit order and a later prologue cannot clobber the
 /// selector while an earlier list's dispatches are still executing.
-pub(crate) fn record_prologue(
+pub fn record_prologue(
     contexts: &super::types::SharedContextMap,
     ld: &super::types::SharedLogicalDevice,
     ctx: super::ContextHandle,
@@ -720,7 +733,7 @@ pub(crate) fn record_prologue(
 }
 
 /// Lower render commands and build staging for standalone render passes (not graph submit).
-pub(crate) fn prepare_render_commands(
+pub fn prepare_render_commands(
     record: &super::submit_session::Dx12RecordState<'_>,
     commands: &[crate::backend::RenderCommand],
 ) -> Result<(Vec<u32>, Vec<crate::backend::RenderCommand>, bool)> {

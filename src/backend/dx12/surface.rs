@@ -20,7 +20,7 @@
 //!    in the same command list before presenting.  Both copies are GPU-side
 //!    blits within adjacent command lists on the same queue — no extra submit.
 //!
-//! This two-copy design (out_image→scratch, scratch→backbuffer) is ~10% faster
+//! This two-copy design (`out_image→scratch`, scratch→backbuffer) is ~10% faster
 //! than Vulkan's single-copy path because it avoids the occasional
 //! `vkAcquireNextImageKHR` stall; DXGI's waitable object provides smoother
 //! frame pacing.
@@ -44,8 +44,31 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, RECT},
         Graphics::{
-            Direct3D12::*,
-            Dxgi::{Common::*, *},
+            Direct3D12::{
+                D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                D3D12_BARRIER_LAYOUT_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+                D3D12_BARRIER_LAYOUT_PRESENT, D3D12_BARRIER_LAYOUT_UNDEFINED,
+                D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_SYNC_NONE, D3D12_CLEAR_VALUE, D3D12_CLEAR_VALUE_0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                D3D12_DEPTH_STENCIL_VALUE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+                D3D12_HEAP_TYPE_DEFAULT, D3D12_MEMORY_POOL_UNKNOWN, D3D12_RESOURCE_DESC,
+                D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12CommandAllocator,
+                ID3D12CommandList, ID3D12Fence, ID3D12GraphicsCommandList,
+                ID3D12GraphicsCommandList7, ID3D12Resource,
+            },
+            Dxgi::{
+                Common::{
+                    DXGI_ALPHA_MODE_UNSPECIFIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+                },
+                DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_STRETCH,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
+                DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3,
+            },
         },
         System::Threading::{CreateEventA, INFINITE, WaitForSingleObject},
         UI::WindowsAndMessaging::GetClientRect,
@@ -58,7 +81,7 @@ use windows::{
 ///
 /// The swapchain is `B8G8R8A8_UNORM` with an opaque alpha mode: other format preferences fall
 /// back to it, and `SurfaceAlphaMode::PreMultiplied` is rejected (it needs a composition swapchain).
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn create(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
@@ -79,7 +102,7 @@ pub(super) fn create(
 
     let window_handle = window
         .window_handle()
-        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {:?}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e:?}"))?;
 
     let hwnd = match window_handle.as_raw() {
         RawWindowHandle::Win32(h) => HWND(h.hwnd.get() as *mut std::ffi::c_void),
@@ -87,7 +110,7 @@ pub(super) fn create(
     };
 
     let mut rect = RECT::default();
-    unsafe { GetClientRect(hwnd, &mut rect) }.context("Failed to get window rect")?;
+    unsafe { GetClientRect(hwnd, &raw mut rect) }.context("Failed to get window rect")?;
 
     let width = (rect.right - rect.left) as u32;
     let height = (rect.bottom - rect.top) as u32;
@@ -120,7 +143,7 @@ pub(super) fn create(
         state.factory.CreateSwapChainForHwnd(
             &logical_device.command_queue,
             hwnd,
-            &swap_chain_desc,
+            &raw const swap_chain_desc,
             None,
             None,
         )
@@ -187,7 +210,7 @@ pub(super) fn create(
         let depth_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
-            Width: width.max(1) as u64,
+            Width: u64::from(width.max(1)),
             Height: height.max(1),
             DepthOrArraySize: 1,
             MipLevels: 1,
@@ -213,12 +236,12 @@ pub(super) fn create(
         let mut depth_tex: Option<ID3D12Resource> = None;
         unsafe {
             logical_device.device.CreateCommittedResource(
-                &heap_properties,
+                &raw const heap_properties,
                 D3D12_HEAP_FLAG_NONE,
-                &depth_desc,
+                &raw const depth_desc,
                 D3D12_RESOURCE_STATE_COMMON,
-                Some(&depth_clear),
-                &mut depth_tex,
+                Some(&raw const depth_clear),
+                &raw mut depth_tex,
             )
         }
         .context("Failed to create surface depth buffer")?;
@@ -313,13 +336,12 @@ pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
         .resources
         .surfaces
         .get(&surface_handle)
-        .map(|s| {
+        .map_or_default(|s| {
             s.compute_scratch_textures
                 .iter()
                 .filter_map(|x| *x)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     if state
         .resources
@@ -563,8 +585,8 @@ pub(super) fn prepare_present_work(
             .context("Invalid context handle")?
             .clone();
         drop(contexts_read);
-        let fence = sc_arc.lock_unpoisoned().fence.clone();
-        fence
+
+        sc_arc.lock_unpoisoned().fence.clone()
     };
 
     Ok(Box::new(Dx12PresentGpuWork {
@@ -597,22 +619,21 @@ pub(super) fn finish_present(
     let image_index = finish.frame.image as u32;
     let ctx = finish.frame.context;
 
-    if finish.return_fence > 0 {
-        if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle) {
-            surf.frame_sync[present_slot].fence_value = finish.return_fence;
-        }
+    if finish.return_fence > 0
+        && let Some(surf) = state.resources.surfaces.get_mut(&surface_handle)
+    {
+        surf.frame_sync[present_slot].fence_value = finish.return_fence;
     }
 
-    if finish.scratch_layout_updated {
-        if let Some(tex) = state
+    if finish.scratch_layout_updated
+        && let Some(tex) = state
             .resources
             .textures
             .write_unpoisoned()
             .entries
             .get_mut(&finish.scratch_texture.expect("scratch texture"))
-        {
-            tex.last_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
-        }
+    {
+        tex.last_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
     }
 
     let return_fence = finish.return_fence;
@@ -746,7 +767,7 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
                 present_args(self.present_mode, self.allow_tearing);
             let hr = unsafe { self.swapchain.Present(sync_interval, present_flags) };
             if hr.is_err() {
-                anyhow::bail!("Present failed with HRESULT: {:?}", hr);
+                anyhow::bail!("Present failed with HRESULT: {hr:?}");
             }
         }
 
@@ -776,7 +797,7 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
 }
 
 /// Resize a surface.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn resize(
     state: &mut Dx12State,
     surface_handle: SurfaceHandle,
@@ -806,7 +827,7 @@ pub(super) fn resize(
         surface
             .compute_scratch_textures
             .iter_mut()
-            .filter_map(|slot| slot.take())
+            .filter_map(std::option::Option::take)
             .collect()
     };
     for h in scratch_destroy {
@@ -907,7 +928,7 @@ pub(super) fn resize(
         let depth_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
-            Width: w as u64,
+            Width: u64::from(w),
             Height: h,
             DepthOrArraySize: 1,
             MipLevels: 1,
@@ -933,12 +954,12 @@ pub(super) fn resize(
         let mut depth_tex: Option<ID3D12Resource> = None;
         unsafe {
             logical_device.device.CreateCommittedResource(
-                &heap_properties,
+                &raw const heap_properties,
                 D3D12_HEAP_FLAG_NONE,
-                &depth_desc,
+                &raw const depth_desc,
                 D3D12_RESOURCE_STATE_COMMON,
-                Some(&depth_clear),
-                &mut depth_tex,
+                Some(&raw const depth_clear),
+                &raw mut depth_tex,
             )
         }
         .context("Failed to create surface depth buffer on resize")?;
@@ -998,10 +1019,12 @@ fn ensure_compute_scratch_texture(
         if let Some(h) = slot {
             {
                 let textures_read = state.resources.textures.read_unpoisoned();
-                if let Some(tex) = textures_read.entries.get(&h) {
-                    if tex.width == width && tex.height == height && tex.format == format {
-                        return Ok(h);
-                    }
+                if let Some(tex) = textures_read.entries.get(&h)
+                    && tex.width == width
+                    && tex.height == height
+                    && tex.format == format
+                {
+                    return Ok(h);
                 }
             }
             Some(h)
@@ -1035,8 +1058,7 @@ pub(super) fn size(state: &Dx12State, surface_handle: SurfaceHandle) -> (u32, u3
         .resources
         .surfaces
         .get(&surface_handle)
-        .map(|s| (s.width, s.height))
-        .unwrap_or((0, 0))
+        .map_or((0, 0), |s| (s.width, s.height))
 }
 
 /// Get surface format.
@@ -1090,8 +1112,8 @@ fn wait_for_gpu(device: &LogicalDevice) -> Result<()> {
     wait_for_fence(&device.fence, fence_value)
 }
 
-/// Map a `PresentMode` to DXGI `Present()` arguments (SyncInterval, Flags).
-fn present_args(mode: crate::types::PresentMode, allow_tearing: bool) -> (u32, DXGI_PRESENT) {
+/// Map a `PresentMode` to DXGI `Present()` arguments (`SyncInterval`, Flags).
+const fn present_args(mode: crate::types::PresentMode, allow_tearing: bool) -> (u32, DXGI_PRESENT) {
     use crate::types::PresentMode;
     match mode {
         PresentMode::Fifo | PresentMode::Mailbox | PresentMode::Auto => (1, DXGI_PRESENT(0)),

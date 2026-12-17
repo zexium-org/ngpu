@@ -4,9 +4,31 @@ use super::types::PipelineState;
 use super::{DeviceHandle, Dx12State, PipelineHandle, pso_cache, shader, utils};
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+use windows::Win32::Graphics::{
+    Direct3D12::{
+        D3D12_BLEND_DESC, D3D12_CACHED_PIPELINE_STATE, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
+        D3D12_CULL_MODE_NONE, D3D12_DEPTH_STENCIL_DESC, D3D12_DEPTH_WRITE_MASK_ALL,
+        D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_FILL_MODE_SOLID, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
+        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC,
+        D3D12_INPUT_LAYOUT_DESC, D3D12_PIPELINE_STATE_STREAM_DESC,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC,
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, D3D12_PRIMITIVE_TOPOLOGY_TYPE,
+        D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RASTERIZER_DESC, D3D12_RT_FORMAT_ARRAY,
+        D3D12_SHADER_BYTECODE, ID3D12PipelineState,
+    },
+    Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
+};
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn create(
     state: &mut Dx12State,
     desc: &crate::backend::shared::GraphicsPipelineCreateDesc<'_>,
@@ -55,7 +77,7 @@ pub(super) fn create(
         .iter()
         .map(|attr| {
             let (semantic_name, semantic_index) = if attr.location == 0 {
-                (c"POSITION".as_ptr() as *const u8, 0)
+                (c"POSITION".as_ptr().cast::<u8>(), 0)
             } else {
                 let is_color = match attr.format {
                     crate::types::VertexFormat::Float32x3
@@ -66,11 +88,11 @@ pub(super) fn create(
                 };
 
                 if is_color {
-                    (c"COLOR".as_ptr() as *const u8, 0)
+                    (c"COLOR".as_ptr().cast::<u8>(), 0)
                 } else {
                     let idx = texcoord_index;
                     texcoord_index += 1;
-                    (c"TEXCOORD".as_ptr() as *const u8, idx)
+                    (c"TEXCOORD".as_ptr().cast::<u8>(), idx)
                 }
             };
             D3D12_INPUT_ELEMENT_DESC {
@@ -94,17 +116,16 @@ pub(super) fn create(
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
-        .map(|b| pso_cache::d3d12_cached_pso(b.as_slice()))
-        .unwrap_or_default();
+        .map_or_default(|b| pso_cache::d3d12_cached_pso(b.as_slice()));
 
     let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
         pRootSignature: unsafe { std::mem::transmute_copy(&root_signature) },
         VS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: vs_bytecode.as_ptr() as *const _,
+            pShaderBytecode: vs_bytecode.as_ptr().cast(),
             BytecodeLength: vs_bytecode.len(),
         },
         PS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: fs_bytecode.as_ptr() as *const _,
+            pShaderBytecode: fs_bytecode.as_ptr().cast(),
             BytecodeLength: fs_bytecode.len(),
         },
         BlendState: utils::blend_desc_for_targets(targets),
@@ -138,7 +159,11 @@ pub(super) fn create(
     };
 
     let pipeline_state: ID3D12PipelineState = loop {
-        match unsafe { logical_device.device.CreateGraphicsPipelineState(&pso_desc) } {
+        match unsafe {
+            logical_device
+                .device
+                .CreateGraphicsPipelineState(&raw const pso_desc)
+        } {
             Ok(p) => break p,
             Err(e) if try_drop_stale_cached_blob => {
                 let mut cache = pso_cache_arc.write_unpoisoned();
@@ -162,7 +187,7 @@ pub(super) fn create(
                 pso_desc.CachedPSO = D3D12_CACHED_PIPELINE_STATE::default();
                 try_drop_stale_cached_blob = false;
             }
-            Err(e) => anyhow::bail!("Failed to create DX12 graphics pipeline state: {:?}", e),
+            Err(e) => anyhow::bail!("Failed to create DX12 graphics pipeline state: {e:?}"),
         }
     };
 
@@ -198,14 +223,13 @@ pub(super) fn create(
                 .get(&vertex_shader)
                 .and_then(|s| s.reflection.as_ref())
         })
-        .map(|r| {
+        .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
                 r.push_constant_slot_kinds.clone(),
                 r.binding_element_strides.clone(),
             )
-        })
-        .unwrap_or_default();
+        });
 
     state.resources.pipelines.write_unpoisoned().entries.insert(
         handle,
@@ -229,7 +253,7 @@ pub(super) fn create(
 }
 
 /// Create a graphics pipeline with depth testing.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn create_with_depth(
     state: &mut Dx12State,
     desc: &crate::backend::shared::GraphicsPipelineCreateDesc<'_>,
@@ -277,7 +301,7 @@ pub(super) fn create_with_depth(
         .iter()
         .map(|attr| {
             let (semantic_name, semantic_index) = if attr.location == 0 {
-                (c"POSITION".as_ptr() as *const u8, 0)
+                (c"POSITION".as_ptr().cast::<u8>(), 0)
             } else {
                 let is_color = match attr.format {
                     crate::types::VertexFormat::Float32x3
@@ -287,11 +311,11 @@ pub(super) fn create_with_depth(
                     _ => false,
                 };
                 if is_color {
-                    (c"COLOR".as_ptr() as *const u8, 0)
+                    (c"COLOR".as_ptr().cast::<u8>(), 0)
                 } else {
                     let idx = texcoord_index;
                     texcoord_index += 1;
-                    (c"TEXCOORD".as_ptr() as *const u8, idx)
+                    (c"TEXCOORD".as_ptr().cast::<u8>(), idx)
                 }
             };
             D3D12_INPUT_ELEMENT_DESC {
@@ -338,17 +362,16 @@ pub(super) fn create_with_depth(
     let mut try_drop_stale_cached_blob = disk_blob_bytes.is_some();
     let cached_pso = disk_blob_bytes
         .as_ref()
-        .map(|b| pso_cache::d3d12_cached_pso(b.as_slice()))
-        .unwrap_or_default();
+        .map_or_default(|b| pso_cache::d3d12_cached_pso(b.as_slice()));
 
     let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
         pRootSignature: unsafe { std::mem::transmute_copy(&root_signature) },
         VS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: vs_bytecode.as_ptr() as *const _,
+            pShaderBytecode: vs_bytecode.as_ptr().cast(),
             BytecodeLength: vs_bytecode.len(),
         },
         PS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: fs_bytecode.as_ptr() as *const _,
+            pShaderBytecode: fs_bytecode.as_ptr().cast(),
             BytecodeLength: fs_bytecode.len(),
         },
         BlendState: utils::blend_desc_for_targets(targets),
@@ -384,7 +407,11 @@ pub(super) fn create_with_depth(
     };
 
     let pipeline_state: ID3D12PipelineState = loop {
-        match unsafe { logical_device.device.CreateGraphicsPipelineState(&pso_desc) } {
+        match unsafe {
+            logical_device
+                .device
+                .CreateGraphicsPipelineState(&raw const pso_desc)
+        } {
             Ok(p) => break p,
             Err(e) if try_drop_stale_cached_blob => {
                 let mut cache = pso_cache_arc.write_unpoisoned();
@@ -408,10 +435,7 @@ pub(super) fn create_with_depth(
                 pso_desc.CachedPSO = D3D12_CACHED_PIPELINE_STATE::default();
                 try_drop_stale_cached_blob = false;
             }
-            Err(e) => anyhow::bail!(
-                "Failed to create DX12 depth graphics pipeline state: {:?}",
-                e
-            ),
+            Err(e) => anyhow::bail!("Failed to create DX12 depth graphics pipeline state: {e:?}"),
         }
     };
 
@@ -447,14 +471,13 @@ pub(super) fn create_with_depth(
                 .get(&vertex_shader)
                 .and_then(|s| s.reflection.as_ref())
         })
-        .map(|r| {
+        .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
                 r.push_constant_slot_kinds.clone(),
                 r.binding_element_strides.clone(),
             )
-        })
-        .unwrap_or_default();
+        });
 
     state.resources.pipelines.write_unpoisoned().entries.insert(
         handle,
@@ -510,14 +533,14 @@ struct MeshPsoStreamWithAmp {
     tail: MeshPsoTail,
 }
 
-fn shader_bytecode(bytes: &[u8]) -> D3D12_SHADER_BYTECODE {
+const fn shader_bytecode(bytes: &[u8]) -> D3D12_SHADER_BYTECODE {
     D3D12_SHADER_BYTECODE {
-        pShaderBytecode: bytes.as_ptr() as *const _,
+        pShaderBytecode: bytes.as_ptr().cast(),
         BytecodeLength: bytes.len(),
     }
 }
 
-fn mesh_pso_tail(
+const fn mesh_pso_tail(
     ms: &[u8],
     ps: &[u8],
     blend: D3D12_BLEND_DESC,
@@ -574,7 +597,7 @@ fn mesh_pso_tail(
 }
 
 /// Create a mesh (+ optional amplification) graphics pipeline via a PSO stream.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn create_mesh(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
@@ -597,9 +620,8 @@ pub(super) fn create_mesh(
         )?),
         None => None,
     };
-    let shader_debug_name = debug_name
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("mesh_pipeline#{mesh_shader}"));
+    let shader_debug_name =
+        debug_name.map_or_else(|| format!("mesh_pipeline#{mesh_shader}"), str::to_owned);
 
     let logical_device = state
         .devices
@@ -680,9 +702,9 @@ pub(super) fn create_mesh(
         };
         let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
             SizeInBytes: std::mem::size_of_val(&stream),
-            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream) as *mut _,
+            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream).cast(),
         };
-        unsafe { logical_device.device.CreatePipelineState(&desc) }
+        unsafe { logical_device.device.CreatePipelineState(&raw const desc) }
             .context("CreatePipelineState (mesh+amplification PSO)")?
     } else {
         let mut stream = MeshPsoStream {
@@ -691,9 +713,9 @@ pub(super) fn create_mesh(
         };
         let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
             SizeInBytes: std::mem::size_of_val(&stream),
-            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream) as *mut _,
+            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream).cast(),
         };
-        unsafe { logical_device.device.CreatePipelineState(&desc) }
+        unsafe { logical_device.device.CreatePipelineState(&raw const desc) }
             .context("CreatePipelineState (mesh PSO)")?
     };
 
@@ -709,14 +731,13 @@ pub(super) fn create_mesh(
                 .get(&fragment_shader)
                 .and_then(|s| s.reflection.as_ref())
         })
-        .map(|r| {
+        .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
                 r.push_constant_slot_kinds.clone(),
                 r.binding_element_strides.clone(),
             )
-        })
-        .unwrap_or_default();
+        });
     drop(shaders_read);
 
     state.resources.pipelines.write_unpoisoned().entries.insert(

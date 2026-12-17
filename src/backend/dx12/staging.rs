@@ -4,7 +4,16 @@ use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::types::LogicalDevice;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+use windows::Win32::Graphics::{
+    Direct3D12::{
+        D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+        D3D12_HEAP_TYPE_UPLOAD, D3D12_MEMORY_POOL_UNKNOWN, D3D12_RANGE, D3D12_RESOURCE_DESC,
+        D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12Fence,
+        ID3D12Resource,
+    },
+    Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
+};
 
 pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
@@ -41,7 +50,7 @@ pub(super) struct StagingBelt {
 }
 
 impl StagingBelt {
-    pub fn new(chunk_size: u64) -> Self {
+    pub const fn new(chunk_size: u64) -> Self {
         Self {
             core: StagingBeltCore::new(chunk_size),
         }
@@ -87,11 +96,11 @@ impl StagingBelt {
     /// Safe to call at any time: `free_chunks` only holds chunks whose GPU fence has
     /// already signaled, so no GPU wait is needed.
     pub fn trim(&mut self) {
-        self.core.trim_free(|ch| ch.destroy());
+        self.core.trim_free(Dx12BeltChunk::destroy);
     }
 
     pub unsafe fn destroy_all(&mut self) {
-        self.core.destroy_all(|ch| ch.destroy());
+        self.core.destroy_all(Dx12BeltChunk::destroy);
     }
 }
 
@@ -123,12 +132,12 @@ fn allocate_chunk(logical_device: &LogicalDevice, size: u64) -> Result<Dx12BeltC
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         logical_device.device.CreateCommittedResource(
-            &upload_heap,
+            &raw const upload_heap,
             D3D12_HEAP_FLAG_NONE,
-            &desc,
+            &raw const desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("StagingBelt: CreateCommittedResource failed")?;
@@ -136,7 +145,7 @@ fn allocate_chunk(logical_device: &LogicalDevice, size: u64) -> Result<Dx12BeltC
 
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }
+    unsafe { resource.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
         .context("StagingBelt: Map failed")?;
 
     Ok(Dx12BeltChunk {
@@ -161,7 +170,7 @@ pub(super) struct TextureStagingEntry {
 
 impl TextureStagingEntry {
     /// Returns the permanently-mapped write pointer for this entry.
-    pub fn mapped_ptr(&self) -> *mut u8 {
+    pub const fn mapped_ptr(&self) -> *mut u8 {
         self.mapped as *mut u8
     }
 
@@ -185,7 +194,7 @@ pub(super) struct TextureStagingPool {
 }
 
 impl TextureStagingPool {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             free: Vec::new(),
             in_flight: Vec::new(),
@@ -282,12 +291,12 @@ fn allocate_texture_staging_entry(
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         logical_device.device.CreateCommittedResource(
-            &upload_heap,
+            &raw const upload_heap,
             D3D12_HEAP_FLAG_NONE,
-            &desc,
+            &raw const desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("TextureStagingPool: CreateCommittedResource failed")?;
@@ -295,7 +304,7 @@ fn allocate_texture_staging_entry(
 
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }
+    unsafe { resource.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
         .context("TextureStagingPool: Map failed")?;
 
     Ok(TextureStagingEntry {

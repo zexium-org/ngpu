@@ -334,7 +334,7 @@ pub(crate) enum BindlessSlotKind {
 
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 impl BindlessSlotKind {
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::StorageUav => "storage UAV",
             Self::ReadOnlySrv => "read-only SRV",

@@ -6,9 +6,9 @@ static WARP_LOG_ONCE: Once = Once::new();
 
 /// After a D3D12 WARP device is created, log which `d3d10warp.dll` the loader
 /// resolved (first call per process only). Used to confirm app-local
-/// side-loading of the NuGet redistributable WARP on CI vs. the system copy
+/// side-loading of the `NuGet` redistributable WARP on CI vs. the system copy
 /// in `C:\Windows\System32`.
-pub(crate) fn log_warp_module_path_once() {
+pub fn log_warp_module_path_once() {
     WARP_LOG_ONCE.call_once(|| {
         #[cfg(windows)]
         {
@@ -26,7 +26,7 @@ pub(crate) fn log_warp_module_path_once() {
 
 /// Set `D3D12_ENABLE_DRED=1` before the first D3D12 DLL load.
 #[cfg(windows)]
-pub(crate) fn prepare_dred_env() {
+pub fn prepare_dred_env() {
     if std::env::var("D3D12_ENABLE_DRED").is_err() {
         unsafe { std::env::set_var("D3D12_ENABLE_DRED", "1") };
     }
@@ -41,37 +41,37 @@ pub(crate) fn prepare_dred_env() {}
 /// DRED settings are a separate COM object from [`ID3D12Debug`] — obtain them with their
 /// own `D3D12GetDebugInterface` query (casting from `ID3D12Debug` fails on all platforms).
 #[cfg(windows)]
-pub(crate) fn enable_dred_settings() {
+pub fn enable_dred_settings() {
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_DRED_ENABLEMENT_FORCED_ON, D3D12GetDebugInterface,
         ID3D12DeviceRemovedExtendedDataSettings, ID3D12DeviceRemovedExtendedDataSettings1,
     };
 
     let mut settings1: Option<ID3D12DeviceRemovedExtendedDataSettings1> = None;
-    if unsafe { D3D12GetDebugInterface(&mut settings1) }.is_ok() {
-        if let Some(settings1) = settings1 {
-            unsafe {
-                settings1.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                settings1.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                settings1.SetWatsonDumpEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                settings1.SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-            }
-            tracing::info!("D3D12 DRED enabled (ID3D12DeviceRemovedExtendedDataSettings1)");
-            return;
+    if unsafe { D3D12GetDebugInterface(&raw mut settings1) }.is_ok()
+        && let Some(settings1) = settings1
+    {
+        unsafe {
+            settings1.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            settings1.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            settings1.SetWatsonDumpEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            settings1.SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         }
+        tracing::info!("D3D12 DRED enabled (ID3D12DeviceRemovedExtendedDataSettings1)");
+        return;
     }
 
     let mut settings: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
-    if unsafe { D3D12GetDebugInterface(&mut settings) }.is_ok() {
-        if let Some(settings) = settings {
-            unsafe {
-                settings.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                settings.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                settings.SetWatsonDumpEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-            }
-            tracing::info!("D3D12 DRED enabled (ID3D12DeviceRemovedExtendedDataSettings)");
-            return;
+    if unsafe { D3D12GetDebugInterface(&raw mut settings) }.is_ok()
+        && let Some(settings) = settings
+    {
+        unsafe {
+            settings.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            settings.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            settings.SetWatsonDumpEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         }
+        tracing::info!("D3D12 DRED enabled (ID3D12DeviceRemovedExtendedDataSettings)");
+        return;
     }
 
     tracing::warn!(
@@ -85,7 +85,7 @@ pub(crate) fn enable_dred_settings() {
 pub(crate) fn enable_dred_settings() {}
 
 /// First detection of fence `u64::MAX` / device removal: log DRED once and dump the del ring.
-pub(crate) fn first_touch_device_removed(
+pub fn first_touch_device_removed(
     device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10,
     device_removed: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     location: &str,
@@ -129,11 +129,9 @@ pub(crate) fn first_touch_device_removed(
 ///
 /// Does **not** walk DRED linked-list pointers — those can be stale immediately after removal
 /// and have caused access violations when queried from error paths such as `ResizeBuffers`.
-/// Full breadcrumb dumps belong in WinDbg / PIX after attaching post-mortem.
+/// Full breadcrumb dumps belong in `WinDbg` / PIX after attaching post-mortem.
 #[cfg(windows)]
-pub(crate) fn log_dred_on_device_removed(
-    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10,
-) {
+pub fn log_dred_on_device_removed(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10) {
     use windows::Win32::Graphics::Direct3D12::ID3D12DeviceRemovedExtendedData2;
     use windows::core::Interface;
 
@@ -145,7 +143,7 @@ pub(crate) fn log_dred_on_device_removed(
         tracing::error!(target: "ngpu::dx12::dred", ?state, "DRED device state");
 
         let mut fault = Default::default();
-        if unsafe { dred.GetPageFaultAllocationOutput2(&mut fault) }.is_ok() {
+        if unsafe { dred.GetPageFaultAllocationOutput2(&raw mut fault) }.is_ok() {
             tracing::error!(
                 target: "ngpu::dx12::dred",
                 page_fault_va = fault.PageFaultVA,

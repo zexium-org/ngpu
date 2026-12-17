@@ -7,7 +7,34 @@ use super::{BufferHandle, DeviceHandle, TextureHandle};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+use windows::Win32::Graphics::{
+    Direct3D12::{
+        D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
+        D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_NO_ACCESS,
+        D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        D3D12_BARRIER_LAYOUT, D3D12_BARRIER_LAYOUT_COMMON,
+        D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE,
+        D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_COPY_DEST,
+        D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE,
+        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
+        D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COPY,
+        D3D12_BARRIER_SYNC_NONE, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE,
+        D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_MEMORY_POOL_UNKNOWN, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_DESC,
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_COMMON, D3D12_SHADER_RESOURCE_VIEW_DESC,
+        D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D,
+        D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEX2D_UAV, D3D12_TEXTURE_COPY_LOCATION,
+        D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        D3D12_UAV_DIMENSION_TEXTURE2D, D3D12_UNORDERED_ACCESS_VIEW_DESC,
+        D3D12_UNORDERED_ACCESS_VIEW_DESC_0, ID3D12CommandList, ID3D12Fence,
+        ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
+    },
+    Dxgi::Common::DXGI_SAMPLE_DESC,
+};
 use windows::core::Interface;
 
 /// Which resource provides the pixel data for a staged texture upload.
@@ -16,15 +43,15 @@ pub(super) enum TextureUploadSource {
     /// Returned to the pool after the command list is executed.
     Pooled(super::staging::TextureStagingEntry),
     /// Caller-supplied CPU-writable buffer whose data is already footprint-aligned.
-    /// No staging pool entry is needed; the resource is used directly in CopyTextureRegion.
+    /// No staging pool entry is needed; the resource is used directly in `CopyTextureRegion`.
     Direct(windows::Win32::Graphics::Direct3D12::ID3D12Resource),
 }
 
 impl TextureUploadSource {
-    fn resource(&self) -> &windows::Win32::Graphics::Direct3D12::ID3D12Resource {
+    const fn resource(&self) -> &windows::Win32::Graphics::Direct3D12::ID3D12Resource {
         match self {
-            TextureUploadSource::Pooled(entry) => &entry.resource,
-            TextureUploadSource::Direct(res) => res,
+            Self::Pooled(entry) => &entry.resource,
+            Self::Direct(res) => res,
         }
     }
 }
@@ -91,7 +118,7 @@ fn access_for_layout(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_ACCESS {
     }
 }
 
-fn post_copy_texture_state(
+const fn post_copy_texture_state(
     is_storage: bool,
     on_direct_queue: bool,
 ) -> (D3D12_BARRIER_ACCESS, D3D12_BARRIER_LAYOUT) {
@@ -214,7 +241,7 @@ fn create_texture_views(
                     logical_device.device.CreateUnorderedAccessView(
                         Some(resource),
                         None,
-                        Some(&uav_desc),
+                        Some(&raw const uav_desc),
                         cbv_srv_uav_cpu_handle(logical_device, offset),
                     );
                 }
@@ -245,7 +272,7 @@ fn create_texture_views(
         unsafe {
             logical_device.device.CreateShaderResourceView(
                 resource,
-                Some(&srv_desc),
+                Some(&raw const srv_desc),
                 cbv_srv_uav_cpu_handle(logical_device, offset),
             );
         }
@@ -277,8 +304,12 @@ pub(super) fn import_external(
         .context("Invalid device handle")?;
     let raw = windows::Win32::Foundation::HANDLE(shared.get() as *mut std::ffi::c_void);
     let mut resource: Option<ID3D12Resource> = None;
-    unsafe { logical_device.device.OpenSharedHandle(raw, &mut resource) }
-        .context("OpenSharedHandle failed for the external texture")?;
+    unsafe {
+        logical_device
+            .device
+            .OpenSharedHandle(raw, &raw mut resource)
+    }
+    .context("OpenSharedHandle failed for the external texture")?;
     let resource = resource.context("OpenSharedHandle returned no external texture")?;
     let resource_desc = unsafe { resource.GetDesc() };
     anyhow::ensure!(
@@ -299,7 +330,7 @@ pub(super) fn import_external(
         unsafe {
             logical_device
                 .device
-                .OpenSharedHandle(fence_raw, &mut shared_fence)
+                .OpenSharedHandle(fence_raw, &raw mut shared_fence)
         }
         .context("OpenSharedHandle failed for the external fence")?;
         let shared_fence = shared_fence.context("OpenSharedHandle returned no external fence")?;
@@ -337,7 +368,7 @@ pub(super) fn import_external(
         unsafe {
             logical_device.device.CreateShaderResourceView(
                 &resource,
-                Some(&srv_desc),
+                Some(&raw const srv_desc),
                 cbv_srv_uav_cpu_handle(logical_device, offset),
             );
         }
@@ -407,7 +438,7 @@ pub(super) fn create(
     let resource_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Alignment: 0,
-        Width: width as u64,
+        Width: u64::from(width),
         Height: height,
         DepthOrArraySize: 1,
         MipLevels: u16::try_from(extent.mip_levels).context("mip_levels exceeds u16")?,
@@ -423,18 +454,18 @@ pub(super) fn create(
     let mut resource: Option<ID3D12Resource> = None;
     let hr = unsafe {
         logical_device.device.CreateCommittedResource(
-            &heap_properties,
+            &raw const heap_properties,
             D3D12_HEAP_FLAG_NONE,
-            &resource_desc,
+            &raw const resource_desc,
             D3D12_RESOURCE_STATE_COMMON,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     };
     if hr.is_err() {
         crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
             reason: crate::signal::OversubscribedReason::TextureHeap,
-            size_hint: (width as u64) * (height as u64) * 4,
+            size_hint: u64::from(width) * u64::from(height) * 4,
         });
     }
     hr.context("Failed to create texture")?;
@@ -520,14 +551,14 @@ pub(super) fn stage_texture_upload_full(
     let mut total_bytes: u64 = 0;
     unsafe {
         logical_device.device.GetCopyableFootprints(
-            &resource_desc,
+            &raw const resource_desc,
             0,
             1,
             0,
-            Some(&mut footprint),
-            Some(&mut num_rows),
-            Some(&mut row_size),
-            Some(&mut total_bytes),
+            Some(&raw mut footprint),
+            Some(&raw mut num_rows),
+            Some(&raw mut row_size),
+            Some(&raw mut total_bytes),
         );
     }
     let staging_size = total_bytes;
@@ -540,7 +571,7 @@ pub(super) fn stage_texture_upload_full(
     let row_pitch_bytes = footprint.Footprint.RowPitch as usize;
     for row in 0..height {
         let src_offset = (row as usize) * bytes_per_row;
-        let dst_offset = (footprint.Offset + row as u64 * row_pitch_bytes as u64) as usize;
+        let dst_offset = (footprint.Offset + u64::from(row) * row_pitch_bytes as u64) as usize;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr().add(src_offset),
@@ -607,7 +638,7 @@ pub(super) fn stage_texture_upload_region(
     let region_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Alignment: 0,
-        Width: width as u64,
+        Width: u64::from(width),
         Height: height,
         DepthOrArraySize: 1,
         MipLevels: 1,
@@ -625,14 +656,14 @@ pub(super) fn stage_texture_upload_region(
     let mut total_bytes: u64 = 0;
     unsafe {
         logical_device.device.GetCopyableFootprints(
-            &region_desc,
+            &raw const region_desc,
             0,
             1,
             0,
-            Some(&mut footprint),
-            Some(&mut _num_rows),
-            Some(&mut _row_size),
-            Some(&mut total_bytes),
+            Some(&raw mut footprint),
+            Some(&raw mut _num_rows),
+            Some(&raw mut _row_size),
+            Some(&raw mut total_bytes),
         );
     }
     let staging_size = total_bytes;
@@ -646,7 +677,7 @@ pub(super) fn stage_texture_upload_region(
     let row_pitch_bytes = footprint.Footprint.RowPitch as usize;
     for row in 0..height {
         let src_offset = (row as usize) * bytes_per_row;
-        let dst_offset = (footprint.Offset + row as u64 * row_pitch_bytes as u64) as usize;
+        let dst_offset = (footprint.Offset + u64::from(row) * row_pitch_bytes as u64) as usize;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr().add(src_offset),
@@ -815,11 +846,11 @@ pub(super) fn record_staged_texture_upload(
 
     unsafe {
         command_list.CopyTextureRegion(
-            &dst_location,
+            &raw const dst_location,
             upload.dst_x,
             upload.dst_y,
             0,
-            &src_location,
+            &raw const src_location,
             None,
         );
     }
@@ -843,7 +874,6 @@ pub(super) fn record_staged_texture_upload(
 }
 
 /// Write data to a subregion of one mip level of a texture (synchronous).
-#[allow(dead_code)]
 pub(super) fn write_region(
     state: &mut Dx12State,
     texture_handle: TextureHandle,
@@ -986,11 +1016,11 @@ pub(super) fn execute_staged_uploads_sync(
 
             unsafe {
                 command_list.CopyTextureRegion(
-                    &dst_location,
+                    &raw const dst_location,
                     copy.dst_x,
                     copy.dst_y,
                     0,
-                    &src_location,
+                    &raw const src_location,
                     None,
                 );
             }
@@ -1051,7 +1081,7 @@ pub(super) fn query_texture_copy_footprint(
     let res_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Alignment: 0,
-        Width: width as u64,
+        Width: u64::from(width),
         Height: height,
         DepthOrArraySize: 1,
         MipLevels: 1,
@@ -1069,21 +1099,21 @@ pub(super) fn query_texture_copy_footprint(
     let mut total_bytes: u64 = 0;
     unsafe {
         logical_device.device.GetCopyableFootprints(
-            &res_desc,
+            &raw const res_desc,
             0,
             1,
             0,
-            Some(&mut footprint),
-            Some(&mut num_rows),
-            Some(&mut row_size),
-            Some(&mut total_bytes),
+            Some(&raw mut footprint),
+            Some(&raw mut num_rows),
+            Some(&raw mut row_size),
+            Some(&raw mut total_bytes),
         );
     }
-    let logical_bytes = (width as u64) * (height as u64) * (format.bytes_per_pixel() as u64);
+    let logical_bytes = u64::from(width) * u64::from(height) * u64::from(format.bytes_per_pixel());
     let row_pitch = footprint.Footprint.RowPitch;
     let footprint_offset = footprint.Offset;
     let min_from_pitch =
-        footprint_offset.saturating_add((row_pitch as u64).saturating_mul(height as u64));
+        footprint_offset.saturating_add(u64::from(row_pitch).saturating_mul(u64::from(height)));
     Ok(crate::backend::TextureCopyFootprint {
         width,
         height,
@@ -1097,7 +1127,7 @@ pub(super) fn query_texture_copy_footprint(
 }
 
 /// Record copy from a texture into a withdraw-staging staging buffer.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn record_copy_texture_to_readback(
     command_list: &ID3D12GraphicsCommandList,
     command_list7: &ID3D12GraphicsCommandList7,
@@ -1162,7 +1192,16 @@ pub(super) fn record_copy_texture_to_readback(
             },
         },
     };
-    unsafe { command_list.CopyTextureRegion(&dst_location, 0, 0, 0, &src_location, None) };
+    unsafe {
+        command_list.CopyTextureRegion(
+            &raw const dst_location,
+            0,
+            0,
+            0,
+            &raw const src_location,
+            None,
+        )
+    };
 
     let (post_access, post_layout) = post_copy_texture_state(is_storage, on_direct_queue);
     let b_back = barriers::texture_barrier_full(
@@ -1192,28 +1231,27 @@ pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
         .write_unpoisoned()
         .entries
         .remove(&texture_handle)
+        && let Some(dev) = state.devices.logical.get(&tex.device_handle)
     {
-        if let Some(dev) = state.devices.logical.get(&tex.device_handle) {
-            if tex.transient_placed {
-                dev.descriptors
-                    .lock_unpoisoned()
-                    .reclaim_texture_slots(texture_handle);
-                return;
-            }
-            let ctx_h = super::context::destroy_attribution_context(state, tex.device_handle);
-            let base = super::context::reclamation_requirements(state, tex.device_handle, ctx_h);
-            let requirements = {
-                let registry = dev.descriptors.lock_unpoisoned();
-                registry.bindless_retirement_requirements_for_texture(texture_handle, base)
-            };
-            dev.deletion_queue.lock_unpoisoned().queue(
-                requirements,
-                PendingDeletion::Texture {
-                    texture_handle,
-                    resource: tex.resource,
-                },
-            );
+        if tex.transient_placed {
+            dev.descriptors
+                .lock_unpoisoned()
+                .reclaim_texture_slots(texture_handle);
+            return;
         }
+        let ctx_h = super::context::destroy_attribution_context(state, tex.device_handle);
+        let base = super::context::reclamation_requirements(state, tex.device_handle, ctx_h);
+        let requirements = {
+            let registry = dev.descriptors.lock_unpoisoned();
+            registry.bindless_retirement_requirements_for_texture(texture_handle, base)
+        };
+        dev.deletion_queue.lock_unpoisoned().queue(
+            requirements,
+            PendingDeletion::Texture {
+                texture_handle,
+                resource: tex.resource,
+            },
+        );
     }
 }
 

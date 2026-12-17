@@ -23,7 +23,7 @@
 pub mod vulkan;
 
 #[cfg(all(feature = "dx12", target_os = "windows"))]
-pub(crate) mod dx12;
+pub mod dx12;
 
 pub mod mock;
 
@@ -181,7 +181,7 @@ where
 /// Validate raw bindless indices against per-slot SRV/UAV expectations (DX12).
 ///
 #[cfg(all(feature = "dx12", target_os = "windows"))]
-pub(crate) fn validate_bindless_slot_kinds(
+pub fn validate_bindless_slot_kinds(
     indices: &[u32],
     expectations: &[Option<BindlessSlotKind>],
     mut resolve: impl FnMut(u32) -> Option<BindlessSlotKind>,

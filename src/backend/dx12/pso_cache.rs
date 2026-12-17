@@ -105,7 +105,7 @@ pub(super) fn retain_live_driver_stamp(cache: &mut PsoCache, live: &[u8]) {
 }
 
 #[must_use]
-pub(super) fn d3d12_cached_pso(blob: &[u8]) -> D3D12_CACHED_PIPELINE_STATE {
+pub(super) const fn d3d12_cached_pso(blob: &[u8]) -> D3D12_CACHED_PIPELINE_STATE {
     D3D12_CACHED_PIPELINE_STATE {
         pCachedBlob: blob.as_ptr().cast::<std::ffi::c_void>(),
         CachedBlobSizeInBytes: blob.len(),
@@ -125,7 +125,7 @@ const FILE_MAGIC: &[u8; 8] = b"GD12PSOB";
 const FILE_VERSION: u32 = 2;
 const FILE_VERSION_LEGACY: u32 = 1;
 
-fn vertex_format_tag(f: crate::types::VertexFormat) -> u8 {
+const fn vertex_format_tag(f: crate::types::VertexFormat) -> u8 {
     use crate::types::VertexFormat as V;
     match f {
         V::Float32 => 1,
@@ -139,7 +139,7 @@ fn vertex_format_tag(f: crate::types::VertexFormat) -> u8 {
     }
 }
 
-fn depth_format_tag(d: crate::types::DepthFormat) -> u8 {
+const fn depth_format_tag(d: crate::types::DepthFormat) -> u8 {
     use crate::types::DepthFormat as D;
     match d {
         D::Depth16Unorm => 1,
@@ -150,7 +150,7 @@ fn depth_format_tag(d: crate::types::DepthFormat) -> u8 {
     }
 }
 
-fn topology_tag(topology: PrimitiveTopology) -> u8 {
+const fn topology_tag(topology: PrimitiveTopology) -> u8 {
     use crate::types::PrimitiveTopology as T;
     match topology {
         T::PointList => 1,
@@ -161,7 +161,7 @@ fn topology_tag(topology: PrimitiveTopology) -> u8 {
     }
 }
 
-fn texture_format_tag(f: TextureFormat) -> u8 {
+const fn texture_format_tag(f: TextureFormat) -> u8 {
     match f {
         TextureFormat::R8Unorm => 1,
         TextureFormat::Rg8Unorm => 2,
@@ -226,7 +226,7 @@ pub(super) fn graphics_pso_key(
         buf.push(1);
         buf.push(depth_format_tag(ds.format));
         buf.extend_from_slice(&(utils::depth_format_to_dxgi(ds.format).0.to_le_bytes()));
-        buf.push(if ds.depth_write_enabled { 1 } else { 0 });
+        buf.push(u8::from(ds.depth_write_enabled));
         buf.extend_from_slice(&(utils::compare_to_d3d12(ds.depth_compare).0.to_le_bytes()));
     } else {
         buf.push(0);
@@ -394,10 +394,10 @@ pub(super) fn save_maps(
 
     let n_g = graphics.len().min(u64::MAX as usize) as u64;
     out.write_all(&n_g.to_le_bytes())?;
-    for (&key, blob) in graphics.iter() {
+    for (&key, blob) in graphics {
         out.write_all(&key.to_le_bytes())?;
         let len = blob.len().min(u64::from(u32::MAX) as usize);
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation)]
         {
             out.write_all(&(len as u32).to_le_bytes())?;
         }
@@ -406,10 +406,10 @@ pub(super) fn save_maps(
 
     let n_c = compute.len().min(u64::MAX as usize) as u64;
     out.write_all(&n_c.to_le_bytes())?;
-    for (&key, blob) in compute.iter() {
+    for (&key, blob) in compute {
         out.write_all(&key.to_le_bytes())?;
         let len = blob.len().min(u64::from(u32::MAX) as usize);
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation)]
         {
             out.write_all(&(len as u32).to_le_bytes())?;
         }

@@ -19,7 +19,7 @@ use std::sync::{Arc, RwLock};
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
 
 /// Resource tables + device handles used by compute and render command recording.
-pub(crate) struct Dx12RecordState<'a> {
+pub struct Dx12RecordState<'a> {
     pub ld: &'a SharedLogicalDevice,
     pub devices: &'a HashMap<DeviceHandle, SharedLogicalDevice>,
     pub contexts: &'a SharedContextMap,
@@ -31,16 +31,15 @@ pub(crate) struct Dx12RecordState<'a> {
     pub rt_pipelines: &'a super::types::SharedRayTracingPipelineTable,
     pub render_targets: &'a SharedRenderTargetTable,
     pub textures: &'a SharedTextureTable,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub samplers: &'a SharedSamplerTable,
     pub accels: &'a super::types::SharedAccelTable,
     pub validation: crate::Validation,
 }
 
 /// Cloned handles for one partition submit — no global backend lock required.
-pub(crate) struct Dx12SubmitScope<'a> {
+pub struct Dx12SubmitScope<'a> {
     /// Submitting context identity (fence lookups use [`Self::ctx_fence`]).
-    #[allow(dead_code)]
     pub ctx: ContextHandle,
     pub device_handle: DeviceHandle,
     pub sc: super::types::SharedSubmissionContext,
@@ -61,15 +60,15 @@ impl<'a> Dx12SubmitScope<'a> {
         );
     }
 
-    pub fn ld(&self) -> &'a SharedLogicalDevice {
+    pub const fn ld(&self) -> &'a SharedLogicalDevice {
         self.record.ld
     }
 
-    pub fn devices(&self) -> &'a HashMap<DeviceHandle, SharedLogicalDevice> {
+    pub const fn devices(&self) -> &'a HashMap<DeviceHandle, SharedLogicalDevice> {
         self.record.devices
     }
 
-    pub fn contexts(&self) -> &'a SharedContextMap {
+    pub const fn contexts(&self) -> &'a SharedContextMap {
         self.record.contexts
     }
 
@@ -77,51 +76,51 @@ impl<'a> Dx12SubmitScope<'a> {
         &self.record.frame_table
     }
 
-    pub fn buffers(&self) -> &'a SharedBufferTable {
+    pub const fn buffers(&self) -> &'a SharedBufferTable {
         self.record.buffers
     }
 
-    #[allow(dead_code)]
-    pub fn shaders(&self) -> &'a SharedShaderTable {
+    #[expect(dead_code)]
+    pub const fn shaders(&self) -> &'a SharedShaderTable {
         self.record.shaders
     }
 
-    #[allow(dead_code)]
-    pub fn pipelines(&self) -> &'a SharedPipelineTable {
+    #[expect(dead_code)]
+    pub const fn pipelines(&self) -> &'a SharedPipelineTable {
         self.record.pipelines
     }
 
-    pub fn compute_pipelines(&self) -> &'a SharedComputePipelineTable {
+    pub const fn compute_pipelines(&self) -> &'a SharedComputePipelineTable {
         self.record.compute_pipelines
     }
 
-    pub fn rt_pipelines(&self) -> &'a super::types::SharedRayTracingPipelineTable {
+    pub const fn rt_pipelines(&self) -> &'a super::types::SharedRayTracingPipelineTable {
         self.record.rt_pipelines
     }
 
-    pub fn render_targets(&self) -> &'a SharedRenderTargetTable {
+    pub const fn render_targets(&self) -> &'a SharedRenderTargetTable {
         self.record.render_targets
     }
 
-    pub fn textures(&self) -> &'a SharedTextureTable {
+    pub const fn textures(&self) -> &'a SharedTextureTable {
         self.record.textures
     }
 
-    #[allow(dead_code)]
-    pub fn samplers(&self) -> &'a SharedSamplerTable {
+    #[expect(dead_code)]
+    pub const fn samplers(&self) -> &'a SharedSamplerTable {
         self.record.samplers
     }
 
-    pub fn accels(&self) -> &'a super::types::SharedAccelTable {
+    pub const fn accels(&self) -> &'a super::types::SharedAccelTable {
         self.record.accels
     }
 }
 
-pub(crate) fn record_state_from_backend<'a>(
-    state: &'a Dx12State,
+pub fn record_state_from_backend(
+    state: &Dx12State,
     ctx: ContextHandle,
     device_handle: DeviceHandle,
-) -> Result<Dx12RecordState<'a>> {
+) -> Result<Dx12RecordState<'_>> {
     let frame_table = Arc::clone(
         &state
             .contexts
@@ -154,10 +153,10 @@ pub(crate) fn record_state_from_backend<'a>(
     })
 }
 
-pub(crate) fn record_state_for_legacy_render<'a>(
-    state: &'a mut Dx12State,
+pub fn record_state_for_legacy_render(
+    state: &mut Dx12State,
     device_handle: DeviceHandle,
-) -> Result<Dx12RecordState<'a>> {
+) -> Result<Dx12RecordState<'_>> {
     let frame_table = super::frame_table::ensure_legacy_frame_table(state, device_handle)?;
     Ok(Dx12RecordState {
         ld: state
@@ -182,7 +181,7 @@ pub(crate) fn record_state_for_legacy_render<'a>(
 }
 
 /// Per-context submit session cloned at context creation.
-pub(crate) struct Dx12SubmitSession {
+pub struct Dx12SubmitSession {
     ctx: ContextHandle,
     device_handle: DeviceHandle,
     sc: SharedSubmissionContext,

@@ -14,9 +14,9 @@
 //! present run on the device **DIRECT** queue (`LogicalDevice::command_queue`).
 //!
 //! After the first WARP device is created, Ngpu logs one stderr line showing which
-//! `d3d10warp.dll` was loaded — useful to confirm a side-loaded NuGet build is active.
+//! `d3d10warp.dll` was loaded — useful to confirm a side-loaded `NuGet` build is active.
 //!
-//! See `docs/src/architecture/backends.md` (DX12 / WARP section) for NuGet side-loading
+//! See `docs/src/architecture/backends.md` (DX12 / WARP section) for `NuGet` side-loading
 //! instructions.
 //!
 //! ## Reserved (tiled) buffers
@@ -38,7 +38,7 @@ mod compute;
 mod context;
 mod diagnostic;
 mod tiles;
-pub(crate) use diagnostic::log_warp_module_path_once;
+pub use diagnostic::log_warp_module_path_once;
 mod accel;
 mod device;
 mod frame_table;
@@ -62,7 +62,13 @@ mod utils;
 use crate::sync::{MutexExt, RwLockExt};
 use types::{Dx12State, LogicalDevice};
 
-use super::*;
+use super::{
+    AccelerationStructureHandle, BackendType, BufferHandle, BufferKind, ComputePipelineHandle,
+    ContextHandle, DeviceHandle, FrameToken, GpuBackendMut, GpuCommand, GraphCommand,
+    PipelineHandle, RayTracingPipelineHandle, RenderCommand, RenderTargetHandle, SamplerHandle,
+    ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureFlags, TextureFormat,
+    TextureHandle, TextureKind,
+};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -75,7 +81,7 @@ pub const WARP_ADAPTER_ID: u32 = u32::MAX;
 ///
 /// Registers WARP with DXGI and redirects [`Instance::request_adapter`](crate::Instance::request_adapter)
 /// to the WARP adapter regardless of what hardware GPUs are present.
-pub(crate) fn env_force_warp() -> bool {
+pub fn env_force_warp() -> bool {
     std::env::var("NGPU_DX12_FORCE_WARP").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
@@ -85,14 +91,14 @@ pub(crate) fn env_force_warp() -> bool {
 /// the device DIRECT queue; `DIRECT_QUEUE_*` / `COMPUTE_QUEUE_*` layouts are illegal as
 /// `LayoutBefore` on the other queue type, and remapping the enum without a matching
 /// transition fails the debug layer's layout tracker.
-pub(crate) fn storage_uav_layout(
+pub const fn storage_uav_layout(
     _on_direct_queue: bool,
 ) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
     windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS
 }
 
 /// SRV layout tag for sampled textures (see [`storage_uav_layout`]).
-pub(crate) fn shader_resource_layout(
+pub const fn shader_resource_layout(
     _on_direct_queue: bool,
 ) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
     windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT_SHADER_RESOURCE
@@ -104,11 +110,17 @@ pub(crate) fn shader_resource_layout(
 /// the queue-agnostic equivalents so COMPUTE and DIRECT lists can both record barriers.
 /// Prefer storing agnostic layouts going forward ([`storage_uav_layout`] /
 /// [`shader_resource_layout`]).
-pub(crate) fn texture_layout_for_command_list(
+pub const fn texture_layout_for_command_list(
     stored: windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT,
     _on_direct_queue: bool,
 ) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
-    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE,
+        D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS,
+        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE,
+        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
+        D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+    };
     match stored {
         D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS
         | D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS => {
@@ -131,7 +143,7 @@ fn env_allow_warp() -> bool {
 /// Set **`NGPU_DX12_DISABLE_RESERVED_BUFFERS=1`** to use committed oversize allocations instead of
 /// tile heaps + [`UpdateTileMappings`]. In that mode, [`Dx12Backend::adapter_capabilities`] reports
 /// `buffer_resize_cost` as [`crate::types::BufferResizeCost::Copy`] (not `PageBind`).
-pub(crate) fn env_disable_reserved_buffers() -> bool {
+pub fn env_disable_reserved_buffers() -> bool {
     std::env::var("NGPU_DX12_DISABLE_RESERVED_BUFFERS")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
 }
@@ -182,15 +194,15 @@ pub(super) fn install_debug_layer_exception_handler() {
     });
 }
 
-/// True when the D3D12 debug layer will be enabled (debug build or NGPU_DX12_DEBUG=1).
-pub(crate) fn is_debug_mode() -> bool {
+/// True when the D3D12 debug layer will be enabled (debug build or `NGPU_DX12_DEBUG=1`).
+pub fn is_debug_mode() -> bool {
     let no_debug = std::env::var("NGPU_DX12_NO_DEBUG").is_ok_and(|v| v == "1" || v == "true");
     !no_debug
         && (cfg!(debug_assertions)
             || std::env::var("NGPU_DX12_DEBUG").is_ok_and(|v| v == "1" || v == "true"))
 }
 
-pub(crate) fn env_enable_dred() -> bool {
+pub fn env_enable_dred() -> bool {
     if std::env::var("NGPU_DX12_NO_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
         return false;
@@ -204,7 +216,7 @@ pub(crate) fn env_enable_dred() -> bool {
 /// Each instance owns independent `Dx12State` (resource tables, contexts, devices) so
 /// lock-free submit sessions never share mutable backend state across concurrent clients.
 /// DXGI factory + adapter enumeration are process-wide via `process_shared::process_shared`.
-pub(crate) fn shared_backend(
+pub fn shared_backend(
     validation: crate::Validation,
 ) -> anyhow::Result<Arc<Mutex<Box<dyn super::GpuBackendMut>>>> {
     let backend = Dx12Backend::with_validation(validation)?;
@@ -214,7 +226,7 @@ pub(crate) fn shared_backend(
 }
 
 /// DirectX 12 backend.
-pub(crate) struct Dx12Backend {
+pub struct Dx12Backend {
     state: Dx12State,
 }
 
@@ -338,28 +350,28 @@ impl Dx12Backend {
             }
 
             let pso_cache = logical_device.pso_cache.read_unpoisoned();
-            if pso_cache.dirty {
-                if let Some(cache_root) = dirs::cache_dir() {
-                    let path = cache_root
-                        .join("ngpu")
-                        .join(format!("dx12_pso_{}.bin", logical_device.adapter_id));
-                    let identity = pso_cache::PsoCacheIdentity {
-                        driver_version: pso_cache.driver_version,
-                        vendor_id: pso_cache.vendor_id,
-                        device_id: pso_cache.device_id,
-                    };
-                    if let Err(e) = pso_cache::save_maps(
-                        &path,
-                        identity,
-                        &pso_cache.graphics_blobs,
-                        &pso_cache.compute_blobs,
-                    ) {
-                        tracing::warn!(
-                            error = ?e,
-                            path = ?path,
-                            "failed to save DX12 PSO disk cache"
-                        );
-                    }
+            if pso_cache.dirty
+                && let Some(cache_root) = dirs::cache_dir()
+            {
+                let path = cache_root
+                    .join("ngpu")
+                    .join(format!("dx12_pso_{}.bin", logical_device.adapter_id));
+                let identity = pso_cache::PsoCacheIdentity {
+                    driver_version: pso_cache.driver_version,
+                    vendor_id: pso_cache.vendor_id,
+                    device_id: pso_cache.device_id,
+                };
+                if let Err(e) = pso_cache::save_maps(
+                    &path,
+                    identity,
+                    &pso_cache.graphics_blobs,
+                    &pso_cache.compute_blobs,
+                ) {
+                    tracing::warn!(
+                        error = ?e,
+                        path = ?path,
+                        "failed to save DX12 PSO disk cache"
+                    );
                 }
             }
 
@@ -581,7 +593,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
                     completed,
                 );
                 let reason = unsafe { ld.device.GetDeviceRemovedReason() };
-                anyhow::bail!("GPU device removed (TDR): {:?}", reason);
+                anyhow::bail!("GPU device removed (TDR): {reason:?}");
             }
             anyhow::bail!("GPU device removed (TDR)");
         }
@@ -769,13 +781,13 @@ impl GpuBackendMut for Dx12Backend {
         let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         unsafe {
             adapter3
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)
+                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &raw mut local)
                 .ok()?;
         }
         let mut non_local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let non_local_ok = unsafe {
             adapter3
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut non_local)
+                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &raw mut non_local)
                 .is_ok()
         };
 
@@ -1045,8 +1057,7 @@ impl GpuBackendMut for Dx12Backend {
             .fences
             .read_unpoisoned()
             .get(&ctx)
-            .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
-            .unwrap_or(0)
+            .map_or(0, |(_, fence, _)| unsafe { fence.GetCompletedValue() })
     }
 
     fn poll_signals(
@@ -1231,14 +1242,13 @@ impl GpuBackendMut for Dx12Backend {
             .entries
             .get(&compute_shader)
             .and_then(|s| s.reflection.as_ref())
-            .map(|r| {
+            .map_or_default(|r| {
                 (
                     r.push_constant_categories.clone(),
                     r.push_constant_slot_kinds.clone(),
                     r.binding_element_strides.clone(),
                 )
-            })
-            .unwrap_or_default();
+            });
 
         {
             let mut compute_pipelines_write =
@@ -1278,14 +1288,13 @@ impl GpuBackendMut for Dx12Backend {
             .entries
             .get(&desc.raygen)
             .and_then(|s| s.reflection.as_ref())
-            .map(|r| {
+            .map_or_default(|r| {
                 (
                     r.push_constant_categories.clone(),
                     r.push_constant_slot_kinds.clone(),
                     r.binding_element_strides.clone(),
                 )
-            })
-            .unwrap_or_default();
+            });
         {
             let mut rt_write = self.state.resources.rt_pipelines.write_unpoisoned();
             if let Some(ps) = rt_write.entries.get_mut(&handle) {
@@ -1363,8 +1372,11 @@ impl GpuBackendMut for Dx12Backend {
             .get_mut(&pipeline)
         {
             ps.push_constant_categories = contract.categories();
-            ps.push_constant_slot_kinds =
-                contract.resources.iter().map(|r| r.slot_kind()).collect();
+            ps.push_constant_slot_kinds = contract
+                .resources
+                .iter()
+                .map(super::super::slang::graphics_link::PipelineResource::slot_kind)
+                .collect();
             if ps.binding_element_strides.len() != contract.resources.len() {
                 ps.binding_element_strides = vec![None; contract.resources.len()];
             }
@@ -1389,8 +1401,7 @@ impl GpuBackendMut for Dx12Backend {
             .devices
             .logical
             .get(&device_handle)
-            .map(|ld| ld.resource_registry.available_slots(category))
-            .unwrap_or(0)
+            .map_or(0, |ld| ld.resource_registry.available_slots(category))
     }
 
     fn max_bindless_slots_per_category(
@@ -1402,15 +1413,12 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {
-        let ctx_pending = self
-            .state
+        self.state
             .contexts
             .map
             .read_unpoisoned()
             .get(&ctx)
-            .map(|sc| sc.lock_unpoisoned().deletion_queue.pending_len())
-            .unwrap_or(0);
-        ctx_pending
+            .map_or(0, |sc| sc.lock_unpoisoned().deletion_queue.pending_len())
     }
 
     fn device_deferred_deletion_pending_count(&self, device: DeviceHandle) -> usize {
@@ -1418,8 +1426,7 @@ impl GpuBackendMut for Dx12Backend {
             .devices
             .logical
             .get(&device)
-            .map(|ld| ld.deletion_queue.lock_unpoisoned().pending_len())
-            .unwrap_or(0)
+            .map_or(0, |ld| ld.deletion_queue.lock_unpoisoned().pending_len())
     }
 }
 
@@ -1478,8 +1485,7 @@ impl crate::backend::ContextGpuProgress for Dx12ContextGpuProgress {
         self.context_fences
             .read_unpoisoned()
             .get(&self.ctx)
-            .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
-            .unwrap_or(0)
+            .map_or(0, |(_, fence, _)| unsafe { fence.GetCompletedValue() })
     }
 }
 
@@ -1489,8 +1495,7 @@ impl crate::backend::ContextDeferredDeletionFlush for Dx12ContextDeferredDeletio
             .context_fences
             .read_unpoisoned()
             .get(&self.ctx)
-            .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
-            .unwrap_or(0);
+            .map_or(0, |(_, fence, _)| unsafe { fence.GetCompletedValue() });
         let ctx_batch: Vec<_> = self
             .sc
             .lock_unpoisoned()

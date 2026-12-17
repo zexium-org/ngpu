@@ -7,7 +7,26 @@ use crate::backend::BufferKind;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::BufferFlags;
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+use windows::Win32::Graphics::{
+    Direct3D12::{
+        D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_SYNC_ALL,
+        D3D12_BARRIER_SYNC_COPY, D3D12_BUFFER_SRV, D3D12_BUFFER_SRV_FLAG_NONE, D3D12_BUFFER_UAV,
+        D3D12_BUFFER_UAV_FLAG_NONE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+        D3D12_CONSTANT_BUFFER_VIEW_DESC, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+        D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_MEMORY_POOL_UNKNOWN, D3D12_RANGE, D3D12_RESOURCE_DESC,
+        D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_SHADER_RESOURCE_VIEW_DESC,
+        D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_BUFFER,
+        D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_UAV_DIMENSION_BUFFER,
+        D3D12_UNORDERED_ACCESS_VIEW_DESC, D3D12_UNORDERED_ACCESS_VIEW_DESC_0,
+        ID3D12CommandAllocator, ID3D12CommandList, ID3D12GraphicsCommandList,
+        ID3D12GraphicsCommandList7, ID3D12Resource,
+    },
+    Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
+};
 use windows::core::Interface;
 
 /// Minimum committed width for a uniform (upload) buffer so a CBV can be created.
@@ -23,7 +42,6 @@ fn uniform_buffer_allocation_width(logical_size: u64, requested_width: u64) -> u
 }
 
 /// Create a buffer with the given size and access pattern.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn create(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
@@ -115,12 +133,12 @@ pub(super) fn create(
         let mut resource: Option<ID3D12Resource> = None;
         let hr = unsafe {
             logical_device.device.CreateCommittedResource(
-                &heap_properties,
+                &raw const heap_properties,
                 D3D12_HEAP_FLAG_NONE,
-                &resource_desc,
+                &raw const resource_desc,
                 initial_state,
                 None,
-                &mut resource,
+                &raw mut resource,
             )
         };
         if hr.is_err() {
@@ -159,21 +177,21 @@ pub(super) fn create(
             let mut upload: Option<ID3D12Resource> = None;
             unsafe {
                 logical_device.device.CreateCommittedResource(
-                    &upload_heap,
+                    &raw const upload_heap,
                     D3D12_HEAP_FLAG_NONE,
-                    &upload_desc,
+                    &raw const upload_desc,
                     D3D12_RESOURCE_STATE_GENERIC_READ,
                     None,
-                    &mut upload,
+                    &raw mut upload,
                 )
             }
             .context("Failed to create CPU_WRITABLE upload buffer")?;
             let upload = upload.context("CreateCommittedResource upload returned null")?;
             let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
             let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-            unsafe { upload.Map(0, Some(&no_read), Some(&mut mapped)) }
+            unsafe { upload.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
                 .context("Failed to map CPU_WRITABLE upload buffer")?;
-            let p = mapped as *mut u8;
+            let p = mapped.cast::<u8>();
             if p.is_null() {
                 anyhow::bail!("Map returned null for CPU_WRITABLE upload");
             }
@@ -208,21 +226,21 @@ pub(super) fn create(
             let mut rb: Option<ID3D12Resource> = None;
             unsafe {
                 logical_device.device.CreateCommittedResource(
-                    &readback_heap,
+                    &raw const readback_heap,
                     D3D12_HEAP_FLAG_NONE,
-                    &readback_desc,
+                    &raw const readback_desc,
                     D3D12_RESOURCE_STATE_COPY_DEST,
                     None,
-                    &mut rb,
+                    &raw mut rb,
                 )
             }
             .context("Failed to create CPU_READABLE readback buffer")?;
             let rb = rb.context("CreateCommittedResource readback returned null")?;
             let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
             let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-            unsafe { rb.Map(0, Some(&no_read), Some(&mut mapped)) }
+            unsafe { rb.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
                 .context("Failed to map CPU_READABLE readback buffer")?;
-            let p = mapped as *mut u8;
+            let p = mapped.cast::<u8>();
             if p.is_null() {
                 anyhow::bail!("Map returned null for CPU_READABLE readback");
             }
@@ -289,7 +307,7 @@ pub(super) fn create(
                 logical_device.device.CreateUnorderedAccessView(
                     &resource,
                     None,
-                    Some(&uav_desc),
+                    Some(&raw const uav_desc),
                     uav_cpu_handle,
                 );
             }
@@ -322,7 +340,7 @@ pub(super) fn create(
             unsafe {
                 logical_device.device.CreateShaderResourceView(
                     &resource,
-                    Some(&srv_desc),
+                    Some(&raw const srv_desc),
                     srv_cpu_handle,
                 );
             }
@@ -362,7 +380,7 @@ pub(super) fn create(
             unsafe {
                 logical_device
                     .device
-                    .CreateConstantBufferView(Some(&cbv_desc), cbv_handle);
+                    .CreateConstantBufferView(Some(&raw const cbv_desc), cbv_handle);
             }
 
             tracing::debug!(
@@ -442,9 +460,9 @@ pub(super) fn destroy(state: &mut Dx12State, buffer_handle: BufferHandle) {
     if buffer.coherent_readback_mapped.is_some() {
         let no_write = D3D12_RANGE { Begin: 0, End: 0 };
         if buffer.is_withdraw_staging {
-            unsafe { buffer.resource.Unmap(0, Some(&no_write)) };
+            unsafe { buffer.resource.Unmap(0, Some(&raw const no_write)) };
         } else if let Some(ref rb) = buffer.coherent_readback {
-            unsafe { rb.Unmap(0, Some(&no_write)) };
+            unsafe { rb.Unmap(0, Some(&raw const no_write)) };
         }
     }
     let deletion = super::types::PendingDeletion::Buffer {
@@ -539,12 +557,12 @@ pub(super) fn ensure_upload_buffer(
     let mut upload: Option<ID3D12Resource> = None;
     unsafe {
         logical_device.device.CreateCommittedResource(
-            &upload_heap,
+            &raw const upload_heap,
             D3D12_HEAP_FLAG_NONE,
-            &upload_desc,
+            &raw const upload_desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             None,
-            &mut upload,
+            &raw mut upload,
         )
     }
     .context("ensure_upload_buffer: create failed")?;
@@ -606,31 +624,31 @@ pub(super) fn write(
         anyhow::bail!("Write would exceed buffer bounds");
     }
 
-    if buffer.is_storage {
-        if let Some(stride) = buffer.element_stride {
-            if stride > 0 && !(data.len() as u32).is_multiple_of(stride) {
-                tracing::warn!(
-                    "write of {} bytes to buffer (handle={}) with element stride {} \
+    if buffer.is_storage
+        && let Some(stride) = buffer.element_stride
+        && stride > 0
+        && !(data.len() as u32).is_multiple_of(stride)
+    {
+        tracing::warn!(
+            "write of {} bytes to buffer (handle={}) with element stride {} \
                      — data length is not a multiple of stride, possible type mismatch",
-                    data.len(),
-                    buffer_handle,
-                    stride,
-                );
-            }
-        }
+            data.len(),
+            buffer_handle,
+            stride,
+        );
     }
 
-    if buffer.flags.contains(BufferFlags::CPU_WRITABLE) {
-        if let Some(base) = buffer.cpu_writable_upload_mapped {
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    (base as *mut u8).add(offset as usize),
-                    data.len(),
-                );
-            }
-            return Ok(());
+    if buffer.flags.contains(BufferFlags::CPU_WRITABLE)
+        && let Some(base) = buffer.cpu_writable_upload_mapped
+    {
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                (base as *mut u8).add(offset as usize),
+                data.len(),
+            );
         }
+        return Ok(());
     }
 
     if !buffer.is_storage {
@@ -639,13 +657,13 @@ pub(super) fn write(
         unsafe {
             buffer
                 .resource
-                .Map(0, Some(&read_range), Some(&mut mapped_ptr))
+                .Map(0, Some(&raw const read_range), Some(&raw mut mapped_ptr))
         }
         .context("Failed to map buffer")?;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr(),
-                (mapped_ptr as *mut u8).add(offset as usize),
+                mapped_ptr.cast::<u8>().add(offset as usize),
                 data.len(),
             );
         }
@@ -653,7 +671,7 @@ pub(super) fn write(
             Begin: offset as usize,
             End: (offset as usize) + data.len(),
         };
-        unsafe { buffer.resource.Unmap(0, Some(&written_range)) };
+        unsafe { buffer.resource.Unmap(0, Some(&raw const written_range)) };
         return Ok(());
     }
 
@@ -686,12 +704,12 @@ pub(super) fn write(
 
         let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
         let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-        unsafe { upload_buf.Map(0, Some(&no_read), Some(&mut mapped)) }
+        unsafe { upload_buf.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
             .context("Failed to map upload buffer")?;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 src_slice.as_ptr(),
-                mapped as *mut u8,
+                mapped.cast::<u8>(),
                 this_chunk as usize,
             );
         }
@@ -699,7 +717,7 @@ pub(super) fn write(
             Begin: 0,
             End: this_chunk as usize,
         };
-        unsafe { upload_buf.Unmap(0, Some(&write_range)) };
+        unsafe { upload_buf.Unmap(0, Some(&raw const write_range)) };
 
         let device = state
             .devices
@@ -792,8 +810,8 @@ pub(super) fn bindless_slot_kind_for_index(
     }
     None
 }
-/// Get the SRV (read-only / StructuredBuffer) bindless index for a storage buffer.
-/// Scattered buffers have both a UAV (at bindless_offset) and an SRV (at bindless_srv_offset).
+/// Get the SRV (read-only / `StructuredBuffer`) bindless index for a storage buffer.
+/// Scattered buffers have both a UAV (at `bindless_offset`) and an SRV (at `bindless_srv_offset`).
 pub(super) fn bindless_srv_index(state: &Dx12State, buffer_handle: BufferHandle) -> Option<u32> {
     state
         .resources
@@ -810,7 +828,15 @@ pub(super) fn alloc_readback_buffer(
     device_handle: DeviceHandle,
     size: u64,
 ) -> Result<BufferHandle> {
-    use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+    use windows::Win32::Graphics::{
+        Direct3D12::{
+            D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+            D3D12_HEAP_TYPE_READBACK, D3D12_MEMORY_POOL_UNKNOWN, D3D12_RANGE, D3D12_RESOURCE_DESC,
+            D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE,
+            D3D12_RESOURCE_STATE_COPY_DEST, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12Resource,
+        },
+        Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
+    };
 
     let device = state
         .devices
@@ -842,19 +868,19 @@ pub(super) fn alloc_readback_buffer(
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         device.device.CreateCommittedResource(
-            &readback_heap,
+            &raw const readback_heap,
             D3D12_HEAP_FLAG_NONE,
-            &readback_desc,
+            &raw const readback_desc,
             D3D12_RESOURCE_STATE_COPY_DEST,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("Failed to create withdraw staging buffer")?;
     let resource = resource.context("CreateCommittedResource readback returned null")?;
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }
+    unsafe { resource.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
         .context("Failed to map withdraw staging buffer")?;
     let mapped_addr = mapped as usize;
 
@@ -895,7 +921,15 @@ pub(super) fn alloc_texture_readback_staging(
     device_handle: DeviceHandle,
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<BufferHandle> {
-    use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+    use windows::Win32::Graphics::{
+        Direct3D12::{
+            D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+            D3D12_HEAP_TYPE_READBACK, D3D12_MEMORY_POOL_UNKNOWN, D3D12_RANGE, D3D12_RESOURCE_DESC,
+            D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE,
+            D3D12_RESOURCE_STATE_COPY_DEST, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12Resource,
+        },
+        Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
+    };
 
     let device = state
         .devices
@@ -927,19 +961,19 @@ pub(super) fn alloc_texture_readback_staging(
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         device.device.CreateCommittedResource(
-            &readback_heap,
+            &raw const readback_heap,
             D3D12_HEAP_FLAG_NONE,
-            &readback_desc,
+            &raw const readback_desc,
             D3D12_RESOURCE_STATE_COPY_DEST,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("Failed to create texture withdraw staging buffer")?;
     let resource = resource.context("CreateCommittedResource texture readback returned null")?;
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { resource.Map(0, Some(&no_read), Some(&mut mapped)) }
+    unsafe { resource.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
         .context("Failed to map texture withdraw staging buffer")?;
     let mapped_addr = mapped as usize;
 

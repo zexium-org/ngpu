@@ -6,25 +6,27 @@
 
 use core::ffi::{c_char, c_void};
 
-#[cfg(unix)]
-use vulkane::raw::bindings::{VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkMemoryRequirements2};
 use vulkane::raw::bindings::{
-    VkAllocationCallbacks, VkBindSparseInfo, VkBufferCopy,
-    VkBufferCreateInfo, VkBufferDeviceAddressInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo,
+    VkAllocationCallbacks, VkBindSparseInfo, VkBufferCopy, VkBufferCreateInfo,
+    VkBufferDeviceAddressInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandPoolCreateInfo, VkComputePipelineCreateInfo,
     VkCopyDescriptorSet, VkDependencyInfo, VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo,
     VkDescriptorSetLayoutCreateInfo, VkDeviceCreateInfo, VkDeviceDispatchTable,
     VkEntryDispatchTable, VkExtensionProperties, VkFenceCreateInfo, VkFormat,
     VkGraphicsPipelineCreateInfo, VkImageCopy, VkImageCreateInfo, VkImageFormatProperties,
-    VkImageLayout, VkImageTiling, VkImageType,
-    VkImageViewCreateInfo, VkIndexType, VkInstanceCreateInfo, VkInstanceDispatchTable,
-    VkLayerProperties, VkMemoryAllocateInfo, VkMemoryRequirements,
-    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2, VkPipelineBindPoint,
-    VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkPresentInfoKHR, VkQueryPoolCreateInfo,
-    VkQueueFamilyProperties, VkRect2D, VkRenderingInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo,
-    VkSemaphoreWaitInfo, VkShaderModuleCreateInfo, VkSubmitInfo, VkSubmitInfo2,
-    VkSurfaceCapabilitiesKHR, VkSwapchainCreateInfoKHR, VkViewport, VkWriteDescriptorSet,
+    VkImageLayout, VkImageTiling, VkImageType, VkImageViewCreateInfo, VkIndexType,
+    VkInstanceCreateInfo, VkInstanceDispatchTable, VkLayerProperties, VkMemoryAllocateInfo,
+    VkMemoryRequirements, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPipelineBindPoint, VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkPresentInfoKHR,
+    VkQueryPoolCreateInfo, VkQueueFamilyProperties, VkRect2D, VkRenderingInfo, VkSamplerCreateInfo,
+    VkSemaphoreCreateInfo, VkSemaphoreWaitInfo, VkShaderModuleCreateInfo, VkSubmitInfo,
+    VkSubmitInfo2, VkSurfaceCapabilitiesKHR, VkSwapchainCreateInfoKHR, VkViewport,
+    VkWriteDescriptorSet,
+};
+#[cfg(unix)]
+use vulkane::raw::bindings::{
+    VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkMemoryRequirements2,
 };
 
 use super::command::{api_at_least, gated, optional, required};

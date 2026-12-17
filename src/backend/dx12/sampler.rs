@@ -6,7 +6,7 @@ use super::{DeviceHandle, SamplerHandle};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::SamplerDesc;
 use anyhow::{Context, Result};
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{D3D12_COMPARISON_FUNC_ALWAYS, D3D12_SAMPLER_DESC};
 
 /// Create a sampler.
 pub(super) fn create(
@@ -33,8 +33,7 @@ pub(super) fn create(
         MaxAnisotropy: desc.max_anisotropy as u32,
         ComparisonFunc: desc
             .compare
-            .map(utils::compare_to_d3d12)
-            .unwrap_or(D3D12_COMPARISON_FUNC_ALWAYS),
+            .map_or(D3D12_COMPARISON_FUNC_ALWAYS, utils::compare_to_d3d12),
         BorderColor: [0.0, 0.0, 0.0, 0.0],
         MinLOD: desc.lod_min_clamp,
         MaxLOD: desc.lod_max_clamp,
@@ -50,7 +49,7 @@ pub(super) fn create(
     unsafe {
         logical_device
             .device
-            .CreateSampler(&sampler_desc, sampler_cpu_handle);
+            .CreateSampler(&raw const sampler_desc, sampler_cpu_handle);
     }
 
     state.resources.samplers.write_unpoisoned().entries.insert(
@@ -75,12 +74,11 @@ pub(super) fn destroy(state: &mut Dx12State, sampler_handle: SamplerHandle) {
         .write_unpoisoned()
         .entries
         .remove(&sampler_handle)
+        && let Some(ld) = state.devices.logical.get(&sampler.device_handle)
     {
-        if let Some(ld) = state.devices.logical.get(&sampler.device_handle) {
-            ld.descriptors
-                .lock_unpoisoned()
-                .reclaim_sampler_slots(sampler_handle);
-        }
+        ld.descriptors
+            .lock_unpoisoned()
+            .reclaim_sampler_slots(sampler_handle);
     }
 }
 

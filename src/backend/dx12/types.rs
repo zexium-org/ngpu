@@ -33,23 +33,21 @@ use windows::Win32::Graphics::{Direct3D12, Dxgi};
 /// valid to use from any thread; the raw-pointer representation is purely an
 /// ABI artifact and is never dereferenced by user code.
 #[derive(Clone, Copy)]
-pub(crate) struct SendSyncHandle(pub HANDLE);
+pub struct SendSyncHandle(pub HANDLE);
 unsafe impl Send for SendSyncHandle {}
 unsafe impl Sync for SendSyncHandle {}
 
 /// Maximum number of descriptors in the CBV/SRV/UAV heap for bindless rendering
-#[allow(dead_code)]
 pub const MAX_BINDLESS_CBV_SRV_UAV: u32 = 16384;
 
 /// Maximum number of descriptors in the sampler heap for bindless rendering
-#[allow(dead_code)]
 pub const MAX_BINDLESS_SAMPLERS: u32 = 2048;
 
 pub use super::super::shared::{PushLayout, TOTAL_PUSH_BYTES};
 
 /// Registry for tracking bindless resource descriptor heap offsets.
 ///
-/// IMPORTANT: All CBV, SRV, and UAV descriptors share the same heap (cbv_srv_uav_heap),
+/// IMPORTANT: All CBV, SRV, and UAV descriptors share the same heap (`cbv_srv_uav_heap`),
 /// so we use a unified offset counter to avoid collisions.
 ///
 /// Each `register_*` call pops a slot from the appropriate free list before minting a
@@ -82,7 +80,7 @@ const SHARD_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Lock order: a shard lock is a leaf. No other lock is taken while it is held,
 /// and no method holds two shards at once.
 #[derive(Default)]
-pub(crate) struct ResourceRegistry {
+pub struct ResourceRegistry {
     /// Unified CBV/SRV/UAV slot allocator. All buffer and texture descriptors
     /// share the same heap, so a single allocator prevents offset collisions.
     cbv_srv_uav: super::super::shared::SlotAllocator,
@@ -93,7 +91,7 @@ pub(crate) struct ResourceRegistry {
 
 /// Descriptor slots owned by one texture.
 #[derive(Default)]
-pub(crate) struct TextureSlotSet {
+pub struct TextureSlotSet {
     /// SRV covering every mip level; `None` for storage-only textures.
     pub sampled: Option<u32>,
     /// UAV slots indexed by mip level; empty for sampled-only textures.
@@ -106,7 +104,7 @@ impl TextureSlotSet {
     }
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 impl ResourceRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -171,8 +169,7 @@ impl ResourceRegistry {
         self.shard(handle)
             .texture_slots
             .get(&handle)
-            .map(TextureSlotSet::all)
-            .unwrap_or_default()
+            .map_or_default(TextureSlotSet::all)
     }
 
     pub fn register_sampler(&self, handle: SamplerHandle) -> u32 {
@@ -246,8 +243,7 @@ impl ResourceRegistry {
         self.shard(handle)
             .texture_slots
             .remove(&handle)
-            .map(|set| set.all())
-            .unwrap_or_default()
+            .map_or_default(|set| set.all())
     }
 
     /// Return a CBV/SRV/UAV slot to the free list (immediate reclaim).
@@ -296,7 +292,7 @@ impl ResourceRegistry {
     }
 
     /// Maximum slots for the given category.
-    pub fn max_slots(category: crate::types::ResourceCategory) -> u32 {
+    pub const fn max_slots(category: crate::types::ResourceCategory) -> u32 {
         match category {
             crate::types::ResourceCategory::Sampler => MAX_BINDLESS_SAMPLERS,
             _ => MAX_BINDLESS_CBV_SRV_UAV,
@@ -554,10 +550,9 @@ mod registry_tests {
 }
 
 /// Information about a physical DXGI adapter.
-/// Named DxgiAdapterInfo to avoid conflict with super::AdapterInfo.
-#[allow(dead_code)]
+/// Named `DxgiAdapterInfo` to avoid conflict with `super::AdapterInfo`.
 #[derive(Clone)]
-pub(crate) struct DxgiAdapterInfo {
+pub struct DxgiAdapterInfo {
     pub adapter: Dxgi::IDXGIAdapter1,
     pub desc: Dxgi::DXGI_ADAPTER_DESC1,
     pub adapter_id: u32,
@@ -578,8 +573,7 @@ pub(crate) struct DxgiAdapterInfo {
 
 /// A slot in the compute command allocator pool.
 /// An allocator can only be reset after its associated GPU work has completed.
-#[allow(dead_code)]
-pub(crate) struct ComputeAllocatorSlot {
+pub struct ComputeAllocatorSlot {
     pub allocator: Direct3D12::ID3D12CommandAllocator,
     /// Fence value when this slot was last used (for reuse detection)
     pub fence_value: u64,
@@ -592,7 +586,7 @@ pub(crate) struct ComputeAllocatorSlot {
 }
 
 /// Per-context async submission stream (fence, poller, compute allocator pool).
-pub(crate) struct Dx12SubmissionContext {
+pub struct Dx12SubmissionContext {
     pub device: super::DeviceHandle,
     pub fence: Direct3D12::ID3D12Fence,
     /// This context's own COMPUTE command queue.
@@ -634,8 +628,8 @@ pub(crate) struct Dx12SubmissionContext {
 
 /// Resource pending deferred deletion.
 /// Kept alive until the GPU frame that was in-flight at queue time completes.
-#[allow(dead_code)]
-pub(crate) enum PendingDeletion {
+#[expect(dead_code)]
+pub enum PendingDeletion {
     Buffer {
         buffer_handle: BufferHandle,
         resource: Direct3D12::ID3D12Resource,
@@ -664,7 +658,7 @@ pub(crate) enum PendingDeletion {
         texture_handle: TextureHandle,
         resource: Direct3D12::ID3D12Resource,
     },
-    /// An ad-hoc GPU resource (e.g. a DispatchBatch argument buffer) that is not
+    /// An ad-hoc GPU resource (e.g. a `DispatchBatch` argument buffer) that is not
     /// tracked in any resource map.  Dropping it releases the COM reference and
     /// frees the GPU memory once the fence is met.
     StandaloneResource(Direct3D12::ID3D12Resource),
@@ -677,7 +671,7 @@ pub(crate) enum PendingDeletion {
 
 /// Identifies which descriptor heap owns a deferred slot reclamation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum DeferredSlot {
+pub enum DeferredSlot {
     /// Slot in the shared CBV/SRV/UAV heap (buffers and textures).
     CbvSrvUav(u32),
     /// Slot in the separate sampler heap.
@@ -686,14 +680,14 @@ pub(crate) enum DeferredSlot {
 
 /// One deferred descriptor-slot reclamation.
 /// Ready when every `(context, required_seq)` pair has retired.
-pub(crate) struct PendingSlotReclamation {
+pub struct PendingSlotReclamation {
     pub slot: DeferredSlot,
     /// `(context_handle, min_seq_that_must_retire)`
     pub requirements: Vec<(super::ContextHandle, u64)>,
 }
 
 /// GPU buffer resources held until bindless slot requirements retire.
-pub(crate) struct PendingBufferGpuRelease {
+pub struct PendingBufferGpuRelease {
     pub requirements: Vec<(super::ContextHandle, u64)>,
     pub resource: Direct3D12::ID3D12Resource,
     pub upload_buffer: Option<Direct3D12::ID3D12Resource>,
@@ -702,9 +696,9 @@ pub(crate) struct PendingBufferGpuRelease {
 }
 
 /// Per-context fence + last-submitted seq shared with [`Dx12SubmissionContext`].
-pub(crate) type ContextFenceEntry = (DeviceHandle, Direct3D12::ID3D12Fence, Arc<AtomicU64>);
+pub type ContextFenceEntry = (DeviceHandle, Direct3D12::ID3D12Fence, Arc<AtomicU64>);
 
-pub(crate) type SharedContextFences =
+pub type SharedContextFences =
     Arc<std::sync::RwLock<HashMap<super::ContextHandle, ContextFenceEntry>>>;
 
 fn slot_requirements_met(
@@ -732,12 +726,12 @@ fn device_deletion_requirements_met(
 }
 
 /// Deferred deletion queue for a DX12 device.
-pub(crate) struct DeletionQueue {
+pub struct DeletionQueue {
     inner: super::super::shared::DeferredQueue<u64, PendingDeletion>,
 }
 
 impl DeletionQueue {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             inner: super::super::shared::DeferredQueue::new(),
         }
@@ -755,7 +749,7 @@ impl DeletionQueue {
         self.inner.flush_all().collect()
     }
 
-    pub(crate) fn pending_len(&self) -> usize {
+    pub(crate) const fn pending_len(&self) -> usize {
         self.inner.len()
     }
 }
@@ -769,12 +763,12 @@ impl DeletionQueue {
 /// keyed by a `(ContextHandle, min_seq)` requirement snapshot — the same shape already used
 /// for [`PendingSlotReclamation`]/[`PendingBufferGpuRelease`] — and only drained once every
 /// listed context's own fence has retired its recorded value.
-pub(crate) struct DeviceDeletionQueue {
+pub struct DeviceDeletionQueue {
     inner: super::super::shared::DeferredQueue<Vec<(super::ContextHandle, u64)>, PendingDeletion>,
 }
 
 impl DeviceDeletionQueue {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             inner: super::super::shared::DeferredQueue::new(),
         }
@@ -805,7 +799,7 @@ impl DeviceDeletionQueue {
         self.inner.drain_where_with_keys(|_| true)
     }
 
-    pub(crate) fn pending_len(&self) -> usize {
+    pub(crate) const fn pending_len(&self) -> usize {
         self.inner.len()
     }
 }
@@ -817,7 +811,7 @@ impl DeviceDeletionQueue {
 /// `slot_last_seen` reference table, and the `pending_slot_reclamations`
 /// list.  Wrapped in `Arc<Mutex<>>` on `LogicalDevice` so that future phases
 /// can lock it independently of the global backend mutex.
-pub(crate) struct DescriptorRegistry {
+pub struct DescriptorRegistry {
     /// Registry tracking resource offsets in descriptor heaps.
     pub resource_registry: Arc<ResourceRegistry>,
     /// Maps bindless slot → per-context last-submitted seq that referenced it.
@@ -856,8 +850,7 @@ impl DescriptorRegistry {
         let requirements: Vec<_> = self
             .slot_last_seen
             .remove(&slot)
-            .map(|m| m.iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|m| m.iter().collect());
         self.pending_slot_reclamations
             .push(PendingSlotReclamation { slot, requirements });
     }
@@ -896,8 +889,7 @@ impl DescriptorRegistry {
     pub(crate) fn accel_slot_keys(&self, handle: AccelerationStructureHandle) -> Vec<DeferredSlot> {
         self.resource_registry
             .accel_offset(handle)
-            .map(|offset| vec![DeferredSlot::CbvSrvUav(offset)])
-            .unwrap_or_default()
+            .map_or_default(|offset| vec![DeferredSlot::CbvSrvUav(offset)])
     }
 
     pub(crate) fn bindless_retirement_requirements_for_accel(
@@ -992,7 +984,7 @@ impl DescriptorRegistry {
 ///
 /// Wrapped in `Arc<RwLock<>>` on `LogicalDevice` so that PSO creation (which
 /// is write-rare after warmup) does not need the global backend lock.
-pub(crate) struct PsoCache {
+pub struct PsoCache {
     /// Cached graphics PSO blobs from `ID3D12PipelineState::GetCachedBlob`.
     pub graphics_blobs: HashMap<u64, Vec<u8>>,
     /// Cached compute PSO blobs.
@@ -1008,7 +1000,7 @@ pub(crate) struct PsoCache {
 }
 
 impl PsoCache {
-    pub(crate) fn new(
+    pub(crate) const fn new(
         graphics_blobs: HashMap<u64, Vec<u8>>,
         compute_blobs: HashMap<u64, Vec<u8>>,
         driver_version: u64,
@@ -1028,15 +1020,15 @@ impl PsoCache {
 }
 
 /// Reusable DIRECT command allocator/list for render partitions on the device queue.
-pub(crate) struct DeviceDirectSlot {
+pub struct DeviceDirectSlot {
     pub allocator: Direct3D12::ID3D12CommandAllocator,
     pub command_list: Direct3D12::ID3D12GraphicsCommandList,
     pub fence_value: u64,
 }
 
 /// A logical D3D12 device with associated resources.
-#[allow(dead_code)]
-pub(crate) struct LogicalDevice {
+#[expect(dead_code)]
+pub struct LogicalDevice {
     pub device: Direct3D12::ID3D12Device10,
     pub adapter_id: u32,
     pub command_queue: Direct3D12::ID3D12CommandQueue,
@@ -1062,7 +1054,7 @@ pub(crate) struct LogicalDevice {
     pub tile_heap_pool: Mutex<Option<super::tiles::TileHeapPool>>,
     /// Shared root signature for all bindless pipelines (graphics and compute)
     pub bindless_root_signature: Option<Direct3D12::ID3D12RootSignature>,
-    /// Command signature for indirect compute dispatch (ExecuteIndirect, dispatch-only)
+    /// Command signature for indirect compute dispatch (`ExecuteIndirect`, dispatch-only)
     pub compute_dispatch_indirect_signature: Option<Direct3D12::ID3D12CommandSignature>,
     /// Command signature for batched dispatch: sets push constants then dispatches.
     /// Each argument entry contains `[PushLayout (TOTAL_PUSH_BYTES)] [wg_x] [wg_y] [wg_z]`.
@@ -1110,19 +1102,19 @@ pub(crate) struct LogicalDevice {
 }
 
 /// Shared logical device handle — cloned out of `Dx12State` before dropping the global lock.
-pub(crate) type SharedLogicalDevice = Arc<LogicalDevice>;
+pub type SharedLogicalDevice = Arc<LogicalDevice>;
 
 /// Shared submission context handle — allows cloning a context reference out of `Dx12State`
 /// before dropping the global backend lock, enabling fine-grained per-context locking.
-pub(crate) type SharedSubmissionContext = Arc<Mutex<Dx12SubmissionContext>>;
+pub type SharedSubmissionContext = Arc<Mutex<Dx12SubmissionContext>>;
 
 /// Live contexts keyed by handle — `Arc<RwLock<>>` so submit sessions can scan
 /// contexts without the global backend mutex.
-pub(crate) type SharedContextMap =
+pub type SharedContextMap =
     Arc<std::sync::RwLock<HashMap<super::ContextHandle, SharedSubmissionContext>>>;
 
 /// Per-context frame-table GPU state — cloned into submit sessions at context creation.
-pub(crate) type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTable>;
+pub type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTable>;
 
 impl LogicalDevice {
     pub(crate) fn process_deletion_queue_up_to(&self, context_fences: &SharedContextFences) {
@@ -1239,7 +1231,7 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
 /// already gated on that context's fence). For [`PendingDeletion::Buffer`], this set is
 /// propagated into [`PendingBufferGpuRelease`] so GPU free does not re-snapshot
 /// `slot_last_seen` alone (which misses non-bindless uses such as `CopyBuffer`).
-pub(crate) fn destroy_pending_deletion(
+pub fn destroy_pending_deletion(
     ld: &LogicalDevice,
     registry: &mut DescriptorRegistry,
     resource: PendingDeletion,
@@ -1334,8 +1326,8 @@ pub(crate) fn destroy_pending_deletion(
 
 /// GPU buffer state.
 #[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) struct BufferState {
+#[expect(dead_code)]
+pub struct BufferState {
     pub device_handle: DeviceHandle,
     pub resource: Direct3D12::ID3D12Resource,
     /// Logical byte size (descriptor element counts, bounds).
@@ -1350,7 +1342,7 @@ pub(crate) struct BufferState {
     pub is_storage: bool,
     /// Upload buffer for DEFAULT heap resources (lazy-created on first CPU write)
     pub upload_buffer: Option<Direct3D12::ID3D12Resource>,
-    /// StructuredBuffer element stride (for UAV clear rect calculations)
+    /// `StructuredBuffer` element stride (for UAV clear rect calculations)
     pub element_stride: Option<u32>,
     /// If true, this is a view into another buffer — don't free the resource on destroy.
     pub is_view: bool,
@@ -1380,7 +1372,7 @@ pub(crate) struct BufferState {
 }
 
 /// Shader module state with cached compiled bytecode.
-pub(crate) struct ShaderState {
+pub struct ShaderState {
     pub device_handle: DeviceHandle,
     pub slang_source: String,
     /// Search paths for Slang module resolution
@@ -1397,7 +1389,7 @@ pub(crate) struct ShaderState {
     pub compute_bytecode: Option<Vec<u8>>,
     /// Cached bytecode for ray-tracing / mesh / amplification stages.
     pub extra_bytecode: HashMap<crate::slang::SlangStage, Vec<u8>>,
-    /// Reflection data for bindless rendering (ParameterBlock layouts)
+    /// Reflection data for bindless rendering (`ParameterBlock` layouts)
     pub reflection: Option<crate::slang::ShaderReflection>,
     /// Pending struct layout validation on first stage compile; cleared after success.
     pub layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
@@ -1408,16 +1400,16 @@ pub(crate) struct ShaderState {
 }
 
 /// Graphics pipeline state.
-#[allow(dead_code)]
-pub(crate) struct PipelineState {
+#[expect(dead_code)]
+pub struct PipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline_state: Direct3D12::ID3D12PipelineState,
     pub root_signature: Direct3D12::ID3D12RootSignature,
     /// Vertex buffer stride from vertex layout
     pub vertex_stride: u32,
-    /// Primitive topology for IASetPrimitiveTopology
+    /// Primitive topology for `IASetPrimitiveTopology`
     pub topology: crate::types::PrimitiveTopology,
-    /// ParameterBlock layouts from shader reflection (for bindless rendering)
+    /// `ParameterBlock` layouts from shader reflection (for bindless rendering)
     pub parameter_block_layouts: Vec<crate::slang::ParameterBlockLayout>,
     /// Per push-constant slot category expectations from shader analysis.
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
@@ -1432,12 +1424,12 @@ pub(crate) struct PipelineState {
 }
 
 /// Compute pipeline state.
-#[allow(dead_code)]
-pub(crate) struct ComputePipelineState {
+#[expect(dead_code)]
+pub struct ComputePipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline_state: Direct3D12::ID3D12PipelineState,
     pub root_signature: Direct3D12::ID3D12RootSignature,
-    /// ParameterBlock layouts from shader reflection (for bindless rendering)
+    /// `ParameterBlock` layouts from shader reflection (for bindless rendering)
     pub parameter_block_layouts: Vec<crate::slang::ParameterBlockLayout>,
     /// Per push-constant slot category expectations from shader analysis.
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
@@ -1450,8 +1442,8 @@ pub(crate) struct ComputePipelineState {
 }
 
 /// DXR state object + GPU shader-binding table.
-#[allow(dead_code)]
-pub(crate) struct RayTracingPipelineState {
+#[expect(dead_code)]
+pub struct RayTracingPipelineState {
     pub device_handle: DeviceHandle,
     pub state_object: Direct3D12::ID3D12StateObject,
     pub root_signature: Direct3D12::ID3D12RootSignature,
@@ -1471,8 +1463,8 @@ pub(crate) struct RayTracingPipelineState {
 }
 
 /// GPU render target state.
-#[allow(dead_code)]
-pub(crate) struct RenderTargetState {
+#[expect(dead_code)]
+pub struct RenderTargetState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
@@ -1493,8 +1485,7 @@ pub(crate) struct RenderTargetState {
 }
 
 /// GPU texture state.
-#[allow(dead_code)]
-pub(crate) struct TextureState {
+pub struct TextureState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
@@ -1523,25 +1514,25 @@ pub(crate) struct TextureState {
     /// Phase 5b-iv may still see `textures.write()` block unrelated readers on other
     /// entries (whole-map `RwLock` writer exclusion); that is a performance concern only.
     pub last_layout: Direct3D12::D3D12_BARRIER_LAYOUT,
-    /// Whether this texture was created with UAV access (TextureKind::Direct).
+    /// Whether this texture was created with UAV access (`TextureKind::Direct`).
     pub is_storage: bool,
     /// Placed resource from a transient DX12 heap (`place_texture_in_transient_heap`).
     pub transient_placed: bool,
 }
 
 /// GPU sampler state.
-#[allow(dead_code)]
-pub(crate) struct SamplerState {
+#[expect(dead_code)]
+pub struct SamplerState {
     pub device_handle: DeviceHandle,
     /// Sampler descriptor offset in sampler heap
     pub sampler_offset: u32,
     pub desc: SamplerDesc,
-    /// Bindless descriptor heap offset (same as sampler_offset when bindless is enabled)
+    /// Bindless descriptor heap offset (same as `sampler_offset` when bindless is enabled)
     pub bindless_offset: Option<u32>,
 }
 
 /// BLAS or TLAS plus bindless raytracing-acceleration-structure SRV.
-pub(crate) struct AccelState {
+pub struct AccelState {
     pub device_handle: DeviceHandle,
     pub is_tlas: bool,
     pub resource: Direct3D12::ID3D12Resource,
@@ -1551,8 +1542,8 @@ pub(crate) struct AccelState {
     pub max_primitives: u32,
     pub max_vertices: u32,
     pub vertex_stride: u32,
-    /// After the first build, post-barriers leave the AS in AS_READ; rebuilds must
-    /// use AS_READ→AS_WRITE (not COMMON→AS_WRITE) or DX12 can TDR on later builds.
+    /// After the first build, post-barriers leave the AS in `AS_READ`; rebuilds must
+    /// use `AS_READ→AS_WRITE` (not `COMMON→AS_WRITE`) or DX12 can TDR on later builds.
     pub built: std::sync::atomic::AtomicBool,
 }
 
@@ -1560,8 +1551,7 @@ pub(crate) struct AccelState {
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
 
 /// Per-frame synchronization resources for proper swapchain pipelining.
-#[allow(dead_code)]
-pub(crate) struct FrameSync {
+pub struct FrameSync {
     pub command_list: Direct3D12::ID3D12GraphicsCommandList7,
     pub command_allocator: Direct3D12::ID3D12CommandAllocator,
     pub fence_value: u64,
@@ -1570,7 +1560,7 @@ pub(crate) struct FrameSync {
 }
 
 /// Surface (swapchain) state for window presentation.
-pub(crate) struct SurfaceState {
+pub struct SurfaceState {
     pub device_handle: DeviceHandle,
     pub swapchain: Dxgi::IDXGISwapChain3,
     pub render_targets: Vec<Direct3D12::ID3D12Resource>,
@@ -1580,10 +1570,9 @@ pub(crate) struct SurfaceState {
     pub format: Dxgi::Common::DXGI_FORMAT,
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
-    #[allow(dead_code)]
     pub depth_texture: Option<Direct3D12::ID3D12Resource>,
     pub dsv_offset: Option<u32>,
-    /// Current frame index (0..MAX_FRAMES_IN_FLIGHT)
+    /// Current frame index (`0..MAX_FRAMES_IN_FLIGHT`)
     pub current_frame: usize,
     /// Currently acquired swapchain image index
     pub current_image_index: Option<u32>,
@@ -1616,7 +1605,7 @@ pub(crate) struct SurfaceState {
 macro_rules! handle_table {
     ($table:ident, $shared:ident, $handle:ty, $value:ty) => {
         #[derive(Default)]
-        pub(crate) struct $table {
+        pub struct $table {
             pub entries: HashMap<$handle, $value>,
             pub next_handle: $handle,
         }
@@ -1629,14 +1618,14 @@ macro_rules! handle_table {
                 }
             }
 
-            pub fn alloc_handle(&mut self) -> $handle {
+            pub const fn alloc_handle(&mut self) -> $handle {
                 let h = self.next_handle;
                 self.next_handle += 1;
                 h
             }
         }
 
-        pub(crate) type $shared = Arc<RwLock<$table>>;
+        pub type $shared = Arc<RwLock<$table>>;
     };
 }
 

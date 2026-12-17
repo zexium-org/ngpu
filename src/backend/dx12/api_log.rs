@@ -48,9 +48,7 @@ impl ApiLogConfig {
         let path = std::env::var("NGPU_API_LOG")
             .ok()
             .filter(|s| !s.is_empty())?;
-        let sync = std::env::var("NGPU_API_LOG_SYNC")
-            .map(|v| v == "1")
-            .unwrap_or(false);
+        let sync = std::env::var("NGPU_API_LOG_SYNC").is_ok_and(|v| v == "1");
         Some(Self {
             path: PathBuf::from(path),
             sync,
@@ -67,10 +65,10 @@ fn t_us() -> f64 {
 
 #[inline]
 fn tid_name() -> String {
-    std::thread::current()
-        .name()
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{:?}", std::thread::current().id()))
+    std::thread::current().name().map_or_else(
+        || format!("{:?}", std::thread::current().id()),
+        str::to_owned,
+    )
 }
 
 const CHAN_CAP: usize = 4096;

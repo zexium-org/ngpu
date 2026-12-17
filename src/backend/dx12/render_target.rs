@@ -14,7 +14,30 @@ use anyhow::{Context, Result};
 use windows::{
     Win32::{
         Foundation::RECT,
-        Graphics::{Direct3D12::*, Dxgi::Common::*},
+        Graphics::{
+            Direct3D12::{
+                D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
+                D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_RENDER_TARGET,
+                D3D12_BARRIER_ACCESS_RESOLVE_DEST, D3D12_BARRIER_ACCESS_RESOLVE_SOURCE,
+                D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_LAYOUT,
+                D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
+                D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RESOLVE_DEST,
+                D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE, D3D12_BARRIER_LAYOUT_UNDEFINED,
+                D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_ALL_SHADING,
+                D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_SYNC_NONE,
+                D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_RESOLVE,
+                D3D12_CLEAR_FLAG_DEPTH, D3D12_CLEAR_VALUE, D3D12_CLEAR_VALUE_0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE,
+                D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_DEPTH_STENCIL_VALUE, D3D12_HEAP_FLAG_NONE,
+                D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_MEMORY_POOL_UNKNOWN,
+                D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VIEWPORT,
+                ID3D12CommandList, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7,
+                ID3D12Resource,
+            },
+            Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC},
+        },
     },
     core::Interface,
 };
@@ -70,12 +93,12 @@ fn create_msaa_color(
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
         logical_device.device.CreateCommittedResource(
-            &heap,
+            &raw const heap,
             D3D12_HEAP_FLAG_NONE,
-            &desc,
+            &raw const desc,
             D3D12_RESOURCE_STATE_COMMON,
             None,
-            &mut resource,
+            &raw mut resource,
         )
     }
     .context("Failed to create multisampled color resource")?;
@@ -135,7 +158,7 @@ fn create_color_attachments(
             unsafe {
                 logical_device
                     .device
-                    .CreateRenderTargetView(&resource, None, rtv_handle)
+                    .CreateRenderTargetView(&resource, None, rtv_handle);
             };
             Ok(())
         });
@@ -224,7 +247,7 @@ fn resolve_msaa(
 }
 
 /// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) fn create_with_depth(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
@@ -254,7 +277,7 @@ pub(super) fn create_with_depth(
         let depth_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
-            Width: width as u64,
+            Width: u64::from(width),
             Height: height,
             DepthOrArraySize: 1,
             MipLevels: 1,
@@ -280,12 +303,12 @@ pub(super) fn create_with_depth(
         let mut depth_tex: Option<ID3D12Resource> = None;
         unsafe {
             logical_device.device.CreateCommittedResource(
-                &heap_properties,
+                &raw const heap_properties,
                 D3D12_HEAP_FLAG_NONE,
-                &depth_desc,
+                &raw const depth_desc,
                 D3D12_RESOURCE_STATE_COMMON,
-                Some(&depth_clear),
-                &mut depth_tex,
+                Some(&raw const depth_clear),
+                &raw mut depth_tex,
             )
         }
         .context("Failed to create depth buffer")?;
@@ -384,11 +407,11 @@ pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
     }
 }
 
-/// Records COMMON -> RENDER_TARGET barriers, clear, viewport/scissor, descriptor heap
-/// binding, draw commands, and RENDER_TARGET -> COPY_SOURCE barrier into `cmd_list`.
+/// Records COMMON -> `RENDER_TARGET` barriers, clear, viewport/scissor, descriptor heap
+/// binding, draw commands, and `RENDER_TARGET` -> `COPY_SOURCE` barrier into `cmd_list`.
 /// Does NOT close/execute/signal.
-#[allow(clippy::too_many_lines)]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_list_with_record(
     record: &super::submit_session::Dx12RecordState<'_>,
     device_handle: DeviceHandle,
@@ -549,7 +572,7 @@ pub(super) fn record_render_pass_to_list_with_record(
                 rtv_count,
                 Some(rtv_handles.as_ptr()),
                 false,
-                Some(&dsv_handle),
+                Some(&raw const dsv_handle),
             );
         }
     } else {
@@ -651,7 +674,6 @@ pub(super) fn record_render_pass_to_list_with_record(
 }
 
 /// Record an offscreen render pass into an existing command list without closing/executing.
-#[allow(clippy::too_many_lines)]
 pub(super) fn record_render_pass_to_list(
     state: &mut Dx12State,
     device_handle: DeviceHandle,
@@ -676,7 +698,6 @@ pub(super) fn record_render_pass_to_list(
 }
 
 /// Render commands to a render target.
-#[allow(clippy::too_many_lines)]
 pub(super) fn render(
     state: &mut Dx12State,
     device_handle: DeviceHandle,

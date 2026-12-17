@@ -9,10 +9,13 @@ use super::types;
 use super::utils::{index_format_to_dxgi, topology_to_d3d12};
 use super::{DeviceHandle, RenderCommand};
 use crate::sync::RwLockExt;
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_INDEX_BUFFER_VIEW, D3D12_VERTEX_BUFFER_VIEW, ID3D12GraphicsCommandList,
+    ID3D12GraphicsCommandList7,
+};
 
 /// Record render commands into a command list.
-/// This is shared between render_to_target and surface_render to avoid duplication.
+/// This is shared between `render_to_target` and `surface_render` to avoid duplication.
 pub(super) fn record(
     cmd: &ID3D12GraphicsCommandList7,
     commands: &[RenderCommand],
@@ -79,7 +82,7 @@ fn record_with_tables(
                         SizeInBytes: (buf_state.size - offset) as u32,
                         Format: index_format_to_dxgi(*format),
                     };
-                    unsafe { cmd.IASetIndexBuffer(Some(&view)) };
+                    unsafe { cmd.IASetIndexBuffer(Some(&raw const view)) };
                 }
             }
             RenderCommand::BindResources { .. } => {
@@ -94,23 +97,23 @@ fn record_with_tables(
                 frame_table_base,
             } => {
                 let pipelines_read = record.pipelines.read_unpoisoned();
-                if let Some(h) = current_pipeline_handle {
-                    if let Some(pipeline) = pipelines_read.entries.get(&h) {
-                        crate::backend::with_layout_validation(record.validation, || {
-                            crate::backend::validate_bindless_slot_kinds(
-                                raw_indices,
-                                &pipeline.push_constant_slot_kinds,
-                                |idx| {
-                                    super::buffer::bindless_slot_kind_for_index(
-                                        &record.buffers.read_unpoisoned().entries,
-                                        device_handle,
-                                        idx,
-                                    )
-                                },
-                                &pipeline.shader_debug_name,
-                            )
-                        })?;
-                    }
+                if let Some(h) = current_pipeline_handle
+                    && let Some(pipeline) = pipelines_read.entries.get(&h)
+                {
+                    crate::backend::with_layout_validation(record.validation, || {
+                        crate::backend::validate_bindless_slot_kinds(
+                            raw_indices,
+                            &pipeline.push_constant_slot_kinds,
+                            |idx| {
+                                super::buffer::bindless_slot_kind_for_index(
+                                    &record.buffers.read_unpoisoned().entries,
+                                    device_handle,
+                                    idx,
+                                )
+                            },
+                            &pipeline.shader_debug_name,
+                        )
+                    })?;
                 }
                 let mut layout = types::PushLayout::default();
                 shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
@@ -123,7 +126,7 @@ fn record_with_tables(
                     cmd.SetGraphicsRoot32BitConstants(
                         0,
                         (types::TOTAL_PUSH_BYTES / 4) as u32,
-                        &layout as *const _ as *const _,
+                        (&raw const layout).cast(),
                         0,
                     );
                 }
@@ -132,29 +135,29 @@ fn record_with_tables(
                 handles: typed_handles,
             } => {
                 let pipelines_read = record.pipelines.read_unpoisoned();
-                if let Some(h) = current_pipeline_handle {
-                    if let Some(pipeline) = pipelines_read.entries.get(&h) {
-                        crate::backend::validate_typed_push_constants(
-                            typed_handles,
-                            &pipeline.push_constant_categories,
+                if let Some(h) = current_pipeline_handle
+                    && let Some(pipeline) = pipelines_read.entries.get(&h)
+                {
+                    crate::backend::validate_typed_push_constants(
+                        typed_handles,
+                        &pipeline.push_constant_categories,
+                        &pipeline.shader_debug_name,
+                    )?;
+                    let indices: Vec<u32> = typed_handles.iter().map(|h| h.index()).collect();
+                    crate::backend::with_layout_validation(record.validation, || {
+                        crate::backend::validate_bindless_slot_kinds(
+                            &indices,
+                            &pipeline.push_constant_slot_kinds,
+                            |idx| {
+                                super::buffer::bindless_slot_kind_for_index(
+                                    &record.buffers.read_unpoisoned().entries,
+                                    device_handle,
+                                    idx,
+                                )
+                            },
                             &pipeline.shader_debug_name,
-                        )?;
-                        let indices: Vec<u32> = typed_handles.iter().map(|h| h.index()).collect();
-                        crate::backend::with_layout_validation(record.validation, || {
-                            crate::backend::validate_bindless_slot_kinds(
-                                &indices,
-                                &pipeline.push_constant_slot_kinds,
-                                |idx| {
-                                    super::buffer::bindless_slot_kind_for_index(
-                                        &record.buffers.read_unpoisoned().entries,
-                                        device_handle,
-                                        idx,
-                                    )
-                                },
-                                &pipeline.shader_debug_name,
-                            )
-                        })?;
-                    }
+                        )
+                    })?;
                 }
                 anyhow::bail!(
                     "RenderCommand::BindResourcesTyped must be lowered before DX12 record; \

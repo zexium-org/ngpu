@@ -4,11 +4,18 @@
 //! Reference impl: <https://github.com/microsoft/DirectX-Graphics-Samples> (enhanced-barriers commits)
 
 use std::mem::ManuallyDrop;
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_GROUP,
+    D3D12_BARRIER_GROUP_0, D3D12_BARRIER_LAYOUT, D3D12_BARRIER_SUBRESOURCE_RANGE,
+    D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_TYPE_BUFFER,
+    D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE, D3D12_BUFFER_BARRIER,
+    D3D12_GLOBAL_BARRIER, D3D12_TEXTURE_BARRIER, D3D12_TEXTURE_BARRIER_FLAG_NONE,
+    ID3D12GraphicsCommandList7, ID3D12Resource,
+};
 
 /// Panics if `SYNC_NONE` is paired with an access other than `NO_ACCESS`, or vice versa.
-/// Per the spec: "If SyncBefore is SYNC_NONE, then AccessBefore MUST be NO_ACCESS"
-/// and the inverse is also expected (NO_ACCESS implies nothing to sync).
+/// Per the spec: "If `SyncBefore` is `SYNC_NONE`, then `AccessBefore` MUST be `NO_ACCESS`"
+/// and the inverse is also expected (`NO_ACCESS` implies nothing to sync).
 fn assert_sync_access_pairing(sync: D3D12_BARRIER_SYNC, access: D3D12_BARRIER_ACCESS, label: &str) {
     if sync == D3D12_BARRIER_SYNC_NONE {
         assert!(
@@ -169,7 +176,7 @@ pub unsafe fn drop_buffer_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
 /// "All subresources" range for a texture barrier.
 /// When `NumMipLevels == 0`, `IndexOrFirstMipLevel` is a subresource index;
 /// `0xffffffff` means "all subresources" (same as `CD3DX12_BARRIER_SUBRESOURCE_RANGE(0xffffffff)`).
-pub fn texture_subresource_all() -> D3D12_BARRIER_SUBRESOURCE_RANGE {
+pub const fn texture_subresource_all() -> D3D12_BARRIER_SUBRESOURCE_RANGE {
     D3D12_BARRIER_SUBRESOURCE_RANGE {
         IndexOrFirstMipLevel: 0xffffffff,
         NumMipLevels: 0,

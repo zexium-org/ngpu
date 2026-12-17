@@ -12,7 +12,7 @@ pub(super) enum HostWait {
 impl HostWait {
     pub(super) fn wait(&self) -> Result<()> {
         match self {
-            HostWait::Fence { fence, value } => super::utils::wait_for_fence(fence, *value),
+            Self::Fence { fence, value } => super::utils::wait_for_fence(fence, *value),
         }
     }
 }

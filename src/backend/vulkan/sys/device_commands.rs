@@ -17,15 +17,16 @@ use core::ffi::c_void;
 use core::ptr;
 
 #[cfg(unix)]
-use vulkane::raw::bindings::{VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkMemoryRequirements2};
 use vulkane::raw::bindings::{
-    VkBindSparseInfo, VkBufferCopy, VkBufferCreateInfo,
-    VkBufferDeviceAddressInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo,
-    VkCommandBufferBeginInfo, VkCommandPoolCreateInfo, VkComputePipelineCreateInfo,
-    VkCopyDescriptorSet, VkDependencyInfo, VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo,
-    VkDescriptorSetLayoutCreateInfo, VkFenceCreateInfo, VkGraphicsPipelineCreateInfo, VkImageCopy,
-    VkImageCreateInfo, VkImageLayout, VkImageViewCreateInfo,
-    VkIndexType, VkMemoryAllocateInfo, VkMemoryRequirements,
+    VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkMemoryRequirements2,
+};
+use vulkane::raw::bindings::{
+    VkBindSparseInfo, VkBufferCopy, VkBufferCreateInfo, VkBufferDeviceAddressInfo,
+    VkBufferImageCopy, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
+    VkCommandPoolCreateInfo, VkComputePipelineCreateInfo, VkCopyDescriptorSet, VkDependencyInfo,
+    VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo, VkDescriptorSetLayoutCreateInfo,
+    VkFenceCreateInfo, VkGraphicsPipelineCreateInfo, VkImageCopy, VkImageCreateInfo, VkImageLayout,
+    VkImageViewCreateInfo, VkIndexType, VkMemoryAllocateInfo, VkMemoryRequirements,
     VkPipelineBindPoint, VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkPresentInfoKHR,
     VkQueryPoolCreateInfo, VkRect2D, VkRenderingInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo,
     VkSemaphoreWaitInfo, VkShaderModuleCreateInfo, VkSubmitInfo, VkSubmitInfo2,
