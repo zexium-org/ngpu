@@ -290,8 +290,6 @@ pub(super) fn create(
     let bindless_index = {
         let logical_device = devices.require(&device_handle)?;
         let index = logical_device
-            .descriptors
-            .lock_unpoisoned()
             .resource_registry
             .register_buffer(handle, is_storage);
 
@@ -345,13 +343,13 @@ pub(super) fn create(
 /// belongs to the parent and is not freed.
 pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHandle) {
     let buffer = {
-        let mut buffers = state.buffers.write_unpoisoned();
+        let mut buffers = state.resources.buffers.write_unpoisoned();
         buffers.entries.remove(&buffer_handle)
     };
     let Some(buffer) = buffer else {
         return;
     };
-    if let Some(device) = state.devices.get(&buffer.device_handle) {
+    if let Some(device) = state.devices.logical.get(&buffer.device_handle) {
         let ctx_h = super::context::destroy_attribution_context(state, buffer.device_handle);
         let base = super::context::reclamation_requirements(state, buffer.device_handle, ctx_h);
         let requirements = {

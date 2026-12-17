@@ -161,6 +161,7 @@ pub(super) fn create(
 ) -> Result<AccelerationStructureHandle> {
     let ld = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
@@ -197,15 +198,11 @@ pub(super) fn create(
     let as_handle = unsafe { accel_khr.create_acceleration_structure(&create_info) }
         .context("vkCreateAccelerationStructureKHR")?;
 
-    let handle = state.accels.write_unpoisoned().alloc_handle();
+    let handle = state.resources.accels.write_unpoisoned().alloc_handle();
     let bindless_index = (ty
         == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
         .then(|| {
-            let index = ld
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .register_accel(handle);
+            let index = ld.resource_registry.register_accel(handle);
             write_accel_descriptor(&ld, as_handle, index);
             index
         });
@@ -217,7 +214,7 @@ pub(super) fn create(
         unsafe { accel_khr.get_acceleration_structure_device_address(&info) }
     };
 
-    state.accels.write_unpoisoned().entries.insert(
+    state.resources.accels.write_unpoisoned().entries.insert(
         handle,
         AccelState {
             device_handle,
@@ -236,10 +233,16 @@ pub(super) fn create(
 }
 
 pub(super) fn destroy(state: &VulkanState, handle: AccelerationStructureHandle) {
-    let Some(accel) = state.accels.write_unpoisoned().entries.remove(&handle) else {
+    let Some(accel) = state
+        .resources
+        .accels
+        .write_unpoisoned()
+        .entries
+        .remove(&handle)
+    else {
         return;
     };
-    let Some(ld) = state.devices.get(&accel.device_handle) else {
+    let Some(ld) = state.devices.logical.get(&accel.device_handle) else {
         return;
     };
     let ctx_h = super::context::destroy_attribution_context(state, accel.device_handle);
@@ -266,6 +269,7 @@ pub(super) fn bindless_index(
     handle: AccelerationStructureHandle,
 ) -> Option<u32> {
     state
+        .resources
         .accels
         .read_unpoisoned()
         .entries

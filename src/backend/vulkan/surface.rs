@@ -652,11 +652,11 @@ impl DestroyDeviceRef<'_> {
 /// Multi-window apps destroy surfaces one at a time while others keep rendering;
 /// `device_wait_idle` here would stall every live window on each close.
 fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: SurfaceHandle) {
-    let Some(surface_state) = state.surfaces.get(&surface_handle) else {
+    let Some(surface_state) = state.resources.surfaces.get(&surface_handle) else {
         return;
     };
     let device_handle = surface_state.device_handle;
-    let Some(ld) = state.devices.get(&device_handle) else {
+    let Some(ld) = state.devices.logical.get(&device_handle) else {
         return;
     };
 
@@ -696,7 +696,7 @@ fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: Surf
         super::context::wait_until_device_seq_at_least(state, device_handle, max_compute_timeline);
     }
 
-    if let Some(ld) = state.devices.get(&device_handle) {
+    if let Some(ld) = state.devices.logical.get(&device_handle) {
         let _ = ld.queues_wait_idle_locked();
     }
 }
@@ -706,9 +706,9 @@ pub(super) fn destroy(state: &mut super::types::VulkanState, surface_handle: Sur
     wait_surface_gpu_idle(state, surface_handle);
     destroy_impl(
         &state.instance,
-        DestroyDeviceRef::Map(&state.devices),
-        &mut state.surfaces,
-        &state.textures,
+        DestroyDeviceRef::Map(&state.devices.logical),
+        &mut state.resources.surfaces,
+        &state.resources.textures,
         surface_handle,
     );
 }
@@ -858,6 +858,7 @@ fn read_acquire_frame(
 ) -> Result<AcquireFrame> {
     let _fz = crate::tracy_zone!("vk.surface.acquire.frame_state");
     let surface_state = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .context("Invalid surface handle")?;
@@ -880,6 +881,7 @@ fn wait_frame_slot_timelines(
     let _wz = crate::tracy_zone!("vk.surface.wait_compute");
     let timeline_checks = state.validation.contains(crate::Validation::TIMELINE);
     let surface_state = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .context("Invalid surface handle")?;
@@ -944,6 +946,7 @@ fn wait_frame_fence(
     current_frame: usize,
 ) -> Result<()> {
     let frame = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .context("Invalid surface handle")?
@@ -957,6 +960,7 @@ fn wait_frame_fence(
     let _fz = crate::tracy_zone!("vk.surface.acquire.fence_wait");
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Surface's device is invalid")?;
     unsafe {
@@ -970,6 +974,7 @@ fn wait_frame_fence(
             .context("Failed to reset in-flight fence")?;
     }
     state
+        .resources
         .surfaces
         .require_mut(&surface_handle)?
         .frame_sync
@@ -986,10 +991,11 @@ fn reap_completed_timelines(
     let completed_by_ctx = super::types::snapshot_context_completed_values(
         &state
             .devices
+            .logical
             .get(&device_handle)
             .context("Surface's device is invalid")?
             .device,
-        &state.contexts,
+        &state.contexts.map,
         device_handle,
     );
 
@@ -1005,7 +1011,7 @@ fn reset_frame_slot(
     surface_handle: SurfaceHandle,
 ) -> Result<()> {
     let _tz = crate::tracy_zone!("vk.surface.acquire.frame_slot_reset");
-    let surface_state = state.surfaces.require_mut(&surface_handle)?;
+    let surface_state = state.resources.surfaces.require_mut(&surface_handle)?;
     let cf = surface_state.current_frame;
     surface_state.frame_sync.at_mut(cf)?.render_pass_submitted = false;
     surface_state.frame_sync.at_mut(cf)?.frame_timeline_value = None;
@@ -1026,6 +1032,7 @@ fn commit_acquired_image(
     image_index: u32,
 ) -> Result<()> {
     state
+        .resources
         .surfaces
         .require_mut(&surface_handle)?
         .current_image_index = Some(image_index);
@@ -1037,19 +1044,22 @@ fn commit_acquired_image(
         frame.current_frame,
     )?;
 
-    let surface_state = state.surfaces.require_mut(&surface_handle)?;
+    let surface_state = state.resources.surfaces.require_mut(&surface_handle)?;
     surface_state.current_texture_handle = Some(scratch_handle);
     surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_add(1);
 
-    if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
+    if let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx) {
         sc_arc
             .lock_unpoisoned()
             .signal_queue
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
 
-    state.surfaces.require_mut(&surface_handle)?.current_frame =
-        (frame.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    state
+        .resources
+        .surfaces
+        .require_mut(&surface_handle)?
+        .current_frame = (frame.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
     Ok(())
 }
 
@@ -1073,6 +1083,7 @@ pub(super) fn acquire(
         let _dz = crate::tracy_zone!("vk.surface.acquire.deferred_query");
         state
             .devices
+            .logical
             .get(&device_handle)
             .map_or(0, |d| d.deletion_queue.lock_unpoisoned().pending_len())
     };
@@ -1084,11 +1095,12 @@ pub(super) fn acquire(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Surface's device is invalid")?;
     {
         let _dz = crate::tracy_zone!("vk.surface.deferred_deletions");
-        logical_device.process_deletion_queue_for_device(&state.contexts, device_handle);
+        logical_device.process_deletion_queue_for_device(&state.contexts.map, device_handle);
     }
     let acquire_result = {
         let swapchain_loader = logical_device.device.clone();
@@ -1108,7 +1120,11 @@ pub(super) fn acquire(
                 tracing::debug!("Swapchain suboptimal - consider resizing");
             }
             commit_acquired_image(state, surface_handle, ctx, &frame, image_index)?;
-            state.surfaces.require_mut(&surface_handle)?.suboptimal = suboptimal;
+            state
+                .resources
+                .surfaces
+                .require_mut(&surface_handle)?
+                .suboptimal = suboptimal;
             Ok((image_index as SwapchainImageHandle, sat_u32(current_frame)))
         }
         Err(sys::Error::ERROR_OUT_OF_DATE_KHR) => {
@@ -1138,11 +1154,13 @@ pub(super) fn capabilities(
     surface_handle: SurfaceHandle,
 ) -> Result<SurfaceCapabilities> {
     let surface_state = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .context("Invalid surface handle")?;
     let physical_device = state
         .devices
+        .logical
         .get(&surface_state.device_handle)
         .context("Surface's device is invalid")?
         .physical_device;
@@ -1224,6 +1242,7 @@ pub(super) fn submit_frame(
     frame: &crate::backend::FrameToken,
 ) -> Result<crate::timeline::TimelineValue> {
     let dh = state
+        .resources
         .surfaces
         .get(&frame.surface)
         .context("Invalid surface handle")?
@@ -1231,6 +1250,7 @@ pub(super) fn submit_frame(
 
     let pending = {
         let surf = state
+            .resources
             .surfaces
             .get_mut(&frame.surface)
             .context("Invalid surface handle")?;
@@ -1243,6 +1263,7 @@ pub(super) fn submit_frame(
 
     let ld = state
         .devices
+        .logical
         .get(&dh)
         .context("Surface's device is invalid")?;
     Ok(ld.timeline_next.load(Ordering::Relaxed).saturating_sub(1))
@@ -1446,6 +1467,7 @@ pub(super) fn set_present_mode(
 ) -> Result<()> {
     let (w, h, current_vk) = {
         let s = state
+            .resources
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?;
@@ -1454,11 +1476,13 @@ pub(super) fn set_present_mode(
 
     let (physical_device, vk_surface) = {
         let surface_state = state
+            .resources
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?;
         let pd = state
             .devices
+            .logical
             .get(&surface_state.device_handle)
             .context("Surface's device is invalid")?
             .physical_device;
@@ -1478,6 +1502,7 @@ pub(super) fn set_present_mode(
 
     {
         let surface_state = state
+            .resources
             .surfaces
             .get_mut(&surface_handle)
             .context("Invalid surface handle")?;
@@ -1487,9 +1512,9 @@ pub(super) fn set_present_mode(
 
     resize(
         &state.instance,
-        &state.devices,
-        &mut state.surfaces,
-        &state.textures,
+        &state.devices.logical,
+        &mut state.resources.surfaces,
+        &state.resources.textures,
         surface_handle,
         w,
         h,
@@ -1551,11 +1576,12 @@ fn reusable_scratch_handle(
     height: u32,
 ) -> Option<TextureHandle> {
     let slot = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .and_then(|s| s.scratch_texture_slots.get(frame_slot))?
         .as_ref()?;
-    let textures = state.textures.read_unpoisoned();
+    let textures = state.resources.textures.read_unpoisoned();
     let texture = textures.entries.get(&slot.texture_handle)?;
     let size_matches = texture.width == width && texture.height == height;
     drop(textures);
@@ -1570,6 +1596,7 @@ fn release_scratch_slot(
     frame_slot: usize,
 ) -> Result<()> {
     let Some(old) = state
+        .resources
         .surfaces
         .get_mut(&surface_handle)
         .and_then(|s| s.scratch_texture_slots.get_mut(frame_slot))
@@ -1577,9 +1604,14 @@ fn release_scratch_slot(
     else {
         return Ok(());
     };
-    unregister_surface_texture(&state.devices, &state.textures, old.texture_handle);
+    unregister_surface_texture(
+        &state.devices.logical,
+        &state.resources.textures,
+        old.texture_handle,
+    );
     let ld = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Runtime invalid")?;
     unsafe {
@@ -1712,7 +1744,7 @@ fn ensure_scratch_texture_slot(
     frame_slot: usize,
 ) -> Result<super::TextureHandle> {
     let (width, height, format) = {
-        let s = state.surfaces.require(&surface_handle)?;
+        let s = state.resources.surfaces.require(&surface_handle)?;
         (s.width, s.height, s.format)
     };
 
@@ -1726,6 +1758,7 @@ fn ensure_scratch_texture_slot(
     let (image, memory) = {
         let ld = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Runtime invalid")?;
         let (image, memory) = create_scratch_image(&state.instance, ld, format, width, height)?;
@@ -1734,8 +1767,8 @@ fn ensure_scratch_texture_slot(
     };
 
     let texture_handle = register_surface_texture(
-        &state.devices,
-        &state.textures,
+        &state.devices.logical,
+        &state.resources.textures,
         device_handle,
         image,
         format,
@@ -1750,7 +1783,7 @@ fn ensure_scratch_texture_slot(
         texture_handle,
     };
 
-    let surface_state = state.surfaces.require_mut(&surface_handle)?;
+    let surface_state = state.resources.surfaces.require_mut(&surface_handle)?;
     if let Some(s) = surface_state.scratch_texture_slots.get_mut(frame_slot) {
         *s = Some(slot);
     }
@@ -1800,8 +1833,6 @@ fn register_surface_texture(
     };
 
     let bindless_index = logical_device
-        .descriptors
-        .lock_unpoisoned()
         .resource_registry
         .register_storage_texture(handle);
 

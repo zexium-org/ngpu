@@ -175,11 +175,7 @@ pub(super) fn register_bindless(
     let mut slots = types::TextureSlots::default();
     if is_storage {
         for &view in &views.storage {
-            let index = ld
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .register_storage_texture(handle);
+            let index = ld.resource_registry.register_storage_texture(handle);
             write(
                 view,
                 index,
@@ -198,11 +194,7 @@ pub(super) fn register_bindless(
         } else {
             sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         };
-        let index = ld
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_sampled_texture(handle);
+        let index = ld.resource_registry.register_sampled_texture(handle);
         write(
             views.sampled,
             index,

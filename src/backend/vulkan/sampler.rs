@@ -51,11 +51,7 @@ pub(super) fn create(
 
     let bindless_index = {
         let logical_device = devices.require(&device_handle)?;
-        let index = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_sampler(handle);
+        let index = logical_device.resource_registry.register_sampler(handle);
 
         if let Some(descriptor_set) = bindless_descriptor_set {
             let sampler_info = sys::vk_plain!(sys::VkDescriptorImageInfo {

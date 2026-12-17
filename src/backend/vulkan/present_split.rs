@@ -18,6 +18,7 @@ pub(super) fn prepare_present_work(
     let present_slot = frame.present_slot as usize;
 
     let s = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .context("Invalid surface handle")?;
@@ -29,12 +30,14 @@ pub(super) fn prepare_present_work(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Surface's device is invalid")?
         .clone();
 
     let compute_timeline_sem = state
         .contexts
+        .map
         .read_unpoisoned()
         .get(&frame.context)
         .context("Invalid context handle")?
@@ -53,7 +56,7 @@ pub(super) fn prepare_present_work(
             0,
         )
     } else {
-        let s = state.surfaces.require(&surface_handle)?;
+        let s = state.resources.surfaces.require(&surface_handle)?;
         let scratch = s
             .scratch_texture_slots
             .at(present_slot)?
@@ -100,19 +103,20 @@ pub(super) fn finish_present(
 
     if let Some(signal_timeline) = finish.signal_timeline {
         let device_handle = state
+            .resources
             .surfaces
             .get(&surface_handle)
             .map(|s| s.device_handle)
             .context("Invalid surface handle")?;
-        if let Some(owner) = state.device_owner_handles.get(&device_handle)
-            && let Some(owner_arc) = state.contexts.read_unpoisoned().get(owner)
+        if let Some(owner) = state.devices.owners.get(&device_handle)
+            && let Some(owner_arc) = state.contexts.map.read_unpoisoned().get(owner)
         {
             owner_arc.lock_unpoisoned().last_submitted_seq = signal_timeline;
         }
     }
 
     if let Some(frame_compute) = finish.frame_compute_timeline
-        && let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle)
+        && let Some(surface_state_mut) = state.resources.surfaces.get_mut(&surface_handle)
     {
         surface_state_mut
             .frame_sync
@@ -125,7 +129,7 @@ pub(super) fn finish_present(
     }
 
     if let Some(copy_timeline) = finish.copy_timeline {
-        if let Some(surface_state_mut) = state.surfaces.get_mut(&surface_handle) {
+        if let Some(surface_state_mut) = state.resources.surfaces.get_mut(&surface_handle) {
             surface_state_mut
                 .frame_sync
                 .at_mut(present_slot)?
@@ -133,11 +137,13 @@ pub(super) fn finish_present(
         }
         if !finish.render_pass_submitted
             && let Some(scratch) = state
+                .resources
                 .surfaces
                 .get(&surface_handle)
                 .and_then(|s| s.scratch_texture_slots.get(present_slot))
                 .and_then(|slot| slot.as_ref())
             && let Some(tex) = state
+                .resources
                 .textures
                 .read_unpoisoned()
                 .entries
@@ -149,20 +155,21 @@ pub(super) fn finish_present(
 
     let copy_tv = finish.copy_timeline.or_else(|| {
         state
+            .resources
             .surfaces
             .get(&surface_handle)
             .and_then(|s| s.frame_sync.at(present_slot).ok()?.copy_timeline_value)
     });
 
     if let Some(tv) = copy_tv {
-        if let Some(surface_state) = state.surfaces.get_mut(&surface_handle) {
+        if let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle) {
             surface_state
                 .pending_swapchain_returns
                 .push((image_index, tv));
         }
-    } else if let Some(surface_state) = state.surfaces.get_mut(&surface_handle) {
+    } else if let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle) {
         surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_sub(1);
-        if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
+        if let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx) {
             sc_arc
                 .lock_unpoisoned()
                 .signal_queue
@@ -172,13 +179,17 @@ pub(super) fn finish_present(
 
     if finish.present_ok {
         let easement_tv = finish.copy_timeline.or_else(|| {
-            state.surfaces.get_mut(&surface_handle).and_then(|s| {
-                s.frame_sync
-                    .at_mut(present_slot)
-                    .ok()?
-                    .frame_timeline_value
-                    .take()
-            })
+            state
+                .resources
+                .surfaces
+                .get_mut(&surface_handle)
+                .and_then(|s| {
+                    s.frame_sync
+                        .at_mut(present_slot)
+                        .ok()?
+                        .frame_timeline_value
+                        .take()
+                })
         });
         easement_tv.context("present: easement timeline value missing (internal error)")
     } else {

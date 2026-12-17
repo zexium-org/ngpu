@@ -88,8 +88,8 @@ fn create_color_textures(
     for &format in spec.color_formats {
         let created = super::texture::create(
             &state.instance,
-            &state.devices,
-            &state.textures,
+            &state.devices.logical,
+            &state.resources.textures,
             device_handle,
             crate::backend::TextureExtent::single_level(spec.width, spec.height),
             format,
@@ -100,7 +100,12 @@ fn create_color_textures(
             Ok(handle) => colors.push(handle),
             Err(error) => {
                 for handle in colors {
-                    super::texture::destroy(state, &state.devices, &state.textures, handle);
+                    super::texture::destroy(
+                        state,
+                        &state.devices.logical,
+                        &state.resources.textures,
+                        handle,
+                    );
                 }
                 return Err(error.context("Failed to create render target color attachment"));
             }
@@ -149,8 +154,11 @@ pub(super) fn create_with_depth(
     device_handle: DeviceHandle,
     spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
-    let (instance, devices, render_targets) =
-        (&state.instance, &state.devices, &state.render_targets);
+    let (instance, devices, render_targets) = (
+        &state.instance,
+        &state.devices.logical,
+        &state.resources.render_targets,
+    );
     let logical_device = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
@@ -180,7 +188,7 @@ pub(super) fn create_with_depth(
         Ok(depth) => depth,
         Err(error) => {
             for handle in colors {
-                super::texture::destroy(state, devices, &state.textures, handle);
+                super::texture::destroy(state, devices, &state.resources.textures, handle);
             }
             return Err(error);
         }
@@ -193,7 +201,7 @@ pub(super) fn create_with_depth(
                 destroy_image(logical_device, image, memory, view);
             }
             for handle in colors {
-                super::texture::destroy(state, devices, &state.textures, handle);
+                super::texture::destroy(state, devices, &state.resources.textures, handle);
             }
             return Err(error);
         }
@@ -251,6 +259,7 @@ pub(super) fn color_texture(
 /// Destroy a Vulkan offscreen render target and free its GPU resources.
 pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     let Some(rt) = state
+        .resources
         .render_targets
         .write_unpoisoned()
         .entries
@@ -259,9 +268,14 @@ pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
         return;
     };
     for color in rt.colors {
-        super::texture::destroy(state, &state.devices, &state.textures, color);
+        super::texture::destroy(
+            state,
+            &state.devices.logical,
+            &state.resources.textures,
+            color,
+        );
     }
-    let Some(logical_device) = state.devices.get(&rt.device_handle) else {
+    let Some(logical_device) = state.devices.logical.get(&rt.device_handle) else {
         return;
     };
     destroy_msaa(logical_device, &rt.msaa);

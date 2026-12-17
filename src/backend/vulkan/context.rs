@@ -41,13 +41,14 @@ fn target_completed_value(
     device: DeviceHandle,
     target: TimelineWaitTarget,
 ) -> u64 {
-    let Some(ld) = state.devices.get(&device) else {
+    let Some(ld) = state.devices.logical.get(&device) else {
         return 0;
     };
     match target {
         TimelineWaitTarget::Context(ctx) => {
             state
                 .contexts
+                .map
                 .read_unpoisoned()
                 .get(&ctx)
                 .map_or(0, |sc_arc| {
@@ -70,6 +71,7 @@ fn resolve_timeline_wait_semaphore(
     match target {
         TimelineWaitTarget::Context(ctx) => state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .map(|sc_arc| sc_arc.lock_unpoisoned().timeline_semaphore),
@@ -80,7 +82,7 @@ fn resolve_timeline_wait_semaphore(
 /// Advance and return the highest global timeline value whose owning semaphore has
 /// completed, starting from the cached horizon and floored by post-destroy retirement.
 pub(super) fn advance_timeline_retired(state: &VulkanState, device: DeviceHandle) -> u64 {
-    let Some(ld) = state.devices.get(&device) else {
+    let Some(ld) = state.devices.logical.get(&device) else {
         return 0;
     };
     let floor = ld.retired_floor.load(Ordering::Relaxed);
@@ -118,6 +120,7 @@ pub(super) fn device_retired(state: &VulkanState, device: DeviceHandle) -> u64 {
 pub(super) fn create(state: &mut VulkanState, device: DeviceHandle) -> Result<ContextHandle> {
     let ld = state
         .devices
+        .logical
         .get(&device)
         .context("Invalid device handle")?
         .clone();
@@ -174,13 +177,13 @@ pub(super) fn create(state: &mut VulkanState, device: DeviceHandle) -> Result<Co
         },
     ));
 
-    let id = state.next_context_id;
-    state.next_context_id = state.next_context_id.saturating_add(1);
+    let id = state.contexts.next_id;
+    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
 
     let instance = state.instance.clone();
     let frame_table = super::frame_table::init_context(state, &instance, device, &ld)?;
 
-    state.contexts.write_unpoisoned().insert(
+    state.contexts.map.write_unpoisoned().insert(
         id,
         Arc::new(Mutex::new(SubmissionContext {
             device,
@@ -250,7 +253,7 @@ pub(super) fn detach_for_destroy(
     state: &VulkanState,
     ctx: ContextHandle,
 ) -> Option<VulkanContextDestroyWork> {
-    let sc_arc = state.contexts.write_unpoisoned().remove(&ctx)?;
+    let sc_arc = state.contexts.map.write_unpoisoned().remove(&ctx)?;
     let sc_mutex = std::sync::Arc::try_unwrap(sc_arc)
         .map_err(|_| {
             tracing::error!("context {ctx} Arc still has extra owners at destroy; leaking");
@@ -260,12 +263,12 @@ pub(super) fn detach_for_destroy(
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let device = sc.device;
-    let ld = state.devices.get(&device)?.clone();
+    let ld = state.devices.logical.get(&device)?.clone();
     Some(VulkanContextDestroyWork {
         ctx,
         sc,
         ld,
-        buffers: std::sync::Arc::clone(&state.buffers),
+        buffers: std::sync::Arc::clone(&state.resources.buffers),
     })
 }
 
@@ -366,7 +369,7 @@ pub(super) fn destroy_device_owner(
     ld: &super::types::SharedLogicalDevice,
     owner: ContextHandle,
 ) {
-    let Some(sc_arc) = state.contexts.write_unpoisoned().remove(&owner) else {
+    let Some(sc_arc) = state.contexts.map.write_unpoisoned().remove(&owner) else {
         return;
     };
     let Ok(sc_mutex) = std::sync::Arc::try_unwrap(sc_arc) else {
@@ -378,7 +381,7 @@ pub(super) fn destroy_device_owner(
     let sc = sc_mutex
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    teardown_submission_context(owner, sc, ld, &state.buffers);
+    teardown_submission_context(owner, sc, ld, &state.resources.buffers);
 }
 
 /// Timeline semaphore for the synthetic device-owner (graphics-queue) context.
@@ -386,10 +389,11 @@ pub(super) fn owner_timeline_semaphore(
     state: &VulkanState,
     device: DeviceHandle,
 ) -> Option<sys::Semaphore> {
-    let owner = state.device_owner_handles.get(&device)?;
+    let owner = state.devices.owners.get(&device)?;
     Some(
         state
             .contexts
+            .map
             .read_unpoisoned()
             .get(owner)?
             .lock_unpoisoned()
@@ -405,7 +409,7 @@ pub(super) fn wait_until_owner_seq_at_least(state: &VulkanState, device: DeviceH
     let Some(sem) = owner_timeline_semaphore(state, device) else {
         return;
     };
-    let Some(ld) = state.devices.get(&device) else {
+    let Some(ld) = state.devices.logical.get(&device) else {
         return;
     };
     let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
@@ -428,7 +432,7 @@ pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: Device
         return;
     }
 
-    let Some(ld) = state.devices.get(&device) else {
+    let Some(ld) = state.devices.logical.get(&device) else {
         return;
     };
 
@@ -493,6 +497,7 @@ fn lookup_timeline_wait_target(
 pub(super) fn context_device(state: &VulkanState, ctx: ContextHandle) -> Result<DeviceHandle> {
     Ok(state
         .contexts
+        .map
         .read_unpoisoned()
         .get(&ctx)
         .context("invalid context handle")?
@@ -503,6 +508,7 @@ pub(super) fn context_device(state: &VulkanState, ctx: ContextHandle) -> Result<
 fn contexts_on_device(state: &VulkanState, device: DeviceHandle) -> Vec<ContextHandle> {
     state
         .contexts
+        .map
         .read_unpoisoned()
         .iter()
         .filter_map(|(&h, sc_arc)| {
@@ -535,7 +541,7 @@ pub(super) fn destroy_attribution_context(
 
 /// Deferred-deletion requirement for a destroy attributed to a single context.
 pub(super) fn reclamation_barrier_for_context(state: &VulkanState, ctx: ContextHandle) -> u64 {
-    let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx).cloned() else {
+    let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx).cloned() else {
         return 0;
     };
     let sc = sc_arc.lock_unpoisoned();
@@ -548,7 +554,7 @@ pub(super) fn reclamation_requirements_all_contexts(
     device: DeviceHandle,
 ) -> Vec<(ContextHandle, u64)> {
     let handles = contexts_on_device(state, device);
-    let contexts = state.contexts.read_unpoisoned();
+    let contexts = state.contexts.map.read_unpoisoned();
     handles
         .into_iter()
         .filter_map(|h| {
@@ -579,11 +585,11 @@ pub(super) fn reclamation_barrier(
     ctx: Option<ContextHandle>,
 ) -> u64 {
     if let Some(ctx) = ctx
-        && let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx)
+        && let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx)
     {
         return sc_arc.lock_unpoisoned().last_submitted_seq;
     }
-    state.devices.get(&device).map_or(0, |d| {
+    state.devices.logical.get(&device).map_or(0, |d| {
         d.timeline_next.load(Ordering::Relaxed).saturating_sub(1)
     })
 }

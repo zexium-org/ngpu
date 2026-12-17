@@ -38,16 +38,16 @@ impl VulkanState {
     pub(crate) const fn submit_view(&self) -> VulkanSubmitView<'_> {
         VulkanSubmitView {
             instance: &self.instance,
-            devices: &self.devices,
-            contexts: &self.contexts,
-            buffers: &self.buffers,
-            pipelines: &self.pipelines,
-            compute_pipelines: &self.compute_pipelines,
-            rt_pipelines: &self.rt_pipelines,
-            render_targets: &self.render_targets,
-            textures: &self.textures,
-            accels: &self.accels,
-            compute_fence_pool: &self.compute_fence_pool,
+            devices: &self.devices.logical,
+            contexts: &self.contexts.map,
+            buffers: &self.resources.buffers,
+            pipelines: &self.resources.pipelines,
+            compute_pipelines: &self.resources.compute_pipelines,
+            rt_pipelines: &self.resources.rt_pipelines,
+            render_targets: &self.resources.render_targets,
+            textures: &self.resources.textures,
+            accels: &self.resources.accels,
+            compute_fence_pool: &self.staging.compute_fences,
             validation: self.validation,
         }
     }
@@ -109,6 +109,7 @@ impl VulkanSubmitSession {
         let sc = Arc::clone(
             state
                 .contexts
+                .map
                 .read_unpoisoned()
                 .get(&ctx)
                 .with_context(|| format!("Invalid context handle {ctx}"))?,
@@ -117,9 +118,10 @@ impl VulkanSubmitSession {
             let sc_guard = sc.lock_unpoisoned();
             (sc_guard.device, Arc::clone(&sc_guard.frame_table))
         };
-        let device_owner_handle = state.device_owner_handles.get(&device_handle).copied();
+        let device_owner_handle = state.devices.owners.get(&device_handle).copied();
         let devices: HashMap<DeviceHandle, SharedLogicalDevice> = state
             .devices
+            .logical
             .iter()
             .map(|(handle, device)| (*handle, Arc::clone(device)))
             .collect();
@@ -129,16 +131,16 @@ impl VulkanSubmitSession {
             device_handle,
             sc,
             devices: Arc::new(devices),
-            contexts: Arc::clone(&state.contexts),
+            contexts: Arc::clone(&state.contexts.map),
             frame_table,
-            buffers: Arc::clone(&state.buffers),
-            pipelines: Arc::clone(&state.pipelines),
-            compute_pipelines: Arc::clone(&state.compute_pipelines),
-            rt_pipelines: Arc::clone(&state.rt_pipelines),
-            render_targets: Arc::clone(&state.render_targets),
-            textures: Arc::clone(&state.textures),
-            accels: Arc::clone(&state.accels),
-            compute_fence_pool: Arc::clone(&state.compute_fence_pool),
+            buffers: Arc::clone(&state.resources.buffers),
+            pipelines: Arc::clone(&state.resources.pipelines),
+            compute_pipelines: Arc::clone(&state.resources.compute_pipelines),
+            rt_pipelines: Arc::clone(&state.resources.rt_pipelines),
+            render_targets: Arc::clone(&state.resources.render_targets),
+            textures: Arc::clone(&state.resources.textures),
+            accels: Arc::clone(&state.resources.accels),
+            compute_fence_pool: Arc::clone(&state.staging.compute_fences),
             device_owner_handle,
             validation_sink: state.validation_sink.clone(),
             validation: state.validation,
@@ -182,6 +184,7 @@ pub fn scope_from_state(state: &VulkanState, ctx: ContextHandle) -> Result<Vulka
     let sc = Arc::clone(
         state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?,
@@ -190,7 +193,7 @@ pub fn scope_from_state(state: &VulkanState, ctx: ContextHandle) -> Result<Vulka
         let sc_guard = sc.lock_unpoisoned();
         (sc_guard.device, Arc::clone(&sc_guard.frame_table))
     };
-    let device_owner = state.device_owner_handles.get(&device_handle).copied();
+    let device_owner = state.devices.owners.get(&device_handle).copied();
     Ok(VulkanSubmitScope {
         ctx,
         device_handle,

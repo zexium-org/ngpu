@@ -860,8 +860,8 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let pipeline_cache = unsafe { device.create_pipeline_cache(&pipeline_cache_ci) }
         .context("Failed to create VkPipelineCache")?;
 
-    let handle = state.next_device_handle;
-    state.next_device_handle += 1;
+    let handle = state.devices.next_handle;
+    state.devices.next_handle += 1;
 
     let accel_khr = enable_accel
         .then(|| sys::ext::AccelerationStructure::new(&device))
@@ -898,7 +898,8 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         (0, 1, 1)
     };
 
-    state.devices.insert(
+    let resource_registry = Arc::new(types::ResourceRegistry::new());
+    state.devices.logical.insert(
         handle,
         Arc::new(types::LogicalDevice {
             device,
@@ -930,7 +931,10 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
                 physical_device.properties.limits.maxStorageBufferRange,
             )),
             bindless_pipeline_layout,
-            descriptors: Arc::new(Mutex::new(types::DescriptorRegistry::new())),
+            descriptors: Arc::new(Mutex::new(types::DescriptorRegistry::new(Arc::clone(
+                &resource_registry,
+            )))),
+            resource_registry,
             deletion_queue: Mutex::new(types::DeviceDeletionQueue::new()),
             pending_buffer_gpu_releases: Mutex::new(Vec::new()),
             timeline_next: Arc::new(AtomicU64::new(1)),
@@ -957,7 +961,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         compute_queue_family,
         compute_queue_topology
     );
-    if let Some(ld) = state.devices.get(&handle).cloned() {
+    if let Some(ld) = state.devices.logical.get(&handle).cloned() {
         super::frame_table::reserve_device_bindless_slots(&ld);
         create_device_owner_context(state, handle, &ld)?;
     }
@@ -986,10 +990,10 @@ fn create_device_owner_context(
     let command_pool = unsafe { ld.device.create_command_pool(&pool_info) }
         .context("Failed to create device-owner command pool")?;
 
-    let owner_id = state.next_context_id;
-    state.next_context_id = state.next_context_id.saturating_add(1);
+    let owner_id = state.contexts.next_id;
+    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
 
-    state.contexts.write_unpoisoned().insert(
+    state.contexts.map.write_unpoisoned().insert(
         owner_id,
         Arc::new(Mutex::new(types::SubmissionContext {
             device: device_handle,
@@ -1016,27 +1020,27 @@ fn create_device_owner_context(
             pending_gpu_profiles: Vec::new(),
         })),
     );
-    state.device_owner_handles.insert(device_handle, owner_id);
+    state.devices.owners.insert(device_handle, owner_id);
     Ok(())
 }
 
 /// Destroy a logical device and all resources associated with it.
 #[expect(clippy::too_many_lines)]
 pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
-    let device_owner = state.device_owner_handles.remove(&device_handle);
+    let device_owner = state.devices.owners.remove(&device_handle);
     tracing::info!(
         %device_handle,
-        global_devices = state.devices.len(),
-        buffers = state.buffers.read_unpoisoned().entries.len(),
-        shaders = state.shaders.read_unpoisoned().entries.len(),
-        graphics_pipelines = state.pipelines.read_unpoisoned().entries.len(),
-        compute_pipelines = state.compute_pipelines.read_unpoisoned().entries.len(),
-        render_targets = state.render_targets.read_unpoisoned().entries.len(),
-        textures = state.textures.read_unpoisoned().entries.len(),
-        samplers = state.samplers.read_unpoisoned().entries.len(),
+        global_devices = state.devices.logical.len(),
+        buffers = state.resources.buffers.read_unpoisoned().entries.len(),
+        shaders = state.resources.shaders.read_unpoisoned().entries.len(),
+        graphics_pipelines = state.resources.pipelines.read_unpoisoned().entries.len(),
+        compute_pipelines = state.resources.compute_pipelines.read_unpoisoned().entries.len(),
+        render_targets = state.resources.render_targets.read_unpoisoned().entries.len(),
+        textures = state.resources.textures.read_unpoisoned().entries.len(),
+        samplers = state.resources.samplers.read_unpoisoned().entries.len(),
         "destroying Vulkan device"
     );
-    if let Some(logical_device) = state.devices.remove(&device_handle) {
+    if let Some(logical_device) = state.devices.logical.remove(&device_handle) {
         let wait_result = logical_device.synchronized_device_wait_idle();
 
         if !matches!(wait_result, Err(sys::Error::ERROR_DEVICE_LOST))
@@ -1057,46 +1061,55 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     "lost Vulkan device — skipping per-object destroy, calling vkDestroyDevice only (driver may be in an invalid state)"
                 );
                 state
+                    .resources
                     .buffers
                     .write_unpoisoned()
                     .entries
                     .retain(|_, b| b.device_handle != device_handle);
                 state
+                    .resources
                     .shaders
                     .write_unpoisoned()
                     .entries
                     .retain(|_, s| s.device_handle != device_handle);
                 state
+                    .resources
                     .pipelines
                     .write_unpoisoned()
                     .entries
                     .retain(|_, p| p.device_handle != device_handle);
                 state
+                    .resources
                     .compute_pipelines
                     .write_unpoisoned()
                     .entries
                     .retain(|_, p| p.device_handle != device_handle);
                 state
+                    .resources
                     .render_targets
                     .write_unpoisoned()
                     .entries
                     .retain(|_, t| t.device_handle != device_handle);
                 state
+                    .resources
                     .textures
                     .write_unpoisoned()
                     .entries
                     .retain(|_, t| t.device_handle != device_handle);
                 state
+                    .resources
                     .samplers
                     .write_unpoisoned()
                     .entries
                     .retain(|_, s| s.device_handle != device_handle);
                 state
-                    .compute_fence_pool
+                    .staging
+                    .compute_fences
                     .lock_unpoisoned()
                     .retain(|_, (dh, _, _)| *dh != device_handle);
                 state
                     .contexts
+                    .map
                     .write_unpoisoned()
                     .retain(|_, sc| sc.lock_unpoisoned().device != device_handle);
                 logical_device.device.destroy_device();
@@ -1111,13 +1124,14 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
             let ctx_keys: Vec<_> = state
                 .contexts
+                .map
                 .read_unpoisoned()
                 .iter()
                 .filter(|(_, sc)| sc.lock_unpoisoned().device == device_handle)
                 .map(|(k, _)| *k)
                 .collect();
             for key in ctx_keys {
-                let value = state.contexts.write_unpoisoned().remove(&key);
+                let value = state.contexts.map.write_unpoisoned().remove(&key);
                 if let Some(sc_arc) = value {
                     let mut sc = sc_arc.lock_unpoisoned();
                     sc.staging_belt.destroy_all(&logical_device);
@@ -1126,6 +1140,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let buffer_handles: Vec<_> = state
+                .resources
                 .buffers
                 .read_unpoisoned()
                 .entries
@@ -1135,7 +1150,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .collect();
 
             for handle in buffer_handles {
-                if let Some(buffer) = state.buffers.write_unpoisoned().entries.remove(&handle)
+                if let Some(buffer) = state
+                    .resources
+                    .buffers
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle)
                     && !buffer.state.contains(super::types::BufferStateFlags::VIEW)
                 {
                     logical_device.device.destroy_buffer(buffer.buffer);
@@ -1150,6 +1170,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let shader_handles: Vec<_> = state
+                .resources
                 .shaders
                 .read_unpoisoned()
                 .entries
@@ -1158,7 +1179,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in shader_handles {
-                let value = state.shaders.write_unpoisoned().entries.remove(&handle);
+                let value = state
+                    .resources
+                    .shaders
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
                 if let Some(shader) = value {
                     if let Some(module) = shader.vertex_module {
                         logical_device.device.destroy_shader_module(module);
@@ -1173,6 +1199,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let pipeline_handles: Vec<_> = state
+                .resources
                 .pipelines
                 .read_unpoisoned()
                 .entries
@@ -1181,7 +1208,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in pipeline_handles {
-                let value = state.pipelines.write_unpoisoned().entries.remove(&handle);
+                let value = state
+                    .resources
+                    .pipelines
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
                 if let Some(pipeline) = value {
                     if pipeline.pipeline != sys::Pipeline::NULL {
                         logical_device.device.destroy_pipeline(pipeline.pipeline);
@@ -1195,6 +1227,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let compute_pipeline_handles: Vec<_> = state
+                .resources
                 .compute_pipelines
                 .read_unpoisoned()
                 .entries
@@ -1204,6 +1237,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .collect();
             for handle in compute_pipeline_handles {
                 let value = state
+                    .resources
                     .compute_pipelines
                     .write_unpoisoned()
                     .entries
@@ -1247,6 +1281,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let target_handles: Vec<_> = state
+                .resources
                 .render_targets
                 .read_unpoisoned()
                 .entries
@@ -1256,6 +1291,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .collect();
             for handle in target_handles {
                 let value = state
+                    .resources
                     .render_targets
                     .write_unpoisoned()
                     .entries
@@ -1274,6 +1310,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let surface_handles: Vec<_> = state
+                .resources
                 .surfaces
                 .iter()
                 .filter(|(_, s)| s.device_handle == device_handle)
@@ -1283,15 +1320,16 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 super::surface::destroy_with_logical_device(
                     &state.instance,
                     &logical_device,
-                    &state.devices,
-                    &mut state.surfaces,
-                    &state.textures,
+                    &state.devices.logical,
+                    &mut state.resources.surfaces,
+                    &state.resources.textures,
                     handle,
                     true,
                 );
             }
 
             let texture_handles: Vec<_> = state
+                .resources
                 .textures
                 .read_unpoisoned()
                 .entries
@@ -1300,7 +1338,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in texture_handles {
-                let value = state.textures.write_unpoisoned().entries.remove(&handle);
+                let value = state
+                    .resources
+                    .textures
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
                 if let Some(texture) = value {
                     texture.views.destroy_all(&logical_device.device);
                     logical_device.device.destroy_image(texture.image);
@@ -1315,6 +1358,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let accel_handles: Vec<_> = state
+                .resources
                 .accels
                 .read_unpoisoned()
                 .entries
@@ -1323,7 +1367,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in accel_handles {
-                let value = state.accels.write_unpoisoned().entries.remove(&handle);
+                let value = state
+                    .resources
+                    .accels
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
                 if let Some(accel) = value {
                     if let Some(khr) = logical_device.accel_khr.as_ref() {
                         khr.destroy_acceleration_structure(accel.as_handle);
@@ -1336,6 +1385,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             }
 
             let sampler_handles: Vec<_> = state
+                .resources
                 .samplers
                 .read_unpoisoned()
                 .entries
@@ -1344,20 +1394,26 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .map(|(h, _)| *h)
                 .collect();
             for handle in sampler_handles {
-                let value = state.samplers.write_unpoisoned().entries.remove(&handle);
+                let value = state
+                    .resources
+                    .samplers
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
                 if let Some(sampler) = value {
                     logical_device.device.destroy_sampler(sampler.sampler);
                 }
             }
 
             let fence_tokens: Vec<u64> = state
-                .compute_fence_pool
+                .staging
+                .compute_fences
                 .lock_unpoisoned()
                 .iter()
                 .filter(|(_, (dh, _, _))| *dh == device_handle)
                 .map(|(tok, _)| *tok)
                 .collect();
-            let mut fence_pool = state.compute_fence_pool.lock_unpoisoned();
+            let mut fence_pool = state.staging.compute_fences.lock_unpoisoned();
             for tok in fence_tokens {
                 if let Some((_, fence, cmd_buf)) = fence_pool.remove(&tok) {
                     if let Some(cb) = cmd_buf {
@@ -1395,5 +1451,5 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
 
 /// Check if a device handle is valid.
 pub(super) fn is_valid(state: &VulkanState, device_handle: DeviceHandle) -> bool {
-    state.devices.contains_key(&device_handle)
+    state.devices.logical.contains_key(&device_handle)
 }

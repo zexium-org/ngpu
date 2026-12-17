@@ -44,9 +44,9 @@ use crate::checked::sat_u32;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use types::{
-    AccelTable, BufferTable, ComputePipelineTable, PhysicalDeviceInfo, PipelineTable,
-    RayTracingPipelineTable, RenderTargetTable, SamplerTable, ShaderState, ShaderTable,
-    TextureTable, VulkanState,
+    AccelTable, BufferTable, ComputePipelineTable, ContextState, DeviceState, PhysicalDeviceInfo,
+    PipelineTable, RayTracingPipelineTable, RenderTargetTable, ResourceTables, SamplerTable,
+    ShaderState, ShaderTable, StagingState, TextureTable, VulkanState,
 };
 
 use super::{
@@ -165,9 +165,9 @@ pub struct VulkanBackend {
 impl Drop for VulkanBackend {
     fn drop(&mut self) {
         tracing::info!(
-            devices = self.state.devices.len(),
-            surfaces = self.state.surfaces.len(),
-            compute_fences = self.state.compute_fence_pool.lock_unpoisoned().len(),
+            devices = self.state.devices.logical.len(),
+            surfaces = self.state.resources.surfaces.len(),
+            compute_fences = self.state.staging.compute_fences.lock_unpoisoned().len(),
             "VulkanBackend drop"
         );
 
@@ -175,7 +175,7 @@ impl Drop for VulkanBackend {
         self.state.debug_messenger = sys::DebugUtilsMessenger::NULL;
         self.state.debug_utils = None;
 
-        if self.state.devices.is_empty() && self.state.surfaces.is_empty() {
+        if self.state.devices.logical.is_empty() && self.state.resources.surfaces.is_empty() {
             let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
             unsafe {
                 self.state.instance.destroy_instance();
@@ -183,8 +183,8 @@ impl Drop for VulkanBackend {
             tracing::info!("vkDestroyInstance complete");
         } else {
             tracing::warn!(
-                devices = self.state.devices.len(),
-                surfaces = self.state.surfaces.len(),
+                devices = self.state.devices.logical.len(),
+                surfaces = self.state.resources.surfaces.len(),
                 "skipped vkDestroyInstance with child devices/surfaces still live (cleanup order bug?)"
             );
         }
@@ -467,24 +467,32 @@ impl VulkanBackend {
             validation,
             instance: created.instance,
             physical_devices,
-            devices: HashMap::new(),
-            next_device_handle: 1,
-            contexts: Arc::new(RwLock::new(HashMap::new())),
-            next_context_id: 1,
-            device_owner_handles: HashMap::new(),
-            buffers: Arc::new(RwLock::new(BufferTable::new())),
-            shaders: Arc::new(RwLock::new(ShaderTable::new())),
-            pipelines: Arc::new(RwLock::new(PipelineTable::new())),
-            compute_pipelines: Arc::new(RwLock::new(ComputePipelineTable::new())),
-            rt_pipelines: Arc::new(RwLock::new(RayTracingPipelineTable::new())),
-            render_targets: Arc::new(RwLock::new(RenderTargetTable::new())),
-            surfaces: HashMap::new(),
-            next_surface_handle: 1,
-            textures: Arc::new(RwLock::new(TextureTable::new())),
-            samplers: Arc::new(RwLock::new(SamplerTable::new())),
-            accels: Arc::new(RwLock::new(AccelTable::new())),
+            devices: DeviceState {
+                logical: HashMap::new(),
+                next_handle: 1,
+                owners: HashMap::new(),
+            },
+            contexts: ContextState {
+                map: Arc::new(RwLock::new(HashMap::new())),
+                next_id: 1,
+            },
+            resources: ResourceTables {
+                buffers: Arc::new(RwLock::new(BufferTable::new())),
+                shaders: Arc::new(RwLock::new(ShaderTable::new())),
+                pipelines: Arc::new(RwLock::new(PipelineTable::new())),
+                compute_pipelines: Arc::new(RwLock::new(ComputePipelineTable::new())),
+                rt_pipelines: Arc::new(RwLock::new(RayTracingPipelineTable::new())),
+                render_targets: Arc::new(RwLock::new(RenderTargetTable::new())),
+                surfaces: HashMap::new(),
+                next_surface_handle: 1,
+                textures: Arc::new(RwLock::new(TextureTable::new())),
+                samplers: Arc::new(RwLock::new(SamplerTable::new())),
+                accels: Arc::new(RwLock::new(AccelTable::new())),
+            },
+            staging: StagingState {
+                compute_fences: Arc::new(Mutex::new(HashMap::new())),
+            },
             slang_compiler,
-            compute_fence_pool: Arc::new(Mutex::new(HashMap::new())),
             device_lost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             enable_validation,
             debug_utils: created.debug_utils,
@@ -508,8 +516,8 @@ impl VulkanBackend {
     ) -> Result<sys::ShaderModule> {
         shader::ensure_stage_compiled(
             &self.state.slang_compiler,
-            &self.state.devices,
-            &self.state.shaders,
+            &self.state.devices.logical,
+            &self.state.resources.shaders,
             shader_handle,
             stage,
         )
@@ -526,7 +534,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
             return Ok(None);
         }
         let device_handle = self.context_device(ctx)?;
-        let Some(ld) = self.state.devices.get(&device_handle) else {
+        let Some(ld) = self.state.devices.logical.get(&device_handle) else {
             return Ok(None);
         };
         let horizon = crate::backend::submission_worker::submission_horizon(&ld.timeline_next);
@@ -554,12 +562,19 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
         let sem = self
             .state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .context("Invalid context handle")?
             .lock_unpoisoned()
             .timeline_semaphore;
-        let device = self.state.devices.require(&device_handle)?.device.clone();
+        let device = self
+            .state
+            .devices
+            .logical
+            .require(&device_handle)?
+            .device
+            .clone();
         Ok(Some(Box::new(VulkanTimelineBlockingWait {
             device,
             semaphore: sem,
@@ -574,18 +589,18 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
         value: crate::timeline::TimelineValue,
     ) -> Result<()> {
         let device_handle = self.context_device(ctx)?;
-        if let Some(ld) = self.state.devices.get(&device_handle) {
+        if let Some(ld) = self.state.devices.logical.get(&device_handle) {
             ld.submission_worker.flush()?;
         }
         {
             let _reap = crate::tracy_zone!("vk.wait_until.reap_timeline_cmd_buffers");
             compute::reap_timeline_cmd_buffers_up_to(&self.state, ctx, value);
         }
-        if let Some(ld) = self.state.devices.get(&device_handle) {
-            if let Some(sc_arc) = self.state.contexts.read_unpoisoned().get(&ctx) {
+        if let Some(ld) = self.state.devices.logical.get(&device_handle) {
+            if let Some(sc_arc) = self.state.contexts.map.read_unpoisoned().get(&ctx) {
                 pending_submit::vulkan_drain_context_deletion_up_to(
                     ld,
-                    &self.state.contexts,
+                    &self.state.contexts.map,
                     device_handle,
                     sc_arc,
                     value,
@@ -600,7 +615,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
                 let _destroy = crate::tracy_zone!("vk.wait_until.deletion_queue.destroy");
                 let completed_values = types::snapshot_context_completed_values(
                     &ld.device,
-                    &self.state.contexts,
+                    &self.state.contexts.map,
                     device_handle,
                 );
                 let device_batch = ld.drain_deletion_queue_ready(&completed_values);
@@ -658,8 +673,8 @@ impl GpuBackendMut for VulkanBackend {
         reflection: crate::slang::ShaderReflection,
     ) -> Result<()> {
         shader::seed_compute_stage(
-            &self.state.devices,
-            &self.state.shaders,
+            &self.state.devices.logical,
+            &self.state.resources.shaders,
             shader,
             bytecode,
             reflection,
@@ -683,6 +698,7 @@ impl GpuBackendMut for VulkanBackend {
         let ctxs: Vec<ContextHandle> = self
             .state
             .contexts
+            .map
             .read_unpoisoned()
             .iter()
             .filter(|(_, sc)| {
@@ -702,6 +718,7 @@ impl GpuBackendMut for VulkanBackend {
         let ld = self
             .state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         ld.synchronized_device_wait_idle()
@@ -726,17 +743,17 @@ impl GpuBackendMut for VulkanBackend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextDeferredDeletionFlush>> {
-        let sc = std::sync::Arc::clone(self.state.contexts.read_unpoisoned().get(&ctx)?);
+        let sc = std::sync::Arc::clone(self.state.contexts.map.read_unpoisoned().get(&ctx)?);
         let device_handle = {
             let sc_guard = sc.lock_unpoisoned();
             sc_guard.device
         };
-        let ld = std::sync::Arc::clone(self.state.devices.get(&device_handle)?);
+        let ld = std::sync::Arc::clone(self.state.devices.logical.get(&device_handle)?);
         Some(std::sync::Arc::new(VulkanContextDeferredDeletionFlush {
             ctx,
             sc,
             ld,
-            contexts: std::sync::Arc::clone(&self.state.contexts),
+            contexts: std::sync::Arc::clone(&self.state.contexts.map),
             device_handle,
         }))
     }
@@ -745,12 +762,12 @@ impl GpuBackendMut for VulkanBackend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextGpuProgress>> {
-        let sc = std::sync::Arc::clone(self.state.contexts.read_unpoisoned().get(&ctx)?);
+        let sc = std::sync::Arc::clone(self.state.contexts.map.read_unpoisoned().get(&ctx)?);
         let device_handle = {
             let sc_guard = sc.lock_unpoisoned();
             sc_guard.device
         };
-        let ld = std::sync::Arc::clone(self.state.devices.get(&device_handle)?);
+        let ld = std::sync::Arc::clone(self.state.devices.logical.get(&device_handle)?);
         Some(std::sync::Arc::new(VulkanContextGpuProgress { sc, ld }))
     }
 
@@ -777,8 +794,8 @@ impl GpuBackendMut for VulkanBackend {
         flags: crate::types::BufferFlags,
     ) -> Result<BufferHandle> {
         buffer::create(
-            &self.state.devices,
-            &self.state.buffers,
+            &self.state.devices.logical,
+            &self.state.resources.buffers,
             &self.state.instance,
             device_handle,
             size,
@@ -801,8 +818,8 @@ impl GpuBackendMut for VulkanBackend {
     ) -> Result<()> {
         buffer::write(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.buffers,
+            &self.state.devices.logical,
+            &self.state.resources.buffers,
             buffer_handle,
             offset,
             data,
@@ -810,25 +827,25 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn buffer_bindless_index(&self, buffer_handle: BufferHandle) -> Option<u32> {
-        buffer::bindless_index(&self.state.buffers, buffer_handle)
+        buffer::bindless_index(&self.state.resources.buffers, buffer_handle)
     }
 
     fn buffer_bindless_srv_index(&self, buffer_handle: BufferHandle) -> Option<u32> {
-        buffer::bindless_index(&self.state.buffers, buffer_handle)
+        buffer::bindless_index(&self.state.resources.buffers, buffer_handle)
     }
 
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle> {
         buffer::alloc_readback_buffer(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.buffers,
+            &self.state.devices.logical,
+            &self.state.resources.buffers,
             device,
             size,
         )
     }
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
-        buffer::read_readback_buffer(&self.state.buffers, buffer, output)
+        buffer::read_readback_buffer(&self.state.resources.buffers, buffer, output)
     }
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
@@ -852,8 +869,8 @@ impl GpuBackendMut for VulkanBackend {
     ) -> Result<BufferHandle> {
         buffer::alloc_texture_readback_staging(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.buffers,
+            &self.state.devices.logical,
+            &self.state.resources.buffers,
             device,
             layout,
         )
@@ -865,7 +882,7 @@ impl GpuBackendMut for VulkanBackend {
         layout: crate::backend::TextureCopyFootprint,
         output: &mut [u8],
     ) -> Result<()> {
-        buffer::read_texture_readback_staging(&self.state.buffers, buffer, layout, output)
+        buffer::read_texture_readback_staging(&self.state.resources.buffers, buffer, layout, output)
     }
 
     fn create_shader_with_paths(
@@ -896,8 +913,8 @@ impl GpuBackendMut for VulkanBackend {
         layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
     ) -> Result<ShaderHandle> {
         shader::create(
-            &self.state.devices,
-            &self.state.shaders,
+            &self.state.devices.logical,
+            &self.state.resources.shaders,
             crate::backend::shared::ShaderDesc::new(
                 device_handle,
                 slang_source,
@@ -910,7 +927,11 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn destroy_shader(&mut self, shader_handle: ShaderHandle) {
-        shader::destroy(&self.state.devices, &self.state.shaders, shader_handle);
+        shader::destroy(
+            &self.state.devices.logical,
+            &self.state.resources.shaders,
+            shader_handle,
+        );
     }
 
     fn create_pipeline(
@@ -926,15 +947,15 @@ impl GpuBackendMut for VulkanBackend {
             self.ensure_shader_stage_compiled(fragment_shader, crate::slang::SlangStage::Fragment)?;
 
         let (cats, strides) = render_reflection_data(
-            &self.state.shaders.read_unpoisoned().entries,
+            &self.state.resources.shaders.read_unpoisoned().entries,
             vertex_shader,
             fragment_shader,
         );
         let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
         let bundle = pipeline::VulkanGraphicsPipelineCreateBundle {
-            devices: &self.state.devices,
-            pipelines: &self.state.pipelines,
+            devices: &self.state.devices.logical,
+            pipelines: &self.state.resources.pipelines,
             device_handle,
             vs_module,
             fs_module,
@@ -949,6 +970,7 @@ impl GpuBackendMut for VulkanBackend {
 
         if let Some(ps) = self
             .state
+            .resources
             .pipelines
             .write_unpoisoned()
             .entries
@@ -961,7 +983,11 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn destroy_pipeline(&mut self, pipeline_handle: PipelineHandle) {
-        pipeline::destroy(&self.state.devices, &self.state.pipelines, pipeline_handle);
+        pipeline::destroy(
+            &self.state.devices.logical,
+            &self.state.resources.pipelines,
+            pipeline_handle,
+        );
     }
 
     fn set_shader_stage_slot_remap(
@@ -972,6 +998,7 @@ impl GpuBackendMut for VulkanBackend {
     ) {
         if let Some(s) = self
             .state
+            .resources
             .shaders
             .write_unpoisoned()
             .entries
@@ -1002,7 +1029,7 @@ impl GpuBackendMut for VulkanBackend {
             crate::slang::SlangStage::Amplification => "amplification",
             _ => return None,
         };
-        let shaders = self.state.shaders.read_unpoisoned();
+        let shaders = self.state.resources.shaders.read_unpoisoned();
         let found = shaders
             .entries
             .get(&shader)?
@@ -1023,6 +1050,7 @@ impl GpuBackendMut for VulkanBackend {
     ) {
         if let Some(ps) = self
             .state
+            .resources
             .pipelines
             .write_unpoisoned()
             .entries
@@ -1046,23 +1074,23 @@ impl GpuBackendMut for VulkanBackend {
         let frame_table =
             frame_table::ensure_legacy_frame_table(&self.state, &instance, device_handle)?;
         let render_resources = render_target::RenderToResources {
-            devices: &self.state.devices,
-            textures: &self.state.textures,
+            devices: &self.state.devices.logical,
+            textures: &self.state.resources.textures,
             frame_table: &frame_table,
-            buffers: &self.state.buffers,
-            pipelines: &self.state.pipelines,
+            buffers: &self.state.resources.buffers,
+            pipelines: &self.state.resources.pipelines,
             validation: self.state.validation,
         };
         render_target::render_to(
             render_resources,
-            &self.state.render_targets,
+            &self.state.resources.render_targets,
             device_handle,
             target,
             colors,
             commands,
             |cmd, cmds, logical_device, current_pipeline| {
-                let pipelines_read = self.state.pipelines.read_unpoisoned();
-                let buffers_read = self.state.buffers.read_unpoisoned();
+                let pipelines_read = self.state.resources.pipelines.read_unpoisoned();
+                let buffers_read = self.state.resources.buffers.read_unpoisoned();
                 render_commands::record(
                     cmd,
                     cmds,
@@ -1091,6 +1119,7 @@ impl GpuBackendMut for VulkanBackend {
         let device = self
             .state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         if !device.has_swapchain {
@@ -1100,10 +1129,10 @@ impl GpuBackendMut for VulkanBackend {
         }
         surface::create(
             &self.state.instance,
-            &self.state.devices,
-            &mut self.state.surfaces,
-            &self.state.textures,
-            &mut self.state.next_surface_handle,
+            &self.state.devices.logical,
+            &mut self.state.resources.surfaces,
+            &self.state.resources.textures,
+            &mut self.state.resources.next_surface_handle,
             device_handle,
             window,
             display,
@@ -1121,7 +1150,7 @@ impl GpuBackendMut for VulkanBackend {
         ctx: ContextHandle,
     ) -> Result<(FrameToken, TextureHandle)> {
         let (image, present_slot) = surface::acquire(&mut self.state, surface_handle, ctx)?;
-        let tex = surface::frame_texture(&self.state.surfaces, surface_handle)
+        let tex = surface::frame_texture(&self.state.resources.surfaces, surface_handle)
             .context("begin_frame: surface frame texture unavailable")?;
         Ok((
             FrameToken {
@@ -1143,9 +1172,9 @@ impl GpuBackendMut for VulkanBackend {
     ) -> Result<()> {
         surface::resize(
             &self.state.instance,
-            &self.state.devices,
-            &mut self.state.surfaces,
-            &self.state.textures,
+            &self.state.devices.logical,
+            &mut self.state.resources.surfaces,
+            &self.state.resources.textures,
             surface_handle,
             width,
             height,
@@ -1153,11 +1182,11 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn surface_size(&self, surface_handle: SurfaceHandle) -> (u32, u32) {
-        surface::size(&self.state.surfaces, surface_handle)
+        surface::size(&self.state.resources.surfaces, surface_handle)
     }
 
     fn surface_format(&self, surface_handle: SurfaceHandle) -> TextureFormat {
-        surface::format(&self.state.surfaces, surface_handle)
+        surface::format(&self.state.resources.surfaces, surface_handle)
     }
 
     fn surface_capabilities(
@@ -1168,7 +1197,7 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn surface_take_suboptimal(&mut self, surface_handle: SurfaceHandle) -> bool {
-        surface::take_suboptimal(&mut self.state.surfaces, surface_handle)
+        surface::take_suboptimal(&mut self.state.resources.surfaces, surface_handle)
     }
 
     fn surface_set_present_mode(
@@ -1198,15 +1227,15 @@ impl GpuBackendMut for VulkanBackend {
             None => None,
         };
         let (cats, strides) = render_reflection_data(
-            &self.state.shaders.read_unpoisoned().entries,
+            &self.state.resources.shaders.read_unpoisoned().entries,
             desc.mesh,
             desc.fragment,
         );
         let shader_debug_name =
             debug_name.map_or_else(|| format!("mesh_pipeline#{}", desc.mesh), str::to_owned);
         let handle = pipeline::create_mesh(
-            &self.state.devices,
-            &self.state.pipelines,
+            &self.state.devices.logical,
+            &self.state.resources.pipelines,
             device_handle,
             mesh_module,
             fs_module,
@@ -1217,6 +1246,7 @@ impl GpuBackendMut for VulkanBackend {
         )?;
         if let Some(ps) = self
             .state
+            .resources
             .pipelines
             .write_unpoisoned()
             .entries
@@ -1241,7 +1271,7 @@ impl GpuBackendMut for VulkanBackend {
         target: RenderTargetHandle,
         index: u32,
     ) -> Option<TextureHandle> {
-        render_target::color_texture(&self.state.render_targets, target, index)
+        render_target::color_texture(&self.state.resources.render_targets, target, index)
     }
 
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
@@ -1258,8 +1288,8 @@ impl GpuBackendMut for VulkanBackend {
     ) -> Result<TextureHandle> {
         texture::create(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.textures,
+            &self.state.devices.logical,
+            &self.state.resources.textures,
             device_handle,
             extent,
             format,
@@ -1275,8 +1305,8 @@ impl GpuBackendMut for VulkanBackend {
     ) -> Result<Vec<TextureHandle>> {
         external::import(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.textures,
+            &self.state.devices.logical,
+            &self.state.resources.textures,
             device_handle,
             desc,
         )
@@ -1290,8 +1320,8 @@ impl GpuBackendMut for VulkanBackend {
     ) -> Result<()> {
         texture::write_region(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.textures,
+            &self.state.devices.logical,
+            &self.state.resources.textures,
             texture_handle,
             region,
             data,
@@ -1301,8 +1331,8 @@ impl GpuBackendMut for VulkanBackend {
     fn destroy_texture(&mut self, texture_handle: TextureHandle) {
         texture::destroy(
             &self.state,
-            &self.state.devices,
-            &self.state.textures,
+            &self.state.devices.logical,
+            &self.state.resources.textures,
             texture_handle,
         );
     }
@@ -1313,19 +1343,19 @@ impl GpuBackendMut for VulkanBackend {
         }
         texture::set_debug_name(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.textures,
+            &self.state.devices.logical,
+            &self.state.resources.textures,
             handle,
             name,
         );
     }
 
     fn texture_bindless_index(&self, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
-        texture::bindless_index(&self.state.textures, texture_handle, mip_level)
+        texture::bindless_index(&self.state.resources.textures, texture_handle, mip_level)
     }
 
     fn texture_bindless_sampled_index(&self, texture_handle: TextureHandle) -> Option<u32> {
-        texture::bindless_sampled_index(&self.state.textures, texture_handle)
+        texture::bindless_sampled_index(&self.state.resources.textures, texture_handle)
     }
 
     fn create_sampler(
@@ -1334,19 +1364,23 @@ impl GpuBackendMut for VulkanBackend {
         desc: &crate::types::SamplerDesc,
     ) -> Result<SamplerHandle> {
         sampler::create(
-            &self.state.devices,
-            &self.state.samplers,
+            &self.state.devices.logical,
+            &self.state.resources.samplers,
             device_handle,
             desc,
         )
     }
 
     fn destroy_sampler(&mut self, sampler_handle: SamplerHandle) {
-        sampler::destroy(&self.state.devices, &self.state.samplers, sampler_handle);
+        sampler::destroy(
+            &self.state.devices.logical,
+            &self.state.resources.samplers,
+            sampler_handle,
+        );
     }
 
     fn sampler_bindless_index(&self, sampler_handle: SamplerHandle) -> Option<u32> {
-        sampler::bindless_index(&self.state.samplers, sampler_handle)
+        sampler::bindless_index(&self.state.resources.samplers, sampler_handle)
     }
 
     fn create_acceleration_structure(
@@ -1378,7 +1412,7 @@ impl GpuBackendMut for VulkanBackend {
         };
 
         let (cats, strides) = {
-            let shaders = self.state.shaders.read_unpoisoned();
+            let shaders = self.state.resources.shaders.read_unpoisoned();
             shaders
                 .entries
                 .get(&compute_shader)
@@ -1395,8 +1429,8 @@ impl GpuBackendMut for VulkanBackend {
             debug_name.map_or_else(|| format!("compute_shader#{compute_shader}"), str::to_owned);
 
         let handle = compute::create(
-            &self.state.devices,
-            &self.state.compute_pipelines,
+            &self.state.devices.logical,
+            &self.state.resources.compute_pipelines,
             device_handle,
             cs_module,
             shader_debug_name,
@@ -1404,6 +1438,7 @@ impl GpuBackendMut for VulkanBackend {
 
         if let Some(ps) = self
             .state
+            .resources
             .compute_pipelines
             .write_unpoisoned()
             .entries
@@ -1417,8 +1452,8 @@ impl GpuBackendMut for VulkanBackend {
 
     fn destroy_compute_pipeline(&mut self, pipeline_handle: ComputePipelineHandle) {
         compute::destroy(
-            &self.state.devices,
-            &self.state.compute_pipelines,
+            &self.state.devices.logical,
+            &self.state.resources.compute_pipelines,
             pipeline_handle,
         );
     }
@@ -1435,7 +1470,7 @@ impl GpuBackendMut for VulkanBackend {
         let rchit = self
             .ensure_shader_stage_compiled(desc.closest_hit, crate::slang::SlangStage::ClosestHit)?;
         let (cats, strides) = {
-            let shaders = self.state.shaders.read_unpoisoned();
+            let shaders = self.state.resources.shaders.read_unpoisoned();
             shaders.entries.get(&desc.raygen).map_or_default(|s| {
                 let (cats, strides) = s.reflection.as_ref().map_or_default(|r| {
                     (
@@ -1459,8 +1494,8 @@ impl GpuBackendMut for VulkanBackend {
             debug_name.map_or_else(|| format!("rt_pipeline#{}", desc.raygen), str::to_owned);
         let handle = rt_pipeline::create(
             &self.state.instance,
-            &self.state.devices,
-            &self.state.rt_pipelines,
+            &self.state.devices.logical,
+            &self.state.resources.rt_pipelines,
             device_handle,
             rgen,
             rmiss,
@@ -1469,6 +1504,7 @@ impl GpuBackendMut for VulkanBackend {
         )?;
         if let Some(ps) = self
             .state
+            .resources
             .rt_pipelines
             .write_unpoisoned()
             .entries
@@ -1482,19 +1518,19 @@ impl GpuBackendMut for VulkanBackend {
 
     fn destroy_ray_tracing_pipeline(&mut self, pipeline_handle: RayTracingPipelineHandle) {
         rt_pipeline::destroy(
-            &self.state.devices,
-            &self.state.rt_pipelines,
+            &self.state.devices.logical,
+            &self.state.resources.rt_pipelines,
             pipeline_handle,
         );
     }
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
         let _tz = crate::tracy_zone!("vk.gpu_progress");
-        let Some(sc_arc) = self.state.contexts.read_unpoisoned().get(&ctx).cloned() else {
+        let Some(sc_arc) = self.state.contexts.map.read_unpoisoned().get(&ctx).cloned() else {
             return 0;
         };
         let sc = sc_arc.lock_unpoisoned();
-        let Some(ld) = self.state.devices.get(&sc.device) else {
+        let Some(ld) = self.state.devices.logical.get(&sc.device) else {
             return 0;
         };
         unsafe { ld.device.get_semaphore_counter_value(sc.timeline_semaphore) }.unwrap_or(0)
@@ -1511,13 +1547,14 @@ impl GpuBackendMut for VulkanBackend {
         let signal_queue = self
             .state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .map(|sc| std::sync::Arc::clone(&sc.lock_unpoisoned().signal_queue));
         let Some(signal_queue) = signal_queue else {
             return Vec::new();
         };
-        for surface in self.state.surfaces.values_mut() {
+        for surface in self.state.resources.surfaces.values_mut() {
             if surface.device_handle != device_handle {
                 continue;
             }
@@ -1559,10 +1596,10 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn reset_buffer_heaps(&mut self, device_handle: DeviceHandle) {
-        let Some(logical_device) = self.state.devices.get(&device_handle) else {
+        let Some(logical_device) = self.state.devices.logical.get(&device_handle) else {
             return;
         };
-        for sc_arc in self.state.contexts.read_unpoisoned().values() {
+        for sc_arc in self.state.contexts.map.read_unpoisoned().values() {
             let mut sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
                 unsafe { sc.staging_belt.trim(logical_device) };
@@ -1575,12 +1612,11 @@ impl GpuBackendMut for VulkanBackend {
         device_handle: DeviceHandle,
         category: crate::types::ResourceCategory,
     ) -> u32 {
-        self.state.devices.get(&device_handle).map_or(0, |ld| {
-            ld.descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .available_slots(category)
-        })
+        self.state
+            .devices
+            .logical
+            .get(&device_handle)
+            .map_or(0, |ld| ld.resource_registry.available_slots(category))
     }
 
     fn max_bindless_slots_per_category(
@@ -1592,7 +1628,7 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn limit_storage_binding_range(&mut self, device_handle: DeviceHandle, bytes: u64) {
-        if let Some(device) = self.state.devices.get(&device_handle) {
+        if let Some(device) = self.state.devices.logical.get(&device_handle) {
             device
                 .storage_binding_range
                 .fetch_min(bytes, std::sync::atomic::Ordering::Relaxed);
@@ -1602,6 +1638,7 @@ impl GpuBackendMut for VulkanBackend {
     fn max_submission_contexts(&self, device_handle: DeviceHandle) -> u32 {
         self.state
             .devices
+            .logical
             .get(&device_handle)
             .map_or(0, |ld| sat_u32(ld.compute_queues.len()))
     }
@@ -1609,6 +1646,7 @@ impl GpuBackendMut for VulkanBackend {
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {
         self.state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .map_or(0, |sc| sc.lock_unpoisoned().deletion_queue.len())
@@ -1617,6 +1655,7 @@ impl GpuBackendMut for VulkanBackend {
     fn device_deferred_deletion_pending_count(&self, device: DeviceHandle) -> usize {
         self.state
             .devices
+            .logical
             .get(&device)
             .map_or(0, |ld| ld.deletion_queue.lock_unpoisoned().pending_len())
     }
@@ -1792,7 +1831,14 @@ mod validation_fatal_tests {
             "subprocess should have enabled the debug messenger"
         );
         let handle = device::create(&mut backend.state, 0).expect("create logical device");
-        let sys_device = backend.state.devices.get(&handle).unwrap().device.clone();
+        let sys_device = backend
+            .state
+            .devices
+            .logical
+            .get(&handle)
+            .unwrap()
+            .device
+            .clone();
         let info = sys::vk_struct!(sys::VkBufferCreateInfo {
             size: 0,
             usage: sys::BufferUsage::STORAGE_BUFFER.bits(),
