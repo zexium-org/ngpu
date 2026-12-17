@@ -932,7 +932,7 @@ impl Runtime {
     /// # Example
     ///
     /// ```rust,no_run
-    /// use ngpu::{RuntimeDescriptor, Instance, RequestAdapterOptions};
+    /// use ngpu::{Instance, RequestAdapterOptions, RuntimeDescriptor, RuntimeFeatures};
     ///
     /// let instance = Instance::new()?;
     /// let adapter = instance.request_adapter(&RequestAdapterOptions::default())?;

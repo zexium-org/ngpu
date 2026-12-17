@@ -51,7 +51,8 @@ pub struct MockBackend {
     next_sampler_handle: SamplerHandle,
     accels: HashMap<AccelerationStructureHandle, u32>,
     next_accel_handle: AccelerationStructureHandle,
-    /// Next bindless index to assign (shared across buffers, textures, samplers)
+    /// Next bindless index to assign (shared across buffers, textures, samplers).
+    /// Starts at 1: 0 is reserved (`video::UNUSED_PLANE_WORD`).
     next_bindless_index: u32,
     /// Render commands recorded during render operations
     pub recorded_commands: Vec<Vec<RenderCommand>>,
@@ -316,7 +317,7 @@ impl MockBackend {
             next_sampler_handle: 1,
             accels: HashMap::new(),
             next_accel_handle: 1,
-            next_bindless_index: 0,
+            next_bindless_index: 1,
             recorded_commands: Vec::new(),
             recorded_compute_commands: Vec::new(),
             targets_created: Vec::new(),
@@ -2358,9 +2359,9 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(backend.buffer_bindless_index(buffer1), Some(0));
-        assert_eq!(backend.buffer_bindless_index(buffer2), Some(1));
-        assert_eq!(backend.buffer_bindless_index(buffer3), Some(2));
+        assert_eq!(backend.buffer_bindless_index(buffer1), Some(1));
+        assert_eq!(backend.buffer_bindless_index(buffer2), Some(2));
+        assert_eq!(backend.buffer_bindless_index(buffer3), Some(3));
     }
 
     #[test]
@@ -2397,8 +2398,8 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(backend.texture_bindless_index(texture1, 0), Some(1));
-        assert_eq!(backend.texture_bindless_index(texture2, 0), Some(2));
+        assert_eq!(backend.texture_bindless_index(texture1, 0), Some(2));
+        assert_eq!(backend.texture_bindless_index(texture2, 0), Some(3));
     }
 
     #[test]
@@ -2450,18 +2451,18 @@ mod tests {
         let slots: Vec<_> = (0..4)
             .map(|mip| backend.texture_bindless_index(storage, mip))
             .collect();
-        assert_eq!(slots, [Some(0), Some(1), Some(2), None]);
+        assert_eq!(slots, [Some(1), Some(2), Some(3), None]);
         assert_eq!(backend.texture_bindless_sampled_index(storage), None);
 
         let dual = mip_texture(&mut backend, device, TextureKind::DirectInterpolated, 2);
-        assert_eq!(backend.texture_bindless_index(dual, 0), Some(3));
-        assert_eq!(backend.texture_bindless_index(dual, 1), Some(4));
-        assert_eq!(backend.texture_bindless_sampled_index(dual), Some(5));
+        assert_eq!(backend.texture_bindless_index(dual, 0), Some(4));
+        assert_eq!(backend.texture_bindless_index(dual, 1), Some(5));
+        assert_eq!(backend.texture_bindless_sampled_index(dual), Some(6));
 
         let sampled = mip_texture(&mut backend, device, TextureKind::Interpolated, 3);
-        assert_eq!(backend.texture_bindless_index(sampled, 0), Some(6));
+        assert_eq!(backend.texture_bindless_index(sampled, 0), Some(7));
         assert_eq!(backend.texture_bindless_index(sampled, 1), None);
-        assert_eq!(backend.texture_bindless_sampled_index(sampled), Some(6));
+        assert_eq!(backend.texture_bindless_sampled_index(sampled), Some(7));
     }
 
     #[test]
@@ -2566,8 +2567,8 @@ mod tests {
             .create_sampler(device, &SamplerDesc::default())
             .unwrap();
 
-        assert_eq!(backend.sampler_bindless_index(sampler1), Some(0));
-        assert_eq!(backend.sampler_bindless_index(sampler2), Some(1));
+        assert_eq!(backend.sampler_bindless_index(sampler1), Some(1));
+        assert_eq!(backend.sampler_bindless_index(sampler2), Some(2));
     }
 
     #[test]
@@ -2606,10 +2607,10 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(backend.buffer_bindless_index(buffer1), Some(0));
-        assert_eq!(backend.texture_bindless_index(texture1, 0), Some(1));
-        assert_eq!(backend.sampler_bindless_index(sampler1), Some(2));
-        assert_eq!(backend.buffer_bindless_index(buffer2), Some(3));
+        assert_eq!(backend.buffer_bindless_index(buffer1), Some(1));
+        assert_eq!(backend.texture_bindless_index(texture1, 0), Some(2));
+        assert_eq!(backend.sampler_bindless_index(sampler1), Some(3));
+        assert_eq!(backend.buffer_bindless_index(buffer2), Some(4));
     }
 
     #[test]
