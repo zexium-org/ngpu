@@ -5,17 +5,18 @@ use super::types::{
 };
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::submission_worker::PendingSubmit;
+use crate::backend::vulkan::sys;
 use crate::backend::{DeferredHostWrite, SubmitSync};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
-use ash::vk;
+
 use std::sync::Arc;
 
 pub(super) fn resolve_cross_submit_waits(
     contexts: &SharedContextMap,
     sync: Option<&SubmitSync>,
-) -> Result<Vec<(vk::Semaphore, u64)>> {
+) -> Result<Vec<(sys::Semaphore, u64)>> {
     let Some(s) = sync else {
         return Ok(Vec::new());
     };
@@ -40,7 +41,7 @@ pub(super) fn resolve_cross_submit_waits(
 /// Host-side wait the submission worker performs before `queue_submit2`.
 #[derive(Clone)]
 pub(super) struct HostWait {
-    semaphore: vk::Semaphore,
+    semaphore: sys::Semaphore,
     value: u64,
 }
 
@@ -133,9 +134,11 @@ fn apply_host_sidecar_before_gpu(
 ) -> Result<()> {
     let _tz = crate::tracy_zone!("ngpu.vk.pending_submit.apply_host_sidecar_before_gpu");
     for wait in host_waits {
-        let info = vk::SemaphoreWaitInfo::default()
-            .semaphores(std::slice::from_ref(&wait.semaphore))
-            .values(std::slice::from_ref(&wait.value));
+        let info = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+            semaphoreCount: sys::slice_len(std::slice::from_ref(&wait.semaphore)),
+            pSemaphores: sys::slice_ptr(std::slice::from_ref(&wait.semaphore)).cast(),
+            pValues: sys::slice_ptr(std::slice::from_ref(&wait.value))
+        });
         unsafe { ld.device.wait_semaphores(&info, u64::MAX) }
             .context("host wait on timeline semaphore")?;
     }
@@ -232,11 +235,11 @@ pub(super) fn vulkan_finish_staging_after_enqueue(
 
 pub(super) struct VulkanQueueSubmitPending {
     ld: SharedLogicalDevice,
-    queue: vk::Queue,
+    queue: sys::Queue,
     queue_lock: Arc<std::sync::Mutex<()>>,
-    signal_semaphore_infos: Vec<vk::SemaphoreSubmitInfo<'static>>,
-    cmd: Option<vk::CommandBuffer>,
-    wait_semaphores: Vec<(vk::Semaphore, u64)>,
+    signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
+    cmd: Option<sys::CommandBuffer>,
+    wait_semaphores: Vec<(sys::Semaphore, u64)>,
     host_waits: Vec<HostWait>,
     deferred_host_writes: Vec<DeferredHostWrite>,
     buffers: SharedBufferTable,
@@ -244,9 +247,11 @@ pub(super) struct VulkanQueueSubmitPending {
 
 pub(super) struct VulkanGpuProfileWork {
     pub ctx: ContextHandle,
-    pub cmd: vk::CommandBuffer,
+    pub cmd: sys::CommandBuffer,
     pub prof: super::compute::VulkanGpuProfilePool,
 }
+
+unsafe impl Send for VulkanQueueSubmitPending {}
 
 impl PendingSubmit for VulkanQueueSubmitPending {
     fn execute(self: Box<Self>) -> Result<()> {
@@ -257,14 +262,15 @@ impl PendingSubmit for VulkanQueueSubmitPending {
             &self.buffers,
             &self.deferred_host_writes,
         )?;
-        let wait_infos: Vec<vk::SemaphoreSubmitInfo> = self
+        let wait_infos: Vec<sys::VkSemaphoreSubmitInfo> = self
             .wait_semaphores
             .iter()
             .map(|(sem, val)| {
-                vk::SemaphoreSubmitInfo::default()
-                    .semaphore(*sem)
-                    .value(*val)
-                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+                    semaphore: (*sem).raw(),
+                    value: *val,
+                    stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
+                })
             })
             .collect();
         let queue_submit_result = {
@@ -272,52 +278,68 @@ impl PendingSubmit for VulkanQueueSubmitPending {
             let _submit = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit2");
             match (self.cmd, wait_infos.is_empty()) {
                 (Some(cmd), true) => {
-                    let cmd_info = vk::CommandBufferSubmitInfo::default().command_buffer(cmd);
-                    let submit_info2 = vk::SubmitInfo2::default()
-                        .command_buffer_infos(std::slice::from_ref(&cmd_info))
-                        .signal_semaphore_infos(&self.signal_semaphore_infos);
+                    let cmd_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
+                        commandBuffer: cmd.raw()
+                    });
+                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
+                        commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cmd_info)),
+                        pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cmd_info)),
+                        signalSemaphoreInfoCount: sys::slice_len(&self.signal_semaphore_infos),
+                        pSignalSemaphoreInfos: sys::slice_ptr(&self.signal_semaphore_infos)
+                    });
                     unsafe {
                         self.ld.device.queue_submit2(
                             self.queue,
                             std::slice::from_ref(&submit_info2),
-                            vk::Fence::null(),
+                            sys::Fence::NULL,
                         )
                     }
                 }
                 (Some(cmd), false) => {
-                    let cmd_info = vk::CommandBufferSubmitInfo::default().command_buffer(cmd);
-                    let submit_info2 = vk::SubmitInfo2::default()
-                        .command_buffer_infos(std::slice::from_ref(&cmd_info))
-                        .wait_semaphore_infos(&wait_infos)
-                        .signal_semaphore_infos(&self.signal_semaphore_infos);
+                    let cmd_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
+                        commandBuffer: cmd.raw()
+                    });
+                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
+                        commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cmd_info)),
+                        pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cmd_info)),
+                        waitSemaphoreInfoCount: sys::slice_len(&wait_infos),
+                        pWaitSemaphoreInfos: sys::slice_ptr(&wait_infos),
+                        signalSemaphoreInfoCount: sys::slice_len(&self.signal_semaphore_infos),
+                        pSignalSemaphoreInfos: sys::slice_ptr(&self.signal_semaphore_infos)
+                    });
                     unsafe {
                         self.ld.device.queue_submit2(
                             self.queue,
                             std::slice::from_ref(&submit_info2),
-                            vk::Fence::null(),
+                            sys::Fence::NULL,
                         )
                     }
                 }
                 (None, true) => {
-                    let submit_info2 = vk::SubmitInfo2::default()
-                        .signal_semaphore_infos(&self.signal_semaphore_infos);
+                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
+                        signalSemaphoreInfoCount: sys::slice_len(&self.signal_semaphore_infos),
+                        pSignalSemaphoreInfos: sys::slice_ptr(&self.signal_semaphore_infos)
+                    });
                     unsafe {
                         self.ld.device.queue_submit2(
                             self.queue,
                             std::slice::from_ref(&submit_info2),
-                            vk::Fence::null(),
+                            sys::Fence::NULL,
                         )
                     }
                 }
                 (None, false) => {
-                    let submit_info2 = vk::SubmitInfo2::default()
-                        .wait_semaphore_infos(&wait_infos)
-                        .signal_semaphore_infos(&self.signal_semaphore_infos);
+                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
+                        waitSemaphoreInfoCount: sys::slice_len(&wait_infos),
+                        pWaitSemaphoreInfos: sys::slice_ptr(&wait_infos),
+                        signalSemaphoreInfoCount: sys::slice_len(&self.signal_semaphore_infos),
+                        pSignalSemaphoreInfos: sys::slice_ptr(&self.signal_semaphore_infos)
+                    });
                     unsafe {
                         self.ld.device.queue_submit2(
                             self.queue,
                             std::slice::from_ref(&submit_info2),
-                            vk::Fence::null(),
+                            sys::Fence::NULL,
                         )
                     }
                 }
@@ -333,12 +355,12 @@ pub(super) fn enqueue_vulkan_submit(
     ld: &SharedLogicalDevice,
     contexts: &SharedContextMap,
     buffers: &SharedBufferTable,
-    queue: vk::Queue,
+    queue: sys::Queue,
     queue_lock: Arc<std::sync::Mutex<()>>,
-    _timeline_sem: vk::Semaphore,
+    _timeline_sem: sys::Semaphore,
     signal_value: TimelineValue,
-    signal_semaphore_infos: Vec<vk::SemaphoreSubmitInfo<'static>>,
-    cmd: Option<vk::CommandBuffer>,
+    signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
+    cmd: Option<sys::CommandBuffer>,
     sync: Option<&SubmitSync>,
 ) -> Result<()> {
     ld.submission_worker.check_error()?;
@@ -367,39 +389,49 @@ pub(super) fn enqueue_vulkan_submit(
 
 struct VulkanPresentCopyPendingSubmit {
     ld: SharedLogicalDevice,
-    queue: vk::Queue,
+    queue: sys::Queue,
     queue_lock: Arc<std::sync::Mutex<()>>,
-    copy_cb: vk::CommandBuffer,
-    timeline_sem: vk::Semaphore,
+    copy_cb: sys::CommandBuffer,
+    timeline_sem: sys::Semaphore,
     frame_compute_timeline_value: u64,
-    image_available_sem: vk::Semaphore,
-    signal_semaphore_infos: Vec<vk::SemaphoreSubmitInfo<'static>>,
+    image_available_sem: sys::Semaphore,
+    signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
 }
+
+unsafe impl Send for VulkanPresentCopyPendingSubmit {}
 
 impl PendingSubmit for VulkanPresentCopyPendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.vk.present_copy");
         let _queue_guard = self.queue_lock.lock_unpoisoned();
-        let cmd_info = vk::CommandBufferSubmitInfo::default().command_buffer(self.copy_cb);
-        let wait_compute_done = vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.timeline_sem)
-            .value(self.frame_compute_timeline_value)
-            .stage_mask(vk::PipelineStageFlags2::TRANSFER);
-        let wait_acq = vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.image_available_sem)
-            .value(0)
-            .stage_mask(vk::PipelineStageFlags2::TRANSFER);
+        let cmd_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
+            commandBuffer: self.copy_cb.raw()
+        });
+        let wait_compute_done = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+            semaphore: self.timeline_sem.raw(),
+            value: self.frame_compute_timeline_value,
+            stageMask: sys::PipelineStageFlags2::TRANSFER.bits()
+        });
+        let wait_acq = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+            semaphore: self.image_available_sem.raw(),
+            value: 0,
+            stageMask: sys::PipelineStageFlags2::TRANSFER.bits()
+        });
         let waits = [wait_compute_done, wait_acq];
-        let submit = vk::SubmitInfo2::default()
-            .wait_semaphore_infos(&waits)
-            .command_buffer_infos(std::slice::from_ref(&cmd_info))
-            .signal_semaphore_infos(&self.signal_semaphore_infos);
+        let submit = sys::vk_struct!(sys::VkSubmitInfo2 {
+            waitSemaphoreInfoCount: sys::slice_len(&waits),
+            pWaitSemaphoreInfos: sys::slice_ptr(&waits),
+            commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cmd_info)),
+            pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cmd_info)),
+            signalSemaphoreInfoCount: sys::slice_len(&self.signal_semaphore_infos),
+            pSignalSemaphoreInfos: sys::slice_ptr(&self.signal_semaphore_infos)
+        });
         let _submit = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit2");
         unsafe {
             self.ld.device.queue_submit2(
                 self.queue,
                 std::slice::from_ref(&submit),
-                vk::Fence::null(),
+                sys::Fence::NULL,
             )
         }
         .context("Failed queue_submit2 on submission worker (present copy)")?;
@@ -410,15 +442,15 @@ impl PendingSubmit for VulkanPresentCopyPendingSubmit {
 #[expect(clippy::too_many_arguments)]
 pub(super) fn enqueue_vulkan_present_copy(
     ld: &SharedLogicalDevice,
-    queue: vk::Queue,
+    queue: sys::Queue,
     queue_lock: Arc<std::sync::Mutex<()>>,
-    copy_cb: vk::CommandBuffer,
-    timeline_sem: vk::Semaphore,
+    copy_cb: sys::CommandBuffer,
+    timeline_sem: sys::Semaphore,
     frame_compute_timeline_value: u64,
-    image_available_sem: vk::Semaphore,
-    _render_finished_sem: vk::Semaphore,
+    image_available_sem: sys::Semaphore,
+    _render_finished_sem: sys::Semaphore,
     signal_timeline_value: TimelineValue,
-    signal_semaphore_infos: Vec<vk::SemaphoreSubmitInfo<'static>>,
+    signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
 ) -> Result<()> {
     ld.submission_worker.check_error()?;
     ld.submission_worker.enqueue(

@@ -6,9 +6,10 @@
 //! treat ERROR-severity messages as `Err` on subsequent backend `Result` calls
 //! and panic on backend drop (so `cargo test` fails).
 
+use crate::backend::vulkan::sys;
 use crate::sync::MutexExt;
 use anyhow::Result;
-use ash::vk;
+
 use std::ffi::{CStr, c_void};
 use std::sync::{Arc, Mutex};
 
@@ -42,20 +43,29 @@ impl ValidationSink {
 
 pub(super) fn messenger_create_info(
     user_data: *mut c_void,
-) -> vk::DebugUtilsMessengerCreateInfoEXT<'static> {
-    vk::DebugUtilsMessengerCreateInfoEXT::default()
-        .message_severity(
-            vk::DebugUtilsMessageSeverityFlagsEXT::ERROR
-                | vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
-                | vk::DebugUtilsMessageSeverityFlagsEXT::INFO,
-        )
-        .message_type(
-            vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
-                | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
-        )
-        .pfn_user_callback(Some(debug_callback))
-        .user_data(user_data)
+) -> sys::VkDebugUtilsMessengerCreateInfoEXT {
+    sys::vk_struct!(sys::VkDebugUtilsMessengerCreateInfoEXT {
+        messageSeverity: (sys::DebugUtilsMessageSeverity::ERROR
+            | sys::DebugUtilsMessageSeverity::WARNING
+            | sys::DebugUtilsMessageSeverity::INFO)
+            .bits(),
+        messageType: (sys::DebugUtilsMessageType::GENERAL
+            | sys::DebugUtilsMessageType::VALIDATION
+            | sys::DebugUtilsMessageType::PERFORMANCE)
+            .bits(),
+        pfnUserCallback: Some(unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn(
+                    sys::DebugUtilsMessageSeverity,
+                    sys::DebugUtilsMessageType,
+                    *const sys::VkDebugUtilsMessengerCallbackDataEXT,
+                    *mut c_void,
+                ) -> sys::VkBool32,
+                unsafe extern "system" fn(),
+            >(debug_callback)
+        }),
+        pUserData: user_data
+    })
 }
 
 pub(super) fn sink_user_data(sink: &Arc<ValidationSink>) -> *mut c_void {
@@ -63,47 +73,47 @@ pub(super) fn sink_user_data(sink: &Arc<ValidationSink>) -> *mut c_void {
 }
 
 unsafe extern "system" fn debug_callback(
-    severity: vk::DebugUtilsMessageSeverityFlagsEXT,
-    _types: vk::DebugUtilsMessageTypeFlagsEXT,
-    callback_data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    severity: sys::DebugUtilsMessageSeverity,
+    _types: sys::DebugUtilsMessageType,
+    callback_data: *const sys::VkDebugUtilsMessengerCallbackDataEXT,
     user_data: *mut c_void,
-) -> vk::Bool32 {
+) -> sys::VkBool32 {
     if callback_data.is_null() {
-        return vk::FALSE;
+        return sys::VK_FALSE;
     }
     let data = unsafe { &*callback_data };
-    let msg = if data.p_message.is_null() {
+    let msg = if data.pMessage.is_null() {
         "<null message>".to_string()
     } else {
-        unsafe { CStr::from_ptr(data.p_message) }
+        unsafe { CStr::from_ptr(data.pMessage) }
             .to_string_lossy()
             .into_owned()
     };
-    let name = if data.p_message_id_name.is_null() {
+    let name = if data.pMessageIdName.is_null() {
         String::new()
     } else {
-        unsafe { CStr::from_ptr(data.p_message_id_name) }
+        unsafe { CStr::from_ptr(data.pMessageIdName) }
             .to_string_lossy()
             .into_owned()
     };
     let formatted = if name.is_empty() {
-        format!("[{}] {msg}", data.message_id_number)
+        format!("[{}] {msg}", data.messageIdNumber)
     } else {
-        format!("[{}] {name}: {msg}", data.message_id_number)
+        format!("[{}] {name}: {msg}", data.messageIdNumber)
     };
 
-    if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+    if severity.contains(sys::DebugUtilsMessageSeverity::ERROR) {
         tracing::error!(target: "ngpu::validation", "{formatted}");
         if !user_data.is_null() {
             let sink = unsafe { &*(user_data as *const ValidationSink) };
             sink.push_error(formatted);
         }
-    } else if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::WARNING) {
+    } else if severity.contains(sys::DebugUtilsMessageSeverity::WARNING) {
         tracing::warn!(target: "ngpu::validation", "{formatted}");
     } else {
         tracing::info!(target: "ngpu::validation", "{formatted}");
     }
-    vk::FALSE
+    sys::VK_FALSE
 }
 
 fn fail_if_sink_fatal(sink: &ValidationSink) -> Result<()> {
@@ -138,17 +148,17 @@ pub(super) fn combine_validation<T>(
 }
 
 pub(super) fn destroy_messenger(
-    debug_utils: Option<&ash::ext::debug_utils::Instance>,
-    messenger: vk::DebugUtilsMessengerEXT,
+    debug_utils: Option<&sys::ext::DebugUtils>,
+    messenger: sys::DebugUtilsMessenger,
 ) {
     let Some(debug_utils) = debug_utils else {
         return;
     };
-    if messenger == vk::DebugUtilsMessengerEXT::null() {
+    if messenger == sys::DebugUtilsMessenger::NULL {
         return;
     }
     unsafe {
-        debug_utils.destroy_debug_utils_messenger(messenger, None);
+        debug_utils.destroy_debug_utils_messenger(messenger);
     }
 }
 

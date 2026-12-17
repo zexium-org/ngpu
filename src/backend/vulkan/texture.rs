@@ -5,73 +5,74 @@ use super::utils::{
     create_view_2d_mips, find_memory_type, format_to_vk, with_buffer_sharing, with_image_sharing,
 };
 use super::{DeviceHandle, TextureHandle};
+use crate::backend::vulkan::sys;
 use crate::backend::{TextureExtent, TextureRegion};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// `TextureKind` と `TextureFlags` から Vulkan 画像使用フラグを導出する。
-fn image_usage(access: TextureKind, flags: TextureFlags) -> vk::ImageUsageFlags {
-    let mut usage = vk::ImageUsageFlags::TRANSFER_DST
+fn image_usage(access: TextureKind, flags: TextureFlags) -> sys::ImageUsage {
+    let mut usage = sys::ImageUsage::TRANSFER_DST
         | match access {
-            TextureKind::Interpolated => vk::ImageUsageFlags::SAMPLED,
-            TextureKind::Direct => vk::ImageUsageFlags::STORAGE,
-            TextureKind::DirectInterpolated => {
-                vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED
-            }
+            TextureKind::Interpolated => sys::ImageUsage::SAMPLED,
+            TextureKind::Direct => sys::ImageUsage::STORAGE,
+            TextureKind::DirectInterpolated => sys::ImageUsage::STORAGE | sys::ImageUsage::SAMPLED,
         };
     if flags.contains(TextureFlags::RENDER_TARGET) {
-        usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        usage |= sys::ImageUsage::COLOR_ATTACHMENT;
     }
     if flags.contains(TextureFlags::COPY_SRC) {
-        usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+        usage |= sys::ImageUsage::TRANSFER_SRC;
     }
     usage
 }
 
 /// 2D 画像を生成し `DEVICE_LOCAL` メモリへ束縛する。確保失敗時は `Oversubscribed` を発行する。
 fn create_image_with_memory(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &types::LogicalDevice,
     extent: TextureExtent,
     format: TextureFormat,
-    usage: vk::ImageUsageFlags,
-) -> Result<(vk::Image, vk::DeviceMemory)> {
+    usage: sys::ImageUsage,
+) -> Result<(sys::Image, sys::DeviceMemory)> {
     let qf = ld.concurrent_queue_families();
     let image_info = with_image_sharing(
-        vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(format_to_vk(format))
-            .extent(vk::Extent3D {
+        sys::vk_struct!(sys::VkImageCreateInfo {
+            imageType: sys::VkImageType::IMAGE_TYPE_2D,
+            format: format_to_vk(format),
+            extent: sys::vk_plain!(sys::VkExtent3D {
                 width: extent.width,
                 height: extent.height,
-                depth: 1,
-            })
-            .mip_levels(extent.mip_levels)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(usage)
-            .initial_layout(vk::ImageLayout::UNDEFINED),
+                depth: 1
+            }),
+            mipLevels: extent.mip_levels,
+            arrayLayers: 1,
+            samples: sys::SampleCount::TYPE_1.bits(),
+            tiling: sys::VkImageTiling::IMAGE_TILING_OPTIMAL,
+            usage: usage.bits(),
+            initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
+        }),
         qf.as_ref(),
     );
-    let image = unsafe { ld.device.create_image(&image_info, None) }
-        .context("Failed to create texture image")?;
+    let image =
+        unsafe { ld.device.create_image(&image_info) }.context("Failed to create texture image")?;
     let mem_reqs = unsafe { ld.device.get_image_memory_requirements(image) };
     let memory_type = find_memory_type(
         instance,
         ld.physical_device,
-        mem_reqs.memory_type_bits,
-        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        mem_reqs.memoryTypeBits,
+        sys::MemoryProperty::DEVICE_LOCAL,
     )
     .context("Failed to find memory type for texture")?;
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(mem_reqs.size)
-        .memory_type_index(memory_type);
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: mem_reqs.size,
+        memoryTypeIndex: memory_type
+    });
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
         .inspect_err(|_e| {
             crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
                 reason: crate::signal::OversubscribedReason::TextureHeap,
@@ -87,20 +88,23 @@ fn create_image_with_memory(
 /// bindless テーブルの `index` スロットへ画像ビューを書き込む。
 fn write_bindless_image(
     ld: &types::LogicalDevice,
-    descriptor_set: vk::DescriptorSet,
-    view: vk::ImageView,
+    descriptor_set: sys::DescriptorSet,
+    view: sys::ImageView,
     index: u32,
-    (binding, descriptor_type, image_layout): (u32, vk::DescriptorType, vk::ImageLayout),
+    (binding, descriptor_type, image_layout): (u32, sys::VkDescriptorType, sys::VkImageLayout),
 ) {
-    let image_info = vk::DescriptorImageInfo::default()
-        .image_view(view)
-        .image_layout(image_layout);
-    let write = vk::WriteDescriptorSet::default()
-        .dst_set(descriptor_set)
-        .dst_binding(binding)
-        .dst_array_element(index)
-        .descriptor_type(descriptor_type)
-        .image_info(std::slice::from_ref(&image_info));
+    let image_info = sys::vk_plain!(sys::VkDescriptorImageInfo {
+        imageView: view.raw(),
+        imageLayout: image_layout
+    });
+    let write = sys::vk_struct!(sys::VkWriteDescriptorSet {
+        dstSet: descriptor_set.raw(),
+        dstBinding: binding,
+        dstArrayElement: index,
+        descriptorType: descriptor_type,
+        descriptorCount: sys::slice_len(std::slice::from_ref(&image_info)),
+        pImageInfo: sys::slice_ptr(std::slice::from_ref(&image_info))
+    });
     unsafe {
         ld.device
             .update_descriptor_sets(std::slice::from_ref(&write), &[]);
@@ -111,9 +115,9 @@ fn write_bindless_image(
 ///
 /// `storage` ビューは `with_storage` のときだけ生成する。途中で失敗した場合は生成済みを破棄する。
 pub(super) fn create_texture_views(
-    device: &ash::Device,
-    image: vk::Image,
-    format: vk::Format,
+    device: &sys::Device,
+    image: sys::Image,
+    format: sys::VkFormat,
     (mip_levels, with_storage): (u32, bool),
     label: &str,
 ) -> Result<types::TextureViews> {
@@ -121,8 +125,8 @@ pub(super) fn create_texture_views(
         device,
         image,
         format,
-        vk::ImageAspectFlags::COLOR,
-        (0, vk::REMAINING_MIP_LEVELS),
+        sys::ImageAspect::COLOR,
+        (0, sys::VK_REMAINING_MIP_LEVELS),
         label,
     )?;
     let mut views = types::TextureViews {
@@ -137,7 +141,7 @@ pub(super) fn create_texture_views(
             device,
             image,
             format,
-            vk::ImageAspectFlags::COLOR,
+            sys::ImageAspect::COLOR,
             (mip_level, 1),
             label,
         ) {
@@ -161,12 +165,13 @@ pub(super) fn register_bindless(
     views: &types::TextureViews,
     (is_storage, is_dual_access): (bool, bool),
 ) -> types::TextureSlots {
-    let write =
-        |view: vk::ImageView, index: u32, binding: (u32, vk::DescriptorType, vk::ImageLayout)| {
-            if let Some(descriptor_set) = ld.bindless_descriptor_set {
-                write_bindless_image(ld, descriptor_set, view, index, binding);
-            }
-        };
+    let write = |view: sys::ImageView,
+                 index: u32,
+                 binding: (u32, sys::VkDescriptorType, sys::VkImageLayout)| {
+        if let Some(descriptor_set) = ld.bindless_descriptor_set {
+            write_bindless_image(ld, descriptor_set, view, index, binding);
+        }
+    };
     let mut slots = types::TextureSlots::default();
     if is_storage {
         for &view in &views.storage {
@@ -180,8 +185,8 @@ pub(super) fn register_bindless(
                 index,
                 (
                     types::bindless_bindings::STORAGE_IMAGES,
-                    vk::DescriptorType::STORAGE_IMAGE,
-                    vk::ImageLayout::GENERAL,
+                    sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
                 ),
             );
             slots.storage.push(index);
@@ -189,9 +194,9 @@ pub(super) fn register_bindless(
     }
     if !is_storage || is_dual_access {
         let layout = if is_storage {
-            vk::ImageLayout::GENERAL
+            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
         } else {
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+            sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         };
         let index = ld
             .descriptors
@@ -203,7 +208,7 @@ pub(super) fn register_bindless(
             index,
             (
                 types::bindless_bindings::SAMPLED_IMAGES,
-                vk::DescriptorType::SAMPLED_IMAGE,
+                sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                 layout,
             ),
         );
@@ -221,7 +226,7 @@ pub(super) fn register_bindless(
 /// Create a texture with the given extent (including mip levels), format, access pattern, and flags.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     device_handle: DeviceHandle,
@@ -269,12 +274,12 @@ pub(super) fn create(
         transition_image_layout(
             logical_device,
             image,
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::GENERAL,
+            sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
+            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
         )?;
-        vk::ImageLayout::GENERAL
+        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
     } else {
-        vk::ImageLayout::UNDEFINED
+        sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
     };
     textures.write_unpoisoned().entries.insert(
         handle,
@@ -291,7 +296,7 @@ pub(super) fn create(
             staging_memory: None,
             storage_indices: slots.storage,
             sampled_bindless_index: slots.sampled,
-            current_layout: std::sync::atomic::AtomicI32::new(initial_layout.as_raw()),
+            current_layout: std::sync::atomic::AtomicI32::new(initial_layout.to_raw()),
             is_storage_image,
             transient_heap_suballoc: false,
             external_owner: None,
@@ -312,32 +317,34 @@ pub(super) fn create(
 /// `data` を保持するホスト可視ステージングバッファを生成する。
 /// 戻り値の buffer / memory は呼び出し側が破棄責任を持つ。
 fn create_staging_with_data(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &types::LogicalDevice,
     data: &[u8],
-) -> Result<(vk::Buffer, vk::DeviceMemory)> {
+) -> Result<(sys::Buffer, sys::DeviceMemory)> {
     let size = data.len() as u64;
     let qf = ld.concurrent_queue_families();
     let info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size,
+            usage: sys::BufferUsage::TRANSFER_SRC.bits()
+        }),
         qf.as_ref(),
     );
-    let buffer = unsafe { ld.device.create_buffer(&info, None) }
-        .context("Failed to create staging buffer")?;
+    let buffer =
+        unsafe { ld.device.create_buffer(&info) }.context("Failed to create staging buffer")?;
     let reqs = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = find_memory_type(
         instance,
         ld.physical_device,
-        reqs.memory_type_bits,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        reqs.memoryTypeBits,
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
     )
     .context("Failed to find memory type for staging buffer")?;
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(reqs.size)
-        .memory_type_index(memory_type);
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: reqs.size,
+        memoryTypeIndex: memory_type
+    });
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
         .context("Failed to allocate staging memory")?;
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
         .context("Failed to bind staging memory")?;
@@ -355,40 +362,45 @@ fn create_staging_with_data(
 /// `old_layout` から `new_layout` への単一ミップ・単一レイヤの画像バリアを記録する。
 fn record_image_barrier(
     ld: &types::LogicalDevice,
-    cmd: vk::CommandBuffer,
-    image: vk::Image,
-    (old_layout, new_layout): (vk::ImageLayout, vk::ImageLayout),
-    (src_stage, src_access): (vk::PipelineStageFlags2, vk::AccessFlags2),
-    (dst_stage, dst_access): (vk::PipelineStageFlags2, vk::AccessFlags2),
+    cmd: sys::CommandBuffer,
+    image: sys::Image,
+    (old_layout, new_layout): (sys::VkImageLayout, sys::VkImageLayout),
+    (src_stage, src_access): (sys::PipelineStageFlags2, sys::AccessFlags2),
+    (dst_stage, dst_access): (sys::PipelineStageFlags2, sys::AccessFlags2),
 ) {
-    let barrier = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(src_stage)
-        .src_access_mask(src_access)
-        .dst_stage_mask(dst_stage)
-        .dst_access_mask(dst_access)
-        .old_layout(old_layout)
-        .new_layout(new_layout)
-        .image(image)
-        .subresource_range(TextureState::full_range());
-    let dep_info =
-        vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+    let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+        srcStageMask: src_stage.bits(),
+        srcAccessMask: src_access.bits(),
+        dstStageMask: dst_stage.bits(),
+        dstAccessMask: dst_access.bits(),
+        oldLayout: old_layout,
+        newLayout: new_layout,
+        image: image.raw(),
+        subresourceRange: TextureState::full_range()
+    });
+    let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+        imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+        pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+    });
     unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
 }
 
 /// 直前レイアウトに対応する書き込み前ステージ/アクセスを返す。
-fn pre_transfer_sync(old_layout: vk::ImageLayout) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+fn pre_transfer_sync(
+    old_layout: sys::VkImageLayout,
+) -> (sys::PipelineStageFlags2, sys::AccessFlags2) {
     match old_layout {
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-            vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_READ,
+        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
+            sys::PipelineStageFlags2::FRAGMENT_SHADER | sys::PipelineStageFlags2::COMPUTE_SHADER,
+            sys::AccessFlags2::SHADER_READ,
         ),
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
-            vk::PipelineStageFlags2::TRANSFER,
-            vk::AccessFlags2::TRANSFER_WRITE,
+        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (
+            sys::PipelineStageFlags2::TRANSFER,
+            sys::AccessFlags2::TRANSFER_WRITE,
         ),
         _ => (
-            vk::PipelineStageFlags2::TOP_OF_PIPE,
-            vk::AccessFlags2::empty(),
+            sys::PipelineStageFlags2::TOP_OF_PIPE,
+            sys::AccessFlags2::empty(),
         ),
     }
 }
@@ -396,51 +408,55 @@ fn pre_transfer_sync(old_layout: vk::ImageLayout) -> (vk::PipelineStageFlags2, v
 /// ステージングから画像領域へのコピーと前後バリアを記録済みコマンドバッファへ追加する。
 fn record_region_upload(
     ld: &types::LogicalDevice,
-    cmd: vk::CommandBuffer,
-    staging: vk::Buffer,
-    image: vk::Image,
-    (old_layout, settled_layout): (vk::ImageLayout, vk::ImageLayout),
+    cmd: sys::CommandBuffer,
+    staging: sys::Buffer,
+    image: sys::Image,
+    (old_layout, settled_layout): (sys::VkImageLayout, sys::VkImageLayout),
     region: &TextureRegion,
 ) {
     let shader_stages =
-        vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
+        sys::PipelineStageFlags2::FRAGMENT_SHADER | sys::PipelineStageFlags2::COMPUTE_SHADER;
     record_image_barrier(
         ld,
         cmd,
         image,
-        (old_layout, vk::ImageLayout::TRANSFER_DST_OPTIMAL),
+        (
+            old_layout,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        ),
         pre_transfer_sync(old_layout),
         (
-            vk::PipelineStageFlags2::TRANSFER,
-            vk::AccessFlags2::TRANSFER_WRITE,
+            sys::PipelineStageFlags2::TRANSFER,
+            sys::AccessFlags2::TRANSFER_WRITE,
         ),
     );
-    let copy = vk::BufferImageCopy::default()
-        .buffer_offset(0)
-        .buffer_row_length(0)
-        .buffer_image_height(0)
-        .image_subresource(vk::ImageSubresourceLayers {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            mip_level: region.mip_level,
-            base_array_layer: 0,
-            layer_count: 1,
-        })
-        .image_offset(vk::Offset3D {
+    let copy = sys::vk_plain!(sys::VkBufferImageCopy {
+        bufferOffset: 0,
+        bufferRowLength: 0,
+        bufferImageHeight: 0,
+        imageSubresource: sys::VkImageSubresourceLayers {
+            aspectMask: sys::ImageAspect::COLOR.bits(),
+            mipLevel: region.mip_level,
+            baseArrayLayer: 0,
+            layerCount: 1
+        },
+        imageOffset: sys::VkOffset3D {
             x: region.x.cast_signed(),
             y: region.y.cast_signed(),
-            z: 0,
-        })
-        .image_extent(vk::Extent3D {
+            z: 0
+        },
+        imageExtent: sys::vk_plain!(sys::VkExtent3D {
             width: region.width,
             height: region.height,
-            depth: 1,
-        });
+            depth: 1
+        })
+    });
     unsafe {
         ld.device.cmd_copy_buffer_to_image(
             cmd,
             staging,
             image,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             &[copy],
         );
     }
@@ -448,18 +464,21 @@ fn record_region_upload(
         ld,
         cmd,
         image,
-        (vk::ImageLayout::TRANSFER_DST_OPTIMAL, settled_layout),
         (
-            vk::PipelineStageFlags2::TRANSFER,
-            vk::AccessFlags2::TRANSFER_WRITE,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            settled_layout,
         ),
-        (shader_stages, vk::AccessFlags2::SHADER_READ),
+        (
+            sys::PipelineStageFlags2::TRANSFER,
+            sys::AccessFlags2::TRANSFER_WRITE,
+        ),
+        (shader_stages, sys::AccessFlags2::SHADER_READ),
     );
 }
 
 /// Write data to a subregion of one mip level of a texture.
 pub(super) fn write_region(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     texture_handle: TextureHandle,
@@ -509,8 +528,9 @@ pub(super) fn write_region(
         .context("Invalid device handle")?;
     let (staging_buffer, staging_memory) = create_staging_with_data(instance, ld, data)?;
     let cmd_buffer = ld.acquire_device_cmd_buffer()?;
-    let begin_info =
-        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+    });
 
     unsafe {
         ld.device
@@ -530,14 +550,17 @@ pub(super) fn write_region(
             .end_command_buffer(cmd_buffer)
             .context("Failed to end command buffer")?;
         let cmd_buffers = [cmd_buffer];
-        let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_buffers);
-        ld.synchronized_queue_submit(&[submit_info], vk::Fence::null())
+        let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
+            commandBufferCount: sys::slice_len(&cmd_buffers),
+            pCommandBuffers: sys::slice_ptr(&cmd_buffers).cast()
+        });
+        ld.synchronized_queue_submit(&[submit_info], sys::Fence::NULL)
             .context("Failed to submit command buffer")?;
         ld.synchronized_queue_wait_idle()
             .context("Failed to wait for queue")?;
         ld.recycle_device_cmd_buffer(cmd_buffer);
-        ld.device.destroy_buffer(staging_buffer, None);
-        ld.device.free_memory(staging_memory, None);
+        ld.device.destroy_buffer(staging_buffer);
+        ld.device.free_memory(staging_memory);
     }
 
     if let Some(tex) = textures.read_unpoisoned().entries.get(&texture_handle) {
@@ -558,10 +581,10 @@ pub(super) fn write_region(
 
 /// Record copy from a texture into a withdraw-staging staging buffer.
 pub(super) fn record_copy_texture_to_readback(
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     logical_device: &types::SharedLogicalDevice,
     textures: &SharedTextureTable,
-    staging_buffer: vk::Buffer,
+    staging_buffer: sys::Buffer,
     src: TextureHandle,
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<()> {
@@ -580,71 +603,80 @@ pub(super) fn record_copy_texture_to_readback(
     };
     unsafe {
         let (src_stage, src_access) = match old_layout {
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-                vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER,
-                vk::AccessFlags2::SHADER_READ,
+            sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
+                sys::PipelineStageFlags2::FRAGMENT_SHADER
+                    | sys::PipelineStageFlags2::COMPUTE_SHADER,
+                sys::AccessFlags2::SHADER_READ,
             ),
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
-                vk::PipelineStageFlags2::TRANSFER,
-                vk::AccessFlags2::TRANSFER_WRITE,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (
+                sys::PipelineStageFlags2::TRANSFER,
+                sys::AccessFlags2::TRANSFER_WRITE,
             ),
-            vk::ImageLayout::GENERAL => (
-                vk::PipelineStageFlags2::COMPUTE_SHADER,
-                vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
+            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
+                sys::PipelineStageFlags2::COMPUTE_SHADER,
+                sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
             ),
             _ => (
-                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                vk::AccessFlags2::empty(),
+                sys::PipelineStageFlags2::TOP_OF_PIPE,
+                sys::AccessFlags2::empty(),
             ),
         };
-        let barrier = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(src_stage)
-            .src_access_mask(src_access)
-            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
-            .old_layout(old_layout)
-            .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-            .image(image)
-            .subresource_range(TextureState::full_range());
-        let dep_info =
-            vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+        let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+            srcStageMask: src_stage.bits(),
+            srcAccessMask: src_access.bits(),
+            dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+            dstAccessMask: sys::AccessFlags2::TRANSFER_READ.bits(),
+            oldLayout: old_layout,
+            newLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            image: image.raw(),
+            subresourceRange: TextureState::full_range()
+        });
+        let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+        });
         logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
-        let region = vk::BufferImageCopy::default()
-            .buffer_offset(0)
-            .buffer_row_length(0)
-            .buffer_image_height(0)
-            .image_subresource(vk::ImageSubresourceLayers {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                mip_level: layout.mip_level,
-                base_array_layer: 0,
-                layer_count: 1,
-            })
-            .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-            .image_extent(vk::Extent3D {
+        let region = sys::vk_plain!(sys::VkBufferImageCopy {
+            bufferOffset: 0,
+            bufferRowLength: 0,
+            bufferImageHeight: 0,
+            imageSubresource: sys::VkImageSubresourceLayers {
+                aspectMask: sys::ImageAspect::COLOR.bits(),
+                mipLevel: layout.mip_level,
+                baseArrayLayer: 0,
+                layerCount: 1
+            },
+            imageOffset: sys::VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: sys::vk_plain!(sys::VkExtent3D {
                 width: layout.width,
                 height: layout.height,
-                depth: 1,
-            });
+                depth: 1
+            })
+        });
         logical_device.device.cmd_copy_image_to_buffer(
             cmd,
             image,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             staging_buffer,
             std::slice::from_ref(&region),
         );
 
-        let restore_barrier = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-            .src_access_mask(vk::AccessFlags2::TRANSFER_READ)
-            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .dst_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ)
-            .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-            .new_layout(old_layout)
-            .image(image)
-            .subresource_range(TextureState::full_range());
-        let restore_dep = vk::DependencyInfo::default()
-            .image_memory_barriers(std::slice::from_ref(&restore_barrier));
+        let restore_barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+            srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+            srcAccessMask: sys::AccessFlags2::TRANSFER_READ.bits(),
+            dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
+            dstAccessMask: (sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ)
+                .bits(),
+            oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            newLayout: old_layout,
+            image: image.raw(),
+            subresourceRange: TextureState::full_range()
+        });
+        let restore_dep = sys::vk_struct!(sys::VkDependencyInfo {
+            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&restore_barrier)),
+            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&restore_barrier))
+        });
         logical_device
             .device
             .cmd_pipeline_barrier2(cmd, &restore_dep);
@@ -677,7 +709,7 @@ pub(super) fn destroy(
                 .reclaim_texture_slots(texture_handle);
             unsafe {
                 texture.views.destroy_all(&logical_device.device);
-                logical_device.device.destroy_image(texture.image, None);
+                logical_device.device.destroy_image(texture.image);
             }
             return;
         }
@@ -722,14 +754,15 @@ pub(super) fn destroy(
 /// Transition an image between layouts using a one-shot command buffer.
 pub(super) fn transition_image_layout(
     logical_device: &types::LogicalDevice,
-    image: vk::Image,
-    old_layout: vk::ImageLayout,
-    new_layout: vk::ImageLayout,
+    image: sys::Image,
+    old_layout: sys::VkImageLayout,
+    new_layout: sys::VkImageLayout,
 ) -> Result<()> {
     let cmd = logical_device.acquire_device_cmd_buffer()?;
 
-    let begin_info =
-        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+    });
 
     unsafe {
         logical_device
@@ -738,51 +771,54 @@ pub(super) fn transition_image_layout(
             .context("Failed to begin command buffer")?;
 
         let (src_stage, src_access) = match old_layout {
-            vk::ImageLayout::UNDEFINED => (
-                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                vk::AccessFlags2::empty(),
+            sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED => (
+                sys::PipelineStageFlags2::TOP_OF_PIPE,
+                sys::AccessFlags2::empty(),
             ),
-            vk::ImageLayout::GENERAL => (
-                vk::PipelineStageFlags2::COMPUTE_SHADER,
-                vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
+            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
+                sys::PipelineStageFlags2::COMPUTE_SHADER,
+                sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
             ),
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
-                vk::PipelineStageFlags2::TRANSFER,
-                vk::AccessFlags2::TRANSFER_READ,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (
+                sys::PipelineStageFlags2::TRANSFER,
+                sys::AccessFlags2::TRANSFER_READ,
             ),
             _ => (
-                vk::PipelineStageFlags2::ALL_COMMANDS,
-                vk::AccessFlags2::MEMORY_WRITE | vk::AccessFlags2::MEMORY_READ,
+                sys::PipelineStageFlags2::ALL_COMMANDS,
+                sys::AccessFlags2::MEMORY_WRITE | sys::AccessFlags2::MEMORY_READ,
             ),
         };
 
         let (dst_stage, dst_access) = match new_layout {
-            vk::ImageLayout::GENERAL => (
-                vk::PipelineStageFlags2::COMPUTE_SHADER,
-                vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
+            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
+                sys::PipelineStageFlags2::COMPUTE_SHADER,
+                sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
             ),
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
-                vk::PipelineStageFlags2::TRANSFER,
-                vk::AccessFlags2::TRANSFER_READ,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (
+                sys::PipelineStageFlags2::TRANSFER,
+                sys::AccessFlags2::TRANSFER_READ,
             ),
             _ => (
-                vk::PipelineStageFlags2::ALL_COMMANDS,
-                vk::AccessFlags2::MEMORY_WRITE | vk::AccessFlags2::MEMORY_READ,
+                sys::PipelineStageFlags2::ALL_COMMANDS,
+                sys::AccessFlags2::MEMORY_WRITE | sys::AccessFlags2::MEMORY_READ,
             ),
         };
 
-        let barrier = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(src_stage)
-            .src_access_mask(src_access)
-            .dst_stage_mask(dst_stage)
-            .dst_access_mask(dst_access)
-            .old_layout(old_layout)
-            .new_layout(new_layout)
-            .image(image)
-            .subresource_range(TextureState::full_range());
+        let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+            srcStageMask: src_stage.bits(),
+            srcAccessMask: src_access.bits(),
+            dstStageMask: dst_stage.bits(),
+            dstAccessMask: dst_access.bits(),
+            oldLayout: old_layout,
+            newLayout: new_layout,
+            image: image.raw(),
+            subresourceRange: TextureState::full_range()
+        });
 
-        let dep_info =
-            vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+        let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+        });
         logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
         logical_device
@@ -791,8 +827,11 @@ pub(super) fn transition_image_layout(
             .context("Failed to end command buffer")?;
 
         let cmd_buffers_arr = [cmd];
-        let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_buffers_arr);
-        let sub = logical_device.synchronized_queue_submit(&[submit_info], vk::Fence::null());
+        let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
+            commandBufferCount: sys::slice_len(&cmd_buffers_arr),
+            pCommandBuffers: sys::slice_ptr(&cmd_buffers_arr).cast()
+        });
+        let sub = logical_device.synchronized_queue_submit(&[submit_info], sys::Fence::NULL);
         sub.context("Failed to submit layout transition")?;
         let wait = logical_device.synchronized_queue_wait_idle();
         wait.context("Failed to wait for layout transition")?;
@@ -822,7 +861,7 @@ pub(super) struct ComputeTextureScratch {
 /// After the GPU copy, the entry should be returned to the pool via
 /// [`TextureStagingPool::release`](super::staging::TextureStagingPool::release).
 pub(super) fn allocate_compute_texture_staging(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     pool: &mut super::staging::TextureStagingPool,
@@ -916,23 +955,25 @@ pub(super) fn copy_buffer_to_texture_flat_bytes(
 }
 
 /// Pipeline stage and access that last touched an image in `old_layout`.
-fn upload_source_sync(old_layout: vk::ImageLayout) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+fn upload_source_sync(
+    old_layout: sys::VkImageLayout,
+) -> (sys::PipelineStageFlags2, sys::AccessFlags2) {
     match old_layout {
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-            vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_READ,
+        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
+            sys::PipelineStageFlags2::COMPUTE_SHADER,
+            sys::AccessFlags2::SHADER_READ,
         ),
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
-            vk::PipelineStageFlags2::TRANSFER,
-            vk::AccessFlags2::TRANSFER_WRITE,
+        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (
+            sys::PipelineStageFlags2::TRANSFER,
+            sys::AccessFlags2::TRANSFER_WRITE,
         ),
-        vk::ImageLayout::GENERAL => (
-            vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ,
+        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
+            sys::PipelineStageFlags2::COMPUTE_SHADER,
+            sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
         ),
         _ => (
-            vk::PipelineStageFlags2::TOP_OF_PIPE,
-            vk::AccessFlags2::empty(),
+            sys::PipelineStageFlags2::TOP_OF_PIPE,
+            sys::AccessFlags2::empty(),
         ),
     }
 }
@@ -941,7 +982,7 @@ fn upload_source_sync(old_layout: vk::ImageLayout) -> (vk::PipelineStageFlags2, 
 pub(super) fn record_compute_texture_upload(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     scratch: &ComputeTextureScratch,
 ) -> Result<()> {
     let region = &scratch.region;
@@ -975,63 +1016,70 @@ pub(super) fn record_compute_texture_upload(
 
     let (src_stage, src_access) = upload_source_sync(old_layout);
 
-    let barrier_to_dst = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(src_stage)
-        .src_access_mask(src_access)
-        .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .old_layout(old_layout)
-        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-        .image(image)
-        .subresource_range(TextureState::full_range());
+    let barrier_to_dst = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+        srcStageMask: src_stage.bits(),
+        srcAccessMask: src_access.bits(),
+        dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+        dstAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
+        oldLayout: old_layout,
+        newLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        image: image.raw(),
+        subresourceRange: TextureState::full_range()
+    });
 
-    let dep_info =
-        vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier_to_dst));
+    let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+        imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier_to_dst)),
+        pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier_to_dst))
+    });
     unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info) };
 
-    let region = vk::BufferImageCopy::default()
-        .buffer_offset(0)
-        .buffer_row_length(0)
-        .buffer_image_height(0)
-        .image_subresource(vk::ImageSubresourceLayers {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            mip_level: region.mip_level,
-            base_array_layer: 0,
-            layer_count: 1,
-        })
-        .image_offset(vk::Offset3D {
+    let region = sys::vk_plain!(sys::VkBufferImageCopy {
+        bufferOffset: 0,
+        bufferRowLength: 0,
+        bufferImageHeight: 0,
+        imageSubresource: sys::VkImageSubresourceLayers {
+            aspectMask: sys::ImageAspect::COLOR.bits(),
+            mipLevel: region.mip_level,
+            baseArrayLayer: 0,
+            layerCount: 1
+        },
+        imageOffset: sys::VkOffset3D {
             x: region.x.cast_signed(),
             y: region.y.cast_signed(),
-            z: 0,
-        })
-        .image_extent(vk::Extent3D {
+            z: 0
+        },
+        imageExtent: sys::vk_plain!(sys::VkExtent3D {
             width: region.width,
             height: region.height,
-            depth: 1,
-        });
+            depth: 1
+        })
+    });
 
     unsafe {
         logical_device.device.cmd_copy_buffer_to_image(
             cmd,
             scratch.entry.buffer,
             image,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             std::slice::from_ref(&region),
         );
     }
 
-    let barrier_to_shader = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-        .dst_access_mask(vk::AccessFlags2::SHADER_READ)
-        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-        .new_layout(settled_layout)
-        .image(image)
-        .subresource_range(TextureState::full_range());
+    let barrier_to_shader = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+        srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+        srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
+        dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
+        dstAccessMask: sys::AccessFlags2::SHADER_READ.bits(),
+        oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        newLayout: settled_layout,
+        image: image.raw(),
+        subresourceRange: TextureState::full_range()
+    });
 
-    let dep_info2 = vk::DependencyInfo::default()
-        .image_memory_barriers(std::slice::from_ref(&barrier_to_shader));
+    let dep_info2 = sys::vk_struct!(sys::VkDependencyInfo {
+        imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier_to_shader)),
+        pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier_to_shader))
+    });
     unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2) };
 
     if let Some(tex) = textures
@@ -1075,7 +1123,7 @@ pub(super) fn bindless_sampled_index(
 /// `vkSetDebugUtilsObjectNameEXT`.  Only called when validation layers are
 /// active; the caller must guard with `state.enable_validation`.
 pub(super) fn set_debug_name(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<super::DeviceHandle, super::types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     handle: TextureHandle,
@@ -1090,13 +1138,16 @@ pub(super) fn set_debug_name(
     let Some(ld) = devices.get(&device_handle) else {
         return;
     };
-    let debug_utils = ash::ext::debug_utils::Device::new(instance, &ld.device);
+    let Ok(debug_utils) = sys::ext::DebugUtils::new(instance, Some(&ld.device)) else {
+        return;
+    };
     let Ok(name_cstr) = std::ffi::CString::new(name) else {
         return;
     };
-    let name_info = vk::DebugUtilsObjectNameInfoEXT::default()
-        .object_handle(image)
-        .object_name(&name_cstr);
+    let name_info = sys::vk_struct!(sys::VkDebugUtilsObjectNameInfoEXT {
+        objectHandle: image.raw(),
+        pObjectName: (&name_cstr).as_ptr()
+    });
     unsafe {
         let _ = debug_utils.set_debug_utils_object_name(&name_info);
     }

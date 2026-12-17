@@ -11,6 +11,7 @@ use super::types::{
     SharedTextureTable, VulkanState,
 };
 use super::{ContextHandle, DeviceHandle, GraphCommand, SubmitSync};
+use crate::backend::vulkan::sys;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use anyhow::{Context as _, Result};
@@ -19,7 +20,7 @@ use std::sync::Arc;
 
 /// Fields from [`VulkanState`] needed by compute/render command recording and queue submit.
 pub struct VulkanSubmitView<'a> {
-    pub instance: &'a ash::Instance,
+    pub instance: &'a sys::Instance,
     pub devices: &'a HashMap<DeviceHandle, SharedLogicalDevice>,
     pub contexts: &'a SharedContextMap,
     pub buffers: &'a SharedBufferTable,
@@ -83,7 +84,7 @@ impl VulkanSubmitScope<'_> {
 
 /// Per-context submit session cloned at context creation.
 pub struct VulkanSubmitSession {
-    instance: ash::Instance,
+    instance: sys::Instance,
     ctx: ContextHandle,
     device_handle: DeviceHandle,
     sc: SharedSubmissionContext,

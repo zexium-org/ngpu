@@ -12,62 +12,65 @@ use super::utils::{
 };
 use super::{DeviceHandle, PipelineHandle, RenderTargetHandle, TextureHandle};
 use crate::backend::RenderCommand;
+use crate::backend::vulkan::sys;
 use crate::checked::f32_from_u32;
 use crate::sync::RwLockExt;
 use crate::types::{ColorPassOps, LoadOp, RenderTargetSpec, StoreOp, TextureFlags, TextureKind};
 use anyhow::{Context, Result};
-use ash::{Instance, vk};
+
 use std::collections::HashMap;
 
 /// 画像生成パラメータ（`label` はエラー文言用）。
 struct AttachmentSpec {
     label: &'static str,
-    format: vk::Format,
-    usage: vk::ImageUsageFlags,
-    aspect: vk::ImageAspectFlags,
-    samples: vk::SampleCountFlags,
+    format: sys::VkFormat,
+    usage: sys::ImageUsage,
+    aspect: sys::ImageAspect,
+    samples: sys::SampleCount,
 }
 
 /// `DEVICE_LOCAL` メモリへ束縛した 2D アタッチメント画像とそのビューを生成する。
 fn create_attachment(
-    instance: &Instance,
+    instance: &sys::Instance,
     ld: &LogicalDevice,
     (width, height): (u32, u32),
     spec: &AttachmentSpec,
-) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView)> {
+) -> Result<(sys::Image, sys::DeviceMemory, sys::ImageView)> {
     let label = spec.label;
     let qf = ld.concurrent_queue_families();
     let image_info = with_image_sharing(
-        vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(spec.format)
-            .extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(spec.samples)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(spec.usage)
-            .initial_layout(vk::ImageLayout::UNDEFINED),
+        sys::vk_struct!(sys::VkImageCreateInfo {
+            imageType: sys::VkImageType::IMAGE_TYPE_2D,
+            format: spec.format,
+            extent: sys::vk_plain!(sys::VkExtent3D {
+                width: width,
+                height: height,
+                depth: 1
+            }),
+            mipLevels: 1,
+            arrayLayers: 1,
+            samples: spec.samples.bits(),
+            tiling: sys::VkImageTiling::IMAGE_TILING_OPTIMAL,
+            usage: spec.usage.bits(),
+            initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
+        }),
         qf.as_ref(),
     );
-    let image = unsafe { ld.device.create_image(&image_info, None) }
+    let image = unsafe { ld.device.create_image(&image_info) }
         .with_context(|| format!("Failed to create {label} image"))?;
     let reqs = unsafe { ld.device.get_image_memory_requirements(image) };
     let memory_type = find_memory_type(
         instance,
         ld.physical_device,
-        reqs.memory_type_bits,
-        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        reqs.memoryTypeBits,
+        sys::MemoryProperty::DEVICE_LOCAL,
     )
     .with_context(|| format!("Failed to find memory type for {label}"))?;
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(reqs.size)
-        .memory_type_index(memory_type);
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: reqs.size,
+        memoryTypeIndex: memory_type
+    });
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
         .with_context(|| format!("Failed to allocate {label} memory"))?;
     unsafe { ld.device.bind_image_memory(image, memory, 0) }
         .with_context(|| format!("Failed to bind {label} memory"))?;
@@ -109,7 +112,7 @@ fn create_color_textures(
 /// Create one multisampled image per color format; none without MSAA.
 /// On error nothing stays allocated.
 fn create_msaa(
-    instance: &Instance,
+    instance: &sys::Instance,
     ld: &LogicalDevice,
     spec: &RenderTargetSpec<'_>,
 ) -> Result<Vec<MsaaAttachment>> {
@@ -121,8 +124,8 @@ fn create_msaa(
         let attachment = AttachmentSpec {
             label: "multisampled color",
             format: format_to_vk(format),
-            usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
-            aspect: vk::ImageAspectFlags::COLOR,
+            usage: sys::ImageUsage::COLOR_ATTACHMENT,
+            aspect: sys::ImageAspect::COLOR,
             samples: samples_to_vk(spec.samples),
         };
         match create_attachment(instance, ld, (spec.width, spec.height), &attachment) {
@@ -166,7 +169,7 @@ pub(super) fn create_with_depth(
                 &AttachmentSpec {
                     label: "depth buffer",
                     format: depth_format_to_vk(df),
-                    usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+                    usage: sys::ImageUsage::DEPTH_STENCIL_ATTACHMENT,
                     aspect: depth_aspect_mask(df),
                     samples: samples_to_vk(spec.samples),
                 },
@@ -264,13 +267,13 @@ pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     destroy_msaa(logical_device, &rt.msaa);
     unsafe {
         if let Some(depth_view) = rt.depth_view {
-            logical_device.device.destroy_image_view(depth_view, None);
+            logical_device.device.destroy_image_view(depth_view);
         }
         if let Some(depth_image) = rt.depth_image {
-            logical_device.device.destroy_image(depth_image, None);
+            logical_device.device.destroy_image(depth_image);
         }
         if let Some(depth_memory) = rt.depth_memory {
-            logical_device.device.free_memory(depth_memory, None);
+            logical_device.device.free_memory(depth_memory);
         }
     }
 }
@@ -278,14 +281,14 @@ pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
 /// Destroy an image created by [`create_attachment`]. No pending GPU work may reference it.
 fn destroy_image(
     ld: &LogicalDevice,
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-    view: vk::ImageView,
+    image: sys::Image,
+    memory: sys::DeviceMemory,
+    view: sys::ImageView,
 ) {
     unsafe {
-        ld.device.destroy_image_view(view, None);
-        ld.device.destroy_image(image, None);
-        ld.device.free_memory(memory, None);
+        ld.device.destroy_image_view(view);
+        ld.device.destroy_image(image);
+        ld.device.free_memory(memory);
     }
 }
 
@@ -297,25 +300,31 @@ fn destroy_msaa(ld: &LogicalDevice, attachments: &[MsaaAttachment]) {
 
 /// One color attachment resolved to Vulkan objects.
 struct ResolvedColor {
-    image: vk::Image,
-    view: vk::ImageView,
-    old_layout: vk::ImageLayout,
+    image: sys::Image,
+    view: sys::ImageView,
+    old_layout: sys::VkImageLayout,
     ops: ColorPassOps,
     msaa: Option<ResolvedMsaa>,
 }
 
 #[derive(Clone, Copy)]
 struct ResolvedMsaa {
-    image: vk::Image,
-    view: vk::ImageView,
-    old_layout: vk::ImageLayout,
+    image: sys::Image,
+    view: sys::ImageView,
+    old_layout: sys::VkImageLayout,
 }
 
-const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (vk::AttachmentLoadOp, [f32; 4]) {
+const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (sys::VkAttachmentLoadOp, [f32; 4]) {
     match load {
-        LoadOp::Load => (vk::AttachmentLoadOp::LOAD, [0.0; 4]),
-        LoadOp::Clear(c) => (vk::AttachmentLoadOp::CLEAR, [c.r, c.g, c.b, c.a]),
-        LoadOp::Discard => (vk::AttachmentLoadOp::DONT_CARE, [0.0; 4]),
+        LoadOp::Load => (sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_LOAD, [0.0; 4]),
+        LoadOp::Clear(c) => (
+            sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_CLEAR,
+            [c.r, c.g, c.b, c.a],
+        ),
+        LoadOp::Discard => (
+            sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_DONT_CARE,
+            [0.0; 4],
+        ),
     }
 }
 
@@ -323,7 +332,7 @@ const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (vk::AttachmentLoad
 fn color_ops_msaa(
     msaa: &[MsaaAttachment],
     ops: &[ColorPassOps],
-) -> Vec<(vk::Image, vk::ImageView, bool)> {
+) -> Vec<(sys::Image, sys::ImageView, bool)> {
     msaa.iter()
         .zip(0_u32..)
         .map(|(attachment, index)| {
@@ -345,7 +354,7 @@ fn color_ops_msaa(
 fn resolve_colors(
     textures: &SharedTextureTable,
     colors: &[TextureHandle],
-    msaa: &[(vk::Image, vk::ImageView, bool)],
+    msaa: &[(sys::Image, sys::ImageView, bool)],
     ops: &[ColorPassOps],
 ) -> Result<Vec<ResolvedColor>> {
     let textures = textures.read_unpoisoned();
@@ -366,13 +375,13 @@ fn resolve_colors(
                     image,
                     view,
                     old_layout: if initialized && !ops.load.overwrites() {
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+                        sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                     } else {
-                        vk::ImageLayout::UNDEFINED
+                        sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
                     },
                 });
             let old_layout = if msaa.is_none() && ops.load.overwrites() {
-                vk::ImageLayout::UNDEFINED
+                sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
             } else {
                 texture.image_layout()
             };
@@ -390,131 +399,149 @@ fn resolve_colors(
 /// Barriers moving every color (and the depth image) into attachment layouts.
 fn record_pre_pass_barriers(
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     colors: &[ResolvedColor],
-    depth: Option<(vk::Image, crate::types::DepthFormat)>,
+    depth: Option<(sys::Image, crate::types::DepthFormat)>,
 ) {
-    let mut barriers: Vec<vk::ImageMemoryBarrier2> = colors
+    let mut barriers: Vec<sys::VkImageMemoryBarrier2> = colors
         .iter()
         .map(|color| {
-            let (src_stage, src_access) = if color.old_layout == vk::ImageLayout::UNDEFINED {
-                (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
-            } else {
-                (
-                    vk::PipelineStageFlags2::ALL_COMMANDS,
-                    vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-                )
-            };
-            vk::ImageMemoryBarrier2::default()
-                .src_stage_mask(src_stage)
-                .src_access_mask(src_access)
-                .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                .dst_access_mask(
-                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
-                        | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
-                )
-                .old_layout(color.old_layout)
-                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .image(color.image)
-                .subresource_range(TextureState::full_range())
+            let (src_stage, src_access) =
+                if color.old_layout == sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED {
+                    (
+                        sys::PipelineStageFlags2::TOP_OF_PIPE,
+                        sys::AccessFlags2::NONE,
+                    )
+                } else {
+                    (
+                        sys::PipelineStageFlags2::ALL_COMMANDS,
+                        sys::AccessFlags2::MEMORY_READ | sys::AccessFlags2::MEMORY_WRITE,
+                    )
+                };
+            sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+                srcStageMask: src_stage.bits(),
+                srcAccessMask: src_access.bits(),
+                dstStageMask: sys::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT.bits(),
+                dstAccessMask: (sys::AccessFlags2::COLOR_ATTACHMENT_WRITE
+                    | sys::AccessFlags2::COLOR_ATTACHMENT_READ)
+                    .bits(),
+                oldLayout: color.old_layout,
+                newLayout: sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                image: color.image.raw(),
+                subresourceRange: TextureState::full_range()
+            })
         })
         .collect();
     barriers.extend(colors.iter().filter_map(|color| color.msaa).map(|msaa| {
-        vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-            .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-            .dst_access_mask(
-                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
-            )
-            .old_layout(msaa.old_layout)
-            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .image(msaa.image)
-            .subresource_range(TextureState::full_range())
+        sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+            srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+            srcAccessMask: sys::AccessFlags2::MEMORY_WRITE.bits(),
+            dstStageMask: sys::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT.bits(),
+            dstAccessMask: (sys::AccessFlags2::COLOR_ATTACHMENT_WRITE
+                | sys::AccessFlags2::COLOR_ATTACHMENT_READ)
+                .bits(),
+            oldLayout: msaa.old_layout,
+            newLayout: sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            image: msaa.image.raw(),
+            subresourceRange: TextureState::full_range()
+        })
     }));
     if let Some((depth_image, depth_format)) = depth {
-        barriers.push(
-            vk::ImageMemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
-                .src_access_mask(vk::AccessFlags2::NONE)
-                .dst_stage_mask(
-                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                        | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                )
-                .dst_access_mask(
-                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
-                        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                )
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-                .image(depth_image)
-                .subresource_range(vk::ImageSubresourceRange {
-                    aspect_mask: depth_aspect_mask(depth_format),
-                    ..TextureState::full_range()
-                }),
-        );
+        barriers.push(sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+            srcStageMask: sys::PipelineStageFlags2::TOP_OF_PIPE.bits(),
+            srcAccessMask: sys::AccessFlags2::NONE.bits(),
+            dstStageMask: (sys::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                | sys::PipelineStageFlags2::LATE_FRAGMENT_TESTS)
+                .bits(),
+            dstAccessMask: (sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                .bits(),
+            oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
+            newLayout: sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            image: depth_image.raw(),
+            subresourceRange: sys::VkImageSubresourceRange {
+                aspectMask: (depth_aspect_mask(depth_format)).bits(),
+                ..TextureState::full_range()
+            }
+        }));
     }
-    let dep_info = vk::DependencyInfo::default().image_memory_barriers(&barriers);
+    let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+        imageMemoryBarrierCount: sys::slice_len(&barriers),
+        pImageMemoryBarriers: sys::slice_ptr(&barriers)
+    });
     unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
 }
 
 /// 動的レンダリングを開始する。深度は `(view, clear_depth)` 指定時のみ有効。
 fn begin_rendering(
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     (width, height): (u32, u32),
     colors: &[ResolvedColor],
-    depth: Option<(vk::ImageView, f32)>,
+    depth: Option<(sys::ImageView, f32)>,
 ) {
-    let color_attachments: Vec<vk::RenderingAttachmentInfo> = colors
+    let color_attachments: Vec<sys::VkRenderingAttachmentInfo> = colors
         .iter()
         .map(|color| {
             let (load_op, clear) = load_op_to_vk(color.ops.load);
             let store_op = match color.ops.store {
-                StoreOp::Store => vk::AttachmentStoreOp::STORE,
-                StoreOp::Discard => vk::AttachmentStoreOp::DONT_CARE,
+                StoreOp::Store => sys::VkAttachmentStoreOp::ATTACHMENT_STORE_OP_STORE,
+                StoreOp::Discard => sys::VkAttachmentStoreOp::ATTACHMENT_STORE_OP_DONT_CARE,
             };
             let attachment = color.msaa.map_or_else(
-                || vk::RenderingAttachmentInfo::default().image_view(color.view),
+                || {
+                    sys::vk_struct!(sys::VkRenderingAttachmentInfo {
+                        imageView: color.view.raw()
+                    })
+                },
                 |msaa| {
-                    vk::RenderingAttachmentInfo::default()
-                        .image_view(msaa.view)
-                        .resolve_mode(vk::ResolveModeFlags::AVERAGE)
-                        .resolve_image_view(color.view)
-                        .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    sys::vk_struct!(sys::VkRenderingAttachmentInfo {
+                        imageView: msaa.view.raw(),
+                        resolveMode: sys::ResolveMode::AVERAGE.bits(),
+                        resolveImageView: color.view.raw(),
+                        resolveImageLayout:
+                            sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                    })
                 },
             );
+            let mut attachment = attachment;
+            attachment.imageLayout = sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            attachment.loadOp = load_op;
+            attachment.storeOp = store_op;
+            attachment.clearValue = sys::VkClearValue {
+                color: sys::VkClearColorValue { float32: clear },
+            };
             attachment
-                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(load_op)
-                .store_op(store_op)
-                .clear_value(vk::ClearValue {
-                    color: vk::ClearColorValue { float32: clear },
-                })
         })
         .collect();
     let depth_attachment = depth.map(|(view, clear_depth)| {
-        vk::RenderingAttachmentInfo::default()
-            .image_view(view)
-            .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::STORE)
-            .clear_value(vk::ClearValue {
-                depth_stencil: vk::ClearDepthStencilValue {
+        sys::vk_struct!(sys::VkRenderingAttachmentInfo {
+            imageView: view.raw(),
+            imageLayout: sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            loadOp: sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp: sys::VkAttachmentStoreOp::ATTACHMENT_STORE_OP_STORE,
+            clearValue: sys::VkClearValue {
+                depthStencil: sys::vk_plain!(sys::VkClearDepthStencilValue {
                     depth: clear_depth,
-                    stencil: 0,
-                },
-            })
-    });
-    let mut rendering_info = vk::RenderingInfo::default()
-        .render_area(vk::Rect2D {
-            offset: vk::Offset2D { x: 0, y: 0 },
-            extent: vk::Extent2D { width, height },
+                    stencil: 0
+                })
+            }
         })
-        .layer_count(1)
-        .color_attachments(&color_attachments);
+    });
+    let mut rendering_info = sys::vk_struct!(sys::VkRenderingInfo {
+        renderArea: sys::vk_plain!(sys::VkRect2D {
+            offset: sys::vk_plain!(sys::VkOffset2D { x: 0, y: 0 }),
+            extent: sys::vk_plain!(sys::VkExtent2D {
+                width: width,
+                height: height
+            })
+        }),
+        layerCount: 1,
+        colorAttachmentCount: sys::slice_len(&color_attachments),
+        pColorAttachments: sys::slice_ptr(&color_attachments)
+    });
     if let Some(ref depth_att) = depth_attachment {
-        rendering_info = rendering_info.depth_attachment(depth_att);
+        rendering_info.pDepthAttachment = depth_att;
     }
     unsafe { ld.device.cmd_begin_rendering(cmd, &rendering_info) };
 }
@@ -522,22 +549,25 @@ fn begin_rendering(
 /// Y 反転ビューポートと全域シザーを設定する。
 fn set_full_viewport_and_scissor(
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     width: u32,
     height: u32,
 ) {
-    let viewport = vk::Viewport {
+    let viewport = sys::vk_plain!(sys::VkViewport {
         x: 0.0,
         y: f32_from_u32(height),
         width: f32_from_u32(width),
         height: -f32_from_u32(height),
-        min_depth: 0.0,
-        max_depth: 1.0,
-    };
-    let scissor = vk::Rect2D {
-        offset: vk::Offset2D { x: 0, y: 0 },
-        extent: vk::Extent2D { width, height },
-    };
+        minDepth: 0.0,
+        maxDepth: 1.0
+    });
+    let scissor = sys::vk_plain!(sys::VkRect2D {
+        offset: sys::vk_plain!(sys::VkOffset2D { x: 0, y: 0 }),
+        extent: sys::vk_plain!(sys::VkExtent2D {
+            width: width,
+            height: height
+        })
+    });
     unsafe {
         ld.device
             .cmd_set_viewport(cmd, 0, std::slice::from_ref(&viewport));
@@ -549,30 +579,34 @@ fn set_full_viewport_and_scissor(
 /// 描画後に各カラー画像をサンプル可能レイアウトへ遷移させる。
 fn record_colors_to_sampled(
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     colors: &[ResolvedColor],
-    layout: vk::ImageLayout,
+    layout: sys::VkImageLayout,
 ) {
-    let barriers: Vec<vk::ImageMemoryBarrier2> = colors
+    let barriers: Vec<sys::VkImageMemoryBarrier2> = colors
         .iter()
         .map(|color| {
-            vk::ImageMemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-                .dst_stage_mask(
-                    vk::PipelineStageFlags2::VERTEX_SHADER
-                        | vk::PipelineStageFlags2::FRAGMENT_SHADER
-                        | vk::PipelineStageFlags2::COMPUTE_SHADER
-                        | vk::PipelineStageFlags2::TRANSFER,
-                )
-                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::TRANSFER_READ)
-                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .new_layout(layout)
-                .image(color.image)
-                .subresource_range(TextureState::full_range())
+            sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+                srcStageMask: sys::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT.bits(),
+                srcAccessMask: sys::AccessFlags2::COLOR_ATTACHMENT_WRITE.bits(),
+                dstStageMask: (sys::PipelineStageFlags2::VERTEX_SHADER
+                    | sys::PipelineStageFlags2::FRAGMENT_SHADER
+                    | sys::PipelineStageFlags2::COMPUTE_SHADER
+                    | sys::PipelineStageFlags2::TRANSFER)
+                    .bits(),
+                dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::TRANSFER_READ)
+                    .bits(),
+                oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                newLayout: layout,
+                image: color.image.raw(),
+                subresourceRange: TextureState::full_range()
+            })
         })
         .collect();
-    let dep_info = vk::DependencyInfo::default().image_memory_barriers(&barriers);
+    let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+        imageMemoryBarrierCount: sys::slice_len(&barriers),
+        pImageMemoryBarriers: sys::slice_ptr(&barriers)
+    });
     unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
 }
 
@@ -591,12 +625,12 @@ pub(super) fn record_render_pass_to_buffer<F>(
     target: RenderTargetHandle,
     color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     record_commands_fn: F,
 ) -> Result<()>
 where
     F: FnOnce(
-        vk::CommandBuffer,
+        sys::CommandBuffer,
         &[RenderCommand],
         &LogicalDevice,
         &mut Option<PipelineHandle>,
@@ -658,7 +692,7 @@ where
         logical_device,
         cmd,
         &colors,
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     );
     let textures = textures.read_unpoisoned();
     for ops in color_ops {
@@ -694,7 +728,7 @@ pub(super) fn render_to<F>(
 ) -> Result<()>
 where
     F: FnOnce(
-        vk::CommandBuffer,
+        sys::CommandBuffer,
         &[RenderCommand],
         &LogicalDevice,
         &mut Option<PipelineHandle>,
@@ -719,8 +753,9 @@ where
         .context("Invalid render target handle")?
         .command_buffer;
 
-    let begin_info =
-        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+    });
     unsafe { logical_device.device.begin_command_buffer(cmd, &begin_info) }
         .context("Failed to begin command buffer")?;
 
@@ -756,9 +791,12 @@ where
     unsafe { logical_device.device.end_command_buffer(cmd) }
         .context("Failed to end command buffer")?;
 
-    let submit_info = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
+    let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
+        commandBufferCount: sys::slice_len(std::slice::from_ref(&cmd)),
+        pCommandBuffers: sys::slice_ptr(std::slice::from_ref(&cmd)).cast()
+    });
     logical_device
-        .synchronized_queue_submit(std::slice::from_ref(&submit_info), vk::Fence::null())
+        .synchronized_queue_submit(std::slice::from_ref(&submit_info), sys::Fence::NULL)
         .context("Failed to submit command buffer")?;
 
     logical_device

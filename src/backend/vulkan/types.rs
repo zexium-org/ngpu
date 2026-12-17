@@ -15,11 +15,12 @@ use super::super::{
     RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle,
     TextureHandle,
 };
+use crate::backend::vulkan::sys;
 use crate::checked::sat_u32;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::{SmallContextMap, TimelineValue};
 use crate::types::{DepthFormat, TextureFormat};
-use ash::vk;
+
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
@@ -225,7 +226,7 @@ impl DescriptorRegistry {
 /// Call this **before** locking the descriptors so `drain_ready_slot_reclamations` has the
 /// retirement data it needs without touching live context state while the descriptors lock is held.
 pub(super) fn snapshot_context_completed_values(
-    device: &ash::Device,
+    device: &sys::Device,
     contexts: &SharedContextMap,
     for_device: super::DeviceHandle,
 ) -> HashMap<super::ContextHandle, u64> {
@@ -773,12 +774,12 @@ mod registry_tests {
 
 /// Information about a physical Vulkan device.
 pub struct PhysicalDeviceInfo {
-    pub handle: vk::PhysicalDevice,
-    pub properties: vk::PhysicalDeviceProperties,
+    pub handle: sys::PhysicalDevice,
+    pub properties: sys::VkPhysicalDeviceProperties,
     pub adapter_id: u32,
     /// From physical-device features at enumeration (immutable for this adapter).
     pub supports_sparse_buffer: bool,
-    /// From [`vk::PhysicalDeviceLimits::timestamp_compute_and_graphics`].
+    /// From `VkPhysicalDeviceLimits::timestampComputeAndGraphics`.
     pub vk_timestamp_compute_and_graphics: bool,
     pub vk_timestamp_period_ns: f32,
     /// Ray-tracing (`VK_KHR_ray_query`, `VK_KHR_ray_tracing_pipeline` + acceleration structures)
@@ -801,7 +802,7 @@ pub struct SubmissionContext {
     /// Synthetic device-owner context for render-partition epoch stamps (no compute queue).
     pub is_device_owner: bool,
     /// Per-context compute queue (or device graphics queue for [`Self::is_device_owner`]).
-    pub queue: vk::Queue,
+    pub queue: sys::Queue,
     /// Queue family of [`Self::queue`] (compute family for normal contexts).
     #[expect(dead_code)]
     pub queue_family: u32,
@@ -809,18 +810,18 @@ pub struct SubmissionContext {
     pub queue_index: Option<usize>,
     /// Serialises `vkQueueSubmit2` on this context's queue.
     pub queue_lock: std::sync::Arc<std::sync::Mutex<()>>,
-    pub timeline_semaphore: vk::Semaphore,
+    pub timeline_semaphore: sys::Semaphore,
     /// Last device-global seq value submitted on this context.
     pub last_submitted_seq: u64,
     pub signal_queue: std::sync::Arc<crate::signal::SignalQueue>,
     pub fence_shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub fence_thread: Option<std::thread::JoinHandle<()>>,
-    pub command_pool: vk::CommandPool,
-    pub free_cmd_buffers: Vec<vk::CommandBuffer>,
+    pub command_pool: sys::CommandPool,
+    pub free_cmd_buffers: Vec<sys::CommandBuffer>,
     /// Command buffers to free once this context's timeline reaches the key.
-    pub timeline_cmd_buffers: std::collections::HashMap<u64, Vec<vk::CommandBuffer>>,
+    pub timeline_cmd_buffers: std::collections::HashMap<u64, Vec<sys::CommandBuffer>>,
     /// Runtime-queue render CBs (from [`LogicalDevice::command_pool`]) keyed by timeline value.
-    pub graphics_timeline_cmd_buffers: std::collections::HashMap<u64, Vec<vk::CommandBuffer>>,
+    pub graphics_timeline_cmd_buffers: std::collections::HashMap<u64, Vec<sys::CommandBuffer>>,
     /// Per-context staging belt for `DEVICE_LOCAL` `WriteBuffer` uploads.
     /// Pools `HOST_VISIBLE` chunks across submits so no staging memory is reused
     /// before its GPU copy finishes (keyed by this context's timeline values).
@@ -865,10 +866,10 @@ pub enum ComputeQueueTopology {
 
 /// A logical Vulkan device with associated resources.
 pub struct LogicalDevice {
-    pub device: ash::Device,
-    pub physical_device: vk::PhysicalDevice,
+    pub device: sys::Device,
+    pub physical_device: sys::PhysicalDevice,
     pub adapter_id: u32,
-    pub queue: vk::Queue,
+    pub queue: sys::Queue,
     pub queue_family: u32,
     /// Queue family used for per-context compute submits (may equal [`Self::queue_family`]).
     pub compute_queue_family: u32,
@@ -876,46 +877,46 @@ pub struct LogicalDevice {
     ///
     /// When [`Self::compute_queue_topology`] is [`ComputeQueueTopology::SharedWithGraphics`],
     /// every entry is the same handle as [`Self::queue`] (logical slots on a one-queue device).
-    pub compute_queues: Vec<vk::Queue>,
+    pub compute_queues: Vec<sys::Queue>,
     pub compute_queue_topology: ComputeQueueTopology,
     pub free_compute_queue_indices: std::sync::Mutex<std::collections::VecDeque<usize>>,
     /// Reusable primary command buffers for device-queue render submits.
     ///
     /// Also serialises allocate/free against [`Self::command_pool`] — see
     /// [`Self::acquire_device_cmd_buffer`].
-    pub free_device_cmd_buffers: std::sync::Mutex<Vec<vk::CommandBuffer>>,
-    /// Queue used for [`vk::Device::queue_bind_sparse`] (often same as graphics).
-    pub sparse_binding_queue: vk::Queue,
+    pub free_device_cmd_buffers: std::sync::Mutex<Vec<sys::CommandBuffer>>,
+    /// Queue used for `vkQueueBindSparse` (often same as graphics).
+    pub sparse_binding_queue: sys::Queue,
     /// Shared device-queue command pool. Externally synchronised via
     /// [`Self::free_device_cmd_buffers`] for allocate / free / recycle.
-    pub command_pool: vk::CommandPool,
+    pub command_pool: sys::CommandPool,
 
     /// `VK_KHR_swapchain` was enabled. Presentation is refused when this is false.
     pub has_swapchain: bool,
 
-    pub map_memory2: ash::khr::map_memory2::Device,
+    pub map_memory2: sys::ext::MapMemory2,
     /// Ray-tracing and mesh-shading features enabled on this device (optional).
     pub rt_mesh: super::device::RtMeshFeatures,
     /// dma-buf 取り込み拡張を有効化済み。
     pub external_texture: bool,
-    pub accel_khr: Option<ash::khr::acceleration_structure::Device>,
-    pub rtp_khr: Option<ash::khr::ray_tracing_pipeline::Device>,
-    pub mesh_ext: Option<ash::ext::mesh_shader::Device>,
+    pub accel_khr: Option<sys::ext::AccelerationStructure>,
+    pub rtp_khr: Option<sys::ext::RayTracingPipeline>,
+    pub mesh_ext: Option<sys::ext::MeshShader>,
     pub rt_shader_group_handle_size: u32,
     pub rt_shader_group_handle_alignment: u32,
     pub rt_shader_group_base_alignment: u32,
 
     /// Global descriptor pool for bindless resources
-    pub bindless_descriptor_pool: Option<vk::DescriptorPool>,
+    pub bindless_descriptor_pool: Option<sys::DescriptorPool>,
     /// Global descriptor set layout for bindless resources
-    pub bindless_descriptor_set_layout: Option<vk::DescriptorSetLayout>,
+    pub bindless_descriptor_set_layout: Option<sys::DescriptorSetLayout>,
     /// Global descriptor set containing all bindless resources
-    pub bindless_descriptor_set: Option<vk::DescriptorSet>,
+    pub bindless_descriptor_set: Option<sys::DescriptorSet>,
     /// Bytes one storage descriptor addresses: `maxStorageBufferRange`, or less when the
     /// runtime narrows it. A larger buffer's own descriptor covers only its first window.
     pub storage_binding_range: std::sync::atomic::AtomicU64,
     /// Pipeline layout for bindless rendering (includes the global set)
-    pub bindless_pipeline_layout: Option<vk::PipelineLayout>,
+    pub bindless_pipeline_layout: Option<sys::PipelineLayout>,
     /// Descriptor registry: `ResourceRegistry` + slot reference-tracking.
     /// `Arc` so Phase 5 can clone it out of `LogicalDevice` before dropping the
     /// global backend lock.
@@ -938,7 +939,7 @@ pub struct LogicalDevice {
     pub timeline_retired: AtomicU64,
 
     /// Optional driver pipeline cache persisted to disk (`~/.cache/ngpu/pipeline_cache_<adapter>.bin`).
-    pub pipeline_cache: vk::PipelineCache,
+    pub pipeline_cache: sys::PipelineCache,
 
     /// Serialises all `vkQueueSubmit2` calls on this device's graphics/present queue.
     ///
@@ -960,7 +961,7 @@ pub struct LogicalDevice {
 }
 
 impl LogicalDevice {
-    /// Graphics + compute family indices for [`vk::SharingMode::CONCURRENT`], or
+    /// Graphics + compute family indices for `VK_SHARING_MODE_CONCURRENT`, or
     /// `None` when both use the same family (EXCLUSIVE is fine).
     ///
     /// Cross-family resources must be CONCURRENT (or use ownership-transfer barriers).
@@ -988,36 +989,28 @@ impl LogicalDevice {
     /// `vkMapMemory2KHR` — core in Vulkan 1.4. Struct-based API that replaces `vkMapMemory`.
     pub unsafe fn map_memory2(
         &self,
-        memory: vk::DeviceMemory,
-        offset: vk::DeviceSize,
-        size: vk::DeviceSize,
-    ) -> ash::prelude::VkResult<*mut core::ffi::c_void> {
-        unsafe {
-            let info = vk::MemoryMapInfoKHR::default()
-                .memory(memory)
-                .offset(offset)
-                .size(size);
-            let mut ptr = core::ptr::null_mut();
-            (self.map_memory2.fp().map_memory2_khr)(
-                self.device.handle(),
-                &raw const info,
-                &raw mut ptr,
-            )
-            .result_with_success(ptr)
-        }
+        memory: sys::DeviceMemory,
+        offset: sys::VkDeviceSize,
+        size: sys::VkDeviceSize,
+    ) -> sys::Result<*mut core::ffi::c_void> {
+        let info = sys::vk_struct!(sys::VkMemoryMapInfo {
+            memory: memory.raw(),
+            offset: offset,
+            size: size
+        });
+        unsafe { self.map_memory2.map_memory2(&info) }
     }
 
     /// `vkUnmapMemory2KHR` — core in Vulkan 1.4. Returns `VkResult` (unlike legacy `vkUnmapMemory`).
-    pub unsafe fn unmap_memory2(&self, memory: vk::DeviceMemory) -> ash::prelude::VkResult<()> {
-        unsafe {
-            let info = vk::MemoryUnmapInfoKHR::default().memory(memory);
-            (self.map_memory2.fp().unmap_memory2_khr)(self.device.handle(), &raw const info)
-                .result()
-        }
+    pub unsafe fn unmap_memory2(&self, memory: sys::DeviceMemory) -> sys::Result<()> {
+        let info = sys::vk_struct!(sys::VkMemoryUnmapInfo {
+            memory: memory.raw()
+        });
+        unsafe { self.map_memory2.unmap_memory2(&info) }
     }
 
     /// `vkDeviceWaitIdle` under all queue submit locks: externally synchronized like queue submits.
-    pub(crate) fn device_wait_idle_locked(&self) -> ash::prelude::VkResult<()> {
+    pub(crate) fn device_wait_idle_locked(&self) -> sys::Result<()> {
         let _graphics_guard = self.queue_lock.lock_unpoisoned();
         let arcs = {
             let mut locks = self.active_context_queue_locks.lock_unpoisoned().clone();
@@ -1036,7 +1029,7 @@ impl LogicalDevice {
     ///
     /// Prefer this over graphics-only `queue_wait_idle` when tearing down surfaces or
     /// other resources that may still be referenced from per-context compute work.
-    pub(crate) fn queues_wait_idle_locked(&self) -> ash::prelude::VkResult<()> {
+    pub(crate) fn queues_wait_idle_locked(&self) -> sys::Result<()> {
         let _graphics_guard = self.queue_lock.lock_unpoisoned();
         let arcs = {
             let mut locks = self.active_context_queue_locks.lock_unpoisoned().clone();
@@ -1058,14 +1051,14 @@ impl LogicalDevice {
     }
 
     /// Drain async submits, then wait on all queues under queue submit locks.
-    pub(crate) fn synchronized_device_wait_idle(&self) -> ash::prelude::VkResult<()> {
+    pub(crate) fn synchronized_device_wait_idle(&self) -> sys::Result<()> {
         let _ = self.submission_worker.flush();
         let _ = self.submission_worker.check_error();
         self.device_wait_idle_locked()
     }
 
     /// Drain async submits, then idle the graphics/present queue under `queue_lock`.
-    pub(crate) fn synchronized_queue_wait_idle(&self) -> ash::prelude::VkResult<()> {
+    pub(crate) fn synchronized_queue_wait_idle(&self) -> sys::Result<()> {
         let _ = self.submission_worker.flush();
         let _ = self.submission_worker.check_error();
         let _guard = self.queue_lock.lock_unpoisoned();
@@ -1075,9 +1068,9 @@ impl LogicalDevice {
     /// `vkQueueSubmit` under worker drain + `queue_lock` (safe vs submission worker).
     pub(crate) fn synchronized_queue_submit(
         &self,
-        submit_infos: &[vk::SubmitInfo],
-        fence: vk::Fence,
-    ) -> ash::prelude::VkResult<()> {
+        submit_infos: &[sys::VkSubmitInfo],
+        fence: sys::Fence,
+    ) -> sys::Result<()> {
         let _ = self.submission_worker.flush();
         let _ = self.submission_worker.check_error();
         let _guard = self.queue_lock.lock_unpoisoned();
@@ -1087,9 +1080,9 @@ impl LogicalDevice {
     /// `vkQueueSubmit2` under worker drain + `queue_lock` (safe vs submission worker).
     pub(crate) fn synchronized_queue_submit2(
         &self,
-        submit_infos: &[vk::SubmitInfo2],
-        fence: vk::Fence,
-    ) -> ash::prelude::VkResult<()> {
+        submit_infos: &[sys::VkSubmitInfo2],
+        fence: sys::Fence,
+    ) -> sys::Result<()> {
         let _ = self.submission_worker.flush();
         let _ = self.submission_worker.check_error();
         let _guard = self.queue_lock.lock_unpoisoned();
@@ -1102,7 +1095,7 @@ impl LogicalDevice {
     /// free-list share one mutex so concurrent one-shot paths (texture/buffer uploads,
     /// layout transitions) cannot race `vkAllocateCommandBuffers` /
     /// `vkFreeCommandBuffers` on the shared device pool (Vulkan external sync).
-    pub(crate) fn acquire_device_cmd_buffer(&self) -> anyhow::Result<vk::CommandBuffer> {
+    pub(crate) fn acquire_device_cmd_buffer(&self) -> anyhow::Result<sys::CommandBuffer> {
         let mut out = self.allocate_device_cmd_buffers(1)?;
         out.pop()
             .ok_or_else(|| anyhow::anyhow!("command buffer allocation returned no buffer"))
@@ -1112,7 +1105,7 @@ impl LogicalDevice {
     pub(crate) fn allocate_device_cmd_buffers(
         &self,
         count: u32,
-    ) -> anyhow::Result<Vec<vk::CommandBuffer>> {
+    ) -> anyhow::Result<Vec<sys::CommandBuffer>> {
         if count == 0 {
             return Ok(Vec::new());
         }
@@ -1127,10 +1120,11 @@ impl LogicalDevice {
         }
         let need = count as usize - out.len();
         if need > 0 {
-            let alloc_info = vk::CommandBufferAllocateInfo::default()
-                .command_pool(self.command_pool)
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(sat_u32(need));
+            let alloc_info = sys::vk_struct!(sys::VkCommandBufferAllocateInfo {
+                commandPool: self.command_pool.raw(),
+                level: sys::VkCommandBufferLevel::COMMAND_BUFFER_LEVEL_PRIMARY,
+                commandBufferCount: sat_u32(need)
+            });
             let cbs = unsafe { self.device.allocate_command_buffers(&alloc_info) }
                 .map_err(|e| anyhow::anyhow!("Failed to allocate device command buffers: {e:?}"))?;
             out.extend(cbs);
@@ -1139,19 +1133,19 @@ impl LogicalDevice {
     }
 
     /// Return a device-pool command buffer for reuse (pool has `RESET_COMMAND_BUFFER`).
-    pub(crate) fn recycle_device_cmd_buffer(&self, cb: vk::CommandBuffer) {
+    pub(crate) fn recycle_device_cmd_buffer(&self, cb: sys::CommandBuffer) {
         self.free_device_cmd_buffers.lock_unpoisoned().push(cb);
     }
 
     /// Return several device-pool command buffers for reuse.
-    pub(crate) fn recycle_device_cmd_buffers(&self, cbs: &[vk::CommandBuffer]) {
+    pub(crate) fn recycle_device_cmd_buffers(&self, cbs: &[sys::CommandBuffer]) {
         self.free_device_cmd_buffers
             .lock_unpoisoned()
             .extend_from_slice(cbs);
     }
 
     /// Free device-pool command buffers under the same lock as allocate/recycle.
-    pub(crate) fn free_device_cmd_buffers_now(&self, cbs: &[vk::CommandBuffer]) {
+    pub(crate) fn free_device_cmd_buffers_now(&self, cbs: &[sys::CommandBuffer]) {
         if cbs.is_empty() {
             return;
         }
@@ -1195,8 +1189,8 @@ impl BufferStateFlags {
 #[derive(Clone)]
 pub struct BufferState {
     pub device_handle: DeviceHandle,
-    pub buffer: vk::Buffer,
-    pub memory: vk::DeviceMemory,
+    pub buffer: sys::Buffer,
+    pub memory: sys::DeviceMemory,
     /// Logical byte size (descriptor range, bounds checks).
     pub size: u64,
     /// Bytes reserved in the `VkBuffer` (`>= size` when oversize allocations are used).
@@ -1208,8 +1202,8 @@ pub struct BufferState {
     /// Structured-buffer / uniform element stride from buffer creation (retained for future validation).
     pub element_stride: Option<u32>,
     /// `HOST_VISIBLE` staging buffer for `DEVICE_LOCAL` storage buffers (CPU upload/readback)
-    pub staging_buffer: Option<vk::Buffer>,
-    pub staging_memory: Option<vk::DeviceMemory>,
+    pub staging_buffer: Option<sys::Buffer>,
+    pub staging_memory: Option<sys::DeviceMemory>,
     /// Set when the buffer was created with [`crate::types::BufferFlags::CPU_READABLE`]:
     /// persistent host mapping of the entire buffer for CPU read/write.
     /// Opaque address of the persistent `map_memory2` region for `CPU_READABLE` storage.
@@ -1218,10 +1212,10 @@ pub struct BufferState {
     pub host_mapped: Option<usize>,
     /// Mirror of create-time flags.
     pub flags: crate::types::BufferFlags,
-    /// Alignment from [`vk::MemoryRequirements::alignment`] when [`BufferStateFlags::SPARSE`]; `0` otherwise.
+    /// Alignment from `VkMemoryRequirements::alignment` when [`BufferStateFlags::SPARSE`]; `0` otherwise.
     pub sparse_block_size: u64,
     /// Per sparse page: physical backing from the page pool (`None` = unbound tile).
-    pub sparse_pages: Vec<Option<(vk::DeviceMemory, vk::DeviceSize)>>,
+    pub sparse_pages: Vec<Option<(sys::DeviceMemory, sys::VkDeviceSize)>>,
     pub texture_copy_footprint: Option<crate::backend::TextureCopyFootprint>,
 }
 
@@ -1236,27 +1230,27 @@ pub struct ShaderState {
     /// Per-shader Slang optimization level
     pub optimization_level: crate::types::OptimizationLevel,
     /// Cached compiled vertex shader module
-    pub vertex_module: Option<vk::ShaderModule>,
+    pub vertex_module: Option<sys::ShaderModule>,
     /// Cached compiled fragment shader module
-    pub fragment_module: Option<vk::ShaderModule>,
+    pub fragment_module: Option<sys::ShaderModule>,
     /// Cached compiled compute shader module
-    pub compute_module: Option<vk::ShaderModule>,
+    pub compute_module: Option<sys::ShaderModule>,
     /// Cached modules for ray-tracing / mesh / amplification stages.
-    pub extra_modules: HashMap<crate::slang::SlangStage, vk::ShaderModule>,
+    pub extra_modules: HashMap<crate::slang::SlangStage, sys::ShaderModule>,
     /// Reflection data for bindless rendering (`ParameterBlock` layouts)
     pub reflection: Option<crate::slang::ShaderReflection>,
     /// Pending struct layout validation on first stage compile; cleared after success.
     pub layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
     pub stage_slot_remaps: HashMap<crate::slang::SlangStage, HashMap<String, u32>>,
-    pub remapped_modules: HashMap<(u32, u64), vk::ShaderModule>,
+    pub remapped_modules: HashMap<(u32, u64), sys::ShaderModule>,
 }
 
 /// Graphics pipeline state.
 #[expect(dead_code)]
 pub struct PipelineState {
     pub device_handle: DeviceHandle,
-    pub pipeline: vk::Pipeline,
-    pub layout: vk::PipelineLayout,
+    pub pipeline: sys::Pipeline,
+    pub layout: sys::PipelineLayout,
     /// Whether this pipeline owns its layout (false when using `bindless_pipeline_layout`)
     pub owns_layout: bool,
     /// `ParameterBlock` layouts from shader reflection (for bindless rendering)
@@ -1275,8 +1269,8 @@ pub struct PipelineState {
 #[expect(dead_code)]
 pub struct ComputePipelineState {
     pub device_handle: DeviceHandle,
-    pub pipeline: vk::Pipeline,
-    pub layout: vk::PipelineLayout,
+    pub pipeline: sys::Pipeline,
+    pub layout: sys::PipelineLayout,
     /// Whether this pipeline owns its layout (false when using `bindless_pipeline_layout`)
     pub owns_layout: bool,
     /// `ParameterBlock` layouts from shader reflection (for bindless rendering)
@@ -1292,14 +1286,14 @@ pub struct ComputePipelineState {
 /// Ray-tracing pipeline plus internally allocated shader-binding table.
 pub struct RayTracingPipelineState {
     pub device_handle: DeviceHandle,
-    pub pipeline: vk::Pipeline,
-    pub layout: vk::PipelineLayout,
-    pub sbt_buffer: vk::Buffer,
-    pub sbt_memory: vk::DeviceMemory,
-    pub raygen: vk::StridedDeviceAddressRegionKHR,
-    pub miss: vk::StridedDeviceAddressRegionKHR,
-    pub hit: vk::StridedDeviceAddressRegionKHR,
-    pub callable: vk::StridedDeviceAddressRegionKHR,
+    pub pipeline: sys::Pipeline,
+    pub layout: sys::PipelineLayout,
+    pub sbt_buffer: sys::Buffer,
+    pub sbt_memory: sys::DeviceMemory,
+    pub raygen: sys::VkStridedDeviceAddressRegionKHR,
+    pub miss: sys::VkStridedDeviceAddressRegionKHR,
+    pub hit: sys::VkStridedDeviceAddressRegionKHR,
+    pub callable: sys::VkStridedDeviceAddressRegionKHR,
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
     pub binding_element_strides: Vec<Option<u32>>,
     pub shader_debug_name: String,
@@ -1307,9 +1301,9 @@ pub struct RayTracingPipelineState {
 
 /// Multisampled color image, resting in `COLOR_ATTACHMENT_OPTIMAL` once initialized.
 pub struct MsaaAttachment {
-    pub image: vk::Image,
-    pub memory: vk::DeviceMemory,
-    pub view: vk::ImageView,
+    pub image: sys::Image,
+    pub memory: sys::DeviceMemory,
+    pub view: sys::ImageView,
     pub initialized: std::sync::atomic::AtomicBool,
 }
 
@@ -1325,11 +1319,11 @@ pub struct RenderTargetState {
     pub msaa: Vec<MsaaAttachment>,
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
-    pub depth_image: Option<vk::Image>,
-    pub depth_memory: Option<vk::DeviceMemory>,
-    pub depth_view: Option<vk::ImageView>,
+    pub depth_image: Option<sys::Image>,
+    pub depth_memory: Option<sys::DeviceMemory>,
+    pub depth_view: Option<sys::ImageView>,
     /// Command buffer for rendering
-    pub command_buffer: vk::CommandBuffer,
+    pub command_buffer: sys::CommandBuffer,
 }
 
 /// Every `VkImageView` a texture owns. Created and destroyed as one unit so that
@@ -1339,8 +1333,8 @@ pub struct RenderTargetState {
 /// only for images created with `STORAGE` usage.
 #[derive(Debug, Clone)]
 pub struct TextureViews {
-    pub sampled: vk::ImageView,
-    pub storage: Vec<vk::ImageView>,
+    pub sampled: sys::ImageView,
+    pub storage: Vec<sys::ImageView>,
 }
 
 impl TextureViews {
@@ -1349,11 +1343,11 @@ impl TextureViews {
     /// # Safety
     /// `device` must be the device that created the views, no pending GPU work may
     /// reference them, and `self` must not be used afterwards.
-    pub unsafe fn destroy_all(&self, device: &ash::Device) {
+    pub unsafe fn destroy_all(&self, device: &sys::Device) {
         unsafe {
-            device.destroy_image_view(self.sampled, None);
+            device.destroy_image_view(self.sampled);
             for &view in &self.storage {
-                device.destroy_image_view(view, None);
+                device.destroy_image_view(view);
             }
         }
     }
@@ -1365,14 +1359,14 @@ pub struct TextureState {
     pub width: u32,
     pub height: u32,
     pub format: TextureFormat,
-    pub image: vk::Image,
-    pub memory: vk::DeviceMemory,
+    pub image: sys::Image,
+    pub memory: sys::DeviceMemory,
     pub views: TextureViews,
     /// Number of mip levels of `image`.
     pub mip_levels: u32,
     /// Staging buffer for texture uploads
-    pub staging_buffer: Option<vk::Buffer>,
-    pub staging_memory: Option<vk::DeviceMemory>,
+    pub staging_buffer: Option<sys::Buffer>,
+    pub staging_memory: Option<sys::DeviceMemory>,
     /// Storage-image (UAV) slots in the global bindless descriptor set, indexed by mip level.
     /// Empty for sampled-only textures.
     pub storage_indices: Vec<u32>,
@@ -1397,13 +1391,13 @@ pub struct TextureState {
 impl TextureState {
     /// Subresource range of every mip level. All layout transitions use this range, because
     /// the image keeps a single layout.
-    pub const fn full_range() -> vk::ImageSubresourceRange {
-        vk::ImageSubresourceRange {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            base_mip_level: 0,
-            level_count: vk::REMAINING_MIP_LEVELS,
-            base_array_layer: 0,
-            layer_count: 1,
+    pub const fn full_range() -> sys::VkImageSubresourceRange {
+        sys::VkImageSubresourceRange {
+            aspectMask: sys::ImageAspect::COLOR.bits(),
+            baseMipLevel: 0,
+            levelCount: sys::VK_REMAINING_MIP_LEVELS,
+            baseArrayLayer: 0,
+            layerCount: 1,
         }
     }
 
@@ -1437,28 +1431,28 @@ impl TextureState {
     /// (`Interpolated`) use `SHADER_READ_ONLY_OPTIMAL`. `DirectInterpolated` is a
     /// storage image whose sampled descriptor is also registered as `GENERAL`, so it
     /// settles to `GENERAL` as well.
-    pub const fn settled_shader_read_layout(&self) -> vk::ImageLayout {
+    pub const fn settled_shader_read_layout(&self) -> sys::VkImageLayout {
         if self.is_storage_image {
-            vk::ImageLayout::GENERAL
+            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
         } else {
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+            sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         }
     }
 
-    pub fn image_layout(&self) -> vk::ImageLayout {
-        vk::ImageLayout::from_raw(self.current_layout.load(Ordering::Relaxed))
+    pub fn image_layout(&self) -> sys::VkImageLayout {
+        sys::VkImageLayout::from_raw(self.current_layout.load(Ordering::Relaxed))
+            .unwrap_or(sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED)
     }
 
-    pub fn set_image_layout(&self, layout: vk::ImageLayout) {
-        self.current_layout
-            .store(layout.as_raw(), Ordering::Relaxed);
+    pub fn set_image_layout(&self, layout: sys::VkImageLayout) {
+        self.current_layout.store(layout as i32, Ordering::Relaxed);
     }
 }
 
 /// GPU sampler state.
 pub struct SamplerState {
     pub device_handle: DeviceHandle,
-    pub sampler: vk::Sampler,
+    pub sampler: sys::Sampler,
     /// Index in the global bindless descriptor set (if bindless enabled)
     pub bindless_index: Option<u32>,
 }
@@ -1466,14 +1460,14 @@ pub struct SamplerState {
 /// GPU acceleration structure (BLAS or TLAS).
 pub struct AccelState {
     pub device_handle: DeviceHandle,
-    pub kind: vk::AccelerationStructureTypeKHR,
-    pub buffer: vk::Buffer,
-    pub memory: vk::DeviceMemory,
-    pub as_handle: vk::AccelerationStructureKHR,
+    pub kind: sys::VkAccelerationStructureTypeKHR,
+    pub buffer: sys::Buffer,
+    pub memory: sys::DeviceMemory,
+    pub as_handle: sys::AccelerationStructureHandle,
     pub device_address: u64,
     pub bindless_index: Option<u32>,
-    pub scratch: vk::Buffer,
-    pub scratch_memory: vk::DeviceMemory,
+    pub scratch: sys::Buffer,
+    pub scratch_memory: sys::DeviceMemory,
     pub max_primitives: u32,
 }
 
@@ -1482,18 +1476,18 @@ pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
 
 /// Per-frame synchronization resources for proper swapchain pipelining.
 pub struct FrameSync {
-    pub command_buffer: vk::CommandBuffer,
+    pub command_buffer: sys::CommandBuffer,
     /// Recorded fresh each present with `ONE_TIME_SUBMIT` to copy the per-slot
     /// scratch texture into the acquired swapchain image (scratch→swapchain
     /// blit path). This is WSI work, separate from runtime-owned compute
     /// submissions.
-    pub copy_command_buffer: vk::CommandBuffer,
-    pub image_available_semaphore: vk::Semaphore,
+    pub copy_command_buffer: sys::CommandBuffer,
+    pub image_available_semaphore: sys::Semaphore,
     /// Signaled by Submit 1 (render work) and consumed by Submit 2 (present
     /// barrier) in the *graphics* (render-pass) present path only.
-    pub work_done_semaphore: vk::Semaphore,
-    pub render_finished_semaphore: vk::Semaphore,
-    pub in_flight_fence: vk::Fence,
+    pub work_done_semaphore: sys::Semaphore,
+    pub render_finished_semaphore: sys::Semaphore,
+    pub in_flight_fence: sys::Fence,
     /// True when `in_flight_fence` has been submitted to the queue and not yet waited on.
     /// Only the render (graphics) path submits this fence; the compute path does not.
     /// `acquire()` must check this before calling `wait_for_fences` to avoid hanging
@@ -1521,8 +1515,8 @@ pub struct FrameSync {
 /// time it is copied into the acquired swapchain image, decoupling the frame's
 /// render phase from WSI image availability entirely.
 pub struct ScratchTextureSlot {
-    pub image: vk::Image,
-    pub memory: vk::DeviceMemory,
+    pub image: sys::Image,
+    pub memory: sys::DeviceMemory,
     /// Bindless storage-image handle.  Equal to the index in `TextureState`
     /// so compute shaders can write to this slot without knowing about WSI.
     pub texture_handle: super::TextureHandle,
@@ -1531,46 +1525,46 @@ pub struct ScratchTextureSlot {
 /// Surface (swapchain) state for window presentation.
 pub struct SurfaceState {
     pub device_handle: DeviceHandle,
-    pub surface: vk::SurfaceKHR,
-    pub swapchain: vk::SwapchainKHR,
-    pub swapchain_images: Vec<vk::Image>,
-    pub swapchain_image_views: Vec<vk::ImageView>,
+    pub surface: sys::Surface,
+    pub swapchain: sys::Swapchain,
+    pub swapchain_images: Vec<sys::Image>,
+    pub swapchain_image_views: Vec<sys::ImageView>,
     /// One pre-recorded command buffer per swapchain image. Each records a
     /// single `UNDEFINED → GENERAL` barrier for that image. Always using
     /// `UNDEFINED` as `old_layout` lets the driver discard prior contents and
     /// avoids per-frame re-recording. Rebuilt on swapchain recreation.
-    pub swapchain_prep_command_buffers: Vec<vk::CommandBuffer>,
+    pub swapchain_prep_command_buffers: Vec<sys::CommandBuffer>,
     /// Pre-recorded `GENERAL → PRESENT_SRC_KHR` barrier, one per swapchain image.
     /// Used as the second submit in the compute path so the fence can fire
     /// before the present barrier executes.
-    pub swapchain_compute_present_command_buffers: Vec<vk::CommandBuffer>,
+    pub swapchain_compute_present_command_buffers: Vec<sys::CommandBuffer>,
     /// Pre-recorded `COLOR_ATTACHMENT_OPTIMAL → PRESENT_SRC_KHR` barrier, one per
     /// swapchain image.  Used as the second submit in the graphics (render) path.
-    pub swapchain_render_present_command_buffers: Vec<vk::CommandBuffer>,
+    pub swapchain_render_present_command_buffers: Vec<sys::CommandBuffer>,
     /// Persistent bindless texture handles, one per swapchain image, registered
     /// at swapchain creation. Avoids per-frame `vkCreateImageView` /
     /// `vkUpdateDescriptorSets` / `vkDestroyImageView`. Rebuilt on resize.
     pub swapchain_texture_handles: Vec<super::TextureHandle>,
     pub width: u32,
     pub height: u32,
-    pub format: vk::Format,
+    pub format: sys::VkFormat,
     /// Color space paired with `format`; reused when the swapchain is recreated.
-    pub color_space: vk::ColorSpaceKHR,
+    pub color_space: sys::VkColorSpaceKHR,
     /// Composite alpha chosen at creation; reused when the swapchain is recreated.
-    pub composite_alpha: vk::CompositeAlphaFlagsKHR,
+    pub composite_alpha: sys::CompositeAlpha,
     /// Set when the last acquire reported `SUBOPTIMAL_KHR`; cleared by `surface_take_suboptimal`.
     pub suboptimal: bool,
     /// Desired present mode. When changed by `set_present_mode`, `present_mode_dirty`
     /// is set so `resize()` knows to recreate the swapchain even if dimensions match.
-    pub present_mode: vk::PresentModeKHR,
+    pub present_mode: sys::VkPresentModeKHR,
     /// True when `present_mode` was updated but the swapchain has not yet been
     /// recreated with the new mode.
     pub present_mode_dirty: bool,
     /// Depth buffer (when `depth_format` is Some)
     pub depth_format: Option<DepthFormat>,
-    pub depth_image: Option<vk::Image>,
-    pub depth_memory: Option<vk::DeviceMemory>,
-    pub depth_view: Option<vk::ImageView>,
+    pub depth_image: Option<sys::Image>,
+    pub depth_memory: Option<sys::DeviceMemory>,
+    pub depth_view: Option<sys::ImageView>,
     /// Current frame index (`0..MAX_FRAMES_IN_FLIGHT`)
     pub current_frame: usize,
     /// Currently acquired swapchain image index
@@ -1609,10 +1603,10 @@ pub struct PendingBuffer {
 
 /// GPU buffer objects released after the descriptor registry lock is dropped.
 pub struct PendingBufferGpuRelease {
-    pub buffer: vk::Buffer,
-    pub memory: vk::DeviceMemory,
-    pub staging_buffer: Option<vk::Buffer>,
-    pub staging_memory: Option<vk::DeviceMemory>,
+    pub buffer: sys::Buffer,
+    pub memory: sys::DeviceMemory,
+    pub staging_buffer: Option<sys::Buffer>,
+    pub staging_memory: Option<sys::DeviceMemory>,
     pub sparse_teardown: Option<SparseBufferTeardown>,
 }
 
@@ -1621,7 +1615,7 @@ pub struct PendingBufferGpuRelease {
 pub struct SparseBufferTeardown {
     pub allocation_size: u64,
     pub block_size: u64,
-    pub binds: Vec<(u64, vk::DeviceMemory, vk::DeviceSize)>,
+    pub binds: Vec<(u64, sys::DeviceMemory, sys::VkDeviceSize)>,
 }
 
 /// 取り込んだ外部画像と、その画像へ束縛した importer 側メモリ参照。
@@ -1630,10 +1624,10 @@ pub struct SparseBufferTeardown {
 /// 落ちた時点（遅延削除キューの GPU 完了後）で画像を破棄し、メモリを解放する。
 /// 解放されるのは取り込み側の参照だけで、エクスポータ側のバッファは影響を受けない。
 pub struct ExternalImageOwner {
-    device: ash::Device,
-    image: vk::Image,
-    memories: Vec<vk::DeviceMemory>,
-    aspects: vk::ImageAspectFlags,
+    device: sys::Device,
+    image: sys::Image,
+    memories: Vec<sys::DeviceMemory>,
+    aspects: sys::ImageAspect,
 }
 
 impl ExternalImageOwner {
@@ -1642,9 +1636,9 @@ impl ExternalImageOwner {
     /// # Safety
     /// `image` は `device` で生成され、他所で破棄されないこと。
     pub const unsafe fn new(
-        device: ash::Device,
-        image: vk::Image,
-        aspects: vk::ImageAspectFlags,
+        device: sys::Device,
+        image: sys::Image,
+        aspects: sys::ImageAspect,
     ) -> Self {
         Self {
             device,
@@ -1655,20 +1649,20 @@ impl ExternalImageOwner {
     }
 
     /// `memory` の所有権を引き取る（`device` で確保済みであること）。
-    pub fn push_memory(&mut self, memory: vk::DeviceMemory) {
+    pub fn push_memory(&mut self, memory: sys::DeviceMemory) {
         self.memories.push(memory);
     }
 
-    pub const fn image(&self) -> vk::Image {
+    pub const fn image(&self) -> sys::Image {
         self.image
     }
 
-    pub fn memories(&self) -> &[vk::DeviceMemory] {
+    pub fn memories(&self) -> &[sys::DeviceMemory] {
         &self.memories
     }
 
     /// 全プレーンの aspect。所有権バリアの対象範囲。
-    pub const fn aspects(&self) -> vk::ImageAspectFlags {
+    pub const fn aspects(&self) -> sys::ImageAspect {
         self.aspects
     }
 }
@@ -1676,9 +1670,9 @@ impl ExternalImageOwner {
 impl Drop for ExternalImageOwner {
     fn drop(&mut self) {
         unsafe {
-            self.device.destroy_image(self.image, None);
+            self.device.destroy_image(self.image);
             for &memory in &self.memories {
-                self.device.free_memory(memory, None);
+                self.device.free_memory(memory);
             }
         }
     }
@@ -1697,10 +1691,10 @@ pub enum PendingDeletion {
     },
     Buffer {
         buffer_handle: BufferHandle,
-        buffer: vk::Buffer,
-        memory: vk::DeviceMemory,
-        staging_buffer: Option<vk::Buffer>,
-        staging_memory: Option<vk::DeviceMemory>,
+        buffer: sys::Buffer,
+        memory: sys::DeviceMemory,
+        staging_buffer: Option<sys::Buffer>,
+        staging_memory: Option<sys::DeviceMemory>,
         /// When set, unbind sparse tiles and recycle before destroying `buffer`.
         sparse_teardown: Option<SparseBufferTeardown>,
     },
@@ -1712,38 +1706,38 @@ pub enum PendingDeletion {
     /// Previous Vk allocation after [`super::buffer::resize`]; the logical
     /// [`BufferHandle`] stays registered — destroy GPU objects only.
     ReplacedBufferGpu {
-        buffer: vk::Buffer,
-        memory: vk::DeviceMemory,
-        staging_buffer: Option<vk::Buffer>,
-        staging_memory: Option<vk::DeviceMemory>,
+        buffer: sys::Buffer,
+        memory: sys::DeviceMemory,
+        staging_buffer: Option<sys::Buffer>,
+        staging_memory: Option<sys::DeviceMemory>,
     },
     /// Previous sparse buffer after resize / migration: unbind pages, recycle pool memory, destroy.
     ReplacedSparseBufferGpu {
-        buffer: vk::Buffer,
+        buffer: sys::Buffer,
         allocation_size: u64,
         block_size: u64,
-        binds: Vec<(u64, vk::DeviceMemory, vk::DeviceSize)>,
-        staging_buffer: Option<vk::Buffer>,
-        staging_memory: Option<vk::DeviceMemory>,
+        binds: Vec<(u64, sys::DeviceMemory, sys::VkDeviceSize)>,
+        staging_buffer: Option<sys::Buffer>,
+        staging_memory: Option<sys::DeviceMemory>,
     },
     Texture {
         texture_handle: TextureHandle,
-        image: vk::Image,
+        image: sys::Image,
         views: TextureViews,
-        memory: vk::DeviceMemory,
-        staging_buffer: Option<vk::Buffer>,
-        staging_memory: Option<vk::DeviceMemory>,
+        memory: sys::DeviceMemory,
+        staging_buffer: Option<sys::Buffer>,
+        staging_memory: Option<sys::DeviceMemory>,
     },
     Sampler {
-        sampler: vk::Sampler,
+        sampler: sys::Sampler,
     },
     Accel {
         accel_handle: AccelerationStructureHandle,
-        as_handle: vk::AccelerationStructureKHR,
-        buffer: vk::Buffer,
-        memory: vk::DeviceMemory,
-        scratch: vk::Buffer,
-        scratch_memory: vk::DeviceMemory,
+        as_handle: sys::AccelerationStructureHandle,
+        buffer: sys::Buffer,
+        memory: sys::DeviceMemory,
+        scratch: sys::Buffer,
+        scratch_memory: sys::DeviceMemory,
     },
 }
 
@@ -1869,16 +1863,16 @@ pub fn destroy_pending_deletion(
 /// Each present handle was created on `device`, is unused by pending GPU work,
 /// and is not destroyed elsewhere.
 unsafe fn destroy_staging(
-    device: &ash::Device,
-    staging_buffer: Option<vk::Buffer>,
-    staging_memory: Option<vk::DeviceMemory>,
+    device: &sys::Device,
+    staging_buffer: Option<sys::Buffer>,
+    staging_memory: Option<sys::DeviceMemory>,
 ) {
     unsafe {
         if let Some(buf) = staging_buffer {
-            device.destroy_buffer(buf, None);
+            device.destroy_buffer(buf);
         }
         if let Some(mem) = staging_memory {
-            device.free_memory(mem, None);
+            device.free_memory(mem);
         }
     }
 }
@@ -1896,8 +1890,8 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 staging_buffer,
                 staging_memory,
             } => {
-                device.destroy_buffer(buffer, None);
-                device.free_memory(memory, None);
+                device.destroy_buffer(buffer);
+                device.free_memory(memory);
                 destroy_staging(device, staging_buffer, staging_memory);
             }
             PendingDeletion::ReplacedSparseBufferGpu {
@@ -1911,14 +1905,13 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 if !binds.is_empty() {
                     let mut sparse_binds = Vec::with_capacity(binds.len());
                     for (res_off, _mem, _mem_off) in &binds {
-                        sparse_binds.push(
-                            vk::SparseMemoryBind::default()
-                                .resource_offset(*res_off)
-                                .size(block_size)
-                                .memory(vk::DeviceMemory::default())
-                                .memory_offset(0)
-                                .flags(vk::SparseMemoryBindFlags::empty()),
-                        );
+                        sparse_binds.push(sys::vk_plain!(sys::VkSparseMemoryBind {
+                            resourceOffset: *res_off,
+                            size: block_size,
+                            memory: (sys::DeviceMemory::default()).raw(),
+                            memoryOffset: 0,
+                            flags: (sys::SparseMemoryBind::empty()).bits()
+                        }));
                     }
                     if let Err(e) = super::sparse::queue_bind_sparse_sync(
                         device,
@@ -1930,7 +1923,7 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                         tracing::warn!(?e, "sparse unbind on replaced buffer failed");
                     }
                 }
-                device.destroy_buffer(buffer, None);
+                device.destroy_buffer(buffer);
                 destroy_staging(device, staging_buffer, staging_memory);
             }
             PendingDeletion::ExternalTexture { views, owner, .. } => {
@@ -1946,12 +1939,12 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 staging_memory,
             } => {
                 views.destroy_all(device);
-                device.destroy_image(image, None);
-                device.free_memory(memory, None);
+                device.destroy_image(image);
+                device.free_memory(memory);
                 destroy_staging(device, staging_buffer, staging_memory);
             }
             PendingDeletion::Sampler { sampler } => {
-                device.destroy_sampler(sampler, None);
+                device.destroy_sampler(sampler);
             }
             PendingDeletion::Accel {
                 accel_handle: _,
@@ -1962,12 +1955,12 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 scratch_memory,
             } => {
                 if let Some(khr) = ld.accel_khr.as_ref() {
-                    khr.destroy_acceleration_structure(as_handle, None);
+                    khr.destroy_acceleration_structure(as_handle);
                 }
-                device.destroy_buffer(buffer, None);
-                device.free_memory(memory, None);
-                device.destroy_buffer(scratch, None);
-                device.free_memory(scratch_memory, None);
+                device.destroy_buffer(buffer);
+                device.free_memory(memory);
+                device.destroy_buffer(scratch);
+                device.free_memory(scratch_memory);
             }
         }
     }
@@ -1989,14 +1982,13 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
             if !td.binds.is_empty() {
                 let mut sparse_binds = Vec::with_capacity(td.binds.len());
                 for (res_off, _mem, _mem_off) in &td.binds {
-                    sparse_binds.push(
-                        vk::SparseMemoryBind::default()
-                            .resource_offset(*res_off)
-                            .size(td.block_size)
-                            .memory(vk::DeviceMemory::default())
-                            .memory_offset(0)
-                            .flags(vk::SparseMemoryBindFlags::empty()),
-                    );
+                    sparse_binds.push(sys::vk_plain!(sys::VkSparseMemoryBind {
+                        resourceOffset: *res_off,
+                        size: td.block_size,
+                        memory: (sys::DeviceMemory::default()).raw(),
+                        memoryOffset: 0,
+                        flags: (sys::SparseMemoryBind::empty()).bits()
+                    }));
                 }
                 if let Err(e) = super::sparse::queue_bind_sparse_sync(
                     device,
@@ -2008,16 +2000,16 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
                     tracing::warn!(?e, "sparse unbind on buffer destroy failed");
                 }
             }
-            device.destroy_buffer(buffer, None);
+            device.destroy_buffer(buffer);
         } else {
-            device.destroy_buffer(buffer, None);
-            device.free_memory(memory, None);
+            device.destroy_buffer(buffer);
+            device.free_memory(memory);
         }
         if let Some(buf) = staging_buffer {
-            device.destroy_buffer(buf, None);
+            device.destroy_buffer(buf);
         }
         if let Some(mem) = staging_memory {
-            device.free_memory(mem, None);
+            device.free_memory(mem);
         }
     }
 }
@@ -2093,7 +2085,7 @@ pub type SharedLogicalDevice = Arc<LogicalDevice>;
 pub type SharedSubmissionContext = Arc<Mutex<SubmissionContext>>;
 
 /// Per-submit fence and optional command-buffer kept alive until completion.
-pub(super) type ComputeFencePoolEntry = (DeviceHandle, vk::Fence, Option<vk::CommandBuffer>);
+pub(super) type ComputeFencePoolEntry = (DeviceHandle, sys::Fence, Option<sys::CommandBuffer>);
 
 /// Per-backend non-blocking compute fence pool keyed by submission token.
 pub(super) type ComputeFencePool = Mutex<HashMap<u64, ComputeFencePoolEntry>>;
@@ -2188,8 +2180,8 @@ handle_table!(
 pub(super) struct VulkanState {
     /// The validation this backend was created with.
     pub validation: crate::Validation,
-    pub entry: ash::Entry,
-    pub instance: ash::Instance,
+    pub entry: sys::Library,
+    pub instance: sys::Instance,
     pub physical_devices: Vec<PhysicalDeviceInfo>,
     pub devices: HashMap<DeviceHandle, SharedLogicalDevice>,
     pub next_device_handle: DeviceHandle,
@@ -2220,8 +2212,8 @@ pub(super) struct VulkanState {
     /// active).  Guards `set_texture_debug_name` so we never call a null fp.
     pub enable_validation: bool,
     /// Instance-level debug-utils loader (validation messenger).
-    pub debug_utils: Option<ash::ext::debug_utils::Instance>,
-    pub debug_messenger: vk::DebugUtilsMessengerEXT,
+    pub debug_utils: Option<sys::ext::DebugUtils>,
+    pub debug_messenger: sys::DebugUtilsMessenger,
     pub validation_sink: Option<std::sync::Arc<super::debug_utils::ValidationSink>>,
     /// `VK_KHR_surface` and the platform surface extension were enabled.
     pub surface_extensions: bool,

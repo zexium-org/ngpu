@@ -13,20 +13,20 @@ use vulkane::raw::bindings::VkBaseOutStructure;
 
 /// Structure with `sType` set by `PNextChainable::new_pnext`; unlisted fields are zero.
 macro_rules! vk_struct {
-    ($ty:ident { $($field:ident : $value:expr),* $(,)? }) => {
-        $ty {
+    ($($ty:ident)::+ { $($field:ident : $value:expr),* $(,)? }) => {
+        $($ty)::+ {
             $($field: $value,)*
-            ..<$ty as $crate::backend::vulkan::sys::PNextChainable>::new_pnext()
+            ..<$($ty)::+ as $crate::backend::vulkan::sys::PNextChainable>::new_pnext()
         }
     };
 }
 
 /// Structure without `sType`; unlisted fields are zero.
 macro_rules! vk_plain {
-    ($ty:ident { $($field:ident : $value:expr),* $(,)? }) => {
-        $ty {
+    ($($ty:ident)::+ { $($field:ident : $value:expr),* $(,)? }) => {
+        $($ty)::+ {
             $($field: $value,)*
-            ..<$ty as ::core::default::Default>::default()
+            ..<$($ty)::+ as ::core::default::Default>::default()
         }
     };
 }

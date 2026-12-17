@@ -2,10 +2,11 @@
 
 use super::types::{self, ShaderState, SharedShaderTable};
 use super::{DeviceHandle, ShaderHandle};
+use crate::backend::vulkan::sys;
 use crate::handle_map::HandleMapExt;
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 
 /// Create a shader from Slang source code.
@@ -60,19 +61,19 @@ pub(super) fn destroy(
     {
         unsafe {
             if let Some(module) = shader.vertex_module {
-                device.device.destroy_shader_module(module, None);
+                device.device.destroy_shader_module(module);
             }
             if let Some(module) = shader.fragment_module {
-                device.device.destroy_shader_module(module, None);
+                device.device.destroy_shader_module(module);
             }
             if let Some(module) = shader.compute_module {
-                device.device.destroy_shader_module(module, None);
+                device.device.destroy_shader_module(module);
             }
             for module in shader.extra_modules.into_values() {
-                device.device.destroy_shader_module(module, None);
+                device.device.destroy_shader_module(module);
             }
             for module in shader.remapped_modules.into_values() {
-                device.device.destroy_shader_module(module, None);
+                device.device.destroy_shader_module(module);
             }
         }
     }
@@ -85,7 +86,7 @@ fn cached_stage_module(
     shader: &ShaderState,
     stage: crate::slang::SlangStage,
     remap_fp: u64,
-) -> Result<Option<vk::ShaderModule>> {
+) -> Result<Option<sys::ShaderModule>> {
     use crate::slang::SlangStage as S;
     if remap_fp != 0 {
         return Ok(shader
@@ -113,7 +114,7 @@ fn cached_stage_module(
 fn store_stage_module(
     shader: &mut ShaderState,
     stage: crate::slang::SlangStage,
-    module: vk::ShaderModule,
+    module: sys::ShaderModule,
     remap_fp: u64,
 ) {
     use crate::slang::SlangStage as S;
@@ -191,7 +192,7 @@ pub(super) fn ensure_stage_compiled(
     shaders: &SharedShaderTable,
     shader_handle: ShaderHandle,
     stage: crate::slang::SlangStage,
-) -> Result<vk::ShaderModule> {
+) -> Result<sys::ShaderModule> {
     let remap_fp = {
         let shaders_read = shaders.read_unpoisoned();
         let shader = shaders_read
@@ -321,14 +322,13 @@ fn push_ray_query_define<'a>(
 fn create_spirv_module(
     logical_device: &types::LogicalDevice,
     spirv: &[u32],
-) -> Result<vk::ShaderModule> {
-    let create_info = vk::ShaderModuleCreateInfo::default().code(spirv);
-    unsafe {
-        logical_device
-            .device
-            .create_shader_module(&create_info, None)
-    }
-    .context("Failed to create Vulkan shader module")
+) -> Result<sys::ShaderModule> {
+    let create_info = sys::vk_struct!(sys::VkShaderModuleCreateInfo {
+        codeSize: sys::slice_bytes(spirv),
+        pCode: sys::slice_ptr(spirv)
+    });
+    unsafe { logical_device.device.create_shader_module(&create_info) }
+        .context("Failed to create Vulkan shader module")
 }
 
 /// Stores the compiled stage module and merges reflection into the shader entry.
@@ -338,7 +338,7 @@ fn create_spirv_module(
 fn install_compiled_stage(
     shaders: &SharedShaderTable,
     shader_handle: ShaderHandle,
-    stage_install: (crate::slang::SlangStage, vk::ShaderModule, u64),
+    stage_install: (crate::slang::SlangStage, sys::ShaderModule, u64),
     reflection_update: (bool, crate::slang::ShaderReflection),
 ) -> Result<()> {
     let (stage, module, remap_fp) = stage_install;
@@ -384,13 +384,12 @@ pub(super) fn seed_compute_stage(
         .get(&device_handle)
         .context("Shader's device no longer valid")?;
     let spirv_u32: &[u32] = bytemuck::cast_slice(bytecode);
-    let create_info = vk::ShaderModuleCreateInfo::default().code(spirv_u32);
-    let module = unsafe {
-        logical_device
-            .device
-            .create_shader_module(&create_info, None)
-    }
-    .context("Failed to create Vulkan shader module")?;
+    let create_info = sys::vk_struct!(sys::VkShaderModuleCreateInfo {
+        codeSize: sys::slice_bytes(spirv_u32),
+        pCode: sys::slice_ptr(spirv_u32)
+    });
+    let module = unsafe { logical_device.device.create_shader_module(&create_info) }
+        .context("Failed to create Vulkan shader module")?;
 
     tracing::debug!("Seeded compute shader ({} SPIR-V words)", spirv_u32.len());
 
@@ -413,7 +412,7 @@ pub(super) fn seed_compute_stage(
         .context("Invalid shader handle")?;
     if shader.compute_module.is_some() {
         unsafe {
-            logical_device.device.destroy_shader_module(module, None);
+            logical_device.device.destroy_shader_module(module);
         }
         return Ok(());
     }

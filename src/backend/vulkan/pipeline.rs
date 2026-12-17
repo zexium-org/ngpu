@@ -6,11 +6,12 @@ use super::utils::{
     topology_to_vk, vertex_format_to_vk,
 };
 use super::{DeviceHandle, PipelineHandle};
+use crate::backend::vulkan::sys;
 use crate::checked::{CheckedAt, sat_u32};
 use crate::sync::RwLockExt;
 use crate::types::{ColorTargetState, ColorWrites, CompareFunction};
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 
 /// Shader modules plus raster state for Vulkan graphics pipeline creation.
@@ -19,85 +20,93 @@ pub(super) struct VulkanGraphicsPipelineCreateBundle<'a> {
     pub pipelines: &'a SharedPipelineTable,
 
     pub device_handle: DeviceHandle,
-    pub vs_module: vk::ShaderModule,
-    pub fs_module: vk::ShaderModule,
+    pub vs_module: sys::ShaderModule,
+    pub fs_module: sys::ShaderModule,
     pub raster: &'a crate::backend::shared::PipelineDesc<'a>,
     pub shader_debug_name: String,
 }
 
-const DYNAMIC_STATES: [vk::DynamicState; 2] =
-    [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+const DYNAMIC_STATES: [sys::VkDynamicState; 2] = [
+    sys::VkDynamicState::DYNAMIC_STATE_VIEWPORT,
+    sys::VkDynamicState::DYNAMIC_STATE_SCISSOR,
+];
 
 fn shader_stage(
-    stage: vk::ShaderStageFlags,
-    module: vk::ShaderModule,
-) -> vk::PipelineShaderStageCreateInfo<'static> {
-    vk::PipelineShaderStageCreateInfo::default()
-        .stage(stage)
-        .module(module)
-        .name(c"main")
+    stage: sys::ShaderStage,
+    module: sys::ShaderModule,
+) -> sys::VkPipelineShaderStageCreateInfo {
+    sys::vk_struct!(sys::VkPipelineShaderStageCreateInfo {
+        stage: stage.bits(),
+        module: module.raw(),
+        pName: (c"main").as_ptr()
+    })
 }
 
-fn robustness_info() -> vk::PipelineRobustnessCreateInfoEXT<'static> {
-    vk::PipelineRobustnessCreateInfoEXT::default()
-        .storage_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .uniform_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .vertex_inputs(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .images(vk::PipelineRobustnessImageBehaviorEXT::ROBUST_IMAGE_ACCESS_2)
+fn robustness_info() -> sys::VkPipelineRobustnessCreateInfo {
+    sys::vk_struct!(sys::VkPipelineRobustnessCreateInfo {
+        storageBuffers: sys::VkPipelineRobustnessBufferBehavior::PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2,
+        uniformBuffers: sys::VkPipelineRobustnessBufferBehavior::PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2,
+        vertexInputs: sys::VkPipelineRobustnessBufferBehavior::PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2,
+        images: sys::VkPipelineRobustnessImageBehavior::PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_ROBUST_IMAGE_ACCESS_2
+    })
 }
 
-fn rasterization_state() -> vk::PipelineRasterizationStateCreateInfo<'static> {
-    vk::PipelineRasterizationStateCreateInfo::default()
-        .depth_clamp_enable(false)
-        .rasterizer_discard_enable(false)
-        .polygon_mode(vk::PolygonMode::FILL)
-        .line_width(1.0)
-        .cull_mode(vk::CullModeFlags::NONE)
-        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-        .depth_bias_enable(false)
+fn rasterization_state() -> sys::VkPipelineRasterizationStateCreateInfo {
+    sys::vk_struct!(sys::VkPipelineRasterizationStateCreateInfo {
+        depthClampEnable: 0,
+        rasterizerDiscardEnable: 0,
+        polygonMode: sys::VkPolygonMode::POLYGON_MODE_FILL,
+        lineWidth: 1.0,
+        cullMode: sys::CullMode::NONE.bits(),
+        frontFace: sys::VkFrontFace::FRONT_FACE_COUNTER_CLOCKWISE,
+        depthBiasEnable: 0
+    })
 }
 
 fn multisample_state(
     samples: crate::types::SampleCount,
-) -> vk::PipelineMultisampleStateCreateInfo<'static> {
-    vk::PipelineMultisampleStateCreateInfo::default()
-        .sample_shading_enable(false)
-        .rasterization_samples(super::utils::samples_to_vk(samples))
+) -> sys::VkPipelineMultisampleStateCreateInfo {
+    sys::vk_struct!(sys::VkPipelineMultisampleStateCreateInfo {
+        sampleShadingEnable: 0,
+        rasterizationSamples: super::utils::samples_to_vk(samples).bits()
+    })
 }
 
-fn viewport_state() -> vk::PipelineViewportStateCreateInfo<'static> {
-    vk::PipelineViewportStateCreateInfo::default()
-        .viewport_count(1)
-        .scissor_count(1)
+fn viewport_state() -> sys::VkPipelineViewportStateCreateInfo {
+    sys::vk_struct!(sys::VkPipelineViewportStateCreateInfo {
+        viewportCount: 1,
+        scissorCount: 1
+    })
 }
 
 /// `None` writes the fragment output unmodified.
-fn blend_attachment(target: ColorTargetState) -> vk::PipelineColorBlendAttachmentState {
-    let attachment = vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(color_write_mask_to_vk(target.write_mask));
+fn blend_attachment(target: ColorTargetState) -> sys::VkPipelineColorBlendAttachmentState {
+    let mut attachment = sys::vk_plain!(sys::VkPipelineColorBlendAttachmentState {
+        colorWriteMask: (color_write_mask_to_vk(target.write_mask)).bits()
+    });
     let Some(blend) = target.blend else {
-        return attachment.blend_enable(false);
+        return attachment;
     };
+    attachment.blendEnable = 1;
+    attachment.srcColorBlendFactor = blend_factor_to_vk(blend.color.src_factor);
+    attachment.dstColorBlendFactor = blend_factor_to_vk(blend.color.dst_factor);
+    attachment.colorBlendOp = blend_op_to_vk(blend.color.op);
+    attachment.srcAlphaBlendFactor = blend_factor_to_vk(blend.alpha.src_factor);
+    attachment.dstAlphaBlendFactor = blend_factor_to_vk(blend.alpha.dst_factor);
+    attachment.alphaBlendOp = blend_op_to_vk(blend.alpha.op);
     attachment
-        .blend_enable(true)
-        .src_color_blend_factor(blend_factor_to_vk(blend.color.src_factor))
-        .dst_color_blend_factor(blend_factor_to_vk(blend.color.dst_factor))
-        .color_blend_op(blend_op_to_vk(blend.color.op))
-        .src_alpha_blend_factor(blend_factor_to_vk(blend.alpha.src_factor))
-        .dst_alpha_blend_factor(blend_factor_to_vk(blend.alpha.dst_factor))
-        .alpha_blend_op(blend_op_to_vk(blend.alpha.op))
 }
 
-fn color_write_mask_to_vk(mask: ColorWrites) -> vk::ColorComponentFlags {
+fn color_write_mask_to_vk(mask: ColorWrites) -> sys::ColorComponent {
     [
-        (ColorWrites::RED, vk::ColorComponentFlags::R),
-        (ColorWrites::GREEN, vk::ColorComponentFlags::G),
-        (ColorWrites::BLUE, vk::ColorComponentFlags::B),
-        (ColorWrites::ALPHA, vk::ColorComponentFlags::A),
+        (ColorWrites::RED, sys::ColorComponent::R),
+        (ColorWrites::GREEN, sys::ColorComponent::G),
+        (ColorWrites::BLUE, sys::ColorComponent::B),
+        (ColorWrites::ALPHA, sys::ColorComponent::A),
     ]
     .into_iter()
     .filter(|(channel, _)| mask.contains(*channel))
-    .fold(vk::ColorComponentFlags::empty(), |flags, (_, flag)| {
+    .fold(sys::ColorComponent::empty(), |flags, (_, flag)| {
         flags | flag
     })
 }
@@ -105,7 +114,10 @@ fn color_write_mask_to_vk(mask: ColorWrites) -> vk::ColorComponentFlags {
 /// Blend attachments and attachment formats for `targets`, in pass-slot order.
 fn color_target_states(
     targets: &[ColorTargetState],
-) -> (Vec<vk::PipelineColorBlendAttachmentState>, Vec<vk::Format>) {
+) -> (
+    Vec<sys::VkPipelineColorBlendAttachmentState>,
+    Vec<sys::VkFormat>,
+) {
     (
         targets.iter().copied().map(blend_attachment).collect(),
         targets
@@ -119,29 +131,29 @@ fn color_target_states(
 fn vertex_input_descs(
     raster_desc: &crate::backend::shared::PipelineDesc<'_>,
 ) -> (
-    Vec<vk::VertexInputBindingDescription>,
-    Vec<vk::VertexInputAttributeDescription>,
+    Vec<sys::VkVertexInputBindingDescription>,
+    Vec<sys::VkVertexInputAttributeDescription>,
 ) {
     let layout = &raster_desc.vertex_layout;
     let bindings = if layout.attributes.is_empty() {
         Vec::new()
     } else {
-        vec![
-            vk::VertexInputBindingDescription::default()
-                .binding(0)
-                .stride(layout.stride)
-                .input_rate(vk::VertexInputRate::VERTEX),
-        ]
+        vec![sys::vk_plain!(sys::VkVertexInputBindingDescription {
+            binding: 0,
+            stride: layout.stride,
+            inputRate: sys::VkVertexInputRate::VERTEX_INPUT_RATE_VERTEX
+        })]
     };
     let attributes = layout
         .attributes
         .iter()
         .map(|attr| {
-            vk::VertexInputAttributeDescription::default()
-                .binding(0)
-                .location(attr.location)
-                .format(vertex_format_to_vk(attr.format))
-                .offset(attr.offset)
+            sys::vk_plain!(sys::VkVertexInputAttributeDescription {
+                binding: 0,
+                location: attr.location,
+                format: vertex_format_to_vk(attr.format),
+                offset: attr.offset
+            })
         })
         .collect();
     (bindings, attributes)
@@ -150,12 +162,12 @@ fn vertex_input_descs(
 /// 単一のグラフィクスパイプラインを生成する。`what` はエラー文言用。
 fn submit_pipeline(
     ld: &types::LogicalDevice,
-    info: &vk::GraphicsPipelineCreateInfo<'_>,
+    info: &sys::VkGraphicsPipelineCreateInfo,
     what: &str,
-) -> Result<vk::Pipeline> {
+) -> Result<sys::Pipeline> {
     let created = unsafe {
         ld.device
-            .create_graphics_pipelines(ld.pipeline_cache, std::slice::from_ref(info), None)
+            .create_graphics_pipelines(ld.pipeline_cache, std::slice::from_ref(info))
     }
     .map_err(|e| anyhow::anyhow!("Failed to create {what}: {:?}", e.1))?;
     Ok(*created.at(0)?)
@@ -163,41 +175,46 @@ fn submit_pipeline(
 
 /// bindless セットレイアウトと全ステージ共通 push constant 範囲から、所有権付きレイアウトを生成する。
 /// 呼び出し側は `PipelineState::owns_layout = true` で登録し、破棄時に解放する。
-fn create_owned_bindless_layout(ld: &types::LogicalDevice) -> Result<vk::PipelineLayout> {
+fn create_owned_bindless_layout(ld: &types::LogicalDevice) -> Result<sys::PipelineLayout> {
     let set_layouts = [ld
         .bindless_descriptor_set_layout
         .context("Bindless descriptor set layout required")?];
-    let slot_range = vk::PushConstantRange {
-        stage_flags: vk::ShaderStageFlags::ALL,
+    let slot_range = sys::vk_plain!(sys::VkPushConstantRange {
+        stageFlags: sys::ShaderStage::ALL.bits(),
         offset: 0,
-        size: sat_u32(types::TOTAL_PUSH_BYTES),
-    };
-    let layout_info = vk::PipelineLayoutCreateInfo::default()
-        .set_layouts(&set_layouts)
-        .push_constant_ranges(std::slice::from_ref(&slot_range));
-    unsafe { ld.device.create_pipeline_layout(&layout_info, None) }
+        size: sat_u32(types::TOTAL_PUSH_BYTES)
+    });
+    let layout_info = sys::vk_struct!(sys::VkPipelineLayoutCreateInfo {
+        setLayoutCount: sys::slice_len(&set_layouts),
+        pSetLayouts: sys::slice_ptr(&set_layouts).cast(),
+        pushConstantRangeCount: sys::slice_len(std::slice::from_ref(&slot_range)),
+        pPushConstantRanges: sys::slice_ptr(std::slice::from_ref(&slot_range))
+    });
+    unsafe { ld.device.create_pipeline_layout(&layout_info) }
         .context("Failed to create bindless pipeline layout")
 }
 
 fn depth_state_for(
     depth_stencil: Option<&crate::types::DepthStencilState>,
-) -> vk::PipelineDepthStencilStateCreateInfo<'static> {
+) -> sys::VkPipelineDepthStencilStateCreateInfo {
     depth_stencil.map_or_else(
         || {
-            vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(false)
-                .depth_write_enable(false)
-                .depth_compare_op(vk::CompareOp::ALWAYS)
+            sys::vk_struct!(sys::VkPipelineDepthStencilStateCreateInfo {
+                depthTestEnable: 0,
+                depthWriteEnable: 0,
+                depthCompareOp: sys::VkCompareOp::COMPARE_OP_ALWAYS
+            })
         },
         |ds| {
-            vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(
-                    ds.depth_write_enabled || ds.depth_compare != CompareFunction::Always,
-                )
-                .depth_write_enable(ds.depth_write_enabled)
-                .depth_compare_op(compare_to_vk(ds.depth_compare))
-                .depth_bounds_test_enable(false)
-                .stencil_test_enable(false)
+            sys::vk_struct!(sys::VkPipelineDepthStencilStateCreateInfo {
+                depthTestEnable: u32::from(
+                    ds.depth_write_enabled || ds.depth_compare != CompareFunction::Always
+                ),
+                depthWriteEnable: u32::from(ds.depth_write_enabled),
+                depthCompareOp: compare_to_vk(ds.depth_compare),
+                depthBoundsTestEnable: 0,
+                stencilTestEnable: 0
+            })
         },
     )
 }
@@ -226,19 +243,23 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
         .context("Invalid device handle")?;
 
     let shader_stages = [
-        shader_stage(vk::ShaderStageFlags::VERTEX, vs_module),
-        shader_stage(vk::ShaderStageFlags::FRAGMENT, fs_module),
+        shader_stage(sys::ShaderStage::VERTEX, vs_module),
+        shader_stage(sys::ShaderStage::FRAGMENT, fs_module),
     ];
 
     let (binding_descs, attribute_descs) = vertex_input_descs(raster_desc);
 
-    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
-        .vertex_binding_descriptions(&binding_descs)
-        .vertex_attribute_descriptions(&attribute_descs);
+    let vertex_input = sys::vk_struct!(sys::VkPipelineVertexInputStateCreateInfo {
+        vertexBindingDescriptionCount: sys::slice_len(&binding_descs),
+        pVertexBindingDescriptions: sys::slice_ptr(&binding_descs),
+        vertexAttributeDescriptionCount: sys::slice_len(&attribute_descs),
+        pVertexAttributeDescriptions: sys::slice_ptr(&attribute_descs)
+    });
 
-    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-        .topology(topology_to_vk(raster_desc.topology))
-        .primitive_restart_enable(false);
+    let input_assembly = sys::vk_struct!(sys::VkPipelineInputAssemblyStateCreateInfo {
+        topology: topology_to_vk(raster_desc.topology),
+        primitiveRestartEnable: 0
+    });
 
     let viewport_state = viewport_state();
 
@@ -248,35 +269,30 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
 
     let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
 
-    let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
-        .logic_op_enable(false)
-        .attachments(&color_blend_attachments);
+    let color_blending = sys::vk_struct!(sys::VkPipelineColorBlendStateCreateInfo {
+        logicOpEnable: 0,
+        attachmentCount: sys::slice_len(&color_blend_attachments),
+        pAttachments: sys::slice_ptr(&color_blend_attachments)
+    });
 
-    let dynamic_state =
-        vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
+    let dynamic_state = sys::vk_struct!(sys::VkPipelineDynamicStateCreateInfo {
+        dynamicStateCount: sys::slice_len(&DYNAMIC_STATES),
+        pDynamicStates: sys::slice_ptr(&DYNAMIC_STATES)
+    });
 
     let layout = logical_device
         .bindless_pipeline_layout
         .context("Bindless pipeline layout required")?;
     let owns_layout = false;
 
-    let mut rendering_info =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+    let mut rendering_info = sys::vk_struct!(sys::VkPipelineRenderingCreateInfo {
+        colorAttachmentCount: sys::slice_len(&color_formats),
+        pColorAttachmentFormats: sys::slice_ptr(&color_formats)
+    });
 
     let mut robustness = robustness_info();
 
-    let pipeline_info = vk::GraphicsPipelineCreateInfo::default()
-        .stages(&shader_stages)
-        .vertex_input_state(&vertex_input)
-        .input_assembly_state(&input_assembly)
-        .viewport_state(&viewport_state)
-        .rasterization_state(&rasterization)
-        .multisample_state(&multisampling)
-        .color_blend_state(&color_blending)
-        .dynamic_state(&dynamic_state)
-        .layout(layout)
-        .push_next(&mut rendering_info)
-        .push_next(&mut robustness);
+    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pVertexInputState: &vertex_input, pInputAssemblyState: &input_assembly, pViewportState: &viewport_state, pRasterizationState: &rasterization, pMultisampleState: &multisampling, pColorBlendState: &color_blending, pDynamicState: &dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
 
     let pipeline = submit_pipeline(logical_device, &pipeline_info, "pipeline")?;
 
@@ -318,19 +334,23 @@ pub(super) fn create_with_depth(
         .context("Invalid device handle")?;
 
     let shader_stages = [
-        shader_stage(vk::ShaderStageFlags::VERTEX, vs_module),
-        shader_stage(vk::ShaderStageFlags::FRAGMENT, fs_module),
+        shader_stage(sys::ShaderStage::VERTEX, vs_module),
+        shader_stage(sys::ShaderStage::FRAGMENT, fs_module),
     ];
 
     let (binding_descs, attribute_descs) = vertex_input_descs(raster_desc);
 
-    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
-        .vertex_binding_descriptions(&binding_descs)
-        .vertex_attribute_descriptions(&attribute_descs);
+    let vertex_input = sys::vk_struct!(sys::VkPipelineVertexInputStateCreateInfo {
+        vertexBindingDescriptionCount: sys::slice_len(&binding_descs),
+        pVertexBindingDescriptions: sys::slice_ptr(&binding_descs),
+        vertexAttributeDescriptionCount: sys::slice_len(&attribute_descs),
+        pVertexAttributeDescriptions: sys::slice_ptr(&attribute_descs)
+    });
 
-    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-        .topology(topology_to_vk(raster_desc.topology))
-        .primitive_restart_enable(false);
+    let input_assembly = sys::vk_struct!(sys::VkPipelineInputAssemblyStateCreateInfo {
+        topology: topology_to_vk(raster_desc.topology),
+        primitiveRestartEnable: 0
+    });
 
     let viewport_state = viewport_state();
 
@@ -342,39 +362,35 @@ pub(super) fn create_with_depth(
 
     let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
 
-    let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
-        .logic_op_enable(false)
-        .attachments(&color_blend_attachments);
+    let color_blending = sys::vk_struct!(sys::VkPipelineColorBlendStateCreateInfo {
+        logicOpEnable: 0,
+        attachmentCount: sys::slice_len(&color_blend_attachments),
+        pAttachments: sys::slice_ptr(&color_blend_attachments)
+    });
 
-    let dynamic_state =
-        vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
+    let dynamic_state = sys::vk_struct!(sys::VkPipelineDynamicStateCreateInfo {
+        dynamicStateCount: sys::slice_len(&DYNAMIC_STATES),
+        pDynamicStates: sys::slice_ptr(&DYNAMIC_STATES)
+    });
 
     let layout = create_owned_bindless_layout(logical_device)?;
     let owns_layout = true;
 
     let depth_format_vk = raster_desc
         .depth_stencil
-        .map_or(vk::Format::UNDEFINED, |ds| depth_format_to_vk(ds.format));
+        .map_or(sys::VkFormat::FORMAT_UNDEFINED, |ds| {
+            depth_format_to_vk(ds.format)
+        });
 
-    let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
-        .depth_attachment_format(depth_format_vk);
+    let mut rendering_info = sys::vk_struct!(sys::VkPipelineRenderingCreateInfo {
+        colorAttachmentCount: sys::slice_len(&color_formats),
+        pColorAttachmentFormats: sys::slice_ptr(&color_formats),
+        depthAttachmentFormat: depth_format_vk
+    });
 
     let mut robustness = robustness_info();
 
-    let pipeline_info = vk::GraphicsPipelineCreateInfo::default()
-        .stages(&shader_stages)
-        .vertex_input_state(&vertex_input)
-        .input_assembly_state(&input_assembly)
-        .viewport_state(&viewport_state)
-        .rasterization_state(&rasterization)
-        .multisample_state(&multisampling)
-        .depth_stencil_state(&depth_stencil_state)
-        .color_blend_state(&color_blending)
-        .dynamic_state(&dynamic_state)
-        .layout(layout)
-        .push_next(&mut rendering_info)
-        .push_next(&mut robustness);
+    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pVertexInputState: &vertex_input, pInputAssemblyState: &input_assembly, pViewportState: &viewport_state, pRasterizationState: &rasterization, pMultisampleState: &multisampling, pDepthStencilState: &depth_stencil_state, pColorBlendState: &color_blending, pDynamicState: &dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
 
     let pipeline = submit_pipeline(logical_device, &pipeline_info, "pipeline")?;
 
@@ -403,9 +419,9 @@ pub(super) fn create_mesh(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     pipelines: &SharedPipelineTable,
     device_handle: DeviceHandle,
-    mesh_module: vk::ShaderModule,
-    fs_module: vk::ShaderModule,
-    task_module: Option<vk::ShaderModule>,
+    mesh_module: sys::ShaderModule,
+    fs_module: sys::ShaderModule,
+    task_module: Option<sys::ShaderModule>,
     raster_desc: &crate::backend::shared::PipelineDesc<'_>,
     depth_stencil: Option<&crate::types::DepthStencilState>,
     shader_debug_name: String,
@@ -419,11 +435,11 @@ pub(super) fn create_mesh(
     );
 
     let shader_stages: Vec<_> = task_module
-        .map(|module| shader_stage(vk::ShaderStageFlags::TASK_EXT, module))
+        .map(|module| shader_stage(sys::ShaderStage::TASK_EXT, module))
         .into_iter()
         .chain([
-            shader_stage(vk::ShaderStageFlags::MESH_EXT, mesh_module),
-            shader_stage(vk::ShaderStageFlags::FRAGMENT, fs_module),
+            shader_stage(sys::ShaderStage::MESH_EXT, mesh_module),
+            shader_stage(sys::ShaderStage::FRAGMENT, fs_module),
         ])
         .collect();
 
@@ -431,44 +447,42 @@ pub(super) fn create_mesh(
     let rasterization = rasterization_state();
     let multisampling = multisample_state(raster_desc.samples);
     let (color_blend_attachments, color_formats) = color_target_states(raster_desc.targets);
-    let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
-        .logic_op_enable(false)
-        .attachments(&color_blend_attachments);
-    let dynamic_state =
-        vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&DYNAMIC_STATES);
+    let color_blending = sys::vk_struct!(sys::VkPipelineColorBlendStateCreateInfo {
+        logicOpEnable: 0,
+        attachmentCount: sys::slice_len(&color_blend_attachments),
+        pAttachments: sys::slice_ptr(&color_blend_attachments)
+    });
+    let dynamic_state = sys::vk_struct!(sys::VkPipelineDynamicStateCreateInfo {
+        dynamicStateCount: sys::slice_len(&DYNAMIC_STATES),
+        pDynamicStates: sys::slice_ptr(&DYNAMIC_STATES)
+    });
 
     let layout = logical_device
         .bindless_pipeline_layout
         .context("Bindless pipeline layout required")?;
-    let mut rendering_info =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+    let mut rendering_info = sys::vk_struct!(sys::VkPipelineRenderingCreateInfo {
+        colorAttachmentCount: sys::slice_len(&color_formats),
+        pColorAttachmentFormats: sys::slice_ptr(&color_formats)
+    });
     if let Some(ds) = depth_stencil {
-        rendering_info = rendering_info.depth_attachment_format(depth_format_to_vk(ds.format));
+        rendering_info.depthAttachmentFormat = depth_format_to_vk(ds.format);
     }
     let depth_stencil_state =
-        depth_stencil.map_or_else(vk::PipelineDepthStencilStateCreateInfo::default, |ds| {
-            vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(true)
-                .depth_write_enable(ds.depth_write_enabled)
-                .depth_compare_op(compare_to_vk(ds.depth_compare))
-                .depth_bounds_test_enable(false)
-                .stencil_test_enable(false)
+        depth_stencil.map_or_else(sys::VkPipelineDepthStencilStateCreateInfo::default, |ds| {
+            sys::vk_struct!(sys::VkPipelineDepthStencilStateCreateInfo {
+                depthTestEnable: 1,
+                depthWriteEnable: u32::from(ds.depth_write_enabled),
+                depthCompareOp: compare_to_vk(ds.depth_compare),
+                depthBoundsTestEnable: 0,
+                stencilTestEnable: 0
+            })
         });
 
     let mut robustness = robustness_info();
 
-    let mut pipeline_info = vk::GraphicsPipelineCreateInfo::default()
-        .stages(&shader_stages)
-        .viewport_state(&viewport_state)
-        .rasterization_state(&rasterization)
-        .multisample_state(&multisampling)
-        .color_blend_state(&color_blending)
-        .dynamic_state(&dynamic_state)
-        .layout(layout)
-        .push_next(&mut rendering_info)
-        .push_next(&mut robustness);
+    let mut pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pViewportState: &viewport_state, pRasterizationState: &rasterization, pMultisampleState: &multisampling, pColorBlendState: &color_blending, pDynamicState: &dynamic_state, layout: layout.raw() }); &mut rendering_info, &mut robustness);
     if depth_stencil.is_some() {
-        pipeline_info = pipeline_info.depth_stencil_state(&depth_stencil_state);
+        pipeline_info.pDepthStencilState = &depth_stencil_state;
     }
 
     let pipeline = submit_pipeline(logical_device, &pipeline_info, "mesh pipeline")?;
@@ -505,11 +519,11 @@ pub(super) fn destroy(
     {
         unsafe {
             let _ = device.synchronized_device_wait_idle();
-            if pipeline.pipeline != vk::Pipeline::null() {
-                device.device.destroy_pipeline(pipeline.pipeline, None);
+            if pipeline.pipeline != sys::Pipeline::NULL {
+                device.device.destroy_pipeline(pipeline.pipeline);
             }
-            if pipeline.owns_layout && pipeline.layout != vk::PipelineLayout::null() {
-                device.device.destroy_pipeline_layout(pipeline.layout, None);
+            if pipeline.owns_layout && pipeline.layout != sys::PipelineLayout::NULL {
+                device.device.destroy_pipeline_layout(pipeline.layout);
             }
         }
     }

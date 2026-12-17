@@ -1,15 +1,16 @@
 //! Host-side upload staging shared by the compute-only and graph submit paths.
 
 use super::{
-    Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope, reap_signaled_fences, vk,
+    Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope, reap_signaled_fences,
 };
 use crate::backend::TextureRegion;
+use crate::backend::vulkan::sys;
 
 /// Staging results consumed while recording: belt slices for `DEVICE_LOCAL` buffer writes and
 /// scratch images for texture uploads. Indices are consumed in command order.
 #[derive(Default)]
 pub(super) struct StagedUploads {
-    pub(super) belt_slices: Vec<(vk::Buffer, u64)>,
+    pub(super) belt_slices: Vec<(sys::Buffer, u64)>,
     pub(super) texture_scratch: Vec<super::super::texture::ComputeTextureScratch>,
 }
 

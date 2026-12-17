@@ -60,6 +60,25 @@ pub struct SurfaceFormat {
     pub color_space: Reported<VkColorSpaceKHR>,
 }
 
+/// Surface format whose enumerations are both known to the registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownSurfaceFormat {
+    pub format: VkFormat,
+    pub color_space: VkColorSpaceKHR,
+}
+
+impl SurfaceFormat {
+    pub const fn known(self) -> Option<KnownSurfaceFormat> {
+        match (self.format, self.color_space) {
+            (Reported::Known(format), Reported::Known(color_space)) => Some(KnownSurfaceFormat {
+                format,
+                color_space,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Layout of `VkSurfaceFormatKHR` with integer fields.
 #[derive(Clone, Copy)]
 #[repr(C)]

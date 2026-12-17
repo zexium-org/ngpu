@@ -5,10 +5,11 @@ use super::types::{
     VulkanState,
 };
 use super::{DeviceHandle, RayTracingPipelineHandle};
+use crate::backend::vulkan::sys;
 use crate::checked::{CheckedAt, CheckedSpan};
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 
 fn align_up(value: u64, align: u64) -> u64 {
@@ -17,83 +18,81 @@ fn align_up(value: u64, align: u64) -> u64 {
 }
 
 fn create_sbt_buffer(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &LogicalDevice,
     size: u64,
-) -> Result<(vk::Buffer, vk::DeviceMemory, u64)> {
+) -> Result<(sys::Buffer, sys::DeviceMemory, u64)> {
     let qf = ld.concurrent_queue_families();
-    let usage = vk::BufferUsageFlags::SHADER_BINDING_TABLE_KHR
-        | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-        | vk::BufferUsageFlags::TRANSFER_DST;
+    let usage = sys::BufferUsage::SHADER_BINDING_TABLE_KHR
+        | sys::BufferUsage::SHADER_DEVICE_ADDRESS
+        | sys::BufferUsage::TRANSFER_DST;
     let buffer_info = super::utils::with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size.max(1))
-            .usage(usage),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size.max(1),
+            usage: usage.bits()
+        }),
         qf.as_ref(),
     );
     let buffer =
-        unsafe { ld.device.create_buffer(&buffer_info, None) }.context("RT SBT create_buffer")?;
+        unsafe { ld.device.create_buffer(&buffer_info) }.context("RT SBT create_buffer")?;
     let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = super::utils::find_memory_type(
         instance,
         ld.physical_device,
-        req.memory_type_bits,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        req.memoryTypeBits,
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
     )
     .context("RT SBT memory type")?;
-    let mut flags =
-        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(req.size)
-        .memory_type_index(memory_type)
-        .push_next(&mut flags);
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
-        .context("RT SBT allocate_memory")?;
+    let mut flags = sys::vk_struct!(sys::VkMemoryAllocateFlagsInfo {
+        flags: sys::MemoryAllocate::DEVICE_ADDRESS.bits()
+    });
+    let alloc_info = sys::chain!(sys::vk_struct!(sys::VkMemoryAllocateInfo { allocationSize: req.size, memoryTypeIndex: memory_type }); &mut flags);
+    let memory =
+        unsafe { ld.device.allocate_memory(&alloc_info) }.context("RT SBT allocate_memory")?;
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("RT SBT bind")?;
     let addr = {
-        let info = vk::BufferDeviceAddressInfo::default().buffer(buffer);
+        let info = sys::vk_struct!(sys::VkBufferDeviceAddressInfo {
+            buffer: buffer.raw()
+        });
         unsafe { ld.device.get_buffer_device_address(&info) }
     };
     Ok((buffer, memory, addr))
 }
 
 fn pipeline_stages(
-    rgen: vk::ShaderModule,
-    rmiss: vk::ShaderModule,
-    rchit: vk::ShaderModule,
-) -> [vk::PipelineShaderStageCreateInfo<'static>; 3] {
-    let stage = |stage: vk::ShaderStageFlags, module: vk::ShaderModule| {
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(stage)
-            .module(module)
-            .name(c"main")
+    rgen: sys::ShaderModule,
+    rmiss: sys::ShaderModule,
+    rchit: sys::ShaderModule,
+) -> [sys::VkPipelineShaderStageCreateInfo; 3] {
+    let stage = |stage: sys::ShaderStage, module: sys::ShaderModule| {
+        sys::vk_struct!(sys::VkPipelineShaderStageCreateInfo {
+            stage: stage.bits(),
+            module: module.raw(),
+            pName: (c"main").as_ptr()
+        })
     };
     [
-        stage(vk::ShaderStageFlags::RAYGEN_KHR, rgen),
-        stage(vk::ShaderStageFlags::MISS_KHR, rmiss),
-        stage(vk::ShaderStageFlags::CLOSEST_HIT_KHR, rchit),
+        stage(sys::ShaderStage::RAYGEN_KHR, rgen),
+        stage(sys::ShaderStage::MISS_KHR, rmiss),
+        stage(sys::ShaderStage::CLOSEST_HIT_KHR, rchit),
     ]
 }
 
 /// グループ 0 = raygen、1 = miss、2 = triangles hit group（`pipeline_stages` の添字に対応）。
-fn shader_groups() -> [vk::RayTracingShaderGroupCreateInfoKHR<'static>; 3] {
+fn shader_groups() -> [sys::VkRayTracingShaderGroupCreateInfoKHR; 3] {
     let general = |shader: u32| {
-        vk::RayTracingShaderGroupCreateInfoKHR::default()
-            .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
-            .general_shader(shader)
-            .closest_hit_shader(vk::SHADER_UNUSED_KHR)
-            .any_hit_shader(vk::SHADER_UNUSED_KHR)
-            .intersection_shader(vk::SHADER_UNUSED_KHR)
+        sys::vk_struct!(sys::VkRayTracingShaderGroupCreateInfoKHR {
+            r#type: sys::VkRayTracingShaderGroupTypeKHR::RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
+            generalShader: shader,
+            closestHitShader: sys::VK_SHADER_UNUSED_KHR,
+            anyHitShader: sys::VK_SHADER_UNUSED_KHR,
+            intersectionShader: sys::VK_SHADER_UNUSED_KHR
+        })
     };
     [
         general(0),
         general(1),
-        vk::RayTracingShaderGroupCreateInfoKHR::default()
-            .ty(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP)
-            .general_shader(vk::SHADER_UNUSED_KHR)
-            .closest_hit_shader(2)
-            .any_hit_shader(vk::SHADER_UNUSED_KHR)
-            .intersection_shader(vk::SHADER_UNUSED_KHR),
+        sys::vk_struct!(sys::VkRayTracingShaderGroupCreateInfoKHR { r#type: sys::VkRayTracingShaderGroupTypeKHR::RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR, generalShader: sys::VK_SHADER_UNUSED_KHR, closestHitShader: 2, anyHitShader: sys::VK_SHADER_UNUSED_KHR, intersectionShader: sys::VK_SHADER_UNUSED_KHR }),
     ]
 }
 
@@ -102,7 +101,7 @@ fn shader_groups() -> [vk::RayTracingShaderGroupCreateInfoKHR<'static>; 3] {
 /// `handles` は 3 グループ分（`handle_size * 3` バイト）の連続列。
 fn write_sbt(
     ld: &LogicalDevice,
-    sbt_memory: vk::DeviceMemory,
+    sbt_memory: sys::DeviceMemory,
     sbt_size: u64,
     region: u64,
     handles: &[u8],
@@ -111,7 +110,7 @@ fn write_sbt(
     unsafe {
         let ptr = ld
             .device
-            .map_memory(sbt_memory, 0, sbt_size, vk::MemoryMapFlags::empty())
+            .map_memory(sbt_memory, 0, sbt_size, sys::MemoryMap::empty())
             .context("map RT SBT")?;
         let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), usize::try_from(sbt_size)?);
         bytes.fill(0);
@@ -127,23 +126,25 @@ fn write_sbt(
 }
 
 /// SBT 先頭アドレスから raygen / miss / hit の各リージョンを導出する。
-fn sbt_regions(base: u64, region: u64) -> [vk::StridedDeviceAddressRegionKHR; 3] {
-    [0, 1, 2].map(|group| vk::StridedDeviceAddressRegionKHR {
-        device_address: base + region * group,
-        stride: region,
-        size: region,
+fn sbt_regions(base: u64, region: u64) -> [sys::VkStridedDeviceAddressRegionKHR; 3] {
+    [0, 1, 2].map(|group| {
+        sys::vk_plain!(sys::VkStridedDeviceAddressRegionKHR {
+            deviceAddress: base + region * group,
+            stride: region,
+            size: region
+        })
     })
 }
 
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, SharedLogicalDevice>,
     rt_pipelines: &SharedRayTracingPipelineTable,
     device_handle: DeviceHandle,
-    rgen: vk::ShaderModule,
-    rmiss: vk::ShaderModule,
-    rchit: vk::ShaderModule,
+    rgen: sys::ShaderModule,
+    rmiss: sys::ShaderModule,
+    rchit: sys::ShaderModule,
     shader_debug_name: String,
 ) -> Result<RayTracingPipelineHandle> {
     let logical_device = devices
@@ -161,18 +162,20 @@ pub(super) fn create(
     let stages = pipeline_stages(rgen, rmiss, rchit);
     let groups = shader_groups();
 
-    let create_info = vk::RayTracingPipelineCreateInfoKHR::default()
-        .stages(&stages)
-        .groups(&groups)
-        .max_pipeline_ray_recursion_depth(1)
-        .layout(layout);
+    let create_info = sys::vk_struct!(sys::VkRayTracingPipelineCreateInfoKHR {
+        stageCount: sys::slice_len(&stages),
+        pStages: sys::slice_ptr(&stages),
+        groupCount: sys::slice_len(&groups),
+        pGroups: sys::slice_ptr(&groups),
+        maxPipelineRayRecursionDepth: 1,
+        layout: layout.raw()
+    });
 
     let pipelines = unsafe {
         rtp.create_ray_tracing_pipelines(
-            vk::DeferredOperationKHR::null(),
+            sys::DeferredOperation::NULL,
             logical_device.pipeline_cache,
             &[create_info],
-            None,
         )
     }
     .map_err(|e| anyhow::anyhow!("vkCreateRayTracingPipelinesKHR: {e:?}"))?;
@@ -196,7 +199,7 @@ pub(super) fn create(
 
     write_sbt(logical_device, sbt_memory, sbt_size, region, &handles)?;
     let [raygen, miss, hit] = sbt_regions(sbt_addr, region);
-    let callable = vk::StridedDeviceAddressRegionKHR::default();
+    let callable = sys::vk_plain!(sys::VkStridedDeviceAddressRegionKHR {});
 
     let handle = rt_pipelines.write_unpoisoned().alloc_handle();
     rt_pipelines.write_unpoisoned().entries.insert(
@@ -232,27 +235,30 @@ pub(super) fn destroy(
     {
         unsafe {
             let _ = ld.synchronized_device_wait_idle();
-            ld.device.destroy_pipeline(ps.pipeline, None);
-            ld.device.destroy_buffer(ps.sbt_buffer, None);
-            ld.device.free_memory(ps.sbt_memory, None);
+            ld.device.destroy_pipeline(ps.pipeline);
+            ld.device.destroy_buffer(ps.sbt_buffer);
+            ld.device.free_memory(ps.sbt_memory);
         }
     }
 }
 
 pub(super) fn bind_pipeline(
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     ps: &RayTracingPipelineState,
 ) {
     unsafe {
-        ld.device
-            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::RAY_TRACING_KHR, ps.pipeline);
+        ld.device.cmd_bind_pipeline(
+            cmd,
+            sys::VkPipelineBindPoint::PIPELINE_BIND_POINT_RAY_TRACING_KHR,
+            ps.pipeline,
+        );
     }
 }
 
 pub(super) fn cmd_trace_rays(
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     ps: &RayTracingPipelineState,
     width: u32,
     height: u32,
@@ -264,32 +270,32 @@ pub(super) fn cmd_trace_rays(
         .context("no ray tracing pipeline loader")?;
     eprintln!(
         "DIAG cmd_trace_rays {width}x{height}x{depth} raygen={:#x}/{}/{} miss={:#x}/{}/{} hit={:#x}/{}/{}",
-        ps.raygen.device_address,
+        ps.raygen.deviceAddress,
         ps.raygen.stride,
         ps.raygen.size,
-        ps.miss.device_address,
+        ps.miss.deviceAddress,
         ps.miss.stride,
         ps.miss.size,
-        ps.hit.device_address,
+        ps.hit.deviceAddress,
         ps.hit.stride,
         ps.hit.size,
     );
     unsafe {
         rtp.cmd_trace_rays(
             cmd,
-            &ps.raygen,
-            &ps.miss,
-            &ps.hit,
-            &ps.callable,
-            width.max(1),
-            height.max(1),
-            depth.max(1),
+            &sys::ext::ShaderBindingTables {
+                raygen: &ps.raygen,
+                miss: &ps.miss,
+                hit: &ps.hit,
+                callable: &ps.callable,
+            },
+            [width, height, depth],
         );
     }
     Ok(())
 }
 
-pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: vk::CommandBuffer) {
+pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: sys::CommandBuffer) {
     if ld.rtp_khr.is_none() {
         return;
     }
@@ -299,7 +305,7 @@ pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: vk::CommandBuffer)
         unsafe {
             ld.device.cmd_bind_descriptor_sets(
                 cmd,
-                vk::PipelineBindPoint::RAY_TRACING_KHR,
+                sys::VkPipelineBindPoint::PIPELINE_BIND_POINT_RAY_TRACING_KHR,
                 bindless_layout,
                 0,
                 std::slice::from_ref(&bindless_set),

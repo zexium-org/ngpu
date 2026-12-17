@@ -7,12 +7,12 @@ use super::super::shared;
 use super::types::{self, PushLayout};
 use super::utils::index_format_to_vk;
 use super::{BufferHandle, PipelineHandle, RenderCommand};
+use crate::backend::vulkan::sys;
 use anyhow::Context;
-use ash::vk;
 
 /// コマンド記録に必要な読み取り専用コンテキスト。
 struct Recorder<'a> {
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     ld: &'a types::LogicalDevice,
     pipelines: &'a std::collections::HashMap<PipelineHandle, types::PipelineState>,
     buffers: &'a std::collections::HashMap<BufferHandle, types::BufferState>,
@@ -27,13 +27,13 @@ impl Recorder<'_> {
         unsafe {
             self.ld.device.cmd_bind_pipeline(
                 self.cmd,
-                vk::PipelineBindPoint::GRAPHICS,
+                sys::VkPipelineBindPoint::PIPELINE_BIND_POINT_GRAPHICS,
                 pipeline.pipeline,
             );
             if let Some(bindless_set) = self.ld.bindless_descriptor_set {
                 self.ld.device.cmd_bind_descriptor_sets(
                     self.cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
+                    sys::VkPipelineBindPoint::PIPELINE_BIND_POINT_GRAPHICS,
                     pipeline.layout,
                     0,
                     std::slice::from_ref(&bindless_set),
@@ -93,7 +93,7 @@ impl Recorder<'_> {
             self.ld.device.cmd_push_constants(
                 self.cmd,
                 pipeline.layout,
-                vk::ShaderStageFlags::ALL,
+                sys::ShaderStage::ALL,
                 0,
                 layout.as_bytes(),
             );
@@ -114,7 +114,7 @@ impl Recorder<'_> {
 /// Record render commands into a command buffer.
 /// This is shared between `render_to_target` and `surface_render` to avoid duplication.
 pub(super) fn record(
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     commands: &[RenderCommand],
     logical_device: &types::LogicalDevice,
     pipelines: &std::collections::HashMap<PipelineHandle, types::PipelineState>,

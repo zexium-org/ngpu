@@ -6,15 +6,16 @@
 
 use super::types::{self, ExternalImageOwner, SharedTextureTable, TextureState, TextureViews};
 use super::{DeviceHandle, TextureHandle};
+use crate::backend::vulkan::sys;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{ExternalHandle, ExternalPlane, ExternalTextureDesc};
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 
 /// 取り込み記述子の画像を取り込み、プレーンごとのテクスチャを返す。
 pub(super) fn import(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     device_handle: DeviceHandle,
@@ -45,44 +46,50 @@ pub(super) fn import(
 }
 
 /// 形式プレーン一覧から、画像全体の `VkFormat` を決める。
-fn image_format(planes: &[ExternalPlane]) -> Result<vk::Format> {
+fn image_format(planes: &[ExternalPlane]) -> Result<sys::VkFormat> {
     use crate::types::TextureFormat::{R8Unorm, Rg8Unorm};
     let formats = planes.iter().map(|plane| plane.format).collect::<Vec<_>>();
     match formats.as_slice() {
         [single] => Ok(super::utils::format_to_vk(*single)),
-        [R8Unorm, Rg8Unorm] => Ok(vk::Format::G8_B8R8_2PLANE_420_UNORM),
-        [R8Unorm, R8Unorm, R8Unorm] => Ok(vk::Format::G8_B8_R8_3PLANE_420_UNORM),
+        [R8Unorm, Rg8Unorm] => Ok(sys::VkFormat::FORMAT_G8_B8R8_2PLANE_420_UNORM),
+        [R8Unorm, R8Unorm, R8Unorm] => Ok(sys::VkFormat::FORMAT_G8_B8_R8_3PLANE_420_UNORM),
         other => anyhow::bail!("unsupported external plane formats: {other:?}"),
     }
 }
 
 /// plane `index` の aspect。単一プレーン画像は COLOR。
-const fn plane_aspect(index: usize, plane_count: usize) -> vk::ImageAspectFlags {
+const fn plane_aspect(index: usize, plane_count: usize) -> sys::ImageAspect {
     match (plane_count, index) {
-        (1, _) => vk::ImageAspectFlags::COLOR,
-        (_, 0) => vk::ImageAspectFlags::PLANE_0,
-        (_, 1) => vk::ImageAspectFlags::PLANE_1,
-        _ => vk::ImageAspectFlags::PLANE_2,
+        (1, _) => sys::ImageAspect::COLOR,
+        (_, 0) => sys::ImageAspect::PLANE_0,
+        (_, 1) => sys::ImageAspect::PLANE_1,
+        _ => sys::ImageAspect::PLANE_2,
     }
 }
 
 /// 所有権移譲 barrier を 1 回だけ submit し、完了を待つ。
 fn submit_ownership_barrier(
     ld: &types::LogicalDevice,
-    barrier: &vk::ImageMemoryBarrier2<'_>,
+    barrier: &sys::VkImageMemoryBarrier2,
 ) -> Result<()> {
     let cmd = ld.acquire_device_cmd_buffer()?;
-    let dependency =
-        vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(barrier));
-    let begin =
-        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let dependency = sys::vk_struct!(sys::VkDependencyInfo {
+        imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(barrier)),
+        pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(barrier))
+    });
+    let begin = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+    });
     unsafe {
         ld.device.begin_command_buffer(cmd, &begin)?;
         ld.device.cmd_pipeline_barrier2(cmd, &dependency);
         ld.device.end_command_buffer(cmd)?;
         let buffers = [cmd];
-        let submit = vk::SubmitInfo::default().command_buffers(&buffers);
-        ld.synchronized_queue_submit(&[submit], vk::Fence::null())
+        let submit = sys::vk_struct!(sys::VkSubmitInfo {
+            commandBufferCount: sys::slice_len(&buffers),
+            pCommandBuffers: sys::slice_ptr(&buffers).cast()
+        });
+        ld.synchronized_queue_submit(&[submit], sys::Fence::NULL)
             .context("Failed to submit external ownership barrier")?;
         ld.synchronized_queue_wait_idle()
             .context("Failed to wait for external ownership barrier")?;
@@ -91,34 +98,35 @@ fn submit_ownership_barrier(
     Ok(())
 }
 
-const fn full_range(aspect_mask: vk::ImageAspectFlags) -> vk::ImageSubresourceRange {
-    vk::ImageSubresourceRange {
-        aspect_mask,
-        base_mip_level: 0,
-        level_count: 1,
-        base_array_layer: 0,
-        layer_count: 1,
+const fn full_range(aspect_mask: sys::ImageAspect) -> sys::VkImageSubresourceRange {
+    sys::VkImageSubresourceRange {
+        aspectMask: aspect_mask.bits(),
+        baseMipLevel: 0,
+        levelCount: 1,
+        baseArrayLayer: 0,
+        layerCount: 1,
     }
 }
 
 /// 外部キューファミリから graphics キューへ所有権を取得し、`SHADER_READ_ONLY_OPTIMAL` にする。
 fn acquire_from_external(
     ld: &types::LogicalDevice,
-    image: vk::Image,
-    aspect_mask: vk::ImageAspectFlags,
+    image: sys::Image,
+    aspect_mask: sys::ImageAspect,
 ) -> Result<()> {
-    let barrier = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
-        .dst_stage_mask(
-            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
-        )
-        .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
-        .old_layout(vk::ImageLayout::UNDEFINED)
-        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-        .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-        .dst_queue_family_index(ld.queue_family)
-        .image(image)
-        .subresource_range(full_range(aspect_mask));
+    let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+        srcStageMask: sys::PipelineStageFlags2::TOP_OF_PIPE.bits(),
+        dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
+            | sys::PipelineStageFlags2::FRAGMENT_SHADER)
+            .bits(),
+        dstAccessMask: sys::AccessFlags2::SHADER_SAMPLED_READ.bits(),
+        oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
+        newLayout: sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        srcQueueFamilyIndex: sys::VK_QUEUE_FAMILY_EXTERNAL,
+        dstQueueFamilyIndex: ld.queue_family,
+        image: image.raw(),
+        subresourceRange: full_range(aspect_mask)
+    });
     submit_ownership_barrier(ld, &barrier)
 }
 
@@ -127,19 +135,20 @@ fn acquire_from_external(
 /// 同一キューの先行作業の後に実行される。失敗は警告に留める（破棄経路で呼ばれるため）。
 pub(super) fn release_to_external(
     ld: &types::LogicalDevice,
-    image: vk::Image,
-    aspect_mask: vk::ImageAspectFlags,
+    image: sys::Image,
+    aspect_mask: sys::ImageAspect,
 ) {
-    let barrier = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        .src_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
-        .dst_stage_mask(vk::PipelineStageFlags2::BOTTOM_OF_PIPE)
-        .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-        .new_layout(vk::ImageLayout::GENERAL)
-        .src_queue_family_index(ld.queue_family)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-        .image(image)
-        .subresource_range(full_range(aspect_mask));
+    let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+        srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+        srcAccessMask: sys::AccessFlags2::SHADER_SAMPLED_READ.bits(),
+        dstStageMask: sys::PipelineStageFlags2::BOTTOM_OF_PIPE.bits(),
+        oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+        srcQueueFamilyIndex: ld.queue_family,
+        dstQueueFamilyIndex: sys::VK_QUEUE_FAMILY_EXTERNAL,
+        image: image.raw(),
+        subresourceRange: full_range(aspect_mask)
+    });
     if let Err(error) = submit_ownership_barrier(ld, &barrier) {
         tracing::warn!("external release barrier failed: {error:#}");
     }
@@ -150,20 +159,21 @@ mod dma_buf {
     use super::{
         Context, DeviceHandle, ExternalImageOwner, ExternalTextureDesc, MutexExt, Result,
         RwLockExt, SharedTextureTable, TextureHandle, TextureState, TextureViews,
-        acquire_from_external, image_format, plane_aspect, types, vk,
+        acquire_from_external, image_format, plane_aspect, types,
     };
+    use crate::backend::vulkan::sys;
     use crate::types::{DmaBufPlane, ExternalFence, ExternalFenceHandle};
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
     const FENCE_TIMEOUT_NS: u64 = 5_000_000_000;
 
     /// plane `index` の memory plane aspect（DRM format modifier 画像用）。
-    const fn memory_plane_aspect(index: usize) -> vk::ImageAspectFlags {
+    const fn memory_plane_aspect(index: usize) -> sys::ImageAspect {
         match index {
-            0 => vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
-            1 => vk::ImageAspectFlags::MEMORY_PLANE_1_EXT,
-            2 => vk::ImageAspectFlags::MEMORY_PLANE_2_EXT,
-            _ => vk::ImageAspectFlags::MEMORY_PLANE_3_EXT,
+            0 => sys::ImageAspect::MEMORY_PLANE_0_EXT,
+            1 => sys::ImageAspect::MEMORY_PLANE_1_EXT,
+            2 => sys::ImageAspect::MEMORY_PLANE_2_EXT,
+            _ => sys::ImageAspect::MEMORY_PLANE_3_EXT,
         }
     }
 
@@ -172,7 +182,7 @@ mod dma_buf {
     /// 全メモリプレーンが同一 fd なら 1 メモリ、異なる fd を含むなら disjoint 画像として
     /// メモリプレーンごとに確保する。
     pub(super) fn import(
-        instance: &ash::Instance,
+        instance: &sys::Instance,
         (device_handle, ld): (DeviceHandle, &types::SharedLogicalDevice),
         textures: &SharedTextureTable,
         desc: &ExternalTextureDesc<'_>,
@@ -199,51 +209,42 @@ mod dma_buf {
             .collect::<Vec<_>>();
         let plane_layouts = memory_planes
             .iter()
-            .map(|plane| vk::SubresourceLayout {
-                offset: plane.offset,
-                size: 0,
-                row_pitch: plane.row_pitch,
-                array_pitch: 0,
-                depth_pitch: 0,
+            .map(|plane| {
+                sys::vk_plain!(sys::VkSubresourceLayout {
+                    offset: plane.offset,
+                    size: 0,
+                    rowPitch: plane.row_pitch,
+                    arrayPitch: 0,
+                    depthPitch: 0
+                })
             })
             .collect::<Vec<_>>();
 
-        let mut external_info = vk::ExternalMemoryImageCreateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-        let mut modifier_info = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
-            .drm_format_modifier(modifier)
-            .plane_layouts(&plane_layouts);
-        let mut format_list = vk::ImageFormatListCreateInfo::default().view_formats(&plane_formats);
-        let mut flags = vk::ImageCreateFlags::empty();
+        let mut external_info = sys::vk_struct!(sys::VkExternalMemoryImageCreateInfo {
+            handleTypes: sys::ExternalMemoryHandleType::DMA_BUF_EXT.bits()
+        });
+        let mut modifier_info =
+            sys::vk_struct!(sys::VkImageDrmFormatModifierExplicitCreateInfoEXT {
+                drmFormatModifier: modifier,
+                drmFormatModifierPlaneCount: sys::slice_len(&plane_layouts),
+                pPlaneLayouts: sys::slice_ptr(&plane_layouts)
+            });
+        let mut format_list = sys::vk_struct!(sys::VkImageFormatListCreateInfo {
+            viewFormatCount: sys::slice_len(&plane_formats),
+            pViewFormats: sys::slice_ptr(&plane_formats)
+        });
+        let mut flags = sys::ImageCreate::empty();
         if desc.planes.len() > 1 {
-            flags |= vk::ImageCreateFlags::MUTABLE_FORMAT;
+            flags |= sys::ImageCreate::MUTABLE_FORMAT;
         }
         if disjoint {
-            flags |= vk::ImageCreateFlags::DISJOINT;
+            flags |= sys::ImageCreate::DISJOINT;
         }
-        let image_info = vk::ImageCreateInfo::default()
-            .flags(flags)
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(format)
-            .extent(vk::Extent3D {
-                width: first.width,
-                height: first.height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
-            .usage(vk::ImageUsageFlags::SAMPLED)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
-            .push_next(&mut external_info)
-            .push_next(&mut modifier_info)
-            .push_next(&mut format_list);
+        let image_info = sys::chain!(sys::vk_struct!(sys::VkImageCreateInfo { flags: flags.bits(), imageType: sys::VkImageType::IMAGE_TYPE_2D, format: format, extent: sys::vk_plain!(sys::VkExtent3D { width: first.width, height: first.height, depth: 1 }), mipLevels: 1, arrayLayers: 1, samples: sys::SampleCount::TYPE_1.bits(), tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage: sys::ImageUsage::SAMPLED.bits(), sharingMode: sys::VkSharingMode::SHARING_MODE_EXCLUSIVE, initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED }); &mut external_info, &mut modifier_info, &mut format_list);
         let device = &ld.device;
-        let image = unsafe { device.create_image(&image_info, None) }
+        let image = unsafe { device.create_image(&image_info) }
             .context("Failed to create external image")?;
-        let aspects = (0..desc.planes.len()).fold(vk::ImageAspectFlags::empty(), |mask, index| {
+        let aspects = (0..desc.planes.len()).fold(sys::ImageAspect::empty(), |mask, index| {
             mask | plane_aspect(index, desc.planes.len())
         });
         let mut owner = unsafe { ExternalImageOwner::new(device.clone(), image, aspects) };
@@ -273,7 +274,7 @@ mod dma_buf {
 
     /// 画像へメモリを束縛する。非 disjoint は専用 1 メモリ、disjoint はメモリプレーンごと。
     fn bind_memory(
-        instance: &ash::Instance,
+        instance: &sys::Instance,
         ld: &types::LogicalDevice,
         owner: &mut ExternalImageOwner,
         (fds, memory_planes): (&[OwnedFd], &[DmaBufPlane]),
@@ -299,35 +300,33 @@ mod dma_buf {
         }
         for (index, plane) in memory_planes.iter().enumerate() {
             let aspect = memory_plane_aspect(index);
-            let mut plane_info =
-                vk::ImagePlaneMemoryRequirementsInfo::default().plane_aspect(aspect);
-            let info = vk::ImageMemoryRequirementsInfo2::default()
-                .image(image)
-                .push_next(&mut plane_info);
-            let mut requirements = vk::MemoryRequirements2::default();
+            let mut plane_info = sys::vk_struct!(sys::VkImagePlaneMemoryRequirementsInfo {
+                planeAspect: aspect.bits()
+            });
+            let info = sys::chain!(sys::vk_struct!(sys::VkImageMemoryRequirementsInfo2 { image: image.raw() }); &mut plane_info);
+            let mut requirements = sys::vk_struct!(sys::VkMemoryRequirements2 {});
             unsafe { device.get_image_memory_requirements2(&info, &mut requirements) };
             let memory = import_memory(
                 instance,
                 ld,
                 plane_fd(fds, plane)?,
-                requirements.memory_requirements,
+                requirements.memoryRequirements,
                 None,
             )?;
             owner.push_memory(memory);
         }
         let mut plane_infos = (0..memory_planes.len())
             .map(|index| {
-                vk::BindImagePlaneMemoryInfo::default().plane_aspect(memory_plane_aspect(index))
+                sys::vk_struct!(sys::VkBindImagePlaneMemoryInfo {
+                    planeAspect: memory_plane_aspect(index).bits()
+                })
             })
             .collect::<Vec<_>>();
         let binds = plane_infos
             .iter_mut()
             .zip(owner.memories())
             .map(|(plane_info, &memory)| {
-                vk::BindImageMemoryInfo::default()
-                    .image(image)
-                    .memory(memory)
-                    .push_next(plane_info)
+                *sys::chain!(sys::vk_struct!(sys::VkBindImageMemoryInfo { image: image.raw(), memory: memory.raw() }); plane_info)
             })
             .collect::<Vec<_>>();
         unsafe { device.bind_image_memory2(&binds) }
@@ -339,27 +338,28 @@ mod dma_buf {
     /// 所有権: 複製した fd は `vkAllocateMemory` の成功時に Vulkan が所有し、失敗時は本関数が
     /// 閉じる。元の `fd` は呼び出し側に残る。
     fn import_memory(
-        instance: &ash::Instance,
+        instance: &sys::Instance,
         ld: &types::LogicalDevice,
         fd: &OwnedFd,
-        requirements: vk::MemoryRequirements,
-        dedicated: Option<vk::Image>,
-    ) -> Result<vk::DeviceMemory> {
+        requirements: sys::VkMemoryRequirements,
+        dedicated: Option<sys::Image>,
+    ) -> Result<sys::DeviceMemory> {
         let duplicate = fd.try_clone().context("Failed to duplicate dma-buf fd")?;
-        let fd_loader = ash::khr::external_memory_fd::Device::new(instance, &ld.device);
-        let mut fd_props = vk::MemoryFdPropertiesKHR::default();
+        let fd_loader = sys::ext::ExternalMemoryFd::new(&ld.device)
+            .context("Failed to load VK_KHR_external_memory_fd")?;
+        let mut fd_props = sys::vk_struct!(sys::VkMemoryFdPropertiesKHR {});
         unsafe {
             fd_loader.get_memory_fd_properties(
-                vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+                sys::ExternalMemoryHandleType::DMA_BUF_EXT,
                 duplicate.as_raw_fd(),
                 &mut fd_props,
             )
         }
         .context("Failed to query dma-buf memory properties")?;
-        let type_bits = requirements.memory_type_bits & fd_props.memory_type_bits;
+        let type_bits = requirements.memoryTypeBits & fd_props.memoryTypeBits;
         let memory_type = [
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            vk::MemoryPropertyFlags::empty(),
+            sys::MemoryProperty::DEVICE_LOCAL,
+            sys::MemoryProperty::empty(),
         ]
         .into_iter()
         .find_map(|flags| {
@@ -368,19 +368,18 @@ mod dma_buf {
         .context("No memory type fits the dma-buf")?;
 
         let raw_fd = duplicate.into_raw_fd();
-        let mut import_info = vk::ImportMemoryFdInfoKHR::default()
-            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
-            .fd(raw_fd);
-        let mut dedicated_info =
-            vk::MemoryDedicatedAllocateInfo::default().image(dedicated.unwrap_or_default());
-        let mut alloc_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(memory_type)
-            .push_next(&mut import_info);
+        let mut import_info = sys::vk_struct!(sys::VkImportMemoryFdInfoKHR {
+            handleType: sys::ExternalMemoryHandleType::DMA_BUF_EXT.bits(),
+            fd: raw_fd
+        });
+        let mut dedicated_info = sys::vk_struct!(sys::VkMemoryDedicatedAllocateInfo {
+            image: (dedicated.unwrap_or_default()).raw()
+        });
+        let mut alloc_info = sys::chain!(sys::vk_struct!(sys::VkMemoryAllocateInfo { allocationSize: requirements.size, memoryTypeIndex: memory_type }); &mut import_info);
         if dedicated.is_some() {
-            alloc_info = alloc_info.push_next(&mut dedicated_info);
+            alloc_info = alloc_info.push(&mut dedicated_info);
         }
-        unsafe { ld.device.allocate_memory(&alloc_info, None) }.map_err(|error| {
+        unsafe { ld.device.allocate_memory(&alloc_info) }.map_err(|error| {
             drop(unsafe { OwnedFd::from_raw_fd(raw_fd) });
             anyhow::Error::new(error).context("Failed to import dma-buf memory")
         })
@@ -390,40 +389,46 @@ mod dma_buf {
     ///
     /// 所有権: fd は複製して取り込み、Vulkan が semaphore 破棄時に閉じる。失敗時は本関数が閉じる。
     fn wait_acquire_fence(
-        instance: &ash::Instance,
+        instance: &sys::Instance,
         ld: &types::LogicalDevice,
         fence: &ExternalFence,
     ) -> Result<()> {
         let ExternalFenceHandle::OpaqueFd(fd) = &fence.handle else {
             anyhow::bail!("Vulkan imports opaque-fd timeline semaphores only");
         };
-        let mut type_info = vk::SemaphoreTypeCreateInfo::default()
-            .semaphore_type(vk::SemaphoreType::TIMELINE)
-            .initial_value(0);
-        let create_info = vk::SemaphoreCreateInfo::default().push_next(&mut type_info);
-        let semaphore = unsafe { ld.device.create_semaphore(&create_info, None) }
+        let mut type_info = sys::vk_struct!(sys::VkSemaphoreTypeCreateInfo {
+            semaphoreType: sys::VkSemaphoreType::SEMAPHORE_TYPE_TIMELINE,
+            initialValue: 0
+        });
+        let create_info =
+            sys::chain!(sys::vk_struct!(sys::VkSemaphoreCreateInfo {  }); &mut type_info);
+        let semaphore = unsafe { ld.device.create_semaphore(&create_info) }
             .context("Failed to create import semaphore")?;
         let result = (|| -> Result<()> {
             let duplicate = fd.try_clone().context("Failed to duplicate semaphore fd")?;
-            let loader = ash::khr::external_semaphore_fd::Device::new(instance, &ld.device);
+            let loader = sys::ext::ExternalSemaphoreFd::new(&ld.device)
+                .context("Failed to load VK_KHR_external_semaphore_fd")?;
             let raw_fd = duplicate.into_raw_fd();
-            let import = vk::ImportSemaphoreFdInfoKHR::default()
-                .semaphore(semaphore)
-                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD)
-                .fd(raw_fd);
+            let import = sys::vk_struct!(sys::VkImportSemaphoreFdInfoKHR {
+                semaphore: semaphore.raw(),
+                handleType: sys::ExternalSemaphoreHandleType::OPAQUE_FD.bits(),
+                fd: raw_fd
+            });
             unsafe { loader.import_semaphore_fd(&import) }.map_err(|error| {
                 drop(unsafe { OwnedFd::from_raw_fd(raw_fd) });
                 anyhow::Error::new(error).context("Failed to import semaphore fd")
             })?;
             let semaphores = [semaphore];
             let values = [fence.value];
-            let wait = vk::SemaphoreWaitInfo::default()
-                .semaphores(&semaphores)
-                .values(&values);
+            let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+                semaphoreCount: sys::slice_len(&semaphores),
+                pSemaphores: sys::slice_ptr(&semaphores).cast(),
+                pValues: sys::slice_ptr(&values)
+            });
             unsafe { ld.device.wait_semaphores(&wait, FENCE_TIMEOUT_NS) }
                 .context("Timed out waiting for the external acquire fence")
         })();
-        unsafe { ld.device.destroy_semaphore(semaphore, None) };
+        unsafe { ld.device.destroy_semaphore(semaphore) };
         result
     }
 
@@ -433,7 +438,7 @@ mod dma_buf {
         device_handle: DeviceHandle,
         textures: &SharedTextureTable,
         desc: &ExternalTextureDesc<'_>,
-        image: vk::Image,
+        image: sys::Image,
         owner: &std::sync::Arc<ExternalImageOwner>,
     ) -> Result<Vec<TextureHandle>> {
         let plane_count = desc.planes.len();
@@ -476,7 +481,7 @@ mod dma_buf {
                         height: plane.height,
                         format: plane.format,
                         image,
-                        memory: vk::DeviceMemory::null(),
+                        memory: sys::DeviceMemory::NULL,
                         views,
                         mip_levels: 1,
                         staging_buffer: None,
@@ -484,7 +489,7 @@ mod dma_buf {
                         storage_indices: slots.storage,
                         sampled_bindless_index: slots.sampled,
                         current_layout: std::sync::atomic::AtomicI32::new(
-                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL.as_raw(),
+                            sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.to_raw(),
                         ),
                         is_storage_image: false,
                         transient_heap_suballoc: false,

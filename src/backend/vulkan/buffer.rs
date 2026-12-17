@@ -5,44 +5,47 @@ use super::types::{self, BufferState, BufferStateFlags, SharedBufferTable};
 use super::utils::{find_memory_type, with_buffer_sharing};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
+use crate::backend::vulkan::sys;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::BufferFlags;
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 
-fn apply_accel_input_usage(vk_usage: &mut vk::BufferUsageFlags, flags: BufferFlags) {
+fn apply_accel_input_usage(vk_usage: &mut sys::BufferUsage, flags: BufferFlags) {
     if flags.contains(BufferFlags::ACCEL_INPUT) {
-        *vk_usage |= vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-            | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
+        *vk_usage |= sys::BufferUsage::SHADER_DEVICE_ADDRESS
+            | sys::BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
     }
 }
 
 fn allocate_buffer_memory(
     logical_device: &types::LogicalDevice,
-    mem_requirements: vk::MemoryRequirements,
+    mem_requirements: sys::VkMemoryRequirements,
     memory_type: u32,
     device_address: bool,
-) -> Result<vk::DeviceMemory> {
-    let mut bda =
-        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(mem_requirements.size)
-        .memory_type_index(memory_type);
+) -> Result<sys::DeviceMemory> {
+    let mut bda = sys::vk_struct!(sys::VkMemoryAllocateFlagsInfo {
+        flags: sys::MemoryAllocate::DEVICE_ADDRESS.bits()
+    });
+    let alloc_info = sys::chain!(sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: mem_requirements.size,
+        memoryTypeIndex: memory_type
+    }));
     let alloc_info = if device_address {
-        alloc_info.push_next(&mut bda)
+        alloc_info.push(&mut bda)
     } else {
         alloc_info
     };
-    Ok(unsafe { logical_device.device.allocate_memory(&alloc_info, None) }?)
+    Ok(unsafe { logical_device.device.allocate_memory(&alloc_info) }?)
 }
 
 /// Submit a one-shot vkCmdCopyBuffer between two buffers and wait for completion.
 fn submit_copy(
     device: &types::LogicalDevice,
-    src: vk::Buffer,
-    dst: vk::Buffer,
+    src: sys::Buffer,
+    dst: sys::Buffer,
     src_offset: u64,
     dst_offset: u64,
     size: u64,
@@ -50,14 +53,15 @@ fn submit_copy(
     let cmd = device.acquire_device_cmd_buffer()?;
     let cmd_buffers = [cmd];
 
-    let begin_info =
-        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+    });
 
-    let region = vk::BufferCopy {
-        src_offset,
-        dst_offset,
-        size,
-    };
+    let region = sys::vk_plain!(sys::VkBufferCopy {
+        srcOffset: src_offset,
+        dstOffset: dst_offset,
+        size: size
+    });
 
     unsafe {
         device.device.begin_command_buffer(cmd, &begin_info)?;
@@ -65,26 +69,30 @@ fn submit_copy(
             .device
             .cmd_copy_buffer(cmd, src, dst, std::slice::from_ref(&region));
 
-        let mem_barrier = vk::MemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-            .dst_stage_mask(
-                vk::PipelineStageFlags2::COMPUTE_SHADER
-                    | vk::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT,
-            )
-            .dst_access_mask(
-                vk::AccessFlags2::SHADER_READ
-                    | vk::AccessFlags2::SHADER_WRITE
-                    | vk::AccessFlags2::VERTEX_ATTRIBUTE_READ,
-            );
-        let dep_info =
-            vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
+        let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
+            srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+            srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
+            dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
+                | sys::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT)
+                .bits(),
+            dstAccessMask: (sys::AccessFlags2::SHADER_READ
+                | sys::AccessFlags2::SHADER_WRITE
+                | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ)
+                .bits()
+        });
+        let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+            memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
+            pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
+        });
         device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
         device.device.end_command_buffer(cmd)?;
 
-        let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_buffers);
-        device.synchronized_queue_submit(&[submit_info], vk::Fence::null())?;
+        let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
+            commandBufferCount: sys::slice_len(&cmd_buffers),
+            pCommandBuffers: sys::slice_ptr(&cmd_buffers).cast()
+        });
+        device.synchronized_queue_submit(&[submit_info], sys::Fence::NULL)?;
         device.synchronized_queue_wait_idle()?;
         device.recycle_device_cmd_buffer(cmd);
     }
@@ -97,20 +105,20 @@ fn usage_for_kind(
     access: BufferKind,
     logical_size: u64,
     flags: BufferFlags,
-) -> (vk::BufferUsageFlags, bool) {
-    let mut usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+) -> (sys::BufferUsage, bool) {
+    let mut usage = sys::BufferUsage::TRANSFER_SRC | sys::BufferUsage::TRANSFER_DST;
     let is_storage = match access {
         BufferKind::Scattered => {
-            usage |= vk::BufferUsageFlags::STORAGE_BUFFER
-                | vk::BufferUsageFlags::VERTEX_BUFFER
-                | vk::BufferUsageFlags::INDEX_BUFFER;
+            usage |= sys::BufferUsage::STORAGE_BUFFER
+                | sys::BufferUsage::VERTEX_BUFFER
+                | sys::BufferUsage::INDEX_BUFFER;
             if logical_size >= 12 {
-                usage |= vk::BufferUsageFlags::INDIRECT_BUFFER;
+                usage |= sys::BufferUsage::INDIRECT_BUFFER;
             }
             true
         }
         BufferKind::Broadcast => {
-            usage |= vk::BufferUsageFlags::UNIFORM_BUFFER;
+            usage |= sys::BufferUsage::UNIFORM_BUFFER;
             false
         }
     };
@@ -141,33 +149,36 @@ fn validate_cpu_flags(flags: BufferFlags, is_storage: bool) -> Result<()> {
 /// bindless ディスクリプタセットへ buffer を書き込む。
 fn write_bindless_buffer(
     ld: &types::LogicalDevice,
-    descriptor_set: vk::DescriptorSet,
-    buffer: vk::Buffer,
+    descriptor_set: sys::DescriptorSet,
+    buffer: sys::Buffer,
     index: u32,
     is_storage: bool,
     logical_size: u64,
 ) {
-    let info = vk::DescriptorBufferInfo::default()
-        .buffer(buffer)
-        .offset(0)
-        .range(descriptor_range(ld, is_storage, logical_size));
+    let info = sys::vk_plain!(sys::VkDescriptorBufferInfo {
+        buffer: buffer.raw(),
+        offset: 0,
+        range: descriptor_range(ld, is_storage, logical_size)
+    });
     let (binding, descriptor_type) = if is_storage {
         (
             types::bindless_bindings::STORAGE_BUFFERS,
-            vk::DescriptorType::STORAGE_BUFFER,
+            sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
         )
     } else {
         (
             types::bindless_bindings::UNIFORM_BUFFERS,
-            vk::DescriptorType::UNIFORM_BUFFER,
+            sys::VkDescriptorType::DESCRIPTOR_TYPE_UNIFORM_BUFFER,
         )
     };
-    let write = vk::WriteDescriptorSet::default()
-        .dst_set(descriptor_set)
-        .dst_binding(binding)
-        .dst_array_element(index)
-        .descriptor_type(descriptor_type)
-        .buffer_info(std::slice::from_ref(&info));
+    let write = sys::vk_struct!(sys::VkWriteDescriptorSet {
+        dstSet: descriptor_set.raw(),
+        dstBinding: binding,
+        dstArrayElement: index,
+        descriptorType: descriptor_type,
+        descriptorCount: sys::slice_len(std::slice::from_ref(&info)),
+        pBufferInfo: sys::slice_ptr(std::slice::from_ref(&info))
+    });
     unsafe {
         ld.device
             .update_descriptor_sets(std::slice::from_ref(&write), &[]);
@@ -177,34 +188,35 @@ fn write_bindless_buffer(
 /// `VkBuffer` を生成し、要件に合うメモリを確保して束縛する。
 /// 失敗時は `Oversubscribed` シグナルを発行する（メモリ確保失敗のみ）。
 fn create_bound_buffer(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &types::LogicalDevice,
     allocation_size: u64,
-    usage: vk::BufferUsageFlags,
+    usage: sys::BufferUsage,
     is_storage: bool,
     cpu_accessible: bool,
     accel_input: bool,
-) -> Result<(vk::Buffer, vk::DeviceMemory)> {
+) -> Result<(sys::Buffer, sys::DeviceMemory)> {
     let qf = ld.concurrent_queue_families();
     let buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(allocation_size)
-            .usage(usage),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: allocation_size,
+            usage: usage.bits()
+        }),
         qf.as_ref(),
     );
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }
-        .context("Failed to create buffer")?;
+    let buffer =
+        unsafe { ld.device.create_buffer(&buffer_info) }.context("Failed to create buffer")?;
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
 
     let desired_flags = if is_storage && !cpu_accessible {
-        vk::MemoryPropertyFlags::DEVICE_LOCAL
+        sys::MemoryProperty::DEVICE_LOCAL
     } else {
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT
     };
     let memory_type = find_memory_type(
         instance,
         ld.physical_device,
-        mem_requirements.memory_type_bits,
+        mem_requirements.memoryTypeBits,
         desired_flags,
     )
     .context("Failed to find suitable memory type")?;
@@ -226,7 +238,7 @@ fn create_bound_buffer(
 pub(super) fn create(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     buffers: &SharedBufferTable,
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     device_handle: DeviceHandle,
     logical_size: u64,
     allocation_size: u64,
@@ -362,7 +374,7 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
                 .lock_unpoisoned()
                 .reclaim_buffer_slots(buffer_handle);
             unsafe {
-                device.device.destroy_buffer(buffer.buffer, None);
+                device.device.destroy_buffer(buffer.buffer);
             }
             return;
         }
@@ -391,7 +403,7 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
             buffer_handle,
             buffer: buffer.buffer,
             memory: if buffer.state.contains(BufferStateFlags::SPARSE) {
-                vk::DeviceMemory::null()
+                sys::DeviceMemory::NULL
             } else {
                 buffer.memory
             },
@@ -432,7 +444,7 @@ fn descriptor_range(device: &types::LogicalDevice, is_storage: bool, bytes: u64)
 
 /// Lazily create the `HOST_VISIBLE` staging buffer for a `DEVICE_LOCAL` storage buffer.
 pub(super) fn ensure_staging(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     buffers: &SharedBufferTable,
     buffer_handle: BufferHandle,
@@ -456,16 +468,17 @@ pub(super) fn ensure_staging(
         .get(&device_handle)
         .context("Buffer's device is invalid")?;
 
-    let staging_usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+    let staging_usage = sys::BufferUsage::TRANSFER_SRC | sys::BufferUsage::TRANSFER_DST;
     let qf = device.concurrent_queue_families();
     let staging_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(staging_usage),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size,
+            usage: staging_usage.bits()
+        }),
         qf.as_ref(),
     );
 
-    let stg_buf = unsafe { device.device.create_buffer(&staging_info, None) }
+    let stg_buf = unsafe { device.device.create_buffer(&staging_info) }
         .context("Failed to create staging buffer")?;
 
     let stg_reqs = unsafe { device.device.get_buffer_memory_requirements(stg_buf) };
@@ -473,16 +486,17 @@ pub(super) fn ensure_staging(
     let stg_mem_type = find_memory_type(
         instance,
         device.physical_device,
-        stg_reqs.memory_type_bits,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        stg_reqs.memoryTypeBits,
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
     )
     .context("Failed to find HOST_VISIBLE memory type for staging buffer")?;
 
-    let stg_alloc = vk::MemoryAllocateInfo::default()
-        .allocation_size(stg_reqs.size)
-        .memory_type_index(stg_mem_type);
+    let stg_alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: stg_reqs.size,
+        memoryTypeIndex: stg_mem_type
+    });
 
-    let stg_mem = unsafe { device.device.allocate_memory(&stg_alloc, None) }
+    let stg_mem = unsafe { device.device.allocate_memory(&stg_alloc) }
         .context("Failed to allocate staging buffer memory")?;
 
     unsafe { device.device.bind_buffer_memory(stg_buf, stg_mem, 0) }
@@ -529,7 +543,7 @@ pub(super) fn cpu_writable_flat_slice(
 /// For `DEVICE_LOCAL` storage buffers, lazily creates a staging buffer then
 /// copies via GPU. For `HOST_VISIBLE` uniform buffers, maps directly.
 pub(super) fn write(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     buffers: &SharedBufferTable,
     buffer_handle: BufferHandle,
@@ -621,7 +635,7 @@ pub(super) fn bindless_index(
 
 /// Allocate a persistently mapped host-visible staging buffer for withdraw staging.
 pub(super) fn alloc_readback_buffer(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     buffers: &SharedBufferTable,
     device_handle: DeviceHandle,
@@ -632,27 +646,28 @@ pub(super) fn alloc_readback_buffer(
         .context("Invalid device handle")?;
     let qf = logical_device.concurrent_queue_families();
     let buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(vk::BufferUsageFlags::TRANSFER_DST),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size,
+            usage: sys::BufferUsage::TRANSFER_DST.bits()
+        }),
         qf.as_ref(),
     );
-    let buffer = unsafe { logical_device.device.create_buffer(&buffer_info, None) }
+    let buffer = unsafe { logical_device.device.create_buffer(&buffer_info) }
         .context("Failed to create readback buffer")?;
     let mem_requirements = unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
-    let desired_flags =
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+    let desired_flags = sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT;
     let memory_type = find_memory_type(
         instance,
         logical_device.physical_device,
-        mem_requirements.memory_type_bits,
+        mem_requirements.memoryTypeBits,
         desired_flags,
     )
     .context("Failed to find readback memory type")?;
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(mem_requirements.size)
-        .memory_type_index(memory_type);
-    let memory = unsafe { logical_device.device.allocate_memory(&alloc_info, None) }
+    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: mem_requirements.size,
+        memoryTypeIndex: memory_type
+    });
+    let memory = unsafe { logical_device.device.allocate_memory(&alloc_info) }
         .context("Failed to allocate readback buffer memory")?;
     unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }
         .context("Failed to bind readback buffer memory")?;
@@ -704,7 +719,7 @@ pub(super) fn query_texture_copy_footprint(
 }
 
 pub(super) fn alloc_texture_readback_staging(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     buffers: &SharedBufferTable,
     device_handle: DeviceHandle,

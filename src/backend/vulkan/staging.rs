@@ -11,18 +11,19 @@ use super::super::DeviceHandle;
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::types::{ComputeFencePool, LogicalDevice};
 use super::utils::{find_memory_type, with_buffer_sharing};
+use crate::backend::vulkan::sys;
 use crate::checked::CheckedAt;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
-use ash::{Instance, vk};
+
 use std::collections::HashMap;
 
 /// Default belt chunk size — many small uploads per submit without fragmentation.
 pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
 struct VkBeltChunk {
-    buffer: vk::Buffer,
-    memory: vk::DeviceMemory,
+    buffer: sys::Buffer,
+    memory: sys::DeviceMemory,
     capacity: u64,
     offset: u64,
     mapped: usize,
@@ -47,8 +48,8 @@ impl VkBeltChunk {
     unsafe fn destroy(self, device: &LogicalDevice) {
         unsafe {
             let _ = device.unmap_memory2(self.memory);
-            device.device.destroy_buffer(self.buffer, None);
-            device.device.free_memory(self.memory, None);
+            device.device.destroy_buffer(self.buffer);
+            device.device.free_memory(self.memory);
         }
     }
 }
@@ -88,7 +89,7 @@ impl StagingBelt {
                     .context("StagingBelt::reclaim: device missing")?;
                 match unsafe { logical_device.device.get_fence_status(*fence) } {
                     Ok(true) => true,
-                    Ok(false) | Err(vk::Result::NOT_READY) => false,
+                    Ok(false) | Err(sys::Error::NOT_READY) => false,
                     Err(e) => {
                         tracing::warn!(?e, token, "get_fence_status during belt reclaim");
                         false
@@ -114,10 +115,10 @@ impl StagingBelt {
     /// Allocate `data.len()` bytes, copy `data`, return source buffer + offset for `vkCmdCopyBuffer`.
     pub fn write(
         &mut self,
-        instance: &Instance,
+        instance: &sys::Instance,
         logical_device: &LogicalDevice,
         data: &[u8],
-    ) -> Result<(vk::Buffer, u64)> {
+    ) -> Result<(sys::Buffer, u64)> {
         let (idx, start) = self.core.write(data, |size| {
             allocate_chunk(
                 instance,
@@ -151,36 +152,38 @@ impl StagingBelt {
 }
 
 fn allocate_chunk(
-    instance: &Instance,
+    instance: &sys::Instance,
     device: &LogicalDevice,
-    physical_device: vk::PhysicalDevice,
+    physical_device: sys::PhysicalDevice,
     size: u64,
 ) -> Result<VkBeltChunk> {
     let qf = device.concurrent_queue_families();
     let info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size,
+            usage: sys::BufferUsage::TRANSFER_SRC.bits()
+        }),
         qf.as_ref(),
     );
 
-    let buffer = unsafe { device.device.create_buffer(&info, None) }
+    let buffer = unsafe { device.device.create_buffer(&info) }
         .context("StagingBelt: create_buffer failed")?;
 
     let reqs = unsafe { device.device.get_buffer_memory_requirements(buffer) };
     let mem_type = find_memory_type(
         instance,
         physical_device,
-        reqs.memory_type_bits,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        reqs.memoryTypeBits,
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
     )
     .context("StagingBelt: no HOST_VISIBLE|HOST_COHERENT memory type")?;
 
-    let alloc = vk::MemoryAllocateInfo::default()
-        .allocation_size(reqs.size)
-        .memory_type_index(mem_type);
+    let alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: reqs.size,
+        memoryTypeIndex: mem_type
+    });
 
-    let memory = unsafe { device.device.allocate_memory(&alloc, None) }
+    let memory = unsafe { device.device.allocate_memory(&alloc) }
         .context("StagingBelt: allocate_memory failed")?;
 
     unsafe { device.device.bind_buffer_memory(buffer, memory, 0) }
@@ -206,8 +209,8 @@ fn allocate_chunk(
 /// Unlike `StagingBelt` chunks (bump-allocated), each entry corresponds to one
 /// texture region and is returned to the pool as a whole unit.
 pub(super) struct TextureStagingEntry {
-    pub buffer: vk::Buffer,
-    pub memory: vk::DeviceMemory,
+    pub buffer: sys::Buffer,
+    pub memory: sys::DeviceMemory,
     /// Allocated byte capacity of this entry.
     pub capacity: u64,
     /// Permanently-mapped CPU pointer into `memory`, stored as `usize` for `Send`.
@@ -225,8 +228,8 @@ impl TextureStagingEntry {
     pub(super) unsafe fn destroy(self, logical_device: &LogicalDevice) {
         unsafe {
             let _ = logical_device.unmap_memory2(self.memory);
-            logical_device.device.destroy_buffer(self.buffer, None);
-            logical_device.device.free_memory(self.memory, None);
+            logical_device.device.destroy_buffer(self.buffer);
+            logical_device.device.free_memory(self.memory);
         }
     }
 }
@@ -260,7 +263,7 @@ impl TextureStagingPool {
     /// permanently-mapped entry. The entry's mapped memory is ready for `memcpy`.
     pub fn acquire(
         &mut self,
-        instance: &Instance,
+        instance: &sys::Instance,
         logical_device: &LogicalDevice,
         size: u64,
     ) -> Result<TextureStagingEntry> {
@@ -327,35 +330,37 @@ impl TextureStagingPool {
 }
 
 fn allocate_texture_staging_entry(
-    instance: &Instance,
+    instance: &sys::Instance,
     logical_device: &LogicalDevice,
     size: u64,
 ) -> Result<TextureStagingEntry> {
     let qf = logical_device.concurrent_queue_families();
     let info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size,
+            usage: sys::BufferUsage::TRANSFER_SRC.bits()
+        }),
         qf.as_ref(),
     );
 
-    let buffer = unsafe { logical_device.device.create_buffer(&info, None) }
+    let buffer = unsafe { logical_device.device.create_buffer(&info) }
         .context("TextureStagingPool: create_buffer failed")?;
 
     let reqs = unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
     let mem_type = find_memory_type(
         instance,
         logical_device.physical_device,
-        reqs.memory_type_bits,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        reqs.memoryTypeBits,
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
     )
     .context("TextureStagingPool: no HOST_VISIBLE|HOST_COHERENT memory type")?;
 
-    let alloc = vk::MemoryAllocateInfo::default()
-        .allocation_size(reqs.size)
-        .memory_type_index(mem_type);
+    let alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: reqs.size,
+        memoryTypeIndex: mem_type
+    });
 
-    let memory = unsafe { logical_device.device.allocate_memory(&alloc, None) }
+    let memory = unsafe { logical_device.device.allocate_memory(&alloc) }
         .context("TextureStagingPool: allocate_memory failed")?;
 
     unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }
@@ -383,8 +388,8 @@ mod tests {
     /// These entries must never be `destroy()`ed.
     fn dummy_entry(capacity: u64) -> TextureStagingEntry {
         TextureStagingEntry {
-            buffer: vk::Buffer::null(),
-            memory: vk::DeviceMemory::null(),
+            buffer: sys::Buffer::null(),
+            memory: sys::DeviceMemory::null(),
             capacity,
             mapped: 0,
         }

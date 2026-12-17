@@ -2,13 +2,13 @@
 
 use super::types::{self, PhysicalDeviceInfo};
 use super::{DeviceHandle, VulkanState};
+use crate::backend::vulkan::sys;
 use crate::backend::{AdapterInfo, BackendType};
 use crate::checked::{CheckedAt, sat_u32};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::DeviceType;
 use anyhow::{Context, Result};
-use ash::vk;
-use ash::{ext, khr};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::CStr;
 use std::sync::atomic::AtomicU64;
@@ -19,15 +19,19 @@ pub(super) fn enumerate(physical_devices: &[PhysicalDeviceInfo]) -> Vec<AdapterI
     physical_devices
         .iter()
         .map(|dev| {
-            let name = unsafe { CStr::from_ptr(dev.properties.device_name.as_ptr()) };
-            let device_type = match dev.properties.device_type {
-                vk::PhysicalDeviceType::DISCRETE_GPU => DeviceType::DiscreteGpu,
-                vk::PhysicalDeviceType::INTEGRATED_GPU => DeviceType::IntegratedGpu,
-                vk::PhysicalDeviceType::CPU => DeviceType::Cpu,
+            let name = unsafe { CStr::from_ptr(dev.properties.deviceName.as_ptr()) };
+            let device_type = match sys::VkPhysicalDeviceType::from_raw(dev.properties.deviceType) {
+                Some(sys::VkPhysicalDeviceType::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) => {
+                    DeviceType::DiscreteGpu
+                }
+                Some(sys::VkPhysicalDeviceType::PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) => {
+                    DeviceType::IntegratedGpu
+                }
+                Some(sys::VkPhysicalDeviceType::PHYSICAL_DEVICE_TYPE_CPU) => DeviceType::Cpu,
                 _ => DeviceType::Other,
             };
 
-            let vendor = match dev.properties.vendor_id {
+            let vendor = match dev.properties.vendorID {
                 0x1002 | 0x1022 => "AMD",
                 0x10DE => "NVIDIA",
                 0x8086 => "Intel",
@@ -71,15 +75,15 @@ pub struct MeshFeatures {
 
 /// Probe RT and mesh-shader support without creating a logical device.
 pub(super) fn query_rt_mesh_features(
-    instance: &ash::Instance,
-    handle: vk::PhysicalDevice,
+    instance: &sys::Instance,
+    handle: sys::PhysicalDevice,
 ) -> RtMeshFeatures {
     let ext_names: std::collections::HashSet<String> =
         unsafe { instance.enumerate_device_extension_properties(handle) }
             .unwrap_or_default()
             .into_iter()
             .map(|ext| {
-                unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) }
+                unsafe { CStr::from_ptr(ext.extensionName.as_ptr()) }
                     .to_string_lossy()
                     .into_owned()
             })
@@ -93,49 +97,52 @@ pub(super) fn query_rt_mesh_features(
         return RtMeshFeatures::default();
     }
 
-    let mut as_feat = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
-    let mut rq_feat = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
-    let mut rtp_feat = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default();
-    let mut mesh_feat = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
-    let mut features2 = vk::PhysicalDeviceFeatures2::default();
+    let mut as_feat = sys::vk_struct!(sys::VkPhysicalDeviceAccelerationStructureFeaturesKHR {});
+    let mut rq_feat = sys::vk_struct!(sys::VkPhysicalDeviceRayQueryFeaturesKHR {});
+    let mut rtp_feat = sys::vk_struct!(sys::VkPhysicalDeviceRayTracingPipelineFeaturesKHR {});
+    let mut mesh_feat = sys::vk_struct!(sys::VkPhysicalDeviceMeshShaderFeaturesEXT {});
+    let mut features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {}));
     if has_as {
-        features2 = features2.push_next(&mut as_feat);
+        features2 = features2.push(&mut as_feat);
     }
     if has_rq {
-        features2 = features2.push_next(&mut rq_feat);
+        features2 = features2.push(&mut rq_feat);
     }
     if has_rtp {
-        features2 = features2.push_next(&mut rtp_feat);
+        features2 = features2.push(&mut rtp_feat);
     }
     if has_mesh {
-        features2 = features2.push_next(&mut mesh_feat);
+        features2 = features2.push(&mut mesh_feat);
     }
     unsafe {
         instance.get_physical_device_features2(handle, &mut features2);
     }
 
     let accel = has_as
-        && as_feat.acceleration_structure == vk::TRUE
-        && as_feat.descriptor_binding_acceleration_structure_update_after_bind == vk::TRUE;
+        && as_feat.accelerationStructure == sys::VK_TRUE
+        && as_feat.descriptorBindingAccelerationStructureUpdateAfterBind == sys::VK_TRUE;
     RtMeshFeatures {
         ray_tracing: RayTracingFeatures {
-            ray_query: accel && has_rq && rq_feat.ray_query == vk::TRUE,
-            pipelines: accel && has_rtp && rtp_feat.ray_tracing_pipeline == vk::TRUE,
+            ray_query: accel && has_rq && rq_feat.rayQuery == sys::VK_TRUE,
+            pipelines: accel && has_rtp && rtp_feat.rayTracingPipeline == sys::VK_TRUE,
         },
         mesh: MeshFeatures {
-            mesh_shaders: has_mesh && mesh_feat.mesh_shader == vk::TRUE,
-            amplification_shaders: has_mesh && mesh_feat.task_shader == vk::TRUE,
+            mesh_shaders: has_mesh && mesh_feat.meshShader == sys::VK_TRUE,
+            amplification_shaders: has_mesh && mesh_feat.taskShader == sys::VK_TRUE,
         },
     }
 }
 
 /// dma-buf と opaque fd 同期の取り込みに必要な 4 拡張が揃うか（unix のみ）。
-pub(super) fn query_external_texture(instance: &ash::Instance, handle: vk::PhysicalDevice) -> bool {
+pub(super) fn query_external_texture(
+    instance: &sys::Instance,
+    handle: sys::PhysicalDevice,
+) -> bool {
     const REQUIRED: [&CStr; 4] = [
-        khr::external_memory_fd::NAME,
-        ext::external_memory_dma_buf::NAME,
-        ext::image_drm_format_modifier::NAME,
-        khr::external_semaphore_fd::NAME,
+        c"VK_KHR_external_memory_fd",
+        c"VK_EXT_external_memory_dma_buf",
+        c"VK_EXT_image_drm_format_modifier",
+        c"VK_KHR_external_semaphore_fd",
     ];
     if !cfg!(unix) {
         return false;
@@ -144,8 +151,8 @@ pub(super) fn query_external_texture(instance: &ash::Instance, handle: vk::Physi
         unsafe { instance.enumerate_device_extension_properties(handle) }.unwrap_or_default();
     REQUIRED.iter().all(|required| {
         available.iter().any(|ext| {
-            ext.extension_name_as_c_str()
-                .is_ok_and(|name| name == *required)
+            let name = unsafe { CStr::from_ptr(ext.extensionName.as_ptr()) };
+            name == *required
         })
     })
 }
@@ -189,31 +196,33 @@ pub(super) fn adapter_capabilities(
     );
     caps.subgroup_width = dev.subgroup_width;
     caps.sample_support = dev.sample_support;
-    caps.storage_binding_range = u64::from(dev.properties.limits.max_storage_buffer_range);
+    caps.storage_binding_range = u64::from(dev.properties.limits.maxStorageBufferRange);
     caps
 }
 
 /// Sample counts usable as a color attachment of each format alongside any depth buffer.
 pub(super) fn query_sample_support(
-    instance: &ash::Instance,
-    handle: vk::PhysicalDevice,
+    instance: &sys::Instance,
+    handle: sys::PhysicalDevice,
 ) -> crate::types::SampleSupport {
     use crate::types::SampleCount;
     let limits = unsafe { instance.get_physical_device_properties(handle) }.limits;
-    let depth = limits.framebuffer_depth_sample_counts & limits.framebuffer_stencil_sample_counts;
+    let depth = sys::SampleCount::from_raw(
+        limits.framebufferDepthSampleCounts & limits.framebufferStencilSampleCounts,
+    );
     crate::types::SampleSupport::probe(|format| {
         let color = unsafe {
             instance.get_physical_device_image_format_properties(
                 handle,
                 super::utils::format_to_vk(format),
-                vk::ImageType::TYPE_2D,
-                vk::ImageTiling::OPTIMAL,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT,
-                vk::ImageCreateFlags::empty(),
+                sys::VkImageType::IMAGE_TYPE_2D,
+                sys::VkImageTiling::IMAGE_TILING_OPTIMAL,
+                sys::ImageUsage::COLOR_ATTACHMENT,
+                sys::ImageCreate::empty(),
             )
         }
-        .map_or(vk::SampleCountFlags::TYPE_1, |properties| {
-            properties.sample_counts
+        .map_or(sys::SampleCount::TYPE_1, |properties| {
+            sys::SampleCount::from_raw(properties.sampleCounts)
         });
         [SampleCount::X2, SampleCount::X4, SampleCount::X8]
             .into_iter()
@@ -227,24 +236,20 @@ pub(super) fn query_sample_support(
 /// The subgroup size of compute shaders, when it cannot vary (the minimum and maximum
 /// subgroup sizes agree) and compute subgroups can shuffle.
 pub(super) fn query_subgroup_width(
-    instance: &ash::Instance,
-    handle: vk::PhysicalDevice,
+    instance: &sys::Instance,
+    handle: sys::PhysicalDevice,
 ) -> Option<u32> {
-    let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-    let mut size_control = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
-    let mut props2 = vk::PhysicalDeviceProperties2::default()
-        .push_next(&mut subgroup)
-        .push_next(&mut size_control);
+    let mut subgroup = sys::vk_struct!(sys::VkPhysicalDeviceSubgroupProperties {});
+    let mut size_control = sys::vk_struct!(sys::VkPhysicalDeviceSubgroupSizeControlProperties {});
+    let mut props2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceProperties2 {  }); &mut subgroup, &mut size_control);
     unsafe { instance.get_physical_device_properties2(handle, &mut props2) };
-    let shuffles = subgroup
-        .supported_stages
-        .contains(vk::ShaderStageFlags::COMPUTE)
-        && subgroup
-            .supported_operations
-            .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::SHUFFLE);
-    let fixed = size_control.min_subgroup_size == subgroup.subgroup_size
-        && size_control.max_subgroup_size == subgroup.subgroup_size;
-    (shuffles && fixed && subgroup.subgroup_size > 0).then_some(subgroup.subgroup_size)
+    let shuffles = sys::ShaderStage::from_raw(subgroup.supportedStages)
+        .contains(sys::ShaderStage::COMPUTE)
+        && sys::SubgroupFeature::from_raw(subgroup.supportedOperations)
+            .contains(sys::SubgroupFeature::BASIC | sys::SubgroupFeature::SHUFFLE);
+    let fixed = size_control.minSubgroupSize == subgroup.subgroupSize
+        && size_control.maxSubgroupSize == subgroup.subgroupSize;
+    (shuffles && fixed && subgroup.subgroupSize > 0).then_some(subgroup.subgroupSize)
 }
 
 /// Create a logical device from a physical device adapter ID.
@@ -269,7 +274,9 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let queue_family_index = queue_families
         .iter()
         .enumerate()
-        .find(|(_, props)| props.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        .find(|(_, props)| {
+            sys::QueueFlags::from_raw(props.queueFlags).contains(sys::QueueFlags::GRAPHICS)
+        })
         .map(|(idx, _)| sat_u32(idx))
         .context("No graphics queue family found")?;
 
@@ -278,29 +285,27 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             .instance
             .get_physical_device_features(physical_device_handle)
     };
-    let enable_if_present = |bit: vk::Bool32, name: &'static str| -> vk::Bool32 {
-        if bit == vk::FALSE {
+    let enable_if_present = |bit: sys::VkBool32, name: &'static str| -> sys::VkBool32 {
+        if bit == sys::VK_FALSE {
             tracing::warn!(
                 "{name} is not available. A shader that declares it is invalid here; Ngpu does not reject that module before dispatch"
             );
-            vk::FALSE
+            sys::VK_FALSE
         } else {
-            vk::TRUE
+            sys::VK_TRUE
         }
     };
-    let mut supported_11 = vk::PhysicalDeviceVulkan11Features::default();
-    let mut supported_12 = vk::PhysicalDeviceVulkan12Features::default();
-    let mut supported_features2 = vk::PhysicalDeviceFeatures2::default()
-        .push_next(&mut supported_11)
-        .push_next(&mut supported_12);
+    let mut supported_11 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Features {});
+    let mut supported_12 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Features {});
+    let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_11, &mut supported_12);
     unsafe {
         state
             .instance
             .get_physical_device_features2(physical_device_handle, &mut supported_features2);
     }
-    let shader_float16 = supported_12.shader_float16 == vk::TRUE;
-    let shader_int8 = supported_12.shader_int8 == vk::TRUE;
-    let shader_draw_parameters = supported_11.shader_draw_parameters == vk::TRUE;
+    let shader_float16 = supported_12.shaderFloat16 == sys::VK_TRUE;
+    let shader_int8 = supported_12.shaderInt8 == sys::VK_TRUE;
+    let shader_draw_parameters = supported_11.shaderDrawParameters == sys::VK_TRUE;
     if !shader_float16 {
         tracing::warn!(
             "shaderFloat16 is not available. A shader that declares Float16 is invalid here; Ngpu does not reject that module before dispatch"
@@ -319,7 +324,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let supports_sparse = physical_device.supports_sparse_buffer;
     debug_assert_eq!(
         supports_sparse,
-        pdev_features.sparse_binding != 0 && pdev_features.sparse_residency_buffer != 0,
+        pdev_features.sparseBinding != 0 && pdev_features.sparseResidencyBuffer != 0,
         "PhysicalDeviceInfo sparse flag out of sync with live query"
     );
 
@@ -331,7 +336,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     .unwrap_or_default()
     .into_iter()
     .map(|ext| {
-        unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) }
+        unsafe { CStr::from_ptr(ext.extensionName.as_ptr()) }
             .to_string_lossy()
             .into_owned()
     })
@@ -345,15 +350,14 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         || has_nv_compute_derivatives
     {
         let mut supported_compute_derivatives =
-            vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
-        let mut supported_features2 =
-            vk::PhysicalDeviceFeatures2::default().push_next(&mut supported_compute_derivatives);
+            sys::VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR::default();
+        let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_compute_derivatives);
         unsafe {
             state
                 .instance
                 .get_physical_device_features2(physical_device_handle, &mut supported_features2);
         }
-        supported_compute_derivatives.compute_derivative_group_quads != vk::FALSE
+        supported_compute_derivatives.computeDerivativeGroupQuads != sys::VK_FALSE
     } else {
         false
     };
@@ -362,18 +366,21 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         queue_families
             .iter()
             .enumerate()
-            .find(|(_, props)| props.queue_flags.contains(vk::QueueFlags::SPARSE_BINDING))
+            .find(|(_, props)| {
+                sys::QueueFlags::from_raw(props.queueFlags)
+                    .contains(sys::QueueFlags::SPARSE_BINDING)
+            })
             .map(|(idx, _)| sat_u32(idx))
             .context("sparse features enabled but no queue family reports SPARSE_BINDING")?
     } else {
         queue_family_index
     };
 
-    let dev_api = physical_device.properties.api_version;
-    let dev_major = vk::api_version_major(dev_api);
-    let dev_minor = vk::api_version_minor(dev_api);
+    let dev_api = physical_device.properties.apiVersion;
+    let dev_major = sys::vk_api_version_major(dev_api);
+    let dev_minor = sys::vk_api_version_minor(dev_api);
     if dev_major < 1 || (dev_major == 1 && dev_minor < 4) {
-        let name = unsafe { CStr::from_ptr(physical_device.properties.device_name.as_ptr()) };
+        let name = unsafe { CStr::from_ptr(physical_device.properties.deviceName.as_ptr()) };
         anyhow::bail!(
             "Adapter {} reports Vulkan {}.{}, but Ngpu requires 1.4+",
             name.to_string_lossy(),
@@ -382,19 +389,20 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         );
     }
 
-    let mut vulkan_12_features = vk::PhysicalDeviceVulkan12Features::default()
-        .timeline_semaphore(true)
-        .descriptor_binding_partially_bound(true)
-        .descriptor_binding_sampled_image_update_after_bind(true)
-        .descriptor_binding_storage_buffer_update_after_bind(true)
-        .descriptor_binding_storage_image_update_after_bind(true)
-        .descriptor_binding_uniform_buffer_update_after_bind(true)
-        .runtime_descriptor_array(true)
-        .shader_storage_buffer_array_non_uniform_indexing(true)
-        .shader_sampled_image_array_non_uniform_indexing(true)
-        .shader_uniform_buffer_array_non_uniform_indexing(true)
-        .shader_float16(shader_float16)
-        .shader_int8(shader_int8);
+    let mut vulkan_12_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Features {
+        timelineSemaphore: 1,
+        descriptorBindingPartiallyBound: 1,
+        descriptorBindingSampledImageUpdateAfterBind: 1,
+        descriptorBindingStorageBufferUpdateAfterBind: 1,
+        descriptorBindingStorageImageUpdateAfterBind: 1,
+        descriptorBindingUniformBufferUpdateAfterBind: 1,
+        runtimeDescriptorArray: 1,
+        shaderStorageBufferArrayNonUniformIndexing: 1,
+        shaderSampledImageArrayNonUniformIndexing: 1,
+        shaderUniformBufferArrayNonUniformIndexing: 1,
+        shaderFloat16: u32::from(shader_float16),
+        shaderInt8: u32::from(shader_int8)
+    });
 
     let enable_ray_query = physical_device.rt_mesh.ray_tracing.ray_query;
     let enable_rtp = physical_device.rt_mesh.ray_tracing.pipelines;
@@ -402,82 +410,97 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let enable_amp = physical_device.rt_mesh.mesh.amplification_shaders;
     let enable_accel = enable_ray_query || enable_rtp;
     if enable_accel {
-        vulkan_12_features = vulkan_12_features.buffer_device_address(true);
+        vulkan_12_features.bufferDeviceAddress = 1;
     }
 
-    let mut vulkan_11_features = vk::PhysicalDeviceVulkan11Features::default()
-        .shader_draw_parameters(shader_draw_parameters);
+    let mut vulkan_11_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Features {
+        shaderDrawParameters: u32::from(shader_draw_parameters)
+    });
 
-    let mut vulkan_13_features = vk::PhysicalDeviceVulkan13Features::default()
-        .dynamic_rendering(true)
-        .synchronization2(true);
+    let mut vulkan_13_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan13Features {
+        dynamicRendering: 1,
+        synchronization2: 1
+    });
 
     let mut pipeline_robustness_features =
-        vk::PhysicalDevicePipelineRobustnessFeaturesEXT::default().pipeline_robustness(true);
+        sys::vk_struct!(sys::VkPhysicalDevicePipelineRobustnessFeatures {
+            pipelineRobustness: 1
+        });
 
     let mut compute_derivatives_features =
-        vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default()
-            .compute_derivative_group_quads(true);
+        sys::vk_struct!(sys::VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR {
+            computeDerivativeGroupQuads: 1
+        });
 
     let mut accel_structure_features =
-        vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
-            .acceleration_structure(true)
-            .descriptor_binding_acceleration_structure_update_after_bind(true);
-    let mut ray_query_features = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        sys::vk_struct!(sys::VkPhysicalDeviceAccelerationStructureFeaturesKHR {
+            accelerationStructure: 1,
+            descriptorBindingAccelerationStructureUpdateAfterBind: 1
+        });
+    let mut ray_query_features =
+        sys::vk_struct!(sys::VkPhysicalDeviceRayQueryFeaturesKHR { rayQuery: 1 });
     let mut ray_tracing_pipeline_features =
-        vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default().ray_tracing_pipeline(true);
-    let mut mesh_shader_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
-        .mesh_shader(true)
-        .task_shader(enable_amp);
+        sys::vk_struct!(sys::VkPhysicalDeviceRayTracingPipelineFeaturesKHR {
+            rayTracingPipeline: 1
+        });
+    let mut mesh_shader_features = sys::vk_struct!(sys::VkPhysicalDeviceMeshShaderFeaturesEXT {
+        meshShader: 1,
+        taskShader: u32::from(enable_amp)
+    });
 
-    let vertex_pipeline_stores = if pdev_features.vertex_pipeline_stores_and_atomics == vk::FALSE {
+    let vertex_pipeline_stores = if pdev_features.vertexPipelineStoresAndAtomics == sys::VK_FALSE {
         tracing::warn!(
             "vertexPipelineStoresAndAtomics not available; vertex-stage image/buffer stores disabled"
         );
-        vk::FALSE
+        sys::VK_FALSE
     } else {
-        vk::TRUE
+        sys::VK_TRUE
     };
-    let core_features = vk::PhysicalDeviceFeatures {
-        vertex_pipeline_stores_and_atomics: vertex_pipeline_stores,
-        fragment_stores_and_atomics: enable_if_present(
-            pdev_features.fragment_stores_and_atomics,
+    let core_features = sys::VkPhysicalDeviceFeatures {
+        vertexPipelineStoresAndAtomics: vertex_pipeline_stores,
+        fragmentStoresAndAtomics: enable_if_present(
+            pdev_features.fragmentStoresAndAtomics,
             "fragmentStoresAndAtomics",
         ),
-        shader_int16: enable_if_present(pdev_features.shader_int16, "shaderInt16"),
-        shader_int64: enable_if_present(pdev_features.shader_int64, "shaderInt64"),
-        independent_blend: enable_if_present(pdev_features.independent_blend, "independentBlend"),
-        sparse_binding: if supports_sparse { vk::TRUE } else { vk::FALSE },
-        sparse_residency_buffer: if supports_sparse { vk::TRUE } else { vk::FALSE },
+        shaderInt16: enable_if_present(pdev_features.shaderInt16, "shaderInt16"),
+        shaderInt64: enable_if_present(pdev_features.shaderInt64, "shaderInt64"),
+        independentBlend: enable_if_present(pdev_features.independentBlend, "independentBlend"),
+        sparseBinding: if supports_sparse {
+            sys::VK_TRUE
+        } else {
+            sys::VK_FALSE
+        },
+        sparseResidencyBuffer: if supports_sparse {
+            sys::VK_TRUE
+        } else {
+            sys::VK_FALSE
+        },
         ..Default::default()
     };
 
-    let mut features2 = vk::PhysicalDeviceFeatures2::default()
-        .features(core_features)
-        .push_next(&mut vulkan_11_features)
-        .push_next(&mut vulkan_13_features)
-        .push_next(&mut vulkan_12_features)
-        .push_next(&mut pipeline_robustness_features);
+    let mut features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 { features: core_features }); &mut vulkan_11_features, &mut vulkan_13_features, &mut vulkan_12_features, &mut pipeline_robustness_features);
 
     if supports_compute_derivative_quads {
-        features2 = features2.push_next(&mut compute_derivatives_features);
+        features2 = features2.push(&mut compute_derivatives_features);
     }
     if enable_accel {
-        features2 = features2.push_next(&mut accel_structure_features);
+        features2 = features2.push(&mut accel_structure_features);
     }
     if enable_ray_query {
-        features2 = features2.push_next(&mut ray_query_features);
+        features2 = features2.push(&mut ray_query_features);
     }
     if enable_rtp {
-        features2 = features2.push_next(&mut ray_tracing_pipeline_features);
+        features2 = features2.push(&mut ray_tracing_pipeline_features);
     }
     if enable_mesh {
-        features2 = features2.push_next(&mut mesh_shader_features);
+        features2 = features2.push(&mut mesh_shader_features);
     }
 
     let dedicated_compute_family = queue_families.iter().enumerate().find_map(|(idx, props)| {
-        let has_compute = props.queue_flags.contains(vk::QueueFlags::COMPUTE);
-        let has_graphics = props.queue_flags.contains(vk::QueueFlags::GRAPHICS);
+        let has_compute =
+            sys::QueueFlags::from_raw(props.queueFlags).contains(sys::QueueFlags::COMPUTE);
+        let has_graphics =
+            sys::QueueFlags::from_raw(props.queueFlags).contains(sys::QueueFlags::GRAPHICS);
         (has_compute && !has_graphics).then_some(sat_u32(idx))
     });
 
@@ -487,11 +510,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         graphics_family_queue_count,
         compute_queue_topology,
     ) = if let Some(cf) = dedicated_compute_family {
-        let family_count = queue_families.at(cf as usize)?.queue_count;
+        let family_count = queue_families.at(cf as usize)?.queueCount;
         let n = family_count.clamp(1, types::MAX_CONTEXT_COMPUTE_QUEUES);
         (cf, n, 1u32, types::ComputeQueueTopology::Dedicated)
     } else {
-        let available = queue_families.at(queue_family_index as usize)?.queue_count;
+        let available = queue_families.at(queue_family_index as usize)?.queueCount;
         let spare = available.saturating_sub(1);
         if spare == 0 {
             (
@@ -532,23 +555,25 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         queue_family_counts.push((sparse_queue_family_index, 1));
         queue_priority_storage.push(vec![1.0f32]);
     }
-    let queue_create_infos: Vec<vk::DeviceQueueCreateInfo> = queue_family_counts
+    let queue_create_infos: Vec<sys::VkDeviceQueueCreateInfo> = queue_family_counts
         .iter()
         .zip(&queue_priority_storage)
         .map(|((family, _), priorities)| {
-            vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(*family)
-                .queue_priorities(priorities)
+            sys::vk_struct!(sys::VkDeviceQueueCreateInfo {
+                queueFamilyIndex: *family,
+                queueCount: sys::slice_len(priorities),
+                pQueuePriorities: sys::slice_ptr(priorities)
+            })
         })
         .collect();
     let mut device_extensions = Vec::new();
     if available_device_exts.contains("VK_KHR_swapchain") {
-        device_extensions.push(khr::swapchain::NAME.as_ptr());
+        device_extensions.push(c"VK_KHR_swapchain".as_ptr());
     } else {
         tracing::warn!("VK_KHR_swapchain is not available; presentation is disabled");
     }
-    device_extensions.push(khr::map_memory2::NAME.as_ptr());
-    device_extensions.push(ext::pipeline_robustness::NAME.as_ptr());
+    device_extensions.push(c"VK_KHR_map_memory2".as_ptr());
+    device_extensions.push(c"VK_EXT_pipeline_robustness".as_ptr());
     if supports_compute_derivative_quads && has_khr_compute_derivatives {
         device_extensions.push(KHR_COMPUTE_DERIVATIVES.as_ptr());
     }
@@ -556,46 +581,46 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         device_extensions.push(NV_COMPUTE_DERIVATIVES.as_ptr());
     }
     if enable_accel {
-        device_extensions.push(khr::deferred_host_operations::NAME.as_ptr());
-        device_extensions.push(khr::acceleration_structure::NAME.as_ptr());
+        device_extensions.push(c"VK_KHR_deferred_host_operations".as_ptr());
+        device_extensions.push(c"VK_KHR_acceleration_structure".as_ptr());
     }
     if enable_ray_query {
-        device_extensions.push(khr::ray_query::NAME.as_ptr());
+        device_extensions.push(c"VK_KHR_ray_query".as_ptr());
     }
     if enable_rtp {
-        device_extensions.push(khr::ray_tracing_pipeline::NAME.as_ptr());
+        device_extensions.push(c"VK_KHR_ray_tracing_pipeline".as_ptr());
     }
     if enable_mesh {
-        device_extensions.push(ext::mesh_shader::NAME.as_ptr());
+        device_extensions.push(c"VK_EXT_mesh_shader".as_ptr());
     }
     if physical_device.external_texture {
-        device_extensions.push(khr::external_memory_fd::NAME.as_ptr());
-        device_extensions.push(ext::external_memory_dma_buf::NAME.as_ptr());
-        device_extensions.push(ext::image_drm_format_modifier::NAME.as_ptr());
-        device_extensions.push(khr::external_semaphore_fd::NAME.as_ptr());
+        device_extensions.push(c"VK_KHR_external_memory_fd".as_ptr());
+        device_extensions.push(c"VK_EXT_external_memory_dma_buf".as_ptr());
+        device_extensions.push(c"VK_EXT_image_drm_format_modifier".as_ptr());
+        device_extensions.push(c"VK_KHR_external_semaphore_fd".as_ptr());
     }
 
-    let device_create_info = vk::DeviceCreateInfo::default()
-        .queue_create_infos(&queue_create_infos)
-        .enabled_extension_names(&device_extensions)
-        .push_next(&mut features2);
+    let device_create_info = sys::chain!(sys::vk_struct!(sys::VkDeviceCreateInfo { queueCreateInfoCount: sys::slice_len(&queue_create_infos), pQueueCreateInfos: sys::slice_ptr(&queue_create_infos), enabledExtensionCount: sys::slice_len(&device_extensions), ppEnabledExtensionNames: sys::slice_ptr(&device_extensions).cast() }); &mut *features2);
 
     let device = {
         const ATTEMPTS: u32 = 6;
-        let mut last_err: Option<vk::Result> = None;
+        let mut last_err: Option<sys::InitError> = None;
         let mut created = None;
         for attempt in 0..ATTEMPTS {
             match unsafe {
                 state
                     .instance
-                    .create_device(physical_device_handle, &device_create_info, None)
+                    .create_device(physical_device_handle, &device_create_info)
             } {
                 Ok(d) => {
                     created = Some(d);
                     break;
                 }
                 Err(e)
-                    if e == vk::Result::ERROR_INITIALIZATION_FAILED && attempt + 1 < ATTEMPTS =>
+                    if matches!(
+                        e,
+                        sys::InitError::Vulkan(sys::Error::ERROR_INITIALIZATION_FAILED)
+                    ) && attempt + 1 < ATTEMPTS =>
                 {
                     tracing::warn!(
                         attempt = attempt + 1,
@@ -613,7 +638,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             }
         }
         created
-            .ok_or_else(|| last_err.unwrap_or(vk::Result::ERROR_INITIALIZATION_FAILED))
+            .ok_or_else(|| {
+                last_err.unwrap_or(sys::InitError::Vulkan(
+                    sys::Error::ERROR_INITIALIZATION_FAILED,
+                ))
+            })
             .context("Failed to create logical device")?
     };
 
@@ -638,7 +667,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let sparse_binding_queue = if supports_sparse {
         unsafe { device.get_device_queue(sparse_queue_family_index, 0) }
     } else {
-        vk::Queue::default()
+        sys::Queue::default()
     };
 
     if supports_sparse {
@@ -651,13 +680,15 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         );
     }
 
-    let map_memory2_loader = ash::khr::map_memory2::Device::new(&state.instance, &device);
+    let map_memory2_loader =
+        sys::ext::MapMemory2::new(&device).context("Failed to load VK_KHR_map_memory2")?;
 
-    let pool_info = vk::CommandPoolCreateInfo::default()
-        .queue_family_index(queue_family_index)
-        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+    let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
+        queueFamilyIndex: queue_family_index,
+        flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
+    });
 
-    let command_pool = unsafe { device.create_command_pool(&pool_info, None) }
+    let command_pool = unsafe { device.create_command_pool(&pool_info) }
         .context("Failed to create command pool")?;
 
     let (
@@ -667,114 +698,115 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         bindless_pipeline_layout,
     ) = {
         let mut binding_flags = vec![
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
-            vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
         ];
         if enable_accel {
             binding_flags.push(
-                vk::DescriptorBindingFlags::PARTIALLY_BOUND
-                    | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
+                sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
             );
         }
 
         let mut binding_flags_info =
-            vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
+            sys::vk_struct!(sys::VkDescriptorSetLayoutBindingFlagsCreateInfo {
+                bindingCount: sys::slice_len(&binding_flags),
+                pBindingFlags: sys::slice_ptr(&binding_flags).cast()
+            });
 
         let mut bindings = vec![
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(types::bindless_bindings::STORAGE_BUFFERS)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(types::MAX_BINDLESS_RESOURCES)
-                .stage_flags(vk::ShaderStageFlags::ALL),
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(types::bindless_bindings::UNIFORM_BUFFERS)
-                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                .descriptor_count(types::MAX_BINDLESS_RESOURCES)
-                .stage_flags(vk::ShaderStageFlags::ALL),
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(types::bindless_bindings::SAMPLED_IMAGES)
-                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                .descriptor_count(types::MAX_BINDLESS_RESOURCES)
-                .stage_flags(vk::ShaderStageFlags::ALL),
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(types::bindless_bindings::STORAGE_IMAGES)
-                .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
-                .descriptor_count(types::MAX_BINDLESS_RESOURCES)
-                .stage_flags(vk::ShaderStageFlags::ALL),
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(types::bindless_bindings::SAMPLERS)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .descriptor_count(types::MAX_BINDLESS_RESOURCES)
-                .stage_flags(vk::ShaderStageFlags::ALL),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::STORAGE_BUFFERS,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::UNIFORM_BUFFERS,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::SAMPLED_IMAGES,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::STORAGE_IMAGES,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::SAMPLERS,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
         ];
         if enable_accel {
-            bindings.push(
-                vk::DescriptorSetLayoutBinding::default()
-                    .binding(types::bindless_bindings::ACCEL)
-                    .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
-                    .descriptor_count(types::MAX_BINDLESS_RESOURCES)
-                    .stage_flags(vk::ShaderStageFlags::ALL),
-            );
+            bindings.push(sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::ACCEL,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }));
         }
 
-        let layout_info = vk::DescriptorSetLayoutCreateInfo::default()
-            .bindings(&bindings)
-            .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
-            .push_next(&mut binding_flags_info);
+        let layout_info = sys::chain!(sys::vk_struct!(sys::VkDescriptorSetLayoutCreateInfo { bindingCount: sys::slice_len(&bindings), pBindings: sys::slice_ptr(&bindings), flags: sys::DescriptorSetLayoutCreate::UPDATE_AFTER_BIND_POOL.bits() }); &mut binding_flags_info);
 
-        let descriptor_set_layout =
-            unsafe { device.create_descriptor_set_layout(&layout_info, None) }
-                .context("Failed to create bindless descriptor set layout")?;
+        let descriptor_set_layout = unsafe { device.create_descriptor_set_layout(&layout_info) }
+            .context("Failed to create bindless descriptor set layout")?;
 
         let mut pool_sizes = vec![
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::STORAGE_BUFFER,
-                descriptor_count: types::MAX_BINDLESS_RESOURCES,
-            },
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::UNIFORM_BUFFER,
-                descriptor_count: types::MAX_BINDLESS_RESOURCES,
-            },
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::SAMPLED_IMAGE,
-                descriptor_count: types::MAX_BINDLESS_RESOURCES,
-            },
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::STORAGE_IMAGE,
-                descriptor_count: types::MAX_BINDLESS_RESOURCES,
-            },
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::SAMPLER,
-                descriptor_count: types::MAX_BINDLESS_RESOURCES,
-            },
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
         ];
         if enable_accel {
-            pool_sizes.push(vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
-                descriptor_count: types::MAX_BINDLESS_RESOURCES,
-            });
+            pool_sizes.push(sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }));
         }
 
-        let pool_info = vk::DescriptorPoolCreateInfo::default()
-            .pool_sizes(&pool_sizes)
-            .max_sets(1)
-            .flags(vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND);
+        let pool_info = sys::vk_struct!(sys::VkDescriptorPoolCreateInfo {
+            poolSizeCount: sys::slice_len(&pool_sizes),
+            pPoolSizes: sys::slice_ptr(&pool_sizes),
+            maxSets: 1,
+            flags: sys::DescriptorPoolCreate::UPDATE_AFTER_BIND.bits()
+        });
 
-        let descriptor_pool = unsafe { device.create_descriptor_pool(&pool_info, None) }
+        let descriptor_pool = unsafe { device.create_descriptor_pool(&pool_info) }
             .context("Failed to create bindless descriptor pool")?;
 
         let set_layouts = [descriptor_set_layout];
-        let alloc_info = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(descriptor_pool)
-            .set_layouts(&set_layouts);
+        let alloc_info = sys::vk_struct!(sys::VkDescriptorSetAllocateInfo {
+            descriptorPool: descriptor_pool.raw(),
+            descriptorSetCount: sys::slice_len(&set_layouts),
+            pSetLayouts: sys::slice_ptr(&set_layouts).cast()
+        });
 
         let descriptor_sets = unsafe { device.allocate_descriptor_sets(&alloc_info) }
             .context("Failed to allocate bindless descriptor set")?;
@@ -783,17 +815,20 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
 
         let layouts = [descriptor_set_layout];
 
-        let slot_range = vk::PushConstantRange {
-            stage_flags: vk::ShaderStageFlags::ALL,
+        let slot_range = sys::vk_plain!(sys::VkPushConstantRange {
+            stageFlags: sys::ShaderStage::ALL.bits(),
             offset: 0,
-            size: sat_u32(types::TOTAL_PUSH_BYTES),
-        };
+            size: sat_u32(types::TOTAL_PUSH_BYTES)
+        });
 
-        let pipeline_layout_info = vk::PipelineLayoutCreateInfo::default()
-            .set_layouts(&layouts)
-            .push_constant_ranges(std::slice::from_ref(&slot_range));
+        let pipeline_layout_info = sys::vk_struct!(sys::VkPipelineLayoutCreateInfo {
+            setLayoutCount: sys::slice_len(&layouts),
+            pSetLayouts: sys::slice_ptr(&layouts).cast(),
+            pushConstantRangeCount: sys::slice_len(std::slice::from_ref(&slot_range)),
+            pPushConstantRanges: sys::slice_ptr(std::slice::from_ref(&slot_range))
+        });
 
-        let pipeline_layout = unsafe { device.create_pipeline_layout(&pipeline_layout_info, None) }
+        let pipeline_layout = unsafe { device.create_pipeline_layout(&pipeline_layout_info) }
             .context("Failed to create bindless pipeline layout")?;
 
         tracing::info!(
@@ -818,51 +853,46 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         })
         .and_then(|path| std::fs::read(path).ok())
         .unwrap_or_default();
-    let pipeline_cache_ci =
-        vk::PipelineCacheCreateInfo::default().initial_data(&initial_pipeline_cache_bytes);
-    let pipeline_cache = unsafe { device.create_pipeline_cache(&pipeline_cache_ci, None) }
+    let pipeline_cache_ci = sys::vk_struct!(sys::VkPipelineCacheCreateInfo {
+        initialDataSize: sys::slice_bytes(&initial_pipeline_cache_bytes),
+        pInitialData: sys::slice_ptr(&initial_pipeline_cache_bytes).cast()
+    });
+    let pipeline_cache = unsafe { device.create_pipeline_cache(&pipeline_cache_ci) }
         .context("Failed to create VkPipelineCache")?;
 
     let handle = state.next_device_handle;
     state.next_device_handle += 1;
 
-    let accel_khr = if enable_accel {
-        Some(ash::khr::acceleration_structure::Device::new(
-            &state.instance,
-            &device,
-        ))
-    } else {
-        None
-    };
-    let rtp_khr = if enable_rtp {
-        Some(ash::khr::ray_tracing_pipeline::Device::new(
-            &state.instance,
-            &device,
-        ))
-    } else {
-        None
-    };
-    let mesh_ext = if enable_mesh {
-        Some(ash::ext::mesh_shader::Device::new(&state.instance, &device))
-    } else {
-        None
-    };
+    let accel_khr = enable_accel
+        .then(|| sys::ext::AccelerationStructure::new(&device))
+        .transpose()
+        .context("Failed to load VK_KHR_acceleration_structure")?;
+    let rtp_khr = enable_rtp
+        .then(|| sys::ext::RayTracingPipeline::new(&device))
+        .transpose()
+        .context("Failed to load VK_KHR_ray_tracing_pipeline")?;
+    let mesh_ext = enable_mesh
+        .then(|| sys::ext::MeshShader::new(&device))
+        .transpose()
+        .context("Failed to load VK_EXT_mesh_shader")?;
     let (
         rt_shader_group_handle_size,
         rt_shader_group_handle_alignment,
         rt_shader_group_base_alignment,
     ) = if enable_rtp {
-        let mut rtp_props = vk::PhysicalDeviceRayTracingPipelinePropertiesKHR::default();
-        let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut rtp_props);
+        let mut rtp_props =
+            sys::vk_struct!(sys::VkPhysicalDeviceRayTracingPipelinePropertiesKHR {});
+        let mut props2 =
+            sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceProperties2 {  }); &mut rtp_props);
         unsafe {
             state
                 .instance
                 .get_physical_device_properties2(physical_device_handle, &mut props2);
         }
         (
-            rtp_props.shader_group_handle_size,
-            rtp_props.shader_group_handle_alignment.max(1),
-            rtp_props.shader_group_base_alignment.max(1),
+            rtp_props.shaderGroupHandleSize,
+            rtp_props.shaderGroupHandleAlignment.max(1),
+            rtp_props.shaderGroupBaseAlignment.max(1),
         )
     } else {
         (0, 1, 1)
@@ -897,7 +927,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             bindless_descriptor_set_layout,
             bindless_descriptor_set,
             storage_binding_range: std::sync::atomic::AtomicU64::new(u64::from(
-                physical_device.properties.limits.max_storage_buffer_range,
+                physical_device.properties.limits.maxStorageBufferRange,
             )),
             bindless_pipeline_layout,
             descriptors: Arc::new(Mutex::new(types::DescriptorRegistry::new())),
@@ -940,17 +970,20 @@ fn create_device_owner_context(
     device_handle: DeviceHandle,
     ld: &types::SharedLogicalDevice,
 ) -> Result<()> {
-    let mut timeline_sem_type = vk::SemaphoreTypeCreateInfo::default()
-        .semaphore_type(vk::SemaphoreType::TIMELINE)
-        .initial_value(0);
-    let timeline_sem_ci = vk::SemaphoreCreateInfo::default().push_next(&mut timeline_sem_type);
-    let timeline_semaphore = unsafe { ld.device.create_semaphore(&timeline_sem_ci, None) }
+    let mut timeline_sem_type = sys::vk_struct!(sys::VkSemaphoreTypeCreateInfo {
+        semaphoreType: sys::VkSemaphoreType::SEMAPHORE_TYPE_TIMELINE,
+        initialValue: 0
+    });
+    let timeline_sem_ci =
+        sys::chain!(sys::vk_struct!(sys::VkSemaphoreCreateInfo {  }); &mut timeline_sem_type);
+    let timeline_semaphore = unsafe { ld.device.create_semaphore(&timeline_sem_ci) }
         .context("Failed to create device-owner Vulkan timeline semaphore")?;
 
-    let pool_info = vk::CommandPoolCreateInfo::default()
-        .queue_family_index(ld.queue_family)
-        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-    let command_pool = unsafe { ld.device.create_command_pool(&pool_info, None) }
+    let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
+        queueFamilyIndex: ld.queue_family,
+        flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
+    });
+    let command_pool = unsafe { ld.device.create_command_pool(&pool_info) }
         .context("Failed to create device-owner command pool")?;
 
     let owner_id = state.next_context_id;
@@ -1006,14 +1039,14 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
     if let Some(logical_device) = state.devices.remove(&device_handle) {
         let wait_result = logical_device.synchronized_device_wait_idle();
 
-        if !matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST))
+        if !matches!(wait_result, Err(sys::Error::ERROR_DEVICE_LOST))
             && let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take()
         {
             super::frame_table::destroy_context(state, &logical_device, &ft);
         }
 
         unsafe {
-            if matches!(wait_result, Err(vk::Result::ERROR_DEVICE_LOST)) {
+            if matches!(wait_result, Err(sys::Error::ERROR_DEVICE_LOST)) {
                 let pending = logical_device
                     .deletion_queue
                     .lock_unpoisoned()
@@ -1066,7 +1099,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     .contexts
                     .write_unpoisoned()
                     .retain(|_, sc| sc.lock_unpoisoned().device != device_handle);
-                logical_device.device.destroy_device(None);
+                logical_device.device.destroy_device();
                 return;
             }
 
@@ -1105,13 +1138,13 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 if let Some(buffer) = state.buffers.write_unpoisoned().entries.remove(&handle)
                     && !buffer.state.contains(super::types::BufferStateFlags::VIEW)
                 {
-                    logical_device.device.destroy_buffer(buffer.buffer, None);
-                    logical_device.device.free_memory(buffer.memory, None);
+                    logical_device.device.destroy_buffer(buffer.buffer);
+                    logical_device.device.free_memory(buffer.memory);
                     if let Some(staging) = buffer.staging_buffer {
-                        logical_device.device.destroy_buffer(staging, None);
+                        logical_device.device.destroy_buffer(staging);
                     }
                     if let Some(staging_mem) = buffer.staging_memory {
-                        logical_device.device.free_memory(staging_mem, None);
+                        logical_device.device.free_memory(staging_mem);
                     }
                 }
             }
@@ -1128,13 +1161,13 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 let value = state.shaders.write_unpoisoned().entries.remove(&handle);
                 if let Some(shader) = value {
                     if let Some(module) = shader.vertex_module {
-                        logical_device.device.destroy_shader_module(module, None);
+                        logical_device.device.destroy_shader_module(module);
                     }
                     if let Some(module) = shader.fragment_module {
-                        logical_device.device.destroy_shader_module(module, None);
+                        logical_device.device.destroy_shader_module(module);
                     }
                     if let Some(module) = shader.compute_module {
-                        logical_device.device.destroy_shader_module(module, None);
+                        logical_device.device.destroy_shader_module(module);
                     }
                 }
             }
@@ -1150,15 +1183,13 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             for handle in pipeline_handles {
                 let value = state.pipelines.write_unpoisoned().entries.remove(&handle);
                 if let Some(pipeline) = value {
-                    if pipeline.pipeline != vk::Pipeline::null() {
-                        logical_device
-                            .device
-                            .destroy_pipeline(pipeline.pipeline, None);
+                    if pipeline.pipeline != sys::Pipeline::NULL {
+                        logical_device.device.destroy_pipeline(pipeline.pipeline);
                     }
-                    if pipeline.owns_layout && pipeline.layout != vk::PipelineLayout::null() {
+                    if pipeline.owns_layout && pipeline.layout != sys::PipelineLayout::NULL {
                         logical_device
                             .device
-                            .destroy_pipeline_layout(pipeline.layout, None);
+                            .destroy_pipeline_layout(pipeline.layout);
                     }
                 }
             }
@@ -1178,15 +1209,13 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     .entries
                     .remove(&handle);
                 if let Some(pipeline) = value {
-                    if pipeline.pipeline != vk::Pipeline::null() {
-                        logical_device
-                            .device
-                            .destroy_pipeline(pipeline.pipeline, None);
+                    if pipeline.pipeline != sys::Pipeline::NULL {
+                        logical_device.device.destroy_pipeline(pipeline.pipeline);
                     }
-                    if pipeline.owns_layout && pipeline.layout != vk::PipelineLayout::null() {
+                    if pipeline.owns_layout && pipeline.layout != sys::PipelineLayout::NULL {
                         logical_device
                             .device
-                            .destroy_pipeline_layout(pipeline.layout, None);
+                            .destroy_pipeline_layout(pipeline.layout);
                     }
                 }
             }
@@ -1195,7 +1224,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 d.join("ngpu")
                     .join(format!("pipeline_cache_{}.bin", logical_device.adapter_id))
             });
-            if logical_device.pipeline_cache != vk::PipelineCache::null() {
+            if logical_device.pipeline_cache != sys::PipelineCache::NULL {
                 match logical_device
                     .device
                     .get_pipeline_cache_data(logical_device.pipeline_cache)
@@ -1214,7 +1243,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 }
                 logical_device
                     .device
-                    .destroy_pipeline_cache(logical_device.pipeline_cache, None);
+                    .destroy_pipeline_cache(logical_device.pipeline_cache);
             }
 
             let target_handles: Vec<_> = state
@@ -1233,13 +1262,13 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     .remove(&handle);
                 if let Some(target) = value {
                     if let Some(depth_view) = target.depth_view {
-                        logical_device.device.destroy_image_view(depth_view, None);
+                        logical_device.device.destroy_image_view(depth_view);
                     }
                     if let Some(depth_image) = target.depth_image {
-                        logical_device.device.destroy_image(depth_image, None);
+                        logical_device.device.destroy_image(depth_image);
                     }
                     if let Some(depth_memory) = target.depth_memory {
-                        logical_device.device.free_memory(depth_memory, None);
+                        logical_device.device.free_memory(depth_memory);
                     }
                 }
             }
@@ -1275,13 +1304,13 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 let value = state.textures.write_unpoisoned().entries.remove(&handle);
                 if let Some(texture) = value {
                     texture.views.destroy_all(&logical_device.device);
-                    logical_device.device.destroy_image(texture.image, None);
-                    logical_device.device.free_memory(texture.memory, None);
+                    logical_device.device.destroy_image(texture.image);
+                    logical_device.device.free_memory(texture.memory);
                     if let Some(staging_buffer) = texture.staging_buffer {
-                        logical_device.device.destroy_buffer(staging_buffer, None);
+                        logical_device.device.destroy_buffer(staging_buffer);
                     }
                     if let Some(staging_memory) = texture.staging_memory {
-                        logical_device.device.free_memory(staging_memory, None);
+                        logical_device.device.free_memory(staging_memory);
                     }
                 }
             }
@@ -1298,14 +1327,12 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 let value = state.accels.write_unpoisoned().entries.remove(&handle);
                 if let Some(accel) = value {
                     if let Some(khr) = logical_device.accel_khr.as_ref() {
-                        khr.destroy_acceleration_structure(accel.as_handle, None);
+                        khr.destroy_acceleration_structure(accel.as_handle);
                     }
-                    logical_device.device.destroy_buffer(accel.buffer, None);
-                    logical_device.device.free_memory(accel.memory, None);
-                    logical_device.device.destroy_buffer(accel.scratch, None);
-                    logical_device
-                        .device
-                        .free_memory(accel.scratch_memory, None);
+                    logical_device.device.destroy_buffer(accel.buffer);
+                    logical_device.device.free_memory(accel.memory);
+                    logical_device.device.destroy_buffer(accel.scratch);
+                    logical_device.device.free_memory(accel.scratch_memory);
                 }
             }
 
@@ -1320,7 +1347,7 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
             for handle in sampler_handles {
                 let value = state.samplers.write_unpoisoned().entries.remove(&handle);
                 if let Some(sampler) = value {
-                    logical_device.device.destroy_sampler(sampler.sampler, None);
+                    logical_device.device.destroy_sampler(sampler.sampler);
                 }
             }
 
@@ -1337,22 +1364,20 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     if let Some(cb) = cmd_buf {
                         logical_device.free_device_cmd_buffers_now(&[cb]);
                     }
-                    logical_device.device.destroy_fence(fence, None);
+                    logical_device.device.destroy_fence(fence);
                 }
             }
 
             if let Some(pipeline_layout) = logical_device.bindless_pipeline_layout {
                 logical_device
                     .device
-                    .destroy_pipeline_layout(pipeline_layout, None);
+                    .destroy_pipeline_layout(pipeline_layout);
             }
             if let Some(pool) = logical_device.bindless_descriptor_pool {
-                logical_device.device.destroy_descriptor_pool(pool, None);
+                logical_device.device.destroy_descriptor_pool(pool);
             }
             if let Some(layout) = logical_device.bindless_descriptor_set_layout {
-                logical_device
-                    .device
-                    .destroy_descriptor_set_layout(layout, None);
+                logical_device.device.destroy_descriptor_set_layout(layout);
             }
 
             logical_device
@@ -1361,9 +1386,9 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .clear();
             logical_device
                 .device
-                .destroy_command_pool(logical_device.command_pool, None);
+                .destroy_command_pool(logical_device.command_pool);
 
-            logical_device.device.destroy_device(None);
+            logical_device.device.destroy_device();
         }
         tracing::info!(%device_handle, "destroyed Vulkan device");
     }

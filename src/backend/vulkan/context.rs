@@ -3,10 +3,11 @@
 use super::types::{SubmissionContext, TimelineWaitTarget, VulkanState};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
+use crate::backend::vulkan::sys;
 use crate::checked::CheckedAt;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context as _, Result};
-use ash::vk;
+
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -65,7 +66,7 @@ fn resolve_timeline_wait_semaphore(
     state: &VulkanState,
     device: DeviceHandle,
     target: TimelineWaitTarget,
-) -> Option<vk::Semaphore> {
+) -> Option<sys::Semaphore> {
     match target {
         TimelineWaitTarget::Context(ctx) => state
             .contexts
@@ -138,17 +139,20 @@ pub(super) fn create(state: &mut VulkanState, device: DeviceHandle) -> Result<Co
         ld.register_active_compute_queue_lock(Arc::clone(&queue_lock));
     }
 
-    let mut timeline_sem_type = vk::SemaphoreTypeCreateInfo::default()
-        .semaphore_type(vk::SemaphoreType::TIMELINE)
-        .initial_value(0);
-    let timeline_sem_ci = vk::SemaphoreCreateInfo::default().push_next(&mut timeline_sem_type);
-    let timeline_semaphore = unsafe { ld.device.create_semaphore(&timeline_sem_ci, None) }
+    let mut timeline_sem_type = sys::vk_struct!(sys::VkSemaphoreTypeCreateInfo {
+        semaphoreType: sys::VkSemaphoreType::SEMAPHORE_TYPE_TIMELINE,
+        initialValue: 0
+    });
+    let timeline_sem_ci =
+        sys::chain!(sys::vk_struct!(sys::VkSemaphoreCreateInfo {  }); &mut timeline_sem_type);
+    let timeline_semaphore = unsafe { ld.device.create_semaphore(&timeline_sem_ci) }
         .context("Failed to create per-context Vulkan timeline semaphore")?;
 
-    let pool_info = vk::CommandPoolCreateInfo::default()
-        .queue_family_index(compute_family)
-        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-    let command_pool = unsafe { ld.device.create_command_pool(&pool_info, None) }
+    let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
+        queueFamilyIndex: compute_family,
+        flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
+    });
+    let command_pool = unsafe { ld.device.create_command_pool(&pool_info) }
         .context("Failed to create per-context command pool")?;
 
     let signal_queue = std::sync::Arc::new(crate::signal::SignalQueue::new());
@@ -224,9 +228,12 @@ impl ContextDestroyHandle for VulkanContextDestroyWork {
         }
         self.ld.submission_worker.check_error()?;
         if self.sc.last_submitted_seq > 0 {
-            let wait = vk::SemaphoreWaitInfo::default()
-                .semaphores(std::slice::from_ref(&self.sc.timeline_semaphore))
-                .values(std::slice::from_ref(&self.sc.last_submitted_seq));
+            let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+                semaphoreCount: sys::slice_len(std::slice::from_ref(&self.sc.timeline_semaphore)),
+                pSemaphores: sys::slice_ptr(std::slice::from_ref(&self.sc.timeline_semaphore))
+                    .cast(),
+                pValues: sys::slice_ptr(std::slice::from_ref(&self.sc.last_submitted_seq))
+            });
             unsafe { self.ld.device.wait_semaphores(&wait, u64::MAX) }
                 .context("Vulkan context destroy wait")?;
         }
@@ -334,8 +341,8 @@ pub(super) fn teardown_submission_context(
         for cb in sc.free_cmd_buffers.drain(..) {
             ld.device.free_command_buffers(command_pool, &[cb]);
         }
-        ld.device.destroy_command_pool(sc.command_pool, None);
-        ld.device.destroy_semaphore(sc.timeline_semaphore, None);
+        ld.device.destroy_command_pool(sc.command_pool);
+        ld.device.destroy_semaphore(sc.timeline_semaphore);
         if !sc.is_device_owner {
             if let Some(idx) = sc.queue_index {
                 ld.free_compute_queue_indices
@@ -378,7 +385,7 @@ pub(super) fn destroy_device_owner(
 pub(super) fn owner_timeline_semaphore(
     state: &VulkanState,
     device: DeviceHandle,
-) -> Option<vk::Semaphore> {
+) -> Option<sys::Semaphore> {
     let owner = state.device_owner_handles.get(&device)?;
     Some(
         state
@@ -401,9 +408,11 @@ pub(super) fn wait_until_owner_seq_at_least(state: &VulkanState, device: DeviceH
     let Some(ld) = state.devices.get(&device) else {
         return;
     };
-    let wait = vk::SemaphoreWaitInfo::default()
-        .semaphores(std::slice::from_ref(&sem))
-        .values(std::slice::from_ref(&seq));
+    let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+        semaphoreCount: sys::slice_len(std::slice::from_ref(&sem)),
+        pSemaphores: sys::slice_ptr(std::slice::from_ref(&sem)).cast(),
+        pValues: sys::slice_ptr(std::slice::from_ref(&seq))
+    });
     let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
 }
 
@@ -431,9 +440,11 @@ pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: Device
     if let Some(target) = target
         && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
     {
-        let wait = vk::SemaphoreWaitInfo::default()
-            .semaphores(std::slice::from_ref(&sem))
-            .values(std::slice::from_ref(&seq));
+        let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+            semaphoreCount: sys::slice_len(std::slice::from_ref(&sem)),
+            pSemaphores: sys::slice_ptr(std::slice::from_ref(&sem)).cast(),
+            pValues: sys::slice_ptr(std::slice::from_ref(&seq))
+        });
         let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
         let _ = advance_timeline_retired(state, device);
         return;
@@ -451,9 +462,11 @@ pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: Device
         if let Some(target) = lookup_timeline_wait_target(ld, seq)
             && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
         {
-            let wait = vk::SemaphoreWaitInfo::default()
-                .semaphores(std::slice::from_ref(&sem))
-                .values(std::slice::from_ref(&seq));
+            let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+                semaphoreCount: sys::slice_len(std::slice::from_ref(&sem)),
+                pSemaphores: sys::slice_ptr(std::slice::from_ref(&sem)).cast(),
+                pValues: sys::slice_ptr(std::slice::from_ref(&seq))
+            });
             let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
             let _ = advance_timeline_retired(state, device);
             return;

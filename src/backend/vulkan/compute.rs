@@ -8,6 +8,7 @@ use super::types::{
     SharedComputePipelineTable, SharedPipelineTable, SlotKey, TimelineWaitTarget,
 };
 use super::{BufferHandle, ComputePipelineHandle, DeviceHandle};
+use crate::backend::vulkan::sys;
 use recorder::{GpuCommandRecorder, RecordedCommands};
 use upload_staging::{StagedUploads, reclaim_upload_staging};
 
@@ -25,7 +26,7 @@ use crate::sync::{MutexExt, RwLockExt};
 use crate::timeline::TimelineValue;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -223,93 +224,99 @@ fn collect_slot_keys_from_graph_commands(
 ///
 /// When `on_graphics_queue` is false (dedicated async-compute family), graphics
 /// stages must not appear — VUID-vkCmdPipelineBarrier2-*-09673/09674.
-fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> vk::PipelineStageFlags2 {
+fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> sys::PipelineStageFlags2 {
     match usage.stage {
         Stage::Compute => {
-            vk::PipelineStageFlags2::COMPUTE_SHADER
-                | vk::PipelineStageFlags2::DRAW_INDIRECT
-                | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
+            sys::PipelineStageFlags2::COMPUTE_SHADER
+                | sys::PipelineStageFlags2::DRAW_INDIRECT
+                | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
         }
         Stage::Transfer => {
-            vk::PipelineStageFlags2::TRANSFER
-                | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+            sys::PipelineStageFlags2::TRANSFER
+                | sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
         }
-        Stage::Render if on_graphics_queue => vk::PipelineStageFlags2::ALL_GRAPHICS,
-        Stage::Render => vk::PipelineStageFlags2::COMPUTE_SHADER,
+        Stage::Render if on_graphics_queue => sys::PipelineStageFlags2::ALL_GRAPHICS,
+        Stage::Render => sys::PipelineStageFlags2::COMPUTE_SHADER,
     }
 }
 
 fn record_legacy_acquire_barrier(
-    device: &ash::Device,
-    cmd: vk::CommandBuffer,
+    device: &sys::Device,
+    cmd: sys::CommandBuffer,
     on_graphics_queue: bool,
 ) {
     let dst_graphics = if on_graphics_queue {
-        vk::PipelineStageFlags2::VERTEX_SHADER
-            | vk::PipelineStageFlags2::FRAGMENT_SHADER
-            | vk::PipelineStageFlags2::VERTEX_INPUT
+        sys::PipelineStageFlags2::VERTEX_SHADER
+            | sys::PipelineStageFlags2::FRAGMENT_SHADER
+            | sys::PipelineStageFlags2::VERTEX_INPUT
     } else {
-        vk::PipelineStageFlags2::empty()
+        sys::PipelineStageFlags2::empty()
     };
     let dst_access = if on_graphics_queue {
-        vk::AccessFlags2::SHADER_READ
-            | vk::AccessFlags2::TRANSFER_READ
-            | vk::AccessFlags2::INDIRECT_COMMAND_READ
-            | vk::AccessFlags2::VERTEX_ATTRIBUTE_READ
+        sys::AccessFlags2::SHADER_READ
+            | sys::AccessFlags2::TRANSFER_READ
+            | sys::AccessFlags2::INDIRECT_COMMAND_READ
+            | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ
     } else {
-        vk::AccessFlags2::SHADER_READ
-            | vk::AccessFlags2::TRANSFER_READ
-            | vk::AccessFlags2::INDIRECT_COMMAND_READ
+        sys::AccessFlags2::SHADER_READ
+            | sys::AccessFlags2::TRANSFER_READ
+            | sys::AccessFlags2::INDIRECT_COMMAND_READ
     };
-    let acquire = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(
-            vk::PipelineStageFlags2::COMPUTE_SHADER
-                | vk::PipelineStageFlags2::TRANSFER
-                | vk::PipelineStageFlags2::DRAW_INDIRECT
-                | dst_graphics,
-        )
-        .dst_access_mask(dst_access);
-    let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&acquire));
+    let acquire = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+        srcAccessMask: (sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::TRANSFER_WRITE).bits(),
+        dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
+            | sys::PipelineStageFlags2::TRANSFER
+            | sys::PipelineStageFlags2::DRAW_INDIRECT
+            | dst_graphics)
+            .bits(),
+        dstAccessMask: dst_access.bits()
+    });
+    let dep = sys::vk_struct!(sys::VkDependencyInfo {
+        memoryBarrierCount: sys::slice_len(std::slice::from_ref(&acquire)),
+        pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&acquire))
+    });
     unsafe {
         device.cmd_pipeline_barrier2(cmd, &dep);
     }
 }
 
 fn record_legacy_release_barrier(
-    device: &ash::Device,
-    cmd: vk::CommandBuffer,
+    device: &sys::Device,
+    cmd: sys::CommandBuffer,
     on_graphics_queue: bool,
 ) {
     let dst_graphics = if on_graphics_queue {
-        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        sys::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
     } else {
-        vk::PipelineStageFlags2::empty()
+        sys::PipelineStageFlags2::empty()
     };
     let dst_access = if on_graphics_queue {
-        vk::AccessFlags2::SHADER_READ
-            | vk::AccessFlags2::SHADER_WRITE
-            | vk::AccessFlags2::TRANSFER_READ
-            | vk::AccessFlags2::INDIRECT_COMMAND_READ
-            | vk::AccessFlags2::COLOR_ATTACHMENT_READ
+        sys::AccessFlags2::SHADER_READ
+            | sys::AccessFlags2::SHADER_WRITE
+            | sys::AccessFlags2::TRANSFER_READ
+            | sys::AccessFlags2::INDIRECT_COMMAND_READ
+            | sys::AccessFlags2::COLOR_ATTACHMENT_READ
     } else {
-        vk::AccessFlags2::SHADER_READ
-            | vk::AccessFlags2::SHADER_WRITE
-            | vk::AccessFlags2::TRANSFER_READ
-            | vk::AccessFlags2::INDIRECT_COMMAND_READ
+        sys::AccessFlags2::SHADER_READ
+            | sys::AccessFlags2::SHADER_WRITE
+            | sys::AccessFlags2::TRANSFER_READ
+            | sys::AccessFlags2::INDIRECT_COMMAND_READ
     };
-    let release = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(
-            vk::PipelineStageFlags2::COMPUTE_SHADER
-                | vk::PipelineStageFlags2::TRANSFER
-                | vk::PipelineStageFlags2::DRAW_INDIRECT
-                | dst_graphics,
-        )
-        .dst_access_mask(dst_access);
-    let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&release));
+    let release = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+        srcAccessMask: (sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::TRANSFER_WRITE).bits(),
+        dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
+            | sys::PipelineStageFlags2::TRANSFER
+            | sys::PipelineStageFlags2::DRAW_INDIRECT
+            | dst_graphics)
+            .bits(),
+        dstAccessMask: dst_access.bits()
+    });
+    let dep = sys::vk_struct!(sys::VkDependencyInfo {
+        memoryBarrierCount: sys::slice_len(std::slice::from_ref(&release)),
+        pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&release))
+    });
     unsafe {
         device.cmd_pipeline_barrier2(cmd, &dep);
     }
@@ -320,33 +327,37 @@ fn record_legacy_release_barrier(
 /// Color and depth-stencil access is valid only on image barriers
 /// (`for_buffer == false`) recorded on a graphics queue
 /// (VUID-VkImageMemoryBarrier2-srcAccessMask-03911/03913).
-fn usage_to_vk_access(usage: Usage, for_buffer: bool, on_graphics_queue: bool) -> vk::AccessFlags2 {
+fn usage_to_vk_access(
+    usage: Usage,
+    for_buffer: bool,
+    on_graphics_queue: bool,
+) -> sys::AccessFlags2 {
     let writes = usage.access == Access::Write;
     let shader = if writes {
-        vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ
+        sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ
     } else {
-        vk::AccessFlags2::SHADER_READ
+        sys::AccessFlags2::SHADER_READ
     };
     match usage.stage {
-        Stage::Compute => shader | vk::AccessFlags2::INDIRECT_COMMAND_READ,
+        Stage::Compute => shader | sys::AccessFlags2::INDIRECT_COMMAND_READ,
         Stage::Transfer if writes => {
-            vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR
+            sys::AccessFlags2::TRANSFER_WRITE | sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR
         }
         Stage::Transfer => {
-            vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
+            sys::AccessFlags2::TRANSFER_READ | sys::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
         }
         Stage::Render if for_buffer || !on_graphics_queue => shader,
         Stage::Render => {
-            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
-                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+            sys::AccessFlags2::COLOR_ATTACHMENT_WRITE
+                | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
         }
     }
 }
 
 /// Record explicit barriers as one `vkCmdPipelineBarrier2`.
 fn record_resource_barriers(
-    device: &ash::Device,
-    cmd: vk::CommandBuffer,
+    device: &sys::Device,
+    cmd: sys::CommandBuffer,
     view: &VulkanSubmitView<'_>,
     barriers: &[ResourceBarrier],
     on_graphics_queue: bool,
@@ -361,52 +372,61 @@ fn record_resource_barriers(
         match barrier.resource {
             BarrierResource::Buffer(handle) => {
                 buffer_barriers.extend(buffers.entries.get(&handle).map(|state| {
-                    vk::BufferMemoryBarrier2::default()
-                        .src_stage_mask(src_stage)
-                        .src_access_mask(usage_to_vk_access(
+                    sys::vk_struct!(sys::VkBufferMemoryBarrier2 {
+                        srcStageMask: src_stage.bits(),
+                        srcAccessMask: (usage_to_vk_access(
                             barrier.before,
                             true,
                             on_graphics_queue,
                         ))
-                        .dst_stage_mask(dst_stage)
-                        .dst_access_mask(usage_to_vk_access(barrier.after, true, on_graphics_queue))
-                        .buffer(state.buffer)
-                        .offset(0)
-                        .size(vk::WHOLE_SIZE)
+                        .bits(),
+                        dstStageMask: dst_stage.bits(),
+                        dstAccessMask: (usage_to_vk_access(barrier.after, true, on_graphics_queue))
+                            .bits(),
+                        buffer: state.buffer.raw(),
+                        offset: 0,
+                        size: sys::VK_WHOLE_SIZE
+                    })
                 }));
             }
             BarrierResource::Texture(handle) => {
                 image_barriers.extend(textures.entries.get(&handle).map(|state| {
                     let old_layout = state.image_layout();
-                    state.set_image_layout(vk::ImageLayout::GENERAL);
-                    vk::ImageMemoryBarrier2::default()
-                        .src_stage_mask(src_stage)
-                        .src_access_mask(usage_to_vk_access(
+                    state.set_image_layout(sys::VkImageLayout::IMAGE_LAYOUT_GENERAL);
+                    sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+                        srcStageMask: src_stage.bits(),
+                        srcAccessMask: (usage_to_vk_access(
                             barrier.before,
                             false,
                             on_graphics_queue,
                         ))
-                        .dst_stage_mask(dst_stage)
-                        .dst_access_mask(usage_to_vk_access(
+                        .bits(),
+                        dstStageMask: dst_stage.bits(),
+                        dstAccessMask: (usage_to_vk_access(
                             barrier.after,
                             false,
                             on_graphics_queue,
                         ))
-                        .old_layout(old_layout)
-                        .new_layout(vk::ImageLayout::GENERAL)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .image(state.image)
-                        .subresource_range(super::types::TextureState::full_range())
+                        .bits(),
+                        oldLayout: old_layout,
+                        newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                        srcQueueFamilyIndex: sys::VK_QUEUE_FAMILY_IGNORED,
+                        dstQueueFamilyIndex: sys::VK_QUEUE_FAMILY_IGNORED,
+                        image: state.image.raw(),
+                        subresourceRange: super::types::TextureState::full_range()
+                    })
                 }));
             }
         }
     }
     drop(buffers);
     drop(textures);
-    let dependency = vk::DependencyInfo::default()
-        .buffer_memory_barriers(&buffer_barriers)
-        .image_memory_barriers(&image_barriers);
+    let dependency = sys::vk_struct!(sys::VkDependencyInfo {
+        bufferMemoryBarrierCount: sys::slice_len(&buffer_barriers),
+        pBufferMemoryBarriers: sys::slice_ptr(&buffer_barriers),
+        imageMemoryBarrierCount: sys::slice_len(&image_barriers),
+        pImageMemoryBarriers: sys::slice_ptr(&image_barriers)
+    });
     unsafe { device.cmd_pipeline_barrier2(cmd, &dependency) };
 }
 
@@ -414,14 +434,15 @@ fn record_resource_barriers(
 fn acquire_cmd_buffer(
     ld: &LogicalDevice,
     sc: &mut super::types::SubmissionContext,
-) -> Result<vk::CommandBuffer> {
+) -> Result<sys::CommandBuffer> {
     if let Some(cb) = sc.free_cmd_buffers.pop() {
         return Ok(cb);
     }
-    let alloc_info = vk::CommandBufferAllocateInfo::default()
-        .command_pool(sc.command_pool)
-        .level(vk::CommandBufferLevel::PRIMARY)
-        .command_buffer_count(1);
+    let alloc_info = sys::vk_struct!(sys::VkCommandBufferAllocateInfo {
+        commandPool: sc.command_pool.raw(),
+        level: sys::VkCommandBufferLevel::COMMAND_BUFFER_LEVEL_PRIMARY,
+        commandBufferCount: 1
+    });
     let cbs = unsafe { ld.device.allocate_command_buffers(&alloc_info) }
         .context("Failed to allocate command buffer")?;
     Ok(*cbs.at(0)?)
@@ -429,14 +450,14 @@ fn acquire_cmd_buffer(
 
 fn context_queue_target(
     scope: &VulkanSubmitScope<'_>,
-) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
+) -> (sys::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
     let sc = scope.sc.lock_unpoisoned();
     (sc.queue, std::sync::Arc::clone(&sc.queue_lock))
 }
 
 fn device_graphics_queue_target(
     ld: &LogicalDevice,
-) -> (vk::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
+) -> (sys::Queue, std::sync::Arc<std::sync::Mutex<()>>) {
     (ld.queue, std::sync::Arc::clone(&ld.queue_lock))
 }
 
@@ -454,14 +475,13 @@ fn build_submit_signal_infos(
     scope: &VulkanSubmitScope<'_>,
     route_device: bool,
     signal_value: u64,
-) -> Result<Vec<vk::SemaphoreSubmitInfo<'static>>> {
+) -> Result<Vec<sys::VkSemaphoreSubmitInfo>> {
     let submit_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
-    let mut infos = vec![
-        vk::SemaphoreSubmitInfo::default()
-            .semaphore(submit_sem)
-            .value(signal_value)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-    ];
+    let mut infos = vec![sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+        semaphore: submit_sem.raw(),
+        value: signal_value,
+        stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
+    })];
     if route_device {
         let owner = scope
             .device_owner
@@ -474,12 +494,11 @@ fn build_submit_signal_infos(
             .context("invalid device owner context")?
             .lock_unpoisoned()
             .timeline_semaphore;
-        infos.push(
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(owner_sem)
-                .value(signal_value)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-        );
+        infos.push(sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+            semaphore: owner_sem.raw(),
+            value: signal_value,
+            stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
+        }));
     }
     Ok(infos)
 }
@@ -500,7 +519,7 @@ fn register_submit_timeline(
 
 #[derive(Debug)]
 pub(super) struct VulkanGpuProfilePool {
-    pool: vk::QueryPool,
+    pool: sys::QueryPool,
     query_count: u32,
     dispatch_labels: Vec<Option<std::sync::Arc<str>>>,
     period_ns: f32,
@@ -572,12 +591,12 @@ unsafe fn create_vulkan_gpu_profile_pool(
         }
         debug_assert_eq!(dispatch_labels.len(), dispatch_count);
         let query_count = 2u32.saturating_add((sat_u32(dispatch_count)).saturating_mul(2));
-        let pool = ld.device.create_query_pool(
-            &vk::QueryPoolCreateInfo::default()
-                .query_type(vk::QueryType::TIMESTAMP)
-                .query_count(query_count),
-            None,
-        )?;
+        let pool = ld
+            .device
+            .create_query_pool(&sys::vk_struct!(sys::VkQueryPoolCreateInfo {
+                queryType: sys::VkQueryType::QUERY_TYPE_TIMESTAMP,
+                queryCount: query_count
+            }))?;
         Ok(Some(VulkanGpuProfilePool {
             pool,
             query_count,
@@ -601,7 +620,7 @@ fn vulkan_decode_duration_ns(start: u64, end: u64, valid_bits: u32, period_ns: f
 }
 
 pub(super) unsafe fn vulkan_readback_gpu_profile(
-    device: &ash::Device,
+    device: &sys::Device,
     signal_value: TimelineValue,
     profile: &VulkanGpuProfilePool,
 ) -> Result<()> {
@@ -611,9 +630,9 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             profile.pool,
             0,
             &mut raw,
-            vk::QueryResultFlags::WAIT | vk::QueryResultFlags::TYPE_64,
+            sys::QueryResult::WAIT | sys::QueryResult::TYPE_64,
         ) {
-            device.destroy_query_pool(profile.pool, None);
+            device.destroy_query_pool(profile.pool);
             return Err(anyhow::anyhow!("get_query_pool_results: {e:?}"));
         }
 
@@ -646,7 +665,7 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
             gpu_profiler::log_dispatch_timings("vulkan", signal_value, &dispatches);
         }
 
-        device.destroy_query_pool(profile.pool, None);
+        device.destroy_query_pool(profile.pool);
         Ok(())
     }
 }
@@ -655,12 +674,12 @@ pub(super) unsafe fn vulkan_readback_gpu_profile(
 fn enqueue_vulkan_compute_with_housekeeping(
     scope: &super::submit_session::VulkanSubmitScope<'_>,
     device_handle: super::DeviceHandle,
-    queue: ash::vk::Queue,
+    queue: sys::Queue,
     queue_lock: Arc<std::sync::Mutex<()>>,
-    timeline_sem: ash::vk::Semaphore,
+    timeline_sem: sys::Semaphore,
     signal_value: crate::timeline::TimelineValue,
-    signal_semaphore_infos: Vec<ash::vk::SemaphoreSubmitInfo<'static>>,
-    cmd: Option<ash::vk::CommandBuffer>,
+    signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
+    cmd: Option<sys::CommandBuffer>,
     sync: Option<&crate::backend::SubmitSync>,
     staging_belt_finish: bool,
     texture_staging_entries: Vec<super::staging::TextureStagingEntry>,
@@ -747,7 +766,7 @@ fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
                 logical_device.free_device_cmd_buffers_now(&[cb]);
             }
             unsafe {
-                logical_device.device.destroy_fence(fence, None);
+                logical_device.device.destroy_fence(fence);
             }
         }
     }
@@ -758,7 +777,7 @@ pub(super) fn create(
     devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     compute_pipelines: &SharedComputePipelineTable,
     device_handle: DeviceHandle,
-    cs_module: vk::ShaderModule,
+    cs_module: sys::ShaderModule,
     shader_debug_name: String,
 ) -> Result<ComputePipelineHandle> {
     let logical_device = devices
@@ -770,29 +789,26 @@ pub(super) fn create(
         .context("Bindless pipeline layout required")?;
     let owns_layout = false;
 
-    let cs_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::COMPUTE)
-        .module(cs_module)
-        .name(c"main");
+    let cs_stage = sys::vk_struct!(sys::VkPipelineShaderStageCreateInfo {
+        stage: sys::ShaderStage::COMPUTE.bits(),
+        module: cs_module.raw(),
+        pName: (c"main").as_ptr()
+    });
 
-    let mut robustness = vk::PipelineRobustnessCreateInfoEXT::default()
-        .storage_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .uniform_buffers(vk::PipelineRobustnessBufferBehaviorEXT::ROBUST_BUFFER_ACCESS_2)
-        .images(vk::PipelineRobustnessImageBehaviorEXT::ROBUST_IMAGE_ACCESS_2);
+    let mut robustness = sys::vk_struct!(sys::VkPipelineRobustnessCreateInfo {
+        storageBuffers: sys::VkPipelineRobustnessBufferBehavior::PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2,
+        uniformBuffers: sys::VkPipelineRobustnessBufferBehavior::PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2,
+        images: sys::VkPipelineRobustnessImageBehavior::PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_ROBUST_IMAGE_ACCESS_2
+    });
 
-    let pipeline_info = vk::ComputePipelineCreateInfo::default()
-        .stage(cs_stage)
-        .layout(pipeline_layout)
-        .push_next(&mut robustness);
+    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkComputePipelineCreateInfo { stage: cs_stage, layout: pipeline_layout.raw() }); &mut robustness);
 
     let _st =
         crate::shader_timing::scope("vk.create_compute_pipelines", shader_debug_name.as_str());
     let pipelines = unsafe {
-        logical_device.device.create_compute_pipelines(
-            logical_device.pipeline_cache,
-            &[pipeline_info],
-            None,
-        )
+        logical_device
+            .device
+            .create_compute_pipelines(logical_device.pipeline_cache, &[*pipeline_info])
     }
     .map_err(|(_, e)| anyhow::anyhow!("Failed to create compute pipeline: {e:?}"))?;
 
@@ -830,13 +846,11 @@ pub(super) fn destroy(
     {
         unsafe {
             let _ = logical_device.synchronized_device_wait_idle();
-            logical_device
-                .device
-                .destroy_pipeline(pipeline.pipeline, None);
+            logical_device.device.destroy_pipeline(pipeline.pipeline);
             if pipeline.owns_layout {
                 logical_device
                     .device
-                    .destroy_pipeline_layout(pipeline.layout, None);
+                    .destroy_pipeline_layout(pipeline.layout);
             }
         }
     }
@@ -948,15 +962,16 @@ fn submit_empty_compute(
 fn begin_command_buffer(
     scope: &VulkanSubmitScope<'_>,
     on_graphics_queue: bool,
-) -> Result<vk::CommandBuffer> {
+) -> Result<sys::CommandBuffer> {
     let view = &scope.view;
     let device_handle = scope.device_handle;
     let ld = view
         .devices
         .get(&device_handle)
         .context("Invalid device handle")?;
-    let begin_info =
-        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+    });
     if on_graphics_queue {
         let cb = ld.acquire_device_cmd_buffer()?;
         if let Err(e) = unsafe { ld.device.begin_command_buffer(cb, &begin_info) } {
@@ -1289,7 +1304,7 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
 ) {
     let (device, _ctx_pool, ctx_keys, gfx_keys): (
         DeviceHandle,
-        vk::CommandPool,
+        sys::CommandPool,
         Vec<u64>,
         Vec<u64>,
     ) = {
@@ -1314,7 +1329,7 @@ fn reap_timeline_cmd_buffers_up_to_with_view(
             .collect();
         (sc.device, sc.command_pool, ctx_keys, gfx_keys)
     };
-    let (ctx_cbs, gfx_cbs): (Vec<vk::CommandBuffer>, Vec<vk::CommandBuffer>) = {
+    let (ctx_cbs, gfx_cbs): (Vec<sys::CommandBuffer>, Vec<sys::CommandBuffer>) = {
         let Some(sc_arc) = view.contexts.read_unpoisoned().get(&ctx).cloned() else {
             return;
         };

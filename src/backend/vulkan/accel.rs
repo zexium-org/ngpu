@@ -2,76 +2,76 @@
 
 use super::types::{self, AccelState, LogicalDevice, VulkanState};
 use super::{AccelerationStructureHandle, DeviceHandle};
+use crate::backend::vulkan::sys;
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, BufferHandle, GpuAccelCreate};
 use crate::checked::sat_u32;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
-use ash::vk;
 
-fn buffer_device_address(device: &ash::Device, buffer: vk::Buffer) -> vk::DeviceAddress {
-    let info = vk::BufferDeviceAddressInfo::default().buffer(buffer);
+fn buffer_device_address(device: &sys::Device, buffer: sys::Buffer) -> sys::VkDeviceAddress {
+    let info = sys::vk_struct!(sys::VkBufferDeviceAddressInfo {
+        buffer: buffer.raw()
+    });
     unsafe { device.get_buffer_device_address(&info) }
 }
 
 fn alloc_device_address_memory(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &LogicalDevice,
-    mem_requirements: vk::MemoryRequirements,
-    property_flags: vk::MemoryPropertyFlags,
-) -> Result<vk::DeviceMemory> {
+    mem_requirements: sys::VkMemoryRequirements,
+    property_flags: sys::MemoryProperty,
+) -> Result<sys::DeviceMemory> {
     let memory_type = super::utils::find_memory_type(
         instance,
         ld.physical_device,
-        mem_requirements.memory_type_bits,
+        mem_requirements.memoryTypeBits,
         property_flags,
     )
     .context("accel: no memory type")?;
-    let mut flags =
-        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(mem_requirements.size)
-        .memory_type_index(memory_type)
-        .push_next(&mut flags);
-    unsafe { ld.device.allocate_memory(&alloc_info, None) }.context("accel: allocate_memory")
+    let mut flags = sys::vk_struct!(sys::VkMemoryAllocateFlagsInfo {
+        flags: sys::MemoryAllocate::DEVICE_ADDRESS.bits()
+    });
+    let alloc_info = sys::chain!(sys::vk_struct!(sys::VkMemoryAllocateInfo { allocationSize: mem_requirements.size, memoryTypeIndex: memory_type }); &mut flags);
+    unsafe { ld.device.allocate_memory(&alloc_info) }.context("accel: allocate_memory")
 }
 
 fn create_gpu_buffer(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &LogicalDevice,
     size: u64,
-    usage: vk::BufferUsageFlags,
-) -> Result<(vk::Buffer, vk::DeviceMemory)> {
+    usage: sys::BufferUsage,
+) -> Result<(sys::Buffer, sys::DeviceMemory)> {
     let qf = ld.concurrent_queue_families();
     let buffer_info = super::utils::with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size.max(1))
-            .usage(usage),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size.max(1),
+            usage: usage.bits()
+        }),
         qf.as_ref(),
     );
     let buffer =
-        unsafe { ld.device.create_buffer(&buffer_info, None) }.context("accel: create_buffer")?;
+        unsafe { ld.device.create_buffer(&buffer_info) }.context("accel: create_buffer")?;
     let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
-    let memory =
-        alloc_device_address_memory(instance, ld, req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+    let memory = alloc_device_address_memory(instance, ld, req, sys::MemoryProperty::DEVICE_LOCAL)?;
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
         .context("accel: bind_buffer_memory")?;
     Ok((buffer, memory))
 }
 
-fn write_accel_descriptor(ld: &LogicalDevice, as_handle: vk::AccelerationStructureKHR, index: u32) {
+fn write_accel_descriptor(
+    ld: &LogicalDevice,
+    as_handle: sys::AccelerationStructureHandle,
+    index: u32,
+) {
     let Some(set) = ld.bindless_descriptor_set else {
         return;
     };
     let handles = [as_handle];
-    let mut as_info =
-        vk::WriteDescriptorSetAccelerationStructureKHR::default().acceleration_structures(&handles);
-    let write = vk::WriteDescriptorSet::default()
-        .dst_set(set)
-        .dst_binding(types::bindless_bindings::ACCEL)
-        .dst_array_element(index)
-        .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
-        .descriptor_count(1)
-        .push_next(&mut as_info);
+    let mut as_info = sys::vk_struct!(sys::VkWriteDescriptorSetAccelerationStructureKHR {
+        accelerationStructureCount: sys::slice_len(&handles),
+        pAccelerationStructures: sys::slice_ptr(&handles).cast()
+    });
+    let write = sys::chain!(sys::vk_struct!(sys::VkWriteDescriptorSet { dstSet: set.raw(), dstBinding: types::bindless_bindings::ACCEL, dstArrayElement: index, descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, descriptorCount: 1 }); &mut as_info);
     unsafe {
         ld.device
             .update_descriptor_sets(std::slice::from_ref(&write), &[]);
@@ -82,8 +82,8 @@ fn write_accel_descriptor(ld: &LogicalDevice, as_handle: vk::AccelerationStructu
 fn create_geometry(
     desc: &GpuAccelCreate,
 ) -> (
-    vk::AccelerationStructureTypeKHR,
-    vk::AccelerationStructureGeometryKHR<'static>,
+    sys::VkAccelerationStructureTypeKHR,
+    sys::VkAccelerationStructureGeometryKHR,
     u32,
 ) {
     match *desc {
@@ -92,29 +92,37 @@ fn create_geometry(
             max_vertices,
             vertex_stride,
         } => {
-            let triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
-                .vertex_format(vk::Format::R32G32B32_SFLOAT)
-                .vertex_stride(u64::from(vertex_stride))
-                .max_vertex(max_vertices.saturating_sub(1))
-                .index_type(vk::IndexType::UINT32);
-            let geom = vk::AccelerationStructureGeometryKHR::default()
-                .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-                .geometry(vk::AccelerationStructureGeometryDataKHR { triangles })
-                .flags(vk::GeometryFlagsKHR::OPAQUE);
+            let triangles = sys::vk_struct!(sys::VkAccelerationStructureGeometryTrianglesDataKHR {
+                vertexFormat: sys::VkFormat::FORMAT_R32G32B32_SFLOAT,
+                vertexStride: u64::from(vertex_stride),
+                maxVertex: max_vertices.saturating_sub(1),
+                indexType: sys::VkIndexType::INDEX_TYPE_UINT32
+            });
+            let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
+                geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_TRIANGLES_KHR,
+                geometry: sys::VkAccelerationStructureGeometryDataKHR {
+                    triangles: triangles
+                },
+                flags: sys::GeometryFlags::OPAQUE.bits()
+            });
             (
-                vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
+                sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
                 geom,
                 max_triangles,
             )
         }
         GpuAccelCreate::Tlas { max_instances } => {
-            let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default()
-                .array_of_pointers(false);
-            let geom = vk::AccelerationStructureGeometryKHR::default()
-                .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-                .geometry(vk::AccelerationStructureGeometryDataKHR { instances });
+            let instances = sys::vk_struct!(sys::VkAccelerationStructureGeometryInstancesDataKHR {
+                arrayOfPointers: 0
+            });
+            let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
+                geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_INSTANCES_KHR,
+                geometry: sys::VkAccelerationStructureGeometryDataKHR {
+                    instances: instances
+                }
+            });
             (
-                vk::AccelerationStructureTypeKHR::TOP_LEVEL,
+                sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
                 geom,
                 max_instances,
             )
@@ -124,22 +132,24 @@ fn create_geometry(
 
 /// AS 本体と構築スクラッチに必要なサイズを問い合わせる。
 fn query_build_sizes(
-    accel_khr: &ash::khr::acceleration_structure::Device,
-    ty: vk::AccelerationStructureTypeKHR,
-    geom: vk::AccelerationStructureGeometryKHR<'_>,
+    accel_khr: &sys::ext::AccelerationStructure,
+    ty: sys::VkAccelerationStructureTypeKHR,
+    geom: sys::VkAccelerationStructureGeometryKHR,
     max_primitives: u32,
-) -> vk::AccelerationStructureBuildSizesInfoKHR<'static> {
+) -> sys::VkAccelerationStructureBuildSizesInfoKHR {
     let geoms = [geom];
     let max_prim = [max_primitives];
-    let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
-        .ty(ty)
-        .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
-        .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
-        .geometries(&geoms);
-    let mut size_info = vk::AccelerationStructureBuildSizesInfoKHR::default();
+    let build_info = sys::vk_struct!(sys::VkAccelerationStructureBuildGeometryInfoKHR {
+        r#type: ty,
+        flags: sys::BuildAccelerationStructureFlags::PREFER_FAST_TRACE.bits(),
+        mode: sys::VkBuildAccelerationStructureModeKHR::BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+        geometryCount: sys::slice_len(&geoms),
+        pGeometries: sys::slice_ptr(&geoms)
+    });
+    let mut size_info = sys::vk_struct!(sys::VkAccelerationStructureBuildSizesInfoKHR {});
     unsafe {
         accel_khr.get_acceleration_structure_build_sizes(
-            vk::AccelerationStructureBuildTypeKHR::DEVICE,
+            sys::VkAccelerationStructureBuildTypeKHR::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
             &build_info,
             &max_prim,
             &mut size_info,
@@ -166,44 +176,48 @@ pub(super) fn create(
     let (ty, geom, max_primitives) = create_geometry(desc);
     let size_info = query_build_sizes(accel_khr, ty, geom, max_primitives);
 
-    let as_size = size_info.acceleration_structure_size.max(256);
-    let scratch_size = size_info.build_scratch_size.max(256);
+    let as_size = size_info.accelerationStructureSize.max(256);
+    let scratch_size = size_info.buildScratchSize.max(256);
     let (buffer, memory) = create_gpu_buffer(
         &state.instance,
         &ld,
         as_size,
-        vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR
-            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-            | vk::BufferUsageFlags::STORAGE_BUFFER,
+        sys::BufferUsage::ACCELERATION_STRUCTURE_STORAGE_KHR
+            | sys::BufferUsage::SHADER_DEVICE_ADDRESS
+            | sys::BufferUsage::STORAGE_BUFFER,
     )?;
     let (scratch, scratch_memory) = create_gpu_buffer(
         &state.instance,
         &ld,
         scratch_size,
-        vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+        sys::BufferUsage::STORAGE_BUFFER | sys::BufferUsage::SHADER_DEVICE_ADDRESS,
     )?;
 
-    let create_info = vk::AccelerationStructureCreateInfoKHR::default()
-        .buffer(buffer)
-        .size(as_size)
-        .ty(ty);
-    let as_handle = unsafe { accel_khr.create_acceleration_structure(&create_info, None) }
+    let create_info = sys::vk_struct!(sys::VkAccelerationStructureCreateInfoKHR {
+        buffer: buffer.raw(),
+        size: as_size,
+        r#type: ty
+    });
+    let as_handle = unsafe { accel_khr.create_acceleration_structure(&create_info) }
         .context("vkCreateAccelerationStructureKHR")?;
 
     let handle = state.accels.write_unpoisoned().alloc_handle();
-    let bindless_index = (ty == vk::AccelerationStructureTypeKHR::TOP_LEVEL).then(|| {
-        let index = ld
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_accel(handle);
-        write_accel_descriptor(&ld, as_handle, index);
-        index
-    });
+    let bindless_index = (ty
+        == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
+        .then(|| {
+            let index = ld
+                .descriptors
+                .lock_unpoisoned()
+                .resource_registry
+                .register_accel(handle);
+            write_accel_descriptor(&ld, as_handle, index);
+            index
+        });
 
     let device_address = {
-        let info = vk::AccelerationStructureDeviceAddressInfoKHR::default()
-            .acceleration_structure(as_handle);
+        let info = sys::vk_struct!(sys::VkAccelerationStructureDeviceAddressInfoKHR {
+            accelerationStructure: as_handle.raw()
+        });
         unsafe { accel_khr.get_acceleration_structure_device_address(&info) }
     };
 
@@ -263,7 +277,7 @@ pub(super) fn bindless_index(
         .and_then(|a| a.bindless_index)
 }
 
-pub(super) type AccelUpload = (vk::Buffer, vk::DeviceMemory);
+pub(super) type AccelUpload = (sys::Buffer, sys::DeviceMemory);
 
 pub(super) fn queue_uploads(
     scope: &super::submit_session::VulkanSubmitScope<'_>,
@@ -290,8 +304,8 @@ pub(super) fn queue_uploads(
 /// `record_build` が共有する読み取りロック済みテーブルと記録先。
 struct BuildCtx<'a> {
     ld: &'a LogicalDevice,
-    accel_khr: &'a ash::khr::acceleration_structure::Device,
-    cmd: vk::CommandBuffer,
+    accel_khr: &'a sys::ext::AccelerationStructure,
+    cmd: sys::CommandBuffer,
     buffers: std::sync::RwLockReadGuard<'a, types::BufferTable>,
     accels: std::sync::RwLockReadGuard<'a, types::AccelTable>,
 }
@@ -321,7 +335,8 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
     } = *input;
     let dest_as = c.accels.entries.get(dest).context("invalid BLAS handle")?;
     anyhow::ensure!(
-        dest_as.kind == vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
+        dest_as.kind
+            == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
         "build_blas destination is not a BLAS"
     );
     let vb = c
@@ -330,28 +345,31 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
         .get(vertex_buffer)
         .context("invalid vertex buffer")?;
     let vaddr = buffer_device_address(&c.ld.device, vb.buffer) + vertex_offset;
-    let mut triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
-        .vertex_format(vk::Format::R32G32B32_SFLOAT)
-        .vertex_data(vk::DeviceOrHostAddressConstKHR {
-            device_address: vaddr,
-        })
-        .vertex_stride(u64::from(*vertex_stride))
-        .max_vertex(vertex_count.saturating_sub(1));
+    let mut triangles = sys::vk_struct!(sys::VkAccelerationStructureGeometryTrianglesDataKHR {
+        vertexFormat: sys::VkFormat::FORMAT_R32G32B32_SFLOAT,
+        vertexData: sys::VkDeviceOrHostAddressConstKHR {
+            deviceAddress: vaddr
+        },
+        vertexStride: u64::from(*vertex_stride),
+        maxVertex: vertex_count.saturating_sub(1)
+    });
     if let Some(ib) = index_buffer {
         let idx = c.buffers.entries.get(ib).context("invalid index buffer")?;
         let iaddr = buffer_device_address(&c.ld.device, idx.buffer) + index_offset;
-        triangles = triangles.index_type(vk::IndexType::UINT32).index_data(
-            vk::DeviceOrHostAddressConstKHR {
-                device_address: iaddr,
-            },
-        );
+        triangles.indexType = sys::VkIndexType::INDEX_TYPE_UINT32;
+        triangles.indexData = sys::VkDeviceOrHostAddressConstKHR {
+            deviceAddress: iaddr,
+        };
     } else {
-        triangles = triangles.index_type(vk::IndexType::NONE_KHR);
+        triangles.indexType = sys::VkIndexType::INDEX_TYPE_NONE_KHR;
     }
-    let geom = vk::AccelerationStructureGeometryKHR::default()
-        .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-        .geometry(vk::AccelerationStructureGeometryDataKHR { triangles })
-        .flags(vk::GeometryFlagsKHR::OPAQUE);
+    let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
+        geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_TRIANGLES_KHR,
+        geometry: sys::VkAccelerationStructureGeometryDataKHR {
+            triangles: triangles
+        },
+        flags: sys::GeometryFlags::OPAQUE.bits()
+    });
     let primitive_count = if *index_count > 0 {
         *index_count / 3
     } else {
@@ -362,7 +380,7 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
         c.accel_khr,
         c.cmd,
         dest_as,
-        vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
+        sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
         geom,
         primitive_count,
     )
@@ -371,7 +389,7 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
 /// TLAS インスタンス配列を GPU 配置バイト列へ直列化する。
 fn pack_tlas_instances(c: &BuildCtx<'_>, instances: &[AccelInstanceRecord]) -> Result<Vec<u8>> {
     let cull_disable =
-        u8::try_from(vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw())?;
+        u8::try_from(sys::GeometryInstanceFlags::TRIANGLE_FACING_CULL_DISABLE.bits())?;
     let mut packed = Vec::with_capacity(instances.len() * 64);
     for inst in instances {
         let blas = c
@@ -379,20 +397,13 @@ fn pack_tlas_instances(c: &BuildCtx<'_>, instances: &[AccelInstanceRecord]) -> R
             .entries
             .get(&inst.blas)
             .context("invalid instance BLAS")?;
-        let mut transform = vk::TransformMatrixKHR { matrix: [0.0; 12] };
-        transform.matrix.copy_from_slice(&inst.transform);
-        let vk_inst = vk::AccelerationStructureInstanceKHR {
-            transform,
-            instance_custom_index_and_mask: vk::Packed24_8::new(inst.custom_index, inst.mask),
-            instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
-                0,
-                cull_disable,
-            ),
-            acceleration_structure_reference: vk::AccelerationStructureReferenceKHR {
-                device_handle: blas.device_address,
-            },
-        };
-        packed.extend_from_slice(&instance_bytes::instance_to_bytes(&vk_inst));
+        packed.extend_from_slice(&instance_bytes(
+            &inst.transform,
+            inst.custom_index,
+            inst.mask,
+            cull_disable,
+            blas.device_address,
+        )?);
     }
     Ok(packed)
 }
@@ -406,29 +417,32 @@ fn record_tlas(
 ) -> Result<()> {
     let dest_as = c.accels.entries.get(&dest).context("invalid TLAS handle")?;
     anyhow::ensure!(
-        dest_as.kind == vk::AccelerationStructureTypeKHR::TOP_LEVEL,
+        dest_as.kind
+            == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
         "build_tlas destination is not a TLAS"
     );
     let packed = pack_tlas_instances(c, instances)?;
     let (inst_buf, inst_mem) = create_host_upload(view.instance, c.ld, &packed)?;
     uploads.push((inst_buf, inst_mem));
     let inst_addr = buffer_device_address(&c.ld.device, inst_buf);
-    let instances_data = vk::AccelerationStructureGeometryInstancesDataKHR::default()
-        .array_of_pointers(false)
-        .data(vk::DeviceOrHostAddressConstKHR {
-            device_address: inst_addr,
-        });
-    let geom = vk::AccelerationStructureGeometryKHR::default()
-        .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-        .geometry(vk::AccelerationStructureGeometryDataKHR {
-            instances: instances_data,
-        });
+    let instances_data = sys::vk_struct!(sys::VkAccelerationStructureGeometryInstancesDataKHR {
+        arrayOfPointers: 0,
+        data: sys::VkDeviceOrHostAddressConstKHR {
+            deviceAddress: inst_addr
+        }
+    });
+    let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
+        geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_INSTANCES_KHR,
+        geometry: sys::VkAccelerationStructureGeometryDataKHR {
+            instances: instances_data
+        }
+    });
     record_build_inner(
         c.ld,
         c.accel_khr,
         c.cmd,
         dest_as,
-        vk::AccelerationStructureTypeKHR::TOP_LEVEL,
+        sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
         geom,
         sat_u32(instances.len()),
     )
@@ -436,7 +450,7 @@ fn record_tlas(
 
 pub(super) fn record_build(
     view: &super::submit_session::VulkanSubmitView<'_>,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     device_handle: DeviceHandle,
     build: &AccelBuildCommand,
     uploads: &mut Vec<AccelUpload>,
@@ -483,27 +497,29 @@ pub(super) fn record_build(
 }
 
 fn create_host_upload(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &LogicalDevice,
     bytes: &[u8],
-) -> Result<(vk::Buffer, vk::DeviceMemory)> {
+) -> Result<(sys::Buffer, sys::DeviceMemory)> {
     let size = bytes.len() as u64;
     let qf = ld.concurrent_queue_families();
     let buffer_info = super::utils::with_buffer_sharing(
-        vk::BufferCreateInfo::default().size(size.max(1)).usage(
-            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
-                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                | vk::BufferUsageFlags::TRANSFER_DST,
-        ),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size.max(1),
+            usage: (sys::BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+                | sys::BufferUsage::SHADER_DEVICE_ADDRESS
+                | sys::BufferUsage::TRANSFER_DST)
+                .bits()
+        }),
         qf.as_ref(),
     );
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }?;
+    let buffer = unsafe { ld.device.create_buffer(&buffer_info) }?;
     let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory = alloc_device_address_memory(
         instance,
         ld,
         req,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
     )?;
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }?;
     let ptr = unsafe { ld.map_memory2(memory, 0, size.max(1)) }?;
@@ -516,11 +532,11 @@ fn create_host_upload(
 
 fn record_build_inner(
     ld: &LogicalDevice,
-    accel_khr: &ash::khr::acceleration_structure::Device,
-    cmd: vk::CommandBuffer,
+    accel_khr: &sys::ext::AccelerationStructure,
+    cmd: sys::CommandBuffer,
     dest: &AccelState,
-    ty: vk::AccelerationStructureTypeKHR,
-    geom: vk::AccelerationStructureGeometryKHR<'_>,
+    ty: sys::VkAccelerationStructureTypeKHR,
+    geom: sys::VkAccelerationStructureGeometryKHR,
     primitive_count: u32,
 ) -> Result<()> {
     anyhow::ensure!(
@@ -533,69 +549,94 @@ fn record_build_inner(
         dest.max_primitives
     );
     let scratch_addr = buffer_device_address(&ld.device, dest.scratch);
-    let pre = vk::MemoryBarrier2::default()
-        .src_stage_mask(
-            vk::PipelineStageFlags2::HOST
-                | vk::PipelineStageFlags2::TRANSFER
-                | vk::PipelineStageFlags2::COMPUTE_SHADER
-                | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR,
-        )
-        .src_access_mask(
-            vk::AccessFlags2::HOST_WRITE
-                | vk::AccessFlags2::TRANSFER_WRITE
-                | vk::AccessFlags2::SHADER_WRITE
-                | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR,
-        )
-        .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
-        .dst_access_mask(
-            vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
-                | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR
-                | vk::AccessFlags2::SHADER_READ,
-        );
-    let pre_dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&pre));
+    let pre = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        srcStageMask: (sys::PipelineStageFlags2::HOST
+            | sys::PipelineStageFlags2::TRANSFER
+            | sys::PipelineStageFlags2::COMPUTE_SHADER
+            | sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+            .bits(),
+        srcAccessMask: (sys::AccessFlags2::HOST_WRITE
+            | sys::AccessFlags2::TRANSFER_WRITE
+            | sys::AccessFlags2::SHADER_WRITE
+            | sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
+            .bits(),
+        dstStageMask: sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR.bits(),
+        dstAccessMask: (sys::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
+            | sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR
+            | sys::AccessFlags2::SHADER_READ)
+            .bits()
+    });
+    let pre_dep = sys::vk_struct!(sys::VkDependencyInfo {
+        memoryBarrierCount: sys::slice_len(std::slice::from_ref(&pre)),
+        pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&pre))
+    });
     unsafe {
         ld.device.cmd_pipeline_barrier2(cmd, &pre_dep);
     }
     let geoms = [geom];
-    let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
-        .ty(ty)
-        .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
-        .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
-        .dst_acceleration_structure(dest.as_handle)
-        .geometries(&geoms)
-        .scratch_data(vk::DeviceOrHostAddressKHR {
-            device_address: scratch_addr,
-        });
-    let range =
-        vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(primitive_count);
+    let build_info = sys::vk_struct!(sys::VkAccelerationStructureBuildGeometryInfoKHR {
+        r#type: ty,
+        flags: sys::BuildAccelerationStructureFlags::PREFER_FAST_TRACE.bits(),
+        mode: sys::VkBuildAccelerationStructureModeKHR::BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+        dstAccelerationStructure: dest.as_handle.raw(),
+        geometryCount: sys::slice_len(&geoms),
+        pGeometries: sys::slice_ptr(&geoms),
+        scratchData: sys::VkDeviceOrHostAddressKHR {
+            deviceAddress: scratch_addr
+        }
+    });
+    let range = sys::vk_plain!(sys::VkAccelerationStructureBuildRangeInfoKHR {
+        primitiveCount: primitive_count
+    });
     let ranges = [&[range][..]];
     let infos = [build_info];
     unsafe {
         accel_khr.cmd_build_acceleration_structures(cmd, &infos, &ranges);
     }
-    let barrier = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
-        .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
-        .dst_stage_mask(
-            vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
-                | vk::PipelineStageFlags2::COMPUTE_SHADER
-                | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
-        )
-        .dst_access_mask(
-            vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::SHADER_READ,
-        );
-    let dep = vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&barrier));
+    let barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        srcStageMask: sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR.bits(),
+        srcAccessMask: sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR.bits(),
+        dstStageMask: (sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+            | sys::PipelineStageFlags2::COMPUTE_SHADER
+            | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR)
+            .bits(),
+        dstAccessMask: (sys::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
+            | sys::AccessFlags2::SHADER_READ)
+            .bits()
+    });
+    let dep = sys::vk_struct!(sys::VkDependencyInfo {
+        memoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+        pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+    });
     unsafe {
         ld.device.cmd_pipeline_barrier2(cmd, &dep);
     }
     Ok(())
 }
 
-/// `vk::AccelerationStructureInstanceKHR` is not `Pod`; convert via raw bytes.
-mod instance_bytes {
-    use super::vk;
-    pub const fn instance_to_bytes(i: &vk::AccelerationStructureInstanceKHR) -> [u8; 64] {
-        const _: () = assert!(std::mem::size_of::<vk::AccelerationStructureInstanceKHR>() == 64);
-        unsafe { std::mem::transmute_copy(i) }
+/// 64-byte `VkAccelerationStructureInstanceKHR` in the layout the specification defines
+/// (native endian): row-major 3x4 transform, `customIndex:24 | mask:8`,
+/// `sbtRecordOffset:24 | flags:8`, acceleration structure address. Built field by field,
+/// so the result does not depend on the bit-field representation of the generated binding.
+fn instance_bytes(
+    transform: &[f32; 12],
+    custom_index: u32,
+    mask: u8,
+    flags: u8,
+    blas_address: u64,
+) -> Result<[u8; 64]> {
+    anyhow::ensure!(
+        custom_index < 1 << 24,
+        "instance custom index {custom_index} exceeds 24 bits"
+    );
+    let mut bytes = [0u8; 64];
+    for (chunk, value) in bytes[..48].chunks_exact_mut(4).zip(transform) {
+        chunk.copy_from_slice(&value.to_ne_bytes());
     }
+    let custom_and_mask = custom_index | (u32::from(mask) << 24);
+    let offset_and_flags = u32::from(flags) << 24;
+    bytes[48..52].copy_from_slice(&custom_and_mask.to_ne_bytes());
+    bytes[52..56].copy_from_slice(&offset_and_flags.to_ne_bytes());
+    bytes[56..].copy_from_slice(&blas_address.to_ne_bytes());
+    Ok(bytes)
 }

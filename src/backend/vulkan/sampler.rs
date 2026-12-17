@@ -3,11 +3,12 @@
 use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
+use crate::backend::vulkan::sys;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::SamplerDesc;
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 
 /// Create a sampler with the given description.
@@ -21,24 +22,27 @@ pub(super) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let sampler_info = vk::SamplerCreateInfo::default()
-        .mag_filter(filter_to_vk(desc.mag_filter))
-        .min_filter(filter_to_vk(desc.min_filter))
-        .mipmap_mode(mipmap_mode_to_vk(desc.mipmap_filter))
-        .address_mode_u(address_mode_to_vk(desc.address_mode_u))
-        .address_mode_v(address_mode_to_vk(desc.address_mode_v))
-        .address_mode_w(address_mode_to_vk(desc.address_mode_w))
-        .mip_lod_bias(0.0)
-        .anisotropy_enable(desc.max_anisotropy > 1.0)
-        .max_anisotropy(desc.max_anisotropy)
-        .compare_enable(desc.compare.is_some())
-        .compare_op(desc.compare.map_or(vk::CompareOp::ALWAYS, compare_to_vk))
-        .min_lod(desc.lod_min_clamp)
-        .max_lod(desc.lod_max_clamp)
-        .border_color(vk::BorderColor::FLOAT_TRANSPARENT_BLACK)
-        .unnormalized_coordinates(false);
+    let sampler_info = sys::vk_struct!(sys::VkSamplerCreateInfo {
+        magFilter: filter_to_vk(desc.mag_filter),
+        minFilter: filter_to_vk(desc.min_filter),
+        mipmapMode: mipmap_mode_to_vk(desc.mipmap_filter),
+        addressModeU: address_mode_to_vk(desc.address_mode_u),
+        addressModeV: address_mode_to_vk(desc.address_mode_v),
+        addressModeW: address_mode_to_vk(desc.address_mode_w),
+        mipLodBias: 0.0,
+        anisotropyEnable: u32::from(desc.max_anisotropy > 1.0),
+        maxAnisotropy: desc.max_anisotropy,
+        compareEnable: u32::from(desc.compare.is_some()),
+        compareOp: desc
+            .compare
+            .map_or(sys::VkCompareOp::COMPARE_OP_ALWAYS, compare_to_vk),
+        minLod: desc.lod_min_clamp,
+        maxLod: desc.lod_max_clamp,
+        borderColor: sys::VkBorderColor::BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+        unnormalizedCoordinates: 0
+    });
 
-    let sampler = unsafe { logical_device.device.create_sampler(&sampler_info, None) }
+    let sampler = unsafe { logical_device.device.create_sampler(&sampler_info) }
         .context("Failed to create sampler")?;
 
     let bindless_descriptor_set = logical_device.bindless_descriptor_set;
@@ -54,14 +58,18 @@ pub(super) fn create(
             .register_sampler(handle);
 
         if let Some(descriptor_set) = bindless_descriptor_set {
-            let sampler_info = vk::DescriptorImageInfo::default().sampler(sampler);
+            let sampler_info = sys::vk_plain!(sys::VkDescriptorImageInfo {
+                sampler: sampler.raw()
+            });
 
-            let write = vk::WriteDescriptorSet::default()
-                .dst_set(descriptor_set)
-                .dst_binding(types::bindless_bindings::SAMPLERS)
-                .dst_array_element(index)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .image_info(std::slice::from_ref(&sampler_info));
+            let write = sys::vk_struct!(sys::VkWriteDescriptorSet {
+                dstSet: descriptor_set.raw(),
+                dstBinding: types::bindless_bindings::SAMPLERS,
+                dstArrayElement: index,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLER,
+                descriptorCount: sys::slice_len(std::slice::from_ref(&sampler_info)),
+                pImageInfo: sys::slice_ptr(std::slice::from_ref(&sampler_info))
+            });
 
             unsafe {
                 logical_device
@@ -104,7 +112,7 @@ pub(super) fn destroy(
 
         unsafe {
             let _ = logical_device.synchronized_device_wait_idle();
-            logical_device.device.destroy_sampler(sampler.sampler, None);
+            logical_device.device.destroy_sampler(sampler.sampler);
         }
     }
 }

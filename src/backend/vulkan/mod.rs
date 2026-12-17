@@ -63,7 +63,7 @@ use super::{
     TextureFormat, TextureHandle, TextureKind,
 };
 use anyhow::{Context, Result};
-use ash::{khr, vk};
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char};
 use std::sync::{Arc, Mutex, RwLock};
@@ -114,7 +114,7 @@ fn render_reflection_data(
 /// Highest instance API Ngpu is designed to use. Physical devices are still
 /// filtered to Vulkan 1.4+; this value may be lowered to match an older
 /// `VK_LAYER_KHRONOS_validation` so the loader does not warn.
-const VULKAN_TARGET_API: u32 = vk::make_api_version(0, 1, 4, 0);
+const VULKAN_TARGET_API: u32 = sys::vk_make_api_version(0, 1, 4, 0);
 
 /// Khronos instance validation when `validation` requests GPU API checks, or when the loader
 /// forces `VK_LAYER_KHRONOS_validation` via `VK_INSTANCE_LAYERS`.
@@ -126,23 +126,23 @@ fn vulkan_instance_validation_enabled(validation: crate::Validation) -> bool {
         .is_ok_and(|layers| layers.contains("VK_LAYER_KHRONOS_validation"))
 }
 
-fn layer_spec_version(entry: &ash::Entry, layer_name: &[u8]) -> Option<u32> {
+fn layer_spec_version(entry: &sys::Library, layer_name: &[u8]) -> Option<u32> {
     let layers = unsafe { entry.enumerate_instance_layer_properties() }.ok()?;
     layers.into_iter().find_map(|layer| {
-        let name = unsafe { CStr::from_ptr(layer.layer_name.as_ptr()) };
-        (name.to_bytes() == layer_name).then_some(layer.spec_version)
+        let name = unsafe { CStr::from_ptr(layer.layerName.as_ptr()) };
+        (name.to_bytes() == layer_name).then_some(layer.specVersion)
     })
 }
 
 const fn api_version_older(a: u32, b: u32) -> bool {
-    let (am, an) = (vk::api_version_major(a), vk::api_version_minor(a));
-    let (bm, bn) = (vk::api_version_major(b), vk::api_version_minor(b));
+    let (am, an) = (sys::vk_api_version_major(a), sys::vk_api_version_minor(a));
+    let (bm, bn) = (sys::vk_api_version_major(b), sys::vk_api_version_minor(b));
     am < bm || (am == bm && an < bn)
 }
 
 /// Instance `apiVersion` to advertise. Clamped to the Khronos validation layer's
 /// spec version when that layer is enabled (VUID loader warning otherwise).
-fn instance_api_version(entry: &ash::Entry, enable_validation: bool) -> u32 {
+fn instance_api_version(entry: &sys::Library, enable_validation: bool) -> u32 {
     let mut api = VULKAN_TARGET_API;
     if enable_validation
         && let Some(layer_ver) = layer_spec_version(entry, b"VK_LAYER_KHRONOS_validation")
@@ -150,13 +150,13 @@ fn instance_api_version(entry: &ash::Entry, enable_validation: bool) -> u32 {
     {
         tracing::info!(
             "Vulkan instance apiVersion {}.{} to match Khronos validation (devices still require 1.4+)",
-            vk::api_version_major(layer_ver),
-            vk::api_version_minor(layer_ver),
+            sys::vk_api_version_major(layer_ver),
+            sys::vk_api_version_minor(layer_ver),
         );
-        api = vk::make_api_version(
+        api = sys::vk_make_api_version(
             0,
-            vk::api_version_major(layer_ver),
-            vk::api_version_minor(layer_ver),
+            sys::vk_api_version_major(layer_ver),
+            sys::vk_api_version_minor(layer_ver),
             0,
         );
     }
@@ -178,13 +178,13 @@ impl Drop for VulkanBackend {
         );
 
         debug_utils::destroy_messenger(self.state.debug_utils.as_ref(), self.state.debug_messenger);
-        self.state.debug_messenger = vk::DebugUtilsMessengerEXT::null();
+        self.state.debug_messenger = sys::DebugUtilsMessenger::NULL;
         self.state.debug_utils = None;
 
         if self.state.devices.is_empty() && self.state.surfaces.is_empty() {
             let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
             unsafe {
-                self.state.instance.destroy_instance(None);
+                self.state.instance.destroy_instance();
             }
             tracing::info!("vkDestroyInstance complete");
         } else {
@@ -206,13 +206,13 @@ impl Drop for VulkanBackend {
     }
 }
 
-fn instance_extension_names(entry: &ash::Entry) -> Result<HashSet<String>> {
+fn instance_extension_names(entry: &sys::Library) -> Result<HashSet<String>> {
     let props = unsafe { entry.enumerate_instance_extension_properties(None) }
         .context("Failed to enumerate Vulkan instance extensions")?;
     Ok(props
         .iter()
         .map(|ext| {
-            unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) }
+            unsafe { CStr::from_ptr(ext.extensionName.as_ptr()) }
                 .to_string_lossy()
                 .into_owned()
         })
@@ -225,13 +225,13 @@ fn push_advertised_surface_extensions(
     extensions: &mut Vec<*const c_char>,
     available: &HashSet<String>,
 ) -> bool {
-    let surface = khr::surface::NAME;
+    let surface = c"VK_KHR_surface";
     #[cfg(target_os = "windows")]
-    let platform = khr::win32_surface::NAME;
+    let platform = c"VK_KHR_win32_surface";
     #[cfg(target_os = "linux")]
-    let platform = khr::wayland_surface::NAME;
+    let platform = c"VK_KHR_wayland_surface";
     #[cfg(target_os = "android")]
-    let platform = khr::android_surface::NAME;
+    let platform = c"VK_KHR_android_surface";
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
     {
         let _ = (extensions, available, surface);
@@ -257,11 +257,11 @@ fn push_advertised_surface_extensions(
 
 /// Instance plus the validation plumbing created alongside it.
 struct CreatedInstance {
-    instance: ash::Instance,
+    instance: sys::Instance,
     surface_extensions: bool,
     validation_sink: Option<Arc<debug_utils::ValidationSink>>,
-    debug_utils: Option<ash::ext::debug_utils::Instance>,
-    debug_messenger: vk::DebugUtilsMessengerEXT,
+    debug_utils: Option<sys::ext::DebugUtils>,
+    debug_messenger: sys::DebugUtilsMessenger,
 }
 
 /// Warns once when the environment forces validation layers on instances that did not request GPU API validation.
@@ -279,16 +279,17 @@ fn warn_ambient_validation_layers() {
 /// Creates the instance with the surface extensions the loader advertises and, when
 /// `enable_validation` is set, the validation layer and debug messenger.
 fn create_vulkan_instance(
-    entry: &ash::Entry,
+    entry: &sys::Library,
     validation: crate::Validation,
     enable_validation: bool,
 ) -> Result<CreatedInstance> {
-    let app_info = vk::ApplicationInfo::default()
-        .application_name(c"ngpu")
-        .application_version(vk::make_api_version(0, 0, 1, 0))
-        .engine_name(c"ngpu")
-        .engine_version(vk::make_api_version(0, 0, 1, 0))
-        .api_version(instance_api_version(entry, enable_validation));
+    let app_info = sys::vk_struct!(sys::VkApplicationInfo {
+        pApplicationName: (c"ngpu").as_ptr(),
+        applicationVersion: sys::vk_make_api_version(0, 0, 1, 0),
+        pEngineName: (c"ngpu").as_ptr(),
+        engineVersion: sys::vk_make_api_version(0, 0, 1, 0),
+        apiVersion: instance_api_version(entry, enable_validation)
+    });
 
     let advertised = instance_extension_names(entry)?;
     let mut extensions: Vec<*const c_char> = Vec::new();
@@ -297,7 +298,7 @@ fn create_vulkan_instance(
     let mut enabled_layers: Vec<*const c_char> = Vec::new();
     if enable_validation {
         tracing::info!("Vulkan validation layers ENABLED");
-        extensions.push(ash::ext::debug_utils::NAME.as_ptr());
+        extensions.push(c"VK_EXT_debug_utils".as_ptr());
         enabled_layers.push(c"VK_LAYER_KHRONOS_validation".as_ptr());
     }
 
@@ -314,37 +315,47 @@ fn create_vulkan_instance(
         .as_ref()
         .map(|sink| debug_utils::messenger_create_info(debug_utils::sink_user_data(sink)));
 
-    let mut create_info = vk::InstanceCreateInfo::default()
-        .application_info(&app_info)
-        .enabled_extension_names(&extensions)
-        .enabled_layer_names(&enabled_layers);
-    if let Some(debug_ci) = debug_ci.as_mut() {
-        create_info = create_info.push_next(debug_ci);
-    }
+    let create_info = sys::chain!(sys::vk_struct!(sys::VkInstanceCreateInfo {
+        pApplicationInfo: &app_info,
+        enabledExtensionCount: sys::slice_len(&extensions),
+        ppEnabledExtensionNames: sys::slice_ptr(&extensions).cast(),
+        enabledLayerCount: sys::slice_len(&enabled_layers),
+        ppEnabledLayerNames: sys::slice_ptr(&enabled_layers).cast()
+    }));
+    let create_info = match debug_ci.as_mut() {
+        Some(debug_ci) => create_info.push(debug_ci),
+        None => create_info,
+    };
 
     let instance = {
         let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
-        unsafe { entry.create_instance(&create_info, None) }
+        unsafe { entry.create_instance(&create_info) }
             .context("Failed to create Vulkan instance")?
     };
 
     let (debug_utils, debug_messenger) = if let Some(debug_ci) = debug_ci.as_ref() {
-        let loader = ash::ext::debug_utils::Instance::new(entry, &instance);
-        match unsafe { loader.create_debug_utils_messenger(debug_ci, None) } {
-            Ok(messenger) => {
+        let created = sys::ext::DebugUtils::new(&instance, None)
+            .context("Failed to load VK_EXT_debug_utils")
+            .and_then(|loader| {
+                let messenger = unsafe { loader.create_debug_utils_messenger(debug_ci) }
+                    .context("vkCreateDebugUtilsMessengerEXT")?;
+                Ok((loader, messenger))
+            });
+        match created {
+            Ok((loader, messenger)) => {
                 tracing::info!("Vulkan instance created with validation layers + debug messenger");
                 (Some(loader), messenger)
             }
             Err(e) => {
                 let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
                 unsafe {
-                    instance.destroy_instance(None);
+                    instance.destroy_instance();
                 }
-                return Err(e).context("vkCreateDebugUtilsMessengerEXT");
+                return Err(e);
             }
         }
     } else {
-        (None, vk::DebugUtilsMessengerEXT::null())
+        (None, sys::DebugUtilsMessenger::NULL)
     };
 
     Ok(CreatedInstance {
@@ -358,7 +369,7 @@ fn create_vulkan_instance(
 
 /// Lists the Vulkan 1.4+ physical devices; fails when none qualifies.
 fn enumerate_compatible_physical_devices(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
 ) -> Result<Vec<PhysicalDeviceInfo>> {
     let physical_devices_raw = unsafe { instance.enumerate_physical_devices() }
         .context("Failed to enumerate physical devices")?;
@@ -369,22 +380,22 @@ fn enumerate_compatible_physical_devices(
         .into_iter()
         .filter_map(|handle| {
             let properties = unsafe { instance.get_physical_device_properties(handle) };
-            let major = vk::api_version_major(properties.api_version);
-            let minor = vk::api_version_minor(properties.api_version);
-            let name = unsafe { CStr::from_ptr(properties.device_name.as_ptr()) };
+            let major = sys::vk_api_version_major(properties.apiVersion);
+            let minor = sys::vk_api_version_minor(properties.apiVersion);
+            let name = unsafe { CStr::from_ptr(properties.deviceName.as_ptr()) };
 
             if major > 1 || (major == 1 && minor >= 4) {
                 let id = adapter_id;
                 adapter_id += 1;
                 let pdev_features = unsafe { instance.get_physical_device_features(handle) };
                 let supports_sparse =
-                    pdev_features.sparse_binding != 0 && pdev_features.sparse_residency_buffer != 0;
+                    pdev_features.sparseBinding != 0 && pdev_features.sparseResidencyBuffer != 0;
                 let rt_mesh = device::query_rt_mesh_features(instance, handle);
                 tracing::info!(
                     "  [{}] {} ({:?}) - Vulkan {}.{}; ray_query={} rt_pipe={} mesh={} task={}",
                     id,
                     name.to_string_lossy(),
-                    properties.device_type,
+                    properties.deviceType,
                     major,
                     minor,
                     rt_mesh.ray_tracing.ray_query,
@@ -399,9 +410,9 @@ fn enumerate_compatible_physical_devices(
                     supports_sparse_buffer: supports_sparse,
                     vk_timestamp_compute_and_graphics: properties
                         .limits
-                        .timestamp_compute_and_graphics
+                        .timestampComputeAndGraphics
                         != 0,
-                    vk_timestamp_period_ns: properties.limits.timestamp_period,
+                    vk_timestamp_period_ns: properties.limits.timestampPeriod,
                     rt_mesh,
                     external_texture: device::query_external_texture(instance, handle),
                     subgroup_width: device::query_subgroup_width(instance, handle),
@@ -437,14 +448,14 @@ impl VulkanBackend {
     pub fn with_validation(validation: crate::Validation) -> Result<Self> {
         tracing::info!("Initializing Vulkan backend");
 
-        let entry = unsafe { ash::Entry::load() }.context("Failed to load Vulkan library")?;
+        let entry = sys::Library::load().context("Failed to load Vulkan library")?;
 
         let instance_version = unsafe { entry.try_enumerate_instance_version() }
             .context("Failed to enumerate instance version")?
-            .unwrap_or(vk::API_VERSION_1_0);
+            .unwrap_or(sys::VK_API_VERSION_1_0);
 
-        let major = vk::api_version_major(instance_version);
-        let minor = vk::api_version_minor(instance_version);
+        let major = sys::vk_api_version_major(instance_version);
+        let minor = sys::vk_api_version_minor(instance_version);
         tracing::info!("Vulkan loader version: {}.{}", major, minor);
 
         let enable_validation = vulkan_instance_validation_enabled(validation);
@@ -501,7 +512,7 @@ impl VulkanBackend {
         &self,
         shader_handle: ShaderHandle,
         stage: crate::slang::SlangStage,
-    ) -> Result<vk::ShaderModule> {
+    ) -> Result<sys::ShaderModule> {
         shader::ensure_stage_compiled(
             &self.state.slang_compiler,
             &self.state.devices,
@@ -1621,8 +1632,8 @@ impl GpuBackend for VulkanBackend {
 }
 
 struct VulkanTimelineBlockingWait {
-    device: ash::Device,
-    semaphore: vk::Semaphore,
+    device: sys::Device,
+    semaphore: sys::Semaphore,
     value: crate::timeline::TimelineValue,
     device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1630,11 +1641,13 @@ struct VulkanTimelineBlockingWait {
 impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
     fn block(self: Box<Self>) -> Result<()> {
         let _wait = crate::tracy_zone!("vk.wait_until.wait_semaphores");
-        let wait = vk::SemaphoreWaitInfo::default()
-            .semaphores(std::slice::from_ref(&self.semaphore))
-            .values(std::slice::from_ref(&self.value));
+        let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+            semaphoreCount: sys::slice_len(std::slice::from_ref(&self.semaphore)),
+            pSemaphores: sys::slice_ptr(std::slice::from_ref(&self.semaphore)).cast(),
+            pValues: sys::slice_ptr(std::slice::from_ref(&self.value))
+        });
         if let Err(e) = unsafe { self.device.wait_semaphores(&wait, u64::MAX) } {
-            if e == vk::Result::ERROR_DEVICE_LOST {
+            if e == sys::Error::ERROR_DEVICE_LOST {
                 self.device_lost
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1708,7 +1721,6 @@ impl crate::backend::GpuBackendSubmitSession for VulkanBackend {
 #[cfg(test)]
 mod validation_fatal_tests {
     use super::*;
-    use ash::vk;
 
     /// True when this process would select Vulkan as the Ngpu backend.
     ///
@@ -1790,10 +1802,11 @@ mod validation_fatal_tests {
         );
         let handle = device::create(&mut backend.state, 0).expect("create logical device");
         let ash_dev = backend.state.devices.get(&handle).unwrap().device.clone();
-        let info = vk::BufferCreateInfo::default()
-            .size(0)
-            .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let info = sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: 0,
+            usage: sys::BufferUsage::STORAGE_BUFFER.bits(),
+            sharingMode: sys::VkSharingMode::SHARING_MODE_EXCLUSIVE
+        });
         let created = unsafe { ash_dev.create_buffer(&info, None) };
         eprintln!("vkCreateBuffer(size=0) => {created:?}");
         if let Ok(buf) = created {

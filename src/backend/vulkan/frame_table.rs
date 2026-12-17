@@ -7,6 +7,7 @@ use super::types::{
 };
 use super::utils::{find_memory_type, with_buffer_sharing};
 use crate::backend::GpuCommand;
+use crate::backend::vulkan::sys;
 use crate::checked::{CheckedAt, sat_u32};
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
@@ -14,7 +15,7 @@ use crate::frame_table::{
 };
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
-use ash::vk;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -31,8 +32,8 @@ pub struct ContextFrameTable {
     pub selector_slot: u32,
     /// Bindless storage slot of this context's device-local table (shader `_rs2`).
     pub table_slot: u32,
-    pub staging: vk::Buffer,
-    pub staging_memory: vk::DeviceMemory,
+    pub staging: sys::Buffer,
+    pub staging_memory: sys::DeviceMemory,
     pub staging_mapped: usize,
     pub submission_counter: AtomicU32,
     /// Last GPU timeline value that used each upload row (`0` = free/unused,
@@ -51,8 +52,8 @@ pub fn device_owner_frame_table_stub() -> SharedContextFrameTable {
         device_table: 0,
         selector_slot: 0,
         table_slot: 0,
-        staging: vk::Buffer::null(),
-        staging_memory: vk::DeviceMemory::null(),
+        staging: sys::Buffer::NULL,
+        staging_memory: sys::DeviceMemory::NULL,
         staging_mapped: 0,
         submission_counter: AtomicU32::new(0),
         last_token_for_row: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -75,7 +76,7 @@ pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
 /// (`_rs1`/`_rs2`).
 pub fn init_context(
     state: &VulkanState,
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
@@ -132,7 +133,7 @@ pub fn init_context(
 /// Lazy-init the device-owned frame table used by legacy `render_to_target`.
 pub fn ensure_legacy_frame_table(
     state: &VulkanState,
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     device_handle: super::DeviceHandle,
 ) -> Result<SharedContextFrameTable> {
     let ld = state
@@ -185,22 +186,25 @@ pub fn bind_to_bindless_heap(
 }
 
 fn write_storage_at_slot(
-    device: &ash::Device,
-    descriptor_set: vk::DescriptorSet,
+    device: &sys::Device,
+    descriptor_set: sys::DescriptorSet,
     bindless_slot: u32,
-    buffer: vk::Buffer,
+    buffer: sys::Buffer,
     range: u64,
 ) {
-    let buffer_info = vk::DescriptorBufferInfo::default()
-        .buffer(buffer)
-        .offset(0)
-        .range(range.max(1));
-    let write = vk::WriteDescriptorSet::default()
-        .dst_set(descriptor_set)
-        .dst_binding(types::bindless_bindings::STORAGE_BUFFERS)
-        .dst_array_element(bindless_slot)
-        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-        .buffer_info(std::slice::from_ref(&buffer_info));
+    let buffer_info = sys::vk_plain!(sys::VkDescriptorBufferInfo {
+        buffer: buffer.raw(),
+        offset: 0,
+        range: range.max(1)
+    });
+    let write = sys::vk_struct!(sys::VkWriteDescriptorSet {
+        dstSet: descriptor_set.raw(),
+        dstBinding: types::bindless_bindings::STORAGE_BUFFERS,
+        dstArrayElement: bindless_slot,
+        descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        descriptorCount: sys::slice_len(std::slice::from_ref(&buffer_info)),
+        pBufferInfo: sys::slice_ptr(std::slice::from_ref(&buffer_info))
+    });
     unsafe {
         device.update_descriptor_sets(std::slice::from_ref(&write), &[]);
     }
@@ -220,15 +224,15 @@ pub fn destroy_context_resources(
     ft: &ContextFrameTable,
 ) {
     unsafe {
-        ld.device.destroy_buffer(ft.staging, None);
-        ld.device.free_memory(ft.staging_memory, None);
+        ld.device.destroy_buffer(ft.staging);
+        ld.device.free_memory(ft.staging_memory);
     }
     let mut buffers_write = buffers.write_unpoisoned();
     for handle in [ft.selector, ft.device_table] {
         if let Some(entry) = buffers_write.entries.remove(&handle) {
             unsafe {
-                ld.device.destroy_buffer(entry.buffer, None);
-                ld.device.free_memory(entry.memory, None);
+                ld.device.destroy_buffer(entry.buffer);
+                ld.device.free_memory(entry.memory);
             }
         }
     }
@@ -244,8 +248,8 @@ fn release_registered_buffers(state: &VulkanState, ld: &LogicalDevice, handles: 
     for &handle in handles {
         if let Some(entry) = buffers.entries.remove(&handle) {
             unsafe {
-                ld.device.destroy_buffer(entry.buffer, None);
-                ld.device.free_memory(entry.memory, None);
+                ld.device.destroy_buffer(entry.buffer);
+                ld.device.free_memory(entry.memory);
             }
         }
     }
@@ -257,35 +261,37 @@ fn release_registered_buffers(state: &VulkanState, ld: &LogicalDevice, handles: 
 }
 
 fn create_upload_table_buffer(
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     ld: &LogicalDevice,
-) -> Result<(vk::Buffer, vk::DeviceMemory, usize)> {
+) -> Result<(sys::Buffer, sys::DeviceMemory, usize)> {
     let size = FRAME_TABLE_STAGING_BYTES.max(256);
     let qf = ld.concurrent_queue_families();
     let buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: size,
+            usage: sys::BufferUsage::TRANSFER_SRC.bits()
+        }),
         qf.as_ref(),
     );
 
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }
+    let buffer = unsafe { ld.device.create_buffer(&buffer_info) }
         .context("frame table staging create_buffer")?;
 
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = find_memory_type(
         instance,
         ld.physical_device,
-        mem_requirements.memory_type_bits,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        mem_requirements.memoryTypeBits,
+        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
     )
     .context("frame table staging find_memory_type")?;
 
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(mem_requirements.size)
-        .memory_type_index(memory_type);
+    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: mem_requirements.size,
+        memoryTypeIndex: memory_type
+    });
 
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
         .context("frame table staging allocate_memory")?;
 
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
@@ -303,7 +309,7 @@ fn create_upload_table_buffer(
 
 fn create_scattered_u32_buffer_registered(
     state: &VulkanState,
-    instance: &ash::Instance,
+    instance: &sys::Instance,
     device_handle: super::DeviceHandle,
     ld: &LogicalDevice,
     num_u32s: u32,
@@ -311,35 +317,37 @@ fn create_scattered_u32_buffer_registered(
     let logical_size = u64::from(num_u32s) * 4;
     let allocation_size = logical_size.max(256);
 
-    let vk_usage = vk::BufferUsageFlags::STORAGE_BUFFER
-        | vk::BufferUsageFlags::TRANSFER_SRC
-        | vk::BufferUsageFlags::TRANSFER_DST;
+    let vk_usage = sys::BufferUsage::STORAGE_BUFFER
+        | sys::BufferUsage::TRANSFER_SRC
+        | sys::BufferUsage::TRANSFER_DST;
 
     let qf = ld.concurrent_queue_families();
     let buffer_info = with_buffer_sharing(
-        vk::BufferCreateInfo::default()
-            .size(allocation_size)
-            .usage(vk_usage),
+        sys::vk_struct!(sys::VkBufferCreateInfo {
+            size: allocation_size,
+            usage: vk_usage.bits()
+        }),
         qf.as_ref(),
     );
 
-    let buffer = unsafe { ld.device.create_buffer(&buffer_info, None) }
+    let buffer = unsafe { ld.device.create_buffer(&buffer_info) }
         .context("frame table buffer create_buffer")?;
 
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
     let memory_type = find_memory_type(
         instance,
         ld.physical_device,
-        mem_requirements.memory_type_bits,
-        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        mem_requirements.memoryTypeBits,
+        sys::MemoryProperty::DEVICE_LOCAL,
     )
     .context("frame table buffer find_memory_type")?;
 
-    let alloc_info = vk::MemoryAllocateInfo::default()
-        .allocation_size(mem_requirements.size)
-        .memory_type_index(memory_type);
+    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: mem_requirements.size,
+        memoryTypeIndex: memory_type
+    });
 
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info, None) }
+    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
         .context("frame table buffer allocate_memory")?;
 
     unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
@@ -376,44 +384,50 @@ fn create_scattered_u32_buffer_registered(
 
 /// `ALL_COMMANDS` covers ray-tracing shader stages without naming stages whose device features may be disabled.
 fn prologue_pre_copy_barrier(
-    device: &ash::Device,
-    cmd: vk::CommandBuffer,
+    device: &sys::Device,
+    cmd: sys::CommandBuffer,
     on_graphics_queue: bool,
 ) {
     let src_graphics = if on_graphics_queue {
-        vk::PipelineStageFlags2::ALL_GRAPHICS
+        sys::PipelineStageFlags2::ALL_GRAPHICS
     } else {
-        vk::PipelineStageFlags2::empty()
+        sys::PipelineStageFlags2::empty()
     };
-    let mem_barrier = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | src_graphics)
-        .src_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
-    let dep_info =
-        vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
+    let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        srcStageMask: (sys::PipelineStageFlags2::ALL_COMMANDS | src_graphics).bits(),
+        srcAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE).bits(),
+        dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+        dstAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits()
+    });
+    let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+        memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
+        pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
+    });
     unsafe {
         device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
 }
 
 fn prologue_post_copy_barrier(
-    device: &ash::Device,
-    cmd: vk::CommandBuffer,
+    device: &sys::Device,
+    cmd: sys::CommandBuffer,
     on_graphics_queue: bool,
 ) {
     let dst_graphics = if on_graphics_queue {
-        vk::PipelineStageFlags2::ALL_GRAPHICS
+        sys::PipelineStageFlags2::ALL_GRAPHICS
     } else {
-        vk::PipelineStageFlags2::empty()
+        sys::PipelineStageFlags2::empty()
     };
-    let mem_barrier = vk::MemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS | dst_graphics)
-        .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
-    let dep_info =
-        vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&mem_barrier));
+    let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+        srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
+        dstStageMask: (sys::PipelineStageFlags2::ALL_COMMANDS | dst_graphics).bits(),
+        dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE).bits()
+    });
+    let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+        memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
+        pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
+    });
     unsafe {
         device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
@@ -431,7 +445,7 @@ fn record_table_copies(
     ft: &ContextFrameTable,
     buffers: &SharedBufferTable,
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     params: TableCopyParams,
 ) -> Result<()> {
     let TableCopyParams {
@@ -457,22 +471,22 @@ fn record_table_copies(
             cmd,
             ft.staging,
             device_table.buffer,
-            std::slice::from_ref(&vk::BufferCopy {
-                src_offset: src_payload,
-                dst_offset: dest_offset,
-                size: (copy_u32s * 4) as u64,
-            }),
+            std::slice::from_ref(&sys::vk_plain!(sys::VkBufferCopy {
+                srcOffset: src_payload,
+                dstOffset: dest_offset,
+                size: (copy_u32s * 4) as u64
+            })),
         );
         if copy_selector {
             ld.device.cmd_copy_buffer(
                 cmd,
                 ft.staging,
                 selector_state.buffer,
-                std::slice::from_ref(&vk::BufferCopy {
-                    src_offset: src_selector,
-                    dst_offset: 0,
-                    size: 4,
-                }),
+                std::slice::from_ref(&sys::vk_plain!(sys::VkBufferCopy {
+                    srcOffset: src_selector,
+                    dstOffset: 0,
+                    size: 4
+                })),
             );
         }
     }
@@ -524,7 +538,7 @@ impl Drop for RowReservation<'_> {
     }
 }
 
-fn wait_for_timeline(device: &ash::Device, semaphore: vk::Semaphore, token: u64) -> Result<()> {
+fn wait_for_timeline(device: &sys::Device, semaphore: sys::Semaphore, token: u64) -> Result<()> {
     if token == 0 {
         return Ok(());
     }
@@ -532,9 +546,11 @@ fn wait_for_timeline(device: &ash::Device, semaphore: vk::Semaphore, token: u64)
     if completed >= token {
         return Ok(());
     }
-    let wait = vk::SemaphoreWaitInfo::default()
-        .semaphores(std::slice::from_ref(&semaphore))
-        .values(std::slice::from_ref(&token));
+    let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+        semaphoreCount: sys::slice_len(std::slice::from_ref(&semaphore)),
+        pSemaphores: sys::slice_ptr(std::slice::from_ref(&semaphore)).cast(),
+        pValues: sys::slice_ptr(std::slice::from_ref(&token))
+    });
     unsafe { device.wait_semaphores(&wait, u64::MAX) }.context("frame table row timeline wait")?;
     Ok(())
 }
@@ -543,8 +559,8 @@ fn wait_for_timeline(device: &ash::Device, semaphore: vk::Semaphore, token: u64)
 fn reserve_row_with_backpressure(
     ft: &ContextFrameTable,
     row: u32,
-    device: &ash::Device,
-    semaphore: vk::Semaphore,
+    device: &sys::Device,
+    semaphore: sys::Semaphore,
 ) -> Result<()> {
     loop {
         let prev = ft
@@ -651,7 +667,7 @@ pub fn record_prologue_legacy(
     frame_table: &ContextFrameTable,
     buffers: &SharedBufferTable,
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     data: &[u32],
 ) -> Result<u32> {
     let row = write_staging_standalone(frame_table, ld, data)?;
@@ -678,7 +694,7 @@ pub struct PrologueRecording<'a> {
     pub frame_table: &'a ContextFrameTable,
     pub buffers: &'a SharedBufferTable,
     pub ld: &'a LogicalDevice,
-    pub cmd: vk::CommandBuffer,
+    pub cmd: sys::CommandBuffer,
     pub on_graphics_queue: bool,
 }
 
@@ -725,7 +741,7 @@ pub fn sync_table_row_to_device(
     frame_table: &SharedContextFrameTable,
     buffers: &SharedBufferTable,
     ld: &LogicalDevice,
-    cmd: vk::CommandBuffer,
+    cmd: sys::CommandBuffer,
     data: &[u32],
     row: u32,
     on_graphics_queue: bool,

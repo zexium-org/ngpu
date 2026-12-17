@@ -371,4 +371,48 @@ define_flags! {
         /// `VK_SUBGROUP_FEATURE_SHUFFLE_BIT`
         SHUFFLE = 0x10;
     }
+    /// `VkBuildAccelerationStructureFlagBitsKHR`.
+    BuildAccelerationStructureFlags(u32) {
+        /// `VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR`
+        PREFER_FAST_TRACE = 4;
+    }
+    /// `VkCompositeAlphaFlagBitsKHR`.
+    CompositeAlpha(u32) {
+        /// `VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR`
+        OPAQUE = 1;
+        /// `VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR`
+        PRE_MULTIPLIED = 2;
+        /// `VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR`
+        POST_MULTIPLIED = 4;
+        /// `VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR`
+        INHERIT = 8;
+    }
+    /// `VkDebugUtilsMessageSeverityFlagBitsEXT`.
+    DebugUtilsMessageSeverity(u32) {
+        /// `VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT`
+        INFO = 0x10;
+        /// `VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT`
+        WARNING = 0x100;
+        /// `VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT`
+        ERROR = 0x1000;
+    }
+    /// `VkDebugUtilsMessageTypeFlagBitsEXT`.
+    DebugUtilsMessageType(u32) {
+        /// `VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT`
+        GENERAL = 1;
+        /// `VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT`
+        VALIDATION = 2;
+        /// `VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT`
+        PERFORMANCE = 4;
+    }
+    /// `VkGeometryFlagBitsKHR`.
+    GeometryFlags(u32) {
+        /// `VK_GEOMETRY_OPAQUE_BIT_KHR`
+        OPAQUE = 1;
+    }
+    /// `VkGeometryInstanceFlagBitsKHR`.
+    GeometryInstanceFlags(u32) {
+        /// `VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR`
+        TRIANGLE_FACING_CULL_DISABLE = 1;
+    }
 }

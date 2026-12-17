@@ -2,11 +2,11 @@
 
 use super::SurfaceHandle;
 use super::types::{SharedLogicalDevice, VulkanState};
+use crate::backend::vulkan::sys;
 use crate::checked::CheckedAt;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
-use ash::{khr, vk};
 
 pub(super) fn prepare_present_work(
     state: &VulkanState,
@@ -46,9 +46,9 @@ pub(super) fn prepare_present_work(
 
     let (copy_cb, scratch_image, swapchain_image, width, height) = if render_pass_submitted {
         (
-            vk::CommandBuffer::null(),
-            vk::Image::null(),
-            vk::Image::null(),
+            sys::CommandBuffer::NULL,
+            sys::Image::NULL,
+            sys::Image::NULL,
             0,
             0,
         )
@@ -144,7 +144,7 @@ pub(super) fn finish_present(
                 .entries
                 .get(&scratch.texture_handle)
         {
-            tex.set_image_layout(vk::ImageLayout::GENERAL);
+            tex.set_image_layout(sys::VkImageLayout::IMAGE_LAYOUT_GENERAL);
         }
     }
 
@@ -194,51 +194,52 @@ struct VulkanPresentGpuWork {
     present_slot: usize,
     frame_compute_timeline_value: u64,
     render_pass_submitted: bool,
-    instance: ash::Instance,
+    instance: sys::Instance,
     logical_device: SharedLogicalDevice,
-    render_finished_sem: vk::Semaphore,
-    image_available_sem: vk::Semaphore,
-    swapchain: vk::SwapchainKHR,
-    compute_timeline_sem: vk::Semaphore,
-    owner_timeline_sem: vk::Semaphore,
-    copy_cb: vk::CommandBuffer,
-    scratch_image: vk::Image,
-    swapchain_image: vk::Image,
+    render_finished_sem: sys::Semaphore,
+    image_available_sem: sys::Semaphore,
+    swapchain: sys::Swapchain,
+    compute_timeline_sem: sys::Semaphore,
+    owner_timeline_sem: sys::Semaphore,
+    copy_cb: sys::CommandBuffer,
+    scratch_image: sys::Image,
+    swapchain_image: sys::Image,
     width: u32,
     height: u32,
 }
 
-const COLOR_SUBRESOURCE_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
-    aspect_mask: vk::ImageAspectFlags::COLOR,
-    base_mip_level: 0,
-    level_count: 1,
-    base_array_layer: 0,
-    layer_count: 1,
+const COLOR_SUBRESOURCE_RANGE: sys::VkImageSubresourceRange = sys::VkImageSubresourceRange {
+    aspectMask: sys::ImageAspect::COLOR.bits(),
+    baseMipLevel: 0,
+    levelCount: 1,
+    baseArrayLayer: 0,
+    layerCount: 1,
 };
 
-const COLOR_SUBRESOURCE_LAYERS: vk::ImageSubresourceLayers = vk::ImageSubresourceLayers {
-    aspect_mask: vk::ImageAspectFlags::COLOR,
-    mip_level: 0,
-    base_array_layer: 0,
-    layer_count: 1,
+const COLOR_SUBRESOURCE_LAYERS: sys::VkImageSubresourceLayers = sys::VkImageSubresourceLayers {
+    aspectMask: sys::ImageAspect::COLOR.bits(),
+    mipLevel: 0,
+    baseArrayLayer: 0,
+    layerCount: 1,
 };
 
 /// Layout transition of the single colour subresource of `image`.
 fn color_layout_barrier(
-    image: vk::Image,
-    src: (vk::PipelineStageFlags2, vk::AccessFlags2),
-    dst: (vk::PipelineStageFlags2, vk::AccessFlags2),
-    layouts: (vk::ImageLayout, vk::ImageLayout),
-) -> vk::ImageMemoryBarrier2<'static> {
-    vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(src.0)
-        .src_access_mask(src.1)
-        .dst_stage_mask(dst.0)
-        .dst_access_mask(dst.1)
-        .old_layout(layouts.0)
-        .new_layout(layouts.1)
-        .image(image)
-        .subresource_range(COLOR_SUBRESOURCE_RANGE)
+    image: sys::Image,
+    src: (sys::PipelineStageFlags2, sys::AccessFlags2),
+    dst: (sys::PipelineStageFlags2, sys::AccessFlags2),
+    layouts: (sys::VkImageLayout, sys::VkImageLayout),
+) -> sys::VkImageMemoryBarrier2 {
+    sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+        srcStageMask: src.0.bits(),
+        srcAccessMask: src.1.bits(),
+        dstStageMask: dst.0.bits(),
+        dstAccessMask: dst.1.bits(),
+        oldLayout: layouts.0,
+        newLayout: layouts.1,
+        image: image.raw(),
+        subresourceRange: COLOR_SUBRESOURCE_RANGE
+    })
 }
 
 impl VulkanPresentGpuWork {
@@ -251,28 +252,31 @@ impl VulkanPresentGpuWork {
             color_layout_barrier(
                 self.scratch_image,
                 (
-                    vk::PipelineStageFlags2::COMPUTE_SHADER,
-                    vk::AccessFlags2::SHADER_WRITE,
+                    sys::PipelineStageFlags2::COMPUTE_SHADER,
+                    sys::AccessFlags2::SHADER_WRITE,
                 ),
                 (
-                    vk::PipelineStageFlags2::TRANSFER,
-                    vk::AccessFlags2::TRANSFER_READ,
+                    sys::PipelineStageFlags2::TRANSFER,
+                    sys::AccessFlags2::TRANSFER_READ,
                 ),
                 (
-                    vk::ImageLayout::GENERAL,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                    sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 ),
             ),
             color_layout_barrier(
                 self.swapchain_image,
-                (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE),
                 (
-                    vk::PipelineStageFlags2::TRANSFER,
-                    vk::AccessFlags2::TRANSFER_WRITE,
+                    sys::PipelineStageFlags2::TOP_OF_PIPE,
+                    sys::AccessFlags2::NONE,
                 ),
                 (
-                    vk::ImageLayout::UNDEFINED,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    sys::PipelineStageFlags2::TRANSFER,
+                    sys::AccessFlags2::TRANSFER_WRITE,
+                ),
+                (
+                    sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
+                    sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 ),
             ),
         ];
@@ -280,66 +284,74 @@ impl VulkanPresentGpuWork {
             color_layout_barrier(
                 self.scratch_image,
                 (
-                    vk::PipelineStageFlags2::TRANSFER,
-                    vk::AccessFlags2::TRANSFER_READ,
+                    sys::PipelineStageFlags2::TRANSFER,
+                    sys::AccessFlags2::TRANSFER_READ,
                 ),
                 (
-                    vk::PipelineStageFlags2::COMPUTE_SHADER,
-                    vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
+                    sys::PipelineStageFlags2::COMPUTE_SHADER,
+                    sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE,
                 ),
                 (
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    vk::ImageLayout::GENERAL,
+                    sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
                 ),
             ),
             color_layout_barrier(
                 self.swapchain_image,
                 (
-                    vk::PipelineStageFlags2::TRANSFER,
-                    vk::AccessFlags2::TRANSFER_WRITE,
+                    sys::PipelineStageFlags2::TRANSFER,
+                    sys::AccessFlags2::TRANSFER_WRITE,
                 ),
                 (
-                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                    vk::AccessFlags2::NONE,
+                    sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                    sys::AccessFlags2::NONE,
                 ),
                 (
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 ),
             ),
         ];
-        let region = vk::ImageCopy::default()
-            .src_subresource(COLOR_SUBRESOURCE_LAYERS)
-            .src_offset(vk::Offset3D::default())
-            .dst_subresource(COLOR_SUBRESOURCE_LAYERS)
-            .dst_offset(vk::Offset3D::default())
-            .extent(vk::Extent3D {
+        let region = sys::vk_plain!(sys::VkImageCopy {
+            srcSubresource: COLOR_SUBRESOURCE_LAYERS,
+            srcOffset: sys::VkOffset3D { x: 0, y: 0, z: 0 },
+            dstSubresource: COLOR_SUBRESOURCE_LAYERS,
+            dstOffset: sys::VkOffset3D { x: 0, y: 0, z: 0 },
+            extent: sys::vk_plain!(sys::VkExtent3D {
                 width: self.width,
                 height: self.height,
-                depth: 1,
-            });
+                depth: 1
+            })
+        });
 
         unsafe {
             device
-                .reset_command_buffer(self.copy_cb, vk::CommandBufferResetFlags::empty())
+                .reset_command_buffer(self.copy_cb, sys::CommandBufferReset::empty())
                 .context("Failed to reset copy command buffer")?;
-            let begin_info = vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+                flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+            });
             device
                 .begin_command_buffer(self.copy_cb, &begin_info)
                 .context("Failed to begin copy command buffer")?;
 
-            let dep_pre = vk::DependencyInfo::default().image_memory_barriers(&pre_barriers);
+            let dep_pre = sys::vk_struct!(sys::VkDependencyInfo {
+                imageMemoryBarrierCount: sys::slice_len(&pre_barriers),
+                pImageMemoryBarriers: sys::slice_ptr(&pre_barriers)
+            });
             device.cmd_pipeline_barrier2(self.copy_cb, &dep_pre);
             device.cmd_copy_image(
                 self.copy_cb,
                 self.scratch_image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 self.swapchain_image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 std::slice::from_ref(&region),
             );
-            let dep_post = vk::DependencyInfo::default().image_memory_barriers(&post_barriers);
+            let dep_post = sys::vk_struct!(sys::VkDependencyInfo {
+                imageMemoryBarrierCount: sys::slice_len(&post_barriers),
+                pImageMemoryBarriers: sys::slice_ptr(&post_barriers)
+            });
             device.cmd_pipeline_barrier2(self.copy_cb, &dep_post);
 
             device
@@ -358,14 +370,16 @@ impl VulkanPresentGpuWork {
             let _queue_guard = queue_lock.lock_unpoisoned();
             super::context::reserve_device_owner_timeline_locked(&self.logical_device)
         };
-        let sig_render_finished = vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.render_finished_sem)
-            .value(0)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
-        let sig_timeline = vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.owner_timeline_sem)
-            .value(copy_signal_timeline)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
+        let sig_render_finished = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+            semaphore: self.render_finished_sem.raw(),
+            value: 0,
+            stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
+        });
+        let sig_timeline = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+            semaphore: self.owner_timeline_sem.raw(),
+            value: copy_signal_timeline,
+            stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
+        });
         let signals = vec![sig_render_finished, sig_timeline];
         super::pending_submit::enqueue_vulkan_present_copy(
             &self.logical_device,
@@ -387,26 +401,28 @@ impl VulkanPresentGpuWork {
     }
 
     /// Presents the swapchain image; returns the raw `vkQueuePresentKHR` result.
-    fn queue_present(&self) -> std::result::Result<bool, vk::Result> {
-        let swapchain_loader =
-            khr::swapchain::Device::new(&self.instance, &self.logical_device.device);
+    fn queue_present(&self) -> std::result::Result<bool, sys::Error> {
+        let swapchain_loader = self.logical_device.device.clone();
         let swapchains = [self.swapchain];
         let image_indices = [self.image_index];
         let wait_semaphores = [self.render_finished_sem];
-        let present_info = vk::PresentInfoKHR::default()
-            .wait_semaphores(&wait_semaphores)
-            .swapchains(&swapchains)
-            .image_indices(&image_indices);
+        let present_info = sys::vk_struct!(sys::VkPresentInfoKHR {
+            waitSemaphoreCount: sys::slice_len(&wait_semaphores),
+            pWaitSemaphores: sys::slice_ptr(&wait_semaphores).cast(),
+            swapchainCount: sys::slice_len(&swapchains),
+            pSwapchains: sys::slice_ptr(&swapchains).cast(),
+            pImageIndices: sys::slice_ptr(&image_indices)
+        });
 
         let _queue_guard = self.logical_device.queue_lock.lock_unpoisoned();
         let _pz = crate::tracy_zone!("vk.present.queue_present");
         unsafe { swapchain_loader.queue_present(self.logical_device.queue, &present_info) }
     }
 
-    fn log_present_failure(&self, result: vk::Result) {
+    fn log_present_failure(&self, result: sys::Error) {
         let expected_during_resize = matches!(
             result,
-            vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR
+            sys::Error::ERROR_OUT_OF_DATE_KHR | sys::Error::SUBOPTIMAL_KHR
         );
         if expected_during_resize {
             tracing::debug!(
@@ -440,7 +456,7 @@ impl crate::backend::PresentGpuWork for VulkanPresentGpuWork {
         };
 
         let result = self.queue_present();
-        let present_ok = matches!(result, Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR));
+        let present_ok = matches!(result, Ok(_) | Err(sys::Error::ERROR_OUT_OF_DATE_KHR));
         if let Err(e) = result {
             self.log_present_failure(e);
         }
