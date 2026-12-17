@@ -76,7 +76,12 @@ macro_rules! define_dispatchable_handle {
         #[repr(transparent)]
         pub struct $name(*mut c_void);
 
+        // SAFETY: the pointer is an opaque loader token. It is never dereferenced by Rust (field is
+        // private; `raw()` returns it by value) and owns no Rust-side memory. Vulkan external
+        // synchronisation (`VkQueue`, `VkCommandBuffer`) is enforced by callers via `queue_lock`
+        // and per-thread pools, not by this type.
         unsafe impl Send for $name {}
+        // SAFETY: shared references expose only the by-value `raw()`/`is_null()`; no interior state.
         unsafe impl Sync for $name {}
 
         impl $name {

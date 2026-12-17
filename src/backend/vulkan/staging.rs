@@ -234,9 +234,6 @@ impl TextureStagingEntry {
     }
 }
 
-unsafe impl Send for TextureStagingEntry {}
-unsafe impl Sync for TextureStagingEntry {}
-
 /// Timeline-gated free-list pool for texture-upload staging buffers.
 ///
 /// Eliminates per-frame `vkAllocateMemory` / `vkFreeMemory` calls by recycling

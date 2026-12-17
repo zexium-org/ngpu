@@ -35,11 +35,6 @@ mod sparse;
 mod staging;
 mod submit_session;
 mod surface;
-#[expect(
-    dead_code,
-    unused_imports,
-    reason = "callers migrate from ash in P2/P3"
-)]
 mod sys;
 mod texture;
 mod types;
@@ -1797,17 +1792,17 @@ mod validation_fatal_tests {
             "subprocess should have enabled the debug messenger"
         );
         let handle = device::create(&mut backend.state, 0).expect("create logical device");
-        let ash_dev = backend.state.devices.get(&handle).unwrap().device.clone();
+        let sys_device = backend.state.devices.get(&handle).unwrap().device.clone();
         let info = sys::vk_struct!(sys::VkBufferCreateInfo {
             size: 0,
             usage: sys::BufferUsage::STORAGE_BUFFER.bits(),
             sharingMode: sys::VkSharingMode::SHARING_MODE_EXCLUSIVE
         });
-        let created = unsafe { ash_dev.create_buffer(&info) };
+        let created = unsafe { sys_device.create_buffer(&info) };
         eprintln!("vkCreateBuffer(size=0) => {created:?}");
         if let Ok(buf) = created {
             unsafe {
-                ash_dev.destroy_buffer(buf);
+                sys_device.destroy_buffer(buf);
             }
         }
         device::destroy(&mut backend.state, handle);

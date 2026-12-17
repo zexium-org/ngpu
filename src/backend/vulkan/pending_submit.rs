@@ -251,6 +251,11 @@ pub(super) struct VulkanGpuProfileWork {
     pub prof: super::compute::VulkanGpuProfilePool,
 }
 
+// SAFETY: the only non-`Send` data are the `pNext` pointers in `signal_semaphore_infos`.
+// Each is null: built by `vk_struct!` (`new_pnext()`) without `chain!`, never reassigned. Null pointers reference no memory, so moving the value
+// across threads cannot create aliasing or dangling access. Remaining fields are `Send`:
+// handle newtypes (`sys::Queue` is `Send`/`Sync`, queue use serialised by `queue_lock`),
+// `Arc<_>` and plain integers.
 #[expect(clippy::non_send_fields_in_send_ty, reason = "pNext pointers are null")]
 unsafe impl Send for VulkanQueueSubmitPending {}
 
@@ -399,6 +404,11 @@ struct VulkanPresentCopyPendingSubmit {
     signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
 }
 
+// SAFETY: the only non-`Send` data are the `pNext` pointers in `signal_semaphore_infos`.
+// Each is null: built by `vk_struct!` (`new_pnext()`) without `chain!`, never reassigned. Null pointers reference no memory, so moving the value
+// across threads cannot create aliasing or dangling access. Remaining fields are `Send`:
+// handle newtypes (`sys::Queue` is `Send`/`Sync`, queue use serialised by `queue_lock`),
+// `Arc<_>` and plain integers.
 #[expect(clippy::non_send_fields_in_send_ty, reason = "pNext pointers are null")]
 unsafe impl Send for VulkanPresentCopyPendingSubmit {}
 
