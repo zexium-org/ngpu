@@ -88,7 +88,6 @@ impl RayTracingPipeline {
         extent: [u32; 3],
     ) {
         let [width, height, depth] = extent;
-        // SAFETY: I1-I3.
         unsafe {
             (self.fns.cmd_trace_rays)(
                 command_buffer.raw(),
