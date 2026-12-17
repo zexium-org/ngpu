@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RenderPipelineDesc::target_format` and `RenderPipelineDesc::blend` are removed.
   `copy_render_target_to_texture` copies color attachment 0.
 - Mesh pipelines keep a single color target.
+- The Vulkan backend uses `vulkane::raw` (pinned `=0.50`) through an internal facade instead of
+  `ash`. The `vulkan` feature no longer depends on `ash`. Public API is unchanged.
 
 ### Removed
 

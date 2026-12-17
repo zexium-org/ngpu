@@ -2,7 +2,7 @@
 //! exchanged (`vulkane` aliases all 32-bit flags to `u32`).
 //!
 //! Constant names follow `ash`. Values are the `vk.xml` values of the pinned vulkane
-//! release (0.49.1); the specification name is given in each constant's doc comment.
+//! release (0.50); the specification name is given in each constant's doc comment.
 
 use core::fmt;
 use core::ops::{BitAnd, BitOr, BitOrAssign};
