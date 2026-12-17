@@ -470,15 +470,17 @@ impl ResourceRegistry {
 
     /// Remove a buffer's handle mapping and return its slot key without recycling.
     pub fn extract_buffer_slots(&self, handle: BufferHandle) -> Vec<SlotKey> {
-        let mut slots = Vec::new();
-        if let Some((index, is_storage)) = self.shard(handle).buffers.remove(&handle) {
-            slots.push(if is_storage {
-                SlotKey::StorageBuffer(index)
-            } else {
-                SlotKey::UniformBuffer(index)
-            });
-        }
-        slots
+        let removed = self.shard(handle).buffers.remove(&handle);
+        removed
+            .map(|(index, is_storage)| {
+                if is_storage {
+                    SlotKey::StorageBuffer(index)
+                } else {
+                    SlotKey::UniformBuffer(index)
+                }
+            })
+            .into_iter()
+            .collect()
     }
 
     /// Remove a texture's handle mapping and return all its slot keys without recycling.
@@ -510,7 +512,8 @@ impl ResourceRegistry {
 
     #[cfg(test)]
     pub fn unregister_sampler(&self, handle: SamplerHandle) {
-        if let Some(index) = self.shard(handle).samplers.remove(&handle) {
+        let removed = self.shard(handle).samplers.remove(&handle);
+        if let Some(index) = removed {
             self.sampler.free(index);
         }
     }
@@ -804,15 +807,15 @@ mod registry_tests {
                 }
             };
 
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(reg.storage_buffer.free_count(), 0);
 
         retired.insert(CTX_A, 3);
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(reg.storage_buffer.free_count(), 0);
 
         retired.insert(CTX_B, 7);
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(reg.storage_buffer.free_count(), 1);
     }
 }
