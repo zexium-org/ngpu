@@ -18,6 +18,7 @@ exclude = [".github/", "AGENTS.md", "crates/"]
 
 [dependencies]
 ash = { version = "0.38", optional = true }
+vulkane = { version = "=0.50", default-features = false, optional = true }
 libloading = "0.9"
 anyhow = "1.0"
 thiserror = "2.0.18"
@@ -75,7 +76,7 @@ winit = "0.30"
 default = ["vulkan", "metal", "dx12", "instrumentation", "graphics"]
 graphics = ["dep:raw-window-handle"]
 gpu = []
-vulkan = ["dep:ash", "graphics", "gpu"]
+vulkan = ["dep:ash", "dep:vulkane", "graphics", "gpu"]
 dx12 = ["dep:windows", "graphics", "gpu"]
 metal = [
     "dep:metal",

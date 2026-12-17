@@ -35,6 +35,13 @@ mod sparse;
 mod staging;
 mod submit_session;
 mod surface;
+#[allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    reason = "callers migrate from ash in P2/P3"
+)]
+mod sys;
 mod texture;
 mod types;
 mod utils;

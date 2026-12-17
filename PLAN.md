@@ -106,7 +106,7 @@
 
 ### P4: 依存関係の切替え
 
-- `Cargo.toml`: `ash` を削除。`vulkane = { version = "=0.49.1", default-features = false }` を追加。追加 feature なし。
+- `Cargo.toml`: `ash` を削除。`vulkane = { version = "=0.49", default-features = false }` を追加。追加 feature なし。
 - `vulkan = ["dep:vulkane", "graphics", "gpu"]`。
 - `Cargo.lock` を更新。
 - `CHANGELOG.md`、`slang/README.md`、`shaders/README.md` の ash 言及を修正。
