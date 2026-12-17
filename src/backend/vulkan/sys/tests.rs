@@ -46,7 +46,6 @@ fn chain_links_structures_in_order() {
     let p13 = (&raw mut f13).cast::<c_void>();
     let chained = chain!(vk_struct!(VkPhysicalDeviceFeatures2 {}); &mut f12, &mut f13);
     assert_eq!(chained.pNext, p12);
-    drop(chained);
     assert_eq!(f12.pNext, p13);
 }
 
@@ -60,7 +59,7 @@ fn device_info_roundtrip() {
         apiVersion: (1 << 22) | (3 << 12),
     });
     let info = vk_struct!(VkInstanceCreateInfo {
-        pApplicationInfo: &app,
+        pApplicationInfo: &raw const app,
     });
     let Ok(instance) = (unsafe { library.create_instance(&info) }) else {
         return;
@@ -75,11 +74,11 @@ fn device_info_roundtrip() {
             let queue = vk_struct!(VkDeviceQueueCreateInfo {
                 queueFamilyIndex: 0,
                 queueCount: 1,
-                pQueuePriorities: &priority,
+                pQueuePriorities: &raw const priority,
             });
             let create = vk_struct!(VkDeviceCreateInfo {
                 queueCreateInfoCount: 1,
-                pQueueCreateInfos: &queue,
+                pQueueCreateInfos: &raw const queue,
             });
             match instance.create_device(physical, &create) {
                 Ok(device) => device.destroy_device(),

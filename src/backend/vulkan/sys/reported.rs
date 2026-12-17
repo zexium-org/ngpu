@@ -45,7 +45,7 @@ impl<E: VkEnum> Reported<E> {
         }
     }
 
-    pub fn known(self) -> Option<E> {
+    pub const fn known(self) -> Option<E> {
         match self {
             Self::Known(known) => Some(known),
             Self::Unknown(_) => None,

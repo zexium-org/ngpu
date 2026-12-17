@@ -3,11 +3,11 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{VkDeviceDispatchTable, VkMemoryMapInfo, VkMemoryUnmapInfo};
 
 use crate::backend::vulkan::sys::command::required;
 use crate::backend::vulkan::sys::device::Device;
-use crate::backend::vulkan::sys::error::{RawResult, InitError, Result, check};
+use crate::backend::vulkan::sys::error::{InitError, RawResult, Result, check};
 
 /// Memory mapping with `vkMapMemory2` / `vkUnmapMemory2` (Vulkan 1.4 core names; the `KHR` aliases are not used).
 #[derive(Clone, Copy)]
@@ -47,7 +47,7 @@ impl MapMemory2 {
     /// The pointer is valid until the memory is unmapped or freed.
     pub unsafe fn map_memory2(&self, info: &VkMemoryMapInfo) -> Result<*mut c_void> {
         let mut data: *mut c_void = ptr::null_mut();
-        check(unsafe { (self.fns.map)(self.device.handle().raw(), info, &mut data) })?;
+        check(unsafe { (self.fns.map)(self.device.handle().raw(), info, &raw mut data) })?;
         Ok(data)
     }
 

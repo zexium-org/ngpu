@@ -3,12 +3,17 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{
+    VkAccelerationStructureBuildGeometryInfoKHR, VkAccelerationStructureBuildRangeInfoKHR,
+    VkAccelerationStructureBuildSizesInfoKHR, VkAccelerationStructureBuildTypeKHR,
+    VkAccelerationStructureCreateInfoKHR, VkAccelerationStructureDeviceAddressInfoKHR,
+    VkAllocationCallbacks, VkDeviceDispatchTable,
+};
 
 use crate::backend::vulkan::sys::command::{count, required};
 use crate::backend::vulkan::sys::device::Device;
-use crate::backend::vulkan::sys::error::{RawResult, Error, InitError, Result, check};
-use crate::backend::vulkan::sys::handle::*;
+use crate::backend::vulkan::sys::error::{Error, InitError, RawResult, Result, check};
+use crate::backend::vulkan::sys::handle::{AccelerationStructureHandle, CommandBuffer};
 
 /// `VK_KHR_acceleration_structure` commands.
 #[derive(Clone, Copy)]
@@ -87,7 +92,7 @@ impl AccelerationStructure {
     ) -> Result<AccelerationStructureHandle> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.fns.create)(self.device.handle().raw(), info, ptr::null(), &mut raw)
+            (self.fns.create)(self.device.handle().raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(AccelerationStructureHandle::from_raw(raw))
     }
@@ -112,15 +117,18 @@ impl AccelerationStructure {
         if short {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let pointers: Vec<*const VkAccelerationStructureBuildRangeInfoKHR> =
-            ranges[..len].iter().map(|range| range.as_ptr()).collect();
+        let pointers: Vec<*const VkAccelerationStructureBuildRangeInfoKHR> = ranges
+            .iter()
+            .take(len)
+            .map(|range| range.as_ptr())
+            .collect();
         unsafe {
             (self.fns.cmd_build)(
                 command_buffer.raw(),
                 count(len)?,
                 infos.as_ptr(),
                 pointers.as_ptr(),
-            )
+            );
         };
         Ok(())
     }
@@ -151,7 +159,7 @@ impl AccelerationStructure {
                 build_info,
                 max_primitive_counts.as_ptr(),
                 size_info,
-            )
+            );
         };
         Ok(())
     }

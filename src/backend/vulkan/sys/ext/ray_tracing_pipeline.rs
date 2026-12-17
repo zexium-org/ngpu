@@ -3,12 +3,17 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{
+    VkAllocationCallbacks, VkDeviceDispatchTable, VkRayTracingPipelineCreateInfoKHR,
+    VkStridedDeviceAddressRegionKHR,
+};
 
 use crate::backend::vulkan::sys::command::{count, required};
 use crate::backend::vulkan::sys::device::Device;
-use crate::backend::vulkan::sys::error::{RawResult, Error, InitError, Result, check};
-use crate::backend::vulkan::sys::handle::*;
+use crate::backend::vulkan::sys::error::{Error, InitError, RawResult, Result, check};
+use crate::backend::vulkan::sys::handle::{
+    CommandBuffer, DeferredOperation, Pipeline, PipelineCache,
+};
 
 /// `VK_KHR_ray_tracing_pipeline` commands.
 #[derive(Clone, Copy)]
@@ -52,6 +57,14 @@ impl Fns {
     }
 }
 
+/// Shader binding table regions of one trace call.
+pub struct ShaderBindingTables<'a> {
+    pub raygen: &'a VkStridedDeviceAddressRegionKHR,
+    pub miss: &'a VkStridedDeviceAddressRegionKHR,
+    pub hit: &'a VkStridedDeviceAddressRegionKHR,
+    pub callable: &'a VkStridedDeviceAddressRegionKHR,
+}
+
 pub struct RayTracingPipeline {
     device: Device,
     fns: Fns,
@@ -67,29 +80,27 @@ impl RayTracingPipeline {
         })
     }
 
+    /// Dispatches `extent` (width, height, depth) rays.
     pub unsafe fn cmd_trace_rays(
         &self,
         command_buffer: CommandBuffer,
-        raygen: &VkStridedDeviceAddressRegionKHR,
-        miss: &VkStridedDeviceAddressRegionKHR,
-        hit: &VkStridedDeviceAddressRegionKHR,
-        callable: &VkStridedDeviceAddressRegionKHR,
-        width: u32,
-        height: u32,
-        depth: u32,
+        tables: &ShaderBindingTables<'_>,
+        extent: [u32; 3],
     ) {
+        let [width, height, depth] = extent;
+        // SAFETY: I1-I3.
         unsafe {
             (self.fns.cmd_trace_rays)(
                 command_buffer.raw(),
-                raygen,
-                miss,
-                hit,
-                callable,
+                tables.raygen,
+                tables.miss,
+                tables.hit,
+                tables.callable,
                 width,
                 height,
                 depth,
-            )
-        };
+            );
+        }
     }
 
     /// On failure the handles created so far are returned with the error.

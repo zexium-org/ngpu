@@ -24,11 +24,13 @@ mod reported;
 mod tests;
 
 pub use device::Device;
+pub use error::{Error, InitError, Result};
 pub use flags::*;
 pub use handle::*;
 pub use instance::Instance;
 pub use library::Library;
 pub use pnext::Chained;
 pub(super) use pnext::{chain, vk_plain, vk_struct};
+pub use reported::{Reported, SurfaceFormat, VkEnum};
 pub use vulkane::raw::PNextChainable;
 pub use vulkane::raw::bindings::*;

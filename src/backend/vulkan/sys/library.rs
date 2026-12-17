@@ -59,7 +59,7 @@ impl Library {
         info: &VkInstanceCreateInfo,
     ) -> Result<Instance, InitError> {
         let mut raw: *mut c_void = ptr::null_mut();
-        check(unsafe { (self.entry().create_instance)(info, ptr::null(), &mut raw) })?;
+        check(unsafe { (self.entry().create_instance)(info, ptr::null(), &raw mut raw) })?;
         let api_version = if info.pApplicationInfo.is_null() {
             API_VERSION_1_0
         } else {
@@ -102,7 +102,7 @@ impl Library {
             return Ok(None);
         };
         let mut version = 0u32;
-        check(unsafe { call(&mut version) })?;
+        check(unsafe { call(&raw mut version) })?;
         Ok(Some(version))
     }
 }

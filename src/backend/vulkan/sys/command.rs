@@ -9,7 +9,7 @@ use super::error::{Error, InitError, RawResult, Result, check};
 /// The facade signatures are generated from the same `vk.xml` entry as the `vulkane`
 /// ones. They differ only in scalar aliases (`u32` / `u64` for flag and handle types)
 /// and in `RawResult` replacing the `VkResult` enum, which has the same ABI.
-fn cast_fn<P: Copy, Q: Copy>(pointer: P) -> Q {
+const fn cast_fn<P: Copy, Q: Copy>(pointer: P) -> Q {
     const { assert!(size_of::<P>() == size_of::<Q>()) };
     unsafe { transmute_copy::<P, Q>(&pointer) }
 }
@@ -71,10 +71,10 @@ pub(super) unsafe fn fill_vec<T>(
 ) -> Result<Vec<T>> {
     loop {
         let mut total = 0u32;
-        check(call(&mut total, core::ptr::null_mut()))?;
+        check(call(&raw mut total, core::ptr::null_mut()))?;
         let mut items = Vec::<T>::with_capacity(total as usize);
         let mut written = total;
-        let result = call(&mut written, items.as_mut_ptr());
+        let result = call(&raw mut written, items.as_mut_ptr());
         if result == RawResult::INCOMPLETE {
             continue;
         }

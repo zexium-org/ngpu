@@ -13,7 +13,7 @@ use vulkane::raw::bindings::VkBaseOutStructure;
 
 /// Structure with `sType` set by `PNextChainable::new_pnext`; unlisted fields are zero.
 macro_rules! vk_struct {
-    ($ty:path { $($field:ident : $value:expr),* $(,)? }) => {
+    ($ty:ident { $($field:ident : $value:expr),* $(,)? }) => {
         $ty {
             $($field: $value,)*
             ..<$ty as $crate::backend::vulkan::sys::PNextChainable>::new_pnext()
@@ -23,7 +23,7 @@ macro_rules! vk_struct {
 
 /// Structure without `sType`; unlisted fields are zero.
 macro_rules! vk_plain {
-    ($ty:path { $($field:ident : $value:expr),* $(,)? }) => {
+    ($ty:ident { $($field:ident : $value:expr),* $(,)? }) => {
         $ty {
             $($field: $value,)*
             ..<$ty as ::core::default::Default>::default()
@@ -55,7 +55,7 @@ pub struct Chained<'a, H: PNextChainable> {
 }
 
 impl<H: PNextChainable> Chained<'_, H> {
-    pub fn new(head: H) -> Self {
+    pub const fn new(head: H) -> Self {
         Self {
             head,
             last: ptr::null_mut(),

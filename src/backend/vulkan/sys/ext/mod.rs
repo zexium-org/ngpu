@@ -14,4 +14,4 @@ pub use external_memory_fd::ExternalMemoryFd;
 pub use external_semaphore_fd::ExternalSemaphoreFd;
 pub use map_memory2::MapMemory2;
 pub use mesh_shader::MeshShader;
-pub use ray_tracing_pipeline::RayTracingPipeline;
+pub use ray_tracing_pipeline::{RayTracingPipeline, ShaderBindingTables};

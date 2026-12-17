@@ -2,11 +2,11 @@
 
 use core::ffi::c_void;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{VkDeviceDispatchTable, VkMemoryFdPropertiesKHR};
 
 use crate::backend::vulkan::sys::command::required;
 use crate::backend::vulkan::sys::device::Device;
-use crate::backend::vulkan::sys::error::{RawResult, InitError, Result, check};
+use crate::backend::vulkan::sys::error::{InitError, RawResult, Result, check};
 use crate::backend::vulkan::sys::flags::ExternalMemoryHandleType;
 
 /// `VK_KHR_external_memory_fd` commands.

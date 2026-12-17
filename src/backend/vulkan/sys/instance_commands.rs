@@ -16,13 +16,18 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{
+    VkDeviceCreateInfo, VkExtensionProperties, VkFormat, VkImageFormatProperties, VkImageTiling,
+    VkImageType, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPresentModeKHR, VkQueueFamilyProperties, VkSurfaceCapabilitiesKHR,
+};
 
 use super::command::fill_vec;
 use super::device::Device;
 use super::error::{Error, InitError, RawResult, Result, check};
 use super::flags::{ImageCreate, ImageUsage};
-use super::handle::*;
+use super::handle::{DeviceHandle, PhysicalDevice, Surface};
 use super::instance::Instance;
 use super::reported::{RawSurfaceFormat, Reported, SurfaceFormat};
 
@@ -50,7 +55,7 @@ impl Instance {
     ) -> Result<Device, InitError> {
         let mut raw: *mut c_void = ptr::null_mut();
         check(unsafe {
-            (self.f().create_device)(physical_device.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_device)(physical_device.raw(), info, ptr::null(), &raw mut raw)
         })?;
         let device_api = unsafe { self.get_physical_device_properties(physical_device) }.apiVersion;
         let api_version = self.api_version().min(device_api);
@@ -69,7 +74,7 @@ impl Instance {
         physical_device: PhysicalDevice,
     ) -> VkPhysicalDeviceFeatures {
         let mut out = VkPhysicalDeviceFeatures::default();
-        unsafe { (self.f().get_physical_device_features)(physical_device.raw(), &mut out) };
+        unsafe { (self.f().get_physical_device_features)(physical_device.raw(), &raw mut out) };
         out
     }
 
@@ -87,7 +92,7 @@ impl Instance {
         physical_device: PhysicalDevice,
     ) -> VkPhysicalDeviceProperties {
         let mut out = VkPhysicalDeviceProperties::default();
-        unsafe { (self.f().get_physical_device_properties)(physical_device.raw(), &mut out) };
+        unsafe { (self.f().get_physical_device_properties)(physical_device.raw(), &raw mut out) };
         out
     }
 
@@ -105,7 +110,7 @@ impl Instance {
     ) -> VkPhysicalDeviceMemoryProperties {
         let mut out = VkPhysicalDeviceMemoryProperties::default();
         unsafe {
-            (self.f().get_physical_device_memory_properties)(physical_device.raw(), &mut out)
+            (self.f().get_physical_device_memory_properties)(physical_device.raw(), &raw mut out);
         };
         out
     }
@@ -142,7 +147,7 @@ impl Instance {
                 tiling,
                 usage.bits(),
                 flags.bits(),
-                &mut out,
+                &raw mut out,
             )
         })?;
         Ok(out)
@@ -175,7 +180,7 @@ impl Instance {
             .get_physical_device_surface_capabilities
             .ok_or(Error::ERROR_EXTENSION_NOT_PRESENT)?;
         let mut out = VkSurfaceCapabilitiesKHR::default();
-        check(unsafe { f(physical_device.raw(), surface.raw(), &mut out) })?;
+        check(unsafe { f(physical_device.raw(), surface.raw(), &raw mut out) })?;
         Ok(out)
     }
 
@@ -216,14 +221,14 @@ impl Instance {
     #[cfg(target_os = "windows")]
     pub unsafe fn create_win32_surface(
         &self,
-        info: &VkWin32SurfaceCreateInfoKHR,
+        info: &vulkane::raw::bindings::VkWin32SurfaceCreateInfoKHR,
     ) -> Result<Surface> {
         let f = self
             .f()
             .create_win32_surface
             .ok_or(Error::ERROR_EXTENSION_NOT_PRESENT)?;
         let mut raw = 0u64;
-        check(unsafe { f(self.handle.raw(), info, ptr::null(), &mut raw) })?;
+        check(unsafe { f(self.handle.raw(), info, ptr::null(), &raw mut raw) })?;
         Ok(Surface::from_raw(raw))
     }
 
@@ -231,14 +236,14 @@ impl Instance {
     #[cfg(target_os = "linux")]
     pub unsafe fn create_wayland_surface(
         &self,
-        info: &VkWaylandSurfaceCreateInfoKHR,
+        info: &vulkane::raw::bindings::VkWaylandSurfaceCreateInfoKHR,
     ) -> Result<Surface> {
         let f = self
             .f()
             .create_wayland_surface
             .ok_or(Error::ERROR_EXTENSION_NOT_PRESENT)?;
         let mut raw = 0u64;
-        check(unsafe { f(self.handle.raw(), info, ptr::null(), &mut raw) })?;
+        check(unsafe { f(self.handle.raw(), info, ptr::null(), &raw mut raw) })?;
         Ok(Surface::from_raw(raw))
     }
 
@@ -246,14 +251,14 @@ impl Instance {
     #[cfg(target_os = "android")]
     pub unsafe fn create_android_surface(
         &self,
-        info: &VkAndroidSurfaceCreateInfoKHR,
+        info: &vulkane::raw::bindings::VkAndroidSurfaceCreateInfoKHR,
     ) -> Result<Surface> {
         let f = self
             .f()
             .create_android_surface
             .ok_or(Error::ERROR_EXTENSION_NOT_PRESENT)?;
         let mut raw = 0u64;
-        check(unsafe { f(self.handle.raw(), info, ptr::null(), &mut raw) })?;
+        check(unsafe { f(self.handle.raw(), info, ptr::null(), &raw mut raw) })?;
         Ok(Surface::from_raw(raw))
     }
 }

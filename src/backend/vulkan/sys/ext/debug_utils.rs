@@ -3,12 +3,15 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{
+    VkAllocationCallbacks, VkDebugUtilsMessengerCreateInfoEXT, VkDebugUtilsObjectNameInfoEXT,
+    VkDeviceDispatchTable, VkInstanceDispatchTable,
+};
 
 use crate::backend::vulkan::sys::command::required;
 use crate::backend::vulkan::sys::device::Device;
-use crate::backend::vulkan::sys::error::{RawResult, Error, InitError, Result, check};
-use crate::backend::vulkan::sys::handle::*;
+use crate::backend::vulkan::sys::error::{Error, InitError, RawResult, Result, check};
+use crate::backend::vulkan::sys::handle::DebugUtilsMessenger;
 use crate::backend::vulkan::sys::instance::Instance;
 
 /// Instance-level commands.
@@ -83,14 +86,19 @@ impl DebugUtils {
     ) -> Result<DebugUtilsMessenger> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.instance_fns.create)(self.instance.handle().raw(), info, ptr::null(), &mut raw)
+            (self.instance_fns.create)(
+                self.instance.handle().raw(),
+                info,
+                ptr::null(),
+                &raw mut raw,
+            )
         })?;
         Ok(DebugUtilsMessenger::from_raw(raw))
     }
 
     pub unsafe fn destroy_debug_utils_messenger(&self, messenger: DebugUtilsMessenger) {
         unsafe {
-            (self.instance_fns.destroy)(self.instance.handle().raw(), messenger.raw(), ptr::null())
+            (self.instance_fns.destroy)(self.instance.handle().raw(), messenger.raw(), ptr::null());
         };
     }
 

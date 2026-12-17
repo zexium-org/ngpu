@@ -2,11 +2,11 @@
 
 use core::ffi::c_void;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{VkDeviceDispatchTable, VkImportSemaphoreFdInfoKHR};
 
 use crate::backend::vulkan::sys::command::required;
 use crate::backend::vulkan::sys::device::Device;
-use crate::backend::vulkan::sys::error::{RawResult, InitError, Result, check};
+use crate::backend::vulkan::sys::error::{InitError, RawResult, Result, check};
 
 /// `VK_KHR_external_semaphore_fd` commands.
 #[derive(Clone, Copy)]

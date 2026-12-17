@@ -2,7 +2,7 @@
 
 use core::ffi::c_void;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::VkDeviceDispatchTable;
 
 use crate::backend::vulkan::sys::command::required;
 use crate::backend::vulkan::sys::device::Device;

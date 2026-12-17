@@ -12,7 +12,8 @@ use super::library::Library;
 
 pub(super) struct DeviceShared {
     /// Keeps the loaded library alive for the device and every clone.
-    _library: Library,
+    #[expect(dead_code, reason = "owns the library for the device lifetime")]
+    library: Library,
     table: VkDeviceDispatchTable,
     fns: DeviceFns,
     api_version: u32,
@@ -54,7 +55,7 @@ impl Device {
         Ok(Self {
             handle,
             shared: Arc::new(DeviceShared {
-                _library: library,
+                library,
                 table,
                 fns,
                 api_version,
@@ -62,7 +63,7 @@ impl Device {
         })
     }
 
-    pub fn handle(&self) -> DeviceHandle {
+    pub const fn handle(&self) -> DeviceHandle {
         self.handle
     }
 

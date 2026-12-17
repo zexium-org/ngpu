@@ -35,7 +35,7 @@ mod sparse;
 mod staging;
 mod submit_session;
 mod surface;
-#[allow(
+#[expect(
     dead_code,
     unused_imports,
     unused_macros,

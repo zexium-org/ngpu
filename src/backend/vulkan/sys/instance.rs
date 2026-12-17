@@ -12,7 +12,7 @@ use super::library::Library;
 
 pub(super) struct InstanceShared {
     /// Keeps the loaded library alive for the instance and every clone.
-    _library: Library,
+    library: Library,
     table: VkInstanceDispatchTable,
     fns: InstanceFns,
     api_version: u32,
@@ -51,7 +51,7 @@ impl Instance {
         Ok(Self {
             handle,
             shared: Arc::new(InstanceShared {
-                _library: library,
+                library,
                 table,
                 fns,
                 api_version,
@@ -59,7 +59,7 @@ impl Instance {
         })
     }
 
-    pub fn handle(&self) -> InstanceHandle {
+    pub const fn handle(&self) -> InstanceHandle {
         self.handle
     }
 
@@ -77,6 +77,6 @@ impl Instance {
     }
 
     pub(super) fn library(&self) -> &Library {
-        &self.shared._library
+        &self.shared.library
     }
 }

@@ -93,7 +93,7 @@ macro_rules! define_dispatchable_handle {
             }
 
             #[inline]
-            pub fn is_null(self) -> bool {
+            pub const fn is_null(self) -> bool {
                 self.0.is_null()
             }
         }

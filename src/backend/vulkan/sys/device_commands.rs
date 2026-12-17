@@ -16,19 +16,37 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use vulkane::raw::bindings::*;
+use vulkane::raw::bindings::{
+    VkBindImageMemoryInfo, VkBindSparseInfo, VkBufferCopy, VkBufferCreateInfo,
+    VkBufferDeviceAddressInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo,
+    VkCommandBufferBeginInfo, VkCommandPoolCreateInfo, VkComputePipelineCreateInfo,
+    VkCopyDescriptorSet, VkDependencyInfo, VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo,
+    VkDescriptorSetLayoutCreateInfo, VkFenceCreateInfo, VkGraphicsPipelineCreateInfo, VkImageCopy,
+    VkImageCreateInfo, VkImageLayout, VkImageMemoryRequirementsInfo2, VkImageViewCreateInfo,
+    VkIndexType, VkMemoryAllocateInfo, VkMemoryRequirements, VkMemoryRequirements2,
+    VkPipelineBindPoint, VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkPresentInfoKHR,
+    VkQueryPoolCreateInfo, VkRect2D, VkRenderingInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo,
+    VkSemaphoreWaitInfo, VkShaderModuleCreateInfo, VkSubmitInfo, VkSubmitInfo2,
+    VkSwapchainCreateInfoKHR, VkViewport, VkWriteDescriptorSet,
+};
 
 use super::command::{count, fill_vec, slice_parts};
 use super::device::Device;
 use super::error::{Error, RawResult, Result, check};
 use super::flags::{CommandBufferReset, MemoryMap, PipelineStageFlags2, QueryResult, ShaderStage};
-use super::handle::*;
+use super::handle::{
+    Buffer, CommandBuffer, CommandPool, DescriptorPool, DescriptorSet, DescriptorSetLayout,
+    DeviceMemory, Fence, Image, ImageView, Pipeline, PipelineCache, PipelineLayout, QueryPool,
+    Queue, Sampler, Semaphore, ShaderModule, Swapchain,
+};
 
 impl Device {
     /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_buffer(&self, info: &VkBufferCreateInfo) -> Result<Buffer> {
         let mut raw = 0u64;
-        check(unsafe { (self.f().create_buffer)(self.handle.raw(), info, ptr::null(), &mut raw) })?;
+        check(unsafe {
+            (self.f().create_buffer)(self.handle.raw(), info, ptr::null(), &raw mut raw)
+        })?;
         Ok(Buffer::from_raw(raw))
     }
 
@@ -39,7 +57,7 @@ impl Device {
     ) -> Result<CommandPool> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_command_pool)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_command_pool)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(CommandPool::from_raw(raw))
     }
@@ -51,7 +69,7 @@ impl Device {
     ) -> Result<DescriptorPool> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_descriptor_pool)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_descriptor_pool)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(DescriptorPool::from_raw(raw))
     }
@@ -63,7 +81,12 @@ impl Device {
     ) -> Result<DescriptorSetLayout> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_descriptor_set_layout)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_descriptor_set_layout)(
+                self.handle.raw(),
+                info,
+                ptr::null(),
+                &raw mut raw,
+            )
         })?;
         Ok(DescriptorSetLayout::from_raw(raw))
     }
@@ -71,14 +94,18 @@ impl Device {
     /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_fence(&self, info: &VkFenceCreateInfo) -> Result<Fence> {
         let mut raw = 0u64;
-        check(unsafe { (self.f().create_fence)(self.handle.raw(), info, ptr::null(), &mut raw) })?;
+        check(unsafe {
+            (self.f().create_fence)(self.handle.raw(), info, ptr::null(), &raw mut raw)
+        })?;
         Ok(Fence::from_raw(raw))
     }
 
     /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_image(&self, info: &VkImageCreateInfo) -> Result<Image> {
         let mut raw = 0u64;
-        check(unsafe { (self.f().create_image)(self.handle.raw(), info, ptr::null(), &mut raw) })?;
+        check(unsafe {
+            (self.f().create_image)(self.handle.raw(), info, ptr::null(), &raw mut raw)
+        })?;
         Ok(Image::from_raw(raw))
     }
 
@@ -86,7 +113,7 @@ impl Device {
     pub unsafe fn create_image_view(&self, info: &VkImageViewCreateInfo) -> Result<ImageView> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_image_view)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_image_view)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(ImageView::from_raw(raw))
     }
@@ -98,7 +125,7 @@ impl Device {
     ) -> Result<PipelineCache> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_pipeline_cache)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_pipeline_cache)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(PipelineCache::from_raw(raw))
     }
@@ -110,7 +137,7 @@ impl Device {
     ) -> Result<PipelineLayout> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_pipeline_layout)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_pipeline_layout)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(PipelineLayout::from_raw(raw))
     }
@@ -119,7 +146,7 @@ impl Device {
     pub unsafe fn create_query_pool(&self, info: &VkQueryPoolCreateInfo) -> Result<QueryPool> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_query_pool)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_query_pool)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(QueryPool::from_raw(raw))
     }
@@ -128,7 +155,7 @@ impl Device {
     pub unsafe fn create_sampler(&self, info: &VkSamplerCreateInfo) -> Result<Sampler> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_sampler)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_sampler)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(Sampler::from_raw(raw))
     }
@@ -137,7 +164,7 @@ impl Device {
     pub unsafe fn create_semaphore(&self, info: &VkSemaphoreCreateInfo) -> Result<Semaphore> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_semaphore)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_semaphore)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(Semaphore::from_raw(raw))
     }
@@ -149,7 +176,7 @@ impl Device {
     ) -> Result<ShaderModule> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().create_shader_module)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().create_shader_module)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(ShaderModule::from_raw(raw))
     }
@@ -158,7 +185,7 @@ impl Device {
     pub unsafe fn allocate_memory(&self, info: &VkMemoryAllocateInfo) -> Result<DeviceMemory> {
         let mut raw = 0u64;
         check(unsafe {
-            (self.f().allocate_memory)(self.handle.raw(), info, ptr::null(), &mut raw)
+            (self.f().allocate_memory)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
         Ok(DeviceMemory::from_raw(raw))
     }
@@ -170,7 +197,7 @@ impl Device {
             .create_swapchain
             .ok_or(Error::ERROR_EXTENSION_NOT_PRESENT)?;
         let mut raw = 0u64;
-        check(unsafe { f(self.handle.raw(), info, ptr::null(), &mut raw) })?;
+        check(unsafe { f(self.handle.raw(), info, ptr::null(), &raw mut raw) })?;
         Ok(Swapchain::from_raw(raw))
     }
 
@@ -192,7 +219,7 @@ impl Device {
     /// Destroys `layout`; allocator is null.
     pub unsafe fn destroy_descriptor_set_layout(&self, layout: DescriptorSetLayout) {
         unsafe {
-            (self.f().destroy_descriptor_set_layout)(self.handle.raw(), layout.raw(), ptr::null())
+            (self.f().destroy_descriptor_set_layout)(self.handle.raw(), layout.raw(), ptr::null());
         };
     }
 
@@ -219,7 +246,7 @@ impl Device {
     /// Destroys `pipeline_cache`; allocator is null.
     pub unsafe fn destroy_pipeline_cache(&self, pipeline_cache: PipelineCache) {
         unsafe {
-            (self.f().destroy_pipeline_cache)(self.handle.raw(), pipeline_cache.raw(), ptr::null())
+            (self.f().destroy_pipeline_cache)(self.handle.raw(), pipeline_cache.raw(), ptr::null());
         };
     }
 
@@ -230,7 +257,7 @@ impl Device {
                 self.handle.raw(),
                 pipeline_layout.raw(),
                 ptr::null(),
-            )
+            );
         };
     }
 
@@ -282,8 +309,8 @@ impl Device {
                 self.handle.raw(),
                 queue_family_index,
                 queue_index,
-                &mut raw,
-            )
+                &raw mut raw,
+            );
         };
         Queue::from_raw(raw)
     }
@@ -333,7 +360,7 @@ impl Device {
                 pool.raw(),
                 len,
                 data.cast::<*mut c_void>(),
-            )
+            );
         };
     }
 
@@ -477,7 +504,7 @@ impl Device {
                 offset,
                 size,
                 flags.bits(),
-                &mut data,
+                &raw mut data,
             )
         })?;
         Ok(data)
@@ -490,7 +517,11 @@ impl Device {
     pub unsafe fn get_buffer_memory_requirements(&self, buffer: Buffer) -> VkMemoryRequirements {
         let mut out = VkMemoryRequirements::default();
         unsafe {
-            (self.f().get_buffer_memory_requirements)(self.handle.raw(), buffer.raw(), &mut out)
+            (self.f().get_buffer_memory_requirements)(
+                self.handle.raw(),
+                buffer.raw(),
+                &raw mut out,
+            );
         };
         out
     }
@@ -498,7 +529,7 @@ impl Device {
     pub unsafe fn get_image_memory_requirements(&self, image: Image) -> VkMemoryRequirements {
         let mut out = VkMemoryRequirements::default();
         unsafe {
-            (self.f().get_image_memory_requirements)(self.handle.raw(), image.raw(), &mut out)
+            (self.f().get_image_memory_requirements)(self.handle.raw(), image.raw(), &raw mut out);
         };
         out
     }
@@ -518,7 +549,11 @@ impl Device {
     pub unsafe fn get_semaphore_counter_value(&self, semaphore: Semaphore) -> Result<u64> {
         let mut value = 0u64;
         check(unsafe {
-            (self.f().get_semaphore_counter_value)(self.handle.raw(), semaphore.raw(), &mut value)
+            (self.f().get_semaphore_counter_value)(
+                self.handle.raw(),
+                semaphore.raw(),
+                &raw mut value,
+            )
         })?;
         Ok(value)
     }
@@ -534,7 +569,7 @@ impl Device {
                 (self.f().get_pipeline_cache_data)(
                     self.handle.raw(),
                     cache.raw(),
-                    &mut size,
+                    &raw mut size,
                     ptr::null_mut(),
                 )
             })?;
@@ -543,7 +578,7 @@ impl Device {
                 (self.f().get_pipeline_cache_data)(
                     self.handle.raw(),
                     cache.raw(),
-                    &mut size,
+                    &raw mut size,
                     data.as_mut_ptr().cast::<c_void>(),
                 )
             };
@@ -593,7 +628,7 @@ impl Device {
                 write_data,
                 copy_len,
                 copy_data,
-            )
+            );
         };
     }
 
@@ -683,7 +718,7 @@ impl Device {
                 timeout,
                 semaphore.raw(),
                 fence.raw(),
-                &mut index,
+                &raw mut index,
             )
         };
         match check(result) {
@@ -769,7 +804,12 @@ impl Device {
         index_type: VkIndexType,
     ) {
         unsafe {
-            (self.f().cmd_bind_index_buffer)(command_buffer.raw(), buffer.raw(), offset, index_type)
+            (self.f().cmd_bind_index_buffer)(
+                command_buffer.raw(),
+                buffer.raw(),
+                offset,
+                index_type,
+            );
         };
     }
 
@@ -814,7 +854,7 @@ impl Device {
                 instance_count,
                 first_vertex,
                 first_instance,
-            )
+            );
         };
     }
 
@@ -836,7 +876,7 @@ impl Device {
                 first_index,
                 vertex_offset,
                 first_instance,
-            )
+            );
         };
     }
 
@@ -850,7 +890,7 @@ impl Device {
         data: u32,
     ) {
         unsafe {
-            (self.f().cmd_fill_buffer)(command_buffer.raw(), buffer.raw(), offset, size, data)
+            (self.f().cmd_fill_buffer)(command_buffer.raw(), buffer.raw(), offset, size, data);
         };
     }
 
@@ -868,7 +908,7 @@ impl Device {
                 pool.raw(),
                 first_query,
                 query_count,
-            )
+            );
         };
     }
 
@@ -893,7 +933,7 @@ impl Device {
                 set_data.cast::<u64>(),
                 offset_len,
                 offset_data,
-            )
+            );
         };
     }
 
@@ -905,7 +945,7 @@ impl Device {
         buffers: &[Buffer],
         offsets: &[u64],
     ) {
-        let bindings = &buffers[..buffers.len().min(offsets.len())];
+        let bindings = buffers.get(..offsets.len()).unwrap_or(buffers);
         let (data, len) = slice_parts(bindings);
         unsafe {
             (self.f().cmd_bind_vertex_buffers)(
@@ -914,7 +954,7 @@ impl Device {
                 len,
                 data.cast::<u64>(),
                 offsets.as_ptr(),
-            )
+            );
         };
     }
 
@@ -927,7 +967,7 @@ impl Device {
     ) {
         let (data, len) = slice_parts(regions);
         unsafe {
-            (self.f().cmd_copy_buffer)(command_buffer.raw(), src.raw(), dst.raw(), len, data)
+            (self.f().cmd_copy_buffer)(command_buffer.raw(), src.raw(), dst.raw(), len, data);
         };
     }
 
@@ -948,7 +988,7 @@ impl Device {
                 dst_layout,
                 len,
                 data,
-            )
+            );
         };
     }
 
@@ -971,7 +1011,7 @@ impl Device {
                 dst_layout,
                 len,
                 data,
-            )
+            );
         };
     }
 
@@ -992,7 +1032,7 @@ impl Device {
                 dst.raw(),
                 len,
                 data,
-            )
+            );
         };
     }
 
@@ -1013,7 +1053,7 @@ impl Device {
                 offset,
                 len,
                 data.cast::<c_void>(),
-            )
+            );
         };
     }
 
