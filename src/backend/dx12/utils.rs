@@ -166,7 +166,7 @@ pub const fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
 ///
 /// `Min` / `Max` ignore factors in the API contract; D3D12 requires `ONE` for them.
 pub fn render_target_blend_desc(
-    target: &ColorTargetState,
+    target: ColorTargetState,
 ) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
     let opaque = Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
         BlendEnable: false.into(),
@@ -211,7 +211,7 @@ pub fn render_target_blend_desc(
 pub fn blend_desc_for_targets(targets: &[ColorTargetState]) -> Direct3D12::D3D12_BLEND_DESC {
     let mut render_target: [Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC; 8] = Default::default();
     for (slot, target) in render_target.iter_mut().zip(targets) {
-        *slot = render_target_blend_desc(target);
+        *slot = render_target_blend_desc(*target);
     }
     Direct3D12::D3D12_BLEND_DESC {
         AlphaToCoverageEnable: false.into(),
@@ -471,4 +471,38 @@ pub(super) fn wait_for_fence_timeout(
     unsafe { CloseHandle(event) }.ok();
 
     Ok(result == WAIT_OBJECT_0)
+}
+
+/// Depth-stencil descriptor and DSV format; `None` disables depth testing.
+pub fn depth_stencil_state(
+    depth_stencil: Option<&crate::types::DepthStencilState>,
+) -> (
+    Direct3D12::D3D12_DEPTH_STENCIL_DESC,
+    Dxgi::Common::DXGI_FORMAT,
+) {
+    depth_stencil.map_or_else(
+        || {
+            (
+                Direct3D12::D3D12_DEPTH_STENCIL_DESC {
+                    DepthEnable: false.into(),
+                    ..Default::default()
+                },
+                Dxgi::Common::DXGI_FORMAT_UNKNOWN,
+            )
+        },
+        |ds| {
+            let desc = Direct3D12::D3D12_DEPTH_STENCIL_DESC {
+                DepthEnable: true.into(),
+                DepthWriteMask: if ds.depth_write_enabled {
+                    Direct3D12::D3D12_DEPTH_WRITE_MASK_ALL
+                } else {
+                    Direct3D12::D3D12_DEPTH_WRITE_MASK_ZERO
+                },
+                DepthFunc: compare_to_d3d12(ds.depth_compare),
+                StencilEnable: false.into(),
+                ..Default::default()
+            };
+            (desc, depth_format_to_dxgi(ds.format))
+        },
+    )
 }

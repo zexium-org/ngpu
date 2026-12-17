@@ -46,7 +46,7 @@ fn record_with_tables(
                     current_pipeline_handle = Some(*pipeline_handle);
                     unsafe {
                         cmd.SetGraphicsRootSignature(&pipeline.root_signature);
-                        cmd.SetPipelineState(&pipeline.pipeline_state);
+                        cmd.SetPipelineState(&pipeline.pso);
                         if !pipeline.is_mesh {
                             cmd.IASetPrimitiveTopology(topology_to_d3d12(pipeline.topology));
                         }

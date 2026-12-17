@@ -8,10 +8,9 @@ use anyhow::{Context, Result};
 use windows::Win32::Graphics::{
     Direct3D12::{
         D3D12_BLEND_DESC, D3D12_CACHED_PIPELINE_STATE, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
-        D3D12_CULL_MODE_NONE, D3D12_DEPTH_STENCIL_DESC, D3D12_DEPTH_WRITE_MASK_ALL,
-        D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_FILL_MODE_SOLID, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
-        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC,
-        D3D12_INPUT_LAYOUT_DESC, D3D12_PIPELINE_STATE_STREAM_DESC,
+        D3D12_CULL_MODE_NONE, D3D12_DEPTH_STENCIL_DESC, D3D12_FILL_MODE_SOLID,
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+        D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC, D3D12_PIPELINE_STATE_STREAM_DESC,
         D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS,
         D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND,
         D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL,
@@ -26,7 +25,7 @@ use windows::Win32::Graphics::{
         D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RASTERIZER_DESC, D3D12_RT_FORMAT_ARRAY,
         D3D12_SHADER_BYTECODE, ID3D12PipelineState,
     },
-    Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
+    Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC},
 };
 
 #[expect(clippy::too_many_lines)]
@@ -227,7 +226,7 @@ pub(super) fn create(
         handle,
         PipelineState {
             device_handle,
-            pipeline_state,
+            pso: pipeline_state,
             root_signature,
             vertex_stride: vertex_layout.stride,
             topology,
@@ -322,28 +321,7 @@ pub(super) fn create_with_depth(
         })
         .collect();
 
-    let (depth_stencil_desc, dsv_format) = if let Some(ds) = depth_stencil {
-        let desc = D3D12_DEPTH_STENCIL_DESC {
-            DepthEnable: true.into(),
-            DepthWriteMask: if ds.depth_write_enabled {
-                D3D12_DEPTH_WRITE_MASK_ALL
-            } else {
-                D3D12_DEPTH_WRITE_MASK_ZERO
-            },
-            DepthFunc: utils::compare_to_d3d12(ds.depth_compare),
-            StencilEnable: false.into(),
-            ..Default::default()
-        };
-        (desc, utils::depth_format_to_dxgi(ds.format))
-    } else {
-        (
-            D3D12_DEPTH_STENCIL_DESC {
-                DepthEnable: false.into(),
-                ..Default::default()
-            },
-            DXGI_FORMAT_UNKNOWN,
-        )
-    };
+    let (depth_stencil_desc, dsv_format) = utils::depth_stencil_state(depth_stencil);
 
     let pso_cache_arc = std::sync::Arc::clone(&logical_device.pso_cache);
     let disk_blob_bytes: Option<Vec<u8>> = pso_cache_arc
@@ -466,7 +444,7 @@ pub(super) fn create_with_depth(
         handle,
         PipelineState {
             device_handle,
-            pipeline_state,
+            pso: pipeline_state,
             root_signature,
             vertex_stride: vertex_layout.stride,
             topology,
@@ -526,7 +504,7 @@ const fn shader_bytecode(bytes: &[u8]) -> D3D12_SHADER_BYTECODE {
 const fn mesh_pso_tail(
     ms: &[u8],
     ps: &[u8],
-    blend: D3D12_BLEND_DESC,
+    blend: &D3D12_BLEND_DESC,
     rasterizer: D3D12_RASTERIZER_DESC,
     depth_stencil: D3D12_DEPTH_STENCIL_DESC,
     rtv: D3D12_RT_FORMAT_ARRAY,
@@ -543,7 +521,7 @@ const fn mesh_pso_tail(
         },
         blend: PsoSubobject {
             ty: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND,
-            value: blend,
+            value: *blend,
         },
         rasterizer: PsoSubobject {
             ty: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER,
@@ -617,28 +595,7 @@ pub(super) fn create_mesh(
         .context("Bindless root signature not available")?
         .clone();
 
-    let (depth_stencil_desc, dsv_format) = if let Some(ds) = depth_stencil {
-        let desc = D3D12_DEPTH_STENCIL_DESC {
-            DepthEnable: true.into(),
-            DepthWriteMask: if ds.depth_write_enabled {
-                D3D12_DEPTH_WRITE_MASK_ALL
-            } else {
-                D3D12_DEPTH_WRITE_MASK_ZERO
-            },
-            DepthFunc: utils::compare_to_d3d12(ds.depth_compare),
-            StencilEnable: false.into(),
-            ..Default::default()
-        };
-        (desc, utils::depth_format_to_dxgi(ds.format))
-    } else {
-        (
-            D3D12_DEPTH_STENCIL_DESC {
-                DepthEnable: false.into(),
-                ..Default::default()
-            },
-            DXGI_FORMAT_UNKNOWN,
-        )
-    };
+    let (depth_stencil_desc, dsv_format) = utils::depth_stencil_state(depth_stencil);
 
     let blend = utils::blend_desc_for_targets(raster.targets);
     let rasterizer = D3D12_RASTERIZER_DESC {
@@ -667,7 +624,7 @@ pub(super) fn create_mesh(
     let tail = mesh_pso_tail(
         &ms_bytecode,
         &ps_bytecode,
-        blend,
+        &blend,
         rasterizer,
         depth_stencil_desc,
         rtv,
@@ -727,7 +684,7 @@ pub(super) fn create_mesh(
         handle,
         PipelineState {
             device_handle,
-            pipeline_state,
+            pso: pipeline_state,
             root_signature,
             vertex_stride: 0,
             topology: crate::types::PrimitiveTopology::TriangleList,

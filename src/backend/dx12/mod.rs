@@ -632,7 +632,7 @@ impl crate::backend::GpuBackendPresentSplit for Dx12Backend {
         finish: crate::backend::PresentFinishState,
         submit_tv: crate::timeline::TimelineValue,
     ) -> Result<crate::timeline::TimelineValue> {
-        surface::finish_present(&mut self.state, finish, submit_tv)
+        surface::finish_present(&mut self.state, &finish, submit_tv)
     }
 }
 

@@ -421,10 +421,11 @@ pub(super) fn dx12_readback_gpu_profile(
         profile.readback.Unmap(0, None);
     }
 
-    let mut durations = vals.chunks_exact(2).map(|pair| match *pair {
-        [begin, end] => dx12_decode_duration_ns(begin, end, freq),
-        _ => 0,
-    });
+    let mut durations = vals
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[begin, end]| dx12_decode_duration_ns(begin, end, freq));
     let cb_ns = durations.next().unwrap_or(0);
     gpu_profiler::log_cb_timing(
         "dx12",
@@ -796,14 +797,10 @@ fn find_recyclable_allocator_slot(
     if len == 0 {
         return None;
     }
-    for offset in 0..len {
-        let idx = (start + offset) % len;
-        let slot = &pool[idx];
-        if completed >= slot.fence_value && !slot.in_recording {
-            return Some(idx);
-        }
-    }
-    None
+    (0..len).map(|offset| (start + offset) % len).find(|&idx| {
+        pool.get(idx)
+            .is_some_and(|slot| completed >= slot.fence_value && !slot.in_recording)
+    })
 }
 
 fn reset_compute_allocator_slot(
@@ -892,7 +889,9 @@ fn acquire_allocator_slot(
     };
     let (cmd_list, slot_idx) = if let Some(idx) = slot_idx {
         let _tz = tracy_zone!("dx12.submit.acquire_allocator.reuse");
-        let slot = &mut pool[idx];
+        let slot = pool
+            .get_mut(idx)
+            .context("compute allocator slot index out of range")?;
         let list = if slot.pre_reset {
             let _tz = tracy_zone!("dx12.submit.acquire_allocator.reuse.pre_reset");
             slot.pre_reset = false;
@@ -968,7 +967,9 @@ fn acquire_device_direct_slot(
     let mut pool = logical_device.device_direct_pool.lock_unpoisoned();
     let slot_idx = pool.iter().position(|s| completed >= s.fence_value);
     let (cmd_list, slot_idx) = if let Some(idx) = slot_idx {
-        let slot = &mut pool[idx];
+        let slot = pool
+            .get_mut(idx)
+            .context("device allocator slot index out of range")?;
         unsafe { slot.allocator.Reset() }.context("Failed to reset device render allocator")?;
         unsafe { slot.command_list.Reset(&slot.allocator, None) }
             .context("Failed to reset device render command list")?;
@@ -1311,7 +1312,9 @@ fn record_gpu_command(
                 let push_size = std::mem::size_of::<PushLayout>();
                 for i in 0..*count as usize {
                     let base = i * stride;
-                    let layout_bytes = &arg_data[base..base + push_size];
+                    let layout_bytes = arg_data
+                        .get(base..base + push_size)
+                        .context("dispatch batch argument buffer truncated at push constants")?;
                     let wg_off = base + push_size;
                     let Some(&[x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3]) =
                         arg_data.get(wg_off..).and_then(<[u8]>::first_chunk::<12>)
@@ -2271,7 +2274,7 @@ fn execute_signal_and_finish_device(
     device_handle: DeviceHandle,
     stamp_ctx: ContextHandle,
     slot_idx: usize,
-    used_slots: Vec<super::types::DeferredSlot>,
+    used_slots: &[super::types::DeferredSlot],
     frame_table_row: Option<u32>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
@@ -2612,7 +2615,7 @@ pub(super) fn submit_with_scope(
             device_handle,
             stamp_ctx,
             slot_idx,
-            used_slots,
+            &used_slots,
             frame_table_row,
             sync,
         )?
@@ -2987,7 +2990,7 @@ pub(super) fn submit_graph_with_scope(
             device_handle,
             stamp_ctx,
             slot_idx,
-            used_slots,
+            &used_slots,
             frame_table_row,
             sync,
         )?

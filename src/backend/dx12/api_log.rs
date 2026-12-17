@@ -111,9 +111,7 @@ pub(super) fn init() {
         }
 
         let (tx, rx) = std::sync::mpsc::sync_channel::<String>(CHAN_CAP);
-        let _ = SENDER.set(tx);
-
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("ngpu_dx12_api_log_writer".into())
             .spawn(move || {
                 use std::io::Write;
@@ -126,8 +124,16 @@ pub(super) fn init() {
                     let _ = writer.flush();
                 }
                 let _ = writer.flush();
-            })
-            .expect("spawn ngpu_dx12_api_log_writer");
+            });
+        match spawned {
+            Ok(_) => {
+                let _ = SENDER.set(tx);
+            }
+            Err(e) => {
+                ENABLED.store(false, Ordering::Relaxed);
+                tracing::warn!("NGPU_API_LOG: cannot spawn writer thread: {e}");
+            }
+        }
     });
 }
 

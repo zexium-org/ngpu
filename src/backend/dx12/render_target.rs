@@ -452,7 +452,10 @@ pub(super) fn record_render_pass_to_list_with_record(
                 .rtv_offsets
                 .get(index)
                 .context("Color attachment index out of range")?;
-            let texture_handle = render_target.colors[index];
+            let texture_handle = *render_target
+                .colors
+                .get(index)
+                .context("Color attachment index out of range")?;
             let (resource, last_layout, format) = {
                 let textures = record.textures.read_unpoisoned();
                 let ts = textures
@@ -615,12 +618,13 @@ pub(super) fn record_render_pass_to_list_with_record(
     let mut prologue_row = None;
     if has_bindings {
         if frame_table_prologue_already_recorded {
+            let row = existing_row.context("frame-table prologue row missing")?;
             super::frame_table::sync_table_row_to_device(
                 record,
                 device_handle,
                 cmd_list,
                 &staging_data,
-                existing_row.expect("frame-table prologue row"),
+                row,
             )?;
         } else if let Some(ctx) = recording_ctx {
             prologue_row = Some(super::frame_table::record_prologue(

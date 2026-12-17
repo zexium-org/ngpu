@@ -407,7 +407,7 @@ pub(super) fn acquire(
             present_slot,
             surface.device_handle,
             surface.frame_latency_waitable,
-            surface.frame_sync[present_slot].fence_value,
+            surface.frame_sync(present_slot)?.fence_value,
         )
     };
 
@@ -426,8 +426,13 @@ pub(super) fn acquire(
                 .context("Surface's device is invalid")?;
             wait_for_fence(&logical_device.fence, prev_fence)?;
         }
-        if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle) {
-            surf.frame_sync[present_slot].fence_value = 0;
+        if let Some(sync) = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .and_then(|surf| surf.frame_sync.get_mut(present_slot))
+        {
+            sync.fence_value = 0;
         }
     }
 
@@ -442,7 +447,7 @@ pub(super) fn acquire(
         .get_mut(&surface_handle)
         .context("Invalid surface handle")?;
 
-    surface.frame_sync[present_slot].render_pass_submitted = false;
+    surface.frame_sync_mut(present_slot)?.render_pass_submitted = false;
     surface.pending_frame_compute.clear();
 
     let image_index = unsafe { surface.swapchain.GetCurrentBackBufferIndex() };
@@ -559,11 +564,15 @@ pub(super) fn prepare_present_work(
         .copied()
         .flatten()
         .context("No scratch texture for swapchain image")?;
-    let render_pass_submitted = surface.frame_sync[present_slot].render_pass_submitted;
+    let render_pass_submitted = surface.frame_sync(present_slot)?.render_pass_submitted;
     let device_handle = surface.device_handle;
-    let backbuffer = surface.render_targets[image_index].clone();
+    let backbuffer = surface
+        .render_targets
+        .get(image_index)
+        .context("No render target for swapchain image")?
+        .clone();
     let (cmd7, cmd_alloc) = {
-        let frame_sync = &surface.frame_sync[present_slot];
+        let frame_sync = surface.frame_sync(present_slot)?;
         (
             frame_sync.command_list.clone(),
             frame_sync.command_allocator.clone(),
@@ -586,7 +595,7 @@ pub(super) fn prepare_present_work(
         .resource
         .clone();
     drop(textures_read);
-    let existing_fence = surface.frame_sync[present_slot].fence_value;
+    let existing_fence = surface.frame_sync(present_slot)?.fence_value;
     let ctx_fence = {
         let contexts_read = state.contexts.map.read_unpoisoned();
         let sc_arc = contexts_read
@@ -620,7 +629,7 @@ pub(super) fn prepare_present_work(
 
 pub(super) fn finish_present(
     state: &mut Dx12State,
-    finish: crate::backend::PresentFinishState,
+    finish: &crate::backend::PresentFinishState,
     _submit_tv: u64,
 ) -> Result<u64> {
     let surface_handle = finish.frame.surface;
@@ -629,18 +638,23 @@ pub(super) fn finish_present(
     let ctx = finish.frame.context;
 
     if finish.return_fence > 0
-        && let Some(surf) = state.resources.surfaces.get_mut(&surface_handle)
+        && let Some(sync) = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .and_then(|surf| surf.frame_sync.get_mut(present_slot))
     {
-        surf.frame_sync[present_slot].fence_value = finish.return_fence;
+        sync.fence_value = finish.return_fence;
     }
 
     if finish.scratch_layout_updated
+        && let Some(scratch_texture) = finish.scratch_texture
         && let Some(tex) = state
             .resources
             .textures
             .write_unpoisoned()
             .entries
-            .get_mut(&finish.scratch_texture.expect("scratch texture"))
+            .get_mut(&scratch_texture)
     {
         tex.last_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
     }
@@ -1073,7 +1087,9 @@ fn ensure_compute_scratch_texture(
             .surfaces
             .get_mut(&surface_handle)
             .context("Invalid surface handle")?;
-        surface.compute_scratch_textures[idx] = None;
+        if let Some(entry) = surface.compute_scratch_textures.get_mut(idx) {
+            *entry = None;
+        }
     }
 
     let h = texture::create(
@@ -1089,7 +1105,10 @@ fn ensure_compute_scratch_texture(
         .surfaces
         .get_mut(&surface_handle)
         .context("Invalid surface handle")?;
-    surface.compute_scratch_textures[idx] = Some(h);
+    *surface
+        .compute_scratch_textures
+        .get_mut(idx)
+        .context("Scratch texture index out of range")? = Some(h);
     Ok(h)
 }
 

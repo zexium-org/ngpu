@@ -465,7 +465,9 @@ pub(super) fn record_build_list(
                     unsafe { idx.resource.GetGPUVirtualAddress() } + index_offset;
             }
             geom_keep.push(Box::new(geom));
-            let geom = geom_keep.last().expect("just pushed");
+            let Some(geom) = geom_keep.last() else {
+                anyhow::bail!("geometry list empty after push");
+            };
             let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
                 DestAccelerationStructureData: unsafe { dest_as.resource.GetGPUVirtualAddress() },
                 Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {

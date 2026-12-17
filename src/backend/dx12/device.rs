@@ -262,27 +262,23 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     super::install_debug_layer_exception_handler();
 
     let supports_reserved_buffers = adapter.supports_reserved_buffers;
-    debug_assert_eq!(
-        supports_reserved_buffers,
-        {
-            let mut d3d12_options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
-            unsafe {
-                if device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_D3D12_OPTIONS,
-                        (&raw mut d3d12_options).cast(),
-                        saturating_u32(std::mem::size_of_val(&d3d12_options)),
-                    )
-                    .is_ok()
-                {
-                    d3d12_options.TiledResourcesTier.0 >= 1
-                } else {
-                    false
-                }
-            }
-        },
-        "DxgiAdapterInfo reserved-buffer flag out of sync with live query"
-    );
+    #[cfg(debug_assertions)]
+    {
+        let mut d3d12_options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+        let live_reserved_buffers = unsafe {
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS,
+                (&raw mut d3d12_options).cast(),
+                saturating_u32(std::mem::size_of_val(&d3d12_options)),
+            )
+        }
+        .is_ok()
+            && d3d12_options.TiledResourcesTier.0 >= 1;
+        debug_assert_eq!(
+            supports_reserved_buffers, live_reserved_buffers,
+            "DxgiAdapterInfo reserved-buffer flag out of sync with live query"
+        );
+    }
 
     let queue_desc = D3D12_COMMAND_QUEUE_DESC {
         Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -434,7 +430,10 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         sig
     };
 
-    let compute_batch_dispatch_signature = if let Some(ref root_sig) = bindless_root_signature {
+    if bindless_root_signature.is_none() {
+        tracing::warn!("No bindless root signature; DispatchBatch batch path unavailable");
+    }
+    let compute_batch_dispatch_signature = bindless_root_signature.as_ref().and_then(|root_sig| {
         use crate::backend::shared::TOTAL_PUSH_BYTES;
         let arg_descs = [
             D3D12_INDIRECT_ARGUMENT_DESC {
@@ -472,10 +471,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             tracing::debug!("Created batch dispatch command signature (stride={stride}B)");
             sig
         }
-    } else {
-        tracing::warn!("No bindless root signature; DispatchBatch batch path unavailable");
-        None
-    };
+    });
 
     let zero_buffer_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,

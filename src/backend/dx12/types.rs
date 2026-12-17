@@ -1392,7 +1392,7 @@ pub struct ShaderState {
 #[expect(dead_code)]
 pub struct PipelineState {
     pub device_handle: DeviceHandle,
-    pub pipeline_state: Direct3D12::ID3D12PipelineState,
+    pub pso: Direct3D12::ID3D12PipelineState,
     pub root_signature: Direct3D12::ID3D12RootSignature,
     /// Vertex buffer stride from vertex layout
     pub vertex_stride: u32,
@@ -1585,6 +1585,22 @@ pub struct SurfaceState {
     pub pending_frame_compute: Vec<crate::backend::GpuCommand>,
     pub pending_acquire_count: u32,
     pub pending_swapchain_returns: Vec<(u32, crate::timeline::TimelineValue)>,
+}
+
+impl SurfaceState {
+    /// Per-frame sync state for `slot`.
+    pub fn frame_sync(&self, slot: usize) -> anyhow::Result<&FrameSync> {
+        self.frame_sync
+            .get(slot)
+            .ok_or_else(|| anyhow::anyhow!("frame sync slot {slot} out of range"))
+    }
+
+    /// Mutable per-frame sync state for `slot`.
+    pub fn frame_sync_mut(&mut self, slot: usize) -> anyhow::Result<&mut FrameSync> {
+        self.frame_sync
+            .get_mut(slot)
+            .ok_or_else(|| anyhow::anyhow!("frame sync slot {slot} out of range"))
+    }
 }
 
 /// Map plus monotonic handle allocator for a single resource kind.

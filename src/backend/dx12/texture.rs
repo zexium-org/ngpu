@@ -69,6 +69,7 @@ pub(super) struct StagedTextureUpload {
     pub layout_before: D3D12_BARRIER_LAYOUT,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct TextureUploadRegion<'a> {
     pub texture_handle: TextureHandle,
     pub mip_level: u32,
@@ -916,18 +917,17 @@ pub(super) fn execute_staged_uploads_sync(
     state: &Dx12State,
     uploads: Vec<StagedTextureUpload>,
 ) -> Result<()> {
-    if uploads.is_empty() {
-        return Ok(());
-    }
-
     let copies = uploads;
+    let Some(first_copy) = copies.first() else {
+        return Ok(());
+    };
     let count = copies.len();
 
     let device_handle = {
         let textures_read = state.resources.textures.read_unpoisoned();
         textures_read
             .entries
-            .get(&copies[0].texture_handle)
+            .get(&first_copy.texture_handle)
             .context("flush_pending_copies: invalid texture handle")?
             .device_handle
     };
@@ -969,8 +969,14 @@ pub(super) fn execute_staged_uploads_sync(
     let after_layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
 
     for tex_handle in &texture_order {
-        let indices = &groups[tex_handle];
-        let layout_before = copies[indices[0]].layout_before;
+        let indices = groups
+            .get(tex_handle)
+            .context("flush_pending_copies: texture group missing")?;
+        let layout_before = indices
+            .first()
+            .and_then(|&first| copies.get(first))
+            .context("flush_pending_copies: empty texture group")?
+            .layout_before;
         let layout_before_barrier = super::texture_layout_for_command_list(layout_before, true);
         let resource = {
             let textures_read = state.resources.textures.read_unpoisoned();
@@ -995,7 +1001,9 @@ pub(super) fn execute_staged_uploads_sync(
         unsafe { barriers::drop_texture_barriers(&mut b_to_copy) };
 
         for &idx in indices {
-            let copy = &copies[idx];
+            let copy = copies
+                .get(idx)
+                .context("flush_pending_copies: copy index out of range")?;
 
             let src_location = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: unsafe { std::mem::transmute_copy(copy.source.resource()) },

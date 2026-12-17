@@ -51,6 +51,13 @@ pub struct ContextFrameTable {
     pub last_token_for_row: [AtomicU64; FRAME_TABLE_ROWS as usize],
 }
 
+impl ContextFrameTable {
+    /// Completion token of `row`, or `None` when `row` exceeds [`FRAME_TABLE_ROWS`].
+    fn row_token(&self, row: u32) -> Option<&AtomicU64> {
+        self.last_token_for_row.get(usize::try_from(row).ok()?)
+    }
+}
+
 /// Reserve user bindless slots once per device (low protocol slots stay unused).
 pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
     ld.resource_registry
@@ -218,11 +225,10 @@ pub fn destroy_context(
     device_handle: super::DeviceHandle,
     ft: &ContextFrameTable,
 ) {
-    let ld = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .expect("frame table destroy: invalid device handle");
+    let Some(ld) = state.devices.logical.get(&device_handle) else {
+        tracing::error!("frame table destroy: invalid device handle {device_handle:?}");
+        return;
+    };
     destroy_context_resources(&state.resources.buffers, ld, ft);
 }
 
@@ -433,7 +439,9 @@ pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
         token != ROW_IN_USE,
         "frame table row token must not be the in-use sentinel"
     );
-    ft.last_token_for_row[row as usize].store(token, Ordering::Release);
+    if let Some(slot) = ft.row_token(row) {
+        slot.store(token, Ordering::Release);
+    }
 }
 
 /// Clears [`ROW_IN_USE`] on drop unless [`Self::take`] / [`Self::commit`] runs first.
@@ -480,8 +488,9 @@ fn reserve_row_with_backpressure(
     row: u32,
     fence: &ID3D12Fence,
 ) -> Result<()> {
+    let slot = ft.row_token(row).context("frame table row out of range")?;
     loop {
-        let prev = ft.last_token_for_row[row as usize].load(Ordering::Acquire);
+        let prev = slot.load(Ordering::Acquire);
         if prev == ROW_IN_USE {
             std::thread::yield_now();
             continue;
@@ -492,7 +501,7 @@ fn reserve_row_with_backpressure(
                 super::utils::wait_for_fence(fence, prev)?;
             }
         }
-        if ft.last_token_for_row[row as usize]
+        if slot
             .compare_exchange(prev, ROW_IN_USE, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {

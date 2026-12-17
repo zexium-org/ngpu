@@ -314,13 +314,19 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
         context_fences,
     } = work;
 
-    let sc_mutex = std::sync::Arc::try_unwrap(sc).unwrap_or_else(|arc| {
-        panic!(
-            "context {ctx} Arc still has extra owners at destroy finish (count={})",
-            std::sync::Arc::strong_count(&arc)
-        )
-    });
-    let mut sc = sc_mutex.into_inner().expect("context Mutex poisoned");
+    let sc_mutex = match std::sync::Arc::try_unwrap(sc) {
+        Ok(mutex) => mutex,
+        Err(arc) => {
+            tracing::error!(
+                "context {ctx} Arc still has extra owners at destroy finish (count={}); leaking context state",
+                std::sync::Arc::strong_count(&arc)
+            );
+            return;
+        }
+    };
+    let mut sc = sc_mutex
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let completed_after_wait = unsafe { sc.fence.GetCompletedValue() };
     if completed_after_wait == u64::MAX && super::api_log::enabled() {
