@@ -4,16 +4,22 @@
 //! `VK_EXT_image_drm_format_modifier`）だけを扱う。1 枚の `VkImage` から plane ごとの
 //! sampled view を作り、プレーンごとに 1 つのテクスチャ状態として bindless 登録する。
 
-use super::types::{self, ExternalImageOwner, SharedTextureTable, TextureState, TextureViews};
+use super::types::{self, SharedTextureTable};
+#[cfg(unix)]
+use super::types::{ExternalImageOwner, TextureState, TextureViews};
 use super::{DeviceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
+#[cfg(unix)]
 use crate::sync::{MutexExt, RwLockExt};
-use crate::types::{ExternalHandle, ExternalPlane, ExternalTextureDesc};
+use crate::types::ExternalTextureDesc;
+#[cfg(unix)]
+use crate::types::{ExternalHandle, ExternalPlane};
 use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
 /// 取り込み記述子の画像を取り込み、プレーンごとのテクスチャを返す。
+#[cfg(unix)]
 pub(super) fn import(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -45,7 +51,20 @@ pub(super) fn import(
     }
 }
 
+/// dma-buf は unix のみ。
+#[cfg(not(unix))]
+pub(super) fn import(
+    _instance: &sys::Instance,
+    _devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
+    _textures: &SharedTextureTable,
+    _device_handle: DeviceHandle,
+    _desc: &ExternalTextureDesc<'_>,
+) -> Result<Vec<TextureHandle>> {
+    anyhow::bail!("Vulkan imports dma-buf handles only")
+}
+
 /// 形式プレーン一覧から、画像全体の `VkFormat` を決める。
+#[cfg(unix)]
 fn image_format(planes: &[ExternalPlane]) -> Result<sys::VkFormat> {
     use crate::types::TextureFormat::{R8Unorm, Rg8Unorm};
     let formats = planes.iter().map(|plane| plane.format).collect::<Vec<_>>();
@@ -58,6 +77,7 @@ fn image_format(planes: &[ExternalPlane]) -> Result<sys::VkFormat> {
 }
 
 /// plane `index` の aspect。単一プレーン画像は COLOR。
+#[cfg(unix)]
 const fn plane_aspect(index: usize, plane_count: usize) -> sys::ImageAspect {
     match (plane_count, index) {
         (1, _) => sys::ImageAspect::COLOR,
@@ -109,6 +129,7 @@ const fn full_range(aspect_mask: sys::ImageAspect) -> sys::VkImageSubresourceRan
 }
 
 /// 外部キューファミリから graphics キューへ所有権を取得し、`SHADER_READ_ONLY_OPTIMAL` にする。
+#[cfg(unix)]
 fn acquire_from_external(
     ld: &types::LogicalDevice,
     image: sys::Image,

@@ -1681,6 +1681,7 @@ pub struct ExternalImageOwner {
     aspects: sys::ImageAspect,
 }
 
+#[cfg(unix)]
 impl ExternalImageOwner {
     /// `image` の所有権を引き取る。メモリは [`Self::push_memory`] で追加する。
     ///
@@ -1711,7 +1712,9 @@ impl ExternalImageOwner {
     pub fn memories(&self) -> &[sys::DeviceMemory] {
         &self.memories
     }
+}
 
+impl ExternalImageOwner {
     /// 全プレーンの aspect。所有権バリアの対象範囲。
     pub const fn aspects(&self) -> sys::ImageAspect {
         self.aspects

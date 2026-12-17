@@ -58,6 +58,29 @@ pub use super::super::shared::{PushLayout, TOTAL_PUSH_BYTES};
 /// frame. Without this recycling the `next_cbv_srv_uav_offset` would hit
 /// `MAX_BINDLESS_CBV_SRV_UAV` (16 384) and subsequent descriptor writes would go
 /// out-of-bounds, corrupting the heap and causing GPU hangs / device loss.
+/// Handle-keyed maps of one [`ResourceRegistry`] shard.
+#[derive(Default)]
+struct HandleShard {
+    /// Buffer handle to its primary descriptor offset (UAV for storage, CBV for uniform).
+    buffer_offsets: HashMap<BufferHandle, u32>,
+    /// Buffer handle to its secondary SRV offset (storage buffers that need read access).
+    buffer_srv_offsets: HashMap<BufferHandle, u32>,
+    /// Every CBV/SRV/UAV slot a texture owns: one sampled SRV and one storage UAV per mip level.
+    texture_slots: HashMap<TextureHandle, TextureSlotSet>,
+    sampler_offsets: HashMap<SamplerHandle, u32>,
+    accel_offsets: HashMap<AccelerationStructureHandle, u32>,
+}
+
+const REGISTRY_SHARD_BITS: u32 = 4;
+const REGISTRY_SHARD_COUNT: usize = 1 << REGISTRY_SHARD_BITS;
+/// 2^64 / golden ratio: spreads consecutive handles across shards.
+const SHARD_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Handle maps are split into [`REGISTRY_SHARD_COUNT`] shards selected by a
+/// multiplicative hash of the handle. All methods take `&self`.
+///
+/// Lock order: a shard lock is a leaf. No other lock is taken while it is held,
+/// and no method holds two shards at once.
 #[derive(Default)]
 pub(crate) struct ResourceRegistry {
     /// Unified CBV/SRV/UAV slot allocator. All buffer and texture descriptors
@@ -65,14 +88,7 @@ pub(crate) struct ResourceRegistry {
     cbv_srv_uav: super::super::shared::SlotAllocator,
     /// Separate sampler heap allocator.
     sampler: super::super::shared::SlotAllocator,
-    /// Maps buffer handle to its primary descriptor offset (UAV for storage, CBV for uniform)
-    pub buffer_offsets: HashMap<BufferHandle, u32>,
-    /// Maps buffer handle to its secondary SRV offset (for storage buffers that need read access)
-    pub buffer_srv_offsets: HashMap<BufferHandle, u32>,
-    /// Every CBV/SRV/UAV slot a texture owns: one sampled SRV and one storage UAV per mip level.
-    pub texture_slots: HashMap<TextureHandle, TextureSlotSet>,
-    pub sampler_offsets: HashMap<SamplerHandle, u32>,
-    pub accel_offsets: HashMap<AccelerationStructureHandle, u32>,
+    shards: [Mutex<HandleShard>; REGISTRY_SHARD_COUNT],
 }
 
 /// Descriptor slots owned by one texture.
@@ -96,35 +112,53 @@ impl ResourceRegistry {
         Self::default()
     }
 
-    pub fn register_buffer_cbv(&mut self, handle: BufferHandle) -> u32 {
+    /// Lock the shard owning `handle`.
+    ///
+    /// The index is the top `REGISTRY_SHARD_BITS` bits of the hash, so it is
+    /// below `REGISTRY_SHARD_COUNT`; the fallback to shard 0 is unreachable.
+    fn shard(&self, handle: u64) -> std::sync::MutexGuard<'_, HandleShard> {
+        let hash = handle.wrapping_mul(SHARD_HASH_MULTIPLIER) >> (u64::BITS - REGISTRY_SHARD_BITS);
+        let [first, ..] = &self.shards;
+        self.shards
+            .get(usize::try_from(hash).unwrap_or(0))
+            .unwrap_or(first)
+            .lock_unpoisoned()
+    }
+
+    pub fn register_buffer_cbv(&self, handle: BufferHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.buffer_offsets.insert(handle, offset);
+        self.shard(handle).buffer_offsets.insert(handle, offset);
         offset
     }
 
-    pub fn register_buffer_srv(&mut self, handle: BufferHandle) -> u32 {
+    pub fn register_buffer_srv(&self, handle: BufferHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.buffer_srv_offsets.insert(handle, offset);
+        self.shard(handle).buffer_srv_offsets.insert(handle, offset);
         offset
     }
 
-    pub fn register_buffer_uav(&mut self, handle: BufferHandle) -> u32 {
+    pub fn register_buffer_uav(&self, handle: BufferHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.buffer_offsets.insert(handle, offset);
+        self.shard(handle).buffer_offsets.insert(handle, offset);
         offset
     }
 
     /// Register the sampled SRV covering all mip levels of a texture.
-    pub fn register_texture_sampled(&mut self, handle: TextureHandle) -> u32 {
+    pub fn register_texture_sampled(&self, handle: TextureHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.texture_slots.entry(handle).or_default().sampled = Some(offset);
+        self.shard(handle)
+            .texture_slots
+            .entry(handle)
+            .or_default()
+            .sampled = Some(offset);
         offset
     }
 
     /// Register the UAV of the next mip level (call once per level, in order).
-    pub fn register_texture_storage(&mut self, handle: TextureHandle) -> u32 {
+    pub fn register_texture_storage(&self, handle: TextureHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.texture_slots
+        self.shard(handle)
+            .texture_slots
             .entry(handle)
             .or_default()
             .storage
@@ -134,26 +168,48 @@ impl ResourceRegistry {
 
     /// Every slot a texture currently owns (for retirement requirements).
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<u32> {
-        self.texture_slots
+        self.shard(handle)
+            .texture_slots
             .get(&handle)
             .map(TextureSlotSet::all)
             .unwrap_or_default()
     }
 
-    pub fn register_sampler(&mut self, handle: SamplerHandle) -> u32 {
+    pub fn register_sampler(&self, handle: SamplerHandle) -> u32 {
         let offset = self.sampler.alloc();
-        self.sampler_offsets.insert(handle, offset);
+        self.shard(handle).sampler_offsets.insert(handle, offset);
         offset
     }
 
-    pub fn register_accel(&mut self, handle: AccelerationStructureHandle) -> u32 {
+    pub fn register_accel(&self, handle: AccelerationStructureHandle) -> u32 {
         let offset = self.cbv_srv_uav.alloc();
-        self.accel_offsets.insert(handle, offset);
+        self.shard(handle).accel_offsets.insert(handle, offset);
         offset
     }
 
-    pub fn extract_accel_slots(&mut self, handle: AccelerationStructureHandle) -> Vec<u32> {
-        self.accel_offsets.remove(&handle).into_iter().collect()
+    pub fn extract_accel_slots(&self, handle: AccelerationStructureHandle) -> Vec<u32> {
+        self.shard(handle)
+            .accel_offsets
+            .remove(&handle)
+            .into_iter()
+            .collect()
+    }
+
+    /// Descriptor offset of an acceleration structure, if registered.
+    pub fn accel_offset(&self, handle: AccelerationStructureHandle) -> Option<u32> {
+        self.shard(handle).accel_offsets.get(&handle).copied()
+    }
+
+    /// Descriptor offsets held by a buffer (primary, then SRV) without removing them.
+    pub fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<u32> {
+        let shard = self.shard(handle);
+        shard
+            .buffer_offsets
+            .get(&handle)
+            .into_iter()
+            .chain(shard.buffer_srv_offsets.get(&handle))
+            .copied()
+            .collect()
     }
 
     /// Reserve the low bindless indices for runtime protocol (frame table).
@@ -163,7 +219,7 @@ impl ResourceRegistry {
 
     /// Get the SRV offset for a buffer (for read-only access to storage buffers)
     pub fn get_buffer_srv_offset(&self, handle: BufferHandle) -> Option<u32> {
-        self.buffer_srv_offsets.get(&handle).copied()
+        self.shard(handle).buffer_srv_offsets.get(&handle).copied()
     }
 
     /// Allocate a raw descriptor slot not tied to any resource handle.
@@ -174,21 +230,21 @@ impl ResourceRegistry {
 
     /// Remove a buffer's handle mappings and return its raw descriptor slot(s)
     /// without recycling them (caller must [`LogicalDevice::queue_slot_reclamation`]).
-    pub fn extract_buffer_slots(&mut self, handle: BufferHandle) -> Vec<u32> {
-        let mut slots = Vec::new();
-        if let Some(offset) = self.buffer_offsets.remove(&handle) {
-            slots.push(offset);
-        }
-        if let Some(offset) = self.buffer_srv_offsets.remove(&handle) {
-            slots.push(offset);
-        }
-        slots
+    pub fn extract_buffer_slots(&self, handle: BufferHandle) -> Vec<u32> {
+        let mut shard = self.shard(handle);
+        shard
+            .buffer_offsets
+            .remove(&handle)
+            .into_iter()
+            .chain(shard.buffer_srv_offsets.remove(&handle))
+            .collect()
     }
 
     /// Remove a texture's handle mappings and return its raw descriptor slot(s)
     /// without recycling them (caller must [`LogicalDevice::queue_slot_reclamation`]).
-    pub fn extract_texture_slots(&mut self, handle: TextureHandle) -> Vec<u32> {
-        self.texture_slots
+    pub fn extract_texture_slots(&self, handle: TextureHandle) -> Vec<u32> {
+        self.shard(handle)
+            .texture_slots
             .remove(&handle)
             .map(|set| set.all())
             .unwrap_or_default()
@@ -200,12 +256,9 @@ impl ResourceRegistry {
     }
 
     /// Remove a sampler's handle mapping and return its slot without recycling.
-    pub fn extract_sampler_slots(&mut self, handle: SamplerHandle) -> Vec<DeferredSlot> {
-        if let Some(offset) = self.sampler_offsets.remove(&handle) {
-            vec![DeferredSlot::Sampler(offset)]
-        } else {
-            Vec::new()
-        }
+    pub fn extract_sampler_slots(&self, handle: SamplerHandle) -> Vec<DeferredSlot> {
+        let removed = self.shard(handle).sampler_offsets.remove(&handle);
+        removed.map(DeferredSlot::Sampler).into_iter().collect()
     }
 
     /// Return a sampler slot to the free list (immediate reclaim).
@@ -221,8 +274,9 @@ impl ResourceRegistry {
         }
     }
 
-    pub fn unregister_sampler(&mut self, handle: SamplerHandle) {
-        if let Some(offset) = self.sampler_offsets.remove(&handle) {
+    pub fn unregister_sampler(&self, handle: SamplerHandle) {
+        let removed = self.shard(handle).sampler_offsets.remove(&handle);
+        if let Some(offset) = removed {
             self.sampler.free(offset);
         }
     }
@@ -255,13 +309,13 @@ impl ResourceRegistry {
 mod registry_tests {
     use super::*;
 
-    fn free_buffer_slots(reg: &mut ResourceRegistry, handle: BufferHandle) {
+    fn free_buffer_slots(reg: &ResourceRegistry, handle: BufferHandle) {
         for slot in reg.extract_buffer_slots(handle) {
             reg.free_cbv_srv_uav_slot(slot);
         }
     }
 
-    fn free_texture_slots(reg: &mut ResourceRegistry, handle: TextureHandle) {
+    fn free_texture_slots(reg: &ResourceRegistry, handle: TextureHandle) {
         for slot in reg.extract_texture_slots(handle) {
             reg.free_cbv_srv_uav_slot(slot);
         }
@@ -272,11 +326,11 @@ mod registry_tests {
     /// — even after far more iterations than the heap limit.
     #[test]
     fn buffer_slots_recycled_under_churn() {
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         for i in 0..50_000u64 {
             let handle = i as BufferHandle;
             reg.register_buffer_uav(handle);
-            free_buffer_slots(&mut reg, handle);
+            free_buffer_slots(&reg, handle);
         }
         assert_eq!(
             reg.cbv_srv_uav.next_fresh(),
@@ -290,12 +344,12 @@ mod registry_tests {
     /// Both must be returned to the free list on unregister.
     #[test]
     fn storage_buffer_dual_slot_recycled() {
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         for i in 0..1_000u64 {
             let handle = i as BufferHandle;
             reg.register_buffer_uav(handle);
             reg.register_buffer_srv(handle);
-            free_buffer_slots(&mut reg, handle);
+            free_buffer_slots(&reg, handle);
         }
         assert_eq!(
             reg.cbv_srv_uav.next_fresh(),
@@ -312,12 +366,12 @@ mod registry_tests {
     /// Textures with both SRV and UAV views (storage textures) must recycle both slots.
     #[test]
     fn texture_dual_slot_recycled() {
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         for i in 0..1_000u64 {
             let handle = i as TextureHandle;
             reg.register_texture_sampled(handle);
             reg.register_texture_storage(handle);
-            free_texture_slots(&mut reg, handle);
+            free_texture_slots(&reg, handle);
         }
         assert_eq!(reg.cbv_srv_uav.next_fresh(), 2);
         assert_eq!(reg.cbv_srv_uav.free_count(), 2);
@@ -327,7 +381,7 @@ mod registry_tests {
     /// and all are reported for retirement.
     #[test]
     fn texture_mip_slots_recycled_and_reported() {
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         for i in 0..1_000u64 {
             let handle = i as TextureHandle;
             for _ in 0..4 {
@@ -335,7 +389,7 @@ mod registry_tests {
             }
             reg.register_texture_sampled(handle);
             assert_eq!(reg.texture_slot_keys(handle).len(), 5);
-            free_texture_slots(&mut reg, handle);
+            free_texture_slots(&reg, handle);
         }
         assert_eq!(reg.cbv_srv_uav.next_fresh(), 5);
         assert_eq!(reg.cbv_srv_uav.free_count(), 5);
@@ -344,7 +398,7 @@ mod registry_tests {
     /// Sampler slots are in a separate heap; verify they recycle independently.
     #[test]
     fn sampler_slots_recycled() {
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         for i in 0..5_000u64 {
             let handle = i as SamplerHandle;
             reg.register_sampler(handle);
@@ -357,7 +411,7 @@ mod registry_tests {
     /// Simultaneously-live resources must receive distinct slots.
     #[test]
     fn live_resources_get_distinct_slots() {
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         const N: u64 = 64;
         let mut slots: Vec<u32> = (0..N)
             .map(|i| reg.register_buffer_uav(i as BufferHandle))
@@ -375,7 +429,7 @@ mod registry_tests {
     /// keeping the high-water mark at or below the number of concurrently-live resources.
     #[test]
     fn high_water_mark_bounded_by_live_count() {
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         const LIVE: u64 = 8;
         const ROUNDS: u64 = 10_000;
 
@@ -383,7 +437,7 @@ mod registry_tests {
             reg.register_buffer_uav(i as BufferHandle);
         }
         for i in LIVE..LIVE + ROUNDS {
-            free_buffer_slots(&mut reg, (i - LIVE) as BufferHandle);
+            free_buffer_slots(&reg, (i - LIVE) as BufferHandle);
             reg.register_buffer_uav(i as BufferHandle);
         }
         assert!(
@@ -397,7 +451,7 @@ mod registry_tests {
     #[test]
     fn slot_deferred_until_context_retires() {
         use crate::backend::ContextHandle;
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         let handle = 1u64 as BufferHandle;
         let slot = reg.register_buffer_uav(handle);
         const CTX_A: ContextHandle = 10;
@@ -420,7 +474,7 @@ mod registry_tests {
         let mut retired = HashMap::from([(CTX_A, 4u64)]);
         let drain_pending =
             |retired: &HashMap<ContextHandle, u64>,
-             reg: &mut ResourceRegistry,
+             reg: &ResourceRegistry,
              pending: &mut Vec<PendingSlotReclamation>| {
                 let mut i = 0;
                 while i < pending.len() {
@@ -437,11 +491,11 @@ mod registry_tests {
                 }
             };
 
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(reg.cbv_srv_uav.free_count(), 0, "still in flight at seq 4");
 
         retired.insert(CTX_A, SEQ);
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(
             reg.cbv_srv_uav.free_count(),
             1,
@@ -453,7 +507,7 @@ mod registry_tests {
     #[test]
     fn slot_waits_for_all_referencing_contexts() {
         use crate::backend::ContextHandle;
-        let mut reg = ResourceRegistry::new();
+        let reg = ResourceRegistry::new();
         let handle = 2u64 as BufferHandle;
         let slot = reg.register_buffer_uav(handle);
         const CTX_A: ContextHandle = 1;
@@ -469,7 +523,7 @@ mod registry_tests {
 
         let drain_pending =
             |retired: &HashMap<ContextHandle, u64>,
-             reg: &mut ResourceRegistry,
+             reg: &ResourceRegistry,
              pending: &mut Vec<PendingSlotReclamation>| {
                 let mut i = 0;
                 while i < pending.len() {
@@ -486,15 +540,15 @@ mod registry_tests {
                 }
             };
 
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(reg.cbv_srv_uav.free_count(), 0);
 
         retired.insert(CTX_A, 3);
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(reg.cbv_srv_uav.free_count(), 0, "CTX_B still in flight");
 
         retired.insert(CTX_B, 7);
-        drain_pending(&retired, &mut reg, &mut pending);
+        drain_pending(&retired, &reg, &mut pending);
         assert_eq!(reg.cbv_srv_uav.free_count(), 1);
     }
 }
@@ -765,7 +819,7 @@ impl DeviceDeletionQueue {
 /// can lock it independently of the global backend mutex.
 pub(crate) struct DescriptorRegistry {
     /// Registry tracking resource offsets in descriptor heaps.
-    pub resource_registry: ResourceRegistry,
+    pub resource_registry: Arc<ResourceRegistry>,
     /// Maps bindless slot → per-context last-submitted seq that referenced it.
     /// Updated at every submit. Entry removed when the slot is queued for reclamation.
     pub slot_last_seen: FxHashMap<DeferredSlot, SmallContextMap<u64>>,
@@ -774,9 +828,9 @@ pub(crate) struct DescriptorRegistry {
 }
 
 impl DescriptorRegistry {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(resource_registry: Arc<ResourceRegistry>) -> Self {
         Self {
-            resource_registry: ResourceRegistry::new(),
+            resource_registry,
             slot_last_seen: FxHashMap::default(),
             pending_slot_reclamations: Vec::new(),
         }
@@ -841,9 +895,7 @@ impl DescriptorRegistry {
 
     pub(crate) fn accel_slot_keys(&self, handle: AccelerationStructureHandle) -> Vec<DeferredSlot> {
         self.resource_registry
-            .accel_offsets
-            .get(&handle)
-            .copied()
+            .accel_offset(handle)
             .map(|offset| vec![DeferredSlot::CbvSrvUav(offset)])
             .unwrap_or_default()
     }
@@ -902,14 +954,7 @@ impl DescriptorRegistry {
         handle: BufferHandle,
         base: Vec<(super::ContextHandle, u64)>,
     ) -> Vec<(super::ContextHandle, u64)> {
-        let rr = &self.resource_registry;
-        let mut slots = Vec::new();
-        if let Some(&offset) = rr.buffer_offsets.get(&handle) {
-            slots.push(offset);
-        }
-        if let Some(&offset) = rr.buffer_srv_offsets.get(&handle) {
-            slots.push(offset);
-        }
+        let slots = self.resource_registry.buffer_slot_keys(handle);
         self.merge_slot_requirements(&slots, base)
     }
 
@@ -1042,6 +1087,9 @@ pub(crate) struct LogicalDevice {
     /// `Arc` so Phase 5 can clone it out of `LogicalDevice` before dropping the
     /// global backend lock.
     pub descriptors: Arc<Mutex<DescriptorRegistry>>,
+    /// Sharded bindless slot registry, shared with [`DescriptorRegistry`].
+    /// Registration paths use it directly and never take [`Self::descriptors`].
+    pub resource_registry: Arc<ResourceRegistry>,
     /// Cached PSO blobs (graphics + compute) and disk-dirty flag.
     /// `RwLock` because reads dominate after warmup; `Arc` for Phase 5 cloning.
     pub pso_cache: Arc<RwLock<PsoCache>>,
@@ -1637,31 +1685,32 @@ handle_table!(
     RayTracingPipelineState
 );
 
-/// Consolidated DX12 backend state.
-/// This holds all the resources and state for the DX12 backend.
-pub(super) struct Dx12State {
-    pub factory: Dxgi::IDXGIFactory4,
-    /// Whether the DXGI factory/driver supports `DXGI_PRESENT_ALLOW_TEARING`
-    /// (needed for tear-free immediate presentation in windowed mode).
-    pub allow_tearing: bool,
-    pub adapters: Vec<DxgiAdapterInfo>,
-    pub devices: HashMap<DeviceHandle, SharedLogicalDevice>,
-    pub next_device_handle: DeviceHandle,
-    pub contexts: SharedContextMap,
-    pub next_context_id: super::ContextHandle,
+/// Device table.
+pub(super) struct DeviceState {
+    pub logical: HashMap<DeviceHandle, SharedLogicalDevice>,
+    pub next_handle: DeviceHandle,
     /// Synthetic context handle per device for device-queue epoch stamps (compute style).
-    pub device_owner_handles: HashMap<DeviceHandle, super::ContextHandle>,
+    pub owners: HashMap<DeviceHandle, super::ContextHandle>,
+}
+
+/// Submission-context table and fence index.
+pub(super) struct ContextState {
+    pub map: SharedContextMap,
+    pub next_id: super::ContextHandle,
     /// Fence handles for every live context, keyed by context ID.
     ///
-    /// Maintained in sync with `contexts` (inserted on create, removed on destroy).
-    /// Used by [`DescriptorRegistry::drain_ready_slot_reclamations`] and [`device_retired`] so
+    /// Maintained in sync with `map` (inserted on create, removed on destroy).
+    /// Used by [`DescriptorRegistry::drain_ready_slot_reclamations`] and `device_retired` so
     /// those paths can query fence completion without acquiring any per-context lock,
     /// avoiding a descriptors-lock → context-lock ordering hazard.
     ///
     /// Shared via [`Arc<RwLock<>>`] so [`ContextDeferredDeletionFlush`] clones can drain slots
     /// without the global backend mutex.
-    pub context_fences:
-        std::sync::Arc<std::sync::RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
+    pub fences: std::sync::Arc<std::sync::RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
+}
+
+/// Handle-keyed resource tables.
+pub(super) struct ResourceTables {
     pub buffers: SharedBufferTable,
     pub shaders: SharedShaderTable,
     pub pipelines: SharedPipelineTable,
@@ -1673,14 +1722,35 @@ pub(super) struct Dx12State {
     pub textures: SharedTextureTable,
     pub samplers: SharedSamplerTable,
     pub accels: SharedAccelTable,
-    /// Next RTV descriptor offset (high-water mark; prefer free_rtv_offsets first)
-    pub next_rtv_offset: u32,
+}
+
+/// RTV/DSV descriptor-heap offset allocation (CBV/SRV/UAV and sampler slots live in
+/// [`LogicalDevice::resource_registry`]).
+pub(super) struct RtvDsvOffsets {
+    /// Next RTV descriptor offset (high-water mark; prefer `free_rtv` first)
+    pub next_rtv: u32,
     /// Recycled RTV descriptor slots available for reuse
-    pub free_rtv_offsets: Vec<u32>,
-    /// Next DSV descriptor offset (high-water mark; prefer free_dsv_offsets first)
-    pub next_dsv_offset: u32,
+    pub free_rtv: Vec<u32>,
+    /// Next DSV descriptor offset (high-water mark; prefer `free_dsv` first)
+    pub next_dsv: u32,
     /// Recycled DSV descriptor slots available for reuse
-    pub free_dsv_offsets: Vec<u32>,
+    pub free_dsv: Vec<u32>,
+}
+
+/// Consolidated DX12 backend state.
+///
+/// Bindless descriptors are per device: see [`LogicalDevice::descriptors`] and
+/// [`LogicalDevice::resource_registry`].
+pub(super) struct Dx12State {
+    pub factory: Dxgi::IDXGIFactory4,
+    /// Whether the DXGI factory/driver supports `DXGI_PRESENT_ALLOW_TEARING`
+    /// (needed for tear-free immediate presentation in windowed mode).
+    pub allow_tearing: bool,
+    pub adapters: Vec<DxgiAdapterInfo>,
+    pub devices: DeviceState,
+    pub contexts: ContextState,
+    pub resources: ResourceTables,
+    pub rtv_dsv: RtvDsvOffsets,
     /// Per-backend Slang compiler instance
     pub slang_compiler: crate::slang::SlangCompiler,
     /// Set to `true` when a TDR / device-removal is detected (fence completed with `u64::MAX`

@@ -14,7 +14,7 @@
 
 use std::ffi::c_void;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 

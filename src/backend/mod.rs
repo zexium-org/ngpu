@@ -895,7 +895,7 @@ impl ContextDeferredDeletionFlush for NoOpDeferredDeletionFlush {
 
 /// Bookkeeping applied after [`PresentGpuWork::run`] completes without the global lock.
 #[cfg(feature = "graphics")]
-#[expect(dead_code)]
+#[cfg_attr(not(windows), expect(dead_code))]
 pub struct PresentFinishState {
     pub frame: FrameToken,
     /// Fence/timeline guarding swapchain image return (0 when immediate return).

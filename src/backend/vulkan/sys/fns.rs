@@ -6,17 +6,19 @@
 
 use core::ffi::{c_char, c_void};
 
+#[cfg(unix)]
+use vulkane::raw::bindings::{VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkMemoryRequirements2};
 use vulkane::raw::bindings::{
-    VkAllocationCallbacks, VkBindImageMemoryInfo, VkBindSparseInfo, VkBufferCopy,
+    VkAllocationCallbacks, VkBindSparseInfo, VkBufferCopy,
     VkBufferCreateInfo, VkBufferDeviceAddressInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandPoolCreateInfo, VkComputePipelineCreateInfo,
     VkCopyDescriptorSet, VkDependencyInfo, VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo,
     VkDescriptorSetLayoutCreateInfo, VkDeviceCreateInfo, VkDeviceDispatchTable,
     VkEntryDispatchTable, VkExtensionProperties, VkFenceCreateInfo, VkFormat,
     VkGraphicsPipelineCreateInfo, VkImageCopy, VkImageCreateInfo, VkImageFormatProperties,
-    VkImageLayout, VkImageMemoryRequirementsInfo2, VkImageTiling, VkImageType,
+    VkImageLayout, VkImageTiling, VkImageType,
     VkImageViewCreateInfo, VkIndexType, VkInstanceCreateInfo, VkInstanceDispatchTable,
-    VkLayerProperties, VkMemoryAllocateInfo, VkMemoryRequirements, VkMemoryRequirements2,
+    VkLayerProperties, VkMemoryAllocateInfo, VkMemoryRequirements,
     VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
     VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2, VkPipelineBindPoint,
     VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkPresentInfoKHR, VkQueryPoolCreateInfo,
@@ -353,6 +355,7 @@ pub(super) struct DeviceFns {
         unsafe extern "system" fn(*mut c_void, u64, u64, u64) -> RawResult,
     pub(super) bind_image_memory:
         unsafe extern "system" fn(*mut c_void, u64, u64, u64) -> RawResult,
+    #[cfg(unix)]
     pub(super) bind_image_memory2:
         unsafe extern "system" fn(*mut c_void, u32, *const VkBindImageMemoryInfo) -> RawResult,
     pub(super) begin_command_buffer:
@@ -376,6 +379,7 @@ pub(super) struct DeviceFns {
         unsafe extern "system" fn(*mut c_void, u64, *mut VkMemoryRequirements),
     pub(super) get_image_memory_requirements:
         unsafe extern "system" fn(*mut c_void, u64, *mut VkMemoryRequirements),
+    #[cfg(unix)]
     pub(super) get_image_memory_requirements2: unsafe extern "system" fn(
         *mut c_void,
         *const VkImageMemoryRequirementsInfo2,
@@ -558,6 +562,7 @@ macro_rules! resolve_device_fns {
             free_command_buffers: required($table.vkFreeCommandBuffers, "vkFreeCommandBuffers")?,
             bind_buffer_memory: required($table.vkBindBufferMemory, "vkBindBufferMemory")?,
             bind_image_memory: required($table.vkBindImageMemory, "vkBindImageMemory")?,
+            #[cfg(unix)]
             bind_image_memory2: required($table.vkBindImageMemory2, "vkBindImageMemory2")?,
             begin_command_buffer: required($table.vkBeginCommandBuffer, "vkBeginCommandBuffer")?,
             end_command_buffer: required($table.vkEndCommandBuffer, "vkEndCommandBuffer")?,
@@ -579,6 +584,7 @@ macro_rules! resolve_device_fns {
                 $table.vkGetImageMemoryRequirements,
                 "vkGetImageMemoryRequirements",
             )?,
+            #[cfg(unix)]
             get_image_memory_requirements2: required(
                 $table.vkGetImageMemoryRequirements2,
                 "vkGetImageMemoryRequirements2",

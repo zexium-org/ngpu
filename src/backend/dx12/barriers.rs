@@ -44,7 +44,7 @@ pub unsafe fn barrier_buffers(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
             pBufferBarriers: barriers.as_ptr(),
         },
     };
-    cmd.Barrier(&[group]);
+    unsafe { cmd.Barrier(&[group]) };
 }
 
 /// Record buffer and/or texture barrier groups in a single `Barrier()` call.
@@ -98,7 +98,7 @@ pub unsafe fn barrier_groups(
     if count == 0 {
         return;
     }
-    cmd.Barrier(&groups[..count]);
+    unsafe { cmd.Barrier(&groups[..count]) };
 }
 
 /// Record one or more texture barriers.
@@ -119,7 +119,7 @@ pub unsafe fn barrier_textures(
             pTextureBarriers: barriers.as_ptr(),
         },
     };
-    cmd.Barrier(&[group]);
+    unsafe { cmd.Barrier(&[group]) };
 }
 
 /// Record one or more global barriers.
@@ -137,7 +137,7 @@ pub unsafe fn barrier_globals(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
             pGlobalBarriers: barriers.as_ptr(),
         },
     };
-    cmd.Barrier(&[group]);
+    unsafe { cmd.Barrier(&[group]) };
 }
 
 /// Release COM references inside texture barriers that were created with `resource.clone()`.
@@ -149,7 +149,7 @@ pub unsafe fn barrier_globals(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
 /// Each barrier's `pResource` must not be used after this call.
 pub unsafe fn drop_texture_barriers(barriers: &mut [D3D12_TEXTURE_BARRIER]) {
     for b in barriers {
-        ManuallyDrop::drop(&mut b.pResource);
+        unsafe { ManuallyDrop::drop(&mut b.pResource) };
     }
 }
 
@@ -162,7 +162,7 @@ pub unsafe fn drop_texture_barriers(barriers: &mut [D3D12_TEXTURE_BARRIER]) {
 /// Each barrier's `pResource` must not be used after this call.
 pub unsafe fn drop_buffer_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
     for b in barriers {
-        ManuallyDrop::drop(&mut b.pResource);
+        unsafe { ManuallyDrop::drop(&mut b.pResource) };
     }
 }
 

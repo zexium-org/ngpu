@@ -16,14 +16,16 @@
 use core::ffi::c_void;
 use core::ptr;
 
+#[cfg(unix)]
+use vulkane::raw::bindings::{VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkMemoryRequirements2};
 use vulkane::raw::bindings::{
-    VkBindImageMemoryInfo, VkBindSparseInfo, VkBufferCopy, VkBufferCreateInfo,
+    VkBindSparseInfo, VkBufferCopy, VkBufferCreateInfo,
     VkBufferDeviceAddressInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandPoolCreateInfo, VkComputePipelineCreateInfo,
     VkCopyDescriptorSet, VkDependencyInfo, VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo,
     VkDescriptorSetLayoutCreateInfo, VkFenceCreateInfo, VkGraphicsPipelineCreateInfo, VkImageCopy,
-    VkImageCreateInfo, VkImageLayout, VkImageMemoryRequirementsInfo2, VkImageViewCreateInfo,
-    VkIndexType, VkMemoryAllocateInfo, VkMemoryRequirements, VkMemoryRequirements2,
+    VkImageCreateInfo, VkImageLayout, VkImageViewCreateInfo,
+    VkIndexType, VkMemoryAllocateInfo, VkMemoryRequirements,
     VkPipelineBindPoint, VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkPresentInfoKHR,
     VkQueryPoolCreateInfo, VkRect2D, VkRenderingInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo,
     VkSemaphoreWaitInfo, VkShaderModuleCreateInfo, VkSubmitInfo, VkSubmitInfo2,
@@ -386,6 +388,7 @@ impl Device {
         })
     }
 
+    #[cfg(unix)]
     pub unsafe fn bind_image_memory2(&self, infos: &[VkBindImageMemoryInfo]) -> Result<()> {
         let (data, len) = slice_parts(infos);
         check(unsafe { (self.f().bind_image_memory2)(self.handle.raw(), len, data) })
@@ -534,6 +537,7 @@ impl Device {
         out
     }
 
+    #[cfg(unix)]
     pub unsafe fn get_image_memory_requirements2(
         &self,
         info: &VkImageMemoryRequirementsInfo2,

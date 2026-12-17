@@ -37,6 +37,7 @@ pub(super) fn create(
     let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -184,9 +185,9 @@ pub(super) fn create(
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
     }
 
-    let handle = state.pipelines.write_unpoisoned().alloc_handle();
+    let handle = state.resources.pipelines.write_unpoisoned().alloc_handle();
 
-    let shaders_read = state.shaders.read_unpoisoned();
+    let shaders_read = state.resources.shaders.read_unpoisoned();
     let (cats, slot_kinds, strides) = shaders_read
         .entries
         .get(&fragment_shader)
@@ -206,7 +207,7 @@ pub(super) fn create(
         })
         .unwrap_or_default();
 
-    state.pipelines.write_unpoisoned().entries.insert(
+    state.resources.pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -260,6 +261,7 @@ pub(super) fn create_with_depth(
     let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(targets);
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -432,9 +434,9 @@ pub(super) fn create_with_depth(
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
     }
 
-    let handle = state.pipelines.write_unpoisoned().alloc_handle();
+    let handle = state.resources.pipelines.write_unpoisoned().alloc_handle();
 
-    let shaders_read = state.shaders.read_unpoisoned();
+    let shaders_read = state.resources.shaders.read_unpoisoned();
     let (cats, slot_kinds, strides) = shaders_read
         .entries
         .get(&fragment_shader)
@@ -454,7 +456,7 @@ pub(super) fn create_with_depth(
         })
         .unwrap_or_default();
 
-    state.pipelines.write_unpoisoned().entries.insert(
+    state.resources.pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -601,6 +603,7 @@ pub(super) fn create_mesh(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let root_signature = logical_device
@@ -694,8 +697,8 @@ pub(super) fn create_mesh(
             .context("CreatePipelineState (mesh PSO)")?
     };
 
-    let handle = state.pipelines.write_unpoisoned().alloc_handle();
-    let shaders_read = state.shaders.read_unpoisoned();
+    let handle = state.resources.pipelines.write_unpoisoned().alloc_handle();
+    let shaders_read = state.resources.shaders.read_unpoisoned();
     let (cats, slot_kinds, strides) = shaders_read
         .entries
         .get(&mesh_shader)
@@ -716,7 +719,7 @@ pub(super) fn create_mesh(
         .unwrap_or_default();
     drop(shaders_read);
 
-    state.pipelines.write_unpoisoned().entries.insert(
+    state.resources.pipelines.write_unpoisoned().entries.insert(
         handle,
         PipelineState {
             device_handle,
@@ -739,6 +742,7 @@ pub(super) fn create_mesh(
 /// Destroy a pipeline.
 pub(super) fn destroy(state: &mut Dx12State, pipeline_handle: PipelineHandle) {
     state
+        .resources
         .pipelines
         .write_unpoisoned()
         .entries

@@ -4,9 +4,7 @@
 
 use super::barriers;
 use super::types::RenderTargetState;
-use super::utils::{
-    depth_format_to_dxgi, execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence,
-};
+use super::utils::{depth_format_to_dxgi, execute_command_lists_and_signal_device, wait_for_fence};
 use super::{DeviceHandle, Dx12State, RenderTargetHandle, TextureHandle, render_commands};
 use crate::backend::ContextHandle;
 use crate::backend::RenderCommand;
@@ -24,17 +22,17 @@ use windows::{
 /// Allocate one RTV heap slot, reusing recycled slots first.
 fn alloc_rtv_offset(state: &mut Dx12State) -> Result<u32> {
     const RTV_HEAP_CAPACITY: u32 = 256;
-    if let Some(off) = state.free_rtv_offsets.pop() {
+    if let Some(off) = state.rtv_dsv.free_rtv.pop() {
         return Ok(off);
     }
-    if state.next_rtv_offset >= RTV_HEAP_CAPACITY {
+    if state.rtv_dsv.next_rtv >= RTV_HEAP_CAPACITY {
         anyhow::bail!(
             "DX12 RTV descriptor heap exhausted ({RTV_HEAP_CAPACITY} slots); \
              offscreen RenderTargets were likely dropped without destroy_render_target"
         );
     }
-    let off = state.next_rtv_offset;
-    state.next_rtv_offset += 1;
+    let off = state.rtv_dsv.next_rtv;
+    state.rtv_dsv.next_rtv += 1;
     Ok(off)
 }
 
@@ -47,6 +45,7 @@ fn create_msaa_color(
 ) -> Result<ID3D12Resource> {
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let heap = D3D12_HEAP_PROPERTIES {
@@ -108,6 +107,7 @@ fn create_color_attachments(
             let offset = alloc_rtv_offset(state)?;
             offsets.push(offset);
             let single = state
+                .resources
                 .textures
                 .read_unpoisoned()
                 .entries
@@ -124,6 +124,7 @@ fn create_color_attachments(
             };
             let logical_device = state
                 .devices
+                .logical
                 .get(&device_handle)
                 .context("Invalid device handle")?;
             let rtv_handle = unsafe {
@@ -141,7 +142,7 @@ fn create_color_attachments(
     match result {
         Ok(()) => Ok((colors, offsets, msaa)),
         Err(error) => {
-            state.free_rtv_offsets.extend(offsets);
+            state.rtv_dsv.free_rtv.extend(offsets);
             for handle in colors {
                 super::texture::destroy(state, handle);
             }
@@ -231,12 +232,13 @@ pub(super) fn create_with_depth(
 ) -> Result<RenderTargetHandle> {
     let (width, height, depth_format) = (spec.width, spec.height, spec.depth);
     anyhow::ensure!(
-        state.devices.contains_key(&device_handle),
+        state.devices.logical.contains_key(&device_handle),
         "Invalid device handle"
     );
     let (colors, rtv_offsets, msaa) = create_color_attachments(state, device_handle, spec)?;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -289,9 +291,9 @@ pub(super) fn create_with_depth(
         .context("Failed to create depth buffer")?;
         let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
 
-        let dsv_off = state.free_dsv_offsets.pop().unwrap_or_else(|| {
-            let off = state.next_dsv_offset;
-            state.next_dsv_offset += 1;
+        let dsv_off = state.rtv_dsv.free_dsv.pop().unwrap_or_else(|| {
+            let off = state.rtv_dsv.next_dsv;
+            state.rtv_dsv.next_dsv += 1;
             off
         });
 
@@ -325,23 +327,32 @@ pub(super) fn create_with_depth(
 
     unsafe { command_list.Close() }.ok();
 
-    let handle = state.render_targets.write_unpoisoned().alloc_handle();
+    let handle = state
+        .resources
+        .render_targets
+        .write_unpoisoned()
+        .alloc_handle();
 
-    state.render_targets.write_unpoisoned().entries.insert(
-        handle,
-        RenderTargetState {
-            device_handle,
-            width,
-            height,
-            colors,
-            rtv_offsets,
-            msaa,
-            depth_format,
-            depth_texture,
-            dsv_offset,
-            command_list,
-        },
-    );
+    state
+        .resources
+        .render_targets
+        .write_unpoisoned()
+        .entries
+        .insert(
+            handle,
+            RenderTargetState {
+                device_handle,
+                width,
+                height,
+                colors,
+                rtv_offsets,
+                msaa,
+                depth_format,
+                depth_texture,
+                dsv_offset,
+                command_list,
+            },
+        );
 
     tracing::debug!(
         "Created render target {}x{} (handle={}, depth={:?})",
@@ -356,6 +367,7 @@ pub(super) fn create_with_depth(
 /// Destroy an offscreen render target and recycle its RTV/DSV descriptor slots.
 pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
     let Some(rt) = state
+        .resources
         .render_targets
         .write_unpoisoned()
         .entries
@@ -363,12 +375,12 @@ pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
     else {
         return;
     };
-    state.free_rtv_offsets.extend(rt.rtv_offsets);
+    state.rtv_dsv.free_rtv.extend(rt.rtv_offsets);
     for color in rt.colors {
         super::texture::destroy(state, color);
     }
     if let Some(dsv) = rt.dsv_offset {
-        state.free_dsv_offsets.push(dsv);
+        state.rtv_dsv.free_dsv.push(dsv);
     }
 }
 
@@ -674,6 +686,7 @@ pub(super) fn render(
 ) -> Result<()> {
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -681,7 +694,7 @@ pub(super) fn render(
         .context("Failed to reset command allocator")?;
 
     let cmd = {
-        let render_targets_read = state.render_targets.read_unpoisoned();
+        let render_targets_read = state.resources.render_targets.read_unpoisoned();
         let render_target = render_targets_read
             .entries
             .get(&target)
@@ -718,6 +731,7 @@ pub(super) fn render(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 

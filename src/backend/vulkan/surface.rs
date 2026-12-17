@@ -90,25 +90,27 @@ pub(super) fn create_platform_surface(
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
     let _ = window;
 
+    #[cfg(not(target_os = "linux"))]
+    let _ = display;
+
     #[cfg(target_os = "windows")]
     {
         match window_handle.as_raw() {
             RawWindowHandle::Win32(h) => {
                 let create_info = sys::vk_struct!(sys::VkWin32SurfaceCreateInfoKHR {
-                    hwnd: h.hwnd.get() as isize,
-                    hinstance: h.hinstance.map(|i| i.get() as isize).unwrap_or(0)
+                    hwnd: h.hwnd.get() as *mut std::ffi::c_void,
+                    hinstance: h
+                        .hinstance
+                        .map_or(std::ptr::null_mut(), |i| i.get() as *mut std::ffi::c_void)
                 });
 
                 let win32_surface = instance.clone();
-                unsafe { win32_surface.create_win32_surface(&create_info, None) }
+                unsafe { win32_surface.create_win32_surface(&create_info) }
                     .context("Failed to create Win32 surface")
             }
             _ => anyhow::bail!("Expected Win32 window handle on Windows"),
         }
     }
-
-    #[cfg(not(target_os = "linux"))]
-    let _ = display;
 
     #[cfg(target_os = "linux")]
     {

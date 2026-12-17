@@ -145,7 +145,7 @@ pub(super) fn install_debug_layer_exception_handler() {
 
     static HANDLER_INIT: std::sync::Once = std::sync::Once::new();
     HANDLER_INIT.call_once(|| {
-        extern "system" {
+        unsafe extern "system" {
             fn SetUnhandledExceptionFilter(
                 filter: Option<unsafe extern "system" fn(*mut std::ffi::c_void) -> i32>,
             ) -> Option<unsafe extern "system" fn(*mut std::ffi::c_void) -> i32>;
@@ -163,10 +163,12 @@ pub(super) fn install_debug_layer_exception_handler() {
                 _context_record: *mut std::ffi::c_void,
             }
             let ptrs = info as *const ExceptionPointers;
-            let code = if !ptrs.is_null() && !(*ptrs).exception_record.is_null() {
-                (*(*ptrs).exception_record).exception_code
-            } else {
-                0
+            let code = unsafe {
+                if !ptrs.is_null() && !(*ptrs).exception_record.is_null() {
+                    (*(*ptrs).exception_record).exception_code
+                } else {
+                    0
+                }
             };
             if code == D3D12_DEBUG_LAYER_EXCEPTION {
                 -1
@@ -244,33 +246,41 @@ impl Dx12Backend {
             factory: shared.factory.clone(),
             allow_tearing: shared.allow_tearing,
             adapters: shared.adapters.clone(),
-            devices: HashMap::new(),
-            next_device_handle: 1,
-            contexts: std::sync::Arc::new(std::sync::RwLock::new(HashMap::new())),
-            next_context_id: 1,
-            device_owner_handles: HashMap::new(),
-            context_fences: std::sync::Arc::new(std::sync::RwLock::new(HashMap::new())),
-            buffers: std::sync::Arc::new(std::sync::RwLock::new(types::BufferTable::new())),
-            shaders: std::sync::Arc::new(std::sync::RwLock::new(types::ShaderTable::new())),
-            pipelines: std::sync::Arc::new(std::sync::RwLock::new(types::PipelineTable::new())),
-            compute_pipelines: std::sync::Arc::new(std::sync::RwLock::new(
-                types::ComputePipelineTable::new(),
-            )),
-            rt_pipelines: std::sync::Arc::new(std::sync::RwLock::new(
-                types::RayTracingPipelineTable::new(),
-            )),
-            render_targets: std::sync::Arc::new(std::sync::RwLock::new(
-                types::RenderTargetTable::new(),
-            )),
-            surfaces: HashMap::new(),
-            next_surface_handle: 1,
-            textures: std::sync::Arc::new(std::sync::RwLock::new(types::TextureTable::new())),
-            samplers: std::sync::Arc::new(std::sync::RwLock::new(types::SamplerTable::new())),
-            accels: std::sync::Arc::new(std::sync::RwLock::new(types::AccelTable::new())),
-            next_rtv_offset: 0,
-            free_rtv_offsets: Vec::new(),
-            next_dsv_offset: 0,
-            free_dsv_offsets: Vec::new(),
+            devices: types::DeviceState {
+                logical: HashMap::new(),
+                next_handle: 1,
+                owners: HashMap::new(),
+            },
+            contexts: types::ContextState {
+                map: std::sync::Arc::new(std::sync::RwLock::new(HashMap::new())),
+                next_id: 1,
+                fences: std::sync::Arc::new(std::sync::RwLock::new(HashMap::new())),
+            },
+            resources: types::ResourceTables {
+                buffers: std::sync::Arc::new(std::sync::RwLock::new(types::BufferTable::new())),
+                shaders: std::sync::Arc::new(std::sync::RwLock::new(types::ShaderTable::new())),
+                pipelines: std::sync::Arc::new(std::sync::RwLock::new(types::PipelineTable::new())),
+                compute_pipelines: std::sync::Arc::new(std::sync::RwLock::new(
+                    types::ComputePipelineTable::new(),
+                )),
+                rt_pipelines: std::sync::Arc::new(std::sync::RwLock::new(
+                    types::RayTracingPipelineTable::new(),
+                )),
+                render_targets: std::sync::Arc::new(std::sync::RwLock::new(
+                    types::RenderTargetTable::new(),
+                )),
+                surfaces: HashMap::new(),
+                next_surface_handle: 1,
+                textures: std::sync::Arc::new(std::sync::RwLock::new(types::TextureTable::new())),
+                samplers: std::sync::Arc::new(std::sync::RwLock::new(types::SamplerTable::new())),
+                accels: std::sync::Arc::new(std::sync::RwLock::new(types::AccelTable::new())),
+            },
+            rtv_dsv: types::RtvDsvOffsets {
+                next_rtv: 0,
+                free_rtv: Vec::new(),
+                next_dsv: 0,
+                free_dsv: Vec::new(),
+            },
             slang_compiler,
             device_removed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             validation,
@@ -311,16 +321,16 @@ impl Dx12Backend {
         if api_log::enabled() {
             api_log::log_device_destroy(device_handle);
         }
-        if let Some(logical_device) = self.state.devices.remove(&device_handle) {
-            if let Some(owner) = self.state.device_owner_handles.remove(&device_handle) {
-                self.state.context_fences.write_unpoisoned().remove(&owner);
+        if let Some(logical_device) = self.state.devices.logical.remove(&device_handle) {
+            if let Some(owner) = self.state.devices.owners.remove(&device_handle) {
+                self.state.contexts.fences.write_unpoisoned().remove(&owner);
             }
             let _ = logical_device.submission_worker.flush();
             let _ = self.wait_for_gpu(device_handle, &logical_device);
             logical_device
                 .timeline_next
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let fences = self.state.context_fences.read_unpoisoned();
+            let fences = self.state.contexts.fences.read_unpoisoned();
             logical_device.flush_deletion_queue(&fences);
 
             if let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take() {
@@ -355,6 +365,7 @@ impl Dx12Backend {
 
             let buffer_handles: Vec<_> = self
                 .state
+                .resources
                 .buffers
                 .read_unpoisoned()
                 .entries
@@ -364,6 +375,7 @@ impl Dx12Backend {
                 .collect();
             for handle in buffer_handles {
                 self.state
+                    .resources
                     .buffers
                     .write_unpoisoned()
                     .entries
@@ -372,6 +384,7 @@ impl Dx12Backend {
 
             let shader_handles: Vec<_> = self
                 .state
+                .resources
                 .shaders
                 .read_unpoisoned()
                 .entries
@@ -381,6 +394,7 @@ impl Dx12Backend {
                 .collect();
             for handle in shader_handles {
                 self.state
+                    .resources
                     .shaders
                     .write_unpoisoned()
                     .entries
@@ -389,6 +403,7 @@ impl Dx12Backend {
 
             let pipeline_handles: Vec<_> = self
                 .state
+                .resources
                 .pipelines
                 .read_unpoisoned()
                 .entries
@@ -398,6 +413,7 @@ impl Dx12Backend {
                 .collect();
             for handle in pipeline_handles {
                 self.state
+                    .resources
                     .pipelines
                     .write_unpoisoned()
                     .entries
@@ -406,6 +422,7 @@ impl Dx12Backend {
 
             let target_handles: Vec<_> = self
                 .state
+                .resources
                 .render_targets
                 .read_unpoisoned()
                 .entries
@@ -415,6 +432,7 @@ impl Dx12Backend {
                 .collect();
             for handle in target_handles {
                 self.state
+                    .resources
                     .render_targets
                     .write_unpoisoned()
                     .entries
@@ -423,17 +441,19 @@ impl Dx12Backend {
 
             let surface_handles: Vec<_> = self
                 .state
+                .resources
                 .surfaces
                 .iter()
                 .filter(|(_, s)| s.device_handle == device_handle)
                 .map(|(h, _)| *h)
                 .collect();
             for handle in surface_handles {
-                self.state.surfaces.remove(&handle);
+                self.state.resources.surfaces.remove(&handle);
             }
 
             let texture_handles: Vec<_> = self
                 .state
+                .resources
                 .textures
                 .read_unpoisoned()
                 .entries
@@ -443,6 +463,7 @@ impl Dx12Backend {
                 .collect();
             for handle in texture_handles {
                 self.state
+                    .resources
                     .textures
                     .write_unpoisoned()
                     .entries
@@ -451,6 +472,7 @@ impl Dx12Backend {
 
             let sampler_handles: Vec<_> = self
                 .state
+                .resources
                 .samplers
                 .read_unpoisoned()
                 .entries
@@ -460,6 +482,7 @@ impl Dx12Backend {
                 .collect();
             for handle in sampler_handles {
                 self.state
+                    .resources
                     .samplers
                     .write_unpoisoned()
                     .entries
@@ -476,7 +499,7 @@ impl Drop for Dx12Backend {
         tracing::info!("Shutting down DX12 backend");
 
         let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
-        let device_handles: Vec<_> = self.state.devices.keys().copied().collect();
+        let device_handles: Vec<_> = self.state.devices.logical.keys().copied().collect();
         for handle in device_handles {
             self.destroy_device_inner_locked(handle);
         }
@@ -493,7 +516,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
             return Ok(None);
         }
         let device_handle = context::context_device(&self.state, ctx)?;
-        let Some(ld) = self.state.devices.get(&device_handle) else {
+        let Some(ld) = self.state.devices.logical.get(&device_handle) else {
             return Ok(None);
         };
         let horizon = crate::backend::submission_worker::submission_horizon(&ld.timeline_next);
@@ -519,7 +542,8 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         }
         let fence = self
             .state
-            .context_fences
+            .contexts
+            .fences
             .read_unpoisoned()
             .get(&ctx)
             .context("Invalid context handle")?
@@ -534,12 +558,13 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
         value: crate::timeline::TimelineValue,
     ) -> Result<()> {
         let device_handle = self.context_device(ctx)?;
-        if let Some(ld) = self.state.devices.get(&device_handle) {
+        if let Some(ld) = self.state.devices.logical.get(&device_handle) {
             ld.submission_worker.flush()?;
         }
         let fence = self
             .state
-            .context_fences
+            .contexts
+            .fences
             .read_unpoisoned()
             .get(&ctx)
             .context("Invalid context handle")?
@@ -547,7 +572,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
             .clone();
         let completed = unsafe { fence.GetCompletedValue() };
         if completed == u64::MAX {
-            if let Some(ld) = self.state.devices.get(&device_handle) {
+            if let Some(ld) = self.state.devices.logical.get(&device_handle) {
                 diagnostic::first_touch_device_removed(
                     &ld.device,
                     &self.state.device_removed,
@@ -561,15 +586,15 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
             anyhow::bail!("GPU device removed (TDR)");
         }
         let drain_to = value.min(completed);
-        if let Some(ld) = self.state.devices.get(&device_handle) {
-            if let Some(sc_arc) = self.state.contexts.read_unpoisoned().get(&ctx).cloned() {
+        if let Some(ld) = self.state.devices.logical.get(&device_handle) {
+            if let Some(sc_arc) = self.state.contexts.map.read_unpoisoned().get(&ctx).cloned() {
                 let mut sc = sc_arc.lock_unpoisoned();
                 context::drain_context_deletion_queue_up_to(ld, &mut sc, drain_to);
                 context::drain_pending_gpu_profiles_up_to(ld, &mut sc, completed);
             }
-            ld.process_deletion_queue_up_to(&self.state.context_fences);
+            ld.process_deletion_queue_up_to(&self.state.contexts.fences);
             let descriptors_arc = std::sync::Arc::clone(&ld.descriptors);
-            let fences = self.state.context_fences.read_unpoisoned();
+            let fences = self.state.contexts.fences.read_unpoisoned();
             descriptors_arc
                 .lock_unpoisoned()
                 .drain_ready_slot_reclamations(&fences);
@@ -639,6 +664,7 @@ impl GpuBackendMut for Dx12Backend {
         let ctxs: Vec<ContextHandle> = self
             .state
             .contexts
+            .map
             .read_unpoisoned()
             .iter()
             .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device_handle)
@@ -655,6 +681,7 @@ impl GpuBackendMut for Dx12Backend {
         let logical_device = self
             .state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?
             .clone();
@@ -680,9 +707,9 @@ impl GpuBackendMut for Dx12Backend {
         let device_handle = self.context_device(ctx).ok()?;
         Some(std::sync::Arc::new(Dx12ContextDeferredDeletionFlush {
             ctx,
-            sc: std::sync::Arc::clone(self.state.contexts.read_unpoisoned().get(&ctx)?),
-            ld: std::sync::Arc::clone(self.state.devices.get(&device_handle)?),
-            context_fences: std::sync::Arc::clone(&self.state.context_fences),
+            sc: std::sync::Arc::clone(self.state.contexts.map.read_unpoisoned().get(&ctx)?),
+            ld: std::sync::Arc::clone(self.state.devices.logical.get(&device_handle)?),
+            context_fences: std::sync::Arc::clone(&self.state.contexts.fences),
         }))
     }
 
@@ -690,10 +717,10 @@ impl GpuBackendMut for Dx12Backend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextGpuProgress>> {
-        self.state.contexts.read_unpoisoned().get(&ctx)?;
+        self.state.contexts.map.read_unpoisoned().get(&ctx)?;
         Some(std::sync::Arc::new(Dx12ContextGpuProgress {
             ctx,
-            context_fences: std::sync::Arc::clone(&self.state.context_fences),
+            context_fences: std::sync::Arc::clone(&self.state.contexts.fences),
         }))
     }
 
@@ -701,7 +728,7 @@ impl GpuBackendMut for Dx12Backend {
         &self,
         ctx: ContextHandle,
     ) -> std::sync::Arc<dyn crate::backend::ContextReclamationScope> {
-        if let Some(sc) = self.state.contexts.read_unpoisoned().get(&ctx) {
+        if let Some(sc) = self.state.contexts.map.read_unpoisoned().get(&ctx) {
             return std::sync::Arc::new(Dx12ContextReclamationScope {
                 sc: std::sync::Arc::clone(sc),
             });
@@ -714,7 +741,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn is_device_valid(&self, device: DeviceHandle) -> bool {
-        self.state.devices.contains_key(&device)
+        self.state.devices.logical.contains_key(&device)
     }
 
     fn is_device_lost(&self, _device: DeviceHandle) -> bool {
@@ -730,7 +757,7 @@ impl GpuBackendMut for Dx12Backend {
         };
         use windows::core::Interface;
 
-        let ld = self.state.devices.get(&device)?;
+        let ld = self.state.devices.logical.get(&device)?;
         let adapter = self
             .state
             .adapters
@@ -810,7 +837,7 @@ impl GpuBackendMut for Dx12Backend {
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
         buffer::read_readback_buffer(
-            &self.state.buffers.read_unpoisoned().entries,
+            &self.state.resources.buffers.read_unpoisoned().entries,
             buffer,
             output,
         )
@@ -845,7 +872,7 @@ impl GpuBackendMut for Dx12Backend {
         output: &mut [u8],
     ) -> Result<()> {
         buffer::read_texture_readback_staging(
-            &self.state.buffers.read_unpoisoned().entries,
+            &self.state.resources.buffers.read_unpoisoned().entries,
             buffer,
             layout,
             output,
@@ -1014,7 +1041,8 @@ impl GpuBackendMut for Dx12Backend {
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
         self.state
-            .context_fences
+            .contexts
+            .fences
             .read_unpoisoned()
             .get(&ctx)
             .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
@@ -1032,13 +1060,14 @@ impl GpuBackendMut for Dx12Backend {
         let signal_queue = self
             .state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .map(|sc_arc| std::sync::Arc::clone(&sc_arc.lock_unpoisoned().signal_queue));
         let Some(signal_queue) = signal_queue else {
             return Vec::new();
         };
-        for surface in self.state.surfaces.values_mut() {
+        for surface in self.state.resources.surfaces.values_mut() {
             if surface.device_handle != device_handle {
                 continue;
             }
@@ -1093,6 +1122,7 @@ impl GpuBackendMut for Dx12Backend {
     ) -> Option<TextureHandle> {
         let index = usize::try_from(index).ok()?;
         self.state
+            .resources
             .render_targets
             .read_unpoisoned()
             .entries
@@ -1195,6 +1225,7 @@ impl GpuBackendMut for Dx12Backend {
 
         let (cats, slot_kinds, strides) = self
             .state
+            .resources
             .shaders
             .read_unpoisoned()
             .entries
@@ -1210,7 +1241,8 @@ impl GpuBackendMut for Dx12Backend {
             .unwrap_or_default();
 
         {
-            let mut compute_pipelines_write = self.state.compute_pipelines.write_unpoisoned();
+            let mut compute_pipelines_write =
+                self.state.resources.compute_pipelines.write_unpoisoned();
             if let Some(ps) = compute_pipelines_write.entries.get_mut(&handle) {
                 ps.push_constant_categories = cats;
                 ps.push_constant_slot_kinds = slot_kinds;
@@ -1240,6 +1272,7 @@ impl GpuBackendMut for Dx12Backend {
         )?;
         let (cats, slot_kinds, strides) = self
             .state
+            .resources
             .shaders
             .read_unpoisoned()
             .entries
@@ -1254,7 +1287,7 @@ impl GpuBackendMut for Dx12Backend {
             })
             .unwrap_or_default();
         {
-            let mut rt_write = self.state.rt_pipelines.write_unpoisoned();
+            let mut rt_write = self.state.resources.rt_pipelines.write_unpoisoned();
             if let Some(ps) = rt_write.entries.get_mut(&handle) {
                 ps.push_constant_categories = cats;
                 ps.push_constant_slot_kinds = slot_kinds;
@@ -1276,6 +1309,7 @@ impl GpuBackendMut for Dx12Backend {
     ) {
         if let Some(s) = self
             .state
+            .resources
             .shaders
             .write_unpoisoned()
             .entries
@@ -1299,7 +1333,7 @@ impl GpuBackendMut for Dx12Backend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Option<crate::slang::graphics_link::StageInterface> {
-        let shaders = self.state.shaders.read_unpoisoned();
+        let shaders = self.state.resources.shaders.read_unpoisoned();
         let reflection = shaders.entries.get(&shader)?.reflection.as_ref()?;
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
@@ -1322,6 +1356,7 @@ impl GpuBackendMut for Dx12Backend {
     ) {
         if let Some(ps) = self
             .state
+            .resources
             .pipelines
             .write_unpoisoned()
             .entries
@@ -1337,7 +1372,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn reset_buffer_heaps(&mut self, device_handle: DeviceHandle) {
-        for sc_arc in self.state.contexts.read_unpoisoned().values() {
+        for sc_arc in self.state.contexts.map.read_unpoisoned().values() {
             let mut sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
                 sc.staging_belt.trim();
@@ -1352,13 +1387,9 @@ impl GpuBackendMut for Dx12Backend {
     ) -> u32 {
         self.state
             .devices
+            .logical
             .get(&device_handle)
-            .map(|ld| {
-                ld.descriptors
-                    .lock_unpoisoned()
-                    .resource_registry
-                    .available_slots(category)
-            })
+            .map(|ld| ld.resource_registry.available_slots(category))
             .unwrap_or(0)
     }
 
@@ -1374,6 +1405,7 @@ impl GpuBackendMut for Dx12Backend {
         let ctx_pending = self
             .state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .map(|sc| sc.lock_unpoisoned().deletion_queue.pending_len())
@@ -1384,6 +1416,7 @@ impl GpuBackendMut for Dx12Backend {
     fn device_deferred_deletion_pending_count(&self, device: DeviceHandle) -> usize {
         self.state
             .devices
+            .logical
             .get(&device)
             .map(|ld| ld.deletion_queue.lock_unpoisoned().pending_len())
             .unwrap_or(0)

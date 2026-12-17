@@ -29,6 +29,7 @@ pub(super) fn create(
     anyhow::ensure!(
         state
             .devices
+            .logical
             .get(&device_handle)
             .and_then(|ld| state
                 .adapters
@@ -46,6 +47,7 @@ pub(super) fn create(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let root_signature = logical_device
@@ -199,28 +201,37 @@ pub(super) fn create(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("rt_pipeline#{raygen}"));
 
-    let handle = state.rt_pipelines.write_unpoisoned().alloc_handle();
-    state.rt_pipelines.write_unpoisoned().entries.insert(
-        handle,
-        RayTracingPipelineState {
-            device_handle,
-            state_object,
-            root_signature,
-            sbt,
-            raygen_va: base,
-            raygen_size: region,
-            miss_va: base + region,
-            miss_size: region,
-            miss_stride: region,
-            hit_va: base + region * 2,
-            hit_size: region,
-            hit_stride: region,
-            push_constant_categories: Vec::new(),
-            push_constant_slot_kinds: Vec::new(),
-            binding_element_strides: Vec::new(),
-            shader_debug_name,
-        },
-    );
+    let handle = state
+        .resources
+        .rt_pipelines
+        .write_unpoisoned()
+        .alloc_handle();
+    state
+        .resources
+        .rt_pipelines
+        .write_unpoisoned()
+        .entries
+        .insert(
+            handle,
+            RayTracingPipelineState {
+                device_handle,
+                state_object,
+                root_signature,
+                sbt,
+                raygen_va: base,
+                raygen_size: region,
+                miss_va: base + region,
+                miss_size: region,
+                miss_stride: region,
+                hit_va: base + region * 2,
+                hit_size: region,
+                hit_stride: region,
+                push_constant_categories: Vec::new(),
+                push_constant_slot_kinds: Vec::new(),
+                binding_element_strides: Vec::new(),
+                shader_debug_name,
+            },
+        );
     Ok(handle)
 }
 
@@ -261,6 +272,7 @@ fn create_upload_buffer(device: &ID3D12Device10, size: u64) -> Result<ID3D12Reso
 
 pub(super) fn destroy(state: &Dx12State, handle: RayTracingPipelineHandle) {
     state
+        .resources
         .rt_pipelines
         .write_unpoisoned()
         .entries

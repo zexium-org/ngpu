@@ -6,7 +6,9 @@
 //! driver generation share a 24-byte prefix (header GUID plus driver id), so a
 //! single rejection drops that whole generation instead of failing every PSO.
 
-use crate::types::{ColorTargetState, DepthStencilState, PrimitiveTopology, VertexBufferLayout};
+use crate::types::{
+    ColorTargetState, DepthStencilState, PrimitiveTopology, TextureFormat, VertexBufferLayout,
+};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::io::Write;
@@ -111,9 +113,11 @@ pub(super) fn d3d12_cached_pso(blob: &[u8]) -> D3D12_CACHED_PIPELINE_STATE {
 }
 
 pub(super) unsafe fn id3dblob_to_vec(blob: &ID3DBlob) -> Vec<u8> {
-    let ptr = blob.GetBufferPointer() as *const u8;
-    let len = blob.GetBufferSize();
-    std::slice::from_raw_parts(ptr, len).to_vec()
+    unsafe {
+        let ptr = blob.GetBufferPointer() as *const u8;
+        let len = blob.GetBufferSize();
+        std::slice::from_raw_parts(ptr, len).to_vec()
+    }
 }
 const FILE_MAGIC: &[u8; 8] = b"GD12PSOB";
 /// Version 2 stores the DXGI driver version and vendor/device id ahead of the maps.

@@ -210,11 +210,13 @@ define_flags! {
     /// `VkExternalMemoryHandleTypeFlagBits`.
     ExternalMemoryHandleType(u32) {
         /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT`
+        #[cfg(unix)]
         DMA_BUF_EXT = 0x200;
     }
     /// `VkExternalSemaphoreHandleTypeFlagBits`.
     ExternalSemaphoreHandleType(u32) {
         /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT`
+        #[cfg(unix)]
         OPAQUE_FD = 1;
     }
     /// `VkImageAspectFlagBits`.
@@ -224,18 +226,25 @@ define_flags! {
         /// `VK_IMAGE_ASPECT_DEPTH_BIT`
         DEPTH = 2;
         /// `VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT`
+        #[cfg(unix)]
         MEMORY_PLANE_0_EXT = 0x80;
         /// `VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT`
+        #[cfg(unix)]
         MEMORY_PLANE_1_EXT = 0x100;
         /// `VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT`
+        #[cfg(unix)]
         MEMORY_PLANE_2_EXT = 0x200;
         /// `VK_IMAGE_ASPECT_MEMORY_PLANE_3_BIT_EXT`
+        #[cfg(unix)]
         MEMORY_PLANE_3_EXT = 0x400;
         /// `VK_IMAGE_ASPECT_PLANE_0_BIT`
+        #[cfg(unix)]
         PLANE_0 = 0x10;
         /// `VK_IMAGE_ASPECT_PLANE_1_BIT`
+        #[cfg(unix)]
         PLANE_1 = 0x20;
         /// `VK_IMAGE_ASPECT_PLANE_2_BIT`
+        #[cfg(unix)]
         PLANE_2 = 0x40;
         /// `VK_IMAGE_ASPECT_STENCIL_BIT`
         STENCIL = 4;
@@ -243,8 +252,10 @@ define_flags! {
     /// `VkImageCreateFlagBits`.
     ImageCreate(u32) {
         /// `VK_IMAGE_CREATE_DISJOINT_BIT`
+        #[cfg(unix)]
         DISJOINT = 0x200;
         /// `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT`
+        #[cfg(unix)]
         MUTABLE_FORMAT = 8;
     }
     /// `VkImageUsageFlagBits`.

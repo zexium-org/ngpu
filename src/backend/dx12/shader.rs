@@ -11,10 +11,11 @@ pub(super) fn create_with_checks(
 ) -> Result<ShaderHandle> {
     let _ = state
         .devices
+        .logical
         .get(&desc.device)
         .context("Invalid device handle")?;
 
-    let handle = state.shaders.write_unpoisoned().alloc_handle();
+    let handle = state.resources.shaders.write_unpoisoned().alloc_handle();
 
     let stored_paths: Vec<String> = desc.search_paths.iter().map(|s| s.to_string()).collect();
     let stored_defines: Vec<(String, String)> = desc
@@ -23,7 +24,7 @@ pub(super) fn create_with_checks(
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
 
-    state.shaders.write_unpoisoned().entries.insert(
+    state.resources.shaders.write_unpoisoned().entries.insert(
         handle,
         ShaderState {
             device_handle: desc.device,
@@ -49,6 +50,7 @@ pub(super) fn create_with_checks(
 /// Destroy a shader.
 pub(super) fn destroy(state: &mut Dx12State, shader_handle: ShaderHandle) {
     state
+        .resources
         .shaders
         .write_unpoisoned()
         .entries
@@ -63,7 +65,7 @@ pub(super) fn ensure_stage_compiled(
     stage: crate::slang::SlangStage,
 ) -> Result<Vec<u8>> {
     let remap_fp = {
-        let shaders_read = state.shaders.read_unpoisoned();
+        let shaders_read = state.resources.shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
@@ -104,7 +106,7 @@ pub(super) fn ensure_stage_compiled(
         .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {:?}", stage))?;
 
     let (slang_source, search_paths, optimization_level, extra_defines, layout_checks_snapshot) = {
-        let shaders_read = state.shaders.read_unpoisoned();
+        let shaders_read = state.resources.shaders.read_unpoisoned();
         let shader = shaders_read
             .entries
             .get(&shader_handle)
@@ -135,8 +137,14 @@ pub(super) fn ensure_stage_compiled(
         .iter()
         .all(|(k, _)| k.as_str() != "NGPU_RAY_QUERY")
     {
-        if let Some(shader) = state.shaders.read_unpoisoned().entries.get(&shader_handle) {
-            if let Some(ld) = state.devices.get(&shader.device_handle) {
+        if let Some(shader) = state
+            .resources
+            .shaders
+            .read_unpoisoned()
+            .entries
+            .get(&shader_handle)
+        {
+            if let Some(ld) = state.devices.logical.get(&shader.device_handle) {
                 if state
                     .adapters
                     .iter()
@@ -206,7 +214,7 @@ pub(super) fn ensure_stage_compiled(
     }
 
     {
-        let mut shaders_write = state.shaders.write_unpoisoned();
+        let mut shaders_write = state.resources.shaders.write_unpoisoned();
         let shader = shaders_write.entries.get_mut(&shader_handle).unwrap();
         if remap_fp != 0 {
             shader
@@ -278,7 +286,7 @@ pub(super) fn seed_compute_stage(
     bytecode: &[u8],
     new_reflection: crate::slang::ShaderReflection,
 ) -> Result<()> {
-    let mut shaders_write = state.shaders.write_unpoisoned();
+    let mut shaders_write = state.resources.shaders.write_unpoisoned();
     let shader = shaders_write
         .entries
         .get_mut(&shader_handle)

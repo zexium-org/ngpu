@@ -847,6 +847,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
                     }],
                 }],
                 push_constant_categories: vec![Some(ResourceCategory::Accel), None],
+                push_constant_slot_kinds: Vec::new(),
                 binding_element_strides: vec![Some(16), None],
                 stage_interfaces: vec![StageInterface {
                     stage: "fragment".to_owned(),

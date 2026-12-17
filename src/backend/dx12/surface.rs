@@ -73,6 +73,7 @@ pub(super) fn create(
     );
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -152,9 +153,9 @@ pub(super) fn create(
         let buffer: ID3D12Resource =
             unsafe { swapchain.GetBuffer(i as u32) }.context("Failed to get swapchain buffer")?;
 
-        let rtv_offset = state.free_rtv_offsets.pop().unwrap_or_else(|| {
-            let off = state.next_rtv_offset;
-            state.next_rtv_offset += 1;
+        let rtv_offset = state.rtv_dsv.free_rtv.pop().unwrap_or_else(|| {
+            let off = state.rtv_dsv.next_rtv;
+            state.rtv_dsv.next_rtv += 1;
             off
         });
 
@@ -223,8 +224,8 @@ pub(super) fn create(
         .context("Failed to create surface depth buffer")?;
         let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
 
-        let dsv_off = state.next_dsv_offset;
-        state.next_dsv_offset += 1;
+        let dsv_off = state.rtv_dsv.next_dsv;
+        state.rtv_dsv.next_dsv += 1;
 
         let dsv_handle = unsafe {
             let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -273,10 +274,10 @@ pub(super) fn create(
         });
     }
 
-    let handle = state.next_surface_handle;
-    state.next_surface_handle += 1;
+    let handle = state.resources.next_surface_handle;
+    state.resources.next_surface_handle += 1;
 
-    state.surfaces.insert(
+    state.resources.surfaces.insert(
         handle,
         SurfaceState {
             device_handle,
@@ -309,6 +310,7 @@ pub(super) fn create(
 /// Destroy a surface.
 pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
     let scratch_handles: Vec<TextureHandle> = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .map(|s| {
@@ -320,6 +322,7 @@ pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
         .unwrap_or_default();
 
     if state
+        .resources
         .surfaces
         .get(&surface_handle)
         .and_then(|s| s.current_texture_handle)
@@ -334,15 +337,15 @@ pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
         texture::destroy(state, h);
     }
 
-    if let Some(surface_state) = state.surfaces.remove(&surface_handle) {
-        if let Some(logical_device) = state.devices.get(&surface_state.device_handle) {
+    if let Some(surface_state) = state.resources.surfaces.remove(&surface_handle) {
+        if let Some(logical_device) = state.devices.logical.get(&surface_state.device_handle) {
             let _ = wait_for_gpu(logical_device);
         }
         for offset in surface_state.rtv_offsets {
-            state.free_rtv_offsets.push(offset);
+            state.rtv_dsv.free_rtv.push(offset);
         }
         if let Some(dsv_off) = surface_state.dsv_offset {
-            state.free_dsv_offsets.push(dsv_off);
+            state.rtv_dsv.free_dsv.push(dsv_off);
         }
         if let Some(SendSyncHandle(waitable)) = surface_state.frame_latency_waitable {
             unsafe { CloseHandle(waitable) }.ok();
@@ -361,6 +364,7 @@ pub(super) fn acquire(
     ctx: super::ContextHandle,
 ) -> Result<(SwapchainImageHandle, u32)> {
     if state
+        .resources
         .surfaces
         .get(&surface_handle)
         .and_then(|s| s.current_texture_handle)
@@ -371,6 +375,7 @@ pub(super) fn acquire(
 
     let (present_slot, device_handle, waitable, prev_fence) = {
         let surface = state
+            .resources
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?;
@@ -393,21 +398,23 @@ pub(super) fn acquire(
             let _tz = crate::tracy_zone!("surface.acquire.fence_wait");
             let logical_device = state
                 .devices
+                .logical
                 .get(&device_handle)
                 .context("Surface's device is invalid")?;
             wait_for_fence(&logical_device.fence, prev_fence)?;
         }
-        if let Some(surf) = state.surfaces.get_mut(&surface_handle) {
+        if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle) {
             surf.frame_sync[present_slot].fence_value = 0;
         }
     }
 
-    if let Some(device) = state.devices.get(&device_handle) {
+    if let Some(device) = state.devices.logical.get(&device_handle) {
         let _tz = crate::tracy_zone!("surface.acquire.deletion_queue");
-        device.process_deletion_queue_up_to(&state.context_fences);
+        device.process_deletion_queue_up_to(&state.contexts.fences);
     }
 
     let surface = state
+        .resources
         .surfaces
         .get_mut(&surface_handle)
         .context("Invalid surface handle")?;
@@ -438,13 +445,13 @@ pub(super) fn acquire(
     };
 
     {
-        let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
         surface.current_texture_handle = Some(tex_handle);
         surface.pending_acquire_count = surface.pending_acquire_count.saturating_add(1);
         surface.current_frame = (present_slot + 1) % MAX_FRAMES_IN_FLIGHT;
     }
 
-    if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
+    if let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx) {
         sc_arc
             .lock_unpoisoned()
             .signal_queue
@@ -456,6 +463,7 @@ pub(super) fn acquire(
 
 pub(super) fn submit_frame(state: &mut Dx12State, frame: &FrameToken) -> Result<u64> {
     let device_handle = state
+        .resources
         .surfaces
         .get(&frame.surface)
         .context("Invalid surface handle")?
@@ -463,6 +471,7 @@ pub(super) fn submit_frame(state: &mut Dx12State, frame: &FrameToken) -> Result<
 
     let pending = {
         let surf = state
+            .resources
             .surfaces
             .get_mut(&frame.surface)
             .context("Invalid surface handle")?;
@@ -475,6 +484,7 @@ pub(super) fn submit_frame(state: &mut Dx12State, frame: &FrameToken) -> Result<
 
     let dev = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Surface's device is invalid")?;
     Ok(dev
@@ -489,6 +499,7 @@ pub(super) fn frame_texture(
     surface_handle: SurfaceHandle,
 ) -> Option<super::TextureHandle> {
     state
+        .resources
         .surfaces
         .get(&surface_handle)
         .and_then(|s| s.current_texture_handle)
@@ -503,11 +514,12 @@ pub(super) fn prepare_present_work(
     let image_index = frame.image as usize;
     let present_slot = frame.present_slot as usize;
 
-    if let Some(s) = state.surfaces.get_mut(&surface_handle) {
+    if let Some(s) = state.resources.surfaces.get_mut(&surface_handle) {
         s.current_texture_handle = None;
     }
 
     let surface = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .context("Invalid surface handle")?;
@@ -532,10 +544,11 @@ pub(super) fn prepare_present_work(
     let allow_tearing = state.allow_tearing;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Surface's device is invalid")?
         .clone();
-    let textures_read = state.textures.read_unpoisoned();
+    let textures_read = state.resources.textures.read_unpoisoned();
     let scratch_res = textures_read
         .entries
         .get(&scratch_handle)
@@ -544,7 +557,7 @@ pub(super) fn prepare_present_work(
         .clone();
     let existing_fence = surface.frame_sync[present_slot].fence_value;
     let ctx_fence = {
-        let contexts_read = state.contexts.read_unpoisoned();
+        let contexts_read = state.contexts.map.read_unpoisoned();
         let sc_arc = contexts_read
             .get(&frame.context)
             .context("Invalid context handle")?
@@ -585,13 +598,14 @@ pub(super) fn finish_present(
     let ctx = finish.frame.context;
 
     if finish.return_fence > 0 {
-        if let Some(surf) = state.surfaces.get_mut(&surface_handle) {
+        if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle) {
             surf.frame_sync[present_slot].fence_value = finish.return_fence;
         }
     }
 
     if finish.scratch_layout_updated {
         if let Some(tex) = state
+            .resources
             .textures
             .write_unpoisoned()
             .entries
@@ -603,13 +617,13 @@ pub(super) fn finish_present(
 
     let return_fence = finish.return_fence;
     if return_fence > 0 {
-        if let Some(surf) = state.surfaces.get_mut(&surface_handle) {
+        if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle) {
             surf.pending_swapchain_returns
                 .push((image_index, return_fence));
         }
-    } else if let Some(surf) = state.surfaces.get_mut(&surface_handle) {
+    } else if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle) {
         surf.pending_acquire_count = surf.pending_acquire_count.saturating_sub(1);
-        if let Some(sc_arc) = state.contexts.read_unpoisoned().get(&ctx) {
+        if let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx) {
             sc_arc
                 .lock_unpoisoned()
                 .signal_queue
@@ -771,6 +785,7 @@ pub(super) fn resize(
 ) -> Result<()> {
     let (device_handle, surface_format) = {
         let surface = state
+            .resources
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?;
@@ -780,13 +795,14 @@ pub(super) fn resize(
     {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Surface's device is invalid")?;
         let _ = wait_for_gpu(logical_device);
     }
 
     let scratch_destroy: Vec<TextureHandle> = {
-        let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
         surface
             .compute_scratch_textures
             .iter_mut()
@@ -798,12 +814,12 @@ pub(super) fn resize(
     }
 
     let depth_format = {
-        let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
         for old_offset in surface.rtv_offsets.drain(..) {
-            state.free_rtv_offsets.push(old_offset);
+            state.rtv_dsv.free_rtv.push(old_offset);
         }
         if let Some(old_dsv) = surface.dsv_offset.take() {
-            state.free_dsv_offsets.push(old_dsv);
+            state.rtv_dsv.free_dsv.push(old_dsv);
         }
         surface.render_targets.clear();
         surface.depth_texture = None;
@@ -835,6 +851,7 @@ pub(super) fn resize(
     let (rtv_heap, rtv_descriptor_size, device) = {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Surface's device is invalid")?;
         (
@@ -845,13 +862,13 @@ pub(super) fn resize(
     };
 
     for i in 0..MAX_FRAMES_IN_FLIGHT {
-        let surface = state.surfaces.get(&surface_handle).unwrap();
+        let surface = state.resources.surfaces.get(&surface_handle).unwrap();
         let buffer: ID3D12Resource = unsafe { surface.swapchain.GetBuffer(i as u32) }
             .context("Failed to get swapchain buffer")?;
 
-        let rtv_offset = state.free_rtv_offsets.pop().unwrap_or_else(|| {
-            let off = state.next_rtv_offset;
-            state.next_rtv_offset += 1;
+        let rtv_offset = state.rtv_dsv.free_rtv.pop().unwrap_or_else(|| {
+            let off = state.rtv_dsv.next_rtv;
+            state.rtv_dsv.next_rtv += 1;
             off
         });
 
@@ -865,7 +882,7 @@ pub(super) fn resize(
             device.CreateRenderTargetView(&buffer, None, rtv_handle);
         }
 
-        let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
         surface.render_targets.push(buffer);
         surface.rtv_offsets.push(rtv_offset);
     }
@@ -873,6 +890,7 @@ pub(super) fn resize(
     if let Some(df) = depth_format {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Surface's device is invalid")?;
 
@@ -926,9 +944,9 @@ pub(super) fn resize(
         .context("Failed to create surface depth buffer on resize")?;
         let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
 
-        let dsv_off = state.free_dsv_offsets.pop().unwrap_or_else(|| {
-            let off = state.next_dsv_offset;
-            state.next_dsv_offset += 1;
+        let dsv_off = state.rtv_dsv.free_dsv.pop().unwrap_or_else(|| {
+            let off = state.rtv_dsv.next_dsv;
+            state.rtv_dsv.next_dsv += 1;
             off
         });
 
@@ -943,12 +961,12 @@ pub(super) fn resize(
                 .CreateDepthStencilView(&depth_tex, None, dsv_handle);
         }
 
-        let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
         surface.depth_texture = Some(depth_tex);
         surface.dsv_offset = Some(dsv_off);
     }
 
-    let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+    let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
     surface.current_frame = 0;
     surface.current_image_index = None;
     surface.current_texture_handle = None;
@@ -972,13 +990,14 @@ fn ensure_compute_scratch_texture(
 ) -> Result<TextureHandle> {
     let reuse = {
         let surface = state
+            .resources
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?;
         let slot = surface.compute_scratch_textures.get(idx).copied().flatten();
         if let Some(h) = slot {
             {
-                let textures_read = state.textures.read_unpoisoned();
+                let textures_read = state.resources.textures.read_unpoisoned();
                 if let Some(tex) = textures_read.entries.get(&h) {
                     if tex.width == width && tex.height == height && tex.format == format {
                         return Ok(h);
@@ -993,7 +1012,7 @@ fn ensure_compute_scratch_texture(
 
     if let Some(old) = reuse {
         texture::destroy(state, old);
-        let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+        let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
         surface.compute_scratch_textures[idx] = None;
     }
 
@@ -1005,7 +1024,7 @@ fn ensure_compute_scratch_texture(
         TextureKind::Direct,
         TextureFlags::empty(),
     )?;
-    let surface = state.surfaces.get_mut(&surface_handle).unwrap();
+    let surface = state.resources.surfaces.get_mut(&surface_handle).unwrap();
     surface.compute_scratch_textures[idx] = Some(h);
     Ok(h)
 }
@@ -1013,6 +1032,7 @@ fn ensure_compute_scratch_texture(
 /// Get surface dimensions.
 pub(super) fn size(state: &Dx12State, surface_handle: SurfaceHandle) -> (u32, u32) {
     state
+        .resources
         .surfaces
         .get(&surface_handle)
         .map(|s| (s.width, s.height))
@@ -1022,6 +1042,7 @@ pub(super) fn size(state: &Dx12State, surface_handle: SurfaceHandle) -> (u32, u3
 /// Get surface format.
 pub(super) fn format(state: &Dx12State, surface_handle: SurfaceHandle) -> TextureFormat {
     state
+        .resources
         .surfaces
         .get(&surface_handle)
         .and_then(|s| dxgi_to_format(s.format))
@@ -1035,6 +1056,7 @@ pub(super) fn capabilities(
 ) -> Result<crate::types::SurfaceCapabilities> {
     use crate::types::{PresentMode, SurfaceAlphaMode, SurfaceCapabilities};
     let surface = state
+        .resources
         .surfaces
         .get(&surface_handle)
         .context("Invalid surface handle")?;
@@ -1090,6 +1112,7 @@ pub(super) fn set_present_mode(
     mode: crate::types::PresentMode,
 ) -> Result<()> {
     let surface = state
+        .resources
         .surfaces
         .get_mut(&surface_handle)
         .context("Invalid surface handle")?;

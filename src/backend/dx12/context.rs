@@ -7,44 +7,10 @@ use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context as _, Result};
 use windows::Win32::Graphics::Direct3D12::*;
 
-/// Latest device-global seq retired on `device` (max over live context fences, device sync fence, floored).
-pub(super) fn device_retired(state: &Dx12State, device: DeviceHandle) -> u64 {
-    let floor = state
-        .devices
-        .get(&device)
-        .map(|d| d.retired_floor.load(std::sync::atomic::Ordering::Relaxed))
-        .unwrap_or(0);
-    let fences = state.context_fences.read_unpoisoned();
-    let max_ctx = fences
-        .values()
-        .filter(|(dev, _, _)| *dev == device)
-        .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
-        .max()
-        .unwrap_or(0);
-    drop(fences);
-    let device_sync = state
-        .devices
-        .get(&device)
-        .map(|d| unsafe { d.fence.GetCompletedValue() })
-        .unwrap_or(0);
-    let retired = floor.max(max_ctx).max(device_sync);
-    if retired == u64::MAX {
-        if let Some(ld) = state.devices.get(&device) {
-            super::diagnostic::first_touch_device_removed(
-                &ld.device,
-                &state.device_removed,
-                "dx12::context::device_retired",
-                0,
-                retired,
-            );
-        }
-    }
-    retired
-}
-
 pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<ContextHandle> {
     let ld = state
         .devices
+        .logical
         .get(&device)
         .context("Invalid device handle")?
         .clone();
@@ -92,13 +58,13 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
         },
     ));
 
-    let id = state.next_context_id;
-    state.next_context_id = state.next_context_id.saturating_add(1);
+    let id = state.contexts.next_id;
+    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
 
     let frame_table = super::frame_table::init_context(state, device, &ld)?;
     let last_submitted_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
 
-    state.context_fences.write_unpoisoned().insert(
+    state.contexts.fences.write_unpoisoned().insert(
         id,
         (
             device,
@@ -106,7 +72,7 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
             std::sync::Arc::clone(&last_submitted_seq),
         ),
     );
-    state.contexts.write_unpoisoned().insert(
+    state.contexts.map.write_unpoisoned().insert(
         id,
         std::sync::Arc::new(std::sync::Mutex::new(Dx12SubmissionContext {
             device,
@@ -138,14 +104,15 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
 /// Context handles live on `device`, filtered via the lock-free `context_fences` map
 /// (keyed by `DeviceHandle` without requiring any `sc_arc` mutex acquisition).
 ///
-/// Critical for avoiding cross-test/cross-device lock contention: `state.contexts` is a
+/// Critical for avoiding cross-test/cross-device lock contention: `state.contexts.map` is a
 /// single global map shared by every `Runtime` in the process, so scanning it and locking
 /// every `sc_arc` just to filter by device would serialize buffer destroys against
 /// unrelated, concurrently-running tests' in-flight GPU waits (see issue: `cargo test`
 /// runs tests in parallel by default, each with its own `Runtime`/contexts).
 fn contexts_on_device(state: &Dx12State, device: DeviceHandle) -> Vec<ContextHandle> {
     let result: Vec<ContextHandle> = state
-        .context_fences
+        .contexts
+        .fences
         .read_unpoisoned()
         .iter()
         .filter(|(_, (dev, _, _))| *dev == device)
@@ -180,7 +147,8 @@ pub(super) fn destroy_attribution_context(
 /// Reads `last_submitted_seq` from the lock-free `context_fences` index (no `sc` mutex).
 pub(super) fn reclamation_barrier_for_context(state: &Dx12State, ctx: ContextHandle) -> u64 {
     state
-        .context_fences
+        .contexts
+        .fences
         .read_unpoisoned()
         .get(&ctx)
         .map(|(_, _, seq)| seq.load(std::sync::atomic::Ordering::Relaxed))
@@ -196,7 +164,8 @@ pub(super) fn reclamation_requirements_all_contexts(
     device: DeviceHandle,
 ) -> Vec<(ContextHandle, u64)> {
     state
-        .context_fences
+        .contexts
+        .fences
         .read_unpoisoned()
         .iter()
         .filter(|(_, (dev, _, _))| *dev == device)
@@ -226,7 +195,7 @@ pub(super) fn context_handle_for_thread(
     device: DeviceHandle,
 ) -> Option<ContextHandle> {
     let thread = std::thread::current().id();
-    let contexts = state.contexts.read_unpoisoned();
+    let contexts = state.contexts.map.read_unpoisoned();
     contexts_on_device(state, device).into_iter().find_map(|h| {
         let sc_arc = contexts.get(&h)?;
         let sc = sc_arc.lock_unpoisoned();
@@ -248,7 +217,7 @@ pub(super) fn context_handle_for_thread(
 /// device has retired" barrier (device-wide idle wait, device teardown) must drain every
 /// context's own fence explicitly first.
 pub(super) fn wait_for_all_contexts_on_device(state: &Dx12State, device: DeviceHandle) {
-    let fences = state.context_fences.read_unpoisoned();
+    let fences = state.contexts.fences.read_unpoisoned();
     for ctx in contexts_on_device(state, device) {
         let Some((_, fence, seq)) = fences.get(&ctx) else {
             continue;
@@ -302,18 +271,18 @@ pub(super) fn detach_for_destroy(
     state: &Dx12State,
     ctx: ContextHandle,
 ) -> Option<Dx12ContextDestroyWork> {
-    let sc = state.contexts.write_unpoisoned().remove(&ctx)?;
+    let sc = state.contexts.map.write_unpoisoned().remove(&ctx)?;
 
     let device = sc.lock_unpoisoned().device;
-    let ld = state.devices.get(&device)?.clone();
+    let ld = state.devices.logical.get(&device)?.clone();
 
     Some(Dx12ContextDestroyWork {
         ctx,
         sc,
         device,
         ld,
-        buffers: std::sync::Arc::clone(&state.buffers),
-        context_fences: std::sync::Arc::clone(&state.context_fences),
+        buffers: std::sync::Arc::clone(&state.resources.buffers),
+        context_fences: std::sync::Arc::clone(&state.contexts.fences),
     })
 }
 
@@ -414,6 +383,7 @@ pub(super) fn drain_pending_gpu_profiles_up_to(
 pub(super) fn context_device(state: &Dx12State, ctx: ContextHandle) -> Result<DeviceHandle> {
     Ok(state
         .contexts
+        .map
         .read_unpoisoned()
         .get(&ctx)
         .context("invalid context handle")?

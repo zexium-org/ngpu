@@ -477,8 +477,8 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
         .context("Failed to create fence")?;
 
-    let handle = state.next_device_handle;
-    state.next_device_handle += 1;
+    let handle = state.devices.next_handle;
+    state.devices.next_handle += 1;
 
     let pso_identity = pso_cache::PsoCacheIdentity {
         driver_version: unsafe { adapter.adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
@@ -501,7 +501,8 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
 
     let device_last_submitted_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
 
-    state.devices.insert(
+    let resource_registry = std::sync::Arc::new(super::types::ResourceRegistry::new());
+    state.devices.logical.insert(
         handle,
         std::sync::Arc::new(LogicalDevice {
             device,
@@ -533,8 +534,9 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             pending_buffer_gpu_releases: std::sync::Mutex::new(Vec::new()),
             device_removed: std::sync::Arc::clone(&state.device_removed),
             descriptors: std::sync::Arc::new(std::sync::Mutex::new(
-                super::types::DescriptorRegistry::new(),
+                super::types::DescriptorRegistry::new(std::sync::Arc::clone(&resource_registry)),
             )),
+            resource_registry,
             pso_cache: std::sync::Arc::new(std::sync::RwLock::new(super::types::PsoCache::new(
                 graphics_pso_blobs,
                 compute_pso_blobs,
@@ -554,17 +556,17 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         }),
     );
 
-    let owner_id = state.next_context_id;
-    state.next_context_id = state.next_context_id.saturating_add(1);
-    let ld = state.devices.get(&handle).unwrap();
-    state.context_fences.write_unpoisoned().insert(
+    let owner_id = state.contexts.next_id;
+    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+    let ld = state.devices.logical.get(&handle).unwrap();
+    state.contexts.fences.write_unpoisoned().insert(
         owner_id,
         (handle, ld.fence.clone(), device_last_submitted_seq),
     );
-    state.device_owner_handles.insert(handle, owner_id);
+    state.devices.owners.insert(handle, owner_id);
 
     {
-        let ld = state.devices.get(&handle).unwrap();
+        let ld = state.devices.logical.get(&handle).unwrap();
         super::frame_table::reserve_device_bindless_slots(ld);
     }
 

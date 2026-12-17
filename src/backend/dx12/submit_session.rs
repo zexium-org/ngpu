@@ -125,6 +125,7 @@ pub(crate) fn record_state_from_backend<'a>(
     let frame_table = Arc::clone(
         &state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?
@@ -134,20 +135,21 @@ pub(crate) fn record_state_from_backend<'a>(
     Ok(Dx12RecordState {
         ld: state
             .devices
+            .logical
             .get(&device_handle)
             .with_context(|| format!("Invalid device {device_handle}"))?,
-        devices: &state.devices,
-        contexts: &state.contexts,
+        devices: &state.devices.logical,
+        contexts: &state.contexts.map,
         frame_table,
-        buffers: &state.buffers,
-        shaders: &state.shaders,
-        pipelines: &state.pipelines,
-        compute_pipelines: &state.compute_pipelines,
-        rt_pipelines: &state.rt_pipelines,
-        render_targets: &state.render_targets,
-        textures: &state.textures,
-        samplers: &state.samplers,
-        accels: &state.accels,
+        buffers: &state.resources.buffers,
+        shaders: &state.resources.shaders,
+        pipelines: &state.resources.pipelines,
+        compute_pipelines: &state.resources.compute_pipelines,
+        rt_pipelines: &state.resources.rt_pipelines,
+        render_targets: &state.resources.render_targets,
+        textures: &state.resources.textures,
+        samplers: &state.resources.samplers,
+        accels: &state.resources.accels,
         validation: state.validation,
     })
 }
@@ -160,20 +162,21 @@ pub(crate) fn record_state_for_legacy_render<'a>(
     Ok(Dx12RecordState {
         ld: state
             .devices
+            .logical
             .get(&device_handle)
             .with_context(|| format!("Invalid device {device_handle}"))?,
-        devices: &state.devices,
-        contexts: &state.contexts,
+        devices: &state.devices.logical,
+        contexts: &state.contexts.map,
         frame_table,
-        buffers: &state.buffers,
-        shaders: &state.shaders,
-        pipelines: &state.pipelines,
-        compute_pipelines: &state.compute_pipelines,
-        rt_pipelines: &state.rt_pipelines,
-        render_targets: &state.render_targets,
-        textures: &state.textures,
-        samplers: &state.samplers,
-        accels: &state.accels,
+        buffers: &state.resources.buffers,
+        shaders: &state.resources.shaders,
+        pipelines: &state.resources.pipelines,
+        compute_pipelines: &state.resources.compute_pipelines,
+        rt_pipelines: &state.resources.rt_pipelines,
+        render_targets: &state.resources.render_targets,
+        textures: &state.resources.textures,
+        samplers: &state.resources.samplers,
+        accels: &state.resources.accels,
         validation: state.validation,
     })
 }
@@ -207,6 +210,7 @@ impl Dx12SubmitSession {
         let sc = Arc::clone(
             state
                 .contexts
+                .map
                 .read_unpoisoned()
                 .get(&ctx)
                 .with_context(|| format!("Invalid context handle {ctx}"))?,
@@ -218,17 +222,20 @@ impl Dx12SubmitSession {
         let ld = Arc::clone(
             state
                 .devices
+                .logical
                 .get(&device_handle)
                 .with_context(|| format!("Invalid device handle {device_handle}"))?,
         );
         let devices: HashMap<DeviceHandle, SharedLogicalDevice> = state
             .devices
+            .logical
             .iter()
             .map(|(handle, device)| (*handle, Arc::clone(device)))
             .collect();
-        let device_owner_handle = state.device_owner_handles.get(&device_handle).copied();
+        let device_owner_handle = state.devices.owners.get(&device_handle).copied();
         let ctx_fence = state
-            .context_fences
+            .contexts
+            .fences
             .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?
@@ -240,18 +247,18 @@ impl Dx12SubmitSession {
             sc,
             ld,
             devices: Arc::new(devices),
-            contexts: Arc::clone(&state.contexts),
+            contexts: Arc::clone(&state.contexts.map),
             frame_table,
-            context_fences: Arc::clone(&state.context_fences),
-            buffers: Arc::clone(&state.buffers),
-            shaders: Arc::clone(&state.shaders),
-            pipelines: Arc::clone(&state.pipelines),
-            compute_pipelines: Arc::clone(&state.compute_pipelines),
-            rt_pipelines: Arc::clone(&state.rt_pipelines),
-            render_targets: Arc::clone(&state.render_targets),
-            textures: Arc::clone(&state.textures),
-            samplers: Arc::clone(&state.samplers),
-            accels: Arc::clone(&state.accels),
+            context_fences: Arc::clone(&state.contexts.fences),
+            buffers: Arc::clone(&state.resources.buffers),
+            shaders: Arc::clone(&state.resources.shaders),
+            pipelines: Arc::clone(&state.resources.pipelines),
+            compute_pipelines: Arc::clone(&state.resources.compute_pipelines),
+            rt_pipelines: Arc::clone(&state.resources.rt_pipelines),
+            render_targets: Arc::clone(&state.resources.render_targets),
+            textures: Arc::clone(&state.resources.textures),
+            samplers: Arc::clone(&state.resources.samplers),
+            accels: Arc::clone(&state.resources.accels),
             device_owner_handle,
             ctx_fence,
             validation: state.validation,

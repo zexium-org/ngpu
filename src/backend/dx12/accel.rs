@@ -160,6 +160,7 @@ pub(super) fn create(
 ) -> Result<AccelerationStructureHandle> {
     let ld = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
@@ -238,18 +239,14 @@ pub(super) fn create(
     )?;
     let gpu_va = unsafe { as_res.GetGPUVirtualAddress() };
 
-    let handle = state.accels.write_unpoisoned().alloc_handle();
+    let handle = state.resources.accels.write_unpoisoned().alloc_handle();
     let bindless_offset = {
-        let offset = ld
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_accel(handle);
+        let offset = ld.resource_registry.register_accel(handle);
         write_as_srv(&ld, gpu_va, offset);
         Some(offset)
     };
 
-    state.accels.write_unpoisoned().entries.insert(
+    state.resources.accels.write_unpoisoned().entries.insert(
         handle,
         AccelState {
             device_handle,
@@ -268,10 +265,16 @@ pub(super) fn create(
 }
 
 pub(super) fn destroy(state: &Dx12State, handle: AccelerationStructureHandle) {
-    let Some(accel) = state.accels.write_unpoisoned().entries.remove(&handle) else {
+    let Some(accel) = state
+        .resources
+        .accels
+        .write_unpoisoned()
+        .entries
+        .remove(&handle)
+    else {
         return;
     };
-    let Some(ld) = state.devices.get(&accel.device_handle) else {
+    let Some(ld) = state.devices.logical.get(&accel.device_handle) else {
         return;
     };
     let ctx_h = super::context::destroy_attribution_context(state, accel.device_handle);
@@ -295,6 +298,7 @@ pub(super) fn bindless_index(
     handle: AccelerationStructureHandle,
 ) -> Option<u32> {
     state
+        .resources
         .accels
         .read_unpoisoned()
         .entries

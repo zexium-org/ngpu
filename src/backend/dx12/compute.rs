@@ -1,7 +1,6 @@
 //! Compute pipeline and dispatch logic.
 
 use super::super::shared;
-use super::super::shared::{DISPATCH_BATCH_STRIDE, PushLayout};
 use super::barriers;
 use super::pso_cache;
 use super::shader;
@@ -480,6 +479,7 @@ pub(super) fn create(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -569,9 +569,14 @@ pub(super) fn create(
         pso_cache::retain_live_driver_stamp(&mut cache, &new_blob);
     }
 
-    let handle = state.compute_pipelines.write_unpoisoned().alloc_handle();
+    let handle = state
+        .resources
+        .compute_pipelines
+        .write_unpoisoned()
+        .alloc_handle();
 
     let (cats, slot_kinds, strides) = state
+        .resources
         .shaders
         .read_unpoisoned()
         .entries
@@ -586,19 +591,24 @@ pub(super) fn create(
         })
         .unwrap_or_default();
 
-    state.compute_pipelines.write_unpoisoned().entries.insert(
-        handle,
-        ComputePipelineState {
-            device_handle,
-            pipeline_state,
-            root_signature,
-            parameter_block_layouts: Vec::new(),
-            push_constant_categories: cats,
-            push_constant_slot_kinds: slot_kinds,
-            binding_element_strides: strides,
-            shader_debug_name,
-        },
-    );
+    state
+        .resources
+        .compute_pipelines
+        .write_unpoisoned()
+        .entries
+        .insert(
+            handle,
+            ComputePipelineState {
+                device_handle,
+                pipeline_state,
+                root_signature,
+                parameter_block_layouts: Vec::new(),
+                push_constant_categories: cats,
+                push_constant_slot_kinds: slot_kinds,
+                binding_element_strides: strides,
+                shader_debug_name,
+            },
+        );
 
     tracing::debug!("Created compute pipeline {}", handle);
     Ok(handle)
@@ -607,6 +617,7 @@ pub(super) fn create(
 /// Destroy a compute pipeline.
 pub(super) fn destroy(state: &mut Dx12State, pipeline_handle: ComputePipelineHandle) {
     state
+        .resources
         .compute_pipelines
         .write_unpoisoned()
         .entries
@@ -706,15 +717,17 @@ pub(super) fn scope_from_state(
     let sc = std::sync::Arc::clone(
         state
             .contexts
+            .map
             .read_unpoisoned()
             .get(&ctx)
             .with_context(|| format!("Invalid context handle {ctx}"))?,
     );
     let device_handle = sc.lock_unpoisoned().device;
     let record = record_state_from_backend(state, ctx, device_handle)?;
-    let device_owner = state.device_owner_handles.get(&device_handle).copied();
+    let device_owner = state.devices.owners.get(&device_handle).copied();
     let ctx_fence = state
-        .context_fences
+        .contexts
+        .fences
         .read_unpoisoned()
         .get(&ctx)
         .with_context(|| format!("Invalid context handle {ctx}"))?
@@ -725,7 +738,7 @@ pub(super) fn scope_from_state(
         device_handle,
         sc,
         record,
-        context_fences: &state.context_fences,
+        context_fences: &state.contexts.fences,
         ctx_fence,
         device_owner,
     })
@@ -1107,12 +1120,12 @@ fn record_gpu_command(
             workgroups_z,
         } => {
             let _tz = tracy_zone!("dx12.dispatch");
-            if let Some(ref prof) = ctx.gpu_profile {
+            if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base) };
             }
             unsafe { cl.Dispatch(*workgroups_x, *workgroups_y, *workgroups_z) };
-            if let Some(ref prof) = ctx.gpu_profile {
+            if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base + 1) };
             }
@@ -1148,14 +1161,14 @@ fn record_gpu_command(
             unsafe { barriers::barrier_buffers(cl7, &to_indirect) };
             unsafe { barriers::drop_buffer_barriers(&mut to_indirect) };
 
-            if let Some(ref prof) = ctx.gpu_profile {
+            if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base) };
             }
             unsafe {
                 cl.ExecuteIndirect(signature, 1, &buf_state.resource, *offset, None, 0);
             }
-            if let Some(ref prof) = ctx.gpu_profile {
+            if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base + 1) };
             }
@@ -1194,7 +1207,7 @@ fn record_gpu_command(
                 patched
             };
             let arg_data = &arg_data;
-            if let Some(ref prof) = ctx.gpu_profile {
+            if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base) };
             }
@@ -1284,7 +1297,7 @@ fn record_gpu_command(
                     }
                 }
             }
-            if let Some(ref prof) = ctx.gpu_profile {
+            if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base + 1) };
             }
@@ -2956,7 +2969,7 @@ pub(super) fn is_fence_complete(
     device_handle: DeviceHandle,
     token: TimelineValue,
 ) -> bool {
-    let logical_device = match state.devices.get(&device_handle) {
+    let logical_device = match state.devices.logical.get(&device_handle) {
         Some(dev) => dev,
         None => return false,
     };
@@ -2972,6 +2985,7 @@ pub(super) fn wait_fence(
 ) -> Result<()> {
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     super::utils::wait_for_fence(&logical_device.fence, token)?;
@@ -2994,6 +3008,7 @@ pub(super) fn wait_fence_timeout(
 ) -> Result<bool> {
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     super::utils::wait_for_fence_timeout(&logical_device.fence, token, timeout_ms)

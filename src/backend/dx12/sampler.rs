@@ -14,18 +14,15 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &SamplerDesc,
 ) -> Result<SamplerHandle> {
-    let handle = state.samplers.write_unpoisoned().alloc_handle();
+    let handle = state.resources.samplers.write_unpoisoned().alloc_handle();
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let sampler_offset = logical_device
-        .descriptors
-        .lock_unpoisoned()
-        .resource_registry
-        .register_sampler(handle);
+    let sampler_offset = logical_device.resource_registry.register_sampler(handle);
 
     let sampler_desc = D3D12_SAMPLER_DESC {
         Filter: utils::filter_to_d3d12(desc.min_filter, desc.mag_filter, desc.mipmap_filter),
@@ -56,7 +53,7 @@ pub(super) fn create(
             .CreateSampler(&sampler_desc, sampler_cpu_handle);
     }
 
-    state.samplers.write_unpoisoned().entries.insert(
+    state.resources.samplers.write_unpoisoned().entries.insert(
         handle,
         SamplerState {
             device_handle,
@@ -73,12 +70,13 @@ pub(super) fn create(
 /// Destroy a sampler.
 pub(super) fn destroy(state: &mut Dx12State, sampler_handle: SamplerHandle) {
     if let Some(sampler) = state
+        .resources
         .samplers
         .write_unpoisoned()
         .entries
         .remove(&sampler_handle)
     {
-        if let Some(ld) = state.devices.get(&sampler.device_handle) {
+        if let Some(ld) = state.devices.logical.get(&sampler.device_handle) {
             ld.descriptors
                 .lock_unpoisoned()
                 .reclaim_sampler_slots(sampler_handle);
@@ -89,6 +87,7 @@ pub(super) fn destroy(state: &mut Dx12State, sampler_handle: SamplerHandle) {
 /// Get the bindless index for a sampler.
 pub(super) fn bindless_index(state: &Dx12State, sampler_handle: SamplerHandle) -> Option<u32> {
     state
+        .resources
         .samplers
         .read_unpoisoned()
         .entries

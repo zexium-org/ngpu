@@ -1,7 +1,6 @@
 //! Buffer management logic.
 
 use super::barriers;
-use super::tiles;
 use super::types::{BufferState, Dx12State};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
@@ -10,8 +9,6 @@ use crate::types::BufferFlags;
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 use windows::core::Interface;
-
-use super::types::LogicalDevice;
 
 /// Minimum committed width for a uniform (upload) buffer so a CBV can be created.
 ///
@@ -54,6 +51,7 @@ pub(super) fn create(
     ) = {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
 
@@ -242,12 +240,13 @@ pub(super) fn create(
             cpu_writable_upload_mapped,
         )
     };
-    let handle = state.buffers.write_unpoisoned().alloc_handle();
+    let handle = state.resources.buffers.write_unpoisoned().alloc_handle();
 
     let is_uniform = access == BufferKind::Broadcast;
     let (bindless_offset, bindless_srv_offset) = if is_storage || is_uniform {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
 
@@ -261,11 +260,7 @@ pub(super) fn create(
             );
             let num_elements = (logical_size as u32) / stride;
 
-            let uav_offset = logical_device
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .register_buffer_uav(handle);
+            let uav_offset = logical_device.resource_registry.register_buffer_uav(handle);
 
             let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                 Format: DXGI_FORMAT_UNKNOWN,
@@ -299,11 +294,7 @@ pub(super) fn create(
                 );
             }
 
-            let srv_offset = logical_device
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .register_buffer_srv(handle);
+            let srv_offset = logical_device.resource_registry.register_buffer_srv(handle);
 
             let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                 Format: DXGI_FORMAT_UNKNOWN,
@@ -344,11 +335,7 @@ pub(super) fn create(
             );
             (Some(uav_offset), Some(srv_offset))
         } else {
-            let cbv_offset = logical_device
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .register_buffer_cbv(handle);
+            let cbv_offset = logical_device.resource_registry.register_buffer_cbv(handle);
 
             let aligned_size = (logical_size + 255) & !255;
 
@@ -389,7 +376,7 @@ pub(super) fn create(
         (None, None)
     };
 
-    state.buffers.write_unpoisoned().entries.insert(
+    state.resources.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -425,12 +412,12 @@ pub(super) fn create(
 /// For views, only the descriptor slots are deferred.
 pub(super) fn destroy(state: &mut Dx12State, buffer_handle: BufferHandle) {
     let Some(buffer) = ({
-        let mut buffers = state.buffers.write_unpoisoned();
+        let mut buffers = state.resources.buffers.write_unpoisoned();
         buffers.entries.remove(&buffer_handle)
     }) else {
         return;
     };
-    let Some(device) = state.devices.get(&buffer.device_handle) else {
+    let Some(device) = state.devices.logical.get(&buffer.device_handle) else {
         return;
     };
     let ctx_h = super::context::destroy_attribution_context(state, buffer.device_handle);
@@ -508,7 +495,7 @@ pub(super) fn ensure_upload_buffer(
 ) -> Result<()> {
     let needed = min_size.clamp(1, UPLOAD_CHUNK_SIZE);
     let device_handle = {
-        let buffers_read = state.buffers.read_unpoisoned();
+        let buffers_read = state.resources.buffers.read_unpoisoned();
         let buffer = buffers_read
             .entries
             .get(&buffer_handle)
@@ -524,6 +511,7 @@ pub(super) fn ensure_upload_buffer(
     let chunk_size = UPLOAD_CHUNK_SIZE;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("ensure_upload_buffer: invalid device")?;
     let upload_heap = D3D12_HEAP_PROPERTIES {
@@ -561,6 +549,7 @@ pub(super) fn ensure_upload_buffer(
     }
     .context("ensure_upload_buffer: create failed")?;
     state
+        .resources
         .buffers
         .write_unpoisoned()
         .entries
@@ -607,7 +596,7 @@ pub(super) fn write(
         return Ok(());
     }
 
-    let buffers_read = state.buffers.read_unpoisoned();
+    let buffers_read = state.resources.buffers.read_unpoisoned();
     let buffer = buffers_read
         .entries
         .get(&buffer_handle)
@@ -678,6 +667,7 @@ pub(super) fn write(
     ensure_upload_buffer(state, buffer_handle, needed_chunk)?;
 
     let upload_buf = state
+        .resources
         .buffers
         .read_unpoisoned()
         .entries
@@ -713,6 +703,7 @@ pub(super) fn write(
 
         let device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
 
@@ -766,20 +757,10 @@ pub(super) fn write(
     Ok(())
 }
 
-/// Get the size of a buffer in bytes.
-pub(super) fn size(state: &Dx12State, buffer_handle: BufferHandle) -> u64 {
-    state
-        .buffers
-        .read_unpoisoned()
-        .entries
-        .get(&buffer_handle)
-        .map(|b| b.size)
-        .unwrap_or(0)
-}
-
 /// Get the bindless descriptor index for a buffer, if any.
 pub(super) fn bindless_index(state: &Dx12State, buffer_handle: BufferHandle) -> Option<u32> {
     state
+        .resources
         .buffers
         .read_unpoisoned()
         .entries
@@ -815,6 +796,7 @@ pub(super) fn bindless_slot_kind_for_index(
 /// Scattered buffers have both a UAV (at bindless_offset) and an SRV (at bindless_srv_offset).
 pub(super) fn bindless_srv_index(state: &Dx12State, buffer_handle: BufferHandle) -> Option<u32> {
     state
+        .resources
         .buffers
         .read_unpoisoned()
         .entries
@@ -832,6 +814,7 @@ pub(super) fn alloc_readback_buffer(
 
     let device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let readback_heap = D3D12_HEAP_PROPERTIES {
@@ -875,8 +858,8 @@ pub(super) fn alloc_readback_buffer(
         .context("Failed to map withdraw staging buffer")?;
     let mapped_addr = mapped as usize;
 
-    let handle = state.buffers.write_unpoisoned().alloc_handle();
-    state.buffers.write_unpoisoned().entries.insert(
+    let handle = state.resources.buffers.write_unpoisoned().alloc_handle();
+    state.resources.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,
@@ -916,6 +899,7 @@ pub(super) fn alloc_texture_readback_staging(
 
     let device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let readback_heap = D3D12_HEAP_PROPERTIES {
@@ -959,8 +943,8 @@ pub(super) fn alloc_texture_readback_staging(
         .context("Failed to map texture withdraw staging buffer")?;
     let mapped_addr = mapped as usize;
 
-    let handle = state.buffers.write_unpoisoned().alloc_handle();
-    state.buffers.write_unpoisoned().entries.insert(
+    let handle = state.resources.buffers.write_unpoisoned().alloc_handle();
+    state.resources.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,

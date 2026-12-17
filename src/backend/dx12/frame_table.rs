@@ -39,9 +39,7 @@ pub(crate) struct ContextFrameTable {
 
 /// Reserve user bindless slots once per device (low protocol slots stay unused).
 pub(crate) fn reserve_device_bindless_slots(ld: &LogicalDevice) {
-    ld.descriptors
-        .lock_unpoisoned()
-        .resource_registry
+    ld.resource_registry
         .ensure_cbv_start(FRAME_TABLE_USER_SLOT_BASE);
 }
 
@@ -80,6 +78,7 @@ pub(crate) fn init_context(
     })?;
 
     state
+        .resources
         .buffers
         .write_unpoisoned()
         .entries
@@ -87,6 +86,7 @@ pub(crate) fn init_context(
         .unwrap()
         .element_stride = Some(4);
     state
+        .resources
         .buffers
         .write_unpoisoned()
         .entries
@@ -106,7 +106,7 @@ pub(crate) fn init_context(
     });
 
     let bind_result = {
-        let buffers = state.buffers.read_unpoisoned();
+        let buffers = state.resources.buffers.read_unpoisoned();
         bind_to_bindless_heap(ld, &ft, &buffers.entries)
     };
     if let Err(e) = bind_result {
@@ -127,6 +127,7 @@ pub(crate) fn ensure_legacy_frame_table(
 ) -> Result<SharedContextFrameTable> {
     let ld = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
@@ -205,9 +206,10 @@ pub(crate) fn destroy_context(
 ) {
     let ld = state
         .devices
+        .logical
         .get(&device_handle)
         .expect("frame table destroy: invalid device handle");
-    destroy_context_resources(&state.buffers, ld, ft);
+    destroy_context_resources(&state.resources.buffers, ld, ft);
 }
 
 pub(crate) fn destroy_context_resources(
@@ -229,7 +231,7 @@ pub(crate) fn destroy_context_resources(
 
 /// Roll back buffer registry entries when [`init_context`] fails mid-flight.
 fn release_registered_buffers(state: &Dx12State, ld: &LogicalDevice, handles: &[BufferHandle]) {
-    let mut buffers = state.buffers.write_unpoisoned();
+    let mut buffers = state.resources.buffers.write_unpoisoned();
     for &handle in handles {
         buffers.entries.remove(&handle);
     }
@@ -336,13 +338,9 @@ fn create_scattered_u32_buffer_registered(
         let _ = unsafe { resource.SetName(&name) };
     }
 
-    let handle = state.buffers.write_unpoisoned().alloc_handle();
-    let bindless_slot = ld
-        .descriptors
-        .lock_unpoisoned()
-        .resource_registry
-        .register_buffer_uav(handle);
-    state.buffers.write_unpoisoned().entries.insert(
+    let handle = state.resources.buffers.write_unpoisoned().alloc_handle();
+    let bindless_slot = ld.resource_registry.register_buffer_uav(handle);
+    state.resources.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {
             device_handle,

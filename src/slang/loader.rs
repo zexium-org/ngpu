@@ -44,7 +44,7 @@ include!(concat!(env!("OUT_DIR"), "/slang_embedded.rs"));
 
 #[cfg(windows)]
 #[link(name = "kernel32", kind = "dylib")]
-extern "system" {
+unsafe extern "system" {
     fn SetDllDirectoryW(lp_path_name: *const u16) -> i32;
 }
 

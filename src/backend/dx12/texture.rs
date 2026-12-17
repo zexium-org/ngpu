@@ -117,6 +117,7 @@ pub(super) fn init_storage_texture_uav_layout(
     let last_layout = D3D12_BARRIER_LAYOUT_COMMON;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle for storage texture initial barrier")?;
 
@@ -197,8 +198,6 @@ fn create_texture_views(
         (0..mip_levels)
             .map(|mip_slice| {
                 let offset = logical_device
-                    .descriptors
-                    .lock_unpoisoned()
                     .resource_registry
                     .register_texture_storage(handle);
                 let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -228,8 +227,6 @@ fn create_texture_views(
 
     let sampled = has_sampled.then(|| {
         let offset = logical_device
-            .descriptors
-            .lock_unpoisoned()
             .resource_registry
             .register_texture_sampled(handle);
         let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -275,11 +272,14 @@ pub(super) fn import_external(
     let first = desc.planes.first().context("external planes are empty")?;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let raw = windows::Win32::Foundation::HANDLE(shared.get() as *mut std::ffi::c_void);
-    let resource: ID3D12Resource = unsafe { logical_device.device.OpenSharedHandle(raw) }
+    let mut resource: Option<ID3D12Resource> = None;
+    unsafe { logical_device.device.OpenSharedHandle(raw, &mut resource) }
         .context("OpenSharedHandle failed for the external texture")?;
+    let resource = resource.context("OpenSharedHandle returned no external texture")?;
     let resource_desc = unsafe { resource.GetDesc() };
     anyhow::ensure!(
         resource_desc.Width == u64::from(first.width) && resource_desc.Height == first.height,
@@ -295,22 +295,26 @@ pub(super) fn import_external(
         };
         let fence_raw =
             windows::Win32::Foundation::HANDLE(fence_handle.get() as *mut std::ffi::c_void);
-        let shared_fence: ID3D12Fence =
-            unsafe { logical_device.device.OpenSharedHandle(fence_raw) }
-                .context("OpenSharedHandle failed for the external fence")?;
+        let mut shared_fence: Option<ID3D12Fence> = None;
+        unsafe {
+            logical_device
+                .device
+                .OpenSharedHandle(fence_raw, &mut shared_fence)
+        }
+        .context("OpenSharedHandle failed for the external fence")?;
+        let shared_fence = shared_fence.context("OpenSharedHandle returned no external fence")?;
         wait_for_fence(&shared_fence, fence.value)?;
     }
 
     let mut handles = Vec::with_capacity(desc.planes.len());
     for (plane_slice, plane) in (0u32..).zip(desc.planes) {
-        let handle = state.textures.write_unpoisoned().alloc_handle();
+        let handle = state.resources.textures.write_unpoisoned().alloc_handle();
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let offset = logical_device
-            .descriptors
-            .lock_unpoisoned()
             .resource_registry
             .register_texture_sampled(handle);
         let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -337,7 +341,7 @@ pub(super) fn import_external(
                 cbv_srv_uav_cpu_handle(logical_device, offset),
             );
         }
-        state.textures.write_unpoisoned().entries.insert(
+        state.resources.textures.write_unpoisoned().entries.insert(
             handle,
             TextureState {
                 device_handle,
@@ -379,6 +383,7 @@ pub(super) fn create(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -435,10 +440,11 @@ pub(super) fn create(
     hr.context("Failed to create texture")?;
     let resource = resource.context("CreateCommittedResource returned null")?;
 
-    let handle = state.textures.write_unpoisoned().alloc_handle();
+    let handle = state.resources.textures.write_unpoisoned().alloc_handle();
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let (sampled_offset, storage_offsets) = create_texture_views(
@@ -455,7 +461,7 @@ pub(super) fn create(
         D3D12_BARRIER_LAYOUT_COMMON
     };
 
-    state.textures.write_unpoisoned().entries.insert(
+    state.resources.textures.write_unpoisoned().entries.insert(
         handle,
         TextureState {
             device_handle,
@@ -847,8 +853,8 @@ pub(super) fn write_region(
     let staged = {
         let mut pool = super::staging::TextureStagingPool::new();
         stage_texture_upload_region(
-            &state.devices,
-            &state.textures.read_unpoisoned().entries,
+            &state.devices.logical,
+            &state.resources.textures.read_unpoisoned().entries,
             &mut pool,
             TextureUploadRegion {
                 texture_handle,
@@ -886,7 +892,7 @@ pub(super) fn execute_staged_uploads_sync(
     let count = copies.len();
 
     let device_handle = {
-        let textures_read = state.textures.read_unpoisoned();
+        let textures_read = state.resources.textures.read_unpoisoned();
         textures_read
             .entries
             .get(&copies[0].texture_handle)
@@ -896,6 +902,7 @@ pub(super) fn execute_staged_uploads_sync(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("flush_pending_copies: invalid device handle")?;
 
@@ -934,7 +941,7 @@ pub(super) fn execute_staged_uploads_sync(
         let layout_before = copies[indices[0]].layout_before;
         let layout_before_barrier = super::texture_layout_for_command_list(layout_before, true);
         let resource = {
-            let textures_read = state.textures.read_unpoisoned();
+            let textures_read = state.resources.textures.read_unpoisoned();
             textures_read
                 .entries
                 .get(tex_handle)
@@ -1002,7 +1009,7 @@ pub(super) fn execute_staged_uploads_sync(
         unsafe { barriers::drop_texture_barriers(&mut b_to_shader) };
 
         {
-            let mut textures_write = state.textures.write_unpoisoned();
+            let mut textures_write = state.resources.textures.write_unpoisoned();
             if let Some(tex) = textures_write.entries.get_mut(tex_handle) {
                 tex.last_layout = after_layout;
             }
@@ -1013,7 +1020,7 @@ pub(super) fn execute_staged_uploads_sync(
         .context("flush_pending_copies: failed to close command list")?;
 
     let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast command list")?;
-    let logical_device = state.devices.get(&device_handle).unwrap();
+    let logical_device = state.devices.logical.get(&device_handle).unwrap();
     let fence_value = execute_command_lists_and_signal_device(logical_device, &[Some(cmd_list)])?;
     wait_for_fence(&logical_device.fence, fence_value)?;
 
@@ -1037,6 +1044,7 @@ pub(super) fn query_texture_copy_footprint(
 ) -> Result<crate::backend::TextureCopyFootprint> {
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let dxgi_format = format_to_dxgi(format);
@@ -1179,12 +1187,13 @@ pub(super) fn record_copy_texture_to_readback(
 /// for deferred deletion after in-flight GPU work completes.
 pub(super) fn destroy(state: &mut Dx12State, texture_handle: TextureHandle) {
     if let Some(tex) = state
+        .resources
         .textures
         .write_unpoisoned()
         .entries
         .remove(&texture_handle)
     {
-        if let Some(dev) = state.devices.get(&tex.device_handle) {
+        if let Some(dev) = state.devices.logical.get(&tex.device_handle) {
             if tex.transient_placed {
                 dev.descriptors
                     .lock_unpoisoned()
@@ -1215,7 +1224,7 @@ pub(super) fn bindless_index(
     texture_handle: TextureHandle,
     mip_level: u32,
 ) -> Option<u32> {
-    let textures = state.textures.read_unpoisoned();
+    let textures = state.resources.textures.read_unpoisoned();
     let texture = textures.entries.get(&texture_handle)?;
     let storage = usize::try_from(mip_level)
         .ok()
@@ -1233,6 +1242,7 @@ pub(super) fn bindless_sampled_index(
     texture_handle: TextureHandle,
 ) -> Option<u32> {
     state
+        .resources
         .textures
         .read_unpoisoned()
         .entries

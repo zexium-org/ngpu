@@ -241,11 +241,11 @@ impl TextureStagingPool {
     /// referencing in-flight entries must have completed.
     pub unsafe fn destroy_all(&mut self) {
         for entry in self.free.drain(..) {
-            entry.destroy();
+            unsafe { entry.destroy() };
         }
         for (_, entries) in self.in_flight.drain(..) {
             for entry in entries {
-                entry.destroy();
+                unsafe { entry.destroy() };
             }
         }
     }
