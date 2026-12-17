@@ -196,12 +196,15 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 logical_device
                     .device
                     .cmd_reset_query_pool(cmd, prof.pool, 0, prof.query_count);
-                crate::backend::vulkan::utils::log_failed(logical_device.device.cmd_write_timestamp2(
-                    cmd,
-                    sys::PipelineStageFlags2::TOP_OF_PIPE,
-                    prof.pool,
-                    0,
-                ), "cmd_write_timestamp2");
+                crate::backend::vulkan::utils::log_failed(
+                    logical_device.device.cmd_write_timestamp2(
+                        cmd,
+                        sys::PipelineStageFlags2::TOP_OF_PIPE,
+                        prof.pool,
+                        0,
+                    ),
+                    "cmd_write_timestamp2",
+                );
             }
         }
     }
@@ -416,24 +419,30 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         unsafe {
             if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
-                crate::backend::vulkan::utils::log_failed(logical_device.device.cmd_write_timestamp2(
-                    cmd,
-                    sys::PipelineStageFlags2::TOP_OF_PIPE,
-                    prof.pool,
-                    base,
-                ), "cmd_write_timestamp2");
+                crate::backend::vulkan::utils::log_failed(
+                    logical_device.device.cmd_write_timestamp2(
+                        cmd,
+                        sys::PipelineStageFlags2::TOP_OF_PIPE,
+                        prof.pool,
+                        base,
+                    ),
+                    "cmd_write_timestamp2",
+                );
             }
             logical_device
                 .device
                 .cmd_dispatch(cmd, *workgroups_x, *workgroups_y, *workgroups_z);
             if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
-                crate::backend::vulkan::utils::log_failed(logical_device.device.cmd_write_timestamp2(
-                    cmd,
-                    sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                    prof.pool,
-                    base + 1,
-                ), "cmd_write_timestamp2");
+                crate::backend::vulkan::utils::log_failed(
+                    logical_device.device.cmd_write_timestamp2(
+                        cmd,
+                        sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                        prof.pool,
+                        base + 1,
+                    ),
+                    "cmd_write_timestamp2",
+                );
             }
             self.vk_dispatch_idx += 1;
         }
@@ -642,7 +651,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                     memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                     pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
                 });
-                logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
+                logical_device
+                    .device
+                    .cmd_pipeline_barrier2(cmd, &dep_info)?;
             }
         }
         Ok(())
@@ -701,7 +712,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                     memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                     pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
                 });
-                logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
+                logical_device
+                    .device
+                    .cmd_pipeline_barrier2(cmd, &dep_info)?;
             }
         }
         Ok(())
@@ -761,7 +774,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
             });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
+            logical_device
+                .device
+                .cmd_pipeline_barrier2(cmd, &dep_info)?;
 
             let region = sys::VkImageCopy {
                 srcSubresource: sys::VkImageSubresourceLayers {
@@ -806,7 +821,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier2)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier2))
             });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2)?;
+            logical_device
+                .device
+                .cmd_pipeline_barrier2(cmd, &dep_info2)?;
         }
         Ok(())
     }
@@ -863,7 +880,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
             });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
+            logical_device
+                .device
+                .cmd_pipeline_barrier2(cmd, &dep_info)?;
 
             let region = sys::VkImageCopy {
                 srcSubresource: sys::VkImageSubresourceLayers {
@@ -912,7 +931,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier2)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier2))
             });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2)?;
+            logical_device
+                .device
+                .cmd_pipeline_barrier2(cmd, &dep_info2)?;
         }
         Ok(())
     }
@@ -959,7 +980,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
             });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
+            logical_device
+                .device
+                .cmd_pipeline_barrier2(cmd, &dep_info)?;
             let region = sys::vk_plain!(sys::VkBufferCopy {
                 srcOffset: *src_offset,
                 dstOffset: *dst_offset,
@@ -1112,9 +1135,12 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
     /// Records `dependency` into the current command buffer.
     fn submit_dependency(&self, dependency: &sys::VkDependencyInfo) {
         unsafe {
-            crate::backend::vulkan::utils::log_failed(self.logical_device
-                .device
-                .cmd_pipeline_barrier2(self.cmd, dependency), "cmd_pipeline_barrier2");
+            crate::backend::vulkan::utils::log_failed(
+                self.logical_device
+                    .device
+                    .cmd_pipeline_barrier2(self.cmd, dependency),
+                "cmd_pipeline_barrier2",
+            );
         }
     }
 
@@ -1144,7 +1170,10 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
             });
-            crate::backend::vulkan::utils::log_failed(logical_device.device.cmd_pipeline_barrier2(cmd, &dep), "cmd_pipeline_barrier2");
+            crate::backend::vulkan::utils::log_failed(
+                logical_device.device.cmd_pipeline_barrier2(cmd, &dep),
+                "cmd_pipeline_barrier2",
+            );
         }
     }
 
@@ -1230,7 +1259,10 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
             });
-            crate::backend::vulkan::utils::log_failed(logical_device.device.cmd_pipeline_barrier2(cmd, &dep), "cmd_pipeline_barrier2");
+            crate::backend::vulkan::utils::log_failed(
+                logical_device.device.cmd_pipeline_barrier2(cmd, &dep),
+                "cmd_pipeline_barrier2",
+            );
         }
     }
 

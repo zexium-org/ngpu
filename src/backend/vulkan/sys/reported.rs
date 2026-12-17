@@ -7,7 +7,6 @@ use vulkane::raw::bindings::{VkColorSpaceKHR, VkFormat, VkPresentModeKHR};
 /// Registry enum with a checked conversion from `i32`.
 pub trait VkEnum: Copy {
     fn from_raw_value(value: i32) -> Option<Self>;
-    fn raw_value(self) -> i32;
 }
 
 macro_rules! impl_vk_enum {
@@ -15,10 +14,6 @@ macro_rules! impl_vk_enum {
         impl VkEnum for $ty {
             fn from_raw_value(value: i32) -> Option<Self> {
                 <$ty>::from_raw(value)
-            }
-
-            fn raw_value(self) -> i32 {
-                self as i32
             }
         }
     )*};
@@ -36,13 +31,6 @@ pub enum Reported<E> {
 impl<E: VkEnum> Reported<E> {
     pub fn from_raw(value: i32) -> Self {
         E::from_raw_value(value).map_or(Self::Unknown(value), Self::Known)
-    }
-
-    pub fn raw(self) -> i32 {
-        match self {
-            Self::Known(known) => known.raw_value(),
-            Self::Unknown(value) => value,
-        }
     }
 
     pub const fn known(self) -> Option<E> {

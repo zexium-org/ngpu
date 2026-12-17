@@ -50,6 +50,14 @@ macro_rules! define_flags {
             }
         }
 
+        const _: () = {
+            let empty = $name::empty();
+            assert!(empty.is_empty());
+            assert!(empty.contains(empty));
+            assert!(!empty.intersects(empty));
+            assert!($name::from_raw(empty.bits()).is_empty());
+        };
+
         impl BitOr for $name {
             type Output = Self;
 

@@ -32,6 +32,11 @@ macro_rules! define_handle {
             }
         }
 
+        const _: () = {
+            assert!($name::NULL.is_null());
+            assert!($name::from_raw(0).raw() == 0);
+        };
+
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, concat!(stringify!($name), "({:#x})"), self.0)
@@ -76,12 +81,7 @@ macro_rules! define_dispatchable_handle {
         #[repr(transparent)]
         pub struct $name(*mut c_void);
 
-        // SAFETY: the pointer is an opaque loader token. It is never dereferenced by Rust (field is
-        // private; `raw()` returns it by value) and owns no Rust-side memory. Vulkan external
-        // synchronisation (`VkQueue`, `VkCommandBuffer`) is enforced by callers via `queue_lock`
-        // and per-thread pools, not by this type.
         unsafe impl Send for $name {}
-        // SAFETY: shared references expose only the by-value `raw()`/`is_null()`; no interior state.
         unsafe impl Sync for $name {}
 
         impl $name {
@@ -102,6 +102,8 @@ macro_rules! define_dispatchable_handle {
                 self.0.is_null()
             }
         }
+
+        const _: () = assert!($name::from_raw(ptr::null_mut()).is_null());
 
         impl Default for $name {
             fn default() -> Self {

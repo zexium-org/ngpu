@@ -277,7 +277,10 @@ fn record_legacy_acquire_barrier(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&acquire))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(device.cmd_pipeline_barrier2(cmd, &dep), "cmd_pipeline_barrier2");
+        crate::backend::vulkan::utils::log_failed(
+            device.cmd_pipeline_barrier2(cmd, &dep),
+            "cmd_pipeline_barrier2",
+        );
     }
 }
 
@@ -318,7 +321,10 @@ fn record_legacy_release_barrier(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&release))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(device.cmd_pipeline_barrier2(cmd, &dep), "cmd_pipeline_barrier2");
+        crate::backend::vulkan::utils::log_failed(
+            device.cmd_pipeline_barrier2(cmd, &dep),
+            "cmd_pipeline_barrier2",
+        );
     }
 }
 
@@ -427,7 +433,12 @@ fn record_resource_barriers(
         imageMemoryBarrierCount: sys::slice_len(&image_barriers),
         pImageMemoryBarriers: sys::slice_ptr(&image_barriers)
     });
-    unsafe { crate::backend::vulkan::utils::log_failed(device.cmd_pipeline_barrier2(cmd, &dependency), "cmd_pipeline_barrier2") };
+    unsafe {
+        crate::backend::vulkan::utils::log_failed(
+            device.cmd_pipeline_barrier2(cmd, &dependency),
+            "cmd_pipeline_barrier2",
+        )
+    };
 }
 
 /// Acquire a command buffer: recycle from the free-list or allocate a fresh one.

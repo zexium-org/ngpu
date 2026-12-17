@@ -18,35 +18,25 @@ pub struct Error(i32);
 
 impl Error {
     pub const NOT_READY: Self = Self(1);
-    pub const TIMEOUT: Self = Self(2);
     pub const SUBOPTIMAL_KHR: Self = Self(1_000_001_003);
-    pub const ERROR_OUT_OF_HOST_MEMORY: Self = Self(-1);
-    pub const ERROR_OUT_OF_DEVICE_MEMORY: Self = Self(-2);
     pub const ERROR_INITIALIZATION_FAILED: Self = Self(-3);
     pub const ERROR_DEVICE_LOST: Self = Self(-4);
-    pub const ERROR_MEMORY_MAP_FAILED: Self = Self(-5);
-    pub const ERROR_LAYER_NOT_PRESENT: Self = Self(-6);
     pub const ERROR_EXTENSION_NOT_PRESENT: Self = Self(-7);
     pub const ERROR_FEATURE_NOT_PRESENT: Self = Self(-8);
-    pub const ERROR_INCOMPATIBLE_DRIVER: Self = Self(-9);
-    pub const ERROR_TOO_MANY_OBJECTS: Self = Self(-10);
-    pub const ERROR_FORMAT_NOT_SUPPORTED: Self = Self(-11);
-    pub const ERROR_FRAGMENTED_POOL: Self = Self(-12);
-    pub const ERROR_UNKNOWN: Self = Self(-13);
     pub const ERROR_SURFACE_LOST_KHR: Self = Self(-1_000_000_000);
-    pub const ERROR_NATIVE_WINDOW_IN_USE_KHR: Self = Self(-1_000_000_001);
     pub const ERROR_OUT_OF_DATE_KHR: Self = Self(-1_000_001_004);
     /// Argument rejected by the facade before any driver call (count overflow, slice
     /// shorter than the count stored in a structure). Outside the `VkResult` range.
     pub const INVALID_ARGUMENT: Self = Self(i32::MIN);
+}
 
-    #[inline]
-    pub const fn from_raw(code: i32) -> Self {
+#[cfg(test)]
+impl Error {
+    pub(super) const fn from_raw(code: i32) -> Self {
         Self(code)
     }
 
-    #[inline]
-    pub const fn raw(self) -> i32 {
+    pub(super) const fn raw(self) -> i32 {
         self.0
     }
 }
@@ -80,11 +70,6 @@ pub(super) struct RawResult(i32);
 impl RawResult {
     pub(super) const SUCCESS: Self = Self(0);
     pub(super) const INCOMPLETE: Self = Self(5);
-
-    #[inline]
-    pub(super) const fn code(self) -> i32 {
-        self.0
-    }
 }
 
 /// `SUCCESS` to `Ok(())`, every other code to `Err`.

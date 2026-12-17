@@ -388,10 +388,7 @@ mod dma_buf {
     /// opaque fd の timeline semaphore を取り込み、`fence.value` への到達をホストで待つ。
     ///
     /// 所有権: fd は複製して取り込み、Vulkan が semaphore 破棄時に閉じる。失敗時は本関数が閉じる。
-    fn wait_acquire_fence(
-        ld: &types::LogicalDevice,
-        fence: &ExternalFence,
-    ) -> Result<()> {
+    fn wait_acquire_fence(ld: &types::LogicalDevice, fence: &ExternalFence) -> Result<()> {
         let ExternalFenceHandle::OpaqueFd(fd) = &fence.handle else {
             anyhow::bail!("Vulkan imports opaque-fd timeline semaphores only");
         };

@@ -830,10 +830,16 @@ fn destroy_impl(
             }
 
             let swapchain_loader = logical_device.device.clone();
-            crate::backend::vulkan::utils::log_failed(swapchain_loader.destroy_swapchain(surface_state.swapchain), "destroy_swapchain");
+            crate::backend::vulkan::utils::log_failed(
+                swapchain_loader.destroy_swapchain(surface_state.swapchain),
+                "destroy_swapchain",
+            );
 
             let surface_loader = instance.clone();
-            crate::backend::vulkan::utils::log_failed(surface_loader.destroy_surface(surface_state.surface), "destroy_surface");
+            crate::backend::vulkan::utils::log_failed(
+                surface_loader.destroy_surface(surface_state.surface),
+                "destroy_surface",
+            );
         }
     }
 }

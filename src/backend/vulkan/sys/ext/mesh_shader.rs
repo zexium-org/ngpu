@@ -24,7 +24,8 @@ impl Fns {
 }
 
 pub struct MeshShader {
-    device: Device,
+    /// Keeps the loaded library alive for the lifetime of the resolved function pointers.
+    _device: Device,
     fns: Fns,
 }
 
@@ -34,7 +35,7 @@ impl MeshShader {
     pub fn new(device: &Device) -> Result<Self, InitError> {
         Ok(Self {
             fns: Fns::resolve(device.table())?,
-            device: device.clone(),
+            _device: device.clone(),
         })
     }
 

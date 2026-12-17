@@ -16,7 +16,6 @@ pub(super) struct DeviceShared {
     library: Library,
     table: VkDeviceDispatchTable,
     fns: DeviceFns,
-    api_version: u32,
 }
 
 /// Device with its dispatch tables. Clones share the tables (`ash::Device` equivalent).
@@ -58,18 +57,12 @@ impl Device {
                 library,
                 table,
                 fns,
-                api_version,
             }),
         })
     }
 
     pub const fn handle(&self) -> DeviceHandle {
         self.handle
-    }
-
-    /// Negotiated device API version (packed `VK_MAKE_API_VERSION`).
-    pub fn api_version(&self) -> u32 {
-        self.shared.api_version
     }
 
     pub(super) fn f(&self) -> &DeviceFns {

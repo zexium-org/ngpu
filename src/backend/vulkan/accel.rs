@@ -100,9 +100,7 @@ fn create_geometry(
             });
             let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
                 geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_TRIANGLES_KHR,
-                geometry: sys::VkAccelerationStructureGeometryDataKHR {
-                    triangles
-                },
+                geometry: sys::VkAccelerationStructureGeometryDataKHR { triangles },
                 flags: sys::GeometryFlags::OPAQUE.bits()
             });
             (
@@ -117,9 +115,7 @@ fn create_geometry(
             });
             let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
                 geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_INSTANCES_KHR,
-                geometry: sys::VkAccelerationStructureGeometryDataKHR {
-                    instances
-                }
+                geometry: sys::VkAccelerationStructureGeometryDataKHR { instances }
             });
             (
                 sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
@@ -365,9 +361,7 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
     }
     let geom = sys::vk_struct!(sys::VkAccelerationStructureGeometryKHR {
         geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_TRIANGLES_KHR,
-        geometry: sys::VkAccelerationStructureGeometryDataKHR {
-            triangles
-        },
+        geometry: sys::VkAccelerationStructureGeometryDataKHR { triangles },
         flags: sys::GeometryFlags::OPAQUE.bits()
     });
     let primitive_count = if *index_count > 0 {
