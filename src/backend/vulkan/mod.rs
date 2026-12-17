@@ -38,7 +38,6 @@ mod surface;
 #[expect(
     dead_code,
     unused_imports,
-    unused_macros,
     reason = "callers migrate from ash in P2/P3"
 )]
 mod sys;
@@ -471,7 +470,6 @@ impl VulkanBackend {
 
         let state = VulkanState {
             validation,
-            entry,
             instance: created.instance,
             physical_devices,
             devices: HashMap::new(),
@@ -1106,7 +1104,6 @@ impl GpuBackend for VulkanBackend {
             );
         }
         surface::create(
-            &self.state.entry,
             &self.state.instance,
             &self.state.devices,
             &mut self.state.surfaces,
@@ -1150,7 +1147,6 @@ impl GpuBackend for VulkanBackend {
         height: u32,
     ) -> Result<()> {
         surface::resize(
-            &self.state.entry,
             &self.state.instance,
             &self.state.devices,
             &mut self.state.surfaces,

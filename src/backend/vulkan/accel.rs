@@ -136,7 +136,7 @@ fn query_build_sizes(
     ty: sys::VkAccelerationStructureTypeKHR,
     geom: sys::VkAccelerationStructureGeometryKHR,
     max_primitives: u32,
-) -> sys::VkAccelerationStructureBuildSizesInfoKHR {
+) -> Result<sys::VkAccelerationStructureBuildSizesInfoKHR> {
     let geoms = [geom];
     let max_prim = [max_primitives];
     let build_info = sys::vk_struct!(sys::VkAccelerationStructureBuildGeometryInfoKHR {
@@ -153,9 +153,9 @@ fn query_build_sizes(
             &build_info,
             &max_prim,
             &mut size_info,
-        );
+        )?;
     }
-    size_info
+    Ok(size_info)
 }
 
 pub(super) fn create(
@@ -174,7 +174,7 @@ pub(super) fn create(
         .context("Vulkan device has no acceleration structures")?;
 
     let (ty, geom, max_primitives) = create_geometry(desc);
-    let size_info = query_build_sizes(accel_khr, ty, geom, max_primitives);
+    let size_info = query_build_sizes(accel_khr, ty, geom, max_primitives)?;
 
     let as_size = size_info.accelerationStructureSize.max(256);
     let scratch_size = size_info.buildScratchSize.max(256);
@@ -571,7 +571,7 @@ fn record_build_inner(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&pre))
     });
     unsafe {
-        ld.device.cmd_pipeline_barrier2(cmd, &pre_dep);
+        ld.device.cmd_pipeline_barrier2(cmd, &pre_dep)?;
     }
     let geoms = [geom];
     let build_info = sys::vk_struct!(sys::VkAccelerationStructureBuildGeometryInfoKHR {
@@ -591,7 +591,7 @@ fn record_build_inner(
     let ranges = [&[range][..]];
     let infos = [build_info];
     unsafe {
-        accel_khr.cmd_build_acceleration_structures(cmd, &infos, &ranges);
+        accel_khr.cmd_build_acceleration_structures(cmd, &infos, &ranges)?;
     }
     let barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
         srcStageMask: sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR.bits(),
@@ -609,7 +609,7 @@ fn record_build_inner(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
     });
     unsafe {
-        ld.device.cmd_pipeline_barrier2(cmd, &dep);
+        ld.device.cmd_pipeline_barrier2(cmd, &dep)?;
     }
     Ok(())
 }

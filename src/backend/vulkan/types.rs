@@ -2180,7 +2180,6 @@ handle_table!(
 pub(super) struct VulkanState {
     /// The validation this backend was created with.
     pub validation: crate::Validation,
-    pub entry: sys::Library,
     pub instance: sys::Instance,
     pub physical_devices: Vec<PhysicalDeviceInfo>,
     pub devices: HashMap<DeviceHandle, SharedLogicalDevice>,

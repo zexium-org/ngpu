@@ -82,7 +82,7 @@ fn submit_ownership_barrier(
     });
     unsafe {
         ld.device.begin_command_buffer(cmd, &begin)?;
-        ld.device.cmd_pipeline_barrier2(cmd, &dependency);
+        ld.device.cmd_pipeline_barrier2(cmd, &dependency)?;
         ld.device.end_command_buffer(cmd)?;
         let buffers = [cmd];
         let submit = sys::vk_struct!(sys::VkSubmitInfo {
@@ -253,7 +253,7 @@ mod dma_buf {
         let owner = std::sync::Arc::new(owner);
 
         if let Some(fence) = desc.acquire {
-            wait_acquire_fence(instance, ld, fence)?;
+            wait_acquire_fence(ld, fence)?;
         }
         let handles = register_planes(ld, device_handle, textures, desc, image, &owner)?;
         acquire_from_external(ld, image, aspects)?;
@@ -389,7 +389,6 @@ mod dma_buf {
     ///
     /// 所有権: fd は複製して取り込み、Vulkan が semaphore 破棄時に閉じる。失敗時は本関数が閉じる。
     fn wait_acquire_fence(
-        instance: &sys::Instance,
         ld: &types::LogicalDevice,
         fence: &ExternalFence,
     ) -> Result<()> {

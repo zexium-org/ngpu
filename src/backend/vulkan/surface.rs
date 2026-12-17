@@ -78,7 +78,6 @@ const SWAPCHAIN_MIP_LEVELS: u32 = 1;
 
 /// Create platform-specific Vulkan surface.
 pub(super) fn create_platform_surface(
-    entry: &sys::Library,
     instance: &sys::Instance,
     window: &dyn raw_window_handle::HasWindowHandle,
     display: &dyn raw_window_handle::HasDisplayHandle,
@@ -151,7 +150,7 @@ pub(super) fn create_platform_surface(
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
     {
-        let _ = (entry, instance);
+        let _ = instance;
         anyhow::bail!(
             "Surface creation not supported on this platform - use Metal backend on macOS"
         )
@@ -520,7 +519,6 @@ fn register_swapchain_textures(
 /// Create a new surface for window presentation.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
-    entry: &sys::Library,
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     surfaces: &mut HashMap<SurfaceHandle, SurfaceState>,
@@ -537,7 +535,7 @@ pub(super) fn create(
         .context("Invalid device handle")?;
     let physical_device = logical_device.physical_device;
 
-    let surface = create_platform_surface(entry, instance, window, display)?;
+    let surface = create_platform_surface(instance, window, display)?;
 
     let surface_loader = instance.clone();
     let capabilities = unsafe {
@@ -707,7 +705,6 @@ fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: Surf
 pub(super) fn destroy(state: &mut super::types::VulkanState, surface_handle: SurfaceHandle) {
     wait_surface_gpu_idle(state, surface_handle);
     destroy_impl(
-        &state.entry,
         &state.instance,
         DestroyDeviceRef::Map(&state.devices),
         &mut state.surfaces,
@@ -720,7 +717,6 @@ pub(super) fn destroy(state: &mut super::types::VulkanState, surface_handle: Sur
 /// `device::destroy`, which removes the device from the map before tearing down surfaces).
 #[expect(clippy::too_many_arguments)]
 pub(super) fn destroy_with_logical_device(
-    entry: &sys::Library,
     instance: &sys::Instance,
     logical_device: &types::LogicalDevice,
     _devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -735,7 +731,6 @@ pub(super) fn destroy_with_logical_device(
         );
     }
     destroy_impl(
-        entry,
         instance,
         DestroyDeviceRef::Owned(logical_device),
         surfaces,
@@ -745,7 +740,6 @@ pub(super) fn destroy_with_logical_device(
 }
 
 fn destroy_impl(
-    entry: &sys::Library,
     instance: &sys::Instance,
     device_ref: DestroyDeviceRef<'_>,
     surfaces: &mut HashMap<SurfaceHandle, SurfaceState>,
@@ -837,10 +831,10 @@ fn destroy_impl(
             }
 
             let swapchain_loader = logical_device.device.clone();
-            swapchain_loader.destroy_swapchain(surface_state.swapchain);
+            crate::backend::vulkan::utils::log_failed(swapchain_loader.destroy_swapchain(surface_state.swapchain), "destroy_swapchain");
 
             let surface_loader = instance.clone();
-            surface_loader.destroy_surface(surface_state.surface);
+            crate::backend::vulkan::utils::log_failed(surface_loader.destroy_surface(surface_state.surface), "destroy_surface");
         }
     }
 }
@@ -1328,7 +1322,6 @@ fn release_swapchain_resources(
 /// Resize the surface's swapchain.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn resize(
-    entry: &sys::Library,
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     surfaces: &mut HashMap<SurfaceHandle, SurfaceState>,
@@ -1405,7 +1398,7 @@ pub(super) fn resize(
     let swapchain_loader = logical_device.device.clone();
     let new_swapchain = unsafe { swapchain_loader.create_swapchain(&swapchain_info) }
         .context("Failed to recreate swapchain")?;
-    unsafe { swapchain_loader.destroy_swapchain(old_swapchain) };
+    unsafe { swapchain_loader.destroy_swapchain(old_swapchain)? };
 
     let images = unsafe { swapchain_loader.get_swapchain_images(new_swapchain) }
         .context("Failed to get swapchain images")?;
@@ -1489,7 +1482,6 @@ pub(super) fn set_present_mode(
     }
 
     resize(
-        &state.entry,
         &state.instance,
         &state.devices,
         &mut state.surfaces,
@@ -1681,7 +1673,7 @@ fn transition_scratch_image_to_general(ld: &LogicalDevice, image: sys::Image) ->
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        ld.device.cmd_pipeline_barrier2(cb, &dep);
+        ld.device.cmd_pipeline_barrier2(cb, &dep)?;
 
         ld.device
             .end_command_buffer(cb)
@@ -2030,7 +2022,7 @@ fn alloc_and_record_present_cbs(
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        unsafe { logical_device.device.cmd_pipeline_barrier2(cb, &dep_info) };
+        unsafe { logical_device.device.cmd_pipeline_barrier2(cb, &dep_info)? };
 
         unsafe { logical_device.device.end_command_buffer(cb) }
             .context("Failed to end barrier command buffer")?;

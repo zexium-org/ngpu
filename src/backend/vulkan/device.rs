@@ -1281,7 +1281,6 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .collect();
             for handle in surface_handles {
                 super::surface::destroy_with_logical_device(
-                    &state.entry,
                     &state.instance,
                     &logical_device,
                     &state.devices,

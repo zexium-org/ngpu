@@ -75,7 +75,6 @@ pub(super) fn prepare_present_work(
         present_slot,
         frame_compute_timeline_value,
         render_pass_submitted,
-        instance: state.instance.clone(),
         logical_device,
         render_finished_sem,
         image_available_sem,
@@ -194,7 +193,6 @@ struct VulkanPresentGpuWork {
     present_slot: usize,
     frame_compute_timeline_value: u64,
     render_pass_submitted: bool,
-    instance: sys::Instance,
     logical_device: SharedLogicalDevice,
     render_finished_sem: sys::Semaphore,
     image_available_sem: sys::Semaphore,
@@ -339,7 +337,7 @@ impl VulkanPresentGpuWork {
                 imageMemoryBarrierCount: sys::slice_len(&pre_barriers),
                 pImageMemoryBarriers: sys::slice_ptr(&pre_barriers)
             });
-            device.cmd_pipeline_barrier2(self.copy_cb, &dep_pre);
+            device.cmd_pipeline_barrier2(self.copy_cb, &dep_pre)?;
             device.cmd_copy_image(
                 self.copy_cb,
                 self.scratch_image,
@@ -352,7 +350,7 @@ impl VulkanPresentGpuWork {
                 imageMemoryBarrierCount: sys::slice_len(&post_barriers),
                 pImageMemoryBarriers: sys::slice_ptr(&post_barriers)
             });
-            device.cmd_pipeline_barrier2(self.copy_cb, &dep_post);
+            device.cmd_pipeline_barrier2(self.copy_cb, &dep_post)?;
 
             device
                 .end_command_buffer(self.copy_cb)

@@ -469,7 +469,7 @@ fn record_pre_pass_barriers(
         imageMemoryBarrierCount: sys::slice_len(&barriers),
         pImageMemoryBarriers: sys::slice_ptr(&barriers)
     });
-    unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
+    unsafe { crate::backend::vulkan::utils::log_failed(ld.device.cmd_pipeline_barrier2(cmd, &dep_info), "cmd_pipeline_barrier2") };
 }
 
 /// 動的レンダリングを開始する。深度は `(view, clear_depth)` 指定時のみ有効。
@@ -543,7 +543,7 @@ fn begin_rendering(
     if let Some(ref depth_att) = depth_attachment {
         rendering_info.pDepthAttachment = depth_att;
     }
-    unsafe { ld.device.cmd_begin_rendering(cmd, &rendering_info) };
+    unsafe { crate::backend::vulkan::utils::log_failed(ld.device.cmd_begin_rendering(cmd, &rendering_info), "cmd_begin_rendering") };
 }
 
 /// Y 反転ビューポートと全域シザーを設定する。
@@ -607,7 +607,7 @@ fn record_colors_to_sampled(
         imageMemoryBarrierCount: sys::slice_len(&barriers),
         pImageMemoryBarriers: sys::slice_ptr(&barriers)
     });
-    unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
+    unsafe { crate::backend::vulkan::utils::log_failed(ld.device.cmd_pipeline_barrier2(cmd, &dep_info), "cmd_pipeline_barrier2") };
 }
 
 /// dynamic rendering, draw commands, and the post-render barrier
@@ -686,7 +686,7 @@ where
     let mut current_pipeline: Option<PipelineHandle> = None;
     record_commands_fn(cmd, commands, logical_device, &mut current_pipeline)?;
 
-    unsafe { logical_device.device.cmd_end_rendering(cmd) };
+    unsafe { logical_device.device.cmd_end_rendering(cmd)? };
 
     record_colors_to_sampled(
         logical_device,

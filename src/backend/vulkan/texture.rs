@@ -382,7 +382,7 @@ fn record_image_barrier(
         imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
         pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
     });
-    unsafe { ld.device.cmd_pipeline_barrier2(cmd, &dep_info) };
+    unsafe { crate::backend::vulkan::utils::log_failed(ld.device.cmd_pipeline_barrier2(cmd, &dep_info), "cmd_pipeline_barrier2") };
 }
 
 /// 直前レイアウトに対応する書き込み前ステージ/アクセスを返す。
@@ -635,7 +635,7 @@ pub(super) fn record_copy_texture_to_readback(
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
+        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
 
         let region = sys::vk_plain!(sys::VkBufferImageCopy {
             bufferOffset: 0,
@@ -679,7 +679,7 @@ pub(super) fn record_copy_texture_to_readback(
         });
         logical_device
             .device
-            .cmd_pipeline_barrier2(cmd, &restore_dep);
+            .cmd_pipeline_barrier2(cmd, &restore_dep)?;
     }
 
     if let Some(tex) = textures.read_unpoisoned().entries.get(&src) {
@@ -819,7 +819,7 @@ pub(super) fn transition_image_layout(
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
+        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
 
         logical_device
             .device
@@ -1031,7 +1031,7 @@ pub(super) fn record_compute_texture_upload(
         imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier_to_dst)),
         pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier_to_dst))
     });
-    unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info) };
+    unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info)? };
 
     let region = sys::vk_plain!(sys::VkBufferImageCopy {
         bufferOffset: 0,
@@ -1080,7 +1080,7 @@ pub(super) fn record_compute_texture_upload(
         imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier_to_shader)),
         pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier_to_shader))
     });
-    unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2) };
+    unsafe { logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2)? };
 
     if let Some(tex) = textures
         .read_unpoisoned()

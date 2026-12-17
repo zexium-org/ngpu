@@ -84,7 +84,7 @@ fn submit_copy(
             memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
             pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
         });
-        device.device.cmd_pipeline_barrier2(cmd, &dep_info);
+        device.device.cmd_pipeline_barrier2(cmd, &dep_info)?;
 
         device.device.end_command_buffer(cmd)?;
 
