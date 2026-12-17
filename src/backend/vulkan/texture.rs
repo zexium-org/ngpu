@@ -386,7 +386,7 @@ fn record_image_barrier(
         crate::backend::vulkan::utils::log_failed(
             ld.device.cmd_pipeline_barrier2(cmd, &dep_info),
             "cmd_pipeline_barrier2",
-        )
+        );
     };
 }
 
@@ -408,6 +408,31 @@ fn pre_transfer_sync(
             sys::AccessFlags2::empty(),
         ),
     }
+}
+
+/// Copy of `region` from a tightly packed staging buffer (offset 0) into a colour image.
+fn buffer_image_copy(region: &TextureRegion) -> sys::VkBufferImageCopy {
+    sys::vk_plain!(sys::VkBufferImageCopy {
+        bufferOffset: 0,
+        bufferRowLength: 0,
+        bufferImageHeight: 0,
+        imageSubresource: sys::VkImageSubresourceLayers {
+            aspectMask: sys::ImageAspect::COLOR.bits(),
+            mipLevel: region.mip_level,
+            baseArrayLayer: 0,
+            layerCount: 1
+        },
+        imageOffset: sys::VkOffset3D {
+            x: region.x.cast_signed(),
+            y: region.y.cast_signed(),
+            z: 0
+        },
+        imageExtent: sys::vk_plain!(sys::VkExtent3D {
+            width: region.width,
+            height: region.height,
+            depth: 1
+        })
+    })
 }
 
 /// ステージングから画像領域へのコピーと前後バリアを記録済みコマンドバッファへ追加する。
@@ -435,27 +460,7 @@ fn record_region_upload(
             sys::AccessFlags2::TRANSFER_WRITE,
         ),
     );
-    let copy = sys::vk_plain!(sys::VkBufferImageCopy {
-        bufferOffset: 0,
-        bufferRowLength: 0,
-        bufferImageHeight: 0,
-        imageSubresource: sys::VkImageSubresourceLayers {
-            aspectMask: sys::ImageAspect::COLOR.bits(),
-            mipLevel: region.mip_level,
-            baseArrayLayer: 0,
-            layerCount: 1
-        },
-        imageOffset: sys::VkOffset3D {
-            x: region.x.cast_signed(),
-            y: region.y.cast_signed(),
-            z: 0
-        },
-        imageExtent: sys::vk_plain!(sys::VkExtent3D {
-            width: region.width,
-            height: region.height,
-            depth: 1
-        })
-    });
+    let copy = buffer_image_copy(region);
     unsafe {
         ld.device.cmd_copy_buffer_to_image(
             cmd,
@@ -995,7 +1000,7 @@ pub(super) fn record_compute_texture_upload(
     scratch: &ComputeTextureScratch,
 ) -> Result<()> {
     let region = &scratch.region;
-    let ((width, height), device_handle, format, image, old_layout, settled_layout) = {
+    let ((width, height), device_handle, image, old_layout, settled_layout) = {
         let guard = textures.read_unpoisoned();
         let texture = guard
             .entries
@@ -1006,7 +1011,6 @@ pub(super) fn record_compute_texture_upload(
                 .mip_extent(region.mip_level)
                 .context("record_compute_texture_upload: mip_level out of range")?,
             texture.device_handle,
-            texture.format,
             texture.image,
             texture.image_layout(),
             texture.settled_shader_read_layout(),
@@ -1043,30 +1047,10 @@ pub(super) fn record_compute_texture_upload(
     unsafe {
         logical_device
             .device
-            .cmd_pipeline_barrier2(cmd, &dep_info)?
-    };
+            .cmd_pipeline_barrier2(cmd, &dep_info)?;
+    }
 
-    let region = sys::vk_plain!(sys::VkBufferImageCopy {
-        bufferOffset: 0,
-        bufferRowLength: 0,
-        bufferImageHeight: 0,
-        imageSubresource: sys::VkImageSubresourceLayers {
-            aspectMask: sys::ImageAspect::COLOR.bits(),
-            mipLevel: region.mip_level,
-            baseArrayLayer: 0,
-            layerCount: 1
-        },
-        imageOffset: sys::VkOffset3D {
-            x: region.x.cast_signed(),
-            y: region.y.cast_signed(),
-            z: 0
-        },
-        imageExtent: sys::vk_plain!(sys::VkExtent3D {
-            width: region.width,
-            height: region.height,
-            depth: 1
-        })
-    });
+    let copy = buffer_image_copy(region);
 
     unsafe {
         logical_device.device.cmd_copy_buffer_to_image(
@@ -1074,7 +1058,7 @@ pub(super) fn record_compute_texture_upload(
             scratch.entry.buffer,
             image,
             sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            std::slice::from_ref(&region),
+            std::slice::from_ref(&copy),
         );
     }
 
@@ -1096,8 +1080,8 @@ pub(super) fn record_compute_texture_upload(
     unsafe {
         logical_device
             .device
-            .cmd_pipeline_barrier2(cmd, &dep_info2)?
-    };
+            .cmd_pipeline_barrier2(cmd, &dep_info2)?;
+    }
 
     if let Some(tex) = textures
         .read_unpoisoned()
@@ -1107,7 +1091,6 @@ pub(super) fn record_compute_texture_upload(
         tex.set_image_layout(settled_layout);
     }
 
-    let _ = format;
     Ok(())
 }
 

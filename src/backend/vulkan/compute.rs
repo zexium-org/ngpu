@@ -437,7 +437,7 @@ fn record_resource_barriers(
         crate::backend::vulkan::utils::log_failed(
             device.cmd_pipeline_barrier2(cmd, &dependency),
             "cmd_pipeline_barrier2",
-        )
+        );
     };
 }
 

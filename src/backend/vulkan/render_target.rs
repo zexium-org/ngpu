@@ -473,7 +473,7 @@ fn record_pre_pass_barriers(
         crate::backend::vulkan::utils::log_failed(
             ld.device.cmd_pipeline_barrier2(cmd, &dep_info),
             "cmd_pipeline_barrier2",
-        )
+        );
     };
 }
 
@@ -552,7 +552,7 @@ fn begin_rendering(
         crate::backend::vulkan::utils::log_failed(
             ld.device.cmd_begin_rendering(cmd, &rendering_info),
             "cmd_begin_rendering",
-        )
+        );
     };
 }
 
@@ -621,7 +621,7 @@ fn record_colors_to_sampled(
         crate::backend::vulkan::utils::log_failed(
             ld.device.cmd_pipeline_barrier2(cmd, &dep_info),
             "cmd_pipeline_barrier2",
-        )
+        );
     };
 }
 
