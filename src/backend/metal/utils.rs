@@ -30,10 +30,10 @@ pub const fn format_to_mtl(format: TextureFormat) -> MTLPixelFormat {
 pub const fn depth_format_to_mtl(format: DepthFormat) -> MTLPixelFormat {
     match format {
         DepthFormat::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
-        DepthFormat::Depth24Plus => MTLPixelFormat::Depth32Float,
-        DepthFormat::Depth24PlusStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
-        DepthFormat::Depth32Float => MTLPixelFormat::Depth32Float,
-        DepthFormat::Depth32FloatStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+        DepthFormat::Depth24Plus | DepthFormat::Depth32Float => MTLPixelFormat::Depth32Float,
+        DepthFormat::Depth24PlusStencil8 | DepthFormat::Depth32FloatStencil8 => {
+            MTLPixelFormat::Depth32Float_Stencil8
+        }
     }
 }
 

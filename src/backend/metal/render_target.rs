@@ -151,7 +151,7 @@ pub(super) fn destroy(state: &mut MetalState, target: RenderTargetHandle) {
 
 /// Render into an offscreen render target.
 pub(super) fn render_to(
-    state: &mut MetalState,
+    state: &MetalState,
     device_handle: DeviceHandle,
     target: RenderTargetHandle,
     color_ops: &[ColorPassOps],

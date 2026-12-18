@@ -138,15 +138,16 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
     let base = ctx_h
         .filter(|_| !gpu_idle && base_barrier > 0)
         .map_or_default(|h| vec![(h, base_barrier)]);
-    let barrier = if let Some(device) = state.devices.get(&device_handle) {
-        let mut registry = device.descriptors.lock_unpoisoned();
-        let requirements = registry.bindless_retirement_requirements_for_accel(handle, base);
-        let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
-        let _ = registry.reclaim_accel_slots(handle);
-        barrier
-    } else {
-        base_barrier
-    };
+    let barrier = state
+        .devices
+        .get(&device_handle)
+        .map_or(base_barrier, |device| {
+            let mut registry = device.descriptors.lock_unpoisoned();
+            let requirements = registry.bindless_retirement_requirements_for_accel(handle, base);
+            let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
+            let _ = registry.reclaim_accel_slots(handle);
+            barrier
+        });
     let deletion = super::types::PendingDeletion::Accel {
         accel: accel.accel,
         scratch: accel.scratch,

@@ -510,14 +510,15 @@ fn resolve_context_residency(
     ctx: ContextHandle,
     logical_device: &super::types::LogicalDevice,
 ) -> Arc<super::residency::ResidencyLists> {
-    if let Some(sc_arc) = state.contexts.get(&ctx) {
-        sc_arc
-            .lock_unpoisoned()
-            .residency
-            .resolve(&logical_device.residency)
-    } else {
-        logical_device.residency.snapshot()
-    }
+    state.contexts.get(&ctx).map_or_else(
+        || logical_device.residency.snapshot(),
+        |sc_arc| {
+            sc_arc
+                .lock_unpoisoned()
+                .residency
+                .resolve(&logical_device.residency)
+        },
+    )
 }
 
 /// `pass` carries counter sample attachments when dispatch timing is on.
@@ -528,6 +529,8 @@ pub(super) fn begin_compute_encoder<'a>(
     logical_device: &super::types::LogicalDevice,
     residency: &super::residency::ResidencyLists,
 ) -> &'a mtl::ComputeCommandEncoderRef {
+    const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
+
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
     let encoder = match pass {
         Some(pass) => command_buffer.compute_command_encoder_with_descriptor(pass),
@@ -546,12 +549,12 @@ pub(super) fn begin_compute_encoder<'a>(
         residency.declare_for_compute(encoder);
     }
 
-    const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
     {
         let ft = logical_device.frame_table.lock_unpoisoned();
         let tbl_ref: &mtl::BufferRef = ft.table_buffer();
-        let tbl_res = unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(tbl_ref) };
-        encoder.use_resources(&[tbl_res], mtl::MTLResourceUsage::Read);
+        let tbl_resource =
+            unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(tbl_ref) };
+        encoder.use_resources(&[tbl_resource], mtl::MTLResourceUsage::Read);
     }
 
     encoder.set_buffer(0, Some(logical_device.gpu_argument_buffer()), 0);
@@ -678,7 +681,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     enc.set_bytes(
                         RESOURCE_SLOT_BUFFER,
                         bytes.len() as u64,
-                        bytes.as_ptr() as *const _,
+                        bytes.as_ptr().cast(),
                     );
                 }
                 guard.compute = Some(enc);
@@ -755,6 +758,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 offset,
                 data,
             } => {
+                const SMALL_WRITE_THRESHOLD: usize = 4096;
+
                 let buf_state = state
                     .buffers
                     .get(buf_handle)
@@ -766,7 +771,6 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     *offset + data.len() as u64 <= buf_state.size,
                     "WriteBuffer: write exceeds buffer bounds"
                 );
-                const SMALL_WRITE_THRESHOLD: usize = 4096;
                 if gpu_idle
                     && !has_recorded_gpu_work
                     && submission_has_gpu_encoder_work(commands)
@@ -1410,11 +1414,13 @@ type StagedUploads = (Vec<StagedBufferUpload>, Vec<TextureStagingEntry>, bool);
 /// forwarded to `record_commands_to_buffer` so the fast-path check there uses the
 /// same value computed here — keeping the pre-pass and command loop in sync.
 fn stage_uploads<C: Borrow<GpuCommand>>(
-    state: &mut MetalState,
+    state: &MetalState,
     ctx: ContextHandle,
     device_handle: super::super::DeviceHandle,
     commands: &[C],
 ) -> Result<StagedUploads> {
+    const SMALL_WRITE_THRESHOLD: usize = 4096;
+
     let has_upload = commands.iter().any(|c| {
         matches!(
             c.borrow(),
@@ -1454,8 +1460,6 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
         .context("stage_uploads: invalid device handle")?
         .device
         .clone();
-
-    const SMALL_WRITE_THRESHOLD: usize = 4096;
 
     for cmd in commands.iter().map(Borrow::borrow) {
         match cmd {
@@ -1566,12 +1570,13 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
             | GpuCommand::DispatchIndirect { .. } => {
                 would_have_gpu_work = true;
             }
-            GpuCommand::FrameTableStaging { .. } => {}
-            GpuCommand::ResourceBarrier(_) => {}
+            GpuCommand::FrameTableStaging { .. }
+            | GpuCommand::ResourceBarrier(_)
+            | GpuCommand::SetRayTracingPipeline(_)
+            | GpuCommand::TraceRays { .. } => {}
             GpuCommand::BuildAccelerationStructure(_) => {
                 would_have_gpu_work = true;
             }
-            GpuCommand::SetRayTracingPipeline(_) | GpuCommand::TraceRays { .. } => {}
         }
     }
 
@@ -1580,7 +1585,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
 
 /// Submit compute commands without blocking. Returns the timeline value signaled when the work completes.
 pub(super) fn submit(
-    state: &mut MetalState,
+    state: &MetalState,
     ctx: ContextHandle,
     commands: &[GpuCommand],
     sync: Option<&SubmitSync>,
@@ -1589,7 +1594,7 @@ pub(super) fn submit(
 }
 
 fn submit_inner(
-    state: &mut MetalState,
+    state: &MetalState,
     ctx: ContextHandle,
     commands: &[GpuCommand],
     sync: Option<&SubmitSync>,
@@ -1659,7 +1664,7 @@ fn submit_inner(
     let (belt_slices, texture_scratches, gpu_idle) =
         stage_uploads(state, ctx, device_handle, commands)?;
 
-    let mut accel_uploads = {
+    let accel_uploads = {
         let ld = state
             .devices
             .get(&device_handle)
@@ -1725,7 +1730,7 @@ fn submit_inner(
             .release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
         sc.last_submitted_seq = signal_value;
-        for buffer in accel_uploads.into_iter() {
+        for buffer in accel_uploads {
             sc.deletion_queue.queue(
                 signal_value,
                 super::types::PendingDeletion::AccelUpload { buffer },
@@ -1759,7 +1764,7 @@ fn submit_inner(
 /// sequential execution of encoders within a command buffer, so GPU ordering
 /// is preserved without any CPU-side synchronization.
 pub(super) fn submit_graph(
-    state: &mut MetalState,
+    state: &MetalState,
     ctx: ContextHandle,
     commands: &[super::super::GraphCommand],
     sync: Option<&SubmitSync>,
@@ -1768,13 +1773,14 @@ pub(super) fn submit_graph(
 }
 
 fn submit_graph_inner(
-    state: &mut MetalState,
+    state: &MetalState,
     ctx: ContextHandle,
     commands: &[super::super::GraphCommand],
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    let _tz = tracy_zone!("mtl.submit_graph");
     use super::super::GraphCommand;
+
+    let _tz = tracy_zone!("mtl.submit_graph");
 
     if state.device_lost.load(Ordering::Relaxed) {
         anyhow::bail!("GPU device is lost (earlier wait timed out); refusing to submit new work");
@@ -1859,7 +1865,7 @@ fn submit_graph_inner(
     let (belt_slices, texture_scratches, gpu_idle) =
         stage_uploads(state, ctx, device_handle, &all_compute_cmds)?;
 
-    let mut accel_uploads = {
+    let accel_uploads = {
         let ld = state
             .devices
             .get(&device_handle)
@@ -2004,7 +2010,7 @@ fn submit_graph_inner(
             .release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
         sc.last_submitted_seq = signal_value;
-        for buffer in accel_uploads.into_iter() {
+        for buffer in accel_uploads {
             sc.deletion_queue.queue(
                 signal_value,
                 super::types::PendingDeletion::AccelUpload { buffer },

@@ -313,12 +313,12 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
     };
     let ft = ld.frame_table.lock_unpoisoned();
     let table_cpu = ft.staging.clone();
-    let table_gpu = ft.table.clone();
+    let gpu_table = ft.table.clone();
     drop(ft);
     let blit = command_buffer.new_blit_command_encoder();
     blit.copy_from_buffer(&ld.argument_buffer, 0, arg_gpu, 0, ARGUMENT_BUFFER_SIZE);
     if let Some(cpu) = table_cpu {
-        blit.copy_from_buffer(&cpu, 0, &table_gpu, 0, FRAME_TABLE_TABLE_BYTES);
+        blit.copy_from_buffer(&cpu, 0, &gpu_table, 0, FRAME_TABLE_TABLE_BYTES);
     }
     blit.end_encoding();
 }

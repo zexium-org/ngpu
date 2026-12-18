@@ -121,21 +121,17 @@ pub(super) fn create_with_depth(
         descriptor.set_vertex_descriptor(Some(vertex_descriptor));
     }
 
-    let depth_stencil_state = if let Some(ds) = depth_stencil {
+    let depth_stencil_state = depth_stencil.map(|ds| {
         descriptor.set_depth_attachment_pixel_format(depth_format_to_mtl(ds.format));
 
         let ds_descriptor = mtl::DepthStencilDescriptor::new();
         ds_descriptor.set_depth_compare_function(compare_to_mtl(ds.depth_compare));
         ds_descriptor.set_depth_write_enabled(ds.depth_write_enabled);
 
-        Some(
-            logical_device
-                .device
-                .new_depth_stencil_state(&ds_descriptor),
-        )
-    } else {
-        None
-    };
+        logical_device
+            .device
+            .new_depth_stencil_state(&ds_descriptor)
+    });
 
     let pipeline = logical_device
         .device
@@ -281,19 +277,15 @@ pub(super) fn create_mesh(
 
     apply_color_targets(descriptor.color_attachments(), raster.targets);
 
-    let depth_stencil_state = if let Some(ds) = depth_stencil {
+    let depth_stencil_state = depth_stencil.map(|ds| {
         descriptor.set_depth_attachment_pixel_format(depth_format_to_mtl(ds.format));
         let ds_descriptor = mtl::DepthStencilDescriptor::new();
         ds_descriptor.set_depth_compare_function(compare_to_mtl(ds.depth_compare));
         ds_descriptor.set_depth_write_enabled(ds.depth_write_enabled);
-        Some(
-            logical_device
-                .device
-                .new_depth_stencil_state(&ds_descriptor),
-        )
-    } else {
-        None
-    };
+        logical_device
+            .device
+            .new_depth_stencil_state(&ds_descriptor)
+    });
 
     eprintln!(
         "[ngpu-mesh] new_mesh_render_pipeline_state targets={:?} has_object={}",

@@ -24,7 +24,7 @@ use mtl::MTLResourceOptions;
 /// buffer to complete, drains again, and retries. This makes the Metal backend
 /// self-regulating: the caller never sees heap exhaustion in steady state.
 fn allocate_mtl_storage_buffer(
-    state: &mut MetalState,
+    state: &MetalState,
     device_handle: DeviceHandle,
     allocation_size: u64,
     kind: BufferKind,
@@ -292,16 +292,17 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
             .filter(|_| !gpu_idle && base_barrier > 0)
             .map_or_default(|h| vec![(h, base_barrier)]);
 
-        let barrier = if let Some(device) = state.devices.get(&device_handle) {
-            let mut registry = device.descriptors.lock_unpoisoned();
-            let requirements =
-                registry.bindless_retirement_requirements_for_buffer(buffer_handle, base);
-            let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
-            registry.reclaim_buffer_slots(buffer_handle);
-            barrier
-        } else {
-            base_barrier
-        };
+        let barrier = state
+            .devices
+            .get(&device_handle)
+            .map_or(base_barrier, |device| {
+                let mut registry = device.descriptors.lock_unpoisoned();
+                let requirements =
+                    registry.bindless_retirement_requirements_for_buffer(buffer_handle, base);
+                let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
+                registry.reclaim_buffer_slots(buffer_handle);
+                barrier
+            });
 
         let deletion = super::types::PendingDeletion::Buffer {
             buffer: buffer.buffer,

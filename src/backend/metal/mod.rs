@@ -87,7 +87,7 @@ pub(in crate::backend::metal) fn process_device_deletions_up_to(
 /// Only safe after [`wait_all_in_flight`] has confirmed device-wide GPU idle
 /// (e.g. [`GpuBackendMut::reset_buffer_heaps`]). Per-context [`finish_timeline_wait`]
 /// must use [`LogicalDevice::process_deletion_queue_up_to`] instead.
-pub(in crate::backend::metal) fn drain_all_pending_slots(state: &mut MetalState) {
+pub(in crate::backend::metal) fn drain_all_pending_slots(state: &MetalState) {
     for device in state.devices.values() {
         device.descriptors.lock_unpoisoned().drain_pending_slots();
     }
@@ -111,6 +111,8 @@ pub(in crate::backend::metal) fn wait_device_idle(
     state: &MetalState,
     device: DeviceHandle,
 ) -> Result<()> {
+    const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
+
     use std::sync::atomic::Ordering;
     if state.device_lost.load(Ordering::Relaxed) {
         anyhow::bail!("GPU device is lost; refusing to wait for in-flight work");
@@ -128,7 +130,6 @@ pub(in crate::backend::metal) fn wait_device_idle(
     ld.submission_worker
         .wait_submitted_if_scheduled(target, target)?;
     ld.submission_worker.check_error()?;
-    const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
     let reached = context::wait_until_device_seq_at_least(state, device, target, IDLE_TIMEOUT);
     if !reached {
         state.device_lost.store(true, Ordering::Relaxed);

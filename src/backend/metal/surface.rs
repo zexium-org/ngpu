@@ -326,8 +326,9 @@ pub(super) fn acquire(
         tv
     };
     if slot_busy_until > super::context::device_retired(state, device_handle) {
-        let _wz = crate::tracy_zone!("mtl.surface.acquire.wait_slot");
         const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+        let _wz = crate::tracy_zone!("mtl.surface.acquire.wait_slot");
         if !super::context::wait_until_device_seq_at_least(
             state,
             device_handle,

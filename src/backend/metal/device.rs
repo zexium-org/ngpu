@@ -34,15 +34,13 @@ pub(super) fn enumerate(adapters: &[MetalAdapterInfo]) -> Vec<AdapterInfo> {
         .iter()
         .filter(|entry| {
             let facts = device_facts(&entry.device);
-            if let Some(reason) = facts.floor_rejection() {
+            facts.floor_rejection().is_none_or(|reason| {
                 eprintln!(
                     "ngpu: skipping Metal adapter '{}' ({reason}; {facts:?})",
                     entry.device.name(),
                 );
                 false
-            } else {
-                true
-            }
+            })
         })
         .map(|entry| {
             let device = &entry.device;

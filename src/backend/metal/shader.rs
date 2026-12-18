@@ -57,15 +57,15 @@ pub(super) fn patch_compute_msl(msl: &str) -> String {
 /// Fix Bug A: restore the `constant*` qualifier and `[[buffer(1)]]` attribute for
 /// `EntryPointParams_0` when Slang omits them in compute-shader kernels.
 fn patch_compute_msl_entry_point_params(msl: &str) -> String {
+    const EP_NEEDLE: &str = "EntryPointParams_0 ";
+
     if !msl.contains("EntryPointParams_0") || msl.contains("EntryPointParams_0 constant*") {
         return msl.to_string();
     }
-    const EP_NEEDLE: &str = "EntryPointParams_0 ";
     let mut search_from = 0usize;
     let var_name = loop {
-        let rel = match msl[search_from..].find(EP_NEEDLE) {
-            Some(p) => p,
-            None => return msl.to_string(),
+        let Some(rel) = msl[search_from..].find(EP_NEEDLE) else {
+            return msl.to_string();
         };
         let abs = search_from + rel;
         let after = &msl[abs + EP_NEEDLE.len()..];
@@ -241,7 +241,7 @@ pub(super) fn patch_mesh_msl_user_semantics(msl: &str) -> String {
         let digits_end = ident_end
             + after[ident_end..]
                 .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(after[ident_end..].len());
+                .unwrap_or_else(|| after[ident_end..].len());
         let digits = &after[ident_end..digits_end];
         if !ident.is_empty() && !digits.is_empty() && after[digits_end..].starts_with(")]]") {
             out.push_str(PREFIX);
@@ -278,6 +278,13 @@ pub(super) fn patch_mesh_msl_user_semantics(msl: &str) -> String {
 /// Only applied when `EntryPointParams_0` appears in the source but is not yet a
 /// `[[buffer(1)]]` parameter (i.e., the Slang bug is present).
 pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
+    const ASSIGN_NEEDLE: &str = ")->gNgpu_0 = ";
+
+    const SIG_REPLACEMENT: &str =
+        "[[buffer(0)]], EntryPointParams_0 constant* _ngpu_ep [[buffer(1)]])";
+
+    const SIG_NEEDLE: &str = "[[buffer(0)]])";
+
     if !msl.contains("EntryPointParams_0") {
         return msl.to_string();
     }
@@ -285,9 +292,6 @@ pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
         return msl.to_string();
     }
 
-    const SIG_NEEDLE: &str = "[[buffer(0)]])";
-    const SIG_REPLACEMENT: &str =
-        "[[buffer(0)]], EntryPointParams_0 constant* _ngpu_ep [[buffer(1)]])";
     let patched = if let Some(pos) = msl.find(SIG_NEEDLE) {
         let mut s = String::with_capacity(msl.len() + 80);
         s.push_str(&msl[..pos]);
@@ -298,7 +302,6 @@ pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
         return msl.to_string();
     };
 
-    const ASSIGN_NEEDLE: &str = ")->gNgpu_0 = ";
     if let Some(arrow_pos) = patched.find(ASSIGN_NEEDLE) {
         let prefix = &patched[..arrow_pos];
         if let Some(amp_pos) = prefix.rfind("(&") {

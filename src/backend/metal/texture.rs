@@ -46,7 +46,7 @@ fn submit_texture_upload_sync(
 ///
 /// Returns `(texture, is_heap_allocated)`.
 fn allocate_mtl_texture(
-    state: &mut MetalState,
+    state: &MetalState,
     device_handle: DeviceHandle,
     descriptor: &mtl::TextureDescriptorRef,
 ) -> Result<(mtl::Texture, bool)> {
@@ -273,10 +273,7 @@ pub(super) fn create(
         TextureKind::Interpolated => {
             mtl_usage |= MTLTextureUsage::ShaderRead;
         }
-        TextureKind::Direct => {
-            mtl_usage |= MTLTextureUsage::ShaderWrite | MTLTextureUsage::ShaderRead;
-        }
-        TextureKind::DirectInterpolated => {
+        TextureKind::Direct | TextureKind::DirectInterpolated => {
             mtl_usage |= MTLTextureUsage::ShaderWrite | MTLTextureUsage::ShaderRead;
         }
     }
