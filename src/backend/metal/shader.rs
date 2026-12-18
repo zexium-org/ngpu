@@ -3,11 +3,11 @@
 use super::super::shared::{ShaderDesc, ShaderStageCompileDesc};
 use super::super::{DeviceHandle, ShaderHandle};
 use super::mtl;
-use mtl::{MTLDevice as _};
 use super::types::{MetalState, ShaderState};
 use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};
 use anyhow::{Context, Result};
 use mtl::Library;
+use mtl::MTLDevice as _;
 use objc2::runtime::Bool;
 use objc2::{msg_send, sel};
 use std::collections::HashMap;
@@ -462,7 +462,10 @@ fn compile_stage_with_reflection(
         enable_precise_math(&options);
     }
     let library = device
-        .newLibraryWithSource_options_error(&mtl::NSString::from_str(&msl_source), Some(options.as_ref()))
+        .newLibraryWithSource_options_error(
+            &mtl::NSString::from_str(&msl_source),
+            Some(options.as_ref()),
+        )
         .map_err(|e| {
             anyhow::anyhow!(
                 "Failed to create Metal library for {}: {}",

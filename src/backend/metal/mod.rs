@@ -1273,10 +1273,7 @@ mod tests {
     /// Host-visible buffers stay `contents()`-mapped only on shared heaps.
     fn assert_host_buffer_placement(host_state: &types::BufferState, shared_heaps: bool) {
         if shared_heaps {
-            assert_eq!(
-                host_state.buffer.storageMode(),
-                mtl::MTLStorageMode::Shared
-            );
+            assert_eq!(host_state.buffer.storageMode(), mtl::MTLStorageMode::Shared);
             assert!(
                 !host_state.buffer.contents().is_null(),
                 "host-visible buffer is mapped"
@@ -1371,10 +1368,7 @@ mod tests {
         assert_host_buffer_placement(backend.state.buffers.get(&host).unwrap(), shared_heaps);
 
         let gpu_state = backend.state.buffers.get(&gpu).unwrap();
-        assert_eq!(
-            gpu_state.buffer.storageMode(),
-            mtl::MTLStorageMode::Private
-        );
+        assert_eq!(gpu_state.buffer.storageMode(), mtl::MTLStorageMode::Private);
         assert_eq!(gpu_state.is_device_allocated, shared_heaps);
         assert!(!gpu_state.placement.host_mapped());
 

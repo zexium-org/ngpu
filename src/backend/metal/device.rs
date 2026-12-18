@@ -2,7 +2,6 @@
 
 use super::super::DeviceHandle;
 use super::mtl;
-use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
 use super::types::{
     ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice,
     MetalAdapterInfo, MetalState, TextureHeapAllocator,
@@ -12,6 +11,7 @@ use crate::backend::{AdapterInfo, BackendType};
 use crate::sync::MutexExt;
 use crate::types::DeviceType;
 use anyhow::{Context, Result};
+use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
@@ -141,7 +141,9 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         .context("No Metal device available")?;
     let device = mtl_device;
 
-    let command_queue = device.newCommandQueue().ok_or_else(|| anyhow::anyhow!("newCommandQueue returned nil"))?;
+    let command_queue = device
+        .newCommandQueue()
+        .ok_or_else(|| anyhow::anyhow!("newCommandQueue returned nil"))?;
 
     let facts = device_facts(&device);
     if let Some(reason) = facts.floor_rejection() {
@@ -166,10 +168,23 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         "Metal storage plan"
     );
 
-    let argument_buffer =
-        device.newBufferWithLength_options(mtl::ns_uint(ARGUMENT_BUFFER_SIZE), MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
+    let argument_buffer = device
+        .newBufferWithLength_options(
+            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+            MTLResourceOptions::StorageModeShared,
+        )
+        .map(mtl::Buffer::from)
+        .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let argument_device = if memory.discrete {
-        Some(device.newBufferWithLength_options(mtl::ns_uint(ARGUMENT_BUFFER_SIZE), MTLResourceOptions::StorageModePrivate).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?)
+        Some(
+            device
+                .newBufferWithLength_options(
+                    mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+                    MTLResourceOptions::StorageModePrivate,
+                )
+                .map(mtl::Buffer::from)
+                .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?,
+        )
     } else {
         None
     };
@@ -261,7 +276,11 @@ fn device_facts(device: &mtl::Device) -> crate::backend::metal_storage::MetalDev
     );
     traits.set(
         MetalDeviceTraits::PARAVIRTUAL,
-        device.name().to_string().to_lowercase().contains("paravirtual"),
+        device
+            .name()
+            .to_string()
+            .to_lowercase()
+            .contains("paravirtual"),
     );
     MetalDeviceFacts {
         memory: MetalMemoryFeatures {
@@ -359,8 +378,10 @@ pub(super) fn create_argument_encoders(
     buffer_arg_desc.setIndex(0);
     buffer_arg_desc.setDataType(mtl::MTLDataType::Pointer);
     buffer_arg_desc.setAccess(mtl::MTLBindingAccess::ReadWrite);
-    let argument_encoder =
-        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[buffer_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
+    let argument_encoder = device
+        .newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[buffer_arg_desc]))
+        .map(mtl::ArgumentEncoder::from)
+        .ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
     tracing::info!(
         "Created buffer ArgumentEncoder (encoded_length={})",
         mtl::u64_from_ns(argument_encoder.encodedLength())
@@ -371,8 +392,10 @@ pub(super) fn create_argument_encoders(
     texture_arg_desc.setDataType(mtl::MTLDataType::Texture);
     texture_arg_desc.setTextureType(mtl::MTLTextureType::Type2D);
     texture_arg_desc.setAccess(mtl::MTLBindingAccess::ReadOnly);
-    let texture_encoder =
-        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[texture_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
+    let texture_encoder = device
+        .newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[texture_arg_desc]))
+        .map(mtl::ArgumentEncoder::from)
+        .ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
     tracing::info!(
         "Created texture ArgumentEncoder (encoded_length={})",
         mtl::u64_from_ns(texture_encoder.encodedLength())
@@ -383,8 +406,12 @@ pub(super) fn create_argument_encoders(
     storage_image_arg_desc.setDataType(mtl::MTLDataType::Texture);
     storage_image_arg_desc.setTextureType(mtl::MTLTextureType::Type2D);
     storage_image_arg_desc.setAccess(mtl::MTLBindingAccess::ReadWrite);
-    let storage_image_encoder =
-        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[storage_image_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
+    let storage_image_encoder = device
+        .newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[
+            storage_image_arg_desc,
+        ]))
+        .map(mtl::ArgumentEncoder::from)
+        .ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
     tracing::info!(
         "Created storage image ArgumentEncoder (encoded_length={})",
         mtl::u64_from_ns(storage_image_encoder.encodedLength())
@@ -394,8 +421,10 @@ pub(super) fn create_argument_encoders(
     sampler_arg_desc.setIndex(0);
     sampler_arg_desc.setDataType(mtl::MTLDataType::Sampler);
     sampler_arg_desc.setAccess(mtl::MTLBindingAccess::ReadOnly);
-    let sampler_encoder =
-        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[sampler_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
+    let sampler_encoder = device
+        .newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[sampler_arg_desc]))
+        .map(mtl::ArgumentEncoder::from)
+        .ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
     let sampler_stride = mtl::u64_from_ns(sampler_encoder.encodedLength());
     tracing::info!(
         "Created sampler ArgumentEncoder (encoded_length={})",
@@ -403,7 +432,10 @@ pub(super) fn create_argument_encoders(
     );
     require_encoder_stride("buffer", mtl::u64_from_ns(argument_encoder.encodedLength()))?;
     require_encoder_stride("texture", mtl::u64_from_ns(texture_encoder.encodedLength()))?;
-    require_encoder_stride("storage image", mtl::u64_from_ns(storage_image_encoder.encodedLength()))?;
+    require_encoder_stride(
+        "storage image",
+        mtl::u64_from_ns(storage_image_encoder.encodedLength()),
+    )?;
     require_encoder_stride("sampler", sampler_stride)?;
 
     let accel_encoder = if device.supportsRaytracing() {
@@ -411,9 +443,14 @@ pub(super) fn create_argument_encoders(
         accel_arg_desc.setIndex(0);
         accel_arg_desc.setDataType(mtl::MTLDataType::InstanceAccelerationStructure);
         accel_arg_desc.setAccess(mtl::MTLBindingAccess::ReadOnly);
-        let accel_encoder =
-            device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[accel_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
-        require_encoder_stride("acceleration structure", mtl::u64_from_ns(accel_encoder.encodedLength()))?;
+        let accel_encoder = device
+            .newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[accel_arg_desc]))
+            .map(mtl::ArgumentEncoder::from)
+            .ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
+        require_encoder_stride(
+            "acceleration structure",
+            mtl::u64_from_ns(accel_encoder.encodedLength()),
+        )?;
         tracing::info!(
             "Created accel ArgumentEncoder (encoded_length={})",
             mtl::u64_from_ns(accel_encoder.encodedLength())

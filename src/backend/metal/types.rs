@@ -19,7 +19,6 @@ use super::super::{
     RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
 use super::mtl;
-use mtl::{MTLComputeCommandEncoder as _, MTLDevice as _, MTLHeap as _, MTLRenderCommandEncoder as _};
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
@@ -27,6 +26,9 @@ use crate::types::{DepthFormat, TextureFormat};
 use mtl::{
     CommandQueue, Heap, Library, MTLPrimitiveType, MTLResourceOptions, RenderPipelineState,
     SamplerState, SharedEvent, SyncArgumentEncoder,
+};
+use mtl::{
+    MTLComputeCommandEncoder as _, MTLDevice as _, MTLHeap as _, MTLRenderCommandEncoder as _,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,7 +130,11 @@ impl HeapAllocator {
             );
             return None;
         }
-        if let Some(buf) = self.primary.newBufferWithLength_options(mtl::ns_uint(size), options).map(mtl::Buffer::from) {
+        if let Some(buf) = self
+            .primary
+            .newBufferWithLength_options(mtl::ns_uint(size), options)
+            .map(mtl::Buffer::from)
+        {
             self.buffer_count += 1;
             self.update_high_water_mark();
             return Some(buf);
@@ -146,7 +152,10 @@ impl HeapAllocator {
         }
 
         for (idx, heap) in self.overflow.iter().rev().enumerate() {
-            if let Some(buf) = heap.newBufferWithLength_options(mtl::ns_uint(size), options).map(mtl::Buffer::from) {
+            if let Some(buf) = heap
+                .newBufferWithLength_options(mtl::ns_uint(size), options)
+                .map(mtl::Buffer::from)
+            {
                 if tracing::enabled!(target: "ngpu::diag::alloc", tracing::Level::INFO) {
                     tracing::info!(
                         target: "ngpu::diag::alloc",
@@ -178,7 +187,9 @@ impl HeapAllocator {
             self.primary_size / (1024 * 1024),
             self.high_water_mark / (1024 * 1024),
         );
-        let buf = new_heap.newBufferWithLength_options(mtl::ns_uint(size), options).map(mtl::Buffer::from);
+        let buf = new_heap
+            .newBufferWithLength_options(mtl::ns_uint(size), options)
+            .map(mtl::Buffer::from);
         self.overflow.push(new_heap);
 
         if buf.is_some() {
@@ -285,7 +296,8 @@ impl HeapAllocator {
     /// after frame cleanup has dropped retired buffers.
     pub fn compact_overflow(&mut self) {
         let before = self.overflow.len();
-        self.overflow.retain(|heap| mtl::u64_from_ns(heap.usedSize()) > 0);
+        self.overflow
+            .retain(|heap| mtl::u64_from_ns(heap.usedSize()) > 0);
         let dropped = before - self.overflow.len();
         if dropped > 0 {
             if tracing::enabled!(target: "ngpu::diag::alloc", tracing::Level::INFO) {
@@ -390,13 +402,20 @@ impl TextureHeapAllocator {
         if descriptor.storageMode() != self.primary.storageMode() {
             return None;
         }
-        if let Some(tex) = self.primary.newTextureWithDescriptor(descriptor).map(mtl::Texture::from) {
+        if let Some(tex) = self
+            .primary
+            .newTextureWithDescriptor(descriptor)
+            .map(mtl::Texture::from)
+        {
             self.texture_count += 1;
             return Some(tex);
         }
 
         for heap in self.overflow.iter().rev() {
-            if let Some(tex) = heap.newTextureWithDescriptor(descriptor).map(mtl::Texture::from) {
+            if let Some(tex) = heap
+                .newTextureWithDescriptor(descriptor)
+                .map(mtl::Texture::from)
+            {
                 self.texture_count += 1;
                 return Some(tex);
             }
@@ -406,7 +425,11 @@ impl TextureHeapAllocator {
             return None;
         }
 
-        let alloc_size = mtl::u64_from_ns(self.device.heapTextureSizeAndAlignWithDescriptor(descriptor).size);
+        let alloc_size = mtl::u64_from_ns(
+            self.device
+                .heapTextureSizeAndAlignWithDescriptor(descriptor)
+                .size,
+        );
         let overflow_size = (alloc_size * 2).max(MIN_OVERFLOW_HEAP_SIZE);
         let new_heap = self.create_heap(overflow_size);
         tracing::info!(
@@ -415,7 +438,9 @@ impl TextureHeapAllocator {
             overflow_size / 1024 / 1024,
             self.overflow.len() + 1
         );
-        let tex = new_heap.newTextureWithDescriptor(descriptor).map(mtl::Texture::from);
+        let tex = new_heap
+            .newTextureWithDescriptor(descriptor)
+            .map(mtl::Texture::from);
         self.overflow.push(new_heap);
 
         if tex.is_some() {
@@ -428,7 +453,8 @@ impl TextureHeapAllocator {
     /// Called during frame cleanup when the GPU has retired old work.
     pub fn compact_overflow(&mut self) {
         let before = self.overflow.len();
-        self.overflow.retain(|heap| mtl::u64_from_ns(heap.usedSize()) > 0);
+        self.overflow
+            .retain(|heap| mtl::u64_from_ns(heap.usedSize()) > 0);
         let dropped = before - self.overflow.len();
         if dropped > 0 {
             tracing::debug!(

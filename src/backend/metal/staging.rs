@@ -12,9 +12,9 @@
 
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::mtl;
-use mtl::{MTLBuffer as _, MTLDevice as _};
 use crate::checked::CheckedAt;
 use anyhow::Result;
+use mtl::{MTLBuffer as _, MTLDevice as _};
 
 pub(super) use super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
@@ -45,7 +45,13 @@ impl BeltChunkTrait for MetalBeltChunk {
 }
 
 fn allocate_chunk(device: &mtl::DeviceRef, size: u64) -> Result<MetalBeltChunk> {
-    let buffer = device.newBufferWithLength_options(mtl::ns_uint(size), mtl::MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
+    let buffer = device
+        .newBufferWithLength_options(
+            mtl::ns_uint(size),
+            mtl::MTLResourceOptions::StorageModeShared,
+        )
+        .map(mtl::Buffer::from)
+        .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let mapped = buffer.contents().cast::<u8>();
     anyhow::ensure!(
         !mapped.is_null(),
@@ -143,7 +149,13 @@ fn allocate_texture_staging_entry(
     device: &mtl::DeviceRef,
     size: u64,
 ) -> Result<TextureStagingEntry> {
-    let buffer = device.newBufferWithLength_options(mtl::ns_uint(size), mtl::MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
+    let buffer = device
+        .newBufferWithLength_options(
+            mtl::ns_uint(size),
+            mtl::MTLResourceOptions::StorageModeShared,
+        )
+        .map(mtl::Buffer::from)
+        .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let mapped = buffer.contents().cast::<u8>();
     anyhow::ensure!(
         !mapped.is_null(),

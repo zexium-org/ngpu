@@ -6,7 +6,6 @@
 
 use super::super::SurfaceHandle;
 use super::mtl;
-use mtl::{MTLBuffer as _, MTLCommandBuffer as _, MTLResource as _};
 use super::objc_id::id;
 use super::types::{SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWaiter};
 use crate::backend::submission_worker::{PendingSubmit, allocate_timeline_value};
@@ -14,6 +13,7 @@ use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use anyhow::Result;
 use block2::RcBlock;
+use mtl::{MTLBuffer as _, MTLCommandBuffer as _, MTLResource as _};
 use objc2::msg_send;
 use objc2::rc::autoreleasepool;
 use std::sync::Arc;
@@ -98,8 +98,10 @@ fn track_in_flight_cb(
     command_buffer: &mtl::CommandBuffer,
 ) -> Arc<crate::context::GpuTimingAccumulator> {
     let mut sc = sc_arc.lock_unpoisoned();
-    sc.in_flight_command_buffers
-        .push_back((signal_value, mtl::CommandBuffer::from((**command_buffer).clone())));
+    sc.in_flight_command_buffers.push_back((
+        signal_value,
+        mtl::CommandBuffer::from((**command_buffer).clone()),
+    ));
     super::drain_completed_cbs(&mut sc);
     Arc::clone(&sc.gpu_timing)
 }
@@ -173,8 +175,9 @@ impl PendingSubmit for MetalCommitPendingSubmit {
                 }
                 waiter.signal(signal_value);
             });
-            // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-            unsafe { command_buffer_ref.addCompletedHandler(&handler); }
+            unsafe {
+                command_buffer_ref.addCompletedHandler(&handler);
+            }
             command_buffer_ref.encode_signal_event(self.timeline_event.as_ref(), signal_value);
             tracing::debug!(
                 "[mtl.cb_commit] kind={} signal_value={signal_value} queue=command_queue",
@@ -282,8 +285,9 @@ impl PendingSubmit for MetalPresentPendingSubmit {
                     }
                 }
             });
-            // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-            unsafe { command_buffer.addCompletedHandler(&handler); }
+            unsafe {
+                command_buffer.addCompletedHandler(&handler);
+            }
             command_buffer.presentDrawable(drawable_ref);
             if super::api_log::enabled() {
                 super::api_log::log_present_drawable(signal_value);

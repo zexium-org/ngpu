@@ -15,8 +15,8 @@
 //! step times differ from normal runs; per-dispatch durations are what this is for.
 
 use super::mtl;
-use mtl::{MTLCommandBuffer as _, MTLDevice as _};
 use crate::checked::f64_from_u64;
+use mtl::{MTLCommandBuffer as _, MTLDevice as _};
 use objc2::msg_send;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -73,9 +73,9 @@ impl DispatchTimer {
         let desc = mtl::MTLCounterSampleBufferDescriptor::new();
         desc.setCounterSet(Some(timestamp.as_ref()));
         desc.setStorageMode(mtl::MTLStorageMode::Shared);
-        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
-        // the argument is a plain value or a live object reference.
-        unsafe { desc.setSampleCount(mtl::ns_uint(2 * dispatches)); }
+        unsafe {
+            desc.setSampleCount(mtl::ns_uint(2 * dispatches));
+        }
         let samples = device
             .newCounterSampleBufferWithDescriptor_error(&desc)
             .ok()?;
@@ -93,10 +93,8 @@ impl DispatchTimer {
             return None;
         }
         let pass = mtl::MTLComputePassDescriptor::new();
-        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
         let attachment = unsafe { pass.sampleBufferAttachments().objectAtIndexedSubscript(0) };
         attachment.setSampleBuffer(Some(self.samples.as_ref()));
-        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
         unsafe {
             attachment.setStartOfEncoderSampleIndex(mtl::ns_uint(2 * n));
             attachment.setEndOfEncoderSampleIndex(mtl::ns_uint(2 * n + 1));
@@ -122,8 +120,9 @@ impl DispatchTimer {
         let handler = block2::RcBlock::new(move |cb: &mtl::CommandBufferRef| {
             timer.report(cb, cb_index);
         });
-        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-        unsafe { command_buffer.addCompletedHandler(&handler); }
+        unsafe {
+            command_buffer.addCompletedHandler(&handler);
+        }
     }
 
     fn report(&self, cb: &mtl::CommandBufferRef, cb_index: u64) {

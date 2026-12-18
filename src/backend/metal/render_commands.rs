@@ -5,13 +5,13 @@
 use super::super::shared;
 use super::super::{BufferHandle, DeviceHandle, PipelineHandle, RenderCommand};
 use super::mtl;
-use mtl::{MTLRenderCommandEncoder as _};
 use super::types::{LogicalDevice, PipelineState, PushLayout, RESOURCE_SLOT_BUFFER, TextureState};
 use super::utils::index_format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::IndexFormat;
 use anyhow::{Context, Result};
 use mtl::MTLPrimitiveType;
+use mtl::MTLRenderCommandEncoder as _;
 use std::collections::HashMap;
 
 /// metal-rs 0.33 omits object/mesh bits on [`MTLRenderStages`] (macOS 13 / iOS 16).
@@ -37,30 +37,20 @@ fn bind_ngpu_argument_buffer(
     argument_buffer: &mtl::BufferRef,
     is_mesh: bool,
 ) -> Result<()> {
-    // SAFETY: the encoder is open on this command buffer and used by one thread; indices and offsets
-    // lie within the resource sizes checked by the caller; referenced resources are retained
-    // by the resource tables until the timeline value completes.
-    unsafe { encoder.setFragmentBuffer_offset_atIndex(Some(argument_buffer), 0, 0); }
+    unsafe {
+        encoder.setFragmentBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
+    }
     if is_mesh {
-        super::objc_catch::catch_objc("set_mesh_buffer(0)", || {
-            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-            // offsets lie within the resource sizes checked by the caller; referenced
-            // resources are retained by the resource tables until the timeline value
-            // completes.
-            unsafe { encoder.setMeshBuffer_offset_atIndex(Some(argument_buffer), 0, 0); }
+        super::objc_catch::catch_objc("set_mesh_buffer(0)", || unsafe {
+            encoder.setMeshBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
         })?;
-        super::objc_catch::catch_objc("set_object_buffer(0)", || {
-            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-            // offsets lie within the resource sizes checked by the caller; referenced
-            // resources are retained by the resource tables until the timeline value
-            // completes.
-            unsafe { encoder.setObjectBuffer_offset_atIndex(Some(argument_buffer), 0, 0); }
+        super::objc_catch::catch_objc("set_object_buffer(0)", || unsafe {
+            encoder.setObjectBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
         })?;
     } else {
-        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-        // offsets lie within the resource sizes checked by the caller; referenced resources
-        // are retained by the resource tables until the timeline value completes.
-        unsafe { encoder.setVertexBuffer_offset_atIndex(Some(argument_buffer), 0, 0); }
+        unsafe {
+            encoder.setVertexBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
+        }
     }
     Ok(())
 }
@@ -70,30 +60,36 @@ fn bind_push_bytes(
     layout_bytes: &[u8],
     is_mesh: bool,
 ) -> Result<()> {
-    // SAFETY: the encoder is open on this command buffer and used by one thread; indices and offsets
-    // lie within the resource sizes checked by the caller; referenced resources are retained
-    // by the resource tables until the timeline value completes.
-    unsafe { encoder.setFragmentBytes_length_atIndex(std::ptr::NonNull::from(layout_bytes).cast(), mtl::ns_uint(layout_bytes.len()), mtl::ns_uint(RESOURCE_SLOT_BUFFER)); }
+    unsafe {
+        encoder.setFragmentBytes_length_atIndex(
+            std::ptr::NonNull::from(layout_bytes).cast(),
+            mtl::ns_uint(layout_bytes.len()),
+            mtl::ns_uint(RESOURCE_SLOT_BUFFER),
+        );
+    }
     if is_mesh {
-        super::objc_catch::catch_objc("set_mesh_bytes", || {
-            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-            // offsets lie within the resource sizes checked by the caller; referenced
-            // resources are retained by the resource tables until the timeline value
-            // completes.
-            unsafe { encoder.setMeshBytes_length_atIndex(std::ptr::NonNull::from(layout_bytes).cast(), mtl::ns_uint(layout_bytes.len()), mtl::ns_uint(RESOURCE_SLOT_BUFFER)); }
+        super::objc_catch::catch_objc("set_mesh_bytes", || unsafe {
+            encoder.setMeshBytes_length_atIndex(
+                std::ptr::NonNull::from(layout_bytes).cast(),
+                mtl::ns_uint(layout_bytes.len()),
+                mtl::ns_uint(RESOURCE_SLOT_BUFFER),
+            );
         })?;
-        super::objc_catch::catch_objc("set_object_bytes", || {
-            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-            // offsets lie within the resource sizes checked by the caller; referenced
-            // resources are retained by the resource tables until the timeline value
-            // completes.
-            unsafe { encoder.setObjectBytes_length_atIndex(std::ptr::NonNull::from(layout_bytes).cast(), mtl::ns_uint(layout_bytes.len()), mtl::ns_uint(RESOURCE_SLOT_BUFFER)); }
+        super::objc_catch::catch_objc("set_object_bytes", || unsafe {
+            encoder.setObjectBytes_length_atIndex(
+                std::ptr::NonNull::from(layout_bytes).cast(),
+                mtl::ns_uint(layout_bytes.len()),
+                mtl::ns_uint(RESOURCE_SLOT_BUFFER),
+            );
         })?;
     } else {
-        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-        // offsets lie within the resource sizes checked by the caller; referenced resources
-        // are retained by the resource tables until the timeline value completes.
-        unsafe { encoder.setVertexBytes_length_atIndex(std::ptr::NonNull::from(layout_bytes).cast(), mtl::ns_uint(layout_bytes.len()), mtl::ns_uint(RESOURCE_SLOT_BUFFER)); }
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(
+                std::ptr::NonNull::from(layout_bytes).cast(),
+                mtl::ns_uint(layout_bytes.len()),
+                mtl::ns_uint(RESOURCE_SLOT_BUFFER),
+            );
+        }
     }
     Ok(())
 }
@@ -125,11 +121,19 @@ pub(super) fn declare_pass_resources(
             tex_heap.use_heaps_for_render(encoder, render_stages);
             for buf_state in buffers.values() {
                 if buf_state.device_handle == device_handle {
-                    encoder.useResource_usage_stages(mtl::as_resource(&**buf_state.buffer), mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write, render_stages);
+                    encoder.useResource_usage_stages(
+                        mtl::as_resource(&**buf_state.buffer),
+                        mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
+                        render_stages,
+                    );
                 }
             }
             declare_render_textures(encoder, textures, device_handle, render_stages);
-            encoder.useResource_usage_stages(mtl::as_resource(ft.table_buffer()), mtl::MTLResourceUsage::Read, render_stages);
+            encoder.useResource_usage_stages(
+                mtl::as_resource(ft.table_buffer()),
+                mtl::MTLResourceUsage::Read,
+                render_stages,
+            );
         })?;
     } else {
         logical_device
@@ -142,13 +146,21 @@ pub(super) fn declare_pass_resources(
             .use_heaps_for_render(encoder, render_stages);
         for buf_state in buffers.values() {
             if buf_state.device_handle == device_handle {
-                encoder.useResource_usage_stages(mtl::as_resource(&**buf_state.buffer), mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write, render_stages);
+                encoder.useResource_usage_stages(
+                    mtl::as_resource(&**buf_state.buffer),
+                    mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
+                    render_stages,
+                );
             }
         }
         declare_render_textures(encoder, textures, device_handle, render_stages);
         {
             let ft = logical_device.frame_table.lock_unpoisoned();
-            encoder.useResource_usage_stages(mtl::as_resource(ft.table_buffer()), mtl::MTLResourceUsage::Read, render_stages);
+            encoder.useResource_usage_stages(
+                mtl::as_resource(ft.table_buffer()),
+                mtl::MTLResourceUsage::Read,
+                render_stages,
+            );
         }
     }
     bind_ngpu_argument_buffer(encoder, logical_device.gpu_argument_buffer(), is_mesh)?;
@@ -170,7 +182,11 @@ fn declare_render_textures(
         } else {
             mtl::MTLResourceUsage::Read
         };
-        encoder.useResource_usage_stages(mtl::as_resource(&**tex_state.texture), usage, render_stages);
+        encoder.useResource_usage_stages(
+            mtl::as_resource(&**tex_state.texture),
+            usage,
+            render_stages,
+        );
     }
 }
 
@@ -232,11 +248,15 @@ impl RenderRecorder<'_> {
                 if *first_instance != 0 {
                     tracing::warn!("Metal backend: first_instance != 0 not supported");
                 }
-                // SAFETY: the encoder is open on this command buffer and used by one thread; indices
-                // and offsets lie within the resource sizes checked by the caller; referenced
-                // resources are retained by the resource tables until the timeline value
-                // completes.
-                unsafe { self.encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(self.primitive_type, mtl::ns_uint(*first_vertex), mtl::ns_uint(*vertex_count), mtl::ns_uint(*instance_count)); }
+                unsafe {
+                    self.encoder
+                        .drawPrimitives_vertexStart_vertexCount_instanceCount(
+                            self.primitive_type,
+                            mtl::ns_uint(*first_vertex),
+                            mtl::ns_uint(*vertex_count),
+                            mtl::ns_uint(*instance_count),
+                        );
+                }
                 Ok(())
             }
             RenderCommand::DrawIndexed {
@@ -285,11 +305,13 @@ impl RenderRecorder<'_> {
             return;
         };
         let metal_slot = u64::from(slot) + super::types::VERTEX_BUFFER_START_SLOT;
-        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-        // offsets lie within the resource sizes checked by the caller; referenced resources
-        // are retained by the resource tables until the timeline value completes.
-        unsafe { self.encoder
-            .setVertexBuffer_offset_atIndex(Some(buf.buffer.as_ref()), mtl::ns_uint(offset), mtl::ns_uint(metal_slot)) };
+        unsafe {
+            self.encoder.setVertexBuffer_offset_atIndex(
+                Some(buf.buffer.as_ref()),
+                mtl::ns_uint(offset),
+                mtl::ns_uint(metal_slot),
+            )
+        };
     }
 
     fn bind_resources_raw(
@@ -326,10 +348,9 @@ impl RenderRecorder<'_> {
             );
             return;
         };
-        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-        // offsets lie within the resource sizes checked by the caller; referenced resources
-        // are retained by the resource tables until the timeline value completes.
-        unsafe { self.encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(self.primitive_type, mtl::ns_uint(index_count), index_format_to_mtl(format), &buf.buffer, mtl::ns_uint(offset + u64::from(first_index) * u64::from(format.size())), mtl::ns_uint(instance_count)); }
+        unsafe {
+            self.encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(self.primitive_type, mtl::ns_uint(index_count), index_format_to_mtl(format), &buf.buffer, mtl::ns_uint(offset + u64::from(first_index) * u64::from(format.size())), mtl::ns_uint(instance_count));
+        }
     }
 
     fn dispatch_mesh(&self, x: u32, y: u32, z: u32) -> Result<()> {
@@ -338,11 +359,16 @@ impl RenderRecorder<'_> {
             "DispatchMesh requires a mesh pipeline (set_mesh_pipeline)"
         );
         super::objc_catch::catch_objc("draw_mesh_threadgroups", || {
-            self.encoder.drawMeshThreadgroups_threadsPerObjectThreadgroup_threadsPerMeshThreadgroup(mtl::MTLSize {
-                    width: x as usize,
-                    height: y as usize,
-                    depth: z as usize,
-                }, self.object_threadgroup, self.mesh_threadgroup);
+            self.encoder
+                .drawMeshThreadgroups_threadsPerObjectThreadgroup_threadsPerMeshThreadgroup(
+                    mtl::MTLSize {
+                        width: x as usize,
+                        height: y as usize,
+                        depth: z as usize,
+                    },
+                    self.object_threadgroup,
+                    self.mesh_threadgroup,
+                );
         })?;
         Ok(())
     }
@@ -394,10 +420,11 @@ pub(super) fn create_render_pass<'a>(
     let descriptor = mtl::MTLRenderPassDescriptor::new();
 
     for (slot, (texture, resolve, ops)) in colors.iter().enumerate() {
-        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-        let color_attachment = unsafe { descriptor
-            .colorAttachments()
-            .objectAtIndexedSubscript(mtl::ns_uint(slot)) };
+        let color_attachment = unsafe {
+            descriptor
+                .colorAttachments()
+                .objectAtIndexedSubscript(mtl::ns_uint(slot))
+        };
         color_attachment.setTexture(Some(texture.as_ref()));
 
         match ops.load {

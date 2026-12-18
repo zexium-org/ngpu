@@ -1,13 +1,16 @@
 //! Metal primitive / instance acceleration structures and bindless encoding.
 
 use super::mtl;
-use mtl::{MTLAccelerationStructureCommandEncoder as _, MTLArgumentEncoder as _, MTLCommandBuffer as _, MTLCommandEncoder as _, MTLDevice as _};
 use super::types::{AccelState, MetalState, ResourceRegistry};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuAccelCreate};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use mtl::{DeviceRef, MTLResourceOptions};
+use mtl::{
+    MTLAccelerationStructureCommandEncoder as _, MTLArgumentEncoder as _, MTLCommandBuffer as _,
+    MTLCommandEncoder as _, MTLDevice as _,
+};
 use objc2::msg_send;
 
 fn write_bindless(
@@ -16,15 +19,16 @@ fn write_bindless(
     accel: &mtl::AccelerationStructure,
     local: u32,
 ) {
-    let offset =
-        u64::from(ResourceRegistry::accel_global_index(local)) * mtl::u64_from_ns(accel_encoder.encodedLength());
-    if offset + mtl::u64_from_ns(accel_encoder.encodedLength()) > super::types::ARGUMENT_BUFFER_SIZE {
+    let offset = u64::from(ResourceRegistry::accel_global_index(local))
+        * mtl::u64_from_ns(accel_encoder.encodedLength());
+    if offset + mtl::u64_from_ns(accel_encoder.encodedLength()) > super::types::ARGUMENT_BUFFER_SIZE
+    {
         return;
     }
-    // SAFETY: the encoder is open on this command buffer and used by one thread; indices and offsets
-    // lie within the resource sizes checked by the caller; referenced resources are retained
-    // by the resource tables until the timeline value completes.
-    unsafe { accel_encoder.setArgumentBuffer_offset(Some(ld.argument_buffer.as_ref()), mtl::ns_uint(offset)); }
+    unsafe {
+        accel_encoder
+            .setArgumentBuffer_offset(Some(ld.argument_buffer.as_ref()), mtl::ns_uint(offset));
+    }
     unsafe {
         let _: () = msg_send![
             accel_encoder.as_ref(),
@@ -95,13 +99,20 @@ pub(super) fn create(
         }
     };
 
-    let sizes = ld
-        .device
-        .accelerationStructureSizesWithDescriptor(&as_desc);
+    let sizes = ld.device.accelerationStructureSizesWithDescriptor(&as_desc);
     let accel = ld
         .device
-        .newAccelerationStructureWithSize(mtl::ns_uint(sizes.accelerationStructureSize)).map(mtl::AccelerationStructure::from).ok_or_else(|| anyhow::anyhow!("newAccelerationStructureWithSize returned nil"))?;
-    let scratch = ld.device.newBufferWithLength_options(mtl::ns_uint(sizes.buildScratchBufferSize.max(16)), MTLResourceOptions::StorageModePrivate).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
+        .newAccelerationStructureWithSize(mtl::ns_uint(sizes.accelerationStructureSize))
+        .map(mtl::AccelerationStructure::from)
+        .ok_or_else(|| anyhow::anyhow!("newAccelerationStructureWithSize returned nil"))?;
+    let scratch = ld
+        .device
+        .newBufferWithLength_options(
+            mtl::ns_uint(sizes.buildScratchBufferSize.max(16)),
+            MTLResourceOptions::StorageModePrivate,
+        )
+        .map(mtl::Buffer::from)
+        .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
 
     let handle = state.next_accel_handle;
     state.next_accel_handle += 1;
@@ -184,7 +195,9 @@ pub(super) fn encode_build(
     build: &AccelBuildCommand,
     uploads: &mut Vec<mtl::Buffer>,
 ) -> Result<()> {
-    let encoder = command_buffer.accelerationStructureCommandEncoder().ok_or_else(|| anyhow::anyhow!("accelerationStructureCommandEncoder returned nil"))?;
+    let encoder = command_buffer
+        .accelerationStructureCommandEncoder()
+        .ok_or_else(|| anyhow::anyhow!("accelerationStructureCommandEncoder returned nil"))?;
     let result = match build {
         AccelBuildCommand::BlasTriangles { .. } => encode_blas(state, encoder, build),
         AccelBuildCommand::Tlas { dest, instances } => {
@@ -237,9 +250,9 @@ fn encode_blas(
     );
     let geom = mtl::MTLAccelerationStructureTriangleGeometryDescriptor::descriptor();
     geom.setVertexBuffer(Some(vb.buffer.as_ref()));
-    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
-    // argument is a plain value or a live object reference.
-    unsafe { geom.setVertexBufferOffset(mtl::ns_uint(*vertex_offset)); }
+    unsafe {
+        geom.setVertexBufferOffset(mtl::ns_uint(*vertex_offset));
+    }
     geom.setVertexStride(mtl::ns_uint(*vertex_stride));
     geom.setOpaque(true);
     let tri_count = if *index_count > 0 {
@@ -265,15 +278,20 @@ fn encode_blas(
             "build_blas index range exceeds buffer size"
         );
         geom.setIndexBuffer(Some(idx.buffer.as_ref()));
-        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
-        // the argument is a plain value or a live object reference.
-        unsafe { geom.setIndexBufferOffset(mtl::ns_uint(*index_offset)); }
+        unsafe {
+            geom.setIndexBufferOffset(mtl::ns_uint(*index_offset));
+        }
         geom.setIndexType(mtl::MTLIndexType::UInt32);
     }
     let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
     let prim = mtl::MTLPrimitiveAccelerationStructureDescriptor::descriptor();
     prim.setGeometryDescriptors(Some(mtl::NSArray::from_retained_slice(&[geom]).as_ref()));
-    encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(&dest_as.accel, &prim, &dest_as.scratch, 0);
+    encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
+        &dest_as.accel,
+        &prim,
+        &dest_as.scratch,
+        0,
+    );
     Ok(())
 }
 
@@ -325,18 +343,30 @@ fn encode_tlas(
         mtl::MTLAccelerationStructureUserIDInstanceDescriptor,
     >())?;
     let byte_len = descriptor_size * u64::try_from(packed.len())?;
-    // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-    let inst_buf = unsafe { ld.device.newBufferWithBytes_length_options(std::ptr::NonNull::from(packed).cast(), mtl::ns_uint(byte_len), MTLResourceOptions::StorageModeShared) }.map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithBytes_length_options returned nil"))?;
+    let inst_buf = unsafe {
+        ld.device.newBufferWithBytes_length_options(
+            std::ptr::NonNull::from(packed).cast(),
+            mtl::ns_uint(byte_len),
+            MTLResourceOptions::StorageModeShared,
+        )
+    }
+    .map(mtl::Buffer::from)
+    .ok_or_else(|| anyhow::anyhow!("newBufferWithBytes_length_options returned nil"))?;
     let tlas_desc = mtl::MTLInstanceAccelerationStructureDescriptor::descriptor();
     tlas_desc.setInstanceCount(mtl::ns_uint(instances.len()));
     tlas_desc
         .setInstanceDescriptorType(mtl::MTLAccelerationStructureInstanceDescriptorType::UserID);
     tlas_desc.setInstanceDescriptorBuffer(Some(inst_buf.as_ref()));
-    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
-    // argument is a plain value or a live object reference.
-    unsafe { tlas_desc.setInstanceDescriptorStride(mtl::ns_uint(descriptor_size)); }
+    unsafe {
+        tlas_desc.setInstanceDescriptorStride(mtl::ns_uint(descriptor_size));
+    }
     tlas_desc.setInstancedAccelerationStructures(mtl::NSArray::from_retained_slice(&as_refs));
-    encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(&dest_as.accel, &tlas_desc, &dest_as.scratch, 0);
+    encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
+        &dest_as.accel,
+        &tlas_desc,
+        &dest_as.scratch,
+        0,
+    );
     uploads.push(inst_buf);
     Ok(())
 }

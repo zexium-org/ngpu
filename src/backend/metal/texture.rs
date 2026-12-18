@@ -2,13 +2,13 @@
 
 use super::super::{DeviceHandle, GpuCommand, TextureHandle};
 use super::mtl;
-use mtl::{MTLArgumentEncoder as _, MTLCommandBuffer as _, MTLDevice as _, MTLTexture as _};
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry, TextureState};
 use super::utils::format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use mtl::MTLTextureUsage;
+use mtl::{MTLArgumentEncoder as _, MTLCommandBuffer as _, MTLDevice as _, MTLTexture as _};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -123,7 +123,11 @@ fn allocate_mtl_texture(
         .devices
         .get(&device_handle)
         .context("Invalid device handle")?;
-    let tex = logical_device.device.newTextureWithDescriptor(descriptor).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?;
+    let tex = logical_device
+        .device
+        .newTextureWithDescriptor(descriptor)
+        .map(mtl::Texture::from)
+        .ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?;
     Ok((tex, false))
 }
 
@@ -138,9 +142,6 @@ fn encode_texture_slot(
     let encoded_length = mtl::u64_from_ns(encoder.encodedLength());
     let offset = u64::from(global) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
-        // offsets lie within the resource sizes checked by the caller; referenced resources
-        // are retained by the resource tables until the timeline value completes.
         unsafe {
             encoder.setArgumentBuffer_offset(Some(argument_buffer), mtl::ns_uint(offset));
             encoder.setTexture_atIndex(Some(texture), 0);
@@ -192,8 +193,6 @@ pub(super) fn import_external(
     for (plane_index, plane) in (0u64..).zip(desc.planes) {
         let descriptor = mtl::MTLTextureDescriptor::new();
         descriptor.setTextureType(mtl::MTLTextureType::Type2D);
-        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
-        // the argument is a plain value or a live object reference.
         unsafe {
             descriptor.setWidth(mtl::ns_uint(plane.width));
             descriptor.setHeight(mtl::ns_uint(plane.height));
@@ -306,8 +305,15 @@ fn register_texture_slots(
             if mip_levels == 1 {
                 encode_texture_slot(&logical_device.argument_buffer, encoder, global, texture);
             } else {
-                // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-                let view = unsafe { texture.newTextureViewWithPixelFormat_textureType_levels_slices(format_to_mtl(format), mtl::MTLTextureType::Type2D, mtl::NSRange::new(mtl::ns_uint(mip_level), 1), mtl::NSRange::new(0, 1)) }.map(mtl::Texture::from);
+                let view = unsafe {
+                    texture.newTextureViewWithPixelFormat_textureType_levels_slices(
+                        format_to_mtl(format),
+                        mtl::MTLTextureType::Type2D,
+                        mtl::NSRange::new(mtl::ns_uint(mip_level), 1),
+                        mtl::NSRange::new(0, 1),
+                    )
+                }
+                .map(mtl::Texture::from);
                 encode_texture_slot(&logical_device.argument_buffer, encoder, global, &view);
                 storage_views.push(view);
             }
@@ -359,8 +365,6 @@ pub(super) fn create(
     state.next_texture_handle += 1;
 
     let descriptor = mtl::MTLTextureDescriptor::new();
-    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
-    // argument is a plain value or a live object reference.
     unsafe {
         descriptor.setWidth(mtl::ns_uint(width));
         descriptor.setHeight(mtl::ns_uint(height));

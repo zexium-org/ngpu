@@ -5,7 +5,6 @@
 //! the N-frame ring guard prevents overwriting a row still read by in-flight GPU work.
 
 use super::mtl;
-use mtl::{MTLArgumentEncoder as _, MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _, MTLCommandEncoder as _, MTLDevice as _};
 use super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
 use crate::backend::GpuCommand;
 use crate::checked::{CheckedSpan, sat_u32};
@@ -17,6 +16,10 @@ use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use anyhow::{Context, Result};
 use mtl::MTLResourceOptions;
+use mtl::{
+    MTLArgumentEncoder as _, MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _,
+    MTLCommandEncoder as _, MTLDevice as _,
+};
 
 /// Ring guard for N-frame table row reuse (pure bookkeeping — unit-tested first).
 pub(super) struct FrameTableRing {
@@ -99,27 +102,43 @@ impl MetalFrameTable {
     ) -> Self {
         let (table, staging) = if discrete {
             (
-                device.newBufferWithLength_options(mtl::ns_uint(FRAME_TABLE_TABLE_BYTES), MTLResourceOptions::StorageModePrivate).map(mtl::Buffer::from),
-                Some(device.newBufferWithLength_options(mtl::ns_uint(FRAME_TABLE_TABLE_BYTES), MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from)),
+                device
+                    .newBufferWithLength_options(
+                        mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
+                        MTLResourceOptions::StorageModePrivate,
+                    )
+                    .map(mtl::Buffer::from),
+                Some(
+                    device
+                        .newBufferWithLength_options(
+                            mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
+                            MTLResourceOptions::StorageModeShared,
+                        )
+                        .map(mtl::Buffer::from),
+                ),
             )
         } else {
             (
-                device.newBufferWithLength_options(mtl::ns_uint(FRAME_TABLE_TABLE_BYTES), MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from),
+                device
+                    .newBufferWithLength_options(
+                        mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
+                        MTLResourceOptions::StorageModeShared,
+                    )
+                    .map(mtl::Buffer::from),
                 None,
             )
         };
-        let selector = device.newBufferWithLength_options(256, MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from);
+        let selector = device
+            .newBufferWithLength_options(256, MTLResourceOptions::StorageModeShared)
+            .map(mtl::Buffer::from);
 
         let encoded_length = mtl::u64_from_ns(argument_encoder.encodedLength());
         for (slot, buf) in [(0u32, &selector), (1, &table)] {
             let offset = u64::from(slot) * encoded_length;
             if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-                // SAFETY: the encoder is open on this command buffer and used by one thread; indices
-                // and offsets lie within the resource sizes checked by the caller; referenced
-                // resources are retained by the resource tables until the timeline value
-                // completes.
                 unsafe {
-                    argument_encoder.setArgumentBuffer_offset(Some(argument_buffer), mtl::ns_uint(offset));
+                    argument_encoder
+                        .setArgumentBuffer_offset(Some(argument_buffer), mtl::ns_uint(offset));
                     argument_encoder.setBuffer_offset_atIndex(Some(buf.as_ref()), 0, 0);
                 }
             }
@@ -320,11 +339,25 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
     let gpu_table = ft.table.clone();
     drop(ft);
     let blit = command_buffer.blitCommandEncoder();
-    // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-    unsafe { blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(&ld.argument_buffer, 0, arg_gpu, 0, mtl::ns_uint(ARGUMENT_BUFFER_SIZE)); }
+    unsafe {
+        blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+            &ld.argument_buffer,
+            0,
+            arg_gpu,
+            0,
+            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+        );
+    }
     if let Some(cpu) = table_cpu {
-        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-        unsafe { blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(&cpu, 0, &gpu_table, 0, mtl::ns_uint(FRAME_TABLE_TABLE_BYTES)); }
+        unsafe {
+            blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                &cpu,
+                0,
+                &gpu_table,
+                0,
+                mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
+            );
+        }
     }
     blit.endEncoding();
 }

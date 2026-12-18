@@ -1,7 +1,6 @@
 //! Per-context submission stream lifecycle (Metal).
 
 use super::mtl;
-use mtl::{MTLCommandBuffer as _, MTLDevice as _, MTLSharedEvent as _};
 use super::staging::{DEFAULT_STAGING_CHUNK_SIZE, StagingBelt, TextureStagingPool};
 use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter};
 use super::{ContextHandle, DeviceHandle};
@@ -9,6 +8,7 @@ use crate::backend::ContextDestroyHandle;
 use crate::sync::MutexExt;
 use anyhow::{Context as _, Result};
 use mtl::MTLCommandBufferStatus;
+use mtl::{MTLCommandBuffer as _, MTLDevice as _, MTLSharedEvent as _};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -84,7 +84,10 @@ pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<Con
         .get(&device)
         .context("Invalid device handle")?;
 
-    let timeline_event = ld.device.newSharedEvent().ok_or_else(|| anyhow::anyhow!("newSharedEvent returned nil"))?;
+    let timeline_event = ld
+        .device
+        .newSharedEvent()
+        .ok_or_else(|| anyhow::anyhow!("newSharedEvent returned nil"))?;
     let signal_queue = Arc::new(crate::signal::SignalQueue::new());
     let timeline_waiter = TimelineWaiter::new_with_signals(std::sync::Arc::clone(&signal_queue));
     let residency = super::residency::ContextResidencySlot::connect(&ld.residency);

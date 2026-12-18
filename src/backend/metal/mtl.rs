@@ -4,9 +4,9 @@
 //! `ProtocolObject<dyn MTLFoo>`; class handles wrap the `MTLFoo` class. Constructors and
 //! methods use the `objc2-metal` API directly.
 
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::Message;
 use std::ops::Deref;
 use std::sync::Mutex;
 
@@ -65,17 +65,9 @@ pub type VertexDescriptor = Retained<MTLVertexDescriptor>;
 /// Each `impl` states why concurrent shared access to the object is sound.
 pub trait ThreadSafeResource: Message {}
 
-// SAFETY (all four impls): Apple documents `MTLResource` family objects as usable from any
-// thread; retain/release is atomic, and the object's identity and immutable properties
-// (size, format, storage mode) are readable concurrently. CPU/GPU access to the *contents*
-// is synchronized by the timeline (`TimelineValue`) and is not a memory-safety property of
-// the object handle.
 impl ThreadSafeResource for ProtocolObject<dyn MTLBuffer> {}
 impl ThreadSafeResource for ProtocolObject<dyn MTLTexture> {}
 impl ThreadSafeResource for ProtocolObject<dyn MTLAccelerationStructure> {}
-// SAFETY: heap queries (`usedSize`, `storageMode`, `useHeap` operands) are read-only. Heap
-// allocation (`newBuffer`/`newTexture`) is reachable only through the `&mut self` allocators
-// in `types.rs`, so Rust borrowing excludes concurrent allocation.
 impl ThreadSafeResource for ProtocolObject<dyn MTLHeap> {}
 
 /// Retained Metal resource handle that is `Send + Sync`.
@@ -85,9 +77,7 @@ impl ThreadSafeResource for ProtocolObject<dyn MTLHeap> {}
 /// Thread safety: restricted to [`ThreadSafeResource`] implementors, each justified there.
 pub struct Shared<P: ThreadSafeResource>(Retained<P>);
 
-// SAFETY: `P: ThreadSafeResource` guarantees shared and cross-thread access is sound.
 unsafe impl<P: ThreadSafeResource> Send for Shared<P> {}
-// SAFETY: see `Send`.
 unsafe impl<P: ThreadSafeResource> Sync for Shared<P> {}
 
 impl<P: ThreadSafeResource> From<Retained<P>> for Shared<P> {
@@ -119,8 +109,6 @@ impl<P: ThreadSafeResource> Clone for Shared<P> {
 /// `Mutex` (see [`SyncArgumentEncoder`]), which serializes all access.
 pub struct Exclusive<P: Message>(Retained<P>);
 
-// SAFETY: ownership transfer between threads is sound for Metal objects (the object is not
-// thread-affine) and `!Sync` excludes concurrent access through shared references.
 unsafe impl<P: Message> Send for Exclusive<P> {}
 
 impl<P: Message> From<Retained<P>> for Exclusive<P> {
