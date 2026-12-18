@@ -13,6 +13,7 @@ use crate::backend::{
     AccelBuildCommand, BarrierResource, BufferHandle, ResourceBarrier, TextureCopyFootprint,
     TextureHandle, TextureRegion,
 };
+use crate::checked::{CheckedSpan, read_u32_ne};
 use crate::slang::SlangStage;
 use crate::slang::parse_numthreads;
 use crate::sync::MutexExt;
@@ -681,11 +682,15 @@ fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
 /// has no CPU mapping.
 ///
 /// Callers guarantee `offset + data.len() <= buffer.length()`.
-fn write_host_mapped(buffer: &mtl::BufferRef, offset: u64, data: &[u8]) -> bool {
+///
+/// # Errors
+/// Fails when `offset` does not fit in `usize`.
+fn write_host_mapped(buffer: &mtl::BufferRef, offset: u64, data: &[u8]) -> Result<bool> {
     let ptr = buffer.contents();
     if ptr.is_null() {
-        return false;
+        return Ok(false);
     }
+    let offset = usize::try_from(offset)?;
     // SAFETY: `ptr` is non-null and addresses `buffer.length()` bytes of host-visible memory
     // that lives as long as `buffer`. The caller's bounds check keeps
     // `offset..offset + data.len()` inside that range, and `data` is a distinct host
@@ -695,7 +700,7 @@ fn write_host_mapped(buffer: &mtl::BufferRef, offset: u64, data: &[u8]) -> bool 
     unsafe {
         std::ptr::copy_nonoverlapping(
             data.as_ptr(),
-            ptr.cast::<u8>().add(offset as usize),
+            ptr.cast::<u8>().add(offset),
             data.len(),
         );
     }
@@ -1003,7 +1008,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             && !self.has_recorded_gpu_work
             && buf_state.placement.host_mapped()
             && data.len() <= SMALL_WRITE_THRESHOLD
-            && write_host_mapped(&buf_state.buffer, offset, data)
+            && write_host_mapped(&buf_state.buffer, offset, data)?
         {
             return Ok(());
         }
@@ -1278,7 +1283,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             .map_or(0, |r| r * crate::frame_table::FRAME_TABLE_ROW_STRIDE);
         for i in 0..entry_count {
             let base = i * stride;
-            let layout_slice = &arg_data[base..base + push_size];
+            let layout_slice = arg_data.span(base..base + push_size)?;
             if self.prologue_row.is_some() {
                 let mut patched = PushLayout::default();
                 bytemuck::bytes_of_mut(&mut patched).copy_from_slice(layout_slice);
@@ -1301,9 +1306,9 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 );
             }
             let wg_off = base + push_size;
-            let wg_x = u32::from_ne_bytes(arg_data[wg_off..wg_off + 4].try_into()?);
-            let wg_y = u32::from_ne_bytes(arg_data[wg_off + 4..wg_off + 8].try_into()?);
-            let wg_z = u32::from_ne_bytes(arg_data[wg_off + 8..wg_off + 12].try_into()?);
+            let wg_x = read_u32_ne(arg_data, wg_off)?;
+            let wg_y = read_u32_ne(arg_data, wg_off + 4)?;
+            let wg_z = read_u32_ne(arg_data, wg_off + 8)?;
             encoder.dispatch_thread_groups(
                 MTLSize {
                     width: u64::from(wg_x),

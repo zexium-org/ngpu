@@ -11,6 +11,7 @@
 //! (tagged with timeline signal value) → `reclaim` (when `signaled_value >= token`).
 
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
+use crate::checked::CheckedAt;
 use ::metal as mtl;
 use anyhow::Result;
 
@@ -78,17 +79,17 @@ impl StagingBelt {
     /// `completed` is the current value from `MTLSharedEvent.signaled_value()`.
     /// Chunks whose token ≤ `completed` are safe to recycle (the GPU blit has finished).
     pub fn reclaim(&mut self, completed: u64) {
-        let mut i = 0;
-        while i < self.core.in_flight.len() {
-            if self.core.in_flight[i].0 <= completed {
-                let (_, mut chunks) = self.core.in_flight.remove(i);
-                for ch in &mut chunks {
-                    ch.reset();
-                }
-                self.core.free.extend(chunks);
-            } else {
-                i += 1;
+        while let Some(i) = self
+            .core
+            .in_flight
+            .iter()
+            .position(|(token, _)| *token <= completed)
+        {
+            let (_, mut chunks) = self.core.in_flight.remove(i);
+            for ch in &mut chunks {
+                ch.reset();
             }
+            self.core.free.extend(chunks);
         }
     }
 
@@ -96,7 +97,7 @@ impl StagingBelt {
     /// `(MTLBuffer, offset)` for use in a `copy_from_buffer` blit call.
     pub fn write(&mut self, device: &mtl::DeviceRef, data: &[u8]) -> Result<(mtl::Buffer, u64)> {
         let (idx, start) = self.core.write(data, |size| allocate_chunk(device, size))?;
-        Ok((self.core.active[idx].buffer.clone(), start))
+        Ok((self.core.active.at(idx)?.buffer.clone(), start))
     }
 
     /// Tag all active chunks with `token` and move them to in-flight.
@@ -194,14 +195,13 @@ impl TextureStagingPool {
     /// Move entries whose timeline has completed back to the free list.
     pub fn reclaim(&mut self, completed: u64) {
         let _tz = crate::tracy_zone!("mtl.texture_staging.reclaim");
-        let mut i = 0;
-        while i < self.in_flight.len() {
-            if self.in_flight[i].0 <= completed {
-                let (_, entries) = self.in_flight.swap_remove(i);
-                self.free.extend(entries);
-            } else {
-                i += 1;
-            }
+        while let Some(i) = self
+            .in_flight
+            .iter()
+            .position(|(token, _)| *token <= completed)
+        {
+            let (_, entries) = self.in_flight.swap_remove(i);
+            self.free.extend(entries);
         }
     }
 

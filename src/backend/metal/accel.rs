@@ -277,7 +277,7 @@ pub(super) fn encode_build(
                 d.options = mtl::MTLAccelerationStructureInstanceOptions::Opaque;
                 d.mask = u32::from(inst.mask);
                 d.user_id = inst.custom_index;
-                d.acceleration_structure_index = (as_refs.len() - 1) as u32;
+                d.acceleration_structure_index = u32::try_from(as_refs.len() - 1)?;
                 packed.push(d);
             }
             let byte_len = (packed.len()

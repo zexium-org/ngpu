@@ -3,6 +3,7 @@
 use super::super::{DeviceHandle, SamplerHandle};
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry};
 use super::utils::{address_mode_to_mtl, compare_to_mtl, filter_to_mtl, mipmap_mode_to_mtl};
+use crate::checked::sat_u64_from_f64;
 use crate::sync::MutexExt;
 use ::metal as mtl;
 use anyhow::{Context, Result};
@@ -28,7 +29,7 @@ pub(super) fn create(
     descriptor.set_address_mode_s(address_mode_to_mtl(desc.address_mode_u));
     descriptor.set_address_mode_t(address_mode_to_mtl(desc.address_mode_v));
     descriptor.set_address_mode_r(address_mode_to_mtl(desc.address_mode_w));
-    descriptor.set_max_anisotropy(desc.max_anisotropy as u64);
+    descriptor.set_max_anisotropy(sat_u64_from_f64(f64::from(desc.max_anisotropy)));
     descriptor.set_lod_min_clamp(desc.lod_min_clamp);
     descriptor.set_lod_max_clamp(desc.lod_max_clamp);
     descriptor.set_support_argument_buffers(true);

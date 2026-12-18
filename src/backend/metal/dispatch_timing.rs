@@ -14,6 +14,7 @@
 //! Splitting encoders serializes dispatches and adds per-encoder cost, so absolute
 //! step times differ from normal runs; per-dispatch durations are what this is for.
 
+use crate::checked::f64_from_u64;
 use metal as mtl;
 use objc::{msg_send, sel, sel_impl};
 use std::io::Write;
@@ -140,15 +141,15 @@ impl DispatchTimer {
             .max()
             .unwrap_or(0);
         let us_per_tick = if hi > lo {
-            (gpu_end - gpu_start) * 1e6 / (hi - lo) as f64
+            (gpu_end - gpu_start) * 1e6 / f64_from_u64(hi - lo)
         } else {
             0.0
         };
         let mut out = String::new();
-        for (i, label) in self.labels.iter().enumerate() {
-            let (s, e) = (ticks[2 * i], ticks[2 * i + 1]);
+        let (pairs, _) = ticks.as_chunks::<2>();
+        for (i, (label, &[s, e])) in self.labels.iter().zip(pairs).enumerate() {
             let us = if valid(s) && valid(e) && e >= s {
-                (e - s) as f64 * us_per_tick
+                f64_from_u64(e - s) * us_per_tick
             } else {
                 -1.0
             };

@@ -51,6 +51,7 @@ use super::types::{
     TextureState,
 };
 use super::utils::depth_format_to_mtl;
+use crate::checked::{CheckedAt, sat_u32_from_f64};
 use crate::sync::MutexExt;
 use crate::types::{PresentMode, TextureFormat};
 use anyhow::{Context, Result};
@@ -166,8 +167,8 @@ pub(super) fn create(
         let size = CGSize::new(fw, fh);
         let () = msg_send![layer, setDrawableSize: size];
 
-        let w = (fw as u32).max(1);
-        let h = (fh as u32).max(1);
+        let w = sat_u32_from_f64(fw).max(1);
+        let h = sat_u32_from_f64(fh).max(1);
 
         (layer, w, h)
     };
@@ -245,11 +246,11 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
             ),
         };
 
-    for slot in 0..MAX_FRAMES_IN_FLIGHT {
-        if let Some(tex_handle) = drawable_texture_handles[slot] {
+    for (tex_handle, drawable) in drawable_texture_handles.into_iter().zip(drawable_slots) {
+        if let Some(tex_handle) = tex_handle {
             unregister_surface_texture(state, tex_handle);
         }
-        if let Some(d) = drawable_slots[slot] {
+        if let Some(d) = drawable {
             unsafe {
                 let (): () = msg_send![d as id, release];
             }
@@ -293,8 +294,8 @@ pub(super) fn acquire(
             .context("Invalid surface handle")?;
         let layer = ss.layer as id;
         let size: CGSize = unsafe { msg_send![layer, drawableSize] };
-        ss.width = (size.width as u32).max(1);
-        ss.height = (size.height as u32).max(1);
+        ss.width = sat_u32_from_f64(size.width).max(1);
+        ss.height = sat_u32_from_f64(size.height).max(1);
         ss.current_frame = (ss.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
         let frame_slot = ss.current_frame;
         (
@@ -303,7 +304,7 @@ pub(super) fn acquire(
             ss.height,
             ss.format,
             frame_slot,
-            ss.bindless_storage_slots[frame_slot],
+            *ss.bindless_storage_slots.at(frame_slot)?,
         )
     };
 
@@ -312,8 +313,8 @@ pub(super) fn acquire(
             .surfaces
             .get(&surface)
             .context("Invalid surface handle")?;
-        let mut tv = ss.bindless_slot_last_use[frame_slot];
-        if ss.drawable_slots[frame_slot].is_some()
+        let mut tv = *ss.bindless_slot_last_use.at(frame_slot)?;
+        if ss.drawable_slots.at(frame_slot)?.is_some()
             && let Some(sc_arc) = state.contexts.get(&ctx)
         {
             tv = tv.max(
@@ -344,18 +345,20 @@ pub(super) fn acquire(
     if let Some(tex_handle) = state
         .surfaces
         .get(&surface)
-        .and_then(|s| s.drawable_texture_handles[frame_slot])
+        .map(|s| s.drawable_texture_handles.at(frame_slot).copied())
+        .transpose()?
+        .flatten()
     {
         tracing::warn!("Previous drawable in slot {frame_slot} was not presented; cleaning up");
         unregister_surface_texture(state, tex_handle);
     }
     if let Some(ss) = state.surfaces.get_mut(&surface) {
-        if let Some(d) = ss.drawable_slots[frame_slot].take() {
+        if let Some(d) = ss.drawable_slots.at_mut(frame_slot)?.take() {
             unsafe {
                 let (): () = msg_send![d as id, release];
             }
         }
-        ss.drawable_texture_handles[frame_slot] = None;
+        *ss.drawable_texture_handles.at_mut(frame_slot)? = None;
     }
 
     let layer = state.surfaces.get(&surface).unwrap().layer as id;
@@ -392,7 +395,7 @@ pub(super) fn acquire(
 
     {
         let ss = state.surfaces.get_mut(&surface).unwrap();
-        ss.drawable_slots[frame_slot] = Some(drawable_ptr);
+        *ss.drawable_slots.at_mut(frame_slot)? = Some(drawable_ptr);
     }
 
     let image_index = {
@@ -400,8 +403,8 @@ pub(super) fn acquire(
             .surfaces
             .get_mut(&surface)
             .expect("surface registered above");
-        let image_index = frame_slot as u32;
-        ss.drawable_texture_handles[frame_slot] = Some(tex_handle);
+        let image_index = u32::try_from(frame_slot)?;
+        *ss.drawable_texture_handles.at_mut(frame_slot)? = Some(tex_handle);
         ss.current_texture_handle = Some(tex_handle);
         ss.last_acquired_image_index = Some(image_index);
         ss.pending_acquire_count = ss.pending_acquire_count.saturating_add(1);
@@ -429,7 +432,7 @@ pub(super) fn acquire(
         );
     }
 
-    Ok((image_index as SwapchainImageHandle, frame_slot as u32))
+    Ok((image_index as SwapchainImageHandle, image_index))
 }
 
 /// Get the texture handle for the currently acquired surface frame.
@@ -456,8 +459,11 @@ pub(super) fn prepare_present_work(
         .context("Invalid surface handle")?;
     let device_handle = surface_state.device_handle;
     let return_image = surface_state.last_acquired_image_index;
-    let drawable_ptr = surface_state.drawable_slots[present_slot].take();
-    let tex_handle = surface_state.drawable_texture_handles[present_slot].take();
+    let drawable_ptr = surface_state.drawable_slots.at_mut(present_slot)?.take();
+    let tex_handle = surface_state
+        .drawable_texture_handles
+        .at_mut(present_slot)?
+        .take();
     if surface_state.current_texture_handle == tex_handle {
         surface_state.current_texture_handle = None;
     }
@@ -544,9 +550,9 @@ pub(super) fn finish_present(
             unregister_surface_texture(state, th);
         }
         if let Some(surface_state) = state.surfaces.get_mut(&surface) {
-            surface_state.drawable_slots[present_slot] = None;
-            surface_state.drawable_texture_handles[present_slot] = None;
-            let last_use = &mut surface_state.bindless_slot_last_use[present_slot];
+            *surface_state.drawable_slots.at_mut(present_slot)? = None;
+            *surface_state.drawable_texture_handles.at_mut(present_slot)? = None;
+            let last_use = surface_state.bindless_slot_last_use.at_mut(present_slot)?;
             *last_use = (*last_use).max(finish.present_timeline);
         }
     }

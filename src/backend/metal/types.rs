@@ -1204,15 +1204,12 @@ impl ResourceRegistry {
     {
         macro_rules! drain_to_allocator {
             ($pending:expr, $alloc:expr, $key:expr) => {{
-                let mut i = 0;
-                while i < $pending.len() {
-                    let (slot, barrier) = $pending[i];
-                    if barrier <= signaled && can_free($key(slot)) {
-                        $pending.swap_remove(i);
-                        $alloc.free(slot);
-                    } else {
-                        i += 1;
-                    }
+                while let Some(i) = $pending
+                    .iter()
+                    .position(|&(slot, barrier)| barrier <= signaled && can_free($key(slot)))
+                {
+                    let (slot, _) = $pending.swap_remove(i);
+                    $alloc.free(slot);
                 }
             }};
         }
@@ -1381,21 +1378,15 @@ impl DescriptorRegistry {
         &mut self,
         completed_values: &HashMap<super::ContextHandle, u64>,
     ) {
-        let mut i = 0;
-        while i < self.pending_slot_reclamations.len() {
-            let gpu_ready = self.pending_slot_reclamations[i].requirements.iter().all(
-                |(ctx_id, required_seq)| {
-                    completed_values
-                        .get(ctx_id)
-                        .is_none_or(|&v| v >= *required_seq)
-                },
-            );
-            if gpu_ready {
-                let entry = self.pending_slot_reclamations.swap_remove(i);
-                self.resource_registry.free_slot(entry.slot);
-            } else {
-                i += 1;
-            }
+        while let Some(i) = self.pending_slot_reclamations.iter().position(|entry| {
+            entry.requirements.iter().all(|(ctx_id, required_seq)| {
+                completed_values
+                    .get(ctx_id)
+                    .is_none_or(|&v| v >= *required_seq)
+            })
+        }) {
+            let entry = self.pending_slot_reclamations.swap_remove(i);
+            self.resource_registry.free_slot(entry.slot);
         }
     }
 

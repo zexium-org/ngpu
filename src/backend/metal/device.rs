@@ -119,8 +119,10 @@ fn host_page_size() -> u64 {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page > 0 {
-            return page as u64;
+        if let Ok(page) = u64::try_from(page)
+            && page > 0
+        {
+            return page;
         }
     }
     16 * 1024
@@ -293,8 +295,8 @@ fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     let rest = plist.get(plist.find(&needle)? + needle.len()..)?;
     let start = rest.find("<string>")? + "<string>".len();
     let rest = rest.get(start..)?;
-    let end = rest.find("</string>")?;
-    Some(rest[..end].trim())
+    let (value, _) = rest.split_once("</string>")?;
+    Some(value.trim())
 }
 
 const fn heap_mtl_storage(storage: HeapStorage) -> MTLStorageMode {

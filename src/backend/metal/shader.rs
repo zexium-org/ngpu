@@ -62,21 +62,12 @@ fn patch_compute_msl_entry_point_params(msl: &str) -> String {
     if !msl.contains("EntryPointParams_0") || msl.contains("EntryPointParams_0 constant*") {
         return msl.to_string();
     }
-    let mut search_from = 0usize;
-    let var_name = loop {
-        let Some(rel) = msl[search_from..].find(EP_NEEDLE) else {
-            return msl.to_string();
-        };
-        let abs = search_from + rel;
-        let after = &msl[abs + EP_NEEDLE.len()..];
-        let var_end = after
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(after.len());
-        let var = &after[..var_end];
-        if !var.is_empty() && after[var_end..].starts_with(')') {
-            break var.to_string();
-        }
-        search_from = abs + EP_NEEDLE.len() + 1;
+    let Some(var_name) = msl.split(EP_NEEDLE).skip(1).find_map(|after| {
+        let var_end = after.find(is_not_identifier).unwrap_or(after.len());
+        let (var, tail) = after.split_at_checked(var_end)?;
+        (!var.is_empty() && tail.starts_with(')')).then_some(var)
+    }) else {
+        return msl.to_string();
     };
 
     let old_param = format!("{}{}{}", EP_NEEDLE, var_name, ")");
@@ -92,6 +83,11 @@ fn patch_compute_msl_entry_point_params(msl: &str) -> String {
     s = s.replace(&assign, &deref);
 
     s
+}
+
+/// `true` for characters that cannot be part of an MSL identifier.
+fn is_not_identifier(c: char) -> bool {
+    !c.is_alphanumeric() && c != '_'
 }
 
 /// Fix Bug B: replace per-thread copies of `threadgroup` arrays with references.
@@ -129,39 +125,21 @@ fn patch_msl_threadgroup_copies(msl: &str) -> String {
             && line.contains("= *kernelContext");
         let is_p2 = trimmed.starts_with("thread array<")
             && !line.contains("= *kernelContext")
-            && line.find(" = ").is_some_and(|eq| {
-                let rhs = line[eq + 3..].trim_end_matches(';').trim();
-                tg_ref_vars.contains(rhs)
+            && line.split_once(" = ").is_some_and(|(_, rhs)| {
+                tg_ref_vars.contains(rhs.trim_end_matches(';').trim())
             });
 
         let patched = if is_p1_explicit || is_p1_implicit || is_p2 {
             let s = if is_p1_implicit {
-                let arr_pos = line.find("array<").unwrap();
-                format!("{}thread {}", &line[..arr_pos], &line[arr_pos..])
+                line.split_once("array<").map_or_else(
+                    || line.to_string(),
+                    |(indent, rest)| format!("{indent}thread array<{rest}"),
+                )
             } else {
                 line.to_string()
             };
             let s = s.replacen("thread array<", "threadgroup array<", 1);
-            if let (Some(gt), Some(eq)) = (s.rfind("> "), s.find(" = ")) {
-                if gt < eq {
-                    let mut out = String::with_capacity(s.len() + 1);
-                    out.push_str(&s[..=gt]);
-                    out.push('&');
-                    out.push_str(&s[gt + 1..]);
-                    let after_gt = &s[gt + 2..];
-                    if let Some(end) = after_gt.find(|c: char| !c.is_alphanumeric() && c != '_') {
-                        let var = &after_gt[..end];
-                        if !var.is_empty() {
-                            tg_ref_vars.insert(var.to_string());
-                        }
-                    }
-                    out
-                } else {
-                    s
-                }
-            } else {
-                s
-            }
+            bind_threadgroup_reference(&s, &mut tg_ref_vars)
         } else {
             line.to_string()
         };
@@ -172,6 +150,31 @@ fn patch_msl_threadgroup_copies(msl: &str) -> String {
         result.pop();
     }
     result
+}
+
+/// Rewrites `… > VAR = …` to `… >& VAR = …` and records `VAR` in `references`.
+/// Returns `line` unchanged when the declarator shape is absent.
+fn bind_threadgroup_reference(
+    line: &str,
+    references: &mut std::collections::HashSet<String>,
+) -> String {
+    let (Some(gt), Some(eq)) = (line.rfind("> "), line.find(" = ")) else {
+        return line.to_string();
+    };
+    if gt >= eq {
+        return line.to_string();
+    }
+    // `"> "` is ASCII: `head` ends with `>`, `tail` starts with the space.
+    let Some((head, tail)) = line.split_at_checked(gt + 1) else {
+        return line.to_string();
+    };
+    let variable = tail
+        .strip_prefix(' ')
+        .and_then(|after_gt| after_gt.split_once(is_not_identifier))
+        .map(|(name, _)| name)
+        .filter(|name| !name.is_empty());
+    references.extend(variable.map(str::to_string));
+    format!("{head}&{tail}")
 }
 
 /// Fix the Slang bug where an internal dispatch function emits `[[stage_in]]` on a
@@ -198,25 +201,22 @@ fn patch_msl_threadgroup_copies(msl: &str) -> String {
 pub(super) fn patch_vertex_stage_in_pointer(msl: &str) -> String {
     const STAGE_IN: &str = "[[stage_in]]";
 
-    let Some(si_pos) = msl.find(STAGE_IN) else {
+    let Some((before, after)) = msl.split_once(STAGE_IN) else {
         return msl.to_string();
     };
 
-    let line_start = msl[..si_pos].rfind('\n').map_or(0, |p| p + 1);
-    let line_end = msl[si_pos..].find('\n').map_or(msl.len(), |p| si_pos + p);
-    let line = &msl[line_start..line_end];
-
-    if !line.contains("thread*") {
+    let line_head = before.rsplit('\n').next().unwrap_or(before);
+    let line_tail = after.split('\n').next().unwrap_or(after);
+    if ![line_head, line_tail]
+        .iter()
+        .any(|part| part.contains("thread*"))
+    {
         return msl.to_string();
     }
 
-    let before = &msl[..si_pos];
-    let prefix_end = before.trim_end().len();
-    let si_end = si_pos + STAGE_IN.len();
-
     let mut result = String::with_capacity(msl.len());
-    result.push_str(&msl[..prefix_end]);
-    result.push_str(&msl[si_end..]);
+    result.push_str(before.trim_end());
+    result.push_str(after);
     result
 }
 
@@ -231,34 +231,35 @@ pub(super) fn patch_mesh_msl_user_semantics(msl: &str) -> String {
     const PREFIX: &str = "[[user(";
     let mut out = String::with_capacity(msl.len() + 8);
     let mut rest = msl;
-    while let Some(rel) = rest.find(PREFIX) {
-        out.push_str(&rest[..rel]);
-        let after = &rest[rel + PREFIX.len()..];
-        let ident_end = after
-            .find(|c: char| !c.is_ascii_alphabetic())
-            .unwrap_or(after.len());
-        let ident = &after[..ident_end];
-        let digits_end = ident_end
-            + after[ident_end..]
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or_else(|| after[ident_end..].len());
-        let digits = &after[ident_end..digits_end];
-        if !ident.is_empty() && !digits.is_empty() && after[digits_end..].starts_with(")]]") {
-            out.push_str(PREFIX);
-            out.push_str(ident);
-            if digits != "0" {
-                out.push('_');
-                out.push_str(digits);
-            }
-            out.push_str(")]]");
-            rest = &after[digits_end + 3..];
-        } else {
+    while let Some((head, after)) = rest.split_once(PREFIX) {
+        out.push_str(head);
+        let (ident, tail) = split_prefix(after, char::is_ascii_alphabetic);
+        let (digits, tail) = split_prefix(tail, char::is_ascii_digit);
+        let Some(next) = tail
+            .strip_prefix(")]]")
+            .filter(|_| !ident.is_empty() && !digits.is_empty())
+        else {
             out.push_str(PREFIX);
             rest = after;
+            continue;
+        };
+        out.push_str(PREFIX);
+        out.push_str(ident);
+        if digits != "0" {
+            out.push('_');
+            out.push_str(digits);
         }
+        out.push_str(")]]");
+        rest = next;
     }
     out.push_str(rest);
     out
+}
+
+/// Splits `text` after its longest prefix of characters accepted by `accept`.
+fn split_prefix(text: &str, accept: fn(&char) -> bool) -> (&str, &str) {
+    let end = text.find(|c: char| !accept(&c)).unwrap_or(text.len());
+    text.split_at_checked(end).unwrap_or((text, ""))
 }
 
 /// Patch vertex-shader MSL to inject the missing `EntryPointParams` [[buffer(1)]] binding.
@@ -292,34 +293,22 @@ pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
         return msl.to_string();
     }
 
-    let patched = if let Some(pos) = msl.find(SIG_NEEDLE) {
-        let mut s = String::with_capacity(msl.len() + 80);
-        s.push_str(&msl[..pos]);
-        s.push_str(SIG_REPLACEMENT);
-        s.push_str(&msl[pos + SIG_NEEDLE.len()..]);
-        s
-    } else {
+    let Some((head, tail)) = msl.split_once(SIG_NEEDLE) else {
         return msl.to_string();
     };
+    let patched = format!("{head}{SIG_REPLACEMENT}{tail}");
 
-    if let Some(arrow_pos) = patched.find(ASSIGN_NEEDLE) {
-        let prefix = &patched[..arrow_pos];
-        if let Some(amp_pos) = prefix.rfind("(&") {
-            let kctx_name = &prefix[amp_pos + 2..];
-            let after_arrow = &patched[arrow_pos + ASSIGN_NEEDLE.len()..];
-            if let Some(semi_rel) = after_arrow.find(';') {
-                let semi_abs = arrow_pos + ASSIGN_NEEDLE.len() + semi_rel;
-                let injection = format!("\n    (&{kctx_name})->entryPointParams_0 = _ngpu_ep;");
-                let mut result = String::with_capacity(patched.len() + injection.len());
-                result.push_str(&patched[..=semi_abs]);
-                result.push_str(&injection);
-                result.push_str(&patched[semi_abs + 1..]);
-                return result;
-            }
-        }
-    }
-
-    patched
+    let Some((prefix, after_arrow)) = patched.split_once(ASSIGN_NEEDLE) else {
+        return patched;
+    };
+    let Some((_, kctx_name)) = prefix.rsplit_once("(&") else {
+        return patched;
+    };
+    let Some((assignment_rest, tail)) = after_arrow.split_once(';') else {
+        return patched;
+    };
+    let injection = format!("\n    (&{kctx_name})->entryPointParams_0 = _ngpu_ep;");
+    format!("{prefix}{ASSIGN_NEEDLE}{assignment_rest};{injection}{tail}")
 }
 
 /// Compile a shader stage to MSL and create a Metal library.

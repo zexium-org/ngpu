@@ -341,9 +341,10 @@ pub(super) fn cpu_writable_flat_slice(
     if offset + len as u64 > buffer.size {
         anyhow::bail!("cpu_writable_flat_slice: slice exceeds buffer bounds");
     }
+    let offset = usize::try_from(offset)?;
     Ok(unsafe {
         std::slice::from_raw_parts(
-            buffer.buffer.contents().add(offset as usize) as *const u8,
+            buffer.buffer.contents().add(offset) as *const u8,
             len,
         )
     })
@@ -386,8 +387,9 @@ pub(super) fn write(
     }
 
     if buffer.placement.host_mapped() {
+        let offset = usize::try_from(offset)?;
         unsafe {
-            let ptr = buffer.buffer.contents().add(offset as usize);
+            let ptr = buffer.buffer.contents().add(offset);
             std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
         }
     }
@@ -515,10 +517,11 @@ pub(super) fn read_texture_readback_staging(
     }
     let row_bytes = layout.tight_row_bytes() as usize;
     let pitch = layout.row_pitch as usize;
+    let footprint_offset = usize::try_from(layout.footprint_offset)?;
     unsafe {
         let ptr = buffer.buffer.contents() as *const u8;
         for row in 0..layout.height as usize {
-            let src_offset = layout.footprint_offset as usize + row * pitch;
+            let src_offset = footprint_offset + row * pitch;
             let dst_offset = row * row_bytes;
             std::ptr::copy_nonoverlapping(
                 ptr.add(src_offset),

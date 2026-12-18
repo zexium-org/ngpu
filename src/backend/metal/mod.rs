@@ -217,11 +217,13 @@ impl MetalBackend {
         let adapters: Vec<types::MetalAdapterInfo> = ::metal::Device::all()
             .into_iter()
             .enumerate()
-            .map(|(idx, device)| types::MetalAdapterInfo {
-                device,
-                adapter_id: idx as u32,
+            .map(|(idx, device)| {
+                Ok(types::MetalAdapterInfo {
+                    device,
+                    adapter_id: u32::try_from(idx)?,
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
 
         ngpu_event!("backend.metal.init", success = true);
 
@@ -841,6 +843,7 @@ impl GpuBackendMut for MetalBackend {
         ctx: ContextHandle,
     ) -> Result<(FrameToken, TextureHandle)> {
         let (image, present_slot) = surface::acquire(&mut self.state, surface, ctx)?;
+        let frame_slot = u32::try_from(image)?;
         let tex = surface::frame_texture(&self.state, surface)
             .context("begin_frame: surface frame texture unavailable")?;
         Ok((
@@ -848,7 +851,7 @@ impl GpuBackendMut for MetalBackend {
                 surface,
                 image,
                 context: ctx,
-                frame_slot: image as u32,
+                frame_slot,
                 present_slot,
             },
             tex,

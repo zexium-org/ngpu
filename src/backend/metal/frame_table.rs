@@ -6,6 +6,7 @@
 
 use super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
 use crate::backend::GpuCommand;
+use crate::checked::{CheckedSpan, sat_u32};
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_TABLE_BYTES, FRAME_TABLE_TABLE_U32S,
     FRAME_TABLE_USER_SLOT_BASE, FrameTableStaging,
@@ -40,10 +41,13 @@ impl FrameTableRing {
 
     /// Advance submission counter and return `counter % N` before the increment is visible
     /// to the next caller (row for *this* submission).
-    pub(super) fn next_row(&mut self) -> u32 {
-        let row = (self.counter % u64::from(self.n)) as u32;
+    ///
+    /// # Errors
+    /// Fails when the row does not fit in `u32`, which `counter % n` with `n: u32` excludes.
+    pub(super) fn next_row(&mut self) -> Result<u32> {
+        let row = u32::try_from(self.counter % u64::from(self.n))?;
         self.counter += 1;
-        row
+        Ok(row)
     }
 
     /// If the prior writer of `row` is still in flight relative to `completed`, return its token.
@@ -149,22 +153,23 @@ impl MetalFrameTable {
         completed: TimelineValue,
         wait_fn: impl FnOnce(TimelineValue) -> Result<()>,
     ) -> Result<u32> {
-        let row = self.ring.next_row();
+        let row = self.ring.next_row()?;
         if let Some(tok) = self.ring.wait_required(row, completed) {
             wait_fn(tok)?;
         }
 
         let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
         let copy_u32s = staging_data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
-        let src = &staging_data[0..copy_u32s];
+        let src = staging_data.span(..copy_u32s)?;
 
         let writable = self.staging.as_ref().unwrap_or(&self.table);
         let table_ptr = writable.contents().cast::<u32>();
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
+        let byte_offset = usize::try_from(row_byte_offset(row))?;
         let dest_ptr = unsafe {
             table_ptr
                 .cast::<u8>()
-                .add(row_byte_offset(row) as usize)
+                .add(byte_offset)
                 .cast::<u32>()
         };
         unsafe {
@@ -245,7 +250,7 @@ pub(super) fn prepare_render_commands(
                         })
                     })
                     .collect::<Result<_>>()?;
-                let frame_table_base = staging.alloc_dispatch(indices.len() as u32);
+                let frame_table_base = staging.alloc_dispatch(sat_u32(indices.len()));
                 staging.write_dispatch_indices(frame_table_base, &indices);
                 Ok(RenderCommand::BindResourcesRaw {
                     indices: Vec::new(),
@@ -294,14 +299,16 @@ pub(super) fn record_submission_for_device(ld: &LogicalDevice, row: u32, token: 
 /// Merge graph-level staging with render-local staging (render non-zero wins).
 pub(super) fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> {
     let len = graph.len().max(render.len()).min(FRAME_TABLE_TABLE_U32S);
-    let mut merged = vec![0u32; len];
-    for (i, slot) in merged.iter_mut().enumerate().take(len) {
-        *slot = graph.get(i).copied().unwrap_or(0);
-        if render.get(i).is_some_and(|&v| v != 0) {
-            *slot = render[i];
-        }
-    }
-    merged
+    (0..len)
+        .map(|i| {
+            render
+                .get(i)
+                .copied()
+                .filter(|&v| v != 0)
+                .or_else(|| graph.get(i).copied())
+                .unwrap_or(0)
+        })
+        .collect()
 }
 
 /// Copy CPU argument-buffer and frame-table bytes to their Private GPU buffers.
@@ -327,7 +334,7 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
 pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u32) -> Result<()> {
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
-    let src = &data[0..copy_u32s];
+    let src = data.span(..copy_u32s)?;
 
     let dest_ptr = {
         let ft = ld.frame_table.lock_unpoisoned();
@@ -335,10 +342,11 @@ pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u3
         let table_ptr = writable.contents().cast::<u32>();
         drop(ft);
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
+        let byte_offset = usize::try_from(row_byte_offset(row))?;
         unsafe {
             table_ptr
                 .cast::<u8>()
-                .add(row_byte_offset(row) as usize)
+                .add(byte_offset)
                 .cast::<u32>()
         }
     };
@@ -355,7 +363,7 @@ mod tests {
     #[test]
     fn ring_cycles_rows() {
         let mut ring = FrameTableRing::new(4);
-        let rows: Vec<u32> = (0..8).map(|_| ring.next_row()).collect();
+        let rows: Vec<u32> = (0..8).map(|_| ring.next_row().unwrap()).collect();
         assert_eq!(rows, vec![0, 1, 2, 3, 0, 1, 2, 3]);
     }
 
@@ -378,11 +386,11 @@ mod tests {
     #[test]
     fn reused_row_guards_on_prior_writer() {
         let mut ring = FrameTableRing::new(2);
-        assert_eq!(ring.next_row(), 0);
+        assert_eq!(ring.next_row().unwrap(), 0);
         ring.record(0, 1);
-        assert_eq!(ring.next_row(), 1);
+        assert_eq!(ring.next_row().unwrap(), 1);
         ring.record(1, 2);
-        assert_eq!(ring.next_row(), 0);
+        assert_eq!(ring.next_row().unwrap(), 0);
         assert_eq!(ring.wait_required(0, 0), Some(1));
     }
 
@@ -390,7 +398,7 @@ mod tests {
     fn depth_one_serializes() {
         let mut ring = FrameTableRing::new(1);
         for _ in 0..3 {
-            assert_eq!(ring.next_row(), 0);
+            assert_eq!(ring.next_row().unwrap(), 0);
         }
         ring.record(0, 5);
         assert_eq!(ring.wait_required(0, 4), Some(5));
@@ -436,11 +444,11 @@ mod tests {
     fn record_submission_prevents_premature_row_reuse() {
         let mut ring = FrameTableRing::new(2);
 
-        let r0 = ring.next_row();
+        let r0 = ring.next_row().unwrap();
         assert_eq!(r0, 0);
         ring.record(r0, 1);
 
-        let r1 = ring.next_row();
+        let r1 = ring.next_row().unwrap();
         assert_eq!(r1, 1);
         ring.record(r1, 2);
 
@@ -472,7 +480,7 @@ mod tests {
         let mut ring = FrameTableRing::new(4);
         let completed: u64 = 42;
 
-        let row = ring.next_row();
+        let row = ring.next_row().unwrap();
         ring.record(row, completed);
 
         assert_eq!(
@@ -495,7 +503,7 @@ mod tests {
     fn without_record_no_guard_is_ever_set() {
         let mut ring = FrameTableRing::new(8);
         for _ in 0..24 {
-            let row = ring.next_row();
+            let row = ring.next_row().unwrap();
             assert_eq!(
                 ring.wait_required(row, 0),
                 None,
