@@ -21,7 +21,7 @@ mod dispatch_timing;
 mod frame_table;
 pub(super) mod metal_capture;
 mod mtl;
-use mtl::{MTLArgumentEncoder as _, MTLCommandBuffer as _, MTLDevice as _, MTLHeap as _, MTLSharedEvent as _};
+use mtl::{MTLCommandBuffer as _, MTLSharedEvent as _};
 mod objc_catch;
 mod objc_id;
 mod pending_submit;
@@ -334,7 +334,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
                 .iter()
                 .find(|(tv, _)| *tv >= value)
                 .map(|(_, cb)| MetalCommandBufferBlockingWait {
-                    cb: cb.to_owned(),
+                    cb: mtl::CommandBuffer::from((**cb).clone()),
                     event: sc.timeline_event.clone(),
                     waiter: sc.timeline_waiter.clone(),
                     value,

@@ -106,9 +106,9 @@ pub(super) fn create_with_depth(
             desc.setUsage(MTLTextureUsage::RenderTarget);
             desc.setStorageMode(MTLStorageMode::Private);
             multisampled(&desc);
-            logical_device.device.newTextureWithDescriptor(&desc).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?
+            logical_device.device.newTextureWithDescriptor(&desc).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))
         })
-        .collect();
+        .collect::<anyhow::Result<Vec<mtl::Texture>>>()?;
 
     let depth_texture = depth_format.map(|df| {
         let depth_desc = mtl::MTLTextureDescriptor::new();
@@ -122,8 +122,8 @@ pub(super) fn create_with_depth(
         depth_desc.setUsage(MTLTextureUsage::RenderTarget);
         depth_desc.setStorageMode(MTLStorageMode::Private);
         multisampled(&depth_desc);
-        logical_device.device.newTextureWithDescriptor(&depth_desc).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?
-    });
+        logical_device.device.newTextureWithDescriptor(&depth_desc).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))
+    }).transpose()?;
 
     let handle = state.next_render_target_handle;
     state.next_render_target_handle += 1;

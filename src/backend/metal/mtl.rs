@@ -150,6 +150,12 @@ pub fn ns_uint<T: TryInto<NSUInteger>>(value: T) -> NSUInteger {
     value.try_into().unwrap_or(NSUInteger::MAX)
 }
 
+/// Upcasts a Metal resource protocol object (buffer, texture, acceleration structure) to
+/// `MTLResource`; borrows `object`, so the result lives as long as the input.
+pub fn as_resource<T: AsRef<ResourceRef> + ?Sized>(object: &T) -> &ResourceRef {
+    object.as_ref()
+}
+
 /// Widens `NSUInteger` to `u64`; lossless by the 64-bit assertion above.
 pub fn u64_from_ns(value: NSUInteger) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)

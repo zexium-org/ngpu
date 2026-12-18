@@ -100,8 +100,8 @@ pub(super) fn create(
         .accelerationStructureSizesWithDescriptor(&as_desc);
     let accel = ld
         .device
-        .newAccelerationStructureWithSize(mtl::ns_uint(sizes.acceleration_structure_size)).map(mtl::AccelerationStructure::from).ok_or_else(|| anyhow::anyhow!("newAccelerationStructureWithSize returned nil"))?;
-    let scratch = ld.device.newBufferWithLength_options(mtl::ns_uint(sizes.build_scratch_buffer_size.max(16)), MTLResourceOptions::StorageModePrivate).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
+        .newAccelerationStructureWithSize(mtl::ns_uint(sizes.accelerationStructureSize)).map(mtl::AccelerationStructure::from).ok_or_else(|| anyhow::anyhow!("newAccelerationStructureWithSize returned nil"))?;
+    let scratch = ld.device.newBufferWithLength_options(mtl::ns_uint(sizes.buildScratchBufferSize.max(16)), MTLResourceOptions::StorageModePrivate).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
 
     let handle = state.next_accel_handle;
     state.next_accel_handle += 1;

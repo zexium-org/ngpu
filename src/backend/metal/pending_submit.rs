@@ -75,13 +75,10 @@ fn apply_host_sidecar_before_gpu(sidecar: &MetalHostSidecar) -> Result<()> {
             anyhow::bail!("deferred host write: buffer is Private and has no CPU mapping");
         }
         let ptr = w.buffer.contents();
-        if ptr.is_null() {
-            anyhow::bail!("deferred host write: MTLBuffer contents() returned null");
-        }
         unsafe {
             std::ptr::copy_nonoverlapping(
                 w.data.as_ptr(),
-                ptr.add(offset_usize).cast::<u8>(),
+                ptr.cast::<u8>().add(offset_usize).as_ptr(),
                 w.data.len(),
             );
         }
@@ -102,7 +99,7 @@ fn track_in_flight_cb(
 ) -> Arc<crate::context::GpuTimingAccumulator> {
     let mut sc = sc_arc.lock_unpoisoned();
     sc.in_flight_command_buffers
-        .push_back((signal_value, command_buffer.to_owned()));
+        .push_back((signal_value, mtl::CommandBuffer::from((**command_buffer).clone())));
     super::drain_completed_cbs(&mut sc);
     Arc::clone(&sc.gpu_timing)
 }

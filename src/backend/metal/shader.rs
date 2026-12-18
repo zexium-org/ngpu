@@ -7,7 +7,6 @@ use mtl::{MTLDevice as _};
 use super::types::{MetalState, ShaderState};
 use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};
 use anyhow::{Context, Result};
-use foreign_types::ForeignType;
 use mtl::Library;
 use objc2::runtime::Bool;
 use objc2::{msg_send, sel};
@@ -413,7 +412,7 @@ fn enable_precise_math(options: &mtl::CompileOptions) {
             let (): () = msg_send![raw, setMathMode: MTL_MATH_MODE_SAFE];
             let (): () = msg_send![raw, setMathFloatingPointFunctions: MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST];
         } else {
-            options.setFastMathEnabled(false);
+            let (): () = msg_send![raw, setFastMathEnabled: Bool::NO];
         }
     }
 }

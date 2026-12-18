@@ -94,7 +94,7 @@ impl DispatchTimer {
         }
         let pass = mtl::MTLComputePassDescriptor::new();
         // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
-        let attachment = unsafe { pass.sampleBufferAttachments().objectAtIndexedSubscript(0) }?;
+        let attachment = unsafe { pass.sampleBufferAttachments().objectAtIndexedSubscript(0) };
         attachment.setSampleBuffer(Some(self.samples.as_ref()));
         // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
         unsafe {

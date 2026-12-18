@@ -406,7 +406,7 @@ impl TextureHeapAllocator {
             return None;
         }
 
-        let alloc_size = self.device.heapTextureSizeAndAlignWithDescriptor(descriptor).size;
+        let alloc_size = mtl::u64_from_ns(self.device.heapTextureSizeAndAlignWithDescriptor(descriptor).size);
         let overflow_size = (alloc_size * 2).max(MIN_OVERFLOW_HEAP_SIZE);
         let new_heap = self.create_heap(overflow_size);
         tracing::info!(

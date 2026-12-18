@@ -167,11 +167,10 @@ impl MetalFrameTable {
 
         let writable = self.staging.as_ref().unwrap_or(&self.table);
         let table_ptr = writable.contents().cast::<u32>();
-        anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
         let word_offset = row_word_offset(row)?;
         let dest_ptr = unsafe { table_ptr.add(word_offset) };
         unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr, copy_u32s);
+            std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr.as_ptr(), copy_u32s);
         }
 
         Ok(row)
@@ -341,12 +340,11 @@ pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u3
         let writable = ft.staging.as_ref().unwrap_or(&ft.table);
         let table_ptr = writable.contents().cast::<u32>();
         drop(ft);
-        anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
         let word_offset = row_word_offset(row)?;
         unsafe { table_ptr.add(word_offset) }
     };
     unsafe {
-        std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr, copy_u32s);
+        std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr.as_ptr(), copy_u32s);
     }
     Ok(())
 }

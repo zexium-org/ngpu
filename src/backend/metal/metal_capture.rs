@@ -211,7 +211,8 @@ pub fn end_submit() {
     if !CAPTURING.swap(false, Ordering::Relaxed) {
         return;
     }
-    let manager = mtl::MTLCaptureManager::sharedCaptureManager();
+    // SAFETY: `sharedCaptureManager` has no preconditions; it returns the process-wide singleton.
+    let manager = unsafe { mtl::MTLCaptureManager::sharedCaptureManager() };
     manager.stopCapture();
     let done = CAPTURES_DONE.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(cfg) = CONFIG.as_ref() {

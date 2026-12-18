@@ -152,8 +152,8 @@ pub(super) fn create_with_depth(
     let descriptor = mtl::MTLRenderPipelineDescriptor::new();
     descriptor.setVertexFunction(Some(vs_function.as_ref()));
     descriptor.setFragmentFunction(Some(fs_function.as_ref()));
-    apply_color_targets(descriptor.colorAttachments(), raster.targets)?;
-    descriptor.setSampleCount(mtl::ns_uint(raster.samples.get()));
+    apply_color_targets(&descriptor.colorAttachments(), raster.targets)?;
+    descriptor.setRasterSampleCount(mtl::ns_uint(raster.samples.get()));
     if !raster.vertex_layout.attributes.is_empty() {
         let vertex_desc = vertex_descriptor(raster.vertex_layout)?;
         descriptor.setVertexDescriptor(Some(vertex_desc.as_ref()));
@@ -265,7 +265,7 @@ pub(super) fn create_mesh(
         // the argument is a plain value or a live object reference.
         unsafe { descriptor.setObjectFunction(Some(obj.as_ref())); }
     }
-    apply_color_targets(descriptor.colorAttachments(), raster.targets)?;
+    apply_color_targets(&descriptor.colorAttachments(), raster.targets)?;
     let depth_stencil_state = depth_stencil.map(|ds| {
         descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
         new_depth_stencil_state(&logical_device.device, ds)

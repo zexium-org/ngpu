@@ -556,7 +556,7 @@ pub(super) fn begin_compute_encoder<'a>(
     }
 
     let frame_table = logical_device.frame_table.lock_unpoisoned();
-    let table_resource: &mtl::ResourceRef = frame_table.table_buffer();
+    let table_resource: &mtl::ResourceRef = mtl::as_resource(frame_table.table_buffer());
     // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
     unsafe { encoder.useResources_count_usage(std::ptr::NonNull::from(&[table_resource]).cast(), (&[table_resource]).len(), mtl::MTLResourceUsage::Read); }
     drop(frame_table);
@@ -686,12 +686,9 @@ fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
 /// Fails when `offset` does not fit in `usize`.
 fn write_host_mapped(buffer: &mtl::BufferRef, offset: u64, data: &[u8]) -> Result<bool> {
     let ptr = buffer.contents();
-    if ptr.is_null() {
-        return Ok(false);
-    }
     let offset = usize::try_from(offset)?;
     unsafe {
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>().add(offset), data.len());
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>().add(offset).as_ptr(), data.len());
     }
     Ok(true)
 }
@@ -1121,7 +1118,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
         // offsets lie within the resource sizes checked by the caller; referenced resources
         // are retained by the resource tables until the timeline value completes.
-        unsafe { encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(&scratch.buffer, 0, mtl::ns_uint(region.width) * u64::from(bytes_per_pixel), 0, MTLSize {
+        unsafe { encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(&scratch.buffer, 0, mtl::ns_uint(u64::from(region.width) * u64::from(bytes_per_pixel)), 0, MTLSize {
                 width: region.width as usize,
                 height: region.height as usize,
                 depth: 1,
@@ -1257,7 +1254,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 // and offsets lie within the resource sizes checked by the caller; referenced
                 // resources are retained by the resource tables until the timeline value
                 // completes.
-                unsafe { encoder.setBytes_length_atIndex((&raw const patched).cast(), mtl::ns_uint(std::mem::size_of::<PushLayout>() as u64), mtl::ns_uint(RESOURCE_SLOT_BUFFER)); }
+                unsafe { encoder.setBytes_length_atIndex(std::ptr::NonNull::from(&patched).cast(), mtl::ns_uint(std::mem::size_of::<PushLayout>() as u64), mtl::ns_uint(RESOURCE_SLOT_BUFFER)); }
             } else {
                 // SAFETY: the encoder is open on this command buffer and used by one thread; indices
                 // and offsets lie within the resource sizes checked by the caller; referenced
@@ -1486,13 +1483,13 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 BarrierResource::Buffer(handle) => {
                     if let Some(buf_state) = state.buffers.get(&handle) {
                         let buf_ref: &mtl::BufferRef = &buf_state.buffer;
-                        resources.push(buf_ref);
+                        resources.push(mtl::as_resource(buf_ref));
                     }
                 }
                 BarrierResource::Texture(handle) => {
                     if let Some(tex_state) = state.textures.get(&handle) {
                         let tex_ref: &mtl::TextureRef = &tex_state.texture;
-                        resources.push(tex_ref);
+                        resources.push(mtl::as_resource(tex_ref));
                     }
                 }
             }
@@ -1578,7 +1575,7 @@ impl UploadStager<'_> {
             .state
             .buffers
             .get(&buffer)
-            .is_some_and(|b| b.placement.host_mapped() && !b.buffer.contents().is_null());
+            .is_some_and(|b| b.placement.host_mapped());
         let fast_path = self.fast_path_allowed
             && !self.has_gpu_work
             && host_mapped_contents
@@ -1769,7 +1766,7 @@ fn open_command_buffer(
     label: &str,
 ) -> (super::metal_capture::CaptureSession, mtl::CommandBuffer) {
     let capture_session = super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
-    let command_buffer = ld.command_queue.commandBuffer().map(mtl::CommandBuffer::from).to_owned();
+    let command_buffer = ld.command_queue.commandBuffer().map(mtl::CommandBuffer::from);
     if capture_session.is_active() {
         command_buffer.setLabel(Some(&mtl::NSString::from_str(label)));
     }
@@ -2182,8 +2179,9 @@ fn record_render_pass_to_buffer(
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
     let encoder = if is_mesh {
         super::objc_catch::catch_objc("new_render_command_encoder(mesh)", || {
-            command_buffer.renderCommandEncoderWithDescriptor(render_pass).ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?
+            command_buffer.renderCommandEncoderWithDescriptor(render_pass)
         })?
+        .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?
     } else {
         command_buffer.renderCommandEncoderWithDescriptor(render_pass).ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?
     };

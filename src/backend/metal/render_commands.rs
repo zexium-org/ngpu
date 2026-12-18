@@ -125,11 +125,11 @@ pub(super) fn declare_pass_resources(
             tex_heap.use_heaps_for_render(encoder, render_stages);
             for buf_state in buffers.values() {
                 if buf_state.device_handle == device_handle {
-                    encoder.useResource_usage_stages(&buf_state.buffer, mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write, render_stages);
+                    encoder.useResource_usage_stages(mtl::as_resource(&**buf_state.buffer), mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write, render_stages);
                 }
             }
             declare_render_textures(encoder, textures, device_handle, render_stages);
-            encoder.useResource_usage_stages(ft.table_buffer(), mtl::MTLResourceUsage::Read, render_stages);
+            encoder.useResource_usage_stages(mtl::as_resource(ft.table_buffer()), mtl::MTLResourceUsage::Read, render_stages);
         })?;
     } else {
         logical_device
@@ -142,13 +142,13 @@ pub(super) fn declare_pass_resources(
             .use_heaps_for_render(encoder, render_stages);
         for buf_state in buffers.values() {
             if buf_state.device_handle == device_handle {
-                encoder.useResource_usage_stages(&buf_state.buffer, mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write, render_stages);
+                encoder.useResource_usage_stages(mtl::as_resource(&**buf_state.buffer), mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write, render_stages);
             }
         }
         declare_render_textures(encoder, textures, device_handle, render_stages);
         {
             let ft = logical_device.frame_table.lock_unpoisoned();
-            encoder.useResource_usage_stages(ft.table_buffer(), mtl::MTLResourceUsage::Read, render_stages);
+            encoder.useResource_usage_stages(mtl::as_resource(ft.table_buffer()), mtl::MTLResourceUsage::Read, render_stages);
         }
     }
     bind_ngpu_argument_buffer(encoder, logical_device.gpu_argument_buffer(), is_mesh)?;
@@ -170,7 +170,7 @@ fn declare_render_textures(
         } else {
             mtl::MTLResourceUsage::Read
         };
-        encoder.useResource_usage_stages(&tex_state.texture, usage, render_stages);
+        encoder.useResource_usage_stages(mtl::as_resource(&**tex_state.texture), usage, render_stages);
     }
 }
 
@@ -413,7 +413,7 @@ pub(super) fn create_render_pass<'a>(
             LoadOp::Load => color_attachment.setLoadAction(mtl::MTLLoadAction::Load),
             LoadOp::Discard => color_attachment.setLoadAction(mtl::MTLLoadAction::DontCare),
         }
-        color_attachment.setResolveTexture(Some(*resolve.as_ref()));
+        color_attachment.setResolveTexture(*resolve);
         color_attachment.setStoreAction(match (ops.store, resolve) {
             (StoreOp::Store, None) => mtl::MTLStoreAction::Store,
             (StoreOp::Discard, None) => mtl::MTLStoreAction::DontCare,

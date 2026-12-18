@@ -12,7 +12,7 @@
 
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::mtl;
-use mtl::{MTLDevice as _, MTLSharedEvent as _};
+use mtl::{MTLBuffer as _, MTLDevice as _};
 use crate::checked::CheckedAt;
 use anyhow::Result;
 

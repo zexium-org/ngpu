@@ -149,13 +149,8 @@ fn insert_buffer_common(
     logical_size: u64,
     is_device_allocated: bool,
     placement: crate::backend::metal_storage::MetalBufferPlacement,
-    access: BufferKind,
     element_stride: Option<u32>,
-    flags: BufferFlags,
 ) -> Result<()> {
-    let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
-    let is_storage = access == BufferKind::Scattered;
-
     let logical_device = state
         .devices
         .get(&device_handle)
@@ -198,13 +193,6 @@ fn insert_buffer_common(
             offset,
             arg_buffer_index,
         );
-    }
-
-    if cpu_readable && is_storage {
-        let ptr = buffer.contents().cast::<u8>();
-        if ptr.is_null() {
-            anyhow::bail!("Metal buffer contents() returned null for CPU_READABLE");
-        }
     }
 
     state.buffers.insert(
@@ -274,9 +262,7 @@ pub(super) fn create(
         size,
         is_device_allocated,
         placement,
-        access,
         element_stride,
-        flags,
     )?;
 
     Ok(handle)
@@ -350,7 +336,7 @@ pub(super) fn cpu_writable_flat_slice(
     }
     let offset = usize::try_from(offset)?;
     Ok(unsafe {
-        std::slice::from_raw_parts(buffer.buffer.contents().add(offset) as *const u8, len)
+        std::slice::from_raw_parts(buffer.buffer.contents().cast::<u8>().add(offset).as_ptr(), len)
     })
 }
 
@@ -394,7 +380,7 @@ pub(super) fn write(
         let offset = usize::try_from(offset)?;
         unsafe {
             let ptr = buffer.buffer.contents().add(offset);
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>().as_ptr(), data.len());
         }
     }
 
@@ -518,7 +504,7 @@ pub(super) fn read_texture_readback_staging(
     let pitch = layout.row_pitch as usize;
     let footprint_offset = usize::try_from(layout.footprint_offset)?;
     unsafe {
-        let ptr = buffer.buffer.contents() as *const u8;
+        let ptr = buffer.buffer.contents().cast::<u8>().as_ptr().cast_const();
         for row in 0..layout.height as usize {
             let src_offset = footprint_offset + row * pitch;
             let dst_offset = row * row_bytes;
@@ -549,7 +535,7 @@ pub(super) fn read_readback_buffer(
         anyhow::bail!("read_readback_buffer would exceed buffer bounds");
     }
     unsafe {
-        let ptr = buffer.buffer.contents() as *const u8;
+        let ptr = buffer.buffer.contents().cast::<u8>().as_ptr().cast_const();
         std::ptr::copy_nonoverlapping(ptr, output.as_mut_ptr(), output.len());
     }
     Ok(())

@@ -53,7 +53,6 @@ use crate::checked::{CheckedAt, sat_u32_from_f64};
 use crate::sync::MutexExt;
 use crate::types::{PresentMode, TextureFormat};
 use anyhow::{Context, Result};
-use foreign_types::{ForeignType, ForeignTypeRef};
 use mtl::{MTLPixelFormat, MTLStorageMode, MTLTextureUsage};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
@@ -744,9 +743,8 @@ impl PresentGpuWork for MetalPresentGpuWork {
         let owned_command_buffer = autoreleasepool(|_| {
             self.logical_device
                 .command_queue
-                .commandBuffer().map(mtl::CommandBuffer::from).ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?
-                .to_owned()
-        });
+                .commandBuffer().map(mtl::CommandBuffer::from).ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))
+        })?;
         let signal_value = super::pending_submit::preallocate_device_timeline(&self.logical_device);
         super::pending_submit::enqueue_metal_present(
             &self.logical_device,

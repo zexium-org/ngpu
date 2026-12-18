@@ -117,7 +117,7 @@ fn allocate_mtl_texture(
 
     crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
         reason: crate::signal::OversubscribedReason::TextureHeap,
-        size_hint: descriptor.width() * descriptor.height(),
+        size_hint: mtl::u64_from_ns(descriptor.width()) * mtl::u64_from_ns(descriptor.height()),
     });
     let logical_device = state
         .devices
