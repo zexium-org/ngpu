@@ -334,177 +334,99 @@ impl Dx12Backend {
         if api_log::enabled() {
             api_log::log_device_destroy(device_handle);
         }
-        if let Some(logical_device) = self.state.devices.logical.remove(&device_handle) {
-            if let Some(owner) = self.state.devices.owners.remove(&device_handle) {
-                self.state.contexts.fences.write_unpoisoned().remove(&owner);
-            }
-            let _ = logical_device.submission_worker.flush();
-            let _ = self.wait_for_gpu(device_handle, &logical_device);
-            logical_device
-                .timeline_next
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let fences = self.state.contexts.fences.read_unpoisoned();
-            logical_device.flush_deletion_queue(&fences);
-
-            let legacy_frame_table = logical_device.legacy_frame_table.lock_unpoisoned().take();
-            if let Some(ft) = legacy_frame_table {
-                frame_table::destroy_context(&self.state, device_handle, &ft);
-            }
-
-            let pso_cache = logical_device.pso_cache.read_unpoisoned();
-            if pso_cache.dirty
-                && let Some(cache_root) = dirs::cache_dir()
-            {
-                let path = cache_root
-                    .join("ngpu")
-                    .join(format!("dx12_pso_{}.bin", logical_device.adapter_id));
-                let identity = pso_cache::PsoCacheIdentity {
-                    driver_version: pso_cache.driver_version,
-                    vendor_id: pso_cache.vendor_id,
-                    device_id: pso_cache.device_id,
-                };
-                if let Err(e) = pso_cache::save_maps(
-                    &path,
-                    identity,
-                    &pso_cache.graphics_blobs,
-                    &pso_cache.compute_blobs,
-                ) {
-                    tracing::warn!(
-                        error = ?e,
-                        path = ?path,
-                        "failed to save DX12 PSO disk cache"
-                    );
-                }
-            }
-
-            let buffer_handles: Vec<_> = self
-                .state
-                .resources
-                .buffers
-                .read_unpoisoned()
-                .entries
-                .iter()
-                .filter(|(_, b)| b.device_handle == device_handle)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in buffer_handles {
-                self.state
-                    .resources
-                    .buffers
-                    .write_unpoisoned()
-                    .entries
-                    .remove(&handle);
-            }
-
-            let shader_handles: Vec<_> = self
-                .state
-                .resources
-                .shaders
-                .read_unpoisoned()
-                .entries
-                .iter()
-                .filter(|(_, s)| s.device_handle == device_handle)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in shader_handles {
-                self.state
-                    .resources
-                    .shaders
-                    .write_unpoisoned()
-                    .entries
-                    .remove(&handle);
-            }
-
-            let pipeline_handles: Vec<_> = self
-                .state
-                .resources
-                .pipelines
-                .read_unpoisoned()
-                .entries
-                .iter()
-                .filter(|(_, p)| p.device_handle == device_handle)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in pipeline_handles {
-                self.state
-                    .resources
-                    .pipelines
-                    .write_unpoisoned()
-                    .entries
-                    .remove(&handle);
-            }
-
-            let target_handles: Vec<_> = self
-                .state
-                .resources
-                .render_targets
-                .read_unpoisoned()
-                .entries
-                .iter()
-                .filter(|(_, t)| t.device_handle == device_handle)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in target_handles {
-                self.state
-                    .resources
-                    .render_targets
-                    .write_unpoisoned()
-                    .entries
-                    .remove(&handle);
-            }
-
-            let surface_handles: Vec<_> = self
-                .state
-                .resources
-                .surfaces
-                .iter()
-                .filter(|(_, s)| s.device_handle == device_handle)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in surface_handles {
-                self.state.resources.surfaces.remove(&handle);
-            }
-
-            let texture_handles: Vec<_> = self
-                .state
-                .resources
-                .textures
-                .read_unpoisoned()
-                .entries
-                .iter()
-                .filter(|(_, t)| t.device_handle == device_handle)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in texture_handles {
-                self.state
-                    .resources
-                    .textures
-                    .write_unpoisoned()
-                    .entries
-                    .remove(&handle);
-            }
-
-            let sampler_handles: Vec<_> = self
-                .state
-                .resources
-                .samplers
-                .read_unpoisoned()
-                .entries
-                .iter()
-                .filter(|(_, s)| s.device_handle == device_handle)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in sampler_handles {
-                self.state
-                    .resources
-                    .samplers
-                    .write_unpoisoned()
-                    .entries
-                    .remove(&handle);
-            }
-
-            tracing::info!("Destroyed DX12 device {}", device_handle);
+        let Some(logical_device) = self.state.devices.logical.remove(&device_handle) else {
+            return;
+        };
+        if let Some(owner) = self.state.devices.owners.remove(&device_handle) {
+            self.state.contexts.fences.write_unpoisoned().remove(&owner);
         }
+        self.drain_device(device_handle, &logical_device);
+        save_pso_cache(&logical_device);
+        self.remove_device_resources(device_handle);
+
+        tracing::info!("Destroyed DX12 device {}", device_handle);
+    }
+
+    /// Waits for all GPU work on the device, then releases queued deletions and the legacy frame table.
+    fn drain_device(&self, device_handle: DeviceHandle, logical_device: &LogicalDevice) {
+        let _ = logical_device.submission_worker.flush();
+        let _ = self.wait_for_gpu(device_handle, logical_device);
+        logical_device
+            .timeline_next
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let fences = self.state.contexts.fences.read_unpoisoned();
+        logical_device.flush_deletion_queue(&fences);
+        drop(fences);
+
+        let legacy_frame_table = logical_device.legacy_frame_table.lock_unpoisoned().take();
+        if let Some(ft) = legacy_frame_table {
+            frame_table::destroy_context(&self.state, device_handle, &ft);
+        }
+    }
+
+    /// Removes every resource entry owned by `device_handle`.
+    fn remove_device_resources(&mut self, device_handle: DeviceHandle) {
+        let resources = &mut self.state.resources;
+        resources
+            .buffers
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .shaders
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .pipelines
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .render_targets
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .surfaces
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .textures
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .samplers
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+    }
+}
+
+/// Persists the device's PSO blobs to the user cache directory when dirty.
+fn save_pso_cache(logical_device: &LogicalDevice) {
+    let pso_cache = logical_device.pso_cache.read_unpoisoned();
+    if !pso_cache.dirty {
+        return;
+    }
+    let Some(cache_root) = dirs::cache_dir() else {
+        return;
+    };
+    let path = cache_root
+        .join("ngpu")
+        .join(format!("dx12_pso_{}.bin", logical_device.adapter_id));
+    let identity = pso_cache::PsoCacheIdentity {
+        driver_version: pso_cache.driver_version,
+        vendor_id: pso_cache.vendor_id,
+        device_id: pso_cache.device_id,
+    };
+    if let Err(e) = pso_cache::save_maps(
+        &path,
+        identity,
+        &pso_cache.graphics_blobs,
+        &pso_cache.compute_blobs,
+    ) {
+        tracing::warn!(error = ?e, path = ?path, "failed to save DX12 PSO disk cache");
     }
 }
 

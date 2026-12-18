@@ -96,8 +96,12 @@ impl SignalQueue {
     }
 }
 
+/// Initial capacity of the per-thread synchronous signal queue.
+const SYNC_SIGNALS_CAPACITY: usize = 4;
+
 thread_local! {
-    static SYNC_SIGNALS: RefCell<Vec<Signal>> = const { RefCell::new(Vec::new()) };
+    static SYNC_SIGNALS: RefCell<Vec<Signal>> =
+        RefCell::new(Vec::with_capacity(SYNC_SIGNALS_CAPACITY));
 }
 
 /// Push a synchronous signal (e.g. [`Signal::Oversubscribed`]) on the current thread.

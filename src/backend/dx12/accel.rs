@@ -9,7 +9,8 @@ use crate::backend::{AccelBuildCommand, GpuAccelCreate};
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+    D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON,
+    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ, D3D12_BUFFER_BARRIER,
     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
     D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
     D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL,
@@ -338,6 +339,26 @@ pub(super) fn bindless_index(
         .and_then(|a| a.bindless_offset)
 }
 
+/// Tables and command lists shared by the build recorders of one `record_build_list` call.
+struct BuildEnv<'a> {
+    device: &'a ID3D12Device10,
+    cl4: &'a ID3D12GraphicsCommandList4,
+    cl7: &'a ID3D12GraphicsCommandList7,
+    buffers: &'a super::types::BufferTable,
+    accels: &'a super::types::AccelTable,
+}
+
+/// Source geometry of a triangle BLAS build.
+struct TriangleSource {
+    vertex_buffer: super::BufferHandle,
+    vertex_offset: u64,
+    vertex_count: u32,
+    vertex_stride: u32,
+    index_buffer: Option<super::BufferHandle>,
+    index_offset: u64,
+    index_count: u32,
+}
+
 /// Record an AS build onto an already-open compute/direct list.
 ///
 /// `geom_keep` holds CPU `pGeometryDescs` until the command list is `Close()`d.
@@ -355,7 +376,14 @@ pub(super) fn record_build_list(
         .context("BuildRaytracingAccelerationStructure needs CL4")?;
     let buffers = scope.buffers().read_unpoisoned();
     let accels = scope.accels().read_unpoisoned();
-    match build {
+    let env = BuildEnv {
+        device: &scope.ld().device,
+        cl4: &cl4,
+        cl7,
+        buffers: &buffers,
+        accels: &accels,
+    };
+    let result = match build {
         AccelBuildCommand::BlasTriangles {
             dest,
             vertex_buffer,
@@ -366,291 +394,359 @@ pub(super) fn record_build_list(
             index_offset,
             index_count,
         } => {
-            let dest_as = accels.entries.get(dest).context("invalid BLAS")?;
-            anyhow::ensure!(!dest_as.is_tlas, "build_blas destination is a TLAS");
-            anyhow::ensure!(
-                *vertex_count <= dest_as.max_vertices,
-                "build_blas vertex_count {vertex_count} exceeds create-time max_vertices {}",
-                dest_as.max_vertices
-            );
-            anyhow::ensure!(
-                *vertex_stride == dest_as.vertex_stride,
-                "build_blas vertex_stride {vertex_stride} does not match create-time stride {}",
-                dest_as.vertex_stride
-            );
-            let vb = buffers
-                .entries
-                .get(vertex_buffer)
-                .context("invalid vertex buffer")?;
-            let vaddr = unsafe { vb.resource.GetGPUVirtualAddress() } + vertex_offset;
-            let primitive_count = if *index_count > 0 {
-                anyhow::ensure!(
-                    *index_count % 3 == 0,
-                    "build_blas index_count {index_count} is not a multiple of 3"
-                );
-                *index_count / 3
-            } else {
-                *vertex_count / 3
+            let source = TriangleSource {
+                vertex_buffer: *vertex_buffer,
+                vertex_offset: *vertex_offset,
+                vertex_count: *vertex_count,
+                vertex_stride: *vertex_stride,
+                index_buffer: *index_buffer,
+                index_offset: *index_offset,
+                index_count: *index_count,
             };
-            anyhow::ensure!(
-                primitive_count <= dest_as.max_primitives,
-                "build_blas primitive count {primitive_count} exceeds create-time max_triangles {}",
-                dest_as.max_primitives
-            );
-
-            let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
-            let as_access_before = if rebuild {
-                D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
-            } else {
-                D3D12_BARRIER_ACCESS_COMMON
-            };
-            let geom_access_before = if rebuild {
-                D3D12_BARRIER_ACCESS_SHADER_RESOURCE
-            } else {
-                D3D12_BARRIER_ACCESS_COMMON
-            };
-            let mut pre = vec![
-                barriers::buffer_barrier_full(
-                    &vb.resource,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    geom_access_before,
-                    D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-                ),
-                barriers::buffer_barrier_full(
-                    &dest_as.scratch,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_ACCESS_COMMON,
-                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-                ),
-                barriers::buffer_barrier_full(
-                    &dest_as.resource,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    as_access_before,
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
-                ),
-            ];
-            if let Some(ib) = index_buffer {
-                let idx = buffers.entries.get(ib).context("invalid index buffer")?;
-                pre.push(barriers::buffer_barrier_full(
-                    &idx.resource,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    geom_access_before,
-                    D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-                ));
-            }
-            unsafe {
-                barriers::barrier_buffers(cl7, &pre);
-                barriers::drop_buffer_barriers(&mut pre);
-            }
-
-            let indexed = index_buffer.is_some();
-            let mut geom = dummy_triangle_geom(
-                dest_as.max_vertices,
-                dest_as.max_primitives,
-                *vertex_stride,
-                indexed,
-            );
-            geom.Anonymous.Triangles.VertexBuffer.StartAddress = vaddr;
-            geom.Anonymous.Triangles.VertexBuffer.StrideInBytes = u64::from(*vertex_stride);
-            geom.Anonymous.Triangles.VertexCount = *vertex_count;
-            if let Some(ib) = index_buffer {
-                let idx = buffers.entries.get(ib).context("invalid index buffer")?;
-                geom.Anonymous.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
-                geom.Anonymous.Triangles.IndexCount = *index_count;
-                geom.Anonymous.Triangles.IndexBuffer =
-                    unsafe { idx.resource.GetGPUVirtualAddress() } + index_offset;
-            }
-            geom_keep.push(Box::new(geom));
-            let Some(geom) = geom_keep.last() else {
-                anyhow::bail!("geometry list empty after push");
-            };
-            let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
-                DestAccelerationStructureData: unsafe { dest_as.resource.GetGPUVirtualAddress() },
-                Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-                    Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
-                    NumDescs: 1,
-                    DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-                    Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
-                        pGeometryDescs: geom.as_ref(),
-                    },
-                },
-                SourceAccelerationStructureData: 0,
-                ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
-            };
-            unsafe {
-                cl4.BuildRaytracingAccelerationStructure(&raw const desc, None);
-            }
-            let mut post = [
-                barriers::buffer_barrier_full(
-                    &dest_as.resource,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_SYNC(
-                        D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0
-                            | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0
-                            | D3D12_BARRIER_SYNC_RAYTRACING.0,
-                    ),
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
-                ),
-                barriers::buffer_barrier_full(
-                    &dest_as.scratch,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-                    D3D12_BARRIER_ACCESS_COMMON,
-                ),
-            ];
-            unsafe {
-                barriers::barrier_buffers(cl7, &post);
-                barriers::drop_buffer_barriers(&mut post);
-            }
-            dest_as
-                .built
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            record_blas_triangles(&env, *dest, &source, geom_keep)
         }
         AccelBuildCommand::Tlas { dest, instances } => {
-            let dest_as = accels.entries.get(dest).context("invalid TLAS")?;
-            anyhow::ensure!(dest_as.is_tlas, "build_tlas destination is a BLAS");
-            anyhow::ensure!(
-                saturating_u32(instances.len()) <= dest_as.max_primitives,
-                "build_tlas instance count {} exceeds create-time max {}",
-                instances.len(),
-                dest_as.max_primitives
-            );
-            let mut packed = Vec::with_capacity(instances.len());
-            for inst in instances.iter() {
-                let blas = accels
-                    .entries
-                    .get(&inst.blas)
-                    .context("invalid instance BLAS")?;
-                let d = D3D12_RAYTRACING_INSTANCE_DESC {
-                    Transform: inst.transform,
-                    _bitfield1: (inst.custom_index & 0x00ff_ffff) | (u32::from(inst.mask) << 24),
-                    _bitfield2: (D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u32)
-                        << 24,
-                    AccelerationStructure: blas.gpu_va,
-                };
-                packed.push(d);
-            }
-            let byte_len =
-                (packed.len() * std::mem::size_of::<D3D12_RAYTRACING_INSTANCE_DESC>()) as u64;
-            let inst_res = create_committed(
-                &scope.ld().device,
-                upload_heap(),
-                buffer_desc(byte_len, D3D12_RESOURCE_FLAG_NONE),
-                D3D12_RESOURCE_STATE_GENERIC_READ,
-            )?;
-            unsafe {
-                let mut mapped = std::ptr::null_mut();
-                inst_res.Map(0, None, Some(&raw mut mapped))?;
-                std::ptr::copy_nonoverlapping(
-                    packed.as_ptr().cast::<u8>(),
-                    mapped.cast::<u8>(),
-                    usize::try_from(byte_len)?,
-                );
-                inst_res.Unmap(0, None);
-            }
-            let inst_va = unsafe { inst_res.GetGPUVirtualAddress() };
-
-            let as_access_before = if dest_as.built.load(std::sync::atomic::Ordering::Relaxed) {
-                D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
-            } else {
-                D3D12_BARRIER_ACCESS_COMMON
-            };
-            let mut pre = vec![
-                barriers::buffer_barrier_full(
-                    &inst_res,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_ACCESS_COMMON,
-                    D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-                ),
-                barriers::buffer_barrier_full(
-                    &dest_as.scratch,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_ACCESS_COMMON,
-                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-                ),
-                barriers::buffer_barrier_full(
-                    &dest_as.resource,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    as_access_before,
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
-                ),
-            ];
-            for inst in instances.iter() {
-                let blas = accels
-                    .entries
-                    .get(&inst.blas)
-                    .context("invalid instance BLAS")?;
-                pre.push(barriers::buffer_barrier_full(
-                    &blas.resource,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
-                ));
-            }
-            unsafe {
-                barriers::barrier_buffers(cl7, &pre);
-                barriers::drop_buffer_barriers(&mut pre);
-            }
-
-            let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
-                DestAccelerationStructureData: unsafe { dest_as.resource.GetGPUVirtualAddress() },
-                Inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-                    Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
-                    NumDescs: saturating_u32(instances.len()),
-                    DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-                    Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
-                        InstanceDescs: inst_va,
-                    },
-                },
-                SourceAccelerationStructureData: 0,
-                ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
-            };
-            unsafe {
-                cl4.BuildRaytracingAccelerationStructure(&raw const desc, None);
-            }
-            let mut post = [
-                barriers::buffer_barrier_full(
-                    &dest_as.resource,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_SYNC(
-                        D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0
-                            | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0
-                            | D3D12_BARRIER_SYNC_RAYTRACING.0,
-                    ),
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
-                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
-                ),
-                barriers::buffer_barrier_full(
-                    &dest_as.scratch,
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-                    D3D12_BARRIER_ACCESS_COMMON,
-                ),
-            ];
-            unsafe {
-                barriers::barrier_buffers(cl7, &post);
-                barriers::drop_buffer_barriers(&mut post);
-            }
-            dest_as
-                .built
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            pending_deletions.push(super::types::PendingDeletion::StandaloneResource(inst_res));
+            record_tlas(&env, *dest, instances, pending_deletions)
         }
-    }
+    };
     drop(buffers);
     drop(accels);
+    result
+}
+
+/// `ACCESS_COMMON` before the first build, acceleration-structure read when rebuilding.
+const fn as_access_before(rebuild: bool) -> D3D12_BARRIER_ACCESS {
+    if rebuild {
+        D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
+    } else {
+        D3D12_BARRIER_ACCESS_COMMON
+    }
+}
+
+/// Barriers before a build: build input, scratch, and destination AS.
+fn pre_build_barriers(
+    input: &ID3D12Resource,
+    input_access_before: D3D12_BARRIER_ACCESS,
+    dest_as: &AccelState,
+    dest_access_before: D3D12_BARRIER_ACCESS,
+) -> Vec<D3D12_BUFFER_BARRIER> {
+    vec![
+        barriers::buffer_barrier_full(
+            input,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            input_access_before,
+            D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+        ),
+        barriers::buffer_barrier_full(
+            &dest_as.scratch,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_ACCESS_COMMON,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        ),
+        barriers::buffer_barrier_full(
+            &dest_as.resource,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            dest_access_before,
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+        ),
+    ]
+}
+
+/// Barriers after a build: destination becomes readable, scratch is released.
+fn post_build_barriers(dest_as: &AccelState) -> [D3D12_BUFFER_BARRIER; 2] {
+    [
+        barriers::buffer_barrier_full(
+            &dest_as.resource,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC(
+                D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0
+                    | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0
+                    | D3D12_BARRIER_SYNC_RAYTRACING.0,
+            ),
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+        ),
+        barriers::buffer_barrier_full(
+            &dest_as.scratch,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            D3D12_BARRIER_ACCESS_COMMON,
+        ),
+    ]
+}
+
+/// Records `buffer_barriers` on `cl7`, then releases the resource references they hold.
+fn submit_barriers(cl7: &ID3D12GraphicsCommandList7, buffer_barriers: &mut [D3D12_BUFFER_BARRIER]) {
+    // SAFETY: `cl7` is open; each barrier owns one COM reference taken by
+    // `buffer_barrier_full`, dropped exactly once here after the call has copied the barriers.
+    unsafe {
+        barriers::barrier_buffers(cl7, buffer_barriers);
+        barriers::drop_buffer_barriers(buffer_barriers);
+    }
+}
+
+/// Records the build of `dest_as` from `inputs`.
+fn issue_build(
+    env: &BuildEnv<'_>,
+    dest_as: &AccelState,
+    inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+) {
+    let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+        // SAFETY: both resources are live buffers owned by `dest_as`.
+        DestAccelerationStructureData: unsafe { dest_as.resource.GetGPUVirtualAddress() },
+        Inputs: inputs,
+        SourceAccelerationStructureData: 0,
+        ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
+    };
+    // SAFETY: `desc` outlives the call; geometry/instance pointers inside `inputs` reference data
+    // kept alive by the caller (`geom_keep` or the instance upload resource) until list close.
+    unsafe { env.cl4.BuildRaytracingAccelerationStructure(&raw const desc, None) };
+}
+
+/// Validates a triangle build against the BLAS's create-time limits.
+fn validate_triangle_build(dest_as: &AccelState, source: &TriangleSource) -> Result<()> {
+    anyhow::ensure!(!dest_as.is_tlas, "build_blas destination is a TLAS");
+    anyhow::ensure!(
+        source.vertex_count <= dest_as.max_vertices,
+        "build_blas vertex_count {} exceeds create-time max_vertices {}",
+        source.vertex_count,
+        dest_as.max_vertices
+    );
+    anyhow::ensure!(
+        source.vertex_stride == dest_as.vertex_stride,
+        "build_blas vertex_stride {} does not match create-time stride {}",
+        source.vertex_stride,
+        dest_as.vertex_stride
+    );
+    let primitive_count = if source.index_count > 0 {
+        anyhow::ensure!(
+            source.index_count.is_multiple_of(3),
+            "build_blas index_count {} is not a multiple of 3",
+            source.index_count
+        );
+        source.index_count / 3
+    } else {
+        source.vertex_count / 3
+    };
+    anyhow::ensure!(
+        primitive_count <= dest_as.max_primitives,
+        "build_blas primitive count {primitive_count} exceeds create-time max_triangles {}",
+        dest_as.max_primitives
+    );
+    Ok(())
+}
+
+/// Geometry descriptor for `source`; `index` is the resolved index buffer, if any.
+fn triangle_geometry(
+    dest_as: &AccelState,
+    source: &TriangleSource,
+    vertex_buffer: &ID3D12Resource,
+    index: Option<&super::types::BufferState>,
+) -> D3D12_RAYTRACING_GEOMETRY_DESC {
+    let mut geom = dummy_triangle_geom(
+        dest_as.max_vertices,
+        dest_as.max_primitives,
+        source.vertex_stride,
+        index.is_some(),
+    );
+    // SAFETY: `vertex_buffer` is a live buffer.
+    let vaddr = unsafe { vertex_buffer.GetGPUVirtualAddress() } + source.vertex_offset;
+    geom.Anonymous.Triangles.VertexBuffer.StartAddress = vaddr;
+    geom.Anonymous.Triangles.VertexBuffer.StrideInBytes = u64::from(source.vertex_stride);
+    geom.Anonymous.Triangles.VertexCount = source.vertex_count;
+    if let Some(idx) = index {
+        geom.Anonymous.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+        geom.Anonymous.Triangles.IndexCount = source.index_count;
+        // SAFETY: `idx.resource` is a live buffer.
+        geom.Anonymous.Triangles.IndexBuffer =
+            unsafe { idx.resource.GetGPUVirtualAddress() } + source.index_offset;
+    }
+    geom
+}
+
+#[expect(clippy::vec_box)]
+fn record_blas_triangles(
+    env: &BuildEnv<'_>,
+    dest: AccelerationStructureHandle,
+    source: &TriangleSource,
+    geom_keep: &mut Vec<Box<D3D12_RAYTRACING_GEOMETRY_DESC>>,
+) -> Result<()> {
+    let dest_as = env.accels.entries.get(&dest).context("invalid BLAS")?;
+    validate_triangle_build(dest_as, source)?;
+    let vb = env
+        .buffers
+        .entries
+        .get(&source.vertex_buffer)
+        .context("invalid vertex buffer")?;
+    let index = source
+        .index_buffer
+        .map(|h| env.buffers.entries.get(&h).context("invalid index buffer"))
+        .transpose()?;
+
+    let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
+    let geom_access_before = if rebuild {
+        D3D12_BARRIER_ACCESS_SHADER_RESOURCE
+    } else {
+        D3D12_BARRIER_ACCESS_COMMON
+    };
+    let mut pre = pre_build_barriers(
+        &vb.resource,
+        geom_access_before,
+        dest_as,
+        as_access_before(rebuild),
+    );
+    if let Some(idx) = index {
+        pre.push(barriers::buffer_barrier_full(
+            &idx.resource,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            geom_access_before,
+            D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+        ));
+    }
+    submit_barriers(env.cl7, &mut pre);
+
+    geom_keep.push(Box::new(triangle_geometry(
+        dest_as,
+        source,
+        &vb.resource,
+        index,
+    )));
+    let Some(geom) = geom_keep.last() else {
+        anyhow::bail!("geometry list empty after push");
+    };
+    issue_build(
+        env,
+        dest_as,
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+            Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+            Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+            NumDescs: 1,
+            DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+                pGeometryDescs: geom.as_ref(),
+            },
+        },
+    );
+    submit_barriers(env.cl7, &mut post_build_barriers(dest_as));
+    dest_as
+        .built
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+fn pack_instance(
+    inst: &crate::backend::AccelInstanceRecord,
+    blas: &AccelState,
+) -> D3D12_RAYTRACING_INSTANCE_DESC {
+    D3D12_RAYTRACING_INSTANCE_DESC {
+        Transform: inst.transform,
+        _bitfield1: (inst.custom_index & 0x00ff_ffff) | (u32::from(inst.mask) << 24),
+        _bitfield2: (D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u32) << 24,
+        AccelerationStructure: blas.gpu_va,
+    }
+}
+
+/// Uploads packed instance descriptors into a new upload-heap buffer.
+fn upload_instances(
+    device: &ID3D12Device10,
+    packed: &[D3D12_RAYTRACING_INSTANCE_DESC],
+) -> Result<ID3D12Resource> {
+    let byte_len = std::mem::size_of_val(packed);
+    let resource = create_committed(
+        device,
+        upload_heap(),
+        buffer_desc(byte_len as u64, D3D12_RESOURCE_FLAG_NONE),
+        D3D12_RESOURCE_STATE_GENERIC_READ,
+    )?;
+    let mut mapped = std::ptr::null_mut();
+    // SAFETY: whole-resource map of an upload buffer; `mapped` outlives the call.
+    unsafe { resource.Map(0, None, Some(&raw mut mapped)) }?;
+    // SAFETY: `Map` succeeded and the buffer is exactly `byte_len` bytes; `packed` is host memory
+    // and cannot overlap the mapping.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            packed.as_ptr().cast::<u8>(),
+            mapped.cast::<u8>(),
+            byte_len,
+        );
+    }
+    // SAFETY: balances the successful `Map`.
+    unsafe { resource.Unmap(0, None) };
+    Ok(resource)
+}
+
+fn record_tlas(
+    env: &BuildEnv<'_>,
+    dest: AccelerationStructureHandle,
+    instances: &[crate::backend::AccelInstanceRecord],
+    pending_deletions: &mut Vec<super::types::PendingDeletion>,
+) -> Result<()> {
+    let dest_as = env.accels.entries.get(&dest).context("invalid TLAS")?;
+    anyhow::ensure!(dest_as.is_tlas, "build_tlas destination is a BLAS");
+    anyhow::ensure!(
+        saturating_u32(instances.len()) <= dest_as.max_primitives,
+        "build_tlas instance count {} exceeds create-time max {}",
+        instances.len(),
+        dest_as.max_primitives
+    );
+    let blases = instances
+        .iter()
+        .map(|inst| {
+            env.accels
+                .entries
+                .get(&inst.blas)
+                .context("invalid instance BLAS")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let packed: Vec<_> = instances
+        .iter()
+        .zip(&blases)
+        .map(|(inst, blas)| pack_instance(inst, blas))
+        .collect();
+    let inst_res = upload_instances(env.device, &packed)?;
+    // SAFETY: `inst_res` is a live buffer.
+    let inst_va = unsafe { inst_res.GetGPUVirtualAddress() };
+
+    let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
+    let mut pre = pre_build_barriers(
+        &inst_res,
+        D3D12_BARRIER_ACCESS_COMMON,
+        dest_as,
+        as_access_before(rebuild),
+    );
+    pre.extend(blases.iter().map(|blas| {
+        barriers::buffer_barrier_full(
+            &blas.resource,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+        )
+    }));
+    submit_barriers(env.cl7, &mut pre);
+
+    issue_build(
+        env,
+        dest_as,
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+            Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+            Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+            NumDescs: saturating_u32(instances.len()),
+            DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+                InstanceDescs: inst_va,
+            },
+        },
+    );
+    submit_barriers(env.cl7, &mut post_build_barriers(dest_as));
+    dest_as
+        .built
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    pending_deletions.push(super::types::PendingDeletion::StandaloneResource(inst_res));
     Ok(())
 }
