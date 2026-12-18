@@ -717,6 +717,17 @@ pub(super) fn stage_texture_upload_region(
     })
 }
 
+/// Source/destination of one buffer → texture copy command.
+#[derive(Clone, Copy)]
+pub(super) struct BufferToTextureCopy {
+    pub src: super::super::BufferHandle,
+    pub src_offset: u64,
+    /// Footprint-aligned source row pitch in bytes; `0` when the source is tightly packed.
+    pub src_row_pitch: u32,
+    pub dst: TextureHandle,
+    pub region: crate::backend::TextureRegion,
+}
+
 /// Stage a [`GpuCommand::CopyBufferToTexture`] upload.
 ///
 /// When `src_row_pitch == 0` the source is tightly packed and an intermediate
@@ -733,12 +744,15 @@ pub(super) fn stage_copy_buffer_to_texture_upload(
     textures: &std::collections::HashMap<TextureHandle, super::types::TextureState>,
     buffers: &std::collections::HashMap<super::super::BufferHandle, super::types::BufferState>,
     pool: &mut super::staging::TextureStagingPool,
-    src: super::super::BufferHandle,
-    src_offset: u64,
-    src_row_pitch: u32,
-    texture_handle: TextureHandle,
-    region: crate::backend::TextureRegion,
+    copy: BufferToTextureCopy,
 ) -> Result<StagedTextureUpload> {
+    let BufferToTextureCopy {
+        src,
+        src_offset,
+        src_row_pitch,
+        dst: texture_handle,
+        region,
+    } = copy;
     let crate::backend::TextureRegion {
         mip_level,
         x,
