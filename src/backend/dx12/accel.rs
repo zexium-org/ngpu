@@ -10,12 +10,13 @@ use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON,
-    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ, D3D12_BUFFER_BARRIER,
+    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
     D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
     D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL,
     D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-    D3D12_BARRIER_SYNC_RAYTRACING, D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
+    D3D12_BARRIER_SYNC_RAYTRACING, D3D12_BUFFER_BARRIER,
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_ELEMENTS_LAYOUT_ARRAY,
@@ -481,8 +482,6 @@ fn post_build_barriers(dest_as: &AccelState) -> [D3D12_BUFFER_BARRIER; 2] {
 
 /// Records `buffer_barriers` on `cl7`, then releases the resource references they hold.
 fn submit_barriers(cl7: &ID3D12GraphicsCommandList7, buffer_barriers: &mut [D3D12_BUFFER_BARRIER]) {
-    // SAFETY: `cl7` is open; each barrier owns one COM reference taken by
-    // `buffer_barrier_full`, dropped exactly once here after the call has copied the barriers.
     unsafe {
         barriers::barrier_buffers(cl7, buffer_barriers);
         barriers::drop_buffer_barriers(buffer_barriers);
@@ -496,15 +495,15 @@ fn issue_build(
     inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
 ) {
     let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
-        // SAFETY: both resources are live buffers owned by `dest_as`.
         DestAccelerationStructureData: unsafe { dest_as.resource.GetGPUVirtualAddress() },
         Inputs: inputs,
         SourceAccelerationStructureData: 0,
         ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
     };
-    // SAFETY: `desc` outlives the call; geometry/instance pointers inside `inputs` reference data
-    // kept alive by the caller (`geom_keep` or the instance upload resource) until list close.
-    unsafe { env.cl4.BuildRaytracingAccelerationStructure(&raw const desc, None) };
+    unsafe {
+        env.cl4
+            .BuildRaytracingAccelerationStructure(&raw const desc, None);
+    };
 }
 
 /// Validates a triangle build against the BLAS's create-time limits.
@@ -553,7 +552,6 @@ fn triangle_geometry(
         source.vertex_stride,
         index.is_some(),
     );
-    // SAFETY: `vertex_buffer` is a live buffer.
     let vaddr = unsafe { vertex_buffer.GetGPUVirtualAddress() } + source.vertex_offset;
     geom.Anonymous.Triangles.VertexBuffer.StartAddress = vaddr;
     geom.Anonymous.Triangles.VertexBuffer.StrideInBytes = u64::from(source.vertex_stride);
@@ -561,7 +559,6 @@ fn triangle_geometry(
     if let Some(idx) = index {
         geom.Anonymous.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
         geom.Anonymous.Triangles.IndexCount = source.index_count;
-        // SAFETY: `idx.resource` is a live buffer.
         geom.Anonymous.Triangles.IndexBuffer =
             unsafe { idx.resource.GetGPUVirtualAddress() } + source.index_offset;
     }
@@ -664,18 +661,10 @@ fn upload_instances(
         D3D12_RESOURCE_STATE_GENERIC_READ,
     )?;
     let mut mapped = std::ptr::null_mut();
-    // SAFETY: whole-resource map of an upload buffer; `mapped` outlives the call.
     unsafe { resource.Map(0, None, Some(&raw mut mapped)) }?;
-    // SAFETY: `Map` succeeded and the buffer is exactly `byte_len` bytes; `packed` is host memory
-    // and cannot overlap the mapping.
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            packed.as_ptr().cast::<u8>(),
-            mapped.cast::<u8>(),
-            byte_len,
-        );
+        std::ptr::copy_nonoverlapping(packed.as_ptr().cast::<u8>(), mapped.cast::<u8>(), byte_len);
     }
-    // SAFETY: balances the successful `Map`.
     unsafe { resource.Unmap(0, None) };
     Ok(resource)
 }
@@ -709,7 +698,6 @@ fn record_tlas(
         .map(|(inst, blas)| pack_instance(inst, blas))
         .collect();
     let inst_res = upload_instances(env.device, &packed)?;
-    // SAFETY: `inst_res` is a live buffer.
     let inst_va = unsafe { inst_res.GetGPUVirtualAddress() };
 
     let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);

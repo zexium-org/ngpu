@@ -3031,7 +3031,7 @@ mod uniform_entry_point_param_binding_tests {
         assert!(!output.shader.data.is_empty(), "DXIL output is empty");
         // DXIL container magic: "DXBC" = 0x43425844 at byte offset 0.
         let magic = u32::from_le_bytes(output.shader.data[..4].try_into().unwrap());
-        assert_eq!(magic, 0x43425844, "DXIL magic 'DXBC' mismatch");
+        assert_eq!(magic, 0x4342_5844, "DXIL magic 'DXBC' mismatch");
     }
 
     #[test]
@@ -3427,7 +3427,11 @@ float4 fs_main(Varying input) : SV_Target {
                 OptimizationLevel::None,
             )
             .expect("VS DXIL");
-        assert!(!vs.reflection.stage_interfaces.is_empty());
+        assert_ne!(
+            vs.reflection.stage_interfaces.len(),
+            0,
+            "VS reflection has no stage interfaces"
+        );
     }
 
     const MESH_FS: &str = r#"

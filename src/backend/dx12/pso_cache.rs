@@ -721,7 +721,7 @@ mod tests {
         assert_ne!(compute_pso_key(b"aaa"), compute_pso_key(b"aab"));
     }
 
-    fn test_identity() -> PsoCacheIdentity {
+    const fn test_identity() -> PsoCacheIdentity {
         PsoCacheIdentity {
             driver_version: 0x20_0000_0010_0440,
             vendor_id: 0x10de,

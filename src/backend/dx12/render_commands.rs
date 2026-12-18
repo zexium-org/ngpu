@@ -86,37 +86,30 @@ impl Recorder<'_> {
                 instance_count,
                 first_vertex,
                 first_instance,
-            } => {
-                // SAFETY: `cmd` is an open list; a pipeline and bindings were recorded earlier.
-                unsafe {
-                    cmd.DrawInstanced(
-                        *vertex_count,
-                        *instance_count,
-                        *first_vertex,
-                        *first_instance,
-                    );
-                }
-            }
+            } => unsafe {
+                cmd.DrawInstanced(
+                    *vertex_count,
+                    *instance_count,
+                    *first_vertex,
+                    *first_instance,
+                );
+            },
             RenderCommand::DrawIndexed {
                 index_count,
                 instance_count,
                 first_index,
                 base_vertex,
                 first_instance,
-            } => {
-                // SAFETY: as for `Draw`, with an index buffer bound by `SetIndexBuffer`.
-                unsafe {
-                    cmd.DrawIndexedInstanced(
-                        *index_count,
-                        *instance_count,
-                        *first_index,
-                        *base_vertex,
-                        *first_instance,
-                    );
-                }
-            }
+            } => unsafe {
+                cmd.DrawIndexedInstanced(
+                    *index_count,
+                    *instance_count,
+                    *first_index,
+                    *base_vertex,
+                    *first_instance,
+                );
+            },
             RenderCommand::DispatchMesh { x, y, z } => {
-                // SAFETY: `cmd7` is an open list with a mesh pipeline bound.
                 unsafe { self.cmd7.DispatchMesh(*x, *y, *z) };
             }
         }
@@ -132,7 +125,6 @@ impl Recorder<'_> {
         };
         self.vertex_stride = pipeline.vertex_stride;
         self.pipeline = Some(handle);
-        // SAFETY: `cmd` is an open list; the pipeline objects are kept alive by `pipelines_read`.
         unsafe {
             cmd.SetGraphicsRootSignature(&pipeline.root_signature);
             cmd.SetPipelineState(&pipeline.pso);
@@ -155,13 +147,11 @@ impl Recorder<'_> {
             return Ok(());
         };
         let view = D3D12_VERTEX_BUFFER_VIEW {
-            // SAFETY: `buf_state.resource` is a live buffer.
             BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() } + offset,
             SizeInBytes: u32::try_from(buf_state.size - offset)?,
             StrideInBytes: self.vertex_stride,
         };
         drop(buffers_read);
-        // SAFETY: `cmd` is an open list; `view` is copied by the call.
         unsafe { cmd.IASetVertexBuffers(slot, Some(&[view])) };
         Ok(())
     }
@@ -178,13 +168,11 @@ impl Recorder<'_> {
             return Ok(());
         };
         let view = D3D12_INDEX_BUFFER_VIEW {
-            // SAFETY: `buf_state.resource` is a live buffer.
             BufferLocation: unsafe { buf_state.resource.GetGPUVirtualAddress() } + offset,
             SizeInBytes: u32::try_from(buf_state.size - offset)?,
             Format: format,
         };
         drop(buffers_read);
-        // SAFETY: `cmd` is an open list; `view` is copied by the call.
         unsafe { cmd.IASetIndexBuffer(Some(&raw const view)) };
         Ok(())
     }
@@ -209,8 +197,6 @@ impl Recorder<'_> {
             self.record.frame_table.selector_slot,
             self.record.frame_table.table_slot,
         );
-        // SAFETY: `layout` is `TOTAL_PUSH_BYTES` bytes of plain data and outlives the call, which
-        // copies `TOTAL_PUSH_BYTES / 4` dwords from it.
         unsafe {
             cmd.SetGraphicsRoot32BitConstants(
                 0,
@@ -223,7 +209,10 @@ impl Recorder<'_> {
     }
 
     /// Validates typed handles against the bound pipeline's push-constant reflection.
-    fn validate_typed_handles(&self, handles: &[crate::types::ResourceHandle]) -> anyhow::Result<()> {
+    fn validate_typed_handles(
+        &self,
+        handles: &[crate::types::ResourceHandle],
+    ) -> anyhow::Result<()> {
         let pipelines_read = self.record.pipelines.read_unpoisoned();
         if let Some(pipeline) = self.pipeline.and_then(|h| pipelines_read.entries.get(&h)) {
             crate::backend::validate_typed_push_constants(

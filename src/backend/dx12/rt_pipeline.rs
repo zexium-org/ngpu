@@ -16,14 +16,12 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE,
     D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_SHADER_BYTECODE,
     D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES, D3D12_STATE_OBJECT_DESC,
-    D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, D3D12_STATE_SUBOBJECT,
+    D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, D3D12_STATE_SUBOBJECT, D3D12_STATE_SUBOBJECT_TYPE,
     D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE,
     D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG,
-    D3D12_STATE_SUBOBJECT_TYPE, D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG,
-    D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+    D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
     ID3D12Device10, ID3D12GraphicsCommandList4, ID3D12Resource, ID3D12RootSignature,
-    ID3D12StateObject,
-    ID3D12StateObjectProperties,
+    ID3D12StateObject, ID3D12StateObjectProperties,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
 use windows::core::{Interface, PCWSTR};
@@ -96,7 +94,6 @@ pub(super) fn create(
         region,
     )?;
 
-    // SAFETY: `sbt` is a live buffer resource.
     let base = unsafe { sbt.GetGPUVirtualAddress() };
     let shader_debug_name =
         debug_name.map_or_else(|| format!("rt_pipeline#{raygen}"), str::to_owned);
@@ -134,7 +131,12 @@ fn supports_ray_tracing_pipelines(state: &Dx12State, device_handle: DeviceHandle
         .devices
         .logical
         .get(&device_handle)
-        .and_then(|ld| state.adapters.iter().find(|a| a.adapter_id == ld.adapter_id))
+        .and_then(|ld| {
+            state
+                .adapters
+                .iter()
+                .find(|a| a.adapter_id == ld.adapter_id)
+        })
         .is_some_and(|a| {
             a.gpu
                 .caps
@@ -180,10 +182,7 @@ const fn dxil_library(dxil: &[u8], export: &D3D12_EXPORT_DESC) -> D3D12_DXIL_LIB
     }
 }
 
-const fn subobject<T>(
-    ty: D3D12_STATE_SUBOBJECT_TYPE,
-    desc: &T,
-) -> D3D12_STATE_SUBOBJECT {
+const fn subobject<T>(ty: D3D12_STATE_SUBOBJECT_TYPE, desc: &T) -> D3D12_STATE_SUBOBJECT {
     D3D12_STATE_SUBOBJECT {
         Type: ty,
         pDesc: std::ptr::from_ref(desc).cast(),
@@ -219,8 +218,6 @@ fn create_state_object(
         MaxTraceRecursionDepth: 1,
     };
     let global_rs = D3D12_GLOBAL_ROOT_SIGNATURE {
-        // SAFETY: bitwise non-owning copy of the COM pointer into a `ManuallyDrop` field; no
-        // `Release` runs for the copy, and `root_signature` outlives `CreateStateObject` below.
         pGlobalRootSignature: unsafe { std::mem::transmute_copy(root_signature) },
     };
 
@@ -245,8 +242,6 @@ fn create_state_object(
         pSubobjects: subobjects.as_ptr(),
     };
 
-    // SAFETY: every pointer in `desc` targets a local (`names`, DXIL slices, `*_desc`,
-    // `subobjects`) that lives until this call returns; D3D12 copies the data it keeps.
     unsafe { device.CreateStateObject(&raw const desc) }.context("CreateStateObject (DXR pipeline)")
 }
 
@@ -256,11 +251,8 @@ fn copy_shader_identifier(
     name: &[u16],
     id_size: usize,
 ) -> Result<Vec<u8>> {
-    // SAFETY: `name` is NUL-terminated and `props` is live.
     let ptr = unsafe { props.GetShaderIdentifier(PCWSTR(name.as_ptr())) };
     anyhow::ensure!(!ptr.is_null(), "GetShaderIdentifier returned null");
-    // SAFETY: non-null identifier pointers address `D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES` bytes
-    // owned by `props`; the bytes are copied before `props` is released.
     Ok(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), id_size) }.to_vec())
 }
 
@@ -277,14 +269,10 @@ fn build_shader_table(
 
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
     let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
-    // SAFETY: subresource 0 of a buffer; `no_read` and `mapped` outlive the call.
     unsafe { sbt.Map(0, Some(&raw const no_read), Some(&raw mut mapped)) }
         .context("map DXR SBT")?;
-    // SAFETY: `Map` succeeded; the mapping spans `sbt_size` bytes (the buffer width, `region > 0`)
-    // and is exclusively accessed here until `Unmap`.
     let bytes = unsafe { std::slice::from_raw_parts_mut(mapped.cast::<u8>(), sbt_bytes) };
     let filled = fill_shader_records(bytes, ids, region_bytes);
-    // SAFETY: balances the successful `Map`; `bytes` is not used afterwards.
     unsafe { sbt.Unmap(0, None) };
     filled?;
     Ok(sbt)

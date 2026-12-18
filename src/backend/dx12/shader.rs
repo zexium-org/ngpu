@@ -332,7 +332,9 @@ fn cache_bytecode(
         | Stage::Callable
         | Stage::Mesh
         | Stage::Amplification => {
-            shader.extra_bytecode.insert(shader_stage, bytecode.to_vec());
+            shader
+                .extra_bytecode
+                .insert(shader_stage, bytecode.to_vec());
         }
         _ => {}
     }

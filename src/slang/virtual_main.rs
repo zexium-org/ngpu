@@ -4579,11 +4579,11 @@ void cs_main(
     #[test]
     fn slot_kinds_scattered_vs_bufro() {
         use crate::types::BindlessSlotKind;
-        let source = r#"
+        let source = r"
 [ngpu_compute]
 [numthreads(8, 8, 1)]
 void cs_main(Scattered<uint> rw, BufRO<uint> ro, ThreadId id) {}
-"#;
+";
         let kinds = extract_push_constant_slot_kinds(source);
         assert_eq!(kinds.len(), 2);
         assert_eq!(kinds[0], Some(BindlessSlotKind::StorageUav));
