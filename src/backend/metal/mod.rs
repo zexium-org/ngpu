@@ -21,6 +21,7 @@ mod dispatch_timing;
 mod frame_table;
 pub(super) mod metal_capture;
 mod mtl;
+use mtl::{MTLArgumentEncoder as _, MTLCommandBuffer as _, MTLDevice as _, MTLHeap as _, MTLSharedEvent as _};
 mod objc_catch;
 mod objc_id;
 mod pending_submit;
@@ -106,7 +107,7 @@ pub(in crate::backend::metal) fn drain_context_deletion_queue_to_signaled(
     sc_arc: &types::SharedMetalSubmissionContext,
 ) -> u64 {
     let sc = &mut *sc_arc.lock_unpoisoned();
-    let signaled = sc.timeline_event.as_ref().signaled_value();
+    let signaled = sc.timeline_event.as_ref().signaledValue();
     drain_context_deletion_queue_up_to(sc, signaled);
     signaled
 }
@@ -1119,7 +1120,7 @@ impl MetalCommandBufferBlockingWait {
             return true;
         }
         let mut polls = 0u32;
-        while self.event.signaled_value() < self.value {
+        while self.event.signaledValue() < self.value {
             polls = polls.wrapping_add(1);
             if polls.is_multiple_of(256)
                 && (start.elapsed() >= poll_until
@@ -1150,7 +1151,7 @@ impl crate::backend::TimelineBlockingWait for MetalCommandBufferBlockingWait {
         let start = std::time::Instant::now();
         let predicted = std::time::Duration::from_nanos(self.estimate_ns.load(Ordering::Relaxed));
         if !self.poll_predicted(start, predicted) {
-            self.cb.wait_until_completed();
+            self.cb.waitUntilCompleted();
         }
         let took = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.estimate_ns.store(took, Ordering::Relaxed);
@@ -1273,7 +1274,7 @@ mod tests {
     fn assert_host_buffer_placement(host_state: &types::BufferState, shared_heaps: bool) {
         if shared_heaps {
             assert_eq!(
-                host_state.buffer.storage_mode(),
+                host_state.buffer.storageMode(),
                 mtl::MTLStorageMode::Shared
             );
             assert!(
@@ -1284,7 +1285,7 @@ mod tests {
             assert!(host_state.placement.host_mapped());
         } else {
             assert_eq!(
-                host_state.buffer.storage_mode(),
+                host_state.buffer.storageMode(),
                 mtl::MTLStorageMode::Private
             );
             assert!(!host_state.is_device_allocated);
@@ -1304,9 +1305,9 @@ mod tests {
         let (unified, apple, mac2, plan, buffer_heap, texture_heap) = {
             let ld = backend.state.devices.get(&handle).expect("logical device");
             (
-                ld.device.has_unified_memory(),
-                ld.device.supports_family(mtl::MTLGPUFamily::Apple1),
-                ld.device.supports_family(mtl::MTLGPUFamily::Mac2),
+                ld.device.hasUnifiedMemory(),
+                ld.device.supportsFamily(mtl::MTLGPUFamily::Apple1),
+                ld.device.supportsFamily(mtl::MTLGPUFamily::Mac2),
                 ld.memory,
                 ld.heap_allocator.lock_unpoisoned().heap_storage_mode(),
                 ld.texture_heap.lock_unpoisoned().heap_storage_mode(),
@@ -1371,14 +1372,14 @@ mod tests {
 
         let gpu_state = backend.state.buffers.get(&gpu).unwrap();
         assert_eq!(
-            gpu_state.buffer.storage_mode(),
+            gpu_state.buffer.storageMode(),
             mtl::MTLStorageMode::Private
         );
         assert_eq!(gpu_state.is_device_allocated, shared_heaps);
         assert!(!gpu_state.placement.host_mapped());
 
         let tex_state = backend.state.textures.get(&tex).unwrap();
-        assert_eq!(tex_state.texture.storage_mode(), heap_mode);
+        assert_eq!(tex_state.texture.storageMode(), heap_mode);
         assert!(tex_state.is_heap_allocated);
         assert_eq!(
             plan.texture,
@@ -1421,7 +1422,7 @@ mod tests {
     /// The fix:
     ///   1. A `sampler_encoder` (`MTLDataType::Sampler`) is created at device
     ///      construction and stored in `LogicalDevice`.
-    ///   2. `sampler.rs` derives the stride from `sampler_encoder.encoded_length()`
+    ///   2. `sampler.rs` derives the stride from `mtl::u64_from_ns(sampler_encoder.encodedLength())`
     ///      and uses `set_argument_buffer` + `set_sampler_state` to write — the
     ///      same pattern as buffer and texture encoding.
     ///   3. Runtime creation asserts `encoded_length() == 8` and panics loudly if
@@ -1440,41 +1441,41 @@ mod tests {
             create_argument_encoders(&device).expect("argument encoder strides");
 
         assert_eq!(
-            smp_enc.encoded_length(),
+            mtl::u64_from_ns(smp_enc.encodedLength()),
             8,
             "sampler encoder stride is {}, expected 8",
-            smp_enc.encoded_length()
+            mtl::u64_from_ns(smp_enc.encodedLength())
         );
         assert_eq!(
-            buf_enc.encoded_length(),
-            smp_enc.encoded_length(),
+            mtl::u64_from_ns(buf_enc.encodedLength()),
+            mtl::u64_from_ns(smp_enc.encodedLength()),
             "buffer and sampler encoder strides differ"
         );
         assert_eq!(
-            tex_enc.encoded_length(),
-            smp_enc.encoded_length(),
+            mtl::u64_from_ns(tex_enc.encodedLength()),
+            mtl::u64_from_ns(smp_enc.encodedLength()),
             "texture and sampler encoder strides differ"
         );
         assert_eq!(
-            si_enc.encoded_length(),
-            smp_enc.encoded_length(),
+            mtl::u64_from_ns(si_enc.encodedLength()),
+            mtl::u64_from_ns(smp_enc.encodedLength()),
             "storage-image and sampler encoder strides differ"
         );
-        if device.supports_raytracing() {
+        if device.supportsRaytracing() {
             let accel_enc = accel_enc.expect("ray-tracing device must have accel encoder");
             assert_eq!(
-                accel_enc.encoded_length(),
-                smp_enc.encoded_length(),
+                mtl::u64_from_ns(accel_enc.encodedLength()),
+                mtl::u64_from_ns(smp_enc.encodedLength()),
                 "accel and sampler encoder strides differ"
             );
         }
 
         assert_eq!(
-            ARGUMENT_BUFFER_SIZE % smp_enc.encoded_length(),
+            ARGUMENT_BUFFER_SIZE % mtl::u64_from_ns(smp_enc.encodedLength()),
             0,
             "ARGUMENT_BUFFER_SIZE={ARGUMENT_BUFFER_SIZE} is not a multiple of \
              sampler stride={}",
-            smp_enc.encoded_length()
+            mtl::u64_from_ns(smp_enc.encodedLength())
         );
     }
 

@@ -2,6 +2,7 @@
 
 use super::super::{DeviceHandle, SamplerHandle};
 use super::mtl;
+use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry};
 use super::utils::{address_mode_to_mtl, compare_to_mtl, filter_to_mtl, mipmap_mode_to_mtl};
 use crate::checked::sat_u64_from_f64;
@@ -23,22 +24,22 @@ pub(super) fn create(
     state.next_sampler_handle += 1;
 
     let descriptor = mtl::MTLSamplerDescriptor::new();
-    descriptor.set_min_filter(filter_to_mtl(desc.min_filter));
-    descriptor.set_mag_filter(filter_to_mtl(desc.mag_filter));
-    descriptor.set_mip_filter(mipmap_mode_to_mtl(desc.mipmap_filter));
-    descriptor.set_address_mode_s(address_mode_to_mtl(desc.address_mode_u));
-    descriptor.set_address_mode_t(address_mode_to_mtl(desc.address_mode_v));
-    descriptor.set_address_mode_r(address_mode_to_mtl(desc.address_mode_w));
-    descriptor.set_max_anisotropy(sat_u64_from_f64(f64::from(desc.max_anisotropy)));
-    descriptor.set_lod_min_clamp(desc.lod_min_clamp);
-    descriptor.set_lod_max_clamp(desc.lod_max_clamp);
-    descriptor.set_support_argument_buffers(true);
+    descriptor.setMinFilter(filter_to_mtl(desc.min_filter));
+    descriptor.setMagFilter(filter_to_mtl(desc.mag_filter));
+    descriptor.setMipFilter(mipmap_mode_to_mtl(desc.mipmap_filter));
+    descriptor.setSAddressMode(address_mode_to_mtl(desc.address_mode_u));
+    descriptor.setTAddressMode(address_mode_to_mtl(desc.address_mode_v));
+    descriptor.setRAddressMode(address_mode_to_mtl(desc.address_mode_w));
+    descriptor.setMaxAnisotropy(mtl::ns_uint(sat_u64_from_f64(f64::from(desc.max_anisotropy))));
+    descriptor.setLodMinClamp(desc.lod_min_clamp);
+    descriptor.setLodMaxClamp(desc.lod_max_clamp);
+    descriptor.setSupportArgumentBuffers(true);
 
     if let Some(compare) = desc.compare {
-        descriptor.set_compare_function(compare_to_mtl(compare));
+        descriptor.setCompareFunction(compare_to_mtl(compare));
     }
 
-    let sampler = logical_device.device.new_sampler(&descriptor);
+    let sampler = logical_device.device.newSamplerStateWithDescriptor(&descriptor).ok_or_else(|| anyhow::anyhow!("newSamplerStateWithDescriptor returned nil"))?;
 
     let index = logical_device
         .descriptors
@@ -53,15 +54,21 @@ pub(super) fn create(
         encoding_index
     );
 
-    let encoded_length = logical_device.sampler_encoder.encoded_length();
+    let encoded_length = mtl::u64_from_ns(logical_device.sampler_encoder.lock_unpoisoned().encodedLength());
     let offset = u64::from(encoding_index) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        logical_device
+        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+        // offsets lie within the resource sizes checked by the caller; referenced resources
+        // are retained by the resource tables until the timeline value completes.
+        unsafe { logical_device
             .sampler_encoder
-            .set_argument_buffer(&logical_device.argument_buffer, offset);
-        logical_device
+            .lock_unpoisoned().setArgumentBuffer_offset(Some(logical_device.argument_buffer.as_ref()), mtl::ns_uint(offset)) };
+        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+        // offsets lie within the resource sizes checked by the caller; referenced resources
+        // are retained by the resource tables until the timeline value completes.
+        unsafe { logical_device
             .sampler_encoder
-            .set_sampler_state(0, &sampler);
+            .lock_unpoisoned().setSamplerState_atIndex(Some(sampler.as_ref()), 0) };
         tracing::trace!(
             "Encoded sampler {} at arg buffer offset {} (stride={})",
             handle,

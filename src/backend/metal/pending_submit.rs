@@ -6,6 +6,7 @@
 
 use super::super::SurfaceHandle;
 use super::mtl;
+use mtl::{MTLBuffer as _, MTLCommandBuffer as _, MTLResource as _};
 use super::objc_id::id;
 use super::types::{SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWaiter};
 use crate::backend::submission_worker::{PendingSubmit, allocate_timeline_value};
@@ -70,7 +71,7 @@ fn apply_host_sidecar_before_gpu(sidecar: &MetalHostSidecar) -> Result<()> {
                 w.offset
             )
         })?;
-        if w.buffer.storage_mode() == mtl::MTLStorageMode::Private {
+        if w.buffer.storageMode() == mtl::MTLStorageMode::Private {
             anyhow::bail!("deferred host write: buffer is Private and has no CPU mapping");
         }
         let ptr = w.buffer.contents();
@@ -175,7 +176,8 @@ impl PendingSubmit for MetalCommitPendingSubmit {
                 }
                 waiter.signal(signal_value);
             });
-            command_buffer_ref.add_completed_handler(&handler);
+            // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+            unsafe { command_buffer_ref.addCompletedHandler(&handler); }
             command_buffer_ref.encode_signal_event(self.timeline_event.as_ref(), signal_value);
             tracing::debug!(
                 "[mtl.cb_commit] kind={} signal_value={signal_value} queue=command_queue",
@@ -283,8 +285,9 @@ impl PendingSubmit for MetalPresentPendingSubmit {
                     }
                 }
             });
-            command_buffer.add_completed_handler(&handler);
-            command_buffer.present_drawable(drawable_ref);
+            // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+            unsafe { command_buffer.addCompletedHandler(&handler); }
+            command_buffer.presentDrawable(drawable_ref);
             if super::api_log::enabled() {
                 super::api_log::log_present_drawable(signal_value);
             }

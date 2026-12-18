@@ -19,6 +19,7 @@ use super::super::{
     RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
 use super::mtl;
+use mtl::{MTLComputeCommandEncoder as _, MTLDevice as _, MTLHeap as _, MTLRenderCommandEncoder as _};
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
@@ -115,7 +116,7 @@ impl HeapAllocator {
     /// (see rationale there — we'd rather fail this one allocation than let
     /// a corrupt size request wedge the whole process).
     pub fn allocate(&mut self, size: u64, options: MTLResourceOptions) -> Option<mtl::Buffer> {
-        if resource_storage_mode(options) != self.primary.storage_mode() {
+        if resource_storage_mode(options) != self.primary.storageMode() {
             return None;
         }
         if size > MAX_HEAP_SIZE {
@@ -127,7 +128,7 @@ impl HeapAllocator {
             );
             return None;
         }
-        if let Some(buf) = self.primary.new_buffer(size, options) {
+        if let Some(buf) = self.primary.newBufferWithLength_options(mtl::ns_uint(size), options).map(mtl::Buffer::from) {
             self.buffer_count += 1;
             self.update_high_water_mark();
             return Some(buf);
@@ -137,7 +138,7 @@ impl HeapAllocator {
             tracing::info!(
                 target: "ngpu::diag::alloc",
                 size_mb = size / (1024 * 1024),
-                primary_used_mb = self.primary.used_size() / (1024 * 1024),
+                primary_used_mb = mtl::u64_from_ns(self.primary.usedSize()) / (1024 * 1024),
                 primary_total_mb = self.primary_size / (1024 * 1024),
                 overflow_count = self.overflow.len(),
                 "heap.primary_full"
@@ -145,7 +146,7 @@ impl HeapAllocator {
         }
 
         for (idx, heap) in self.overflow.iter().rev().enumerate() {
-            if let Some(buf) = heap.new_buffer(size, options) {
+            if let Some(buf) = heap.newBufferWithLength_options(mtl::ns_uint(size), options).map(mtl::Buffer::from) {
                 if tracing::enabled!(target: "ngpu::diag::alloc", tracing::Level::INFO) {
                     tracing::info!(
                         target: "ngpu::diag::alloc",
@@ -173,11 +174,11 @@ impl HeapAllocator {
             overflow_size / 1024 / 1024,
             self.overflow.len() + 1,
             size / (1024 * 1024),
-            self.primary.used_size() / (1024 * 1024),
+            mtl::u64_from_ns(self.primary.usedSize()) / (1024 * 1024),
             self.primary_size / (1024 * 1024),
             self.high_water_mark / (1024 * 1024),
         );
-        let buf = new_heap.new_buffer(size, options);
+        let buf = new_heap.newBufferWithLength_options(mtl::ns_uint(size), options).map(mtl::Buffer::from);
         self.overflow.push(new_heap);
 
         if buf.is_some() {
@@ -216,9 +217,9 @@ impl HeapAllocator {
         if !self.has_buffers() {
             return;
         }
-        encoder.use_heap(&self.primary);
+        encoder.useHeap(&self.primary);
         for heap in &self.overflow {
-            encoder.use_heap(heap);
+            encoder.useHeap(heap);
         }
     }
 
@@ -231,9 +232,9 @@ impl HeapAllocator {
         if !self.has_buffers() {
             return;
         }
-        encoder.use_heap_at(&self.primary, stages);
+        encoder.useHeap_stages(&self.primary, stages);
         for heap in &self.overflow {
-            encoder.use_heap_at(heap, stages);
+            encoder.useHeap_stages(heap, stages);
         }
     }
 
@@ -244,7 +245,7 @@ impl HeapAllocator {
     /// heaps are dropped since all buffers have been freed by this point.
     pub fn reset_for_frame(&mut self) {
         if !self.overflow.is_empty() {
-            let recommended_max = self.device.recommended_max_working_set_size();
+            let recommended_max = self.device.recommendedMaxWorkingSetSize();
             let new_size = (self.high_water_mark * 3 / 2)
                 .next_power_of_two()
                 .max(MIN_HEAP_SIZE)
@@ -284,7 +285,7 @@ impl HeapAllocator {
     /// after frame cleanup has dropped retired buffers.
     pub fn compact_overflow(&mut self) {
         let before = self.overflow.len();
-        self.overflow.retain(|heap| heap.used_size() > 0);
+        self.overflow.retain(|heap| mtl::u64_from_ns(heap.usedSize()) > 0);
         let dropped = before - self.overflow.len();
         if dropped > 0 {
             if tracing::enabled!(target: "ngpu::diag::alloc", tracing::Level::INFO) {
@@ -311,7 +312,7 @@ impl HeapAllocator {
     /// *before* allocating the next large buffer.
     pub fn ensure_primary_capacity(&mut self, min_capacity: u64) {
         let min_capacity = min_capacity.min(MAX_HEAP_SIZE);
-        let recommended_max = self.device.recommended_max_working_set_size();
+        let recommended_max = self.device.recommendedMaxWorkingSetSize();
         let target = min_capacity
             .next_power_of_two()
             .max(MIN_HEAP_SIZE)
@@ -336,9 +337,9 @@ impl HeapAllocator {
     }
 
     fn update_high_water_mark(&mut self) {
-        let mut total = self.primary.used_size();
+        let mut total = mtl::u64_from_ns(self.primary.usedSize());
         for heap in &self.overflow {
-            total += heap.used_size();
+            total += mtl::u64_from_ns(heap.usedSize());
         }
         self.high_water_mark = self.high_water_mark.max(total);
     }
@@ -346,11 +347,11 @@ impl HeapAllocator {
     /// Storage mode of the live primary heap (`Shared` or `Private`).
     #[cfg(test)]
     pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
-        self.primary.storage_mode()
+        self.primary.storageMode()
     }
 
     fn create_heap(&self, size: u64) -> Heap {
-        new_tracked_heap(&self.device, size, self.primary.storage_mode())
+        new_tracked_heap(&self.device, size, self.primary.storageMode())
     }
 }
 
@@ -386,16 +387,16 @@ impl TextureHeapAllocator {
     /// Tries primary, then all overflow heaps (newest first), then creates a
     /// new overflow. Overflow heap creation is capped to prevent runaway growth.
     pub fn allocate(&mut self, descriptor: &mtl::TextureDescriptorRef) -> Option<mtl::Texture> {
-        if descriptor.storage_mode() != self.primary.storage_mode() {
+        if descriptor.storageMode() != self.primary.storageMode() {
             return None;
         }
-        if let Some(tex) = self.primary.new_texture(descriptor) {
+        if let Some(tex) = self.primary.newTextureWithDescriptor(descriptor).map(mtl::Texture::from) {
             self.texture_count += 1;
             return Some(tex);
         }
 
         for heap in self.overflow.iter().rev() {
-            if let Some(tex) = heap.new_texture(descriptor) {
+            if let Some(tex) = heap.newTextureWithDescriptor(descriptor).map(mtl::Texture::from) {
                 self.texture_count += 1;
                 return Some(tex);
             }
@@ -405,7 +406,7 @@ impl TextureHeapAllocator {
             return None;
         }
 
-        let alloc_size = self.device.heap_texture_size_and_align(descriptor).size;
+        let alloc_size = self.device.heapTextureSizeAndAlignWithDescriptor(descriptor).size;
         let overflow_size = (alloc_size * 2).max(MIN_OVERFLOW_HEAP_SIZE);
         let new_heap = self.create_heap(overflow_size);
         tracing::info!(
@@ -414,7 +415,7 @@ impl TextureHeapAllocator {
             overflow_size / 1024 / 1024,
             self.overflow.len() + 1
         );
-        let tex = new_heap.new_texture(descriptor);
+        let tex = new_heap.newTextureWithDescriptor(descriptor).map(mtl::Texture::from);
         self.overflow.push(new_heap);
 
         if tex.is_some() {
@@ -427,7 +428,7 @@ impl TextureHeapAllocator {
     /// Called during frame cleanup when the GPU has retired old work.
     pub fn compact_overflow(&mut self) {
         let before = self.overflow.len();
-        self.overflow.retain(|heap| heap.used_size() > 0);
+        self.overflow.retain(|heap| mtl::u64_from_ns(heap.usedSize()) > 0);
         let dropped = before - self.overflow.len();
         if dropped > 0 {
             tracing::debug!(
@@ -457,9 +458,9 @@ impl TextureHeapAllocator {
         if !self.has_textures() {
             return;
         }
-        encoder.use_heap(&self.primary);
+        encoder.useHeap(&self.primary);
         for heap in &self.overflow {
-            encoder.use_heap(heap);
+            encoder.useHeap(heap);
         }
     }
 
@@ -472,20 +473,20 @@ impl TextureHeapAllocator {
         if !self.has_textures() {
             return;
         }
-        encoder.use_heap_at(&self.primary, stages);
+        encoder.useHeap_stages(&self.primary, stages);
         for heap in &self.overflow {
-            encoder.use_heap_at(heap, stages);
+            encoder.useHeap_stages(heap, stages);
         }
     }
 
     /// Storage mode of the live primary texture heap.
     #[cfg(test)]
     pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
-        self.primary.storage_mode()
+        self.primary.storageMode()
     }
 
     fn create_heap(&self, size: u64) -> Heap {
-        new_tracked_heap(&self.device, size, self.primary.storage_mode())
+        new_tracked_heap(&self.device, size, self.primary.storageMode())
     }
 }
 
@@ -511,12 +512,12 @@ pub(super) fn new_tracked_heap(
     storage: mtl::MTLStorageMode,
 ) -> Heap {
     let desc = mtl::MTLHeapDescriptor::new();
-    desc.set_size(size);
-    desc.set_storage_mode(storage);
-    desc.set_cpu_cache_mode(mtl::MTLCPUCacheMode::DefaultCache);
-    desc.set_heap_type(mtl::MTLHeapType::Automatic);
-    desc.set_hazard_tracking_mode(mtl::MTLHazardTrackingMode::Tracked);
-    device.new_heap(&desc)
+    desc.setSize(mtl::ns_uint(size));
+    desc.setStorageMode(storage);
+    desc.setCpuCacheMode(mtl::MTLCPUCacheMode::DefaultCache);
+    desc.setType(mtl::MTLHeapType::Automatic);
+    desc.setHazardTrackingMode(mtl::MTLHazardTrackingMode::Tracked);
+    device.newHeapWithDescriptor(&desc).map(mtl::Heap::from)
 }
 
 /// GPU resource retained until [`TimelineValue`] completion on a context [`SharedEvent`].

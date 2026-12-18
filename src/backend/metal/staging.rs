@@ -2,7 +2,7 @@
 //!
 //! `StagingBelt` wraps `StagingBeltCore<MetalBeltChunk>` using `StorageModeShared`
 //! `MTLBuffer` chunks that are permanently mapped and bump-allocated.  Timeline-gated
-//! reclaim (via `MTLSharedEvent.signaled_value()`) avoids per-frame allocations.
+//! reclaim (via `MTLSharedEvent.signaledValue()`) avoids per-frame allocations.
 //!
 //! `TextureStagingPool` provides a free-list of permanently-mapped staging buffers for
 //! texture uploads, eliminating a fresh `MTLBuffer` allocation per `WriteTexture` call.
@@ -12,6 +12,7 @@
 
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::mtl;
+use mtl::{MTLDevice as _, MTLSharedEvent as _};
 use crate::checked::CheckedAt;
 use anyhow::Result;
 
@@ -44,7 +45,7 @@ impl BeltChunkTrait for MetalBeltChunk {
 }
 
 fn allocate_chunk(device: &mtl::DeviceRef, size: u64) -> Result<MetalBeltChunk> {
-    let buffer = device.new_buffer(size, mtl::MTLResourceOptions::StorageModeShared);
+    let buffer = device.newBufferWithLength_options(mtl::ns_uint(size), mtl::MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let mapped = buffer.contents().cast::<u8>();
     anyhow::ensure!(
         !mapped.is_null(),
@@ -76,7 +77,7 @@ impl StagingBelt {
 
     /// Return completed chunks to the free list.
     ///
-    /// `completed` is the current value from `MTLSharedEvent.signaled_value()`.
+    /// `completed` is the current value from `MTLSharedEvent.signaledValue()`.
     /// Chunks whose token ≤ `completed` are safe to recycle (the GPU blit has finished).
     pub fn reclaim(&mut self, completed: u64) {
         while let Some(i) = self
@@ -142,7 +143,7 @@ fn allocate_texture_staging_entry(
     device: &mtl::DeviceRef,
     size: u64,
 ) -> Result<TextureStagingEntry> {
-    let buffer = device.new_buffer(size, mtl::MTLResourceOptions::StorageModeShared);
+    let buffer = device.newBufferWithLength_options(mtl::ns_uint(size), mtl::MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let mapped = buffer.contents().cast::<u8>();
     anyhow::ensure!(
         !mapped.is_null(),

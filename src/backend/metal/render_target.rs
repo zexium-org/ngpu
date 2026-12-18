@@ -3,6 +3,7 @@
 use super::super::TextureHandle;
 use super::super::{DeviceHandle, RenderTargetHandle};
 use super::mtl;
+use mtl::{MTLCommandBuffer as _, MTLCommandEncoder as _, MTLCommandQueue as _, MTLDevice as _, MTLRenderCommandEncoder as _};
 use super::render_commands::{create_render_pass, record};
 use super::types::{MetalState, RenderTargetState};
 use super::utils::format_to_mtl;
@@ -82,10 +83,11 @@ pub(super) fn create_with_depth(
         .context("Invalid device handle")?;
 
     let samples = u64::from(spec.samples.get());
-    let multisampled = |desc: &TextureDescriptor| {
+    let multisampled = |desc: &mtl::MTLTextureDescriptor| {
         if samples > 1 {
-            desc.set_texture_type(mtl::MTLTextureType::Type2DMultisample);
-            desc.set_sample_count(samples);
+            desc.setTextureType(mtl::MTLTextureType::Type2DMultisample);
+            // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+            unsafe { desc.setSampleCount(mtl::ns_uint(samples)); }
         }
     };
     let msaa_formats: &[crate::types::TextureFormat] =
@@ -94,25 +96,33 @@ pub(super) fn create_with_depth(
         .iter()
         .map(|&format| {
             let desc = mtl::MTLTextureDescriptor::new();
-            desc.set_width(u64::from(width));
-            desc.set_height(u64::from(height));
-            desc.set_pixel_format(format_to_mtl(format));
-            desc.set_usage(MTLTextureUsage::RenderTarget);
-            desc.set_storage_mode(MTLStorageMode::Private);
+            // SAFETY: the receiver is a descriptor created in this function and not yet shared with
+            // Metal; the argument is a plain value or a live object reference.
+            unsafe {
+                desc.setWidth(mtl::ns_uint(width));
+                desc.setHeight(mtl::ns_uint(height));
+            }
+            desc.setPixelFormat(format_to_mtl(format));
+            desc.setUsage(MTLTextureUsage::RenderTarget);
+            desc.setStorageMode(MTLStorageMode::Private);
             multisampled(&desc);
-            logical_device.device.new_texture(&desc)
+            logical_device.device.newTextureWithDescriptor(&desc).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?
         })
         .collect();
 
     let depth_texture = depth_format.map(|df| {
         let depth_desc = mtl::MTLTextureDescriptor::new();
-        depth_desc.set_width(u64::from(width));
-        depth_desc.set_height(u64::from(height));
-        depth_desc.set_pixel_format(super::utils::depth_format_to_mtl(df));
-        depth_desc.set_usage(MTLTextureUsage::RenderTarget);
-        depth_desc.set_storage_mode(MTLStorageMode::Private);
+        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
+        // the argument is a plain value or a live object reference.
+        unsafe {
+            depth_desc.setWidth(mtl::ns_uint(width));
+            depth_desc.setHeight(mtl::ns_uint(height));
+        }
+        depth_desc.setPixelFormat(super::utils::depth_format_to_mtl(df));
+        depth_desc.setUsage(MTLTextureUsage::RenderTarget);
+        depth_desc.setStorageMode(MTLStorageMode::Private);
         multisampled(&depth_desc);
-        logical_device.device.new_texture(&depth_desc)
+        logical_device.device.newTextureWithDescriptor(&depth_desc).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?
     });
 
     let handle = state.next_render_target_handle;
@@ -204,9 +214,9 @@ pub(super) fn render_to(
         clear_depth,
     )?;
 
-    let command_buffer = logical_device.command_queue.new_command_buffer();
+    let command_buffer = logical_device.command_queue.commandBuffer().map(mtl::CommandBuffer::from).ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?;
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
-    let encoder = command_buffer.new_render_command_encoder(render_pass);
+    let encoder = command_buffer.renderCommandEncoderWithDescriptor(render_pass).ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?;
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
     super::render_commands::declare_pass_resources(
@@ -218,7 +228,7 @@ pub(super) fn render_to(
         is_mesh,
     )?;
 
-    encoder.set_viewport(mtl::MTLViewport {
+    encoder.setViewport(mtl::MTLViewport {
         originX: 0.0,
         originY: 0.0,
         width: f64::from(render_target.width),
@@ -226,7 +236,7 @@ pub(super) fn render_to(
         znear: 0.0,
         zfar: 1.0,
     });
-    encoder.set_scissor_rect(mtl::MTLScissorRect {
+    encoder.setScissorRect(mtl::MTLScissorRect {
         x: 0,
         y: 0,
         width: render_target.width as usize,
@@ -242,12 +252,12 @@ pub(super) fn render_to(
     )?;
 
     if is_mesh {
-        super::objc_catch::catch_objc("end_encoding(mesh)", || encoder.end_encoding())?;
+        super::objc_catch::catch_objc("end_encoding(mesh)", || encoder.endEncoding())?;
     } else {
-        encoder.end_encoding();
+        encoder.endEncoding();
     }
     command_buffer.commit();
-    command_buffer.wait_until_completed();
+    command_buffer.waitUntilCompleted();
 
     if let Some(row) = prologue_row
         && let Some(ld) = state.devices.get(&device_handle)

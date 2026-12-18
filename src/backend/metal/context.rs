@@ -1,6 +1,7 @@
 //! Per-context submission stream lifecycle (Metal).
 
 use super::mtl;
+use mtl::{MTLCommandBuffer as _, MTLDevice as _, MTLSharedEvent as _};
 use super::staging::{DEFAULT_STAGING_CHUNK_SIZE, StagingBelt, TextureStagingPool};
 use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter};
 use super::{ContextHandle, DeviceHandle};
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex};
 /// `MTLSharedEvent::signaled_value` can lag completion handlers and individual
 /// command-buffer completion; task-graph re-record safety uses this value.
 pub(super) fn context_gpu_progress(sc: &MetalSubmissionContext) -> u64 {
-    let mut progress = sc.timeline_event.as_ref().signaled_value();
+    let mut progress = sc.timeline_event.as_ref().signaledValue();
     progress = progress.max(sc.timeline_waiter.completed_value());
     for (tv, cb) in &sc.in_flight_command_buffers {
         if cb.status() == MTLCommandBufferStatus::Completed {
@@ -83,7 +84,7 @@ pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<Con
         .get(&device)
         .context("Invalid device handle")?;
 
-    let timeline_event = ld.device.new_shared_event();
+    let timeline_event = ld.device.newSharedEvent().ok_or_else(|| anyhow::anyhow!("newSharedEvent returned nil"))?;
     let signal_queue = Arc::new(crate::signal::SignalQueue::new());
     let timeline_waiter = TimelineWaiter::new_with_signals(std::sync::Arc::clone(&signal_queue));
     let residency = super::residency::ContextResidencySlot::connect(&ld.residency);
@@ -127,7 +128,7 @@ pub(super) struct MetalContextDestroyWork {
 impl ContextDestroyHandle for MetalContextDestroyWork {
     fn wait(&self) -> Result<()> {
         for (_, cb) in &self.sc.in_flight_command_buffers {
-            cb.wait_until_completed();
+            cb.waitUntilCompleted();
         }
         Ok(())
     }
@@ -163,7 +164,7 @@ fn finish_destroy(work: Box<MetalContextDestroyWork>) {
     let last_seq = sc.last_submitted_seq;
     super::drain_completed_cbs(&mut sc);
     sc.in_flight_command_buffers.clear();
-    let signaled_after = sc.timeline_event.as_ref().signaled_value();
+    let signaled_after = sc.timeline_event.as_ref().signaledValue();
     let retired_horizon = signaled_after.max(last_seq);
     ld.retired_floor
         .fetch_max(retired_horizon, Ordering::Relaxed);
@@ -199,7 +200,7 @@ pub(super) fn wait_until_device_seq_at_least(
         }
         let remaining = timeout.saturating_sub(start.elapsed());
         if let Some(cb) = oldest_in_flight_cb(state, device) {
-            cb.wait_until_completed();
+            cb.waitUntilCompleted();
             for sc_arc in state.contexts.values() {
                 let mut sc = sc_arc.lock_unpoisoned();
                 if sc.device == device {
@@ -210,7 +211,7 @@ pub(super) fn wait_until_device_seq_at_least(
         }
         let found_waiter = state.contexts.values().find_map(|sc_arc| {
             let sc = sc_arc.lock_unpoisoned();
-            if sc.device == device && sc.timeline_event.as_ref().signaled_value() < seq {
+            if sc.device == device && sc.timeline_event.as_ref().signaledValue() < seq {
                 Some(sc.timeline_waiter.clone())
             } else {
                 None

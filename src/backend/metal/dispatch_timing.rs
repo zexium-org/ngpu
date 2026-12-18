@@ -15,6 +15,7 @@
 //! step times differ from normal runs; per-dispatch durations are what this is for.
 
 use super::mtl;
+use mtl::{MTLCommandBuffer as _, MTLDevice as _};
 use crate::checked::f64_from_u64;
 use objc2::msg_send;
 use std::fmt::Write as _;
@@ -61,20 +62,22 @@ impl DispatchTimer {
         if !enabled() || dispatches == 0 {
             return None;
         }
-        if !device.supports_counter_sampling(mtl::MTLCounterSamplingPoint::AtStageBoundary) {
+        if !device.supportsCounterSampling(mtl::MTLCounterSamplingPoint::AtStageBoundary) {
             tracing::warn!("NGPU_METAL_DISPATCH_TIMING: device cannot sample at stage boundaries");
             return None;
         }
-        let sets = device.counter_sets();
+        let sets = device.counterSets()?;
         let timestamp = sets
             .iter()
             .find(|s| s.name().eq_ignore_ascii_case("timestamp"))?;
         let desc = mtl::MTLCounterSampleBufferDescriptor::new();
-        desc.set_counter_set(timestamp);
-        desc.set_storage_mode(mtl::MTLStorageMode::Shared);
-        desc.set_sample_count((2 * dispatches) as u64);
+        desc.setCounterSet(Some(timestamp.as_ref()));
+        desc.setStorageMode(mtl::MTLStorageMode::Shared);
+        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
+        // the argument is a plain value or a live object reference.
+        unsafe { desc.setSampleCount(mtl::ns_uint(2 * dispatches)); }
         let samples = device
-            .new_counter_sample_buffer_with_descriptor(&desc)
+            .newCounterSampleBufferWithDescriptor_error(&desc)
             .ok()?;
         Some(Self {
             samples,
@@ -90,10 +93,14 @@ impl DispatchTimer {
             return None;
         }
         let pass = mtl::MTLComputePassDescriptor::new();
-        let attachment = pass.sample_buffer_attachments().object_at(0)?;
-        attachment.set_sample_buffer(&self.samples);
-        attachment.set_start_of_encoder_sample_index((2 * n) as u64);
-        attachment.set_end_of_encoder_sample_index((2 * n + 1) as u64);
+        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+        let attachment = unsafe { pass.sampleBufferAttachments().objectAtIndexedSubscript(0) }?;
+        attachment.setSampleBuffer(Some(self.samples.as_ref()));
+        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+        unsafe {
+            attachment.setStartOfEncoderSampleIndex(mtl::ns_uint(2 * n));
+            attachment.setEndOfEncoderSampleIndex(mtl::ns_uint(2 * n + 1));
+        }
         self.labels.push(String::new());
         Some(pass)
     }
@@ -115,7 +122,8 @@ impl DispatchTimer {
         let handler = block2::RcBlock::new(move |cb: &mtl::CommandBufferRef| {
             timer.report(cb, cb_index);
         });
-        command_buffer.add_completed_handler(&handler);
+        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+        unsafe { command_buffer.addCompletedHandler(&handler); }
     }
 
     fn report(&self, cb: &mtl::CommandBufferRef, cb_index: u64) {
@@ -167,7 +175,7 @@ impl DispatchTimer {
 
 /// `resolveCounterRange:` as raw ticks. metal-rs 0.33 copies zero bytes here.
 fn resolve(samples: &mtl::CounterSampleBufferRef, count: usize) -> Vec<u64> {
-    let range = mtl::NSRange::new(0, count as u64);
+    let range = mtl::NSRange::new(0, mtl::ns_uint(count));
     unsafe {
         let data: *mut objc2::runtime::AnyObject = msg_send![samples, resolveCounterRange: range];
         if data.is_null() {

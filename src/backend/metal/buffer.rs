@@ -2,6 +2,7 @@
 
 use super::super::{BufferHandle, DeviceHandle};
 use super::mtl;
+use mtl::{MTLArgumentEncoder as _, MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _, MTLCommandEncoder as _, MTLCommandQueue as _, MTLDevice as _, MTLResource as _};
 use super::types::{
     ARGUMENT_BUFFER_SIZE, BufferState, MAX_HEAP_SIZE, MetalState, ResourceRegistry,
 };
@@ -64,7 +65,7 @@ fn allocate_mtl_storage_buffer(
             .devices
             .get(&device_handle)
             .context("Invalid device handle")?;
-        let buf = logical_device.device.new_buffer(allocation_size, options);
+        let buf = logical_device.device.newBufferWithLength_options(mtl::ns_uint(allocation_size), options).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
         debug_assert_not_managed(&buf);
         return Ok((buf, true, placement));
     }
@@ -121,7 +122,7 @@ fn allocate_mtl_storage_buffer(
         .devices
         .get(&device_handle)
         .context("Invalid device handle")?;
-    let buf = logical_device.device.new_buffer(allocation_size, options);
+    let buf = logical_device.device.newBufferWithLength_options(mtl::ns_uint(allocation_size), options).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     debug_assert_not_managed(&buf);
     let placement = match placement {
         MetalBufferPlacement::SharedHeap => MetalBufferPlacement::SharedDevice,
@@ -133,7 +134,7 @@ fn allocate_mtl_storage_buffer(
 
 fn debug_assert_not_managed(buffer: &mtl::BufferRef) {
     debug_assert_ne!(
-        buffer.storage_mode(),
+        buffer.storageMode(),
         mtl::MTLStorageMode::Managed,
         "Ngpu does not allocate MTLStorageModeManaged buffers"
     );
@@ -178,13 +179,19 @@ fn insert_buffer_common(
         arg_buffer_index
     );
 
-    let encoded_length = logical_device.argument_encoder.encoded_length();
+    let encoded_length = mtl::u64_from_ns(logical_device.argument_encoder.lock_unpoisoned().encodedLength());
     let offset = u64::from(encoding_index) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        logical_device
+        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+        // offsets lie within the resource sizes checked by the caller; referenced resources
+        // are retained by the resource tables until the timeline value completes.
+        unsafe { logical_device
             .argument_encoder
-            .set_argument_buffer(&logical_device.argument_buffer, offset);
-        logical_device.argument_encoder.set_buffer(0, &buffer, 0);
+            .lock_unpoisoned().setArgumentBuffer_offset(Some(logical_device.argument_buffer.as_ref()), mtl::ns_uint(offset)) };
+        // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+        // offsets lie within the resource sizes checked by the caller; referenced resources
+        // are retained by the resource tables until the timeline value completes.
+        unsafe { logical_device.argument_encoder.lock_unpoisoned().setBuffer_offset_atIndex(Some(buffer.as_ref()), 0, 0); }
         tracing::trace!(
             "Encoded buffer {} at arg buffer offset {} (slot {})",
             handle,
@@ -401,18 +408,16 @@ pub(super) fn write(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let staging = logical_device.device.new_buffer_with_data(
-        data.as_ptr().cast(),
-        data.len() as u64,
-        MTLResourceOptions::StorageModeShared,
-    );
+    // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+    let staging = unsafe { logical_device.device.newBufferWithBytes_length_options(std::ptr::NonNull::from(data).cast(), mtl::ns_uint(data.len()), MTLResourceOptions::StorageModeShared) }.map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithBytes_length_options returned nil"))?;
 
-    let command_buffer = logical_device.command_queue.new_command_buffer();
-    let blit = command_buffer.new_blit_command_encoder();
-    blit.copy_from_buffer(&staging, 0, &buffer.buffer, offset, data.len() as u64);
-    blit.end_encoding();
+    let command_buffer = logical_device.command_queue.commandBuffer().map(mtl::CommandBuffer::from).ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?;
+    let blit = command_buffer.blitCommandEncoder().ok_or_else(|| anyhow::anyhow!("blitCommandEncoder returned nil"))?;
+    // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+    unsafe { blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(&staging, 0, &buffer.buffer, mtl::ns_uint(offset), mtl::ns_uint(data.len())); }
+    blit.endEncoding();
     command_buffer.commit();
-    command_buffer.wait_until_completed();
+    command_buffer.waitUntilCompleted();
 
     Ok(())
 }
@@ -436,11 +441,8 @@ pub(super) fn alloc_readback_buffer(
         .devices
         .get(&device_handle)
         .context("Invalid device handle")?;
-    let buffer = logical_device.device.new_buffer(
-        size,
-        mtl::MTLResourceOptions::StorageModeShared
-            | mtl::MTLResourceOptions::CPUCacheModeDefaultCache,
-    );
+    let buffer = logical_device.device.newBufferWithLength_options(mtl::ns_uint(size), mtl::MTLResourceOptions::StorageModeShared
+            | mtl::MTLResourceOptions::CPUCacheModeDefaultCache).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let handle = state.next_buffer_handle;
     state.next_buffer_handle += 1;
     state.buffers.insert(

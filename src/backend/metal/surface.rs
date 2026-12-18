@@ -42,6 +42,7 @@
 use super::super::{DeviceHandle, FrameToken, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::compute;
 use super::mtl;
+use mtl::{MTLArgumentEncoder as _, MTLCommandQueue as _, MTLDevice as _, MTLSharedEvent as _};
 use super::objc_id::{NO, YES, id, nil};
 use super::types::{
     ARGUMENT_BUFFER_SIZE, MAX_FRAMES_IN_FLIGHT, MetalState, ResourceRegistry, SurfaceState,
@@ -107,7 +108,7 @@ unsafe fn configure_layer(
         YES
     };
     unsafe {
-        let () = msg_send![layer, setDevice: logical_device.device.as_ptr()];
+        let () = msg_send![layer, setDevice: objc2::rc::Retained::as_ptr(&logical_device.device)];
         let () = msg_send![layer, setPixelFormat: pixel_format];
         let () = msg_send![layer, setFramebufferOnly: NO];
         let () = msg_send![layer, setOpaque: opaque];
@@ -186,12 +187,16 @@ fn new_depth_texture(
     height: u32,
 ) -> mtl::Texture {
     let depth_desc = mtl::MTLTextureDescriptor::new();
-    depth_desc.set_width(u64::from(width));
-    depth_desc.set_height(u64::from(height));
-    depth_desc.set_pixel_format(depth_format_to_mtl(format));
-    depth_desc.set_usage(MTLTextureUsage::RenderTarget);
-    depth_desc.set_storage_mode(MTLStorageMode::Private);
-    device.new_texture(&depth_desc)
+    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
+    // argument is a plain value or a live object reference.
+    unsafe {
+        depth_desc.setWidth(mtl::ns_uint(width));
+        depth_desc.setHeight(mtl::ns_uint(height));
+    }
+    depth_desc.setPixelFormat(depth_format_to_mtl(format));
+    depth_desc.setUsage(MTLTextureUsage::RenderTarget);
+    depth_desc.setStorageMode(MTLStorageMode::Private);
+    device.newTextureWithDescriptor(&depth_desc).map(mtl::Texture::from)
 }
 
 /// Create a surface for window presentation.
@@ -692,7 +697,7 @@ pub(super) fn submit_frame(state: &mut MetalState, frame: &FrameToken) -> Result
     Ok(sc
         .timeline_event
         .as_ref()
-        .signaled_value()
+        .signaledValue()
         .max(sc.last_committed_timeline.unwrap_or(0)))
 }
 
@@ -739,7 +744,7 @@ impl PresentGpuWork for MetalPresentGpuWork {
         let owned_command_buffer = autoreleasepool(|_| {
             self.logical_device
                 .command_queue
-                .new_command_buffer()
+                .commandBuffer().map(mtl::CommandBuffer::from).ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?
                 .to_owned()
         });
         let signal_value = super::pending_submit::preallocate_device_timeline(&self.logical_device);
@@ -842,12 +847,16 @@ pub(super) fn resize(
         let w = width.max(1);
         let h = height.max(1);
         let depth_desc = mtl::MTLTextureDescriptor::new();
-        depth_desc.set_width(u64::from(w));
-        depth_desc.set_height(u64::from(h));
-        depth_desc.set_pixel_format(depth_format_to_mtl(df));
-        depth_desc.set_usage(MTLTextureUsage::RenderTarget);
-        depth_desc.set_storage_mode(MTLStorageMode::Private);
-        surface_state.depth_texture = Some(logical_device.device.new_texture(&depth_desc));
+        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
+        // the argument is a plain value or a live object reference.
+        unsafe {
+            depth_desc.setWidth(mtl::ns_uint(w));
+            depth_desc.setHeight(mtl::ns_uint(h));
+        }
+        depth_desc.setPixelFormat(depth_format_to_mtl(df));
+        depth_desc.setUsage(MTLTextureUsage::RenderTarget);
+        depth_desc.setStorageMode(MTLStorageMode::Private);
+        surface_state.depth_texture = Some(logical_device.device.newTextureWithDescriptor(&depth_desc).map(mtl::Texture::from).ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?);
     }
 
     let layer = surface_state.layer as id;
@@ -935,15 +944,23 @@ fn register_surface_texture(
             .bind_storage_image_slot(handle, bindless_slot);
         let global = ResourceRegistry::storage_image_global_index(bindless_slot);
 
-        let encoded_length = logical_device.storage_image_encoder.encoded_length();
+        let encoded_length = mtl::u64_from_ns(logical_device.storage_image_encoder.lock_unpoisoned().encodedLength());
         let offset = u64::from(global) * encoded_length;
         if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-            logical_device
+            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+            // offsets lie within the resource sizes checked by the caller; referenced
+            // resources are retained by the resource tables until the timeline value
+            // completes.
+            unsafe { logical_device
                 .storage_image_encoder
-                .set_argument_buffer(&logical_device.argument_buffer, offset);
-            logical_device
+                .lock_unpoisoned().setArgumentBuffer_offset(Some(logical_device.argument_buffer.as_ref()), mtl::ns_uint(offset)) };
+            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+            // offsets lie within the resource sizes checked by the caller; referenced
+            // resources are retained by the resource tables until the timeline value
+            // completes.
+            unsafe { logical_device
                 .storage_image_encoder
-                .set_texture(0, texture_owned.as_ref());
+                .lock_unpoisoned().setTexture_atIndex(Some(texture_owned.as_ref().as_ref()), 0) };
         } else {
             tracing::error!(
                 "register_surface_texture: argument buffer overflow — \

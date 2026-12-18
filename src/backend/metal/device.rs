@@ -2,6 +2,7 @@
 
 use super::super::DeviceHandle;
 use super::mtl;
+use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
 use super::types::{
     ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice,
     MetalAdapterInfo, MetalState, TextureHeapAllocator,
@@ -37,15 +38,15 @@ pub(super) fn enumerate(adapters: &[MetalAdapterInfo]) -> Vec<AdapterInfo> {
             facts.floor_rejection().is_none_or(|reason| {
                 eprintln!(
                     "ngpu: skipping Metal adapter '{}' ({reason}; {facts:?})",
-                    entry.device.name(),
+                    entry.device.name().to_string(),
                 );
                 false
             })
         })
         .map(|entry| {
             let device = &entry.device;
-            let name = device.name().to_string();
-            let device_type = if device.is_low_power() {
+            let name = device.name().to_string().to_string();
+            let device_type = if device.isLowPower() {
                 DeviceType::IntegratedGpu
             } else {
                 DeviceType::DiscreteGpu
@@ -95,10 +96,10 @@ pub(super) fn adapter_capabilities(
             }
             [SampleCount::X2, SampleCount::X4, SampleCount::X8]
                 .into_iter()
-                .filter(|samples| device.supports_texture_sample_count(u64::from(samples.get())))
+                .filter(|samples| device.supportsTextureSampleCount(mtl::ns_uint(samples.get())))
                 .fold(SampleCounts::empty(), |set, samples| set | samples.flag())
         });
-        let rt = device.supports_raytracing();
+        let rt = device.supportsRaytracing();
         caps.features
             .set(crate::runtime::RuntimeFeatures::RAY_QUERY, rt);
         caps.features.set(
@@ -107,7 +108,7 @@ pub(super) fn adapter_capabilities(
             facts.mesh_shaders(),
         );
         if facts.memory.apple_family
-            && (device.supports_family(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family)
+            && (device.supportsFamily(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family)
         {
             caps.subgroup_width = Some(32);
         }
@@ -140,21 +141,21 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         .context("No Metal device available")?;
     let device = mtl_device;
 
-    let command_queue = device.new_command_queue();
+    let command_queue = device.newCommandQueue().ok_or_else(|| anyhow::anyhow!("newCommandQueue returned nil"))?;
 
     let facts = device_facts(&device);
     if let Some(reason) = facts.floor_rejection() {
         anyhow::bail!(
             "{reason} ({}; {facts:?}). \
              Intel and AMD Mac support is best-effort and untested on hardware.",
-            device.name(),
+            device.name().to_string(),
         );
     }
 
     let features = facts.memory_features();
     let memory = features.plan();
     tracing::info!(
-        name = %device.name(),
+        name = %device.name().to_string(),
         family = features.family_summary(),
         unified = features.has_unified_memory,
         apple_family = features.apple_family,
@@ -166,9 +167,9 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
     );
 
     let argument_buffer =
-        device.new_buffer(ARGUMENT_BUFFER_SIZE, MTLResourceOptions::StorageModeShared);
+        device.newBufferWithLength_options(mtl::ns_uint(ARGUMENT_BUFFER_SIZE), MTLResourceOptions::StorageModeShared).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let argument_device = if memory.discrete {
-        Some(device.new_buffer(ARGUMENT_BUFFER_SIZE, MTLResourceOptions::StorageModePrivate))
+        Some(device.newBufferWithLength_options(mtl::ns_uint(ARGUMENT_BUFFER_SIZE), MTLResourceOptions::StorageModePrivate).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?)
     } else {
         None
     };
@@ -199,7 +200,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         "Created Metal device {} for adapter {} ({})",
         handle,
         adapter_id,
-        device.name(),
+        device.name().to_string(),
     );
 
     let ld = Arc::new(LogicalDevice {
@@ -244,29 +245,29 @@ fn device_facts(device: &mtl::Device) -> crate::backend::metal_storage::MetalDev
     let mut traits = MetalDeviceTraits::empty();
     traits.set(
         MetalDeviceTraits::APPLE7,
-        device.supports_family(mtl::MTLGPUFamily::Apple7),
+        device.supportsFamily(mtl::MTLGPUFamily::Apple7),
     );
     traits.set(
         MetalDeviceTraits::METAL3,
-        device.supports_family(mtl::MTLGPUFamily::Metal3),
+        device.supportsFamily(mtl::MTLGPUFamily::Metal3),
     );
     traits.set(
         MetalDeviceTraits::ARGUMENT_BUFFERS_TIER2,
-        device.argument_buffers_support() == mtl::MTLArgumentBuffersTier::Tier2,
+        device.argumentBuffersSupport() == mtl::MTLArgumentBuffersTier::Tier2,
     );
     traits.set(
         MetalDeviceTraits::READ_WRITE_TEXTURE_TIER2,
-        device.read_write_texture_support() == mtl::MTLReadWriteTextureTier::Tier2,
+        device.readWriteTextureSupport() == mtl::MTLReadWriteTextureTier::Tier2,
     );
     traits.set(
         MetalDeviceTraits::PARAVIRTUAL,
-        device.name().to_lowercase().contains("paravirtual"),
+        device.name().to_string().to_lowercase().contains("paravirtual"),
     );
     MetalDeviceFacts {
         memory: MetalMemoryFeatures {
-            has_unified_memory: device.has_unified_memory(),
-            apple_family: device.supports_family(mtl::MTLGPUFamily::Apple1),
-            mac2_family: device.supports_family(mtl::MTLGPUFamily::Mac2),
+            has_unified_memory: device.hasUnifiedMemory(),
+            apple_family: device.supportsFamily(mtl::MTLGPUFamily::Apple1),
+            mac2_family: device.supportsFamily(mtl::MTLGPUFamily::Mac2),
         },
         traits,
         os_major: host_os_major(),
@@ -355,67 +356,67 @@ pub(super) fn create_argument_encoders(
     Option<mtl::ArgumentEncoder>,
 )> {
     let buffer_arg_desc = mtl::MTLArgumentDescriptor::new();
-    buffer_arg_desc.set_index(0);
-    buffer_arg_desc.set_data_type(mtl::MTLDataType::Pointer);
-    buffer_arg_desc.set_access(mtl::MTLBindingAccess::ReadWrite);
+    buffer_arg_desc.setIndex(0);
+    buffer_arg_desc.setDataType(mtl::MTLDataType::Pointer);
+    buffer_arg_desc.setAccess(mtl::MTLBindingAccess::ReadWrite);
     let argument_encoder =
-        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[buffer_arg_desc]));
+        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[buffer_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
     tracing::info!(
         "Created buffer ArgumentEncoder (encoded_length={})",
-        argument_encoder.encoded_length()
+        mtl::u64_from_ns(argument_encoder.encodedLength())
     );
 
     let texture_arg_desc = mtl::MTLArgumentDescriptor::new();
-    texture_arg_desc.set_index(0);
-    texture_arg_desc.set_data_type(mtl::MTLDataType::Texture);
-    texture_arg_desc.set_texture_type(mtl::MTLTextureType::Type2D);
-    texture_arg_desc.set_access(mtl::MTLBindingAccess::ReadOnly);
+    texture_arg_desc.setIndex(0);
+    texture_arg_desc.setDataType(mtl::MTLDataType::Texture);
+    texture_arg_desc.setTextureType(mtl::MTLTextureType::Type2D);
+    texture_arg_desc.setAccess(mtl::MTLBindingAccess::ReadOnly);
     let texture_encoder =
-        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[texture_arg_desc]));
+        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[texture_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
     tracing::info!(
         "Created texture ArgumentEncoder (encoded_length={})",
-        texture_encoder.encoded_length()
+        mtl::u64_from_ns(texture_encoder.encodedLength())
     );
 
     let storage_image_arg_desc = mtl::MTLArgumentDescriptor::new();
-    storage_image_arg_desc.set_index(0);
-    storage_image_arg_desc.set_data_type(mtl::MTLDataType::Texture);
-    storage_image_arg_desc.set_texture_type(mtl::MTLTextureType::Type2D);
-    storage_image_arg_desc.set_access(mtl::MTLBindingAccess::ReadWrite);
+    storage_image_arg_desc.setIndex(0);
+    storage_image_arg_desc.setDataType(mtl::MTLDataType::Texture);
+    storage_image_arg_desc.setTextureType(mtl::MTLTextureType::Type2D);
+    storage_image_arg_desc.setAccess(mtl::MTLBindingAccess::ReadWrite);
     let storage_image_encoder =
-        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[storage_image_arg_desc]));
+        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[storage_image_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
     tracing::info!(
         "Created storage image ArgumentEncoder (encoded_length={})",
-        storage_image_encoder.encoded_length()
+        mtl::u64_from_ns(storage_image_encoder.encodedLength())
     );
 
     let sampler_arg_desc = mtl::MTLArgumentDescriptor::new();
-    sampler_arg_desc.set_index(0);
-    sampler_arg_desc.set_data_type(mtl::MTLDataType::Sampler);
-    sampler_arg_desc.set_access(mtl::MTLBindingAccess::ReadOnly);
+    sampler_arg_desc.setIndex(0);
+    sampler_arg_desc.setDataType(mtl::MTLDataType::Sampler);
+    sampler_arg_desc.setAccess(mtl::MTLBindingAccess::ReadOnly);
     let sampler_encoder =
-        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[sampler_arg_desc]));
-    let sampler_stride = sampler_encoder.encoded_length();
+        device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[sampler_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
+    let sampler_stride = mtl::u64_from_ns(sampler_encoder.encodedLength());
     tracing::info!(
         "Created sampler ArgumentEncoder (encoded_length={})",
         sampler_stride
     );
-    require_encoder_stride("buffer", argument_encoder.encoded_length())?;
-    require_encoder_stride("texture", texture_encoder.encoded_length())?;
-    require_encoder_stride("storage image", storage_image_encoder.encoded_length())?;
+    require_encoder_stride("buffer", mtl::u64_from_ns(argument_encoder.encodedLength()))?;
+    require_encoder_stride("texture", mtl::u64_from_ns(texture_encoder.encodedLength()))?;
+    require_encoder_stride("storage image", mtl::u64_from_ns(storage_image_encoder.encodedLength()))?;
     require_encoder_stride("sampler", sampler_stride)?;
 
-    let accel_encoder = if device.supports_raytracing() {
+    let accel_encoder = if device.supportsRaytracing() {
         let accel_arg_desc = mtl::MTLArgumentDescriptor::new();
-        accel_arg_desc.set_index(0);
-        accel_arg_desc.set_data_type(mtl::MTLDataType::InstanceAccelerationStructure);
-        accel_arg_desc.set_access(mtl::MTLBindingAccess::ReadOnly);
+        accel_arg_desc.setIndex(0);
+        accel_arg_desc.setDataType(mtl::MTLDataType::InstanceAccelerationStructure);
+        accel_arg_desc.setAccess(mtl::MTLBindingAccess::ReadOnly);
         let accel_encoder =
-            device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[accel_arg_desc]));
-        require_encoder_stride("acceleration structure", accel_encoder.encoded_length())?;
+            device.newArgumentEncoderWithArguments(&mtl::NSArray::from_retained_slice(&[accel_arg_desc])).map(mtl::ArgumentEncoder::from).ok_or_else(|| anyhow::anyhow!("newArgumentEncoderWithArguments returned nil"))?;
+        require_encoder_stride("acceleration structure", mtl::u64_from_ns(accel_encoder.encodedLength()))?;
         tracing::info!(
             "Created accel ArgumentEncoder (encoded_length={})",
-            accel_encoder.encoded_length()
+            mtl::u64_from_ns(accel_encoder.encodedLength())
         );
         Some(accel_encoder)
     } else {

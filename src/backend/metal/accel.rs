@@ -1,6 +1,7 @@
 //! Metal primitive / instance acceleration structures and bindless encoding.
 
 use super::mtl;
+use mtl::{MTLAccelerationStructureCommandEncoder as _, MTLArgumentEncoder as _, MTLCommandBuffer as _, MTLCommandEncoder as _, MTLDevice as _};
 use super::types::{AccelState, MetalState, ResourceRegistry};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuAccelCreate};
@@ -16,11 +17,14 @@ fn write_bindless(
     local: u32,
 ) {
     let offset =
-        u64::from(ResourceRegistry::accel_global_index(local)) * accel_encoder.encoded_length();
-    if offset + accel_encoder.encoded_length() > super::types::ARGUMENT_BUFFER_SIZE {
+        u64::from(ResourceRegistry::accel_global_index(local)) * mtl::u64_from_ns(accel_encoder.encodedLength());
+    if offset + mtl::u64_from_ns(accel_encoder.encodedLength()) > super::types::ARGUMENT_BUFFER_SIZE {
         return;
     }
-    accel_encoder.set_argument_buffer(&ld.argument_buffer, offset);
+    // SAFETY: the encoder is open on this command buffer and used by one thread; indices and offsets
+    // lie within the resource sizes checked by the caller; referenced resources are retained
+    // by the resource tables until the timeline value completes.
+    unsafe { accel_encoder.setArgumentBuffer_offset(Some(ld.argument_buffer.as_ref()), mtl::ns_uint(offset)); }
     unsafe {
         let _: () = msg_send![
             accel_encoder.as_ref(),
@@ -35,12 +39,12 @@ fn dummy_triangle_descriptor(
     vertex_stride: u32,
 ) -> mtl::PrimitiveAccelerationStructureDescriptor {
     let geom = mtl::MTLAccelerationStructureTriangleGeometryDescriptor::descriptor();
-    geom.set_triangle_count(u64::from(max_triangles));
-    geom.set_vertex_stride(u64::from(vertex_stride));
-    geom.set_opaque(true);
+    geom.setTriangleCount(mtl::ns_uint(max_triangles));
+    geom.setVertexStride(mtl::ns_uint(vertex_stride));
+    geom.setOpaque(true);
     let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
     let prim = mtl::MTLPrimitiveAccelerationStructureDescriptor::descriptor();
-    prim.set_geometry_descriptors(mtl::NSArray::from_retained_slice(&[geom]));
+    prim.setGeometryDescriptors(Some(mtl::NSArray::from_retained_slice(&[geom]).as_ref()));
     prim
 }
 
@@ -55,7 +59,7 @@ pub(super) fn create(
         .context("Invalid device handle")?
         .clone();
     anyhow::ensure!(
-        ld.device.supports_raytracing(),
+        ld.device.supportsRaytracing(),
         "Metal device has no ray tracing"
     );
     let accel_encoder = ld
@@ -86,21 +90,18 @@ pub(super) fn create(
         }
         GpuAccelCreate::Tlas { max_instances } => {
             let inst = mtl::MTLInstanceAccelerationStructureDescriptor::descriptor();
-            inst.set_instance_count(u64::from(max_instances));
+            inst.setInstanceCount(mtl::ns_uint(max_instances));
             (true, inst.into(), max_instances, 0, 0)
         }
     };
 
     let sizes = ld
         .device
-        .acceleration_structure_sizes_with_descriptor(&as_desc);
+        .accelerationStructureSizesWithDescriptor(&as_desc);
     let accel = ld
         .device
-        .new_acceleration_structure_with_size(sizes.acceleration_structure_size);
-    let scratch = ld.device.new_buffer(
-        sizes.build_scratch_buffer_size.max(16),
-        MTLResourceOptions::StorageModePrivate,
-    );
+        .newAccelerationStructureWithSize(mtl::ns_uint(sizes.acceleration_structure_size)).map(mtl::AccelerationStructure::from).ok_or_else(|| anyhow::anyhow!("newAccelerationStructureWithSize returned nil"))?;
+    let scratch = ld.device.newBufferWithLength_options(mtl::ns_uint(sizes.build_scratch_buffer_size.max(16)), MTLResourceOptions::StorageModePrivate).map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
 
     let handle = state.next_accel_handle;
     state.next_accel_handle += 1;
@@ -183,14 +184,14 @@ pub(super) fn encode_build(
     build: &AccelBuildCommand,
     uploads: &mut Vec<mtl::Buffer>,
 ) -> Result<()> {
-    let encoder = command_buffer.new_acceleration_structure_command_encoder();
+    let encoder = command_buffer.accelerationStructureCommandEncoder().ok_or_else(|| anyhow::anyhow!("accelerationStructureCommandEncoder returned nil"))?;
     let result = match build {
         AccelBuildCommand::BlasTriangles { .. } => encode_blas(state, encoder, build),
         AccelBuildCommand::Tlas { dest, instances } => {
             encode_tlas(state, encoder, *dest, instances, uploads)
         }
     };
-    encoder.end_encoding();
+    encoder.endEncoding();
     result
 }
 
@@ -235,10 +236,12 @@ fn encode_blas(
         "build_blas vertex range exceeds buffer size"
     );
     let geom = mtl::MTLAccelerationStructureTriangleGeometryDescriptor::descriptor();
-    geom.set_vertex_buffer(Some(&vb.buffer));
-    geom.set_vertex_buffer_offset(*vertex_offset);
-    geom.set_vertex_stride(u64::from(*vertex_stride));
-    geom.set_opaque(true);
+    geom.setVertexBuffer(Some(vb.buffer.as_ref()));
+    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
+    // argument is a plain value or a live object reference.
+    unsafe { geom.setVertexBufferOffset(mtl::ns_uint(*vertex_offset)); }
+    geom.setVertexStride(mtl::ns_uint(*vertex_stride));
+    geom.setOpaque(true);
     let tri_count = if *index_count > 0 {
         anyhow::ensure!(
             *index_count % 3 == 0,
@@ -253,7 +256,7 @@ fn encode_blas(
         "build_blas triangle count {tri_count} exceeds create-time max {}",
         dest_as.max_primitives
     );
-    geom.set_triangle_count(u64::from(tri_count));
+    geom.setTriangleCount(mtl::ns_uint(tri_count));
     if let Some(ib) = index_buffer {
         let idx = state.buffers.get(ib).context("invalid index buffer")?;
         let index_end = index_offset.saturating_add(u64::from(*index_count) * 4);
@@ -261,14 +264,16 @@ fn encode_blas(
             index_end <= idx.size,
             "build_blas index range exceeds buffer size"
         );
-        geom.set_index_buffer(Some(&idx.buffer));
-        geom.set_index_buffer_offset(*index_offset);
-        geom.set_index_type(mtl::MTLIndexType::UInt32);
+        geom.setIndexBuffer(Some(idx.buffer.as_ref()));
+        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
+        // the argument is a plain value or a live object reference.
+        unsafe { geom.setIndexBufferOffset(mtl::ns_uint(*index_offset)); }
+        geom.setIndexType(mtl::MTLIndexType::UInt32);
     }
     let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
     let prim = mtl::MTLPrimitiveAccelerationStructureDescriptor::descriptor();
-    prim.set_geometry_descriptors(mtl::NSArray::from_retained_slice(&[geom]));
-    encoder.build_acceleration_structure(&dest_as.accel, &prim, &dest_as.scratch, 0);
+    prim.setGeometryDescriptors(Some(mtl::NSArray::from_retained_slice(&[geom]).as_ref()));
+    encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(&dest_as.accel, &prim, &dest_as.scratch, 0);
     Ok(())
 }
 
@@ -320,19 +325,18 @@ fn encode_tlas(
         mtl::MTLAccelerationStructureUserIDInstanceDescriptor,
     >())?;
     let byte_len = descriptor_size * u64::try_from(packed.len())?;
-    let inst_buf = ld.device.new_buffer_with_data(
-        packed.as_ptr().cast::<std::ffi::c_void>(),
-        byte_len,
-        MTLResourceOptions::StorageModeShared,
-    );
+    // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+    let inst_buf = unsafe { ld.device.newBufferWithBytes_length_options(std::ptr::NonNull::from(packed).cast(), mtl::ns_uint(byte_len), MTLResourceOptions::StorageModeShared) }.map(mtl::Buffer::from).ok_or_else(|| anyhow::anyhow!("newBufferWithBytes_length_options returned nil"))?;
     let tlas_desc = mtl::MTLInstanceAccelerationStructureDescriptor::descriptor();
-    tlas_desc.set_instance_count(u64::try_from(instances.len())?);
+    tlas_desc.setInstanceCount(mtl::ns_uint(instances.len()));
     tlas_desc
-        .set_instance_descriptor_type(mtl::MTLAccelerationStructureInstanceDescriptorType::UserID);
-    tlas_desc.set_instance_descriptor_buffer(&inst_buf);
-    tlas_desc.set_instance_descriptor_stride(descriptor_size);
-    tlas_desc.set_instanced_acceleration_structures(mtl::NSArray::from_retained_slice(&as_refs));
-    encoder.build_acceleration_structure(&dest_as.accel, &tlas_desc, &dest_as.scratch, 0);
+        .setInstanceDescriptorType(mtl::MTLAccelerationStructureInstanceDescriptorType::UserID);
+    tlas_desc.setInstanceDescriptorBuffer(Some(inst_buf.as_ref()));
+    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
+    // argument is a plain value or a live object reference.
+    unsafe { tlas_desc.setInstanceDescriptorStride(mtl::ns_uint(descriptor_size)); }
+    tlas_desc.setInstancedAccelerationStructures(mtl::NSArray::from_retained_slice(&as_refs));
+    encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(&dest_as.accel, &tlas_desc, &dest_as.scratch, 0);
     uploads.push(inst_buf);
     Ok(())
 }

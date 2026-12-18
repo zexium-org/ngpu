@@ -3,6 +3,7 @@
 use super::super::shared::GraphicsPipelineCreateDesc;
 use super::super::{DeviceHandle, PipelineHandle, ShaderHandle};
 use super::mtl;
+use mtl::{MTLDevice as _, MTLLibrary as _};
 use super::types::{MetalState, PipelineState, ShaderState};
 use super::utils::{
     blend_factor_to_mtl, blend_op_to_mtl, compare_to_mtl, depth_format_to_mtl, format_to_mtl,
@@ -34,21 +35,22 @@ fn apply_color_targets(
     targets: &[ColorTargetState],
 ) -> Result<()> {
     for (slot, target) in targets.iter().enumerate() {
-        let attachment = attachments
-            .object_at(u64::try_from(slot)?)
-            .with_context(|| format!("color attachment slot {slot} unavailable"))?;
-        attachment.set_pixel_format(format_to_mtl(target.format));
-        attachment.set_write_mask(write_mask_to_mtl(target.write_mask));
+        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
+        // the argument is a plain value or a live object reference.
+        let attachment = unsafe { attachments
+            .objectAtIndexedSubscript(mtl::ns_uint(slot)) };
+        attachment.setPixelFormat(format_to_mtl(target.format));
+        attachment.setWriteMask(write_mask_to_mtl(target.write_mask));
         let Some(blend) = target.blend else {
             continue;
         };
-        attachment.set_blending_enabled(true);
-        attachment.set_source_rgb_blend_factor(blend_factor_to_mtl(blend.color.src_factor));
-        attachment.set_destination_rgb_blend_factor(blend_factor_to_mtl(blend.color.dst_factor));
-        attachment.set_rgb_blend_operation(blend_op_to_mtl(blend.color.op));
-        attachment.set_source_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.src_factor));
-        attachment.set_destination_alpha_blend_factor(blend_factor_to_mtl(blend.alpha.dst_factor));
-        attachment.set_alpha_blend_operation(blend_op_to_mtl(blend.alpha.op));
+        attachment.setBlendingEnabled(true);
+        attachment.setSourceRGBBlendFactor(blend_factor_to_mtl(blend.color.src_factor));
+        attachment.setDestinationRGBBlendFactor(blend_factor_to_mtl(blend.color.dst_factor));
+        attachment.setRgbBlendOperation(blend_op_to_mtl(blend.color.op));
+        attachment.setSourceAlphaBlendFactor(blend_factor_to_mtl(blend.alpha.src_factor));
+        attachment.setDestinationAlphaBlendFactor(blend_factor_to_mtl(blend.alpha.dst_factor));
+        attachment.setAlphaBlendOperation(blend_op_to_mtl(blend.alpha.op));
     }
     Ok(())
 }
@@ -58,7 +60,7 @@ fn stage_function(shader: &ShaderState, stage: SlangStage, entry: &str) -> Resul
     let library = super::shader::stage_library(shader, stage)
         .with_context(|| format!("{stage:?} library missing after compile"))?;
     library
-        .get_function(entry, None)
+        .newFunctionWithName(&mtl::NSString::from_str(entry)).ok_or_else(|| anyhow::anyhow!("newFunctionWithName returned nil"))
         .map_err(|e| anyhow::anyhow!("Failed to get {stage:?} function `{entry}`: {e}"))
 }
 
@@ -67,20 +69,26 @@ fn vertex_descriptor(
     vertex_layout: &crate::types::VertexBufferLayout,
 ) -> Result<mtl::VertexDescriptor> {
     let descriptor = mtl::MTLVertexDescriptor::new();
-    let layout = descriptor
+    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
+    // argument is a plain value or a live object reference.
+    let layout = unsafe { descriptor
         .layouts()
-        .object_at(super::types::VERTEX_BUFFER_START_SLOT)
-        .context("vertex descriptor layout slot unavailable")?;
-    layout.set_stride(u64::from(vertex_layout.stride));
-    layout.set_step_function(mtl::MTLVertexStepFunction::PerVertex);
+        .objectAtIndexedSubscript(mtl::ns_uint(super::types::VERTEX_BUFFER_START_SLOT)) };
+    // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+    unsafe { layout.setStride(mtl::ns_uint(vertex_layout.stride)); }
+    layout.setStepFunction(mtl::MTLVertexStepFunction::PerVertex);
     for attr in &vertex_layout.attributes {
-        let attr_desc = descriptor
+        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
+        // the argument is a plain value or a live object reference.
+        let attr_desc = unsafe { descriptor
             .attributes()
-            .object_at(u64::from(attr.location))
-            .with_context(|| format!("vertex attribute slot {} unavailable", attr.location))?;
-        attr_desc.set_format(vertex_format_to_mtl(attr.format));
-        attr_desc.set_offset(u64::from(attr.offset));
-        attr_desc.set_buffer_index(super::types::VERTEX_BUFFER_START_SLOT);
+            .objectAtIndexedSubscript(mtl::ns_uint(attr.location)) };
+        attr_desc.setFormat(vertex_format_to_mtl(attr.format));
+        // SAFETY: the arguments are valid for the call and the referenced objects outlive it.
+        unsafe {
+            attr_desc.setOffset(mtl::ns_uint(attr.offset));
+            attr_desc.setBufferIndex(mtl::ns_uint(super::types::VERTEX_BUFFER_START_SLOT));
+        }
     }
     Ok(descriptor)
 }
@@ -90,9 +98,9 @@ fn new_depth_stencil_state(
     depth_stencil: &DepthStencilState,
 ) -> mtl::DepthStencilState {
     let descriptor = mtl::MTLDepthStencilDescriptor::new();
-    descriptor.set_depth_compare_function(compare_to_mtl(depth_stencil.depth_compare));
-    descriptor.set_depth_write_enabled(depth_stencil.depth_write_enabled);
-    device.new_depth_stencil_state(&descriptor)
+    descriptor.setDepthCompareFunction(compare_to_mtl(depth_stencil.depth_compare));
+    descriptor.setDepthWriteEnabled(depth_stencil.depth_write_enabled);
+    device.newDepthStencilStateWithDescriptor(&descriptor)
 }
 
 /// Push-constant categories and binding strides from the first of `shaders` with reflection.
@@ -142,21 +150,21 @@ pub(super) fn create_with_depth(
     let fs_function = stage_function(fs_shader, SlangStage::Fragment, "fs_main")?;
 
     let descriptor = mtl::MTLRenderPipelineDescriptor::new();
-    descriptor.set_vertex_function(Some(&vs_function));
-    descriptor.set_fragment_function(Some(&fs_function));
-    apply_color_targets(descriptor.color_attachments(), raster.targets)?;
-    descriptor.set_sample_count(u64::from(raster.samples.get()));
+    descriptor.setVertexFunction(Some(vs_function.as_ref()));
+    descriptor.setFragmentFunction(Some(fs_function.as_ref()));
+    apply_color_targets(descriptor.colorAttachments(), raster.targets)?;
+    descriptor.setSampleCount(mtl::ns_uint(raster.samples.get()));
     if !raster.vertex_layout.attributes.is_empty() {
         let vertex_desc = vertex_descriptor(raster.vertex_layout)?;
-        descriptor.set_vertex_descriptor(Some(&vertex_desc));
+        descriptor.setVertexDescriptor(Some(vertex_desc.as_ref()));
     }
     let depth_stencil_state = raster.depth_stencil.map(|ds| {
-        descriptor.set_depth_attachment_pixel_format(depth_format_to_mtl(ds.format));
+        descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
         new_depth_stencil_state(&logical_device.device, ds)
     });
     let pipeline = logical_device
         .device
-        .new_render_pipeline_state(&descriptor)
+        .newRenderPipelineStateWithDescriptor_error(&descriptor)
         .map_err(|e| anyhow::anyhow!("Failed to create render pipeline: {e}"))?;
 
     let (push_constant_categories, binding_element_strides) =
@@ -246,20 +254,26 @@ pub(super) fn create_mesh(
         .transpose()?;
 
     let descriptor = mtl::MTLMeshRenderPipelineDescriptor::new();
-    descriptor.set_mesh_function(Some(&mesh_function));
-    descriptor.set_fragment_function(Some(&fs_function));
-    if let Some(obj) = &object_function {
-        descriptor.set_object_function(Some(obj));
+    // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal; the
+    // argument is a plain value or a live object reference.
+    unsafe {
+        descriptor.setMeshFunction(Some(mesh_function.as_ref()));
+        descriptor.setFragmentFunction(Some(fs_function.as_ref()));
     }
-    apply_color_targets(descriptor.color_attachments(), raster.targets)?;
+    if let Some(obj) = &object_function {
+        // SAFETY: the receiver is a descriptor created in this function and not yet shared with Metal;
+        // the argument is a plain value or a live object reference.
+        unsafe { descriptor.setObjectFunction(Some(obj.as_ref())); }
+    }
+    apply_color_targets(descriptor.colorAttachments(), raster.targets)?;
     let depth_stencil_state = depth_stencil.map(|ds| {
-        descriptor.set_depth_attachment_pixel_format(depth_format_to_mtl(ds.format));
+        descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
         new_depth_stencil_state(&logical_device.device, ds)
     });
     let pipeline = super::objc_catch::catch_objc("new_mesh_render_pipeline_state", || {
         logical_device
             .device
-            .new_mesh_render_pipeline_state(&descriptor)
+            .newRenderPipelineStateWithMeshDescriptor_options_reflection_error(&descriptor, mtl::MTLPipelineOption::None, None)
             .map_err(|e| anyhow::anyhow!("Failed to create mesh render pipeline: {e}"))
     })??;
 

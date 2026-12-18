@@ -10,7 +10,7 @@ use objc2::Message;
 use std::ops::Deref;
 use std::sync::Mutex;
 
-pub use objc2_foundation::{NSArray, NSRange, NSUInteger};
+pub use objc2_foundation::{NSArray, NSRange, NSString, NSUInteger};
 pub use objc2_metal::*;
 
 pub type AccelerationStructure = Shared<ProtocolObject<dyn MTLAccelerationStructure>>;
@@ -134,4 +134,23 @@ impl<P: Message> Deref for Exclusive<P> {
     fn deref(&self) -> &Retained<P> {
         &self.0
     }
+}
+
+const _: () = assert!(
+    size_of::<NSUInteger>() == size_of::<u64>(),
+    "Metal host code assumes a 64-bit NSUInteger"
+);
+
+/// Converts a host integer to `NSUInteger`.
+///
+/// Lossless for every unsigned source type on supported targets (`NSUInteger` is 64-bit,
+/// asserted above). A negative or oversized value saturates to `NSUInteger::MAX`, which Metal
+/// API validation rejects instead of wrapping to a small valid value.
+pub fn ns_uint<T: TryInto<NSUInteger>>(value: T) -> NSUInteger {
+    value.try_into().unwrap_or(NSUInteger::MAX)
+}
+
+/// Widens `NSUInteger` to `u64`; lossless by the 64-bit assertion above.
+pub fn u64_from_ns(value: NSUInteger) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
 }

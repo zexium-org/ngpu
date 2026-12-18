@@ -148,7 +148,7 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
     }
 
     let manager = mtl::MTLCaptureManager::sharedCaptureManager();
-    if manager.is_capturing() {
+    if manager.isCapturing() {
         tracing::warn!("NGPU_METAL_CAPTURE: CaptureManager already capturing; skipping start");
         return false;
     }
@@ -157,7 +157,7 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
     descriptor.set_capture_command_queue(command_queue);
 
     if let Some(path) = &cfg.output {
-        if !manager.supports_destination(mtl::MTLCaptureDestination::GPUTraceDocument) {
+        if !manager.supportsDestination(mtl::MTLCaptureDestination::GPUTraceDocument) {
             tracing::error!(
                 "NGPU_METAL_CAPTURE: GpuTraceDocument destination unsupported \
                  (is METAL_CAPTURE_ENABLED=1 set?)"
@@ -174,8 +174,8 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
             let _ = std::fs::remove_dir_all(path);
             let _ = std::fs::remove_file(path);
         }
-        descriptor.set_destination(mtl::MTLCaptureDestination::GPUTraceDocument);
-        descriptor.set_output_url(path);
+        descriptor.setDestination(mtl::MTLCaptureDestination::GPUTraceDocument);
+        descriptor.setOutputURL(Some(path.as_ref()));
         tracing::info!(
             path = %path.display(),
             skip = cfg.skip,
@@ -184,7 +184,7 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
             "NGPU_METAL_CAPTURE: starting GpuTraceDocument capture"
         );
     } else {
-        descriptor.set_destination(mtl::MTLCaptureDestination::DeveloperTools);
+        descriptor.setDestination(mtl::MTLCaptureDestination::DeveloperTools);
         tracing::info!(
             skip = cfg.skip,
             frames = cfg.frames,
@@ -193,7 +193,7 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
         );
     }
 
-    match manager.start_capture(&descriptor) {
+    match manager.startCaptureWithDescriptor_error(&descriptor) {
         Ok(()) => {
             CAPTURING.store(true, Ordering::Relaxed);
             true
@@ -212,7 +212,7 @@ pub fn end_submit() {
         return;
     }
     let manager = mtl::MTLCaptureManager::sharedCaptureManager();
-    manager.stop_capture();
+    manager.stopCapture();
     let done = CAPTURES_DONE.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(cfg) = CONFIG.as_ref() {
         tracing::info!(

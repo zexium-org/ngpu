@@ -17,6 +17,7 @@
 
 use super::super::{AccelerationStructureHandle, BufferHandle, DeviceHandle, TextureHandle};
 use super::mtl;
+use mtl::{MTLComputeCommandEncoder as _};
 use super::types::{AccelState, BufferState, TextureState};
 use crate::observer::{ObservableTable, RefCountedSet, Signal, Subscription, TableEvent};
 use crate::sync::MutexExt;
@@ -85,10 +86,11 @@ impl ResidencyLists {
                     self.rw.len(),
                 )
             };
-            encoder.use_resources(
-                rw_refs,
-                mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
-            );
+            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+            // offsets lie within the resource sizes checked by the caller; referenced
+            // resources are retained by the resource tables until the timeline value
+            // completes.
+            unsafe { encoder.useResources_count_usage(std::ptr::NonNull::from(rw_refs).cast(), (rw_refs).len(), mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write); }
         }
         if !self.ro.is_empty() {
             let ro_refs = unsafe {
@@ -97,7 +99,11 @@ impl ResidencyLists {
                     self.ro.len(),
                 )
             };
-            encoder.use_resources(ro_refs, mtl::MTLResourceUsage::Read);
+            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+            // offsets lie within the resource sizes checked by the caller; referenced
+            // resources are retained by the resource tables until the timeline value
+            // completes.
+            unsafe { encoder.useResources_count_usage(std::ptr::NonNull::from(ro_refs).cast(), (ro_refs).len(), mtl::MTLResourceUsage::Read); }
         }
         if !self.accel.is_empty() {
             let accel_refs = unsafe {
@@ -106,7 +112,11 @@ impl ResidencyLists {
                     self.accel.len(),
                 )
             };
-            encoder.use_resources(accel_refs, mtl::MTLResourceUsage::Read);
+            // SAFETY: the encoder is open on this command buffer and used by one thread; indices and
+            // offsets lie within the resource sizes checked by the caller; referenced
+            // resources are retained by the resource tables until the timeline value
+            // completes.
+            unsafe { encoder.useResources_count_usage(std::ptr::NonNull::from(accel_refs).cast(), (accel_refs).len(), mtl::MTLResourceUsage::Read); }
         }
     }
 }

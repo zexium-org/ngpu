@@ -3,6 +3,7 @@
 use super::super::shared::{ShaderDesc, ShaderStageCompileDesc};
 use super::super::{DeviceHandle, ShaderHandle};
 use super::mtl;
+use mtl::{MTLDevice as _};
 use super::types::{MetalState, ShaderState};
 use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};
 use anyhow::{Context, Result};
@@ -404,7 +405,7 @@ fn dump_msl_if_requested(entry_point: &str, msl: &str) {
 fn enable_precise_math(options: &mtl::CompileOptions) {
     const MTL_MATH_MODE_SAFE: isize = 0;
     const MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST: isize = 0;
-    let raw = options.as_ptr();
+    let raw = objc2::rc::Retained::as_ptr(&options);
     unsafe {
         let supports_split: Bool =
             msg_send![raw, respondsToSelector: sel!(setMathFloatingPointFunctions:)];
@@ -412,7 +413,7 @@ fn enable_precise_math(options: &mtl::CompileOptions) {
             let (): () = msg_send![raw, setMathMode: MTL_MATH_MODE_SAFE];
             let (): () = msg_send![raw, setMathFloatingPointFunctions: MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST];
         } else {
-            options.set_fast_math_enabled(false);
+            options.setFastMathEnabled(false);
         }
     }
 }
@@ -462,7 +463,7 @@ fn compile_stage_with_reflection(
         enable_precise_math(&options);
     }
     let library = device
-        .new_library_with_source(&msl_source, &options)
+        .newLibraryWithSource_options_error(&mtl::NSString::from_str(&msl_source), Some(options.as_ref()))
         .map_err(|e| {
             anyhow::anyhow!(
                 "Failed to create Metal library for {}: {}",
@@ -552,7 +553,7 @@ fn compile_scratch_library(
         .get(&scratch.device_handle)
         .context("Shader's device no longer valid")?
         .device
-        .supports_raytracing();
+        .supportsRaytracing();
     let mtl_dev = state
         .devices
         .get(&scratch.device_handle)
