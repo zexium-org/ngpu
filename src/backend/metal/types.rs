@@ -638,7 +638,9 @@ impl TimelineWaiter {
             if remaining.is_zero() {
                 return *signaled >= target;
             }
-            let (guard, result) = cvar.wait_timeout(signaled, remaining).unwrap();
+            let (guard, result) = cvar
+                .wait_timeout(signaled, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             signaled = guard;
             if *signaled >= target {
                 return true;
@@ -1271,7 +1273,7 @@ impl ResourceRegistry {
     /// Number of buffer slots currently waiting for GPU idle before reuse.
     /// Exposed for tests; not part of the public API.
     #[cfg(test)]
-    pub fn pending_buffer_slot_count(&self) -> usize {
+    pub const fn pending_buffer_slot_count(&self) -> usize {
         self.pending_free_storage_buffer_slots.len() + self.pending_free_uniform_buffer_slots.len()
     }
 
@@ -1594,7 +1596,7 @@ pub struct TextureState {
     /// `true` when allocated from a Ngpu-owned `MTLHeap` (`texture_heap` or
     /// transient heap). Heap-resident textures are already covered by
     /// `use_heap` and don't need individual `use_resource` calls.
-    #[expect(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub is_heap_allocated: bool,
 }
 
@@ -1727,12 +1729,13 @@ impl MetalState {
         &mut self,
     ) -> anyhow::Result<&mut crate::slang::SlangCompiler> {
         use anyhow::Context;
-        if self.slang_compiler.is_none() {
-            self.slang_compiler = Some(
-                crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?,
-            );
-        }
-        Ok(self.slang_compiler.as_mut().expect("just set"))
+        let compiler = match self.slang_compiler.take() {
+            Some(compiler) => compiler,
+            None => {
+                crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?
+            }
+        };
+        Ok(self.slang_compiler.insert(compiler))
     }
 }
 
@@ -1752,8 +1755,8 @@ mod tests {
     #[test]
     fn storage_registry_can_cross_previous_capacity() {
         let mut reg = ResourceRegistry::new();
-        for handle in 0..=8192 {
-            assert_eq!(reg.register_storage_buffer(handle), handle as u32);
+        for index in 0..=8192_u32 {
+            assert_eq!(reg.register_storage_buffer(u64::from(index)), index);
         }
     }
 
@@ -1761,7 +1764,7 @@ mod tests {
     ///
     /// Before the free-list fix, `register_storage_buffer` bumped a monotonic
     /// counter with every call and `unregister_buffer` merely deleted the
-    /// HashMap entry — the LOCAL slot was leaked. Per-frame pool-view churn
+    /// `HashMap` entry — the LOCAL slot was leaked. Per-frame pool-view churn
     /// blew through the 64-slot storage-buffer window in ~9 s and subsequent
     /// slots bled into the uniform/texture/storage-image categories, which
     /// corrupted the surface drawable and wedged the GPU.
@@ -1773,7 +1776,7 @@ mod tests {
         let mut reg = ResourceRegistry::new();
         let mut all_indices = Vec::new();
 
-        for handle in 0..(MAX_RESOURCES_PER_CATEGORY as u64 * 4) {
+        for handle in 0..(u64::from(MAX_RESOURCES_PER_CATEGORY) * 4) {
             let idx = reg.register_storage_buffer(handle);
             all_indices.push(idx);
             reg.unregister_buffer(handle, None, false);
@@ -1794,7 +1797,7 @@ mod tests {
     fn uniform_buffer_slots_are_reused_after_unregister() {
         let mut reg = ResourceRegistry::new();
         let mut all_indices = Vec::new();
-        for handle in 0..(MAX_RESOURCES_PER_CATEGORY as u64 * 4) {
+        for handle in 0..(u64::from(MAX_RESOURCES_PER_CATEGORY) * 4) {
             let idx = reg.register_uniform_buffer(handle);
             all_indices.push(idx);
             reg.unregister_buffer(handle, None, false);

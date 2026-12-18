@@ -72,6 +72,11 @@ pub(super) fn row_byte_offset(row: u32) -> u64 {
     u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE) * 4
 }
 
+/// `u32` element offset of ring row `row`; exact because `row_byte_offset` is a multiple of 4.
+fn row_word_offset(row: u32) -> Result<usize> {
+    Ok(usize::try_from(row_byte_offset(row) / 4)?)
+}
+
 /// Per-device frame-table GPU resources (stable arg-buffer descriptors + ring).
 pub(super) struct MetalFrameTable {
     /// Kept alive for arg-buffer slot 0 encoding; not read at runtime on Metal.
@@ -165,8 +170,8 @@ impl MetalFrameTable {
         let writable = self.staging.as_ref().unwrap_or(&self.table);
         let table_ptr = writable.contents().cast::<u32>();
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
-        let byte_offset = usize::try_from(row_byte_offset(row))?;
-        let dest_ptr = unsafe { table_ptr.cast::<u8>().add(byte_offset).cast::<u32>() };
+        let word_offset = row_word_offset(row)?;
+        let dest_ptr = unsafe { table_ptr.add(word_offset) };
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr, copy_u32s);
         }
@@ -337,8 +342,8 @@ pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u3
         let table_ptr = writable.contents().cast::<u32>();
         drop(ft);
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
-        let byte_offset = usize::try_from(row_byte_offset(row))?;
-        unsafe { table_ptr.cast::<u8>().add(byte_offset).cast::<u32>() }
+        let word_offset = row_word_offset(row)?;
+        unsafe { table_ptr.add(word_offset) }
     };
     unsafe {
         std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr, copy_u32s);
@@ -407,15 +412,16 @@ mod tests {
 
     #[test]
     fn row_byte_offset_non_overlapping_and_in_bounds() {
+        let row_bytes = u64::from(FRAME_TABLE_ROW_STRIDE) * 4;
         for row in 0..FRAME_TABLE_ROWS {
             let off = row_byte_offset(row);
-            assert_eq!(off, row as u64 * FRAME_TABLE_ROW_STRIDE as u64 * 4);
+            assert_eq!(off, u64::from(row) * row_bytes);
             assert!(
-                off + FRAME_TABLE_ROW_STRIDE as u64 * 4 <= FRAME_TABLE_TABLE_BYTES,
+                off + row_bytes <= FRAME_TABLE_TABLE_BYTES,
                 "row {row} payload overflows table buffer"
             );
             if row > 0 {
-                let prev_end = row_byte_offset(row - 1) + FRAME_TABLE_ROW_STRIDE as u64 * 4;
+                let prev_end = row_byte_offset(row - 1) + row_bytes;
                 assert!(off >= prev_end, "row {row} overlaps row {}", row - 1);
             }
         }
@@ -463,8 +469,8 @@ mod tests {
     }
 
     /// `record_submission` with token equal to `completed` is the canonical
-    /// pattern used by synchronous paths (render_to, surface render with wait).
-    /// Token == completed must *not* stall — wait_required returns None.
+    /// pattern used by synchronous paths (`render_to`, surface render with wait).
+    /// Token == completed must *not* stall — `wait_required` returns None.
     #[test]
     fn record_with_completed_token_never_stalls() {
         let mut ring = FrameTableRing::new(4);
@@ -549,7 +555,7 @@ mod tests {
         let mut layout = crate::backend::shared::PushLayout::default();
         layout.reserved[0] = 7;
         let before = layout.reserved[0];
-        let row_offset: u32 = 0 * FRAME_TABLE_ROW_STRIDE;
+        let row_offset: u32 = 0;
         layout.reserved[0] = layout.reserved[0].wrapping_add(row_offset);
         assert_eq!(
             layout.reserved[0], before,

@@ -202,7 +202,7 @@ pub(super) fn render_to(
         &attachments,
         render_target.depth_texture.as_deref(),
         clear_depth,
-    );
+    )?;
 
     let command_buffer = logical_device.command_queue.new_command_buffer();
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);

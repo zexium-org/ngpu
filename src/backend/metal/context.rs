@@ -144,8 +144,11 @@ pub(super) fn detach_for_destroy(
 ) -> Option<MetalContextDestroyWork> {
     let sc_arc = state.contexts.remove(&ctx)?;
     let sc_mutex = std::sync::Arc::try_unwrap(sc_arc)
-        .unwrap_or_else(|_| panic!("context {ctx} Arc still has extra owners at destroy"));
-    let sc = sc_mutex.into_inner().expect("context Mutex poisoned");
+        .map_err(|_| tracing::error!("context {ctx} Arc still has extra owners at destroy"))
+        .ok()?;
+    let sc = sc_mutex
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let device = sc.device;
     let ld = state.devices.get(&device)?.clone();
     Some(MetalContextDestroyWork { sc, ld })

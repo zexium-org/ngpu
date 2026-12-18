@@ -1255,6 +1255,29 @@ mod tests {
         assert!(!backend.is_device_valid(device));
     }
 
+    /// Host-visible buffers stay `contents()`-mapped only on shared heaps.
+    fn assert_host_buffer_placement(host_state: &types::BufferState, shared_heaps: bool) {
+        if shared_heaps {
+            assert_eq!(
+                host_state.buffer.storage_mode(),
+                ::metal::MTLStorageMode::Shared
+            );
+            assert!(
+                !host_state.buffer.contents().is_null(),
+                "host-visible buffer is mapped"
+            );
+            assert!(!host_state.is_device_allocated);
+            assert!(host_state.placement.host_mapped());
+        } else {
+            assert_eq!(
+                host_state.buffer.storage_mode(),
+                ::metal::MTLStorageMode::Private
+            );
+            assert!(!host_state.is_device_allocated);
+            assert!(!host_state.placement.host_mapped());
+        }
+    }
+
     /// Issue #330: heap storage follows `supportsFamily(Apple1)`, and host-visible
     /// buffers stay `contents()`-mapped on both paths.
     #[test]
@@ -1330,26 +1353,7 @@ mod tests {
         )
         .expect("texture");
 
-        let host_state = backend.state.buffers.get(&host).unwrap();
-        if shared_heaps {
-            assert_eq!(
-                host_state.buffer.storage_mode(),
-                ::metal::MTLStorageMode::Shared
-            );
-            assert!(
-                !host_state.buffer.contents().is_null(),
-                "host-visible buffer is mapped"
-            );
-            assert!(!host_state.is_device_allocated);
-            assert!(host_state.placement.host_mapped());
-        } else {
-            assert_eq!(
-                host_state.buffer.storage_mode(),
-                ::metal::MTLStorageMode::Private
-            );
-            assert!(!host_state.is_device_allocated);
-            assert!(!host_state.placement.host_mapped());
-        }
+        assert_host_buffer_placement(backend.state.buffers.get(&host).unwrap(), shared_heaps);
 
         let gpu_state = backend.state.buffers.get(&gpu).unwrap();
         assert_eq!(

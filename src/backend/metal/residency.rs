@@ -63,9 +63,9 @@ fn accel_resource_ptr(state: &AccelState) -> usize {
 /// Immutable snapshot of deduplicated `MTLResource` pointers grouped by `MTLResourceUsage`.
 #[derive(Default)]
 pub struct ResidencyLists {
-    rw_ptrs: Box<[usize]>,
-    ro_ptrs: Box<[usize]>,
-    accel_ptrs: Box<[usize]>,
+    rw: Box<[usize]>,
+    ro: Box<[usize]>,
+    accel: Box<[usize]>,
 }
 
 impl ResidencyLists {
@@ -78,11 +78,11 @@ impl ResidencyLists {
     /// current snapshot for `encoder`'s device.
     #[inline]
     pub(super) unsafe fn declare_for_compute(&self, encoder: &mtl::ComputeCommandEncoderRef) {
-        if !self.rw_ptrs.is_empty() {
+        if !self.rw.is_empty() {
             let rw_refs = unsafe {
                 std::slice::from_raw_parts(
-                    self.rw_ptrs.as_ptr().cast::<&mtl::ResourceRef>(),
-                    self.rw_ptrs.len(),
+                    self.rw.as_ptr().cast::<&mtl::ResourceRef>(),
+                    self.rw.len(),
                 )
             };
             encoder.use_resources(
@@ -90,20 +90,20 @@ impl ResidencyLists {
                 mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
             );
         }
-        if !self.ro_ptrs.is_empty() {
+        if !self.ro.is_empty() {
             let ro_refs = unsafe {
                 std::slice::from_raw_parts(
-                    self.ro_ptrs.as_ptr().cast::<&mtl::ResourceRef>(),
-                    self.ro_ptrs.len(),
+                    self.ro.as_ptr().cast::<&mtl::ResourceRef>(),
+                    self.ro.len(),
                 )
             };
             encoder.use_resources(ro_refs, mtl::MTLResourceUsage::Read);
         }
-        if !self.accel_ptrs.is_empty() {
+        if !self.accel.is_empty() {
             let accel_refs = unsafe {
                 std::slice::from_raw_parts(
-                    self.accel_ptrs.as_ptr().cast::<&mtl::ResourceRef>(),
-                    self.accel_ptrs.len(),
+                    self.accel.as_ptr().cast::<&mtl::ResourceRef>(),
+                    self.accel.len(),
                 )
             };
             encoder.use_resources(accel_refs, mtl::MTLResourceUsage::Read);
@@ -137,9 +137,9 @@ impl ResidencySets {
     fn snapshot(&mut self) -> Arc<ResidencyLists> {
         Arc::clone(self.published.get_or_insert_with(|| {
             Arc::new(ResidencyLists {
-                rw_ptrs: self.rw.as_slice().into(),
-                ro_ptrs: self.ro.as_slice().into(),
-                accel_ptrs: self.accel.as_slice().into(),
+                rw: self.rw.as_slice().into(),
+                ro: self.ro.as_slice().into(),
+                accel: self.accel.as_slice().into(),
             })
         }))
     }
@@ -235,7 +235,7 @@ impl DeviceResidency {
             core.on_buffer_event(&event);
         });
         let tex_sub = textures.connect_scoped_weak(device_handle, &core, |core, event| {
-            core.on_texture_event(&event)
+            core.on_texture_event(&event);
         });
         let acc_sub = accels.connect_scoped_weak(device_handle, &core, |core, event| {
             core.on_accel_event(&event);
@@ -281,12 +281,13 @@ impl ContextResidencySlot {
     /// Resolve the up-to-date [`ResidencyLists`] for this context without touching shared device
     /// locks in steady state.
     pub(super) fn resolve(&mut self, device_residency: &DeviceResidency) -> Arc<ResidencyLists> {
-        if self.dirty.swap(false, Ordering::AcqRel) || self.cached.is_none() {
-            let fresh = device_residency.snapshot();
-            self.cached = Some(Arc::clone(&fresh));
-            fresh
-        } else {
-            Arc::clone(self.cached.as_ref().expect("checked is_some"))
+        if !self.dirty.swap(false, Ordering::AcqRel)
+            && let Some(cached) = &self.cached
+        {
+            return Arc::clone(cached);
         }
+        let fresh = device_residency.snapshot();
+        self.cached = Some(Arc::clone(&fresh));
+        fresh
     }
 }

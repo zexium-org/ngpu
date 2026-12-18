@@ -440,7 +440,7 @@ pub(super) fn create(
     let library = shader
         .compute_library
         .as_ref()
-        .expect("compute library must be compiled before pipeline creation");
+        .context("compute library must be compiled before pipeline creation")?;
 
     let shader_debug_name =
         debug_name.map_or_else(|| format!("compute_shader#{compute_shader}"), str::to_owned);
@@ -537,10 +537,10 @@ pub(super) fn begin_compute_encoder<'a>(
     const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
 
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
-    let encoder = match pass {
-        Some(pass) => command_buffer.compute_command_encoder_with_descriptor(pass),
-        None => command_buffer.new_compute_command_encoder(),
-    };
+    let encoder = pass.map_or_else(
+        || command_buffer.new_compute_command_encoder(),
+        |pass| command_buffer.compute_command_encoder_with_descriptor(pass),
+    );
     logical_device
         .heap_allocator
         .lock_unpoisoned()
@@ -1031,11 +1031,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         let expected = (width as usize) * (height as usize) * (bpp as usize);
         anyhow::ensure!(
             data_len == expected,
-            "WriteTexture: expected {} bytes for {}x{}, got {}",
-            expected,
-            width,
-            height,
-            data_len
+            "WriteTexture: expected {expected} bytes for {width}x{height}, got {data_len}"
         );
         if expected == 0 {
             return Ok(());
@@ -1085,9 +1081,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         let expected = (region.width as usize) * (region.height as usize) * (bpp as usize);
         anyhow::ensure!(
             data_len == expected,
-            "WriteTextureRegion: expected {} bytes, got {}",
-            expected,
-            data_len
+            "WriteTextureRegion: expected {expected} bytes, got {data_len}"
         );
         if expected == 0 {
             return Ok(());
@@ -2192,6 +2186,7 @@ fn submit_graph_inner(
 }
 
 /// One offscreen render pass of a graph submission.
+#[derive(Clone, Copy)]
 struct RenderPassSubmit<'a> {
     target: super::super::RenderTargetHandle,
     color_ops: &'a [crate::types::ColorPassOps],
@@ -2232,7 +2227,7 @@ fn record_render_pass_to_buffer(
         &attachments,
         render_target.depth_texture.as_deref(),
         clear_depth,
-    );
+    )?;
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);

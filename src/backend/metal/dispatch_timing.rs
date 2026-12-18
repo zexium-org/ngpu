@@ -17,6 +17,7 @@
 use crate::checked::f64_from_u64;
 use metal as mtl;
 use objc::{msg_send, sel, sel_impl};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -154,9 +155,10 @@ impl DispatchTimer {
                 -1.0
             };
             let label = label.replace('\\', "\\\\").replace('"', "\\\"");
-            out.push_str(&format!(
-                "{{\"cb\":{cb_index},\"i\":{i},\"label\":\"{label}\",\"us\":{us:.3}}}\n"
-            ));
+            let _ = writeln!(
+                out,
+                "{{\"cb\":{cb_index},\"i\":{i},\"label\":\"{label}\",\"us\":{us:.3}}}"
+            );
         }
         if let Ok(mut f) = file.lock() {
             let _ = f.write_all(out.as_bytes());

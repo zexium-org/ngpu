@@ -9,7 +9,7 @@ use super::utils::index_format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::IndexFormat;
 use ::metal as mtl;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use mtl::MTLPrimitiveType;
 use std::collections::HashMap;
 
@@ -389,6 +389,7 @@ pub(super) fn record(
 
 /// Create a render pass descriptor for the given color attachments (pass slot order).
 /// Returns a reference from the autorelease pool (valid until pool drains).
+/// Fails when the descriptor lacks a requested color or depth attachment slot.
 pub(super) fn create_render_pass<'a>(
     colors: &[(
         &mtl::TextureRef,
@@ -397,7 +398,7 @@ pub(super) fn create_render_pass<'a>(
     )],
     depth_texture: Option<&mtl::TextureRef>,
     clear_depth: Option<f32>,
-) -> &'a mtl::RenderPassDescriptorRef {
+) -> Result<&'a mtl::RenderPassDescriptorRef> {
     use crate::types::{LoadOp, StoreOp};
     let descriptor = mtl::RenderPassDescriptor::new();
 
@@ -405,7 +406,7 @@ pub(super) fn create_render_pass<'a>(
         let color_attachment = descriptor
             .color_attachments()
             .object_at(slot as u64)
-            .expect("Metal render pass descriptor must have the requested color attachment");
+            .context("Metal render pass descriptor must have the requested color attachment")?;
         color_attachment.set_texture(Some(texture));
 
         match ops.load {
@@ -431,9 +432,9 @@ pub(super) fn create_render_pass<'a>(
     }
 
     if let Some(depth) = depth_texture {
-        let depth_attachment = descriptor.depth_attachment().expect(
+        let depth_attachment = descriptor.depth_attachment().context(
             "Metal render pass descriptor must have a depth attachment when depth texture is set",
-        );
+        )?;
         depth_attachment.set_texture(Some(depth));
         if let Some(depth_value) = clear_depth {
             depth_attachment.set_load_action(mtl::MTLLoadAction::Clear);
@@ -444,5 +445,5 @@ pub(super) fn create_render_pass<'a>(
         depth_attachment.set_store_action(mtl::MTLStoreAction::Store);
     }
 
-    descriptor
+    Ok(descriptor)
 }

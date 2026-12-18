@@ -274,22 +274,24 @@ pub(super) fn create(
 /// Destroy a surface.
 pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
     let (device_handle, slots, drawable_texture_handles, drawable_slots, current_texture_handle) =
-        match state.surfaces.get(&surface) {
-            Some(s) => (
-                Some(s.device_handle),
-                Some(s.bindless_storage_slots),
-                s.drawable_texture_handles,
-                s.drawable_slots,
-                s.current_texture_handle,
-            ),
-            None => (
+        state.surfaces.get(&surface).map_or(
+            (
                 None,
                 None,
                 [None; MAX_FRAMES_IN_FLIGHT],
                 [None; MAX_FRAMES_IN_FLIGHT],
                 None,
             ),
-        };
+            |s| {
+                (
+                    Some(s.device_handle),
+                    Some(s.bindless_storage_slots),
+                    s.drawable_texture_handles,
+                    s.drawable_slots,
+                    s.current_texture_handle,
+                )
+            },
+        );
 
     for (tex_handle, drawable) in drawable_texture_handles.into_iter().zip(drawable_slots) {
         if let Some(tex_handle) = tex_handle {
@@ -357,6 +359,8 @@ fn wait_for_slot(
     device_handle: DeviceHandle,
     frame_slot: usize,
 ) -> Result<()> {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
     let ss = state
         .surfaces
         .get(&surface)
@@ -375,8 +379,6 @@ fn wait_for_slot(
     if slot_busy_until <= super::context::device_retired(state, device_handle) {
         return Ok(());
     }
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
     let _wz = crate::tracy_zone!("mtl.surface.acquire.wait_slot");
     anyhow::ensure!(
         super::context::wait_until_device_seq_at_least(
@@ -558,11 +560,10 @@ pub(super) fn prepare_present_work(
 
     let Some(drawable_ptr) = drawable_ptr else {
         let present_timeline = if state.devices.contains_key(&device_handle) {
-            if let Some(sc_arc) = state.contexts.get(&ctx) {
-                super::drain_context_deletion_queue_to_signaled(sc_arc)
-            } else {
-                super::context::device_retired(state, device_handle)
-            }
+            state.contexts.get(&ctx).map_or_else(
+                || super::context::device_retired(state, device_handle),
+                super::drain_context_deletion_queue_to_signaled,
+            )
         } else {
             super::context::device_retired(state, device_handle)
         };

@@ -97,7 +97,7 @@ pub(super) fn init() {
     let (tx, rx) = std::sync::mpsc::sync_channel::<String>(CHAN_CAP);
     let _ = SENDER.set(tx);
 
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("ngpu_api_log_writer".into())
         .spawn(move || {
             use std::io::Write;
@@ -110,8 +110,10 @@ pub(super) fn init() {
                 let _ = writer.flush();
             }
             let _ = writer.flush();
-        })
-        .expect("spawn ngpu_api_log_writer");
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("NGPU_API_LOG: cannot spawn writer thread: {e}");
+    }
 }
 
 static SYNC_WRITER: OnceLock<std::sync::Mutex<std::io::BufWriter<std::fs::File>>> = OnceLock::new();

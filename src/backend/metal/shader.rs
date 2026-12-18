@@ -723,9 +723,9 @@ mod tests {
         patch_vertex_stage_in_pointer,
     };
 
-    /// Bindless vertex shader: Slang emits [[stage_in]] on a `thread*` pointer
-    /// in the internal dispatch function (vs_main_0).  That occurrence must be
-    /// stripped; the legitimate [[stage_in]] on the real [[vertex]] entry point
+    /// Bindless vertex shader: Slang emits `[[stage_in]]` on a `thread*` pointer
+    /// in the internal dispatch function (`vs_main_0`).  That occurrence must be
+    /// stripped; the legitimate `[[stage_in]]` on the real [[vertex]] entry point
     /// must be preserved.
     #[test]
     fn stage_in_stripped_from_internal_thread_pointer_fn() {
@@ -760,7 +760,7 @@ mod tests {
 
     /// Simple vertex shader (no bindless, no KernelContext): the only helper
     /// function uses `thread*` for passing the input by pointer, but that line
-    /// does NOT carry [[stage_in]].  The real entry point's [[stage_in]] on a
+    /// does NOT carry `[[stage_in]]`.  The real entry point's `[[stage_in]]` on a
     /// value-type parameter must survive unchanged.
     ///
     /// This is the exact case that broke `render_target_integration` tests when
@@ -782,7 +782,7 @@ mod tests {
         );
     }
 
-    /// No [[stage_in]] anywhere: patch must be a no-op.
+    /// No `[[stage_in]]` anywhere: patch must be a no-op.
     #[test]
     fn stage_in_noop_when_absent() {
         let msl = "[[kernel]] void cs_main(device uint* buf [[buffer(0)]])\n{\n}\n";
@@ -812,10 +812,10 @@ mod tests {
         assert_eq!(patch_mesh_msl_user_semantics(&out), out);
     }
 
-    /// Slang bug present: vertex shader has EntryPointParams_0 inside
-    /// KernelContext_0 but the entry point exposes only [[buffer(0)]].
+    /// Slang bug present: vertex shader has `EntryPointParams_0` inside
+    /// `KernelContext_0` but the entry point exposes only [[buffer(0)]].
     /// The patch must inject [[buffer(1)]] into the signature and wire the
-    /// entryPointParams_0 field in the body.
+    /// `entryPointParams_0` field in the body.
     #[test]
     fn vertex_ep_params_injected_when_buffer1_missing() {
         let msl = concat!(
@@ -869,7 +869,7 @@ mod tests {
         );
     }
 
-    /// No EntryPointParams_0 at all (simple shader): must be a no-op.
+    /// No `EntryPointParams_0` at all (simple shader): must be a no-op.
     #[test]
     fn vertex_ep_params_noop_when_no_entry_point_params() {
         let msl = concat!(
@@ -904,7 +904,7 @@ mod tests {
         );
     }
 
-    /// Slang Bug A: EntryPointParams_0 emitted as a bare value parameter
+    /// Slang Bug A: `EntryPointParams_0` emitted as a bare value parameter
     /// (no `constant*`, no `[[buffer(1)]]`).  The patch must:
     ///   1. Fix the signature to `constant* VAR [[buffer(1)]])`.
     ///   2. Rewrite member accesses from `VAR.field` to `VAR->field`.
@@ -957,7 +957,7 @@ mod tests {
         );
     }
 
-    /// No EntryPointParams_0 at all: no-op.
+    /// No `EntryPointParams_0` at all: no-op.
     #[test]
     fn compute_ep_params_noop_when_absent() {
         let msl = concat!(
@@ -972,7 +972,7 @@ mod tests {
         );
     }
 
-    /// Pattern 1a: explicit `thread array<...>` copy from a KernelContext field.
+    /// Pattern 1a: explicit `thread array<...>` copy from a `KernelContext` field.
     /// Must become a `threadgroup array<...>&` reference.
     #[test]
     fn threadgroup_copies_explicit_thread_patched() {
@@ -997,7 +997,7 @@ mod tests {
     }
 
     /// Pattern 1b: implicit thread qualifier (bare `array<...>` with no explicit
-    /// address space) copied from a KernelContext field.
+    /// address space) copied from a `KernelContext` field.
     /// Must become a `threadgroup array<...>&` reference.
     #[test]
     fn threadgroup_copies_implicit_thread_patched() {
@@ -1064,7 +1064,7 @@ mod tests {
         );
     }
 
-    /// Both Bug A (missing EntryPointParams constant*) and Bug B (thread array
+    /// Both Bug A (missing `EntryPointParams` constant*) and Bug B (thread array
     /// copy from kernelContext) are present.  A single call to the orchestrator
     /// must fix both.
     #[test]
