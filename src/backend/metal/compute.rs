@@ -26,7 +26,7 @@ use std::sync::Arc;
 const DEFAULT_WORKGROUP: [u32; 3] = [64, 1, 1];
 use crate::timeline::TimelineValue;
 use crate::types::{BufferFlags, BufferKind, ResourceCategory};
-use objc2::rc::autoreleasepool;
+use objc2::rc::{Retained, autoreleasepool};
 
 /// True when this submission records GPU encoder work beyond CPU-only `WriteBuffer` nodes.
 ///
@@ -538,31 +538,33 @@ fn resolve_context_residency(
 }
 
 /// `pass` carries counter sample attachments when dispatch timing is on.
-pub(super) fn begin_compute_encoder<'a>(
-    command_buffer: &'a mtl::CommandBufferRef,
+pub(super) fn begin_compute_encoder(
+    command_buffer: &mtl::CommandBufferRef,
     pass: Option<&mtl::ComputePassDescriptorRef>,
     _state: &MetalState,
     logical_device: &super::types::LogicalDevice,
     residency: &super::residency::ResidencyLists,
-) -> &'a mtl::ComputeCommandEncoderRef {
+) -> Result<mtl::ComputeCommandEncoder> {
     const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
 
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
-    let encoder = pass.map_or_else(
-        || command_buffer.computeCommandEncoder(),
-        |pass| command_buffer.computeCommandEncoderWithDescriptor(pass),
-    );
+    let encoder = pass
+        .map_or_else(
+            || command_buffer.computeCommandEncoder(),
+            |pass| command_buffer.computeCommandEncoderWithDescriptor(pass),
+        )
+        .context("computeCommandEncoder returned nil")?;
     logical_device
         .heap_allocator
         .lock_unpoisoned()
-        .use_heaps_for_compute(encoder);
+        .use_heaps_for_compute(&encoder);
     logical_device
         .texture_heap
         .lock_unpoisoned()
-        .use_heaps_for_compute(encoder);
+        .use_heaps_for_compute(&encoder);
 
     unsafe {
-        residency.declare_for_compute(encoder);
+        residency.declare_for_compute(&encoder);
     }
 
     let frame_table = logical_device.frame_table.lock_unpoisoned();
@@ -579,7 +581,7 @@ pub(super) fn begin_compute_encoder<'a>(
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(logical_device.gpu_argument_buffer()), 0, 0);
     }
-    encoder
+    Ok(encoder)
 }
 
 /// Encoder currently recording into the command buffer.
@@ -588,13 +590,13 @@ pub(super) fn begin_compute_encoder<'a>(
 /// mutually exclusive. The variants make "both open" unrepresentable and make every encoder
 /// access total: [`CommandRecorder::compute_encoder`] and the `blit_for_*` methods return the
 /// encoder directly instead of an `Option` that callers must unwrap.
-enum ActiveEncoder<'a> {
+enum ActiveEncoder {
     Idle,
-    Compute(&'a mtl::ComputeCommandEncoderRef),
-    Blit(&'a mtl::BlitCommandEncoderRef),
+    Compute(mtl::ComputeCommandEncoder),
+    Blit(mtl::BlitCommandEncoder),
 }
 
-impl ActiveEncoder<'_> {
+impl ActiveEncoder {
     /// Ends the active encoder, if any, and returns to [`Self::Idle`].
     fn end(&mut self) {
         match std::mem::replace(self, Self::Idle) {
@@ -731,7 +733,7 @@ struct CommandRecorder<'a, 'u> {
     /// `gpu_idle` and the submission records GPU encoder work beyond CPU-only writes.
     cpu_write_fast_path: bool,
     debug_groups: bool,
-    active: ActiveEncoder<'a>,
+    active: ActiveEncoder,
     current_pipeline: Option<&'a ComputePipelineState>,
     has_recorded_gpu_work: bool,
     blit_touched_bufs: Vec<BufferHandle>,
@@ -814,8 +816,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 self.copy_buffer_to_texture(*dst, region)
             }
             GpuCommand::SetPipeline(handle) => {
-                self.set_pipeline(*handle);
-                Ok(())
+                self.set_pipeline(*handle)
             }
             GpuCommand::BindResourcesRaw {
                 indices,
@@ -831,8 +832,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 self.dispatch(
                     label.as_deref(),
                     [*workgroups_x, *workgroups_y, *workgroups_z],
-                );
-                Ok(())
+                )
             }
             GpuCommand::DispatchBatch {
                 label,
@@ -880,12 +880,12 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
 
     /// Returns the compute encoder, ending an open blit encoder and opening a compute
     /// encoder when none is active.
-    fn compute_encoder(&mut self) -> &'a mtl::ComputeCommandEncoderRef {
+    fn compute_encoder(&mut self) -> Result<mtl::ComputeCommandEncoder> {
         self.blit_touched_bufs.clear();
         self.blit_touched_texs.clear();
         self.has_recorded_gpu_work = true;
-        if let ActiveEncoder::Compute(encoder) = self.active {
-            return encoder;
+        if let ActiveEncoder::Compute(encoder) = &self.active {
+            return Ok(Retained::clone(encoder));
         }
         self.active.end();
         if super::api_log::enabled() {
@@ -901,7 +901,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             self.cx.state,
             self.cx.logical_device,
             self.cx.residency,
-        );
+        )?;
         if let Some(pipeline) = self.current_pipeline {
             encoder.setComputePipelineState(&pipeline.pipeline);
         }
@@ -916,44 +916,66 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 );
             }
         }
-        self.active = ActiveEncoder::Compute(encoder);
-        encoder
+        self.active = ActiveEncoder::Compute(Retained::clone(&encoder));
+        Ok(encoder)
     }
 
     /// Ends the active encoder and opens a fresh blit encoder.
-    fn begin_blit(&mut self) -> &'a mtl::BlitCommandEncoderRef {
+    fn begin_blit(&mut self) -> Result<mtl::BlitCommandEncoder> {
         self.active.end();
         if super::api_log::enabled() {
             super::api_log::log_encoder_open("blit");
         }
-        let encoder = self.cx.command_buffer.blitCommandEncoder();
-        self.active = ActiveEncoder::Blit(encoder);
+        let encoder = self
+            .cx
+            .command_buffer
+            .blitCommandEncoder()
+            .context("blitCommandEncoder returned nil")?;
+        self.active = ActiveEncoder::Blit(Retained::clone(&encoder));
         self.blit_touched_bufs.clear();
         self.blit_touched_texs.clear();
         self.has_recorded_gpu_work = true;
-        encoder
+        Ok(encoder)
+    }
+
+    /// Returns the open blit encoder when one is active.
+    fn open_blit(&self) -> Option<mtl::BlitCommandEncoder> {
+        match &self.active {
+            ActiveEncoder::Blit(encoder) => Some(Retained::clone(encoder)),
+            _ => None,
+        }
     }
 
     /// Returns a blit encoder, splitting only if `handle` was already written in the
     /// current encoder session.
-    fn blit_for_buffer(&mut self, handle: BufferHandle) -> &'a mtl::BlitCommandEncoderRef {
-        let encoder = match self.active {
-            ActiveEncoder::Blit(encoder) if !self.blit_touched_bufs.contains(&handle) => encoder,
-            _ => self.begin_blit(),
+    fn blit_for_buffer(&mut self, handle: BufferHandle) -> Result<mtl::BlitCommandEncoder> {
+        let reusable = if self.blit_touched_bufs.contains(&handle) {
+            None
+        } else {
+            self.open_blit()
+        };
+        let encoder = match reusable {
+            Some(encoder) => encoder,
+            None => self.begin_blit()?,
         };
         self.blit_touched_bufs.push(handle);
-        encoder
+        Ok(encoder)
     }
 
     /// Returns a blit encoder, splitting only if `handle` was already written in the
     /// current encoder session.
-    fn blit_for_texture(&mut self, handle: TextureHandle) -> &'a mtl::BlitCommandEncoderRef {
-        let encoder = match self.active {
-            ActiveEncoder::Blit(encoder) if !self.blit_touched_texs.contains(&handle) => encoder,
-            _ => self.begin_blit(),
+    fn blit_for_texture(&mut self, handle: TextureHandle) -> Result<mtl::BlitCommandEncoder> {
+        let reusable = if self.blit_touched_texs.contains(&handle) {
+            None
+        } else {
+            self.open_blit()
+        };
+        let encoder = match reusable {
+            Some(encoder) => encoder,
+            None => self.begin_blit()?,
         };
         self.blit_touched_texs.push(handle);
-        encoder
+        Ok(encoder)
     }
 
     /// Runs `encode` inside a debug group named `label` when capture debug groups are on.
@@ -988,7 +1010,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         if clear_size == 0 {
             return Ok(());
         }
-        let encoder = self.blit_for_buffer(buffer);
+        let encoder = self.blit_for_buffer(buffer)?;
         let range = mtl::NSRange::new(mtl::ns_uint(offset), mtl::ns_uint(clear_size));
         if super::api_log::enabled() {
             super::api_log::log_fill_buffer(buffer, clear_size);
@@ -1021,7 +1043,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             return Ok(());
         }
 
-        let encoder = self.blit_for_buffer(handle);
+        let encoder = self.blit_for_buffer(handle)?;
         let (stg_buf, stg_off) = self.uploads.next_belt_slice()?;
         unsafe {
             encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
@@ -1060,7 +1082,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         if expected == 0 {
             return Ok(());
         }
-        let encoder = self.blit_for_texture(handle);
+        let encoder = self.blit_for_texture(handle)?;
         let scratch = self.uploads.next_texture_scratch("WriteTexture")?;
         let bytes_per_row = u64::from(width) * u64::from(bpp);
         if super::api_log::enabled() {
@@ -1101,9 +1123,9 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         if expected == 0 {
             return Ok(());
         }
-        let encoder = self.blit_for_texture(handle);
+        let encoder = self.blit_for_texture(handle)?;
         let scratch = self.uploads.next_texture_scratch("WriteTextureRegion")?;
-        Self::encode_scratch_to_region(encoder, scratch, tex_state, region, bpp);
+        Self::encode_scratch_to_region(&encoder, scratch, tex_state, region, bpp);
         Ok(())
     }
 
@@ -1127,9 +1149,9 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         if expected == 0 {
             return Ok(());
         }
-        let encoder = self.blit_for_texture(handle);
+        let encoder = self.blit_for_texture(handle)?;
         let scratch = self.uploads.next_texture_scratch("CopyBufferToTexture")?;
-        Self::encode_scratch_to_region(encoder, scratch, tex_state, region, bpp);
+        Self::encode_scratch_to_region(&encoder, scratch, tex_state, region, bpp);
         Ok(())
     }
 
@@ -1154,13 +1176,14 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         };
     }
 
-    fn set_pipeline(&mut self, handle: ComputePipelineHandle) {
+    fn set_pipeline(&mut self, handle: ComputePipelineHandle) -> Result<()> {
         let state = self.cx.state;
-        let encoder = self.compute_encoder();
+        let encoder = self.compute_encoder()?;
         if let Some(pipeline) = state.compute_pipelines.get(&handle) {
             encoder.setComputePipelineState(&pipeline.pipeline);
             self.current_pipeline = Some(pipeline);
         }
+        Ok(())
     }
 
     fn bind_resources_raw(
@@ -1170,7 +1193,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         frame_table_base: u32,
     ) -> Result<()> {
         let state = self.cx.state;
-        let encoder = self.compute_encoder();
+        let encoder = self.compute_encoder()?;
         if let Some(pipeline) = self.current_pipeline {
             crate::backend::with_layout_validation(state.validation, || {
                 crate::backend::validate_raw_binding_strides(
@@ -1206,15 +1229,15 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(())
     }
 
-    fn dispatch(&mut self, label: Option<&str>, [x, y, z]: [u32; 3]) {
-        let encoder = self.compute_encoder();
+    fn dispatch(&mut self, label: Option<&str>, [x, y, z]: [u32; 3]) -> Result<()> {
+        let encoder = self.compute_encoder()?;
         let Some(pipeline) = self.current_pipeline else {
-            return;
+            return Ok(());
         };
         if super::api_log::enabled() {
             super::api_log::log_dispatch(label, x, y, z);
         }
-        self.in_debug_group(encoder, label, || {
+        self.in_debug_group(&encoder, label, || {
             encoder.dispatchThreadgroups_threadsPerThreadgroup(
                 MTLSize {
                     width: x as usize,
@@ -1228,10 +1251,11 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             timer.label_current(label);
             self.active.end();
         }
+        Ok(())
     }
 
     fn dispatch_batch(&mut self, label: Option<&str>, arg_data: &[u8], count: u32) -> Result<()> {
-        let encoder = self.compute_encoder();
+        let encoder = self.compute_encoder()?;
         if super::api_log::enabled() {
             super::api_log::log_dispatch_batch(label, count);
         }
@@ -1251,8 +1275,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             stride,
         );
         let threads_per_group = thread_group_size(pipeline);
-        self.in_debug_group(encoder, label, || {
-            self.encode_batch_entries(encoder, threads_per_group, arg_data, entry_count)
+        self.in_debug_group(&encoder, label, || {
+            self.encode_batch_entries(&encoder, threads_per_group, arg_data, entry_count)
         })
     }
 
@@ -1320,7 +1344,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         offset: u64,
     ) -> Result<()> {
         let state = self.cx.state;
-        let encoder = self.compute_encoder();
+        let encoder = self.compute_encoder()?;
         let buf_state = state
             .buffers
             .get(&buffer)
@@ -1332,7 +1356,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         if super::api_log::enabled() {
             super::api_log::log_dispatch_indirect(label, buffer, offset);
         }
-        self.in_debug_group(encoder, label, || unsafe {
+        self.in_debug_group(&encoder, label, || unsafe {
             encoder
                 .dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
                     &buf_state.buffer,
@@ -1345,8 +1369,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
 
     fn copy_texture(&mut self, src: TextureHandle, dst: TextureHandle) -> Result<()> {
         let state = self.cx.state;
-        self.blit_for_texture(src);
-        let encoder = self.blit_for_texture(dst);
+        self.blit_for_texture(src)?;
+        let encoder = self.blit_for_texture(dst)?;
         let src_state = state
             .textures
             .get(&src)
@@ -1378,8 +1402,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         dst_region: &TextureRegion,
     ) -> Result<()> {
         let state = self.cx.state;
-        self.blit_for_texture(src);
-        let encoder = self.blit_for_texture(dst);
+        self.blit_for_texture(src)?;
+        let encoder = self.blit_for_texture(dst)?;
         let src_state = state
             .textures
             .get(&src)
@@ -1417,8 +1441,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         size: u64,
     ) -> Result<()> {
         let state = self.cx.state;
-        self.blit_for_buffer(src);
-        let encoder = self.blit_for_buffer(dst);
+        self.blit_for_buffer(src)?;
+        let encoder = self.blit_for_buffer(dst)?;
         let src_state = state.buffers.get(&src).context("CopyBuffer: invalid src")?;
         let dst_state = state.buffers.get(&dst).context("CopyBuffer: invalid dst")?;
         if src_offset.saturating_add(size) > src_state.size
@@ -1448,7 +1472,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         layout: &TextureCopyFootprint,
     ) -> Result<()> {
         let state = self.cx.state;
-        let encoder = self.blit_for_buffer(dst);
+        let encoder = self.blit_for_buffer(dst)?;
         let src_state = state
             .textures
             .get(&src)
@@ -1474,7 +1498,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         dst: TextureHandle,
     ) -> Result<()> {
         let state = self.cx.state;
-        let encoder = self.blit_for_texture(dst);
+        let encoder = self.blit_for_texture(dst)?;
         let src_rt = state
             .render_targets
             .get(&src)
@@ -1513,7 +1537,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     /// Emits a memory barrier on the open compute encoder; barriers carry no work when no
     /// compute encoder is open because encoder boundaries already order resource access.
     fn resource_barrier(&self, barriers: &[ResourceBarrier]) {
-        let ActiveEncoder::Compute(encoder) = self.active else {
+        let ActiveEncoder::Compute(encoder) = &self.active else {
             return;
         };
         let state = self.cx.state;

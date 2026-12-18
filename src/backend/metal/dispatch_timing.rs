@@ -70,7 +70,7 @@ impl DispatchTimer {
         let sets = device.counterSets()?;
         let timestamp = sets
             .iter()
-            .find(|s| s.name().eq_ignore_ascii_case("timestamp"))?;
+            .find(|s| s.name().to_string().eq_ignore_ascii_case("timestamp"))?;
         let desc = mtl::MTLCounterSampleBufferDescriptor::new();
         desc.setCounterSet(Some(timestamp.as_ref()));
         desc.setStorageMode(mtl::MTLStorageMode::Shared);

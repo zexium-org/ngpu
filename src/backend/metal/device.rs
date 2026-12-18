@@ -136,8 +136,8 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         .iter()
         .find(|a| a.adapter_id == adapter_id)
         .map(|a| a.device.clone())
-        .or_else(|| mtl::MTLCopyAllDevices().get(adapter_id as usize))
-        .or_else(mtl::MTLCreateSystemDefaultDevice)
+        .or_else(|| mtl::MTLCopyAllDevices().iter().nth(adapter_id as usize))
+        .or_else(|| mtl::MTLCreateSystemDefaultDevice())
         .context("No Metal device available")?;
     let device = mtl_device;
 
@@ -196,7 +196,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         matches!(memory.heap, HeapStorage::Shared),
         "MTLHeap",
     );
-    let (heap_allocator, texture_heap) = create_heaps(&device, heap_size, memory.heap);
+    let (heap_allocator, texture_heap) = create_heaps(&device, heap_size, memory.heap)?;
 
     let (argument_encoder, texture_encoder, storage_image_encoder, sampler_encoder, accel_encoder) =
         create_argument_encoders(&device)?;
@@ -345,10 +345,11 @@ fn create_heaps(
     device: &mtl::Device,
     heap_size: u64,
     storage: HeapStorage,
-) -> (HeapAllocator, TextureHeapAllocator) {
+) -> Result<(HeapAllocator, TextureHeapAllocator)> {
     let mode = heap_mtl_storage(storage);
     tracing::info!("Creating buffer heap allocator ({:?})...", mode);
-    let buffer_heap = super::types::new_tracked_heap(device, heap_size, mode);
+    let buffer_heap = super::types::new_tracked_heap(device, heap_size, mode)
+        .context("failed to create the buffer heap")?;
     let heap_allocator = HeapAllocator::new(device.clone(), buffer_heap, heap_size);
     tracing::info!(
         "Created buffer heap allocator (primary={}MB)",
@@ -356,11 +357,12 @@ fn create_heaps(
     );
 
     tracing::info!("Creating texture heap ({:?})...", mode);
-    let texture_heap_raw = super::types::new_tracked_heap(device, heap_size, mode);
+    let texture_heap_raw = super::types::new_tracked_heap(device, heap_size, mode)
+        .context("failed to create the texture heap")?;
     let texture_heap = TextureHeapAllocator::new(device.clone(), texture_heap_raw, heap_size);
     tracing::info!("Created texture heap (size={}MB)", heap_size / 1024 / 1024);
 
-    (heap_allocator, texture_heap)
+    Ok((heap_allocator, texture_heap))
 }
 
 /// Create the four argument encoders used for buffers, sampled textures, storage images,

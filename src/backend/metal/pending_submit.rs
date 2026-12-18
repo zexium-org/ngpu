@@ -16,6 +16,7 @@ use block2::RcBlock;
 use mtl::{MTLBuffer as _, MTLCommandBuffer as _, MTLResource as _};
 use objc2::msg_send;
 use objc2::rc::autoreleasepool;
+use objc2::runtime::ProtocolObject;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -181,7 +182,10 @@ impl PendingSubmit for MetalCommitPendingSubmit {
             unsafe {
                 command_buffer_ref.addCompletedHandler(RcBlock::as_ptr(&handler));
             }
-            command_buffer_ref.encode_signal_event(self.timeline_event.as_ref(), signal_value);
+            command_buffer_ref.encodeSignalEvent_value(
+                ProtocolObject::from_ref(&*self.timeline_event),
+                signal_value,
+            );
             tracing::debug!(
                 "[mtl.cb_commit] kind={} signal_value={signal_value} queue=command_queue",
                 self.log_kind
@@ -268,7 +272,10 @@ impl PendingSubmit for MetalPresentPendingSubmit {
             let drawable_ref: &mtl::DrawableRef =
                 unsafe { &*(drawable_ptr as *const mtl::DrawableRef) };
 
-            command_buffer.encode_signal_event(self.timeline_event.as_ref(), signal_value);
+            command_buffer.encodeSignalEvent_value(
+                ProtocolObject::from_ref(&*self.timeline_event),
+                signal_value,
+            );
             let return_image = self.return_image;
             let surface = self.surface;
             let signal_queue_present = std::sync::Arc::clone(&self.signal_queue_present);

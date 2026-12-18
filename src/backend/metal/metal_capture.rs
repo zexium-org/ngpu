@@ -147,7 +147,9 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
         return true;
     }
 
-    let manager = mtl::MTLCaptureManager::sharedCaptureManager();
+    // SAFETY: `sharedCaptureManager` has no preconditions; it returns the process-wide
+    // singleton retained for the lifetime of `manager`.
+    let manager = unsafe { mtl::MTLCaptureManager::sharedCaptureManager() };
     if manager.isCapturing() {
         tracing::warn!("NGPU_METAL_CAPTURE: CaptureManager already capturing; skipping start");
         return false;

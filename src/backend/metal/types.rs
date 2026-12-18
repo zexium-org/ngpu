@@ -176,7 +176,7 @@ impl HeapAllocator {
         }
 
         let overflow_size = (size * 2).clamp(MIN_OVERFLOW_HEAP_SIZE, MAX_HEAP_SIZE);
-        let new_heap = self.create_heap(overflow_size);
+        let new_heap = self.create_heap(overflow_size)?;
         tracing::info!(
             target: "ngpu::diag::alloc",
             "Created overflow buffer heap (size={}MB, overflow_count={}, request_mb={}, primary_used_mb={}/{}MB, hwm_mb={})",
@@ -262,8 +262,9 @@ impl HeapAllocator {
                 .max(MIN_HEAP_SIZE)
                 .min(recommended_max / 2);
 
-            if new_size > self.primary_size {
-                let new_primary = self.create_heap(new_size);
+            if new_size > self.primary_size
+                && let Some(new_primary) = self.create_heap(new_size)
+            {
                 tracing::info!(
                     target: "ngpu::diag::alloc",
                     "Resized primary buffer heap: {}MB -> {}MB (high_water_mark={}MB)",
@@ -333,8 +334,9 @@ impl HeapAllocator {
         let too_small = self.primary_size < min_capacity;
         let too_large = self.primary_size > target.saturating_mul(4);
 
-        if too_small || too_large {
-            let new_primary = self.create_heap(target);
+        if (too_small || too_large)
+            && let Some(new_primary) = self.create_heap(target)
+        {
             tracing::info!(
                 target: "ngpu::diag::alloc",
                 "{} primary buffer heap: {}MB -> {}MB (requested={}MB)",
@@ -362,7 +364,7 @@ impl HeapAllocator {
         self.primary.storageMode()
     }
 
-    fn create_heap(&self, size: u64) -> Heap {
+    fn create_heap(&self, size: u64) -> Option<Heap> {
         new_tracked_heap(&self.device, size, self.primary.storageMode())
     }
 }
@@ -431,7 +433,7 @@ impl TextureHeapAllocator {
                 .size,
         );
         let overflow_size = (alloc_size * 2).max(MIN_OVERFLOW_HEAP_SIZE);
-        let new_heap = self.create_heap(overflow_size);
+        let new_heap = self.create_heap(overflow_size)?;
         tracing::info!(
             target: "ngpu::diag::alloc",
             "Created overflow texture heap (size={}MB, overflow_count={})",
@@ -511,7 +513,7 @@ impl TextureHeapAllocator {
         self.primary.storageMode()
     }
 
-    fn create_heap(&self, size: u64) -> Heap {
+    fn create_heap(&self, size: u64) -> Option<Heap> {
         new_tracked_heap(&self.device, size, self.primary.storageMode())
     }
 }
@@ -536,14 +538,18 @@ pub(super) fn new_tracked_heap(
     device: &mtl::Device,
     size: u64,
     storage: mtl::MTLStorageMode,
-) -> Heap {
+) -> Option<Heap> {
     let desc = mtl::MTLHeapDescriptor::new();
     desc.setSize(mtl::ns_uint(size));
     desc.setStorageMode(storage);
     desc.setCpuCacheMode(mtl::MTLCPUCacheMode::DefaultCache);
     desc.setType(mtl::MTLHeapType::Automatic);
     desc.setHazardTrackingMode(mtl::MTLHazardTrackingMode::Tracked);
-    device.newHeapWithDescriptor(&desc).map(mtl::Heap::from)
+    let heap = device.newHeapWithDescriptor(&desc).map(mtl::Heap::from);
+    if heap.is_none() {
+        tracing::warn!(size, ?storage, "newHeapWithDescriptor returned nil");
+    }
+    heap
 }
 
 /// GPU resource retained until [`TimelineValue`] completion on a context [`SharedEvent`].
