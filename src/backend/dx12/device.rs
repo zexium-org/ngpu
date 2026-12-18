@@ -299,7 +299,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
 
     let rtv_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-        NumDescriptors: 256,
+        NumDescriptors: super::types::RTV_DSV_HEAP_CAPACITY,
         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         NodeMask: 0,
     };
@@ -313,7 +313,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
 
     let dsv_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-        NumDescriptors: 256,
+        NumDescriptors: super::types::RTV_DSV_HEAP_CAPACITY,
         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         NodeMask: 0,
     };
@@ -547,6 +547,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             rtv_descriptor_size,
             dsv_heap,
             dsv_descriptor_size,
+            rtv_dsv: std::sync::Mutex::default(),
             cbv_srv_uav_heap,
             cbv_srv_uav_descriptor_size,
             sampler_heap,

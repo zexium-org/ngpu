@@ -177,11 +177,7 @@ pub(super) fn create(
         let buffer: ID3D12Resource = unsafe { swapchain.GetBuffer(saturating_u32(i)) }
             .context("Failed to get swapchain buffer")?;
 
-        let rtv_offset = state.rtv_dsv.free_rtv.pop().unwrap_or_else(|| {
-            let off = state.rtv_dsv.next_rtv;
-            state.rtv_dsv.next_rtv += 1;
-            off
-        });
+        let rtv_offset = logical_device.alloc_rtv_slot()?;
 
         let rtv_handle = unsafe {
             let mut handle = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -248,8 +244,7 @@ pub(super) fn create(
         .context("Failed to create surface depth buffer")?;
         let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
 
-        let dsv_off = state.rtv_dsv.next_dsv;
-        state.rtv_dsv.next_dsv += 1;
+        let dsv_off = logical_device.alloc_dsv_slot()?;
 
         let dsv_handle = unsafe {
             let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -363,12 +358,10 @@ pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
     if let Some(surface_state) = state.resources.surfaces.remove(&surface_handle) {
         if let Some(logical_device) = state.devices.logical.get(&surface_state.device_handle) {
             let _ = wait_for_gpu(logical_device);
-        }
-        for offset in surface_state.rtv_offsets {
-            state.rtv_dsv.free_rtv.push(offset);
-        }
-        if let Some(dsv_off) = surface_state.dsv_offset {
-            state.rtv_dsv.free_dsv.push(dsv_off);
+            logical_device.free_rtv_slots(surface_state.rtv_offsets);
+            if let Some(dsv_off) = surface_state.dsv_offset {
+                logical_device.free_dsv_slot(dsv_off);
+            }
         }
         if let Some(SendSyncHandle(waitable)) = surface_state.frame_latency_waitable {
             unsafe { CloseHandle(waitable) }.ok();
@@ -870,11 +863,14 @@ pub(super) fn resize(
             .surfaces
             .get_mut(&surface_handle)
             .context("Invalid surface handle")?;
-        for old_offset in surface.rtv_offsets.drain(..) {
-            state.rtv_dsv.free_rtv.push(old_offset);
-        }
+        let logical_device = state
+            .devices
+            .logical
+            .get(&device_handle)
+            .context("Surface's device is invalid")?;
+        logical_device.free_rtv_slots(surface.rtv_offsets.drain(..));
         if let Some(old_dsv) = surface.dsv_offset.take() {
-            state.rtv_dsv.free_dsv.push(old_dsv);
+            logical_device.free_dsv_slot(old_dsv);
         }
         surface.render_targets.clear();
         surface.depth_texture = None;
@@ -925,11 +921,12 @@ pub(super) fn resize(
         let buffer: ID3D12Resource = unsafe { surface.swapchain.GetBuffer(saturating_u32(i)) }
             .context("Failed to get swapchain buffer")?;
 
-        let rtv_offset = state.rtv_dsv.free_rtv.pop().unwrap_or_else(|| {
-            let off = state.rtv_dsv.next_rtv;
-            state.rtv_dsv.next_rtv += 1;
-            off
-        });
+        let rtv_offset = state
+            .devices
+            .logical
+            .get(&device_handle)
+            .context("Surface's device is invalid")?
+            .alloc_rtv_slot()?;
 
         let rtv_handle = unsafe {
             let mut handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -1007,11 +1004,7 @@ pub(super) fn resize(
         .context("Failed to create surface depth buffer on resize")?;
         let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
 
-        let dsv_off = state.rtv_dsv.free_dsv.pop().unwrap_or_else(|| {
-            let off = state.rtv_dsv.next_dsv;
-            state.rtv_dsv.next_dsv += 1;
-            off
-        });
+        let dsv_off = logical_device.alloc_dsv_slot()?;
 
         let dsv_handle = unsafe {
             let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();

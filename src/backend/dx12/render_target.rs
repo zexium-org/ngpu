@@ -43,23 +43,6 @@ use windows::{
     core::Interface,
 };
 
-/// Allocate one RTV heap slot, reusing recycled slots first.
-fn alloc_rtv_offset(state: &mut Dx12State) -> Result<u32> {
-    const RTV_HEAP_CAPACITY: u32 = 256;
-    if let Some(off) = state.rtv_dsv.free_rtv.pop() {
-        return Ok(off);
-    }
-    if state.rtv_dsv.next_rtv >= RTV_HEAP_CAPACITY {
-        anyhow::bail!(
-            "DX12 RTV descriptor heap exhausted ({RTV_HEAP_CAPACITY} slots); \
-             offscreen RenderTargets were likely dropped without destroy_render_target"
-        );
-    }
-    let off = state.rtv_dsv.next_rtv;
-    state.rtv_dsv.next_rtv += 1;
-    Ok(off)
-}
-
 /// Create a multisampled color resource in the `COMMON` state.
 fn create_msaa_color(
     state: &Dx12State,
@@ -108,7 +91,7 @@ fn create_msaa_color(
 
 /// Create the color textures and their RTVs. On error nothing stays allocated.
 fn create_color_attachments(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     spec: &RenderTargetSpec<'_>,
 ) -> Result<(Vec<TextureHandle>, Vec<u32>, Vec<ID3D12Resource>)> {
@@ -128,7 +111,12 @@ fn create_color_attachments(
                 TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
             )?;
             colors.push(handle);
-            let offset = alloc_rtv_offset(state)?;
+            let offset = state
+                .devices
+                .logical
+                .get(&device_handle)
+                .context("Invalid device handle")?
+                .alloc_rtv_slot()?;
             offsets.push(offset);
             let single = state
                 .resources
@@ -166,7 +154,9 @@ fn create_color_attachments(
     match result {
         Ok(()) => Ok((colors, offsets, msaa)),
         Err(error) => {
-            state.rtv_dsv.free_rtv.extend(offsets);
+            if let Some(logical_device) = state.devices.logical.get(&device_handle) {
+                logical_device.free_rtv_slots(offsets);
+            }
             for handle in colors {
                 super::texture::destroy(state, handle);
             }
@@ -250,7 +240,7 @@ fn resolve_msaa(
 /// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
 #[expect(clippy::too_many_lines)]
 pub(super) fn create_with_depth(
-    state: &mut Dx12State,
+    state: &Dx12State,
     device_handle: DeviceHandle,
     spec: &RenderTargetSpec<'_>,
 ) -> Result<RenderTargetHandle> {
@@ -315,11 +305,7 @@ pub(super) fn create_with_depth(
         .context("Failed to create depth buffer")?;
         let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
 
-        let dsv_off = state.rtv_dsv.free_dsv.pop().unwrap_or_else(|| {
-            let off = state.rtv_dsv.next_dsv;
-            state.rtv_dsv.next_dsv += 1;
-            off
-        });
+        let dsv_off = logical_device.alloc_dsv_slot()?;
 
         let dsv_handle = unsafe {
             let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -389,7 +375,7 @@ pub(super) fn create_with_depth(
 }
 
 /// Destroy an offscreen render target and recycle its RTV/DSV descriptor slots.
-pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
+pub(super) fn destroy(state: &Dx12State, target: RenderTargetHandle) {
     let Some(rt) = state
         .resources
         .render_targets
@@ -399,12 +385,14 @@ pub(super) fn destroy(state: &mut Dx12State, target: RenderTargetHandle) {
     else {
         return;
     };
-    state.rtv_dsv.free_rtv.extend(rt.rtv_offsets);
+    if let Some(logical_device) = state.devices.logical.get(&rt.device_handle) {
+        logical_device.free_rtv_slots(rt.rtv_offsets);
+        if let Some(dsv) = rt.dsv_offset {
+            logical_device.free_dsv_slot(dsv);
+        }
+    }
     for color in rt.colors {
         super::texture::destroy(state, color);
-    }
-    if let Some(dsv) = rt.dsv_offset {
-        state.rtv_dsv.free_dsv.push(dsv);
     }
 }
 

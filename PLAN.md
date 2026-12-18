@@ -38,7 +38,7 @@ Goldy の変更履歴（CHANGELOG.md）では、`device.inner.backend.lock()` �
 | 0 | `SlotAllocator` ロックフリー化 | shared.rs | 完了 |
 | 1 | トレイト `&self` 化と `Arc<dyn GpuBackend>` 置換。Mock のみ内部可変化して検証 | mod.rs, mock.rs, runtime.rs, api/*, resource.rs（`lock_backend` 全撤去） | 約 90 箇所 |
 | 2 | Vulkan の状態分割（devices / contexts / resources / descriptors / staging）、`ResourceRegistry` のシャード化 | vulkan/* | 約 100 箇所 |
-| 3 | DX12 に同じ分割を適用 **【 今 コ コ 】** | dx12/* | 約 100 箇所 |
+| 3 | DX12 に同じ分割を適用（devices / contexts / resources、`ResourceRegistry` シャード化は適用済み。RTV/DSV スロットを `LogicalDevice` 単位の `Mutex` へ移設） | dx12/* | 約 100 箇所 |
 | 4 | Metal に同じ分割を適用 | metal/* | 約 110 箇所 |
 | 5 | `submission_worker`、`Owned::drop`、`Instance` の残存 `lock` 除去と、並行性テスト追加 | submission_worker.rs, context.rs, api/surface.rs | 約 40 箇所 |
 

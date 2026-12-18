@@ -288,12 +288,6 @@ impl Dx12Backend {
                 samplers: std::sync::Arc::new(std::sync::RwLock::new(types::SamplerTable::new())),
                 accels: std::sync::Arc::new(std::sync::RwLock::new(types::AccelTable::new())),
             },
-            rtv_dsv: types::RtvDsvOffsets {
-                next_rtv: 0,
-                free_rtv: Vec::new(),
-                next_dsv: 0,
-                free_dsv: Vec::new(),
-            },
             slang_compiler,
             device_removed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             validation,
@@ -1048,7 +1042,7 @@ impl GpuBackendMut for Dx12Backend {
         device_handle: DeviceHandle,
         spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle> {
-        render_target::create_with_depth(&mut self.state, device_handle, spec)
+        render_target::create_with_depth(&self.state, device_handle, spec)
     }
 
     fn render_target_texture(
@@ -1069,7 +1063,7 @@ impl GpuBackendMut for Dx12Backend {
     }
 
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
-        render_target::destroy(&mut self.state, target);
+        render_target::destroy(&self.state, target);
     }
 
     fn import_external_texture(

@@ -802,6 +802,10 @@ pub struct LogicalDevice {
     pub rtv_descriptor_size: u32,
     pub dsv_heap: Direct3D12::ID3D12DescriptorHeap,
     pub dsv_descriptor_size: u32,
+    /// Slot allocator of [`Self::rtv_heap`] and [`Self::dsv_heap`].
+    ///
+    /// Lock order: leaf lock. No other lock is taken while it is held.
+    pub(super) rtv_dsv: Mutex<RtvDsvSlots>,
     pub cbv_srv_uav_heap: Direct3D12::ID3D12DescriptorHeap,
     pub cbv_srv_uav_descriptor_size: u32,
     pub sampler_heap: Direct3D12::ID3D12DescriptorHeap,
@@ -881,6 +885,31 @@ pub type SharedContextMap =
 pub type SharedContextFrameTable = Arc<super::frame_table::ContextFrameTable>;
 
 impl LogicalDevice {
+    /// Allocate one RTV slot, reusing recycled slots first.
+    pub(crate) fn alloc_rtv_slot(&self) -> anyhow::Result<u32> {
+        self.rtv_dsv.lock_unpoisoned().rtv.alloc().ok_or_else(|| {
+            anyhow::anyhow!(
+                "DX12 RTV descriptor heap exhausted ({RTV_DSV_HEAP_CAPACITY} slots); \
+                 offscreen RenderTargets were likely dropped without destroy_render_target"
+            )
+        })
+    }
+
+    /// Allocate one DSV slot, reusing recycled slots first.
+    pub(crate) fn alloc_dsv_slot(&self) -> anyhow::Result<u32> {
+        self.rtv_dsv.lock_unpoisoned().dsv.alloc().ok_or_else(|| {
+            anyhow::anyhow!("DX12 DSV descriptor heap exhausted ({RTV_DSV_HEAP_CAPACITY} slots)")
+        })
+    }
+
+    pub(crate) fn free_rtv_slots(&self, slots: impl IntoIterator<Item = u32>) {
+        self.rtv_dsv.lock_unpoisoned().rtv.free.extend(slots);
+    }
+
+    pub(crate) fn free_dsv_slot(&self, slot: u32) {
+        self.rtv_dsv.lock_unpoisoned().dsv.free.push(slot);
+    }
+
     pub(crate) fn process_deletion_queue_up_to(&self, context_fences: &SharedContextFences) {
         let batch = {
             let fences = context_fences.read_unpoisoned();
@@ -1511,17 +1540,35 @@ pub(super) struct ResourceTables {
     pub accels: SharedAccelTable,
 }
 
-/// RTV/DSV descriptor-heap offset allocation (CBV/SRV/UAV and sampler slots live in
-/// [`LogicalDevice::resource_registry`]).
-pub(super) struct RtvDsvOffsets {
-    /// Next RTV descriptor offset (high-water mark; prefer `free_rtv` first)
-    pub next_rtv: u32,
-    /// Recycled RTV descriptor slots available for reuse
-    pub free_rtv: Vec<u32>,
-    /// Next DSV descriptor offset (high-water mark; prefer `free_dsv` first)
-    pub next_dsv: u32,
-    /// Recycled DSV descriptor slots available for reuse
-    pub free_dsv: Vec<u32>,
+/// Slot count of each per-device RTV and DSV descriptor heap.
+pub const RTV_DSV_HEAP_CAPACITY: u32 = 256;
+
+/// Free-list allocator over one heap of [`RTV_DSV_HEAP_CAPACITY`] slots.
+#[derive(Default)]
+struct HeapSlots {
+    /// High-water mark; recycled slots are preferred.
+    next: u32,
+    free: Vec<u32>,
+}
+
+impl HeapSlots {
+    fn alloc(&mut self) -> Option<u32> {
+        self.free.pop().or_else(|| {
+            (self.next < RTV_DSV_HEAP_CAPACITY).then(|| {
+                let slot = self.next;
+                self.next += 1;
+                slot
+            })
+        })
+    }
+}
+
+/// RTV/DSV descriptor-heap slot allocation of one device (CBV/SRV/UAV and sampler
+/// slots live in [`LogicalDevice::resource_registry`]).
+#[derive(Default)]
+pub(super) struct RtvDsvSlots {
+    rtv: HeapSlots,
+    dsv: HeapSlots,
 }
 
 /// Consolidated DX12 backend state.
@@ -1537,7 +1584,6 @@ pub(super) struct Dx12State {
     pub devices: DeviceState,
     pub contexts: ContextState,
     pub resources: ResourceTables,
-    pub rtv_dsv: RtvDsvOffsets,
     /// Per-backend Slang compiler instance
     pub slang_compiler: crate::slang::SlangCompiler,
     /// Set to `true` when a TDR / device-removal is detected (fence completed with `u64::MAX`
