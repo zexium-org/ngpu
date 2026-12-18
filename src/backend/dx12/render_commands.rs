@@ -140,6 +140,7 @@ impl Recorder<'_> {
                 cmd.IASetPrimitiveTopology(topology_to_d3d12(pipeline.topology));
             }
         }
+        drop(pipelines_read);
     }
 
     fn set_vertex_buffer(
@@ -159,6 +160,7 @@ impl Recorder<'_> {
             SizeInBytes: u32::try_from(buf_state.size - offset)?,
             StrideInBytes: self.vertex_stride,
         };
+        drop(buffers_read);
         // SAFETY: `cmd` is an open list; `view` is copied by the call.
         unsafe { cmd.IASetVertexBuffers(slot, Some(&[view])) };
         Ok(())
@@ -181,6 +183,7 @@ impl Recorder<'_> {
             SizeInBytes: u32::try_from(buf_state.size - offset)?,
             Format: format,
         };
+        drop(buffers_read);
         // SAFETY: `cmd` is an open list; `view` is copied by the call.
         unsafe { cmd.IASetIndexBuffer(Some(&raw const view)) };
         Ok(())
