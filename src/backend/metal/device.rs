@@ -136,8 +136,8 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         .iter()
         .find(|a| a.adapter_id == adapter_id)
         .map(|a| a.device.clone())
-        .or_else(|| mtl::Device::all().get(adapter_id as usize).cloned())
-        .or_else(mtl::Device::system_default)
+        .or_else(|| mtl::MTLCopyAllDevices().get(adapter_id as usize))
+        .or_else(mtl::MTLCreateSystemDefaultDevice)
         .context("No Metal device available")?;
     let device = mtl_device;
 
@@ -206,7 +206,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         argument_buffer.as_ref(),
         argument_encoder.as_ref(),
         memory.discrete,
-    );
+    )?;
 
     let handle = state.next_device_handle;
     state.next_device_handle += 1;

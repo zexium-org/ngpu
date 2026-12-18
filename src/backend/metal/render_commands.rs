@@ -9,7 +9,7 @@ use super::types::{LogicalDevice, PipelineState, PushLayout, RESOURCE_SLOT_BUFFE
 use super::utils::index_format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::IndexFormat;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use mtl::MTLPrimitiveType;
 use mtl::MTLRenderCommandEncoder as _;
 use std::collections::HashMap;
@@ -405,9 +405,8 @@ pub(super) fn record(
 }
 
 /// Create a render pass descriptor for the given color attachments (pass slot order).
-/// Returns a reference from the autorelease pool (valid until pool drains).
-/// Fails when the descriptor lacks a requested color or depth attachment slot.
-pub(super) fn create_render_pass<'a>(
+/// Returns the owned descriptor.
+pub(super) fn create_render_pass(
     colors: &[(
         &mtl::TextureRef,
         Option<&mtl::TextureRef>,
@@ -415,7 +414,7 @@ pub(super) fn create_render_pass<'a>(
     )],
     depth_texture: Option<&mtl::TextureRef>,
     clear_depth: Option<f32>,
-) -> Result<&'a mtl::RenderPassDescriptorRef> {
+) -> Result<mtl::RenderPassDescriptor> {
     use crate::types::{LoadOp, StoreOp};
     let descriptor = mtl::MTLRenderPassDescriptor::new();
 
@@ -450,9 +449,7 @@ pub(super) fn create_render_pass<'a>(
     }
 
     if let Some(depth) = depth_texture {
-        let depth_attachment = descriptor.depthAttachment().context(
-            "Metal render pass descriptor must have a depth attachment when depth texture is set",
-        )?;
+        let depth_attachment = descriptor.depthAttachment();
         depth_attachment.setTexture(Some(depth.as_ref()));
         if let Some(depth_value) = clear_depth {
             depth_attachment.setLoadAction(mtl::MTLLoadAction::Clear);

@@ -161,6 +161,8 @@ fn insert_buffer_common(
     is_device_allocated: bool,
     placement: crate::backend::metal_storage::MetalBufferPlacement,
     element_stride: Option<u32>,
+    access: BufferKind,
+    flags: BufferFlags,
 ) -> Result<()> {
     let logical_device = state
         .devices
@@ -284,6 +286,8 @@ pub(super) fn create(
         is_device_allocated,
         placement,
         element_stride,
+        access,
+        flags,
     )?;
 
     Ok(handle)

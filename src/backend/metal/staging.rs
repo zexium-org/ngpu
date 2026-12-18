@@ -52,11 +52,7 @@ fn allocate_chunk(device: &mtl::DeviceRef, size: u64) -> Result<MetalBeltChunk> 
         )
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
-    let mapped = buffer.contents().cast::<u8>();
-    anyhow::ensure!(
-        !mapped.is_null(),
-        "StagingBelt: new_buffer returned null contents (size={size})"
-    );
+    let mapped = buffer.contents().cast::<u8>().as_ptr();
     Ok(MetalBeltChunk {
         buffer,
         capacity: size,
@@ -156,11 +152,7 @@ fn allocate_texture_staging_entry(
         )
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
-    let mapped = buffer.contents().cast::<u8>();
-    anyhow::ensure!(
-        !mapped.is_null(),
-        "TextureStagingPool: new_buffer returned null contents (size={size})"
-    );
+    let mapped = buffer.contents().cast::<u8>().as_ptr();
     Ok(TextureStagingEntry {
         buffer,
         capacity: size,

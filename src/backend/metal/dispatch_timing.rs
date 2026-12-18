@@ -16,11 +16,12 @@
 
 use super::mtl;
 use crate::checked::f64_from_u64;
-use mtl::{MTLCommandBuffer as _, MTLDevice as _};
+use mtl::{MTLCommandBuffer as _, MTLCounterSet as _, MTLDevice as _};
 use objc2::msg_send;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::PathBuf;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -117,11 +118,13 @@ impl DispatchTimer {
         }
         let cb_index = NEXT_CB.fetch_add(1, Ordering::Relaxed);
         let timer = Arc::new(self);
-        let handler = block2::RcBlock::new(move |cb: &mtl::CommandBufferRef| {
-            timer.report(cb, cb_index);
+        let handler = block2::RcBlock::new(move |cb: NonNull<mtl::CommandBufferRef>| {
+            // SAFETY: Metal passes the completing command buffer, valid for the call.
+            timer.report(unsafe { cb.as_ref() }, cb_index);
         });
+        // SAFETY: `addCompletedHandler` copies the block (retain); `handler` outlives the call.
         unsafe {
-            command_buffer.addCompletedHandler(&handler);
+            command_buffer.addCompletedHandler(block2::RcBlock::as_ptr(&handler));
         }
     }
 

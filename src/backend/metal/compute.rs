@@ -333,7 +333,8 @@ use super::mtl;
 use anyhow::{Context, Result};
 use mtl::{
     MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _, MTLCommandEncoder as _,
-    MTLCommandQueue as _, MTLComputeCommandEncoder as _, MTLDevice as _, MTLLibrary as _,
+    MTLCommandQueue as _, MTLComputeCommandEncoder as _, MTLDevice as _, MTLFunction as _,
+    MTLLibrary as _,
     MTLRenderCommandEncoder as _, MTLSharedEvent as _,
 };
 use mtl::{MTLBlitOption, MTLOrigin, MTLSize};
@@ -1731,7 +1732,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
     let gpu_idle = state.contexts.get(&ctx).is_none_or(|sc_arc| {
         let sc = sc_arc.lock_unpoisoned();
         sc.last_committed_timeline
-            .is_none_or(|last| sc.timeline_event.as_ref().signaledValue() >= last)
+            .is_none_or(|last| sc.timeline_event.signaledValue() >= last)
     });
 
     if !has_upload {
@@ -1740,7 +1741,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
 
     if let Some(sc_arc) = state.contexts.get(&ctx) {
         let mut sc = sc_arc.lock_unpoisoned();
-        let completed = sc.timeline_event.as_ref().signaledValue();
+        let completed = sc.timeline_event.signaledValue();
         sc.staging_belt.reclaim(completed);
         sc.texture_staging_pool.reclaim(completed);
     }
@@ -1794,7 +1795,6 @@ fn context_signaled_value(state: &MetalState, ctx: ContextHandle) -> TimelineVal
         sc_arc
             .lock_unpoisoned()
             .timeline_event
-            .as_ref()
             .signaledValue()
     })
 }
@@ -1803,16 +1803,17 @@ fn context_signaled_value(state: &MetalState, ctx: ContextHandle) -> TimelineVal
 fn open_command_buffer(
     ld: &super::types::LogicalDevice,
     label: &str,
-) -> (super::metal_capture::CaptureSession, mtl::CommandBuffer) {
+) -> Result<(super::metal_capture::CaptureSession, mtl::CommandBuffer)> {
     let capture_session = super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
     let command_buffer = ld
         .command_queue
         .commandBuffer()
-        .map(mtl::CommandBuffer::from);
+        .map(mtl::CommandBuffer::from)
+        .context("commandBuffer returned nil")?;
     if capture_session.is_active() {
         command_buffer.setLabel(Some(&mtl::NSString::from_str(label)));
     }
-    (capture_session, command_buffer)
+    Ok((capture_session, command_buffer))
 }
 
 /// Per-submission values of [`commit_submission`].
@@ -1921,7 +1922,7 @@ fn submit_inner(
         })
         .transpose()?;
 
-    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit");
+    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit")?;
     encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
 
     let (belt_slices, texture_scratches, gpu_idle) =
@@ -2115,7 +2116,7 @@ fn submit_graph_inner(
         })
         .transpose()?;
 
-    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit_graph");
+    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit_graph")?;
     encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
 
     let all_compute_cmds: Vec<&GpuCommand> = commands
@@ -2209,11 +2210,11 @@ fn record_render_pass_to_buffer(
     let color_textures = super::render_target::color_attachments(state, render_target, color_ops)?;
     let attachments: Vec<_> = color_textures
         .iter()
-        .map(|(texture, resolve, ops)| (&**texture, resolve.as_deref(), *ops))
+        .map(|(texture, resolve, ops)| (&***texture, resolve.as_ref().map(|r| &***r), *ops))
         .collect();
     let render_pass = super::render_commands::create_render_pass(
         &attachments,
-        render_target.depth_texture.as_deref(),
+        render_target.depth_texture.as_ref().map(|t| &***t),
         clear_depth,
     )?;
 
@@ -2221,16 +2222,16 @@ fn record_render_pass_to_buffer(
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
     let encoder = if is_mesh {
         super::objc_catch::catch_objc("new_render_command_encoder(mesh)", || {
-            command_buffer.renderCommandEncoderWithDescriptor(render_pass)
+            command_buffer.renderCommandEncoderWithDescriptor(&render_pass)
         })?
         .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?
     } else {
         command_buffer
-            .renderCommandEncoderWithDescriptor(render_pass)
+            .renderCommandEncoderWithDescriptor(&render_pass)
             .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?
     };
     super::render_commands::declare_pass_resources(
-        encoder,
+        &encoder,
         logical_device,
         &state.buffers,
         &state.textures,
@@ -2254,7 +2255,7 @@ fn record_render_pass_to_buffer(
     });
 
     super::render_commands::record(
-        encoder,
+        &encoder,
         commands,
         &state.pipelines,
         &state.buffers,

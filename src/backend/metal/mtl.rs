@@ -10,7 +10,7 @@ use objc2::runtime::ProtocolObject;
 use std::ops::Deref;
 use std::sync::Mutex;
 
-pub use objc2_foundation::{NSArray, NSRange, NSString, NSUInteger};
+pub use objc2_foundation::{NSArray, NSRange, NSString, NSUInteger, NSURL};
 pub use objc2_metal::*;
 
 pub type AccelerationStructure = Shared<ProtocolObject<dyn MTLAccelerationStructure>>;
@@ -48,6 +48,7 @@ pub type Library = Retained<ProtocolObject<dyn MTLLibrary>>;
 pub type PrimitiveAccelerationStructureDescriptor =
     Retained<MTLPrimitiveAccelerationStructureDescriptor>;
 pub type RenderCommandEncoderRef = ProtocolObject<dyn MTLRenderCommandEncoder>;
+pub type RenderPassDescriptor = Retained<MTLRenderPassDescriptor>;
 pub type RenderPassDescriptorRef = MTLRenderPassDescriptor;
 pub type RenderPipelineColorAttachmentDescriptorArrayRef =
     MTLRenderPipelineColorAttachmentDescriptorArray;

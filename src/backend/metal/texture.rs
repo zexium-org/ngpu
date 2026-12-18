@@ -135,10 +135,11 @@ fn allocate_mtl_texture(
 /// Skipped (with the existing overflow tolerance) when the slot exceeds the argument buffer.
 fn encode_texture_slot(
     argument_buffer: &mtl::BufferRef,
-    encoder: &mtl::ArgumentEncoderRef,
+    encoder: &mtl::SyncArgumentEncoder,
     global: u32,
     texture: &mtl::TextureRef,
 ) {
+    let encoder = encoder.lock_unpoisoned();
     let encoded_length = mtl::u64_from_ns(encoder.encodedLength());
     let offset = u64::from(global) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
@@ -206,7 +207,7 @@ pub(super) fn import_external(
             .context("Invalid device handle")?;
         let raw: *mut AnyObject = unsafe {
             objc2::msg_send![
-                logical_device.device,
+                &*logical_device.device,
                 newTextureWithDescriptor: &*descriptor,
                 iosurface: surface,
                 plane: plane_index
@@ -222,6 +223,7 @@ pub(super) fn import_external(
             )
         }
         .context("newTextureWithDescriptor:iosurface:plane: returned nil")?;
+        let texture = mtl::Texture::from(texture);
         let local = logical_device
             .descriptors
             .lock_unpoisoned()
@@ -287,7 +289,7 @@ fn register_texture_slots(
     format: TextureFormat,
     mip_levels: u32,
     access: TextureKind,
-) -> TextureSlots {
+) -> Result<TextureSlots> {
     let mut storage_arg_indices = Vec::new();
     let mut storage_views = Vec::new();
     if matches!(
@@ -313,7 +315,8 @@ fn register_texture_slots(
                         mtl::NSRange::new(0, 1),
                     )
                 }
-                .map(mtl::Texture::from);
+                .map(mtl::Texture::from)
+                .context("newTextureViewWithPixelFormat returned nil")?;
                 encode_texture_slot(&logical_device.argument_buffer, encoder, global, &view);
                 storage_views.push(view);
             }
@@ -339,11 +342,11 @@ fn register_texture_slots(
         );
         local
     });
-    TextureSlots {
+    Ok(TextureSlots {
         storage_arg_indices,
         storage_views,
         sampled_arg_buffer_index,
-    }
+    })
 }
 
 /// Create a texture with `extent.mip_levels` mip levels.
@@ -406,7 +409,7 @@ pub(super) fn create(
         format,
         extent.mip_levels,
         access,
-    );
+    )?;
     let is_storage_image = matches!(
         access,
         TextureKind::Direct | TextureKind::DirectInterpolated

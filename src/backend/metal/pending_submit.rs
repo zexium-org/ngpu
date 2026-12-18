@@ -16,6 +16,7 @@ use block2::RcBlock;
 use mtl::{MTLBuffer as _, MTLCommandBuffer as _, MTLResource as _};
 use objc2::msg_send;
 use objc2::rc::autoreleasepool;
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -135,7 +136,7 @@ impl PendingSubmit for MetalCommitPendingSubmit {
         autoreleasepool(|_| {
             let _tz = crate::tracy_zone!("ngpu.submit_worker.mtl.commit", self.log_kind);
             apply_host_sidecar_before_gpu(&self.host_sidecar)?;
-            let command_buffer_ref = self.command_buffer.as_ref();
+            let command_buffer_ref: &mtl::CommandBufferRef = &self.command_buffer;
             let _queue_guard = self.logical_device.queue_lock.lock_unpoisoned();
             if self.api_log_commit && super::api_log::enabled() {
                 super::api_log::log_commit(self.signal_value);
@@ -145,7 +146,9 @@ impl PendingSubmit for MetalCommitPendingSubmit {
             let gpu_timing = self.gpu_timing;
             let log_kind = self.log_kind;
             let commit_instant = self.compute_commit_instant;
-            let handler = RcBlock::new(move |cb: &mtl::CommandBufferRef| {
+            let handler = RcBlock::new(move |cb: NonNull<mtl::CommandBufferRef>| {
+                // SAFETY: Metal passes the completing command buffer, valid for this call.
+                let cb = unsafe { cb.as_ref() };
                 let status = cb.status();
                 if status != mtl::MTLCommandBufferStatus::Completed {
                     let description = super::compute::read_command_buffer_error_description(cb);
@@ -176,7 +179,7 @@ impl PendingSubmit for MetalCommitPendingSubmit {
                 waiter.signal(signal_value);
             });
             unsafe {
-                command_buffer_ref.addCompletedHandler(&handler);
+                command_buffer_ref.addCompletedHandler(RcBlock::as_ptr(&handler));
             }
             command_buffer_ref.encode_signal_event(self.timeline_event.as_ref(), signal_value);
             tracing::debug!(
@@ -258,7 +261,7 @@ impl PendingSubmit for MetalPresentPendingSubmit {
         autoreleasepool(|_| {
             let _tz = crate::tracy_zone!("ngpu.submit_worker.mtl.present");
 
-            let command_buffer = self.command_buffer.as_ref();
+            let command_buffer: &mtl::CommandBufferRef = &self.command_buffer;
             let _queue_guard = self.logical_device.queue_lock.lock_unpoisoned();
             let signal_value = self.signal_value;
             let drawable_ptr = self.drawable_ptr as id;
@@ -272,7 +275,9 @@ impl PendingSubmit for MetalPresentPendingSubmit {
             let return_pending = std::sync::Arc::clone(&self.return_pending);
             let waiter = self.waiter.clone();
             let gpu_timing = self.gpu_timing;
-            let handler = RcBlock::new(move |cb: &mtl::CommandBufferRef| {
+            let handler = RcBlock::new(move |cb: NonNull<mtl::CommandBufferRef>| {
+                // SAFETY: Metal passes the completing command buffer, valid for this call.
+                let cb = unsafe { cb.as_ref() };
                 let (gpu_start, gpu_end): (f64, f64) =
                     unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };
                 gpu_timing.record_interval_secs(gpu_start, gpu_end);
@@ -286,7 +291,7 @@ impl PendingSubmit for MetalPresentPendingSubmit {
                 }
             });
             unsafe {
-                command_buffer.addCompletedHandler(&handler);
+                command_buffer.addCompletedHandler(RcBlock::as_ptr(&handler));
             }
             command_buffer.presentDrawable(drawable_ref);
             if super::api_log::enabled() {

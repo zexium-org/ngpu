@@ -94,11 +94,13 @@ fn vertex_descriptor(
 fn new_depth_stencil_state(
     device: &mtl::DeviceRef,
     depth_stencil: &DepthStencilState,
-) -> mtl::DepthStencilState {
+) -> Result<mtl::DepthStencilState> {
     let descriptor = mtl::MTLDepthStencilDescriptor::new();
     descriptor.setDepthCompareFunction(compare_to_mtl(depth_stencil.depth_compare));
     descriptor.setDepthWriteEnabled(depth_stencil.depth_write_enabled);
-    device.newDepthStencilStateWithDescriptor(&descriptor)
+    device
+        .newDepthStencilStateWithDescriptor(&descriptor)
+        .context("newDepthStencilStateWithDescriptor returned nil")
 }
 
 /// Push-constant categories and binding strides from the first of `shaders` with reflection.
@@ -159,7 +161,8 @@ pub(super) fn create_with_depth(
     let depth_stencil_state = raster.depth_stencil.map(|ds| {
         descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
         new_depth_stencil_state(&logical_device.device, ds)
-    });
+    })
+    .transpose()?;
     let pipeline = logical_device
         .device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
@@ -265,7 +268,8 @@ pub(super) fn create_mesh(
     let depth_stencil_state = depth_stencil.map(|ds| {
         descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
         new_depth_stencil_state(&logical_device.device, ds)
-    });
+    })
+    .transpose()?;
     let pipeline = super::objc_catch::catch_objc("new_mesh_render_pipeline_state", || {
         logical_device
             .device

@@ -184,7 +184,7 @@ fn new_depth_texture(
     format: crate::types::DepthFormat,
     width: u32,
     height: u32,
-) -> mtl::Texture {
+) -> Result<mtl::Texture> {
     let depth_desc = mtl::MTLTextureDescriptor::new();
     unsafe {
         depth_desc.setWidth(mtl::ns_uint(width));
@@ -196,6 +196,7 @@ fn new_depth_texture(
     device
         .newTextureWithDescriptor(&depth_desc)
         .map(mtl::Texture::from)
+        .context("newTextureWithDescriptor returned nil for depth texture")
 }
 
 /// Create a surface for window presentation.
@@ -229,7 +230,9 @@ pub(super) fn create(
     };
     let layer = installed.layer;
     let depth_texture =
-        depth_format.map(|df| new_depth_texture(&logical_device.device, df, width, height));
+        depth_format
+            .map(|df| new_depth_texture(&logical_device.device, df, width, height))
+            .transpose()?;
 
     let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = std::array::from_fn(|_| {
         logical_device
@@ -695,7 +698,6 @@ pub(super) fn submit_frame(state: &mut MetalState, frame: &FrameToken) -> Result
     let sc = sc_arc.lock_unpoisoned();
     Ok(sc
         .timeline_event
-        .as_ref()
         .signaledValue()
         .max(sc.last_committed_timeline.unwrap_or(0)))
 }
@@ -969,7 +971,7 @@ fn register_surface_texture(
                 logical_device
                     .storage_image_encoder
                     .lock_unpoisoned()
-                    .setTexture_atIndex(Some(texture_owned.as_ref().as_ref()), 0)
+                    .setTexture_atIndex(Some(&*texture_owned), 0)
             };
         } else {
             tracing::error!(
@@ -990,7 +992,7 @@ fn register_surface_texture(
             width,
             height,
             format,
-            texture: texture_owned,
+            texture: texture_owned.into(),
             mip_levels: 1,
             storage_arg_indices: vec![bindless_slot],
             storage_views: Vec::new(),

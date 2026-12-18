@@ -175,7 +175,9 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
             let _ = std::fs::remove_file(path);
         }
         descriptor.setDestination(mtl::MTLCaptureDestination::GPUTraceDocument);
-        descriptor.setOutputURL(Some(path.as_ref()));
+        descriptor.setOutputURL(Some(&mtl::NSURL::fileURLWithPath(&mtl::NSString::from_str(
+            &path.to_string_lossy(),
+        ))));
         tracing::info!(
             path = %path.display(),
             skip = cfg.skip,

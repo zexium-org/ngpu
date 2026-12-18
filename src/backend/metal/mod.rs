@@ -107,7 +107,7 @@ pub(in crate::backend::metal) fn drain_context_deletion_queue_to_signaled(
     sc_arc: &types::SharedMetalSubmissionContext,
 ) -> u64 {
     let sc = &mut *sc_arc.lock_unpoisoned();
-    let signaled = sc.timeline_event.as_ref().signaledValue();
+    let signaled = sc.timeline_event.signaledValue();
     drain_context_deletion_queue_up_to(sc, signaled);
     signaled
 }

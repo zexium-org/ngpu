@@ -216,11 +216,11 @@ pub(super) fn render_to(
     let color_textures = color_attachments(state, render_target, color_ops)?;
     let attachments: Vec<_> = color_textures
         .iter()
-        .map(|(texture, resolve, ops)| (&**texture, resolve.as_deref(), *ops))
+        .map(|(texture, resolve, ops)| (&***texture, resolve.as_ref().map(|r| &***r), *ops))
         .collect();
     let render_pass = create_render_pass(
         &attachments,
-        render_target.depth_texture.as_deref(),
+        render_target.depth_texture.as_ref().map(|t| &***t),
         clear_depth,
     )?;
 
@@ -229,14 +229,14 @@ pub(super) fn render_to(
         .commandBuffer()
         .map(mtl::CommandBuffer::from)
         .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?;
-    super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
+    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer);
     let encoder = command_buffer
-        .renderCommandEncoderWithDescriptor(render_pass)
+        .renderCommandEncoderWithDescriptor(&render_pass)
         .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?;
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
     super::render_commands::declare_pass_resources(
-        encoder,
+        &encoder,
         logical_device,
         &state.buffers,
         &state.textures,
@@ -260,7 +260,7 @@ pub(super) fn render_to(
     });
 
     record(
-        encoder,
+        &encoder,
         &lowered_commands,
         &state.pipelines,
         &state.buffers,

@@ -9,6 +9,8 @@ use crate::sync::MutexExt;
 use anyhow::{Context as _, Result};
 use mtl::MTLCommandBufferStatus;
 use mtl::{MTLCommandBuffer as _, MTLDevice as _, MTLSharedEvent as _};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -18,7 +20,7 @@ use std::sync::{Arc, Mutex};
 /// `MTLSharedEvent::signaled_value` can lag completion handlers and individual
 /// command-buffer completion; task-graph re-record safety uses this value.
 pub(super) fn context_gpu_progress(sc: &MetalSubmissionContext) -> u64 {
-    let mut progress = sc.timeline_event.as_ref().signaledValue();
+    let mut progress = sc.timeline_event.signaledValue();
     progress = progress.max(sc.timeline_waiter.completed_value());
     for (tv, cb) in &sc.in_flight_command_buffers {
         if cb.status() == MTLCommandBufferStatus::Completed {
@@ -167,7 +169,7 @@ fn finish_destroy(work: Box<MetalContextDestroyWork>) {
     let last_seq = sc.last_submitted_seq;
     super::drain_completed_cbs(&mut sc);
     sc.in_flight_command_buffers.clear();
-    let signaled_after = sc.timeline_event.as_ref().signaledValue();
+    let signaled_after = sc.timeline_event.signaledValue();
     let retired_horizon = signaled_after.max(last_seq);
     ld.retired_floor
         .fetch_max(retired_horizon, Ordering::Relaxed);
@@ -214,7 +216,7 @@ pub(super) fn wait_until_device_seq_at_least(
         }
         let found_waiter = state.contexts.values().find_map(|sc_arc| {
             let sc = sc_arc.lock_unpoisoned();
-            if sc.device == device && sc.timeline_event.as_ref().signaledValue() < seq {
+            if sc.device == device && sc.timeline_event.signaledValue() < seq {
                 Some(sc.timeline_waiter.clone())
             } else {
                 None
@@ -239,7 +241,7 @@ pub(super) fn wait_until_device_seq_at_least(
 pub(super) fn oldest_in_flight_cb(
     state: &MetalState,
     device: DeviceHandle,
-) -> Option<mtl::CommandBuffer> {
+) -> Option<Retained<ProtocolObject<dyn mtl::MTLCommandBuffer>>> {
     state
         .contexts
         .values()
@@ -250,7 +252,7 @@ pub(super) fn oldest_in_flight_cb(
             }
             sc.in_flight_command_buffers
                 .front()
-                .map(|(tv, cb)| (*tv, cb.to_owned()))
+                .map(|(tv, cb)| (*tv, Retained::clone(cb)))
         })
         .min_by_key(|(tv, _)| *tv)
         .map(|(_, cb)| cb)

@@ -99,38 +99,28 @@ impl MetalFrameTable {
         argument_buffer: &mtl::BufferRef,
         argument_encoder: &mtl::ArgumentEncoderRef,
         discrete: bool,
-    ) -> Self {
+    ) -> Result<Self> {
+        let new_buffer = |length: u64, options: MTLResourceOptions| {
+            device
+                .newBufferWithLength_options(mtl::ns_uint(length), options)
+                .map(mtl::Buffer::from)
+                .context("newBufferWithLength_options returned nil")
+        };
         let (table, staging) = if discrete {
             (
-                device
-                    .newBufferWithLength_options(
-                        mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
-                        MTLResourceOptions::StorageModePrivate,
-                    )
-                    .map(mtl::Buffer::from),
-                Some(
-                    device
-                        .newBufferWithLength_options(
-                            mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
-                            MTLResourceOptions::StorageModeShared,
-                        )
-                        .map(mtl::Buffer::from),
-                ),
+                new_buffer(FRAME_TABLE_TABLE_BYTES, MTLResourceOptions::StorageModePrivate)?,
+                Some(new_buffer(
+                    FRAME_TABLE_TABLE_BYTES,
+                    MTLResourceOptions::StorageModeShared,
+                )?),
             )
         } else {
             (
-                device
-                    .newBufferWithLength_options(
-                        mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
-                        MTLResourceOptions::StorageModeShared,
-                    )
-                    .map(mtl::Buffer::from),
+                new_buffer(FRAME_TABLE_TABLE_BYTES, MTLResourceOptions::StorageModeShared)?,
                 None,
             )
         };
-        let selector = device
-            .newBufferWithLength_options(256, MTLResourceOptions::StorageModeShared)
-            .map(mtl::Buffer::from);
+        let selector = new_buffer(256, MTLResourceOptions::StorageModeShared)?;
 
         let encoded_length = mtl::u64_from_ns(argument_encoder.encodedLength());
         for (slot, buf) in [(0u32, &selector), (1, &table)] {
@@ -139,22 +129,22 @@ impl MetalFrameTable {
                 unsafe {
                     argument_encoder
                         .setArgumentBuffer_offset(Some(argument_buffer), mtl::ns_uint(offset));
-                    argument_encoder.setBuffer_offset_atIndex(Some(buf.as_ref()), 0, 0);
+                    argument_encoder.setBuffer_offset_atIndex(Some(&***buf), 0, 0);
                 }
             }
         }
 
-        Self {
+        Ok(Self {
             selector,
             table,
             staging,
             ring: FrameTableRing::new(FRAME_TABLE_ROWS),
-        }
+        })
     }
 
     #[expect(dead_code)]
     pub(super) fn staging_buffer(&self) -> Option<&mtl::BufferRef> {
-        self.staging.as_deref()
+        self.staging.as_ref().map(|buffer| &***buffer)
     }
 
     pub(super) fn table_buffer(&self) -> &mtl::BufferRef {
@@ -338,7 +328,9 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
     let table_cpu = ft.staging.clone();
     let gpu_table = ft.table.clone();
     drop(ft);
-    let blit = command_buffer.blitCommandEncoder();
+    let Some(blit) = command_buffer.blitCommandEncoder() else {
+        return;
+    };
     unsafe {
         blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
             &ld.argument_buffer,

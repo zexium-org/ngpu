@@ -11,14 +11,15 @@ use mtl::{
     MTLAccelerationStructureCommandEncoder as _, MTLArgumentEncoder as _, MTLCommandBuffer as _,
     MTLCommandEncoder as _, MTLDevice as _,
 };
-use objc2::msg_send;
+use objc2::rc::Retained;
 
 fn write_bindless(
     ld: &super::types::LogicalDevice,
-    accel_encoder: &mtl::ArgumentEncoder,
+    accel_encoder: &mtl::SyncArgumentEncoder,
     accel: &mtl::AccelerationStructure,
     local: u32,
 ) {
+    let accel_encoder = accel_encoder.lock_unpoisoned();
     let offset = u64::from(ResourceRegistry::accel_global_index(local))
         * mtl::u64_from_ns(accel_encoder.encodedLength());
     if offset + mtl::u64_from_ns(accel_encoder.encodedLength()) > super::types::ARGUMENT_BUFFER_SIZE
@@ -30,11 +31,7 @@ fn write_bindless(
             .setArgumentBuffer_offset(Some(ld.argument_buffer.as_ref()), mtl::ns_uint(offset));
     }
     unsafe {
-        let _: () = msg_send![
-            accel_encoder.as_ref(),
-            setAccelerationStructure: accel.as_ref(),
-            atIndex: 0u64
-        ];
+        accel_encoder.setAccelerationStructure_atIndex(Some(accel), 0);
     }
 }
 
@@ -46,7 +43,7 @@ fn dummy_triangle_descriptor(
     geom.setTriangleCount(mtl::ns_uint(max_triangles));
     geom.setVertexStride(mtl::ns_uint(vertex_stride));
     geom.setOpaque(true);
-    let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
+    let geom: mtl::AccelerationStructureGeometryDescriptor = Retained::into_super(geom);
     let prim = mtl::MTLPrimitiveAccelerationStructureDescriptor::descriptor();
     prim.setGeometryDescriptors(Some(mtl::NSArray::from_retained_slice(&[geom]).as_ref()));
     prim
@@ -86,7 +83,7 @@ pub(super) fn create(
             let prim = dummy_triangle_descriptor(max_triangles, vertex_stride);
             (
                 false,
-                prim.into(),
+                Retained::into_super(prim),
                 max_triangles,
                 max_vertices,
                 vertex_stride,
@@ -95,7 +92,7 @@ pub(super) fn create(
         GpuAccelCreate::Tlas { max_instances } => {
             let inst = mtl::MTLInstanceAccelerationStructureDescriptor::descriptor();
             inst.setInstanceCount(mtl::ns_uint(max_instances));
-            (true, inst.into(), max_instances, 0, 0)
+            (true, Retained::into_super(inst), max_instances, 0, 0)
         }
     };
 
@@ -199,9 +196,9 @@ pub(super) fn encode_build(
         .accelerationStructureCommandEncoder()
         .ok_or_else(|| anyhow::anyhow!("accelerationStructureCommandEncoder returned nil"))?;
     let result = match build {
-        AccelBuildCommand::BlasTriangles { .. } => encode_blas(state, encoder, build),
+        AccelBuildCommand::BlasTriangles { .. } => encode_blas(state, &encoder, build),
         AccelBuildCommand::Tlas { dest, instances } => {
-            encode_tlas(state, encoder, *dest, instances, uploads)
+            encode_tlas(state, &encoder, *dest, instances, uploads)
         }
     };
     encoder.endEncoding();
@@ -283,7 +280,7 @@ fn encode_blas(
         }
         geom.setIndexType(mtl::MTLIndexType::UInt32);
     }
-    let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
+    let geom: mtl::AccelerationStructureGeometryDescriptor = Retained::into_super(geom);
     let prim = mtl::MTLPrimitiveAccelerationStructureDescriptor::descriptor();
     prim.setGeometryDescriptors(Some(mtl::NSArray::from_retained_slice(&[geom]).as_ref()));
     encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
@@ -300,18 +297,21 @@ fn instance_descriptor(
     blas_index: u32,
 ) -> mtl::MTLAccelerationStructureUserIDInstanceDescriptor {
     let t = &inst.transform;
+    let column = |x, y, z| mtl::MTLPackedFloat3 { x, y, z };
     mtl::MTLAccelerationStructureUserIDInstanceDescriptor {
-        transformationMatrix: [
-            [t[0], t[4], t[8]],
-            [t[1], t[5], t[9]],
-            [t[2], t[6], t[10]],
-            [t[3], t[7], t[11]],
-        ],
+        transformationMatrix: mtl::MTLPackedFloat4x3 {
+            columns: [
+                column(t[0], t[4], t[8]),
+                column(t[1], t[5], t[9]),
+                column(t[2], t[6], t[10]),
+                column(t[3], t[7], t[11]),
+            ],
+        },
         options: mtl::MTLAccelerationStructureInstanceOptions::Opaque,
         mask: u32::from(inst.mask),
         userID: inst.custom_index,
+        intersectionFunctionTableOffset: 0,
         accelerationStructureIndex: blas_index,
-        ..Default::default()
     }
 }
 
@@ -336,7 +336,7 @@ fn encode_tlas(
             .get(&inst.blas)
             .context("invalid instance BLAS")?;
         let blas_index = u32::try_from(as_refs.len())?;
-        as_refs.push(blas.accel.clone());
+        as_refs.push(Retained::clone(&blas.accel));
         packed.push(instance_descriptor(inst, blas_index));
     }
     let descriptor_size = u64::try_from(std::mem::size_of::<
@@ -345,7 +345,7 @@ fn encode_tlas(
     let byte_len = descriptor_size * u64::try_from(packed.len())?;
     let inst_buf = unsafe {
         ld.device.newBufferWithBytes_length_options(
-            std::ptr::NonNull::from(packed).cast(),
+            std::ptr::NonNull::from(packed.as_slice()).cast(),
             mtl::ns_uint(byte_len),
             MTLResourceOptions::StorageModeShared,
         )
@@ -360,7 +360,7 @@ fn encode_tlas(
     unsafe {
         tlas_desc.setInstanceDescriptorStride(mtl::ns_uint(descriptor_size));
     }
-    tlas_desc.setInstancedAccelerationStructures(mtl::NSArray::from_retained_slice(&as_refs));
+    tlas_desc.setInstancedAccelerationStructures(Some(&mtl::NSArray::from_retained_slice(&as_refs)));
     encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
         &dest_as.accel,
         &tlas_desc,
