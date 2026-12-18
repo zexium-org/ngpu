@@ -680,7 +680,7 @@ impl GpuBackendMut for MetalBackend {
         device: DeviceHandle,
         desc: crate::backend::GpuMeshPipelineDesc,
         raster: &crate::backend::shared::PipelineDesc<'_>,
-        depth_stencil: Option<&DepthStencilState>,
+        depth_stencil: Option<&crate::types::DepthStencilState>,
         debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
         let shader_debug_name = debug_name
@@ -1318,8 +1318,7 @@ mod tests {
         let tex = super::texture::create(
             &mut backend.state,
             handle,
-            4,
-            4,
+            crate::backend::TextureExtent::single_level(4, 4),
             TextureFormat::Rgba8Unorm,
             TextureKind::Interpolated,
             TextureFlags::empty(),

@@ -346,6 +346,7 @@ impl HeapAllocator {
     }
 
     /// Storage mode of the live primary heap (`Shared` or `Private`).
+    #[cfg(test)]
     pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
         self.primary.storage_mode()
     }
@@ -480,6 +481,7 @@ impl TextureHeapAllocator {
     }
 
     /// Storage mode of the live primary texture heap.
+    #[cfg(test)]
     pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
         self.primary.storage_mode()
     }
@@ -1488,9 +1490,8 @@ pub(crate) struct BufferState {
     pub buffer: MTLBuffer,
     /// Logical byte size (API-visible).
     pub size: u64,
-    /// Backing allocation size (`MTLBuffer.length()`).
-    pub allocation_size: u64,
     /// `true` when created via [`MTLDevice::new_buffer`] (jumbo) rather than a heap.
+    #[cfg(test)]
     pub is_device_allocated: bool,
     /// Resolved once at allocation. `host_mapped()` is the CPU `contents()` check.
     pub placement: crate::backend::metal_storage::MetalBufferPlacement,
@@ -1499,12 +1500,8 @@ pub(crate) struct BufferState {
     pub flags: crate::types::BufferFlags,
     /// Structured-buffer element stride from buffer creation (for stride validation).
     pub element_stride: Option<u32>,
-    /// For buffer views: parent [`BufferHandle`]. `None` for root buffers.
-    pub parent_for_view: Option<BufferHandle>,
     /// Access pattern at creation (for argument-buffer re-encoding on resize).
     pub access: BufferKind,
-    /// Byte offset into parent for views; [`None`] for root buffers.
-    pub view_byte_offset: Option<u64>,
     /// Grant-read staging buffer (shared storage, CPU-readable; no shader binding).
     pub is_withdraw_staging: bool,
     pub texture_copy_footprint: Option<crate::backend::TextureCopyFootprint>,

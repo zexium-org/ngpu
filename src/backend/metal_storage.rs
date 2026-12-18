@@ -182,6 +182,7 @@ impl MetalDeviceFacts {
         None
     }
 
+    #[cfg(test)]
     pub const fn meets_floor(self) -> bool {
         self.floor_rejection().is_none()
     }
@@ -242,6 +243,7 @@ impl MetalMemoryFeatures {
 impl MetalStoragePlan {
     /// Host-visible buffers are suballocated from the heap only on the Shared
     /// heap path. Apple silicon returns true; Intel and discrete Macs return false.
+    #[cfg(test)]
     pub const fn host_visible_buffers_from_heap(self) -> bool {
         !self.discrete
             && matches!(

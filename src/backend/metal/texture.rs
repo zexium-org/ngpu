@@ -8,6 +8,7 @@ use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::{MTLTextureUsage, TextureDescriptor};
+use objc::{sel, sel_impl};
 use std::sync::Arc;
 use std::time::Duration;
 

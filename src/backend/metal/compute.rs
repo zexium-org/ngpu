@@ -1167,13 +1167,13 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .textures
                     .get(dst)
                     .context("CopyTexture: dst texture not found")?;
-                let w = src_rt.width as u64;
-                let h = src_rt.height as u64;
+                let w = src_state.width as u64;
+                let h = src_state.height as u64;
                 if super::api_log::enabled() {
                     super::api_log::log_copy_texture(*src, *dst, w, h);
                 }
                 guard.blit.unwrap().copy_from_texture(
-                    &src_color.texture,
+                    &src_state.texture,
                     0,
                     0,
                     MTLOrigin { x: 0, y: 0, z: 0 },
@@ -1313,10 +1313,10 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .textures
                     .get(dst)
                     .context("CopyRenderTarget: dst texture not found")?;
-                let w = src_state.width as u64;
-                let h = src_state.height as u64;
+                let w = src_rt.width as u64;
+                let h = src_rt.height as u64;
                 guard.blit.unwrap().copy_from_texture(
-                    &src_state.texture,
+                    &src_color.texture,
                     0,
                     0,
                     MTLOrigin { x: 0, y: 0, z: 0 },

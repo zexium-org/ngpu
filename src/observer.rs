@@ -39,6 +39,7 @@ impl Subscription {
     ///
     /// Intended for `connect_weak` registrations where the slot automatically prunes
     /// itself once the weak target `Arc` is dropped.
+    #[cfg(test)]
     pub(crate) fn detach(mut self) {
         self.alive = None;
     }
@@ -87,6 +88,7 @@ impl<E: ?Sized> Signal<E> {
     }
 
     /// Connect a stateful closure slot. Disconnected when the returned [`Subscription`] drops.
+    #[cfg(test)]
     pub(crate) fn connect(&self, mut slot: impl FnMut(&E) + Send + 'static) -> Subscription {
         let alive = Arc::new(AtomicBool::new(true));
         let entry = SlotEntry {
@@ -369,6 +371,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     }
 
     /// Subscribe to mutations for a single scope `S` (e.g. a `DeviceHandle`).
+    #[cfg(test)]
     pub(crate) fn connect_scoped<F>(&self, scope: S, slot: F) -> Subscription
     where
         F: for<'a> FnMut(TableEvent<'a, K, V>) + Send + 'static,
@@ -649,7 +652,6 @@ mod tests {
         #[derive(Clone, Debug)]
         struct Entry {
             device: u32,
-            backing: usize,
         }
 
         let mut table = ObservableTable::<u64, Entry, u32>::with_scope(|e| e.device);
@@ -669,27 +671,9 @@ mod tests {
             })
         };
 
-        table.insert(
-            &10,
-            Entry {
-                device: 1,
-                backing: 0x100,
-            },
-        );
-        table.insert(
-            &20,
-            Entry {
-                device: 2,
-                backing: 0x200,
-            },
-        );
-        table.insert(
-            &21,
-            Entry {
-                device: 2,
-                backing: 0x201,
-            },
-        );
+        table.insert(&10, Entry { device: 1 });
+        table.insert(&20, Entry { device: 2 });
+        table.insert(&21, Entry { device: 2 });
         table.remove(&20);
 
         assert_eq!(

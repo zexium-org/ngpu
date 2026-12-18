@@ -6,6 +6,8 @@
 use crate::backend::ContextHandle;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use std::sync::Arc;
 #[cfg(all(feature = "metal", target_os = "macos"))]

@@ -45,5 +45,7 @@ unsafe fn nsstring(id: *mut Object) -> String {
     if utf8.is_null() {
         return "<no UTF8String>".into();
     }
-    CStr::from_ptr(utf8).to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(utf8) }
+        .to_string_lossy()
+        .into_owned()
 }

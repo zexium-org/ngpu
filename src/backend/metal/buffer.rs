@@ -146,16 +146,12 @@ fn insert_buffer_common(
     handle: BufferHandle,
     buffer: mtl::Buffer,
     logical_size: u64,
-    allocation_size: u64,
     is_device_allocated: bool,
     placement: crate::backend::metal_storage::MetalBufferPlacement,
     access: BufferKind,
     element_stride: Option<u32>,
     flags: BufferFlags,
-    parent_for_view: Option<BufferHandle>,
-    view_byte_offset: Option<u64>,
 ) -> Result<()> {
-    debug_assert!(logical_size <= allocation_size);
     let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
     let is_storage = access == BufferKind::Scattered;
 
@@ -210,15 +206,13 @@ fn insert_buffer_common(
             device_handle,
             buffer,
             size: logical_size,
-            allocation_size,
+            #[cfg(test)]
             is_device_allocated,
             placement,
             arg_buffer_index,
             flags,
             element_stride,
-            parent_for_view,
             access,
-            view_byte_offset,
             is_withdraw_staging: false,
             texture_copy_footprint: None,
         },
@@ -271,14 +265,11 @@ pub(super) fn create(
         handle,
         buffer,
         size,
-        size,
         is_device_allocated,
         placement,
         access,
         element_stride,
         flags,
-        None,
-        None,
     )?;
 
     Ok(handle)
@@ -427,15 +418,6 @@ pub(super) fn write(
     Ok(())
 }
 
-/// Get the size of a buffer in bytes.
-pub(super) fn size(state: &MetalState, buffer_handle: BufferHandle) -> u64 {
-    state
-        .buffers
-        .get(&buffer_handle)
-        .map(|b| b.size)
-        .unwrap_or(0)
-}
-
 /// Get the bindless index for a buffer.
 pub(super) fn bindless_index(state: &MetalState, buffer_handle: BufferHandle) -> Option<u32> {
     state
@@ -468,15 +450,13 @@ pub(super) fn alloc_readback_buffer(
             device_handle,
             buffer,
             size,
-            allocation_size: size,
+            #[cfg(test)]
             is_device_allocated: true,
             placement: crate::backend::metal_storage::MetalBufferPlacement::SharedDevice,
             arg_buffer_index: 0,
             flags: BufferFlags::empty(),
             element_stride: None,
-            parent_for_view: None,
             access: BufferKind::Scattered,
-            view_byte_offset: None,
             is_withdraw_staging: true,
             texture_copy_footprint: None,
         },
