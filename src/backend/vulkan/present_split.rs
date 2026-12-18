@@ -1,6 +1,7 @@
 //! Lock-split present path for Vulkan (copy submit + WSI present without global backend lock).
 
 use super::SurfaceHandle;
+use super::pending_submit::SemaphoreSignal;
 use super::types::{SharedLogicalDevice, VulkanState};
 use crate::backend::vulkan::sys;
 use crate::checked::CheckedAt;
@@ -380,17 +381,16 @@ impl VulkanPresentGpuWork {
             let _queue_guard = queue_lock.lock_unpoisoned();
             super::context::reserve_device_owner_timeline_locked(&self.logical_device)
         };
-        let sig_render_finished = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
-            semaphore: self.render_finished_sem.raw(),
-            value: 0,
-            stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
-        });
-        let sig_timeline = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
-            semaphore: self.owner_timeline_sem.raw(),
-            value: copy_signal_timeline,
-            stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
-        });
-        let signals = vec![sig_render_finished, sig_timeline];
+        let signals = vec![
+            SemaphoreSignal {
+                semaphore: self.render_finished_sem,
+                value: 0,
+            },
+            SemaphoreSignal {
+                semaphore: self.owner_timeline_sem,
+                value: copy_signal_timeline,
+            },
+        ];
         super::pending_submit::enqueue_vulkan_present_copy(
             &self.logical_device,
             self.logical_device.queue,

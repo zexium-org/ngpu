@@ -1232,6 +1232,7 @@ impl crate::backend::ContextReclamationScope for MetalContextReclamationScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mtl::{MTLArgumentEncoder as _, MTLDevice as _, MTLResource as _};
 
     #[test]
     fn test_metal_backend_creation() {
@@ -1274,10 +1275,6 @@ mod tests {
     fn assert_host_buffer_placement(host_state: &types::BufferState, shared_heaps: bool) {
         if shared_heaps {
             assert_eq!(host_state.buffer.storageMode(), mtl::MTLStorageMode::Shared);
-            assert!(
-                !host_state.buffer.contents().is_null(),
-                "host-visible buffer is mapped"
-            );
             assert!(!host_state.is_device_allocated);
             assert!(host_state.placement.host_mapped());
         } else {

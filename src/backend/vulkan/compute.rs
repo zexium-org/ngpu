@@ -1,6 +1,7 @@
 //! Compute pipeline and dispatch logic.
 
 use super::super::shared;
+use super::pending_submit::SemaphoreSignal;
 use super::staging;
 use super::submit_session::{VulkanSubmitScope, VulkanSubmitView};
 use super::types::{
@@ -482,17 +483,16 @@ fn record_last_submitted(scope: &VulkanSubmitScope<'_>, route_device: bool, sign
     }
 }
 
-fn build_submit_signal_infos(
+fn build_submit_signals(
     scope: &VulkanSubmitScope<'_>,
     route_device: bool,
     signal_value: u64,
-) -> Result<Vec<sys::VkSemaphoreSubmitInfo>> {
+) -> Result<Vec<SemaphoreSignal>> {
     let submit_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
-    let mut infos = vec![sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
-        semaphore: submit_sem.raw(),
+    let mut signals = vec![SemaphoreSignal {
+        semaphore: submit_sem,
         value: signal_value,
-        stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
-    })];
+    }];
     if route_device {
         let owner = scope
             .device_owner
@@ -505,13 +505,12 @@ fn build_submit_signal_infos(
             .context("invalid device owner context")?
             .lock_unpoisoned()
             .timeline_semaphore;
-        infos.push(sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
-            semaphore: owner_sem.raw(),
+        signals.push(SemaphoreSignal {
+            semaphore: owner_sem,
             value: signal_value,
-            stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
-        }));
+        });
     }
-    Ok(infos)
+    Ok(signals)
 }
 
 fn register_submit_timeline(
@@ -689,7 +688,7 @@ fn enqueue_vulkan_compute_with_housekeeping(
     queue_lock: Arc<std::sync::Mutex<()>>,
     timeline_sem: sys::Semaphore,
     signal_value: crate::timeline::TimelineValue,
-    signal_semaphore_infos: Vec<sys::VkSemaphoreSubmitInfo>,
+    signals: Vec<SemaphoreSignal>,
     cmd: Option<sys::CommandBuffer>,
     sync: Option<&crate::backend::SubmitSync>,
     staging_belt_finish: bool,
@@ -725,7 +724,7 @@ fn enqueue_vulkan_compute_with_housekeeping(
         queue_lock,
         timeline_sem,
         signal_value,
-        signal_semaphore_infos,
+        signals,
         cmd,
         sync,
     )?;
@@ -948,7 +947,7 @@ fn submit_empty_compute(
     let signal_value = allocate_timeline_value(&ld.timeline_next);
     register_submit_timeline(ld, signal_value, false, ctx);
     let (queue, queue_lock) = context_queue_target(scope);
-    let signal_infos = build_submit_signal_infos(scope, false, signal_value)?;
+    let signals = build_submit_signals(scope, false, signal_value)?;
     let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
     record_last_submitted(scope, false, signal_value);
     enqueue_vulkan_compute_with_housekeeping(
@@ -958,7 +957,7 @@ fn submit_empty_compute(
         queue_lock,
         timeline_sem,
         signal_value,
-        signal_infos,
+        signals,
         None,
         sync,
         false,
@@ -1077,7 +1076,7 @@ fn enqueue_compute_submission(
         .record_slot_usage(ctx, signal_value, used_slots);
 
     let (queue, queue_lock) = context_queue_target(scope);
-    let signal_infos = build_submit_signal_infos(scope, false, signal_value)?;
+    let signals = build_submit_signals(scope, false, signal_value)?;
     let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
 
     row_guard.commit(signal_value);
@@ -1111,7 +1110,7 @@ fn enqueue_compute_submission(
         queue_lock,
         timeline_sem,
         signal_value,
-        signal_infos,
+        signals,
         Some(cmd),
         sync,
         true,
@@ -1173,7 +1172,7 @@ fn enqueue_graph_submission(
         .descriptors
         .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots.iter().copied());
-    let signal_infos = build_submit_signal_infos(scope, route_device, signal_value)?;
+    let signals = build_submit_signals(scope, route_device, signal_value)?;
     let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
 
     row_guard.commit(signal_value);
@@ -1208,7 +1207,7 @@ fn enqueue_graph_submission(
         queue_lock,
         timeline_sem,
         signal_value,
-        signal_infos,
+        signals,
         Some(cmd),
         sync,
         true,

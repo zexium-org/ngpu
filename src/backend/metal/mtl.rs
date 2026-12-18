@@ -8,6 +8,7 @@ use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use std::ops::Deref;
+use std::ptr::NonNull;
 use std::sync::Mutex;
 
 pub use objc2_foundation::{NSArray, NSRange, NSString, NSUInteger, NSURL};
@@ -72,30 +73,67 @@ impl ThreadSafeResource for ProtocolObject<dyn MTLTexture> {}
 impl ThreadSafeResource for ProtocolObject<dyn MTLAccelerationStructure> {}
 impl ThreadSafeResource for ProtocolObject<dyn MTLHeap> {}
 
+/// Owned retain count of an Objective-C object, stored as the object pointer.
+///
+/// The pointer representation (`NonNull<P>` is `Copy`) is what lets the `Send` claim below
+/// state its single exception at one site instead of through a `Retained<P>` field, which is
+/// `Send` only for `P: Send + Sync`.
+///
+/// Invariants:
+/// - `ptr` was obtained from a `Retained<P>` whose `Drop` was suppressed in [`Owned::new`];
+///   this value therefore owns exactly one retain count.
+/// - The count is released exactly once, in [`Drop`]; [`Clone`] takes a separate count.
+/// - `Owned<P>` is `!Sync` (`NonNull`); wrappers add `Sync` only where it is justified.
+struct Owned<P: Message> {
+    ptr: NonNull<P>,
+}
+
+unsafe impl<P: Message> Send for Owned<P> {}
+
+impl<P: Message> Owned<P> {
+    fn new(retained: Retained<P>) -> Self {
+        let ptr = NonNull::from(&*retained);
+        std::mem::forget(retained);
+        Self { ptr }
+    }
+
+    const fn as_retained(&self) -> &Retained<P> {
+        unsafe { &*(&raw const self.ptr).cast::<Retained<P>>() }
+    }
+}
+
+impl<P: Message> Clone for Owned<P> {
+    fn clone(&self) -> Self {
+        Self::new(self.as_retained().clone())
+    }
+}
+
+impl<P: Message> Drop for Owned<P> {
+    fn drop(&mut self) {
+        drop(unsafe { Retained::from_raw(self.ptr.as_ptr()) });
+    }
+}
+
 /// Retained Metal resource handle that is `Send + Sync`.
 ///
 /// Lifetime: owns one retain count, released on drop; `Clone` adds one. The retained object
 /// outlives every borrow obtained through [`Deref`].
 /// Thread safety: restricted to [`ThreadSafeResource`] implementors, each justified there.
-pub struct Shared<P: ThreadSafeResource>(Retained<P>);
+/// `Send` follows from [`Owned`]; `Sync` is declared below.
+pub struct Shared<P: ThreadSafeResource>(Owned<P>);
 
-#[expect(
-    clippy::non_send_fields_in_send_ty,
-    reason = "soundness is argued per `ThreadSafeResource` implementor"
-)]
-unsafe impl<P: ThreadSafeResource> Send for Shared<P> {}
 unsafe impl<P: ThreadSafeResource> Sync for Shared<P> {}
 
 impl<P: ThreadSafeResource> From<Retained<P>> for Shared<P> {
     fn from(inner: Retained<P>) -> Self {
-        Self(inner)
+        Self(Owned::new(inner))
     }
 }
 
 impl<P: ThreadSafeResource> Deref for Shared<P> {
     type Target = Retained<P>;
     fn deref(&self) -> &Retained<P> {
-        &self.0
+        self.0.as_retained()
     }
 }
 
@@ -110,29 +148,34 @@ impl<P: ThreadSafeResource> Clone for Shared<P> {
 /// Used for `MTLCommandBuffer` and `MTLArgumentEncoder`, which Apple documents as
 /// not thread-safe: one thread may use the object at a time.
 /// Lifetime: owns one retain count, released on drop.
-/// Thread safety: `Send` only. The inner `Retained<P>` is `!Sync` because `P` is not
-/// `Sync`, so `&Exclusive<P>` cannot cross threads. Cross-thread sharing requires a
+/// Thread safety: `Send` only, inherited from [`Owned`]. `Owned` is `!Sync`, so
+/// `&Exclusive<P>` cannot cross threads. Cross-thread sharing requires a
 /// `Mutex` (see [`SyncArgumentEncoder`]), which serializes all access.
-pub struct Exclusive<P: Message>(Retained<P>);
-
-#[expect(
-    clippy::non_send_fields_in_send_ty,
-    reason = "`Exclusive` is `!Sync`; moving between threads is allowed by Metal for these types"
-)]
-unsafe impl<P: Message> Send for Exclusive<P> {}
+pub struct Exclusive<P: Message>(Owned<P>);
 
 impl<P: Message> From<Retained<P>> for Exclusive<P> {
     fn from(inner: Retained<P>) -> Self {
-        Self(inner)
+        Self(Owned::new(inner))
     }
 }
 
 impl<P: Message> Deref for Exclusive<P> {
     type Target = Retained<P>;
     fn deref(&self) -> &Retained<P> {
-        &self.0
+        self.0.as_retained()
     }
 }
+
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    const fn send<T: Send>() {}
+    send_sync::<Buffer>();
+    send_sync::<Texture>();
+    send_sync::<AccelerationStructure>();
+    send_sync::<Heap>();
+    send::<CommandBuffer>();
+    send_sync::<SyncArgumentEncoder>();
+};
 
 const _: () = assert!(
     size_of::<NSUInteger>() == size_of::<u64>(),
