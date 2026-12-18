@@ -63,7 +63,7 @@ fn accel_resource_ptr(state: &AccelState) -> usize {
 
 /// Immutable snapshot of deduplicated `MTLResource` pointers grouped by `MTLResourceUsage`.
 #[derive(Default)]
-pub(crate) struct ResidencyLists {
+pub struct ResidencyLists {
     rw_ptrs: Box<[usize]>,
     ro_ptrs: Box<[usize]>,
     accel_ptrs: Box<[usize]>,
@@ -216,7 +216,7 @@ impl DeviceResidencyCore {
 }
 
 /// Per-`LogicalDevice` incremental residency subscriber.
-pub(crate) struct DeviceResidency {
+pub struct DeviceResidency {
     core: Arc<DeviceResidencyCore>,
     _subscriptions: [Subscription; 3],
 }
@@ -260,7 +260,7 @@ impl DeviceResidency {
 
 /// Per-`MetalSubmissionContext` residency slot that caches [`ResidencyLists`] locally and
 /// refreshes only when [`DeviceResidency`] emits a change signal for that device.
-pub(crate) struct ContextResidencySlot {
+pub struct ContextResidencySlot {
     dirty: Arc<AtomicBool>,
     cached: Option<Arc<ResidencyLists>>,
     _subscription: Subscription,
@@ -269,7 +269,7 @@ pub(crate) struct ContextResidencySlot {
 impl ContextResidencySlot {
     pub(super) fn connect(device_residency: &DeviceResidency) -> Self {
         let dirty = Arc::new(AtomicBool::new(true));
-        let subscription = device_residency.changed().connect_weak(&dirty, |flag, _| {
+        let subscription = device_residency.changed().connect_weak(&dirty, |flag, ()| {
             flag.store(true, Ordering::Release);
         });
         Self {

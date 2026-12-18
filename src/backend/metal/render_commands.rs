@@ -1,6 +1,6 @@
 //! Shared render command recording logic.
 //!
-//! Used by both render_target and surface to avoid code duplication.
+//! Used by both `render_target` and surface to avoid code duplication.
 
 use super::super::shared;
 use super::super::{BufferHandle, DeviceHandle, PipelineHandle, RenderCommand};
@@ -23,7 +23,7 @@ pub(super) fn commands_use_mesh(commands: &[RenderCommand]) -> bool {
         .any(|c| matches!(c, RenderCommand::DispatchMesh { .. }))
 }
 
-pub(super) fn render_stages_for_pass(is_mesh: bool) -> mtl::MTLRenderStages {
+pub(super) const fn render_stages_for_pass(is_mesh: bool) -> mtl::MTLRenderStages {
     let mut bits = mtl::MTLRenderStages::Vertex.bits() | mtl::MTLRenderStages::Fragment.bits();
     if is_mesh {
         bits |= RENDER_STAGE_OBJECT | RENDER_STAGE_MESH;
@@ -58,28 +58,28 @@ fn bind_push_bytes(
     encoder.set_fragment_bytes(
         RESOURCE_SLOT_BUFFER,
         layout_bytes.len() as u64,
-        layout_bytes.as_ptr() as *const _,
+        layout_bytes.as_ptr().cast(),
     );
     if is_mesh {
         super::objc_catch::catch_objc("set_mesh_bytes", || {
             encoder.set_mesh_bytes(
                 RESOURCE_SLOT_BUFFER,
                 layout_bytes.len() as u64,
-                layout_bytes.as_ptr() as *const _,
+                layout_bytes.as_ptr().cast(),
             );
         })?;
         super::objc_catch::catch_objc("set_object_bytes", || {
             encoder.set_object_bytes(
                 RESOURCE_SLOT_BUFFER,
                 layout_bytes.len() as u64,
-                layout_bytes.as_ptr() as *const _,
+                layout_bytes.as_ptr().cast(),
             );
         })?;
     } else {
         encoder.set_vertex_bytes(
             RESOURCE_SLOT_BUFFER,
             layout_bytes.len() as u64,
-            layout_bytes.as_ptr() as *const _,
+            layout_bytes.as_ptr().cast(),
         );
     }
     Ok(())
@@ -227,7 +227,7 @@ pub(super) fn record(
                 offset,
             } => {
                 if let Some(buf) = buffers.get(buffer) {
-                    let metal_slot = (*slot as u64) + super::types::VERTEX_BUFFER_START_SLOT;
+                    let metal_slot = u64::from(*slot) + super::types::VERTEX_BUFFER_START_SLOT;
                     encoder.set_vertex_buffer(metal_slot, Some(&buf.buffer), *offset);
                 } else {
                     tracing::error!(
@@ -288,9 +288,9 @@ pub(super) fn record(
                 }
                 encoder.draw_primitives_instanced(
                     current_primitive_type,
-                    *first_vertex as u64,
-                    *vertex_count as u64,
-                    *instance_count as u64,
+                    u64::from(*first_vertex),
+                    u64::from(*vertex_count),
+                    u64::from(*instance_count),
                 );
             }
             RenderCommand::DrawIndexed {
@@ -306,14 +306,15 @@ pub(super) fn record(
                 if let Some((buffer_handle, offset, format)) = current_index_buffer {
                     if let Some(buf) = buffers.get(&buffer_handle) {
                         let index_type = index_format_to_mtl(format);
-                        let index_offset = offset + (*first_index as u64 * format.size() as u64);
+                        let index_offset =
+                            offset + (u64::from(*first_index) * u64::from(format.size()));
                         encoder.draw_indexed_primitives_instanced(
                             current_primitive_type,
-                            *index_count as u64,
+                            u64::from(*index_count),
                             index_type,
                             &buf.buffer,
                             index_offset,
-                            *instance_count as u64,
+                            u64::from(*instance_count),
                         );
                     } else {
                         tracing::error!(
@@ -328,15 +329,14 @@ pub(super) fn record(
                     "DispatchMesh requires a mesh pipeline (set_mesh_pipeline)"
                 );
                 eprintln!(
-                    "[ngpu-mesh] draw_mesh_threadgroups grid=({x},{y},{z}) object_tg={:?} mesh_tg={:?}",
-                    current_object_tg, current_mesh_tg
+                    "[ngpu-mesh] draw_mesh_threadgroups grid=({x},{y},{z}) object_tg={current_object_tg:?} mesh_tg={current_mesh_tg:?}"
                 );
                 super::objc_catch::catch_objc("draw_mesh_threadgroups", || {
                     encoder.draw_mesh_threadgroups(
                         mtl::MTLSize {
-                            width: *x as u64,
-                            height: *y as u64,
-                            depth: *z as u64,
+                            width: u64::from(*x),
+                            height: u64::from(*y),
+                            depth: u64::from(*z),
                         },
                         current_object_tg,
                         current_mesh_tg,
@@ -373,10 +373,10 @@ pub(super) fn create_render_pass<'a>(
             LoadOp::Clear(color) => {
                 color_attachment.set_load_action(mtl::MTLLoadAction::Clear);
                 color_attachment.set_clear_color(mtl::MTLClearColor::new(
-                    color.r as f64,
-                    color.g as f64,
-                    color.b as f64,
-                    color.a as f64,
+                    f64::from(color.r),
+                    f64::from(color.g),
+                    f64::from(color.b),
+                    f64::from(color.a),
                 ));
             }
             LoadOp::Load => color_attachment.set_load_action(mtl::MTLLoadAction::Load),
@@ -398,7 +398,7 @@ pub(super) fn create_render_pass<'a>(
         depth_attachment.set_texture(Some(depth));
         if let Some(depth_value) = clear_depth {
             depth_attachment.set_load_action(mtl::MTLLoadAction::Clear);
-            depth_attachment.set_clear_depth(depth_value as f64);
+            depth_attachment.set_clear_depth(f64::from(depth_value));
         } else {
             depth_attachment.set_load_action(mtl::MTLLoadAction::Load);
         }

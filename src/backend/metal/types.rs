@@ -5,13 +5,13 @@
 //! ## Bindless Architecture
 //!
 //! The Metal backend uses Argument Buffers Tier 2 for bindless resource access:
-//! - Resources are allocated from MTLHeap for efficient residency management.
+//! - Resources are allocated from `MTLHeap` for efficient residency management.
 //!   Heaps are `Shared` on Apple-family GPUs and `Private` on Intel and
 //!   discrete Macs (Shared heaps abort there, including Intel iGPUs that
 //!   report unified memory). Host-visible buffers on those GPUs are
 //!   standalone Shared allocations; see `crate::backend::metal_storage`.
 //! - A global argument buffer stores GPU resource IDs (gpuResourceID)
-//! - At render time, useHeap() declares residency for all resources
+//! - At render time, `useHeap()` declares residency for all resources
 //! - Shaders access resources by index into the argument buffer
 
 use super::super::{
@@ -47,7 +47,7 @@ pub const ARGUMENT_BUFFER_SIZE: u64 =
     6 * MAX_RESOURCES_PER_CATEGORY as u64 * std::mem::size_of::<u64>() as u64;
 
 /// Buffer slot for resource binding indices in shaders.
-/// Slang assigns uniform entry-point params to [[buffer(1)]] (gNgpu ParameterBlock takes [[buffer(0)]]).
+/// Slang assigns uniform entry-point params to [[buffer(1)]] (gNgpu `ParameterBlock` takes [[buffer(0)]]).
 pub const RESOURCE_SLOT_BUFFER: u64 = 1;
 
 /// Starting Metal buffer index for vertex attributes.
@@ -87,7 +87,7 @@ pub(super) const MAX_HEAP_SIZE: u64 = 1024 * 1024 * 1024;
 /// ephemeral overflow heaps created on demand when the primary fills up.
 /// Fragmentation is not a concern within a frame because transient allocation
 /// pattern is strictly monotonic (all frees are deferred until after recording).
-pub(crate) struct HeapAllocator {
+pub struct HeapAllocator {
     device: MTLDevice,
     primary: Heap,
     overflow: Vec<Heap>,
@@ -97,7 +97,7 @@ pub(crate) struct HeapAllocator {
 }
 
 impl HeapAllocator {
-    pub fn new(device: MTLDevice, primary: Heap, primary_size: u64) -> Self {
+    pub const fn new(device: MTLDevice, primary: Heap, primary_size: u64) -> Self {
         Self {
             device,
             primary,
@@ -189,27 +189,27 @@ impl HeapAllocator {
         buf
     }
 
-    pub fn has_buffers(&self) -> bool {
+    pub const fn has_buffers(&self) -> bool {
         self.buffer_count > 0
     }
 
     /// Number of live buffers allocated from this heap hierarchy.
-    pub fn buffer_count(&self) -> u32 {
+    pub const fn buffer_count(&self) -> u32 {
         self.buffer_count
     }
 
     /// Number of overflow heaps currently alive.
-    pub fn overflow_count(&self) -> usize {
+    pub const fn overflow_count(&self) -> usize {
         self.overflow.len()
     }
 
     /// Peak total bytes used since last reset.
-    pub fn high_water_mark(&self) -> u64 {
+    pub const fn high_water_mark(&self) -> u64 {
         self.high_water_mark
     }
 
     /// Size of the primary heap in bytes.
-    pub fn primary_size(&self) -> u64 {
+    pub const fn primary_size(&self) -> u64 {
         self.primary_size
     }
 
@@ -360,20 +360,20 @@ impl HeapAllocator {
 ///
 /// Mirrors `HeapAllocator` for buffers: a long-lived primary heap plus
 /// ephemeral overflow heaps created on demand when the primary fills up.
-pub(crate) struct TextureHeapAllocator {
+pub struct TextureHeapAllocator {
     device: MTLDevice,
     primary: Heap,
     overflow: Vec<Heap>,
     /// Recorded for telemetry / future heap resize decisions.
-    /// Not read in production paths; suppress dead_code since
+    /// Not read in production paths; suppress `dead_code` since
     /// it exists for observability, not active logic.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     primary_size: u64,
     texture_count: u32,
 }
 
 impl TextureHeapAllocator {
-    pub fn new(device: MTLDevice, primary: Heap, primary_size: u64) -> Self {
+    pub const fn new(device: MTLDevice, primary: Heap, primary_size: u64) -> Self {
         Self {
             device,
             primary,
@@ -440,17 +440,17 @@ impl TextureHeapAllocator {
         }
     }
 
-    pub fn has_textures(&self) -> bool {
+    pub const fn has_textures(&self) -> bool {
         self.texture_count > 0
     }
 
     /// Number of live textures allocated from this heap hierarchy.
-    pub fn texture_count(&self) -> u32 {
+    pub const fn texture_count(&self) -> u32 {
         self.texture_count
     }
 
     /// Number of overflow heaps currently alive.
-    pub fn overflow_count(&self) -> usize {
+    pub const fn overflow_count(&self) -> usize {
         self.overflow.len()
     }
 
@@ -491,7 +491,7 @@ impl TextureHeapAllocator {
     }
 }
 
-fn resource_storage_mode(options: MTLResourceOptions) -> mtl::MTLStorageMode {
+const fn resource_storage_mode(options: MTLResourceOptions) -> mtl::MTLStorageMode {
     let bits =
         (options.bits() & mtl::MTLResourceStorageModeMask) >> mtl::MTLResourceStorageModeShift;
     if bits == mtl::MTLStorageMode::Managed as u64 {
@@ -526,8 +526,8 @@ pub(super) fn new_tracked_heap(
 /// Variant payloads are held **only for their `Drop` impl** — once the GPU signals the
 /// timeline value, `DeletionQueue::drain` removes the variant so the MTL object is released.
 /// Nothing reads the inner fields; `#[allow(dead_code)]` is intentional.
-#[allow(dead_code)]
-pub(crate) enum PendingDeletion {
+#[expect(dead_code)]
+pub enum PendingDeletion {
     Buffer {
         buffer: MTLBuffer,
     },
@@ -549,12 +549,12 @@ pub(crate) enum PendingDeletion {
     },
 }
 
-pub(crate) struct DeletionQueue {
+pub struct DeletionQueue {
     inner: super::super::shared::DeferredQueue<TimelineValue, PendingDeletion>,
 }
 
 impl DeletionQueue {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             inner: super::super::shared::DeferredQueue::new(),
         }
@@ -574,7 +574,7 @@ impl DeletionQueue {
         drop(self.inner.flush_all().collect::<Vec<_>>());
     }
 
-    pub(crate) fn pending_len(&self) -> usize {
+    pub(crate) const fn pending_len(&self) -> usize {
         self.inner.len()
     }
 }
@@ -585,7 +585,7 @@ impl DeletionQueue {
 /// The `Condvar` is signaled from the Metal shared-event listener callback so that
 /// `wait_until` can sleep with zero polling overhead.
 #[derive(Clone)]
-pub(crate) struct TimelineWaiter {
+pub struct TimelineWaiter {
     inner: Arc<(Mutex<u64>, Condvar)>,
     signal_queue: Option<Arc<crate::signal::SignalQueue>>,
     last_emitted: Arc<AtomicU64>,
@@ -650,7 +650,7 @@ impl TimelineWaiter {
 }
 
 /// Per-context async submission stream (timeline shared event, in-flight CBs, signals).
-pub(crate) struct MetalSubmissionContext {
+pub struct MetalSubmissionContext {
     pub device: super::DeviceHandle,
     pub timeline_event: SharedEvent,
     pub timeline_waiter: TimelineWaiter,
@@ -666,7 +666,7 @@ pub(crate) struct MetalSubmissionContext {
     pub reclamation_context: Option<(std::thread::ThreadId, u64)>,
     /// Swapchain returns posted from completion handlers; drained on `poll_signals`.
     pub pending_swapchain_returns: Arc<Mutex<Vec<(super::SurfaceHandle, u32)>>>,
-    /// Most recently committed timeline on this context (WriteBuffer fast-path gate).
+    /// Most recently committed timeline on this context (`WriteBuffer` fast-path gate).
     pub last_committed_timeline: Option<crate::timeline::TimelineValue>,
     /// Per-context staging belt for `WriteBuffer` uploads (bump-allocated shared chunks).
     pub staging_belt: super::staging::StagingBelt,
@@ -684,7 +684,7 @@ pub(crate) struct MetalSubmissionContext {
 
 /// Bindless slot identity for last-use stamping.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(crate) enum MetalSlotKey {
+pub enum MetalSlotKey {
     StorageBuffer(u32),
     UniformBuffer(u32),
     Texture(u32),
@@ -693,7 +693,7 @@ pub(crate) enum MetalSlotKey {
 }
 
 impl MetalSlotKey {
-    pub(crate) fn from_buffer(access: BufferKind, local_index: u32) -> Self {
+    pub(crate) const fn from_buffer(access: BufferKind, local_index: u32) -> Self {
         match access {
             BufferKind::Scattered => Self::StorageBuffer(local_index),
             BufferKind::Broadcast => Self::UniformBuffer(local_index),
@@ -702,7 +702,7 @@ impl MetalSlotKey {
 }
 
 /// Slot waiting for referencing contexts' timelines to retire before free-list return.
-pub(crate) struct PendingSlotReclamation {
+pub struct PendingSlotReclamation {
     pub slot: MetalSlotKey,
     /// `(context_handle, min_seq_that_must_retire)`
     pub requirements: Vec<(super::ContextHandle, u64)>,
@@ -711,7 +711,7 @@ pub(crate) struct PendingSlotReclamation {
 /// A logical Metal device with associated resources.
 ///
 /// Requires Argument Buffers Tier 2 (Apple Silicon, Intel 2017+, AMD 2015+).
-pub(crate) struct LogicalDevice {
+pub struct LogicalDevice {
     pub device: MTLDevice,
     /// The single command queue shared by all contexts on this device.
     ///
@@ -740,11 +740,11 @@ pub(crate) struct LogicalDevice {
     pub argument_device: Option<MTLBuffer>,
     /// Encoder for writing buffers to the argument buffer
     pub argument_encoder: ArgumentEncoder,
-    /// Encoder for writing sampled textures (ReadOnly) to the argument buffer
+    /// Encoder for writing sampled textures (`ReadOnly`) to the argument buffer
     pub texture_encoder: ArgumentEncoder,
-    /// Encoder for writing storage images (ReadWrite) to the argument buffer
+    /// Encoder for writing storage images (`ReadWrite`) to the argument buffer
     pub storage_image_encoder: ArgumentEncoder,
-    /// Encoder for writing samplers to the argument buffer (MTLDataType::Sampler).
+    /// Encoder for writing samplers to the argument buffer (`MTLDataType::Sampler`).
     /// Its `encoded_length()` is the authoritative per-slot stride for the sampler
     /// category; never hardcode 8 when encoding sampler offsets.
     pub sampler_encoder: ArgumentEncoder,
@@ -768,7 +768,7 @@ pub(crate) struct LogicalDevice {
     ///
     /// Metal's single `MTLCommandQueue` is thread-safe for `newCommandBuffer()` but
     /// `commit()` must be issued in timeline order.  Holding this lock only for the
-    /// commit call (not all of MetalState) allows submit prep to overlap while still
+    /// commit call (not all of `MetalState`) allows submit prep to overlap while still
     /// serialising the queue-enqueue moment.  Cloned out of `LogicalDevice` before
     /// recording begins so the global backend lock can be dropped before commit.
     pub queue_lock: Arc<Mutex<()>>,
@@ -811,7 +811,7 @@ use super::super::shared::SlotAllocator;
 
 /// LOCAL bindless slots owned by one texture.
 #[derive(Default)]
-pub(crate) struct MetalTextureSlots {
+pub struct MetalTextureSlots {
     /// Slot in the sampled-texture pool; covers all mip levels.
     pub sampled: Option<u32>,
     /// Storage-image slots indexed by mip level.
@@ -838,12 +838,12 @@ impl TextureState {
 
 /// Registry for tracking bindless resource indices
 ///
-/// The layout matches NgpuBindlessResources in bindless_resources.slang.
+/// The layout matches `NgpuBindlessResources` in `bindless_resources.slang`.
 /// Each category occupies [`MAX_RESOURCES_PER_CATEGORY`] slots:
 /// - storageBuffers at indices `0..N`   (Scattered access)
 /// - uniformBuffers at indices `N..2N`  (Broadcast access)
-/// - textures at indices `2N..3N`       (Interpolated / Texture2D)
-/// - storageImages at indices `3N..4N`  (Direct / RWTexture2D)
+/// - textures at indices `2N..3N`       (Interpolated / `Texture2D`)
+/// - storageImages at indices `3N..4N`  (Direct / `RWTexture2D`)
 /// - samplers at indices `4N..5N`       (Filter config)
 ///
 /// where `N = MAX_RESOURCES_PER_CATEGORY`.
@@ -855,7 +855,7 @@ impl TextureState {
 /// GPU timeline advances past the barrier) is layered on top: pending slots are
 /// promoted to the `SlotAllocator` free list by `drain_pending_slots_up_to`.
 #[derive(Default)]
-pub(crate) struct ResourceRegistry {
+pub struct ResourceRegistry {
     /// Slot allocators per resource category (all return LOCAL 0-based indices).
     storage_buffer: SlotAllocator,
     uniform_buffer: SlotAllocator,
@@ -885,13 +885,13 @@ pub(crate) struct ResourceRegistry {
     /// [`DescriptorRegistry`]'s `slot_last_seen` path for production reclaim;
     /// these lists remain for unit tests of the lower-level allocator.
     pending_free_storage_buffer_slots: Vec<(u32, TimelineValue)>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pending_free_uniform_buffer_slots: Vec<(u32, TimelineValue)>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pending_free_texture_slots: Vec<(u32, TimelineValue)>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pending_free_storage_image_slots: Vec<(u32, TimelineValue)>,
-    /// (local_index, access) for each live buffer handle. The access is
+    /// (`local_index`, access) for each live buffer handle. The access is
     /// needed at `unregister_buffer()` time to know which free list the slot
     /// should be returned to.
     pub buffer_indices: HashMap<BufferHandle, (u32, BufferKind)>,
@@ -906,7 +906,7 @@ impl ResourceRegistry {
         Self::default()
     }
 
-    /// Register a storage buffer (Scattered access) - LOCAL indices 0..MAX_RESOURCES_PER_CATEGORY.
+    /// Register a storage buffer (Scattered access) - LOCAL indices `0..MAX_RESOURCES_PER_CATEGORY`.
     ///
     /// Reuses a freed slot if available (see `unregister_buffer`). Without
     /// this reuse, long-running apps that churn transient buffers every frame
@@ -980,12 +980,12 @@ impl ResourceRegistry {
     }
 
     /// Returns the global argument buffer index for a uniform buffer
-    /// (local + MAX_RESOURCES_PER_CATEGORY), needed for encoding offsets.
-    pub fn uniform_global_index(local_index: u32) -> u32 {
+    /// (local + `MAX_RESOURCES_PER_CATEGORY`), needed for encoding offsets.
+    pub const fn uniform_global_index(local_index: u32) -> u32 {
         local_index + MAX_RESOURCES_PER_CATEGORY
     }
 
-    /// Register a sampled texture (Interpolated / Texture2D) — returns a LOCAL index.
+    /// Register a sampled texture (Interpolated / `Texture2D`) — returns a LOCAL index.
     /// Use `texture_global_index()` to get the argument buffer encoding offset.
     ///
     /// Reuses a freed slot if available (see `release_texture_slot`).
@@ -1002,7 +1002,7 @@ impl ResourceRegistry {
     /// that might still reference this slot's descriptor; the slot parks in
     /// the pending list until `drain_pending_slots_up_to(signaled)` promotes
     /// it. Pass `None` when the GPU is known idle.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub fn release_texture_slot(
         &mut self,
         local_index: u32,
@@ -1014,16 +1014,16 @@ impl ResourceRegistry {
             barrier,
             slot_pinned,
             &mut self.pending_free_texture_slots,
-            &mut self.texture,
+            &self.texture,
         );
     }
 
     /// Returns the global argument buffer index for a sampled texture.
-    pub fn texture_global_index(local_index: u32) -> u32 {
+    pub const fn texture_global_index(local_index: u32) -> u32 {
         local_index + 2 * MAX_RESOURCES_PER_CATEGORY
     }
 
-    /// Register a storage image (Direct / RWTexture2D) — returns a LOCAL index.
+    /// Register a storage image (Direct / `RWTexture2D`) — returns a LOCAL index.
     /// Use `storage_image_global_index()` to get the argument buffer encoding offset.
     /// Call once per mip level, in order: the returned slot addresses the next level.
     pub fn register_storage_image(&mut self, handle: TextureHandle) -> u32 {
@@ -1036,7 +1036,7 @@ impl ResourceRegistry {
         local_index
     }
 
-    /// Reserve a storage-image LOCAL index without binding it to a TextureHandle.
+    /// Reserve a storage-image LOCAL index without binding it to a `TextureHandle`.
     ///
     /// Used for transient bindless slots that outlive any single `TextureHandle`
     /// but belong to a long-lived owner (e.g. a `Surface` that re-encodes a
@@ -1046,7 +1046,7 @@ impl ResourceRegistry {
         self.storage_image.alloc()
     }
 
-    /// Associate a TextureHandle with a previously-reserved storage-image
+    /// Associate a `TextureHandle` with a previously-reserved storage-image
     /// LOCAL index so `texture_bindless_index()` / `Texture::bindless_index()`
     /// resolves to the right slot. Does not bump any counters.
     pub fn bind_storage_image_slot(&mut self, handle: TextureHandle, local_index: u32) {
@@ -1054,7 +1054,7 @@ impl ResourceRegistry {
     }
 
     /// Returns the global argument buffer index for a storage image.
-    pub fn storage_image_global_index(local_index: u32) -> u32 {
+    pub const fn storage_image_global_index(local_index: u32) -> u32 {
         local_index + 3 * MAX_RESOURCES_PER_CATEGORY
     }
 
@@ -1068,7 +1068,7 @@ impl ResourceRegistry {
 
     /// Returns the global argument buffer index for a sampler,
     /// needed for encoding offsets.
-    pub fn sampler_global_index(local_index: u32) -> u32 {
+    pub const fn sampler_global_index(local_index: u32) -> u32 {
         local_index + 4 * MAX_RESOURCES_PER_CATEGORY
     }
 
@@ -1078,7 +1078,7 @@ impl ResourceRegistry {
         local_index
     }
 
-    pub fn accel_global_index(local_index: u32) -> u32 {
+    pub const fn accel_global_index(local_index: u32) -> u32 {
         local_index + 5 * MAX_RESOURCES_PER_CATEGORY
     }
 
@@ -1086,8 +1086,7 @@ impl ResourceRegistry {
         self.accel_indices
             .get(&handle)
             .copied()
-            .map(|index| vec![MetalSlotKey::Accel(index)])
-            .unwrap_or_default()
+            .map_or_default(|index| vec![MetalSlotKey::Accel(index)])
     }
 
     pub fn extract_accel_slots(
@@ -1096,8 +1095,7 @@ impl ResourceRegistry {
     ) -> Vec<MetalSlotKey> {
         self.accel_indices
             .remove(&handle)
-            .map(|index| vec![MetalSlotKey::Accel(index)])
-            .unwrap_or_default()
+            .map_or_default(|index| vec![MetalSlotKey::Accel(index)])
     }
 
     /// Remove a buffer handle from the registry and return its LOCAL slot
@@ -1110,7 +1108,7 @@ impl ResourceRegistry {
     /// this slot's descriptor is still in-flight; the slot parks in the pending
     /// list and is promoted by `drain_pending_slots_up_to(signaled)` once
     /// `signaled >= barrier`. Pass `None` when the GPU is known idle.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub fn unregister_buffer(
         &mut self,
         handle: BufferHandle,
@@ -1124,14 +1122,14 @@ impl ResourceRegistry {
                     barrier,
                     slot_pinned,
                     &mut self.pending_free_storage_buffer_slots,
-                    &mut self.storage_buffer,
+                    &self.storage_buffer,
                 ),
                 BufferKind::Broadcast => release_slot(
                     local_index,
                     barrier,
                     slot_pinned,
                     &mut self.pending_free_uniform_buffer_slots,
-                    &mut self.uniform_buffer,
+                    &self.uniform_buffer,
                 ),
             }
         }
@@ -1143,23 +1141,20 @@ impl ResourceRegistry {
 
     /// Bindless slot keys for every slot `handle` owns, without removing the registry entry.
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<MetalSlotKey> {
-        self.texture_slots
-            .get(&handle)
-            .map(|slots| {
-                slots
-                    .sampled
-                    .map(MetalSlotKey::Texture)
-                    .into_iter()
-                    .chain(
-                        slots
-                            .storage
-                            .iter()
-                            .copied()
-                            .map(MetalSlotKey::StorageImage),
-                    )
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.texture_slots.get(&handle).map_or_default(|slots| {
+            slots
+                .sampled
+                .map(MetalSlotKey::Texture)
+                .into_iter()
+                .chain(
+                    slots
+                        .storage
+                        .iter()
+                        .copied()
+                        .map(MetalSlotKey::StorageImage),
+                )
+                .collect()
+        })
     }
 
     pub fn unregister_sampler(&mut self, handle: SamplerHandle) {
@@ -1170,8 +1165,9 @@ impl ResourceRegistry {
     pub fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<MetalSlotKey> {
         self.buffer_indices
             .get(&handle)
-            .map(|&(local_index, access)| vec![MetalSlotKey::from_buffer(access, local_index)])
-            .unwrap_or_default()
+            .map_or_default(|&(local_index, access)| {
+                vec![MetalSlotKey::from_buffer(access, local_index)]
+            })
     }
 
     /// Remove a buffer's handle mapping and return its slot key without recycling.
@@ -1200,7 +1196,7 @@ impl ResourceRegistry {
     /// free list; entries still waiting for a higher timeline value stay pending.
     /// This is the per-frame call path — invoked on every `acquire_frame` /
     /// `present` so slots are recycled as soon as the GPU catches up.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub fn drain_pending_slots_up_to<F>(&mut self, signaled: TimelineValue, can_free: F)
     where
         F: Fn(MetalSlotKey) -> bool,
@@ -1295,7 +1291,7 @@ impl ResourceRegistry {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), expect(dead_code))]
 fn release_slot(
     local_index: u32,
     barrier: Option<TimelineValue>,
@@ -1320,7 +1316,7 @@ fn release_slot(
 /// referenced slots into `slot_last_seen`, destroy queues a
 /// [`PendingSlotReclamation`], and slots return to the free list only after
 /// each referencing context has retired that epoch. Never recycle from `timeline_scheduled_max` or `TimelineValue::MAX`.
-pub(crate) struct DescriptorRegistry {
+pub struct DescriptorRegistry {
     pub resource_registry: ResourceRegistry,
     /// Maps bindless slot → per-context last-submitted seq that referenced it.
     pub slot_last_seen: HashMap<MetalSlotKey, HashMap<super::ContextHandle, u64>>,
@@ -1359,8 +1355,7 @@ impl DescriptorRegistry {
         let requirements: Vec<_> = self
             .slot_last_seen
             .remove(&slot)
-            .map(|m| m.into_iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|m| m.into_iter().collect());
         self.pending_slot_reclamations
             .push(PendingSlotReclamation { slot, requirements });
     }
@@ -1414,7 +1409,7 @@ impl DescriptorRegistry {
         let mut merged: HashMap<super::ContextHandle, u64> = base.into_iter().collect();
         for &slot in &slots {
             if let Some(map) = self.slot_last_seen.get(&slot) {
-                for (ctx, seq) in map.iter() {
+                for (ctx, seq) in map {
                     merged
                         .entry(*ctx)
                         .and_modify(|v| *v = (*v).max(*seq))
@@ -1432,16 +1427,16 @@ impl DescriptorRegistry {
         self.resource_registry.drain_pending_slots();
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn unregister_buffer(&mut self, handle: BufferHandle) {
-        let _ = self.reclaim_buffer_slots(handle);
+        let () = self.reclaim_buffer_slots(handle);
     }
 
     pub(crate) fn unregister_texture(&mut self, handle: TextureHandle) {
         self.resource_registry.unregister_texture(handle);
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn release_texture_slot(&mut self, local_index: u32) {
         self.reclaim_texture_slot(MetalSlotKey::Texture(local_index));
     }
@@ -1471,7 +1466,7 @@ impl DescriptorRegistry {
             base.into_iter().collect();
         for &slot in &slots {
             if let Some(map) = self.slot_last_seen.get(&slot) {
-                for (ctx, seq) in map.iter() {
+                for (ctx, seq) in map {
                     merged
                         .entry(*ctx)
                         .and_modify(|v| *v = (*v).max(*seq))
@@ -1485,7 +1480,7 @@ impl DescriptorRegistry {
 
 /// GPU buffer state.
 #[derive(Clone)]
-pub(crate) struct BufferState {
+pub struct BufferState {
     pub device_handle: DeviceHandle,
     pub buffer: MTLBuffer,
     /// Logical byte size (API-visible).
@@ -1508,7 +1503,7 @@ pub(crate) struct BufferState {
 }
 
 /// Shader module state with cached compiled stages.
-pub(crate) struct ShaderState {
+pub struct ShaderState {
     pub device_handle: DeviceHandle,
     pub slang_source: String,
     /// Search paths for Slang module resolution
@@ -1525,7 +1520,7 @@ pub(crate) struct ShaderState {
     pub compute_library: Option<Library>,
     /// Compiled libraries for ray-tracing / mesh / amplification stages.
     pub extra_libraries: HashMap<crate::slang::SlangStage, Library>,
-    /// Reflection data for bindless rendering (ParameterBlock layouts)
+    /// Reflection data for bindless rendering (`ParameterBlock` layouts)
     pub reflection: Option<crate::slang::ShaderReflection>,
     /// Pending struct layout validation on first stage compile; cleared after success.
     pub layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
@@ -1534,7 +1529,7 @@ pub(crate) struct ShaderState {
 }
 
 /// Graphics pipeline state.
-pub(crate) struct PipelineState {
+pub struct PipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: RenderPipelineState,
     pub depth_stencil: Option<MTLDepthStencilState>,
@@ -1554,7 +1549,7 @@ pub(crate) struct PipelineState {
 }
 
 /// Compute pipeline state.
-pub(crate) struct ComputePipelineState {
+pub struct ComputePipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: MTLComputePipelineState,
     /// Thread group size from [numthreads(x, y, z)] attribute
@@ -1568,7 +1563,7 @@ pub(crate) struct ComputePipelineState {
 }
 
 /// GPU render target state.
-pub(crate) struct RenderTargetState {
+pub struct RenderTargetState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
@@ -1582,7 +1577,7 @@ pub(crate) struct RenderTargetState {
 }
 
 /// GPU texture state.
-pub(crate) struct TextureState {
+pub struct TextureState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
@@ -1604,27 +1599,26 @@ pub(crate) struct TextureState {
     /// that re-encodes its drawable each frame) and should NOT be released
     /// when this `TextureState` is dropped. The owner manages slot lifetime.
     pub slot_owned_externally: bool,
-    /// `true` when allocated from a Ngpu-owned `MTLHeap` (texture_heap or
+    /// `true` when allocated from a Ngpu-owned `MTLHeap` (`texture_heap` or
     /// transient heap). Heap-resident textures are already covered by
     /// `use_heap` and don't need individual `use_resource` calls.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub is_heap_allocated: bool,
 }
 
 /// GPU sampler state.
-pub(crate) struct SamplerState_ {
+pub struct SamplerState_ {
     pub device_handle: DeviceHandle,
     /// Held so the GPU sampler stays resident in memory while its resource ID is
     /// encoded in the argument buffer. The field is never read after construction;
-    /// `#[allow(dead_code)]` is intentional — dropping it early would invalidate
+    /// Dropping it early would invalidate
     /// the GPU-side binding.
-    #[allow(dead_code)]
     pub sampler: SamplerState,
     /// Index in the global argument buffer (always present).
     pub arg_buffer_index: u32,
 }
 
-pub(crate) struct AccelState {
+pub struct AccelState {
     pub device_handle: DeviceHandle,
     pub is_tlas: bool,
     pub accel: mtl::AccelerationStructure,
@@ -1638,8 +1632,8 @@ pub(crate) struct AccelState {
 /// Maximum number of frames that can be in-flight at once.
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
 
-/// Surface (CAMetalLayer) state for window presentation.
-pub(crate) struct SurfaceState {
+/// Surface (`CAMetalLayer`) state for window presentation.
+pub struct SurfaceState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
@@ -1647,15 +1641,15 @@ pub(crate) struct SurfaceState {
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
     pub depth_texture: Option<MTLTexture>,
-    /// Current frame index (0..MAX_FRAMES_IN_FLIGHT)
+    /// Current frame index (`0..MAX_FRAMES_IN_FLIGHT`)
     pub current_frame: usize,
-    /// The CAMetalLayer (stored as raw pointer for objc interop)
+    /// The `CAMetalLayer` (stored as raw pointer for objc interop)
     pub layer: *mut std::ffi::c_void,
     /// iOS: layer was `addSublayer`'d onto a non-Metal UIView layer and must
     /// follow the view bounds (winit's UIKit view is often a plain `CALayer`).
     #[cfg(target_os = "ios")]
     pub ios_hosted_as_sublayer: bool,
-    /// Per-slot acquired CAMetalDrawables (set during acquire, cleared on present).
+    /// Per-slot acquired `CAMetalDrawables` (set during acquire, cleared on present).
     pub drawable_slots: [Option<*mut std::ffi::c_void>; MAX_FRAMES_IN_FLIGHT],
     /// Texture handle for each slot's drawable (registered for bindless access).
     pub drawable_texture_handles: [Option<TextureHandle>; MAX_FRAMES_IN_FLIGHT],
@@ -1682,18 +1676,18 @@ unsafe impl Send for SurfaceState {}
 unsafe impl Sync for SurfaceState {}
 
 /// Physical Metal GPU adapter (the `MTLDevice` is both adapter and device substrate).
-pub(crate) struct MetalAdapterInfo {
+pub struct MetalAdapterInfo {
     pub device: mtl::Device,
     pub adapter_id: u32,
 }
 
 /// `Arc`-wrapped logical device — cloned out of `MetalState` before the global backend
 /// lock is dropped so submit paths can hold per-device state independently (phase 5).
-pub(crate) type SharedLogicalDevice = Arc<LogicalDevice>;
+pub type SharedLogicalDevice = Arc<LogicalDevice>;
 
 /// `Arc<Mutex>`-wrapped per-context state — allows submit paths to lock only the
 /// submitting context rather than all of `MetalState` (phase 5).
-pub(crate) type SharedMetalSubmissionContext = Arc<Mutex<MetalSubmissionContext>>;
+pub type SharedMetalSubmissionContext = Arc<Mutex<MetalSubmissionContext>>;
 
 /// Consolidated Metal backend state.
 /// Holds all resources and state for the Metal backend.

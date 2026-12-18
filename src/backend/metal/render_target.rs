@@ -106,8 +106,8 @@ pub(super) fn create_with_depth(
 
     let depth_texture = depth_format.map(|df| {
         let depth_desc = TextureDescriptor::new();
-        depth_desc.set_width(width as u64);
-        depth_desc.set_height(height as u64);
+        depth_desc.set_width(u64::from(width));
+        depth_desc.set_height(u64::from(height));
         depth_desc.set_pixel_format(super::utils::depth_format_to_mtl(df));
         depth_desc.set_usage(MTLTextureUsage::RenderTarget);
         depth_desc.set_storage_mode(MTLStorageMode::Private);
@@ -221,16 +221,16 @@ pub(super) fn render_to(
     encoder.set_viewport(mtl::MTLViewport {
         originX: 0.0,
         originY: 0.0,
-        width: render_target.width as f64,
-        height: render_target.height as f64,
+        width: f64::from(render_target.width),
+        height: f64::from(render_target.height),
         znear: 0.0,
         zfar: 1.0,
     });
     encoder.set_scissor_rect(mtl::MTLScissorRect {
         x: 0,
         y: 0,
-        width: render_target.width as u64,
-        height: render_target.height as u64,
+        width: u64::from(render_target.width),
+        height: u64::from(render_target.height),
     });
 
     record(
@@ -249,10 +249,10 @@ pub(super) fn render_to(
     command_buffer.commit();
     command_buffer.wait_until_completed();
 
-    if let Some(row) = prologue_row {
-        if let Some(ld) = state.devices.get(&device_handle) {
-            super::frame_table::record_submission_for_device(ld, row, completed);
-        }
+    if let Some(row) = prologue_row
+        && let Some(ld) = state.devices.get(&device_handle)
+    {
+        super::frame_table::record_submission_for_device(ld, row, completed);
     }
 
     Ok(())

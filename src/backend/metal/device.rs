@@ -280,14 +280,10 @@ fn host_os_major() -> u32 {
         {
             if let Ok(text) =
                 std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
+                && let Some(version) = plist_string(&text, "ProductVersion")
+                && let Some(major) = version.split('.').next().and_then(|part| part.parse().ok())
             {
-                if let Some(version) = plist_string(&text, "ProductVersion") {
-                    if let Some(major) =
-                        version.split('.').next().and_then(|part| part.parse().ok())
-                    {
-                        return major;
-                    }
-                }
+                return major;
             }
         }
         0
@@ -303,14 +299,14 @@ fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     Some(rest[..end].trim())
 }
 
-fn heap_mtl_storage(storage: HeapStorage) -> MTLStorageMode {
+const fn heap_mtl_storage(storage: HeapStorage) -> MTLStorageMode {
     match storage {
         HeapStorage::Shared => MTLStorageMode::Shared,
         HeapStorage::Private => MTLStorageMode::Private,
     }
 }
 
-pub(super) fn texture_mtl_storage(storage: TextureStorage) -> MTLStorageMode {
+pub(super) const fn texture_mtl_storage(storage: TextureStorage) -> MTLStorageMode {
     match storage {
         TextureStorage::Shared => MTLStorageMode::Shared,
         TextureStorage::Private => MTLStorageMode::Private,

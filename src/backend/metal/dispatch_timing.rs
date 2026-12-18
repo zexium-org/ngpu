@@ -99,7 +99,7 @@ impl DispatchTimer {
     /// Name the dispatch in the encoder opened by the last [`Self::next_pass`].
     pub(super) fn label_current(&mut self, label: Option<&str>) {
         if let Some(last) = self.labels.last_mut() {
-            *last = label.unwrap_or("<unlabeled>").to_owned();
+            label.unwrap_or("<unlabeled>").clone_into(last);
         }
     }
 

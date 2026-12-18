@@ -39,8 +39,7 @@ pub(super) fn device_retired(state: &MetalState, device: DeviceHandle) -> u64 {
     let floor = state
         .devices
         .get(&device)
-        .map(|d| d.retired_floor.load(Ordering::Relaxed))
-        .unwrap_or(0);
+        .map_or(0, |d| d.retired_floor.load(Ordering::Relaxed));
     let max_ctx = state
         .contexts
         .values()
@@ -69,12 +68,11 @@ pub(super) fn context_handle_for_thread(
     let thread = std::thread::current().id();
     state.contexts.iter().find_map(|(h, sc_arc)| {
         let sc = sc_arc.lock_unpoisoned();
-        if sc.device == device {
-            if let Some((t, _)) = sc.reclamation_context {
-                if t == thread {
-                    return Some(*h);
-                }
-            }
+        if sc.device == device
+            && let Some((t, _)) = sc.reclamation_context
+            && t == thread
+        {
+            return Some(*h);
         }
         None
     })
@@ -129,7 +127,7 @@ pub(super) struct MetalContextDestroyWork {
 
 impl ContextDestroyHandle for MetalContextDestroyWork {
     fn wait(&self) -> Result<()> {
-        for (_, cb) in self.sc.in_flight_command_buffers.iter() {
+        for (_, cb) in &self.sc.in_flight_command_buffers {
             cb.wait_until_completed();
         }
         Ok(())
@@ -281,17 +279,15 @@ pub(super) fn reclamation_barrier(state: &MetalState, device: DeviceHandle, gpu_
     let thread = std::thread::current().id();
     for sc_arc in state.contexts.values() {
         let sc = sc_arc.lock_unpoisoned();
-        if sc.device == device {
-            if let Some((t, epoch)) = sc.reclamation_context {
-                if t == thread {
-                    return epoch;
-                }
-            }
+        if sc.device == device
+            && let Some((t, epoch)) = sc.reclamation_context
+            && t == thread
+        {
+            return epoch;
         }
     }
     state
         .devices
         .get(&device)
-        .map(|d| d.timeline_scheduled_max.load(Ordering::Relaxed))
-        .unwrap_or(0)
+        .map_or(0, |d| d.timeline_scheduled_max.load(Ordering::Relaxed))
 }

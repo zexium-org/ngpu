@@ -40,7 +40,7 @@ fn submission_has_gpu_encoder_work<C: Borrow<GpuCommand>>(commands: &[C]) -> boo
     })
 }
 
-fn metal_slot_key_from_category(cat: ResourceCategory, index: u32) -> Option<MetalSlotKey> {
+const fn metal_slot_key_from_category(cat: ResourceCategory, index: u32) -> Option<MetalSlotKey> {
     match cat {
         ResourceCategory::Scattered => Some(MetalSlotKey::StorageBuffer(index)),
         ResourceCategory::Broadcast => Some(MetalSlotKey::UniformBuffer(index)),
@@ -57,10 +57,10 @@ fn collect_metal_slots_from_raw_bind(
 ) -> Vec<MetalSlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
-        if let Some(Some(cat)) = categories.get(i) {
-            if let Some(key) = metal_slot_key_from_category(*cat, idx) {
-                slots.push(key);
-            }
+        if let Some(Some(cat)) = categories.get(i)
+            && let Some(key) = metal_slot_key_from_category(*cat, idx)
+        {
+            slots.push(key);
         }
     }
     slots
@@ -90,7 +90,7 @@ fn collect_metal_slots_from_graph_commands(
                 for rc in render_cmds {
                     match rc {
                         RenderCommand::SetPipeline(p) | RenderCommand::SetMeshPipeline(p) => {
-                            current_render_pipeline = Some(*p)
+                            current_render_pipeline = Some(*p);
                         }
                         RenderCommand::BindResources {
                             buffers: buf_handles,
@@ -105,13 +105,13 @@ fn collect_metal_slots_from_graph_commands(
                             }
                         }
                         RenderCommand::BindResourcesRaw { indices, .. } => {
-                            if let Some(h) = current_render_pipeline {
-                                if let Some(p) = state.pipelines.get(&h) {
-                                    slots.extend(collect_metal_slots_from_raw_bind(
-                                        indices,
-                                        &p.push_constant_categories,
-                                    ));
-                                }
+                            if let Some(h) = current_render_pipeline
+                                && let Some(p) = state.pipelines.get(&h)
+                            {
+                                slots.extend(collect_metal_slots_from_raw_bind(
+                                    indices,
+                                    &p.push_constant_categories,
+                                ));
                             }
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
@@ -160,13 +160,13 @@ fn collect_metal_slots_from_gpu_command(
     match cmd {
         GpuCommand::SetPipeline(p) => *current_pipeline = Some(*p),
         GpuCommand::BindResourcesRaw { indices, .. } => {
-            if let Some(h) = *current_pipeline {
-                if let Some(p) = state.compute_pipelines.get(&h) {
-                    slots.extend(collect_metal_slots_from_raw_bind(
-                        indices,
-                        &p.push_constant_categories,
-                    ));
-                }
+            if let Some(h) = *current_pipeline
+                && let Some(p) = state.compute_pipelines.get(&h)
+            {
+                slots.extend(collect_metal_slots_from_raw_bind(
+                    indices,
+                    &p.push_constant_categories,
+                ));
             }
         }
         _ => {}
@@ -390,10 +390,10 @@ fn summarise_commands<'a>(
                     super::super::GpuCommand::DispatchBatch { count, .. } => *count as usize,
                     _ => 1,
                 };
-                if let Some(name) = label.as_deref().or(pending_label) {
-                    if !pipeline_names.contains(&name) {
-                        pipeline_names.push(name);
-                    }
+                if let Some(name) = label.as_deref().or(pending_label)
+                    && !pipeline_names.contains(&name)
+                {
+                    pipeline_names.push(name);
                 }
                 pending_label = None;
             }
@@ -437,15 +437,14 @@ pub(super) fn create(
         .as_ref()
         .expect("compute library must be compiled before pipeline creation");
 
-    let shader_debug_name = debug_name
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("compute_shader#{compute_shader}"));
+    let shader_debug_name =
+        debug_name.map_or_else(|| format!("compute_shader#{compute_shader}"), str::to_owned);
 
     library.set_label(&shader_debug_name);
 
     let function = library
         .get_function("cs_main", None)
-        .map_err(|e| anyhow::anyhow!("Failed to get compute function: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to get compute function: {e}"))?;
     function.set_label(&shader_debug_name);
 
     let desc = mtl::ComputePipelineDescriptor::new();
@@ -454,7 +453,7 @@ pub(super) fn create(
     let pipeline = logical_device
         .device
         .new_compute_pipeline_state(&desc)
-        .map_err(|e| anyhow::anyhow!("Failed to create compute pipeline: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to create compute pipeline: {e}"))?;
 
     let handle = state.next_compute_pipeline_handle;
     state.next_compute_pipeline_handle += 1;
@@ -463,13 +462,12 @@ pub(super) fn create(
         .shaders
         .get(&compute_shader)
         .and_then(|s| s.reflection.as_ref())
-        .map(|r| {
+        .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
                 r.binding_element_strides.clone(),
             )
-        })
-        .unwrap_or_default();
+        });
 
     state.compute_pipelines.insert(
         handle,
@@ -504,7 +502,7 @@ pub(super) fn destroy(state: &mut MetalState, pipeline_handle: ComputePipelineHa
 /// declarations, Metal GPU Validation rejects dispatches that touch heap-resident
 /// resources via argument buffers.
 ///
-/// Using the batched form reduces Objective-C msg_send overhead from O(N) per encoder open
+/// Using the batched form reduces Objective-C `msg_send` overhead from O(N) per encoder open
 /// to O(1) regardless of how many resources the device owns.
 ///
 fn resolve_context_residency(
@@ -596,7 +594,7 @@ impl Drop for EncoderGuard<'_> {
 ///
 /// `gpu_idle` must equal `last_committed_timeline.map(|l| signaled >= l).unwrap_or(true)`
 /// as computed by the caller before the pre-pass.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
     state: &MetalState,
     command_buffer: &mtl::CommandBufferRef,
@@ -704,7 +702,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
         };
     }
 
-    /// Ensure a blit encoder is open, splitting only if `$buf` (a BufferHandle)
+    /// Ensure a blit encoder is open, splitting only if `$buf` (a `BufferHandle`)
     /// has already been written in the current encoder session.
     macro_rules! ensure_blit_buf {
         ($handle:expr) => {
@@ -715,7 +713,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
         };
     }
 
-    /// Ensure a blit encoder is open, splitting only if `$tex` (a TextureHandle)
+    /// Ensure a blit encoder is open, splitting only if `$tex` (a `TextureHandle`)
     /// has already been written in the current encoder session.
     macro_rules! ensure_blit_tex {
         ($handle:expr) => {
@@ -780,7 +778,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         unsafe {
                             std::ptr::copy_nonoverlapping(
                                 data.as_ptr(),
-                                (ptr as *mut u8).add(*offset as usize),
+                                ptr.cast::<u8>().add(*offset as usize),
                                 data.len(),
                             );
                         }
@@ -833,7 +831,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(*tex_idx)
                     .context("WriteTexture: texture_scratches index out of range")?;
                 *tex_idx += 1;
-                let bytes_per_row = (*width as u64) * (bpp as u64);
+                let bytes_per_row = u64::from(*width) * u64::from(bpp);
                 if super::api_log::enabled() {
                     super::api_log::log_write_texture(*tex_handle, *width, *height, data.len());
                 }
@@ -843,8 +841,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     bytes_per_row,
                     0,
                     MTLSize {
-                        width: *width as u64,
-                        height: *height as u64,
+                        width: u64::from(*width),
+                        height: u64::from(*height),
                         depth: 1,
                     },
                     &tex_state.texture,
@@ -885,23 +883,23 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(*tex_idx)
                     .context("WriteTextureRegion: texture_scratches index out of range")?;
                 *tex_idx += 1;
-                let bytes_per_row = (region.width as u64) * (bpp as u64);
+                let bytes_per_row = u64::from(region.width) * u64::from(bpp);
                 guard.blit.unwrap().copy_from_buffer_to_texture(
                     &scratch.buffer,
                     0,
                     bytes_per_row,
                     0,
                     MTLSize {
-                        width: region.width as u64,
-                        height: region.height as u64,
+                        width: u64::from(region.width),
+                        height: u64::from(region.height),
                         depth: 1,
                     },
                     &tex_state.texture,
                     0,
                     u64::from(region.mip_level),
                     MTLOrigin {
-                        x: region.x as u64,
-                        y: region.y as u64,
+                        x: u64::from(region.x),
+                        y: u64::from(region.y),
                         z: 0,
                     },
                     mtl::MTLBlitOption::empty(),
@@ -932,23 +930,23 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .get(*tex_idx)
                     .context("CopyBufferToTexture: texture_scratches index out of range")?;
                 *tex_idx += 1;
-                let bytes_per_row = (region.width as u64) * (bpp as u64);
+                let bytes_per_row = u64::from(region.width) * u64::from(bpp);
                 guard.blit.unwrap().copy_from_buffer_to_texture(
                     &scratch.buffer,
                     0,
                     bytes_per_row,
                     0,
                     MTLSize {
-                        width: region.width as u64,
-                        height: region.height as u64,
+                        width: u64::from(region.width),
+                        height: u64::from(region.height),
                         depth: 1,
                     },
                     &tex_state.texture,
                     0,
                     u64::from(region.mip_level),
                     MTLOrigin {
-                        x: region.x as u64,
-                        y: region.y as u64,
+                        x: u64::from(region.x),
+                        y: u64::from(region.y),
                         z: 0,
                     },
                     mtl::MTLBlitOption::empty(),
@@ -998,7 +996,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .set_bytes(
                         RESOURCE_SLOT_BUFFER,
                         layout_bytes.len() as u64,
-                        layout_bytes.as_ptr() as *const _,
+                        layout_bytes.as_ptr().cast(),
                     );
                 if timer.is_some() {
                     last_push_bytes = Some(layout_bytes.to_vec());
@@ -1013,14 +1011,14 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                 ensure_compute!();
                 if let Some(pipeline) = current_pipeline {
                     let threads_per_group = MTLSize {
-                        width: pipeline.workgroup_size[0] as u64,
-                        height: pipeline.workgroup_size[1] as u64,
-                        depth: pipeline.workgroup_size[2] as u64,
+                        width: u64::from(pipeline.workgroup_size[0]),
+                        height: u64::from(pipeline.workgroup_size[1]),
+                        depth: u64::from(pipeline.workgroup_size[2]),
                     };
                     let threadgroups = MTLSize {
-                        width: *workgroups_x as u64,
-                        height: *workgroups_y as u64,
-                        depth: *workgroups_z as u64,
+                        width: u64::from(*workgroups_x),
+                        height: u64::from(*workgroups_y),
+                        depth: u64::from(*workgroups_z),
                     };
                     if super::api_log::enabled() {
                         super::api_log::log_dispatch(
@@ -1071,9 +1069,9 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         stride,
                     );
                     let threads_per_group = MTLSize {
-                        width: pipeline.workgroup_size[0] as u64,
-                        height: pipeline.workgroup_size[1] as u64,
-                        depth: pipeline.workgroup_size[2] as u64,
+                        width: u64::from(pipeline.workgroup_size[0]),
+                        height: u64::from(pipeline.workgroup_size[1]),
+                        depth: u64::from(pipeline.workgroup_size[2]),
                     };
                     let row_offset =
                         prologue_row.map_or(0, |r| r * crate::frame_table::FRAME_TABLE_ROW_STRIDE);
@@ -1099,13 +1097,13 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                             enc.set_bytes(
                                 RESOURCE_SLOT_BUFFER,
                                 std::mem::size_of::<PushLayout>() as u64,
-                                &patched as *const PushLayout as *const _,
+                                (&raw const patched).cast(),
                             );
                         } else {
                             enc.set_bytes(
                                 RESOURCE_SLOT_BUFFER,
                                 layout_slice.len() as u64,
-                                layout_slice.as_ptr() as *const _,
+                                layout_slice.as_ptr().cast(),
                             );
                         }
                         let wg_off = base + push_size;
@@ -1114,9 +1112,9 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                         let wg_z =
                             u32::from_ne_bytes(arg_data[wg_off + 8..wg_off + 12].try_into()?);
                         let threadgroups = MTLSize {
-                            width: wg_x as u64,
-                            height: wg_y as u64,
-                            depth: wg_z as u64,
+                            width: u64::from(wg_x),
+                            height: u64::from(wg_y),
+                            depth: u64::from(wg_z),
                         };
                         enc.dispatch_thread_groups(threadgroups, threads_per_group);
                     }
@@ -1137,9 +1135,9 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .context("DispatchIndirect: invalid buffer handle")?;
                 let pipeline = current_pipeline.context("DispatchIndirect: no pipeline bound")?;
                 let threads_per_group = MTLSize {
-                    width: pipeline.workgroup_size[0] as u64,
-                    height: pipeline.workgroup_size[1] as u64,
-                    depth: pipeline.workgroup_size[2] as u64,
+                    width: u64::from(pipeline.workgroup_size[0]),
+                    height: u64::from(pipeline.workgroup_size[1]),
+                    depth: u64::from(pipeline.workgroup_size[2]),
                 };
                 if super::api_log::enabled() {
                     super::api_log::log_dispatch_indirect(label.as_deref(), *buffer, *offset);
@@ -1167,8 +1165,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .textures
                     .get(dst)
                     .context("CopyTexture: dst texture not found")?;
-                let w = src_state.width as u64;
-                let h = src_state.height as u64;
+                let w = u64::from(src_state.width);
+                let h = u64::from(src_state.height);
                 if super::api_log::enabled() {
                     super::api_log::log_copy_texture(*src, *dst, w, h);
                 }
@@ -1211,21 +1209,21 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     0,
                     u64::from(src_region.mip_level),
                     MTLOrigin {
-                        x: src_region.x as u64,
-                        y: src_region.y as u64,
+                        x: u64::from(src_region.x),
+                        y: u64::from(src_region.y),
                         z: 0,
                     },
                     MTLSize {
-                        width: src_region.width as u64,
-                        height: src_region.height as u64,
+                        width: u64::from(src_region.width),
+                        height: u64::from(src_region.height),
                         depth: 1,
                     },
                     &dst_state.texture,
                     0,
                     u64::from(dst_region.mip_level),
                     MTLOrigin {
-                        x: dst_region.x as u64,
-                        y: dst_region.y as u64,
+                        x: u64::from(dst_region.x),
+                        y: u64::from(dst_region.y),
                         z: 0,
                     },
                 );
@@ -1278,7 +1276,7 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     (
                         src_state.texture.clone(),
                         dst_state.buffer.clone(),
-                        layout.tight_row_bytes() as u64,
+                        u64::from(layout.tight_row_bytes()),
                     )
                 };
                 guard.blit.unwrap().copy_from_texture_to_buffer(
@@ -1287,8 +1285,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     u64::from(layout.mip_level),
                     MTLOrigin { x: 0, y: 0, z: 0 },
                     MTLSize {
-                        width: layout.width as u64,
-                        height: layout.height as u64,
+                        width: u64::from(layout.width),
+                        height: u64::from(layout.height),
                         depth: 1,
                     },
                     &dst_mtl,
@@ -1313,8 +1311,8 @@ pub(super) fn record_commands_to_buffer<C: Borrow<GpuCommand>>(
                     .textures
                     .get(dst)
                     .context("CopyRenderTarget: dst texture not found")?;
-                let w = src_rt.width as u64;
-                let h = src_rt.height as u64;
+                let w = u64::from(src_rt.width);
+                let h = u64::from(src_rt.height);
                 guard.blit.unwrap().copy_from_texture(
                     &src_color.texture,
                     0,
@@ -1427,16 +1425,11 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
         )
     });
 
-    let gpu_idle = state
-        .contexts
-        .get(&ctx)
-        .map(|sc_arc| {
-            let sc = sc_arc.lock_unpoisoned();
-            sc.last_committed_timeline
-                .map(|last| sc.timeline_event.as_ref().signaled_value() >= last)
-                .unwrap_or(true)
-        })
-        .unwrap_or(true);
+    let gpu_idle = state.contexts.get(&ctx).is_none_or(|sc_arc| {
+        let sc = sc_arc.lock_unpoisoned();
+        sc.last_committed_timeline
+            .is_none_or(|last| sc.timeline_event.as_ref().signaled_value() >= last)
+    });
 
     if !has_upload {
         return Ok((Vec::new(), Vec::new(), gpu_idle));
@@ -1474,15 +1467,12 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
                 if data.is_empty() {
                     continue;
                 }
-                let (host_mapped, contents_null) = state
-                    .buffers
-                    .get(buf_handle)
-                    .map(|b| {
+                let (host_mapped, contents_null) =
+                    state.buffers.get(buf_handle).map_or((false, true), |b| {
                         let mapped = b.placement.host_mapped();
                         let null = !mapped || b.buffer.contents().is_null();
                         (mapped, null)
-                    })
-                    .unwrap_or((false, true));
+                    });
 
                 let fast_path = gpu_idle
                     && !would_have_gpu_work
@@ -1595,8 +1585,7 @@ pub(super) fn submit(
     commands: &[GpuCommand],
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    let result = autoreleasepool(|| submit_inner(state, ctx, commands, sync));
-    result
+    autoreleasepool(|| submit_inner(state, ctx, commands, sync))
 }
 
 fn submit_inner(
@@ -1626,17 +1615,13 @@ fn submit_inner(
 
     let device_handle = super::context::context_device(state, ctx)?;
 
-    let completed = state
-        .contexts
-        .get(&ctx)
-        .map(|sc_arc| {
-            sc_arc
-                .lock_unpoisoned()
-                .timeline_event
-                .as_ref()
-                .signaled_value()
-        })
-        .unwrap_or(0);
+    let completed = state.contexts.get(&ctx).map_or(0, |sc_arc| {
+        sc_arc
+            .lock_unpoisoned()
+            .timeline_event
+            .as_ref()
+            .signaled_value()
+    });
 
     let prologue_row =
         if let Some(data) = super::frame_table::extract_staging_from_commands(commands) {
@@ -1740,17 +1725,17 @@ fn submit_inner(
             .release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
         sc.last_submitted_seq = signal_value;
-        for buffer in accel_uploads.drain(..) {
+        for buffer in accel_uploads.into_iter() {
             sc.deletion_queue.queue(
                 signal_value,
                 super::types::PendingDeletion::AccelUpload { buffer },
             );
         }
     }
-    if let Some(row) = prologue_row {
-        if let Some(ld) = state.devices.get(&device_handle) {
-            super::frame_table::record_submission_for_device(ld, row, signal_value);
-        }
+    if let Some(row) = prologue_row
+        && let Some(ld) = state.devices.get(&device_handle)
+    {
+        super::frame_table::record_submission_for_device(ld, row, signal_value);
     }
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
@@ -1819,17 +1804,13 @@ fn submit_graph_inner(
 
     let device_handle = super::context::context_device(state, ctx)?;
 
-    let completed = state
-        .contexts
-        .get(&ctx)
-        .map(|sc_arc| {
-            sc_arc
-                .lock_unpoisoned()
-                .timeline_event
-                .as_ref()
-                .signaled_value()
-        })
-        .unwrap_or(0);
+    let completed = state.contexts.get(&ctx).map_or(0, |sc_arc| {
+        sc_arc
+            .lock_unpoisoned()
+            .timeline_event
+            .as_ref()
+            .signaled_value()
+    });
 
     let mut prologue_row =
         if let Some(data) = super::frame_table::extract_staging_from_graph(commands) {
@@ -1929,10 +1910,10 @@ fn submit_graph_inner(
                         if let Some(row) = prologue_row {
                             let graph_staging =
                                 super::frame_table::extract_staging_from_graph(commands)
-                                    .map(|data| data.to_vec())
-                                    .unwrap_or_else(|| {
-                                        vec![0u32; crate::frame_table::FRAME_TABLE_TABLE_U32S]
-                                    });
+                                    .map_or_else(
+                                        || vec![0u32; crate::frame_table::FRAME_TABLE_TABLE_U32S],
+                                        |data| data.to_vec(),
+                                    );
                             let sync_data = super::frame_table::merge_staging_for_render_sync(
                                 &graph_staging,
                                 &render_staging,
@@ -2023,17 +2004,17 @@ fn submit_graph_inner(
             .release(signal_value, texture_scratches);
         sc.last_committed_timeline = Some(signal_value);
         sc.last_submitted_seq = signal_value;
-        for buffer in accel_uploads.drain(..) {
+        for buffer in accel_uploads.into_iter() {
             sc.deletion_queue.queue(
                 signal_value,
                 super::types::PendingDeletion::AccelUpload { buffer },
             );
         }
     }
-    if let Some(row) = prologue_row {
-        if let Some(ld) = state.devices.get(&device_handle) {
-            super::frame_table::record_submission_for_device(ld, row, signal_value);
-        }
+    if let Some(row) = prologue_row
+        && let Some(ld) = state.devices.get(&device_handle)
+    {
+        super::frame_table::record_submission_for_device(ld, row, signal_value);
     }
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
@@ -2105,16 +2086,16 @@ fn record_render_pass_to_buffer(
     encoder.set_viewport(mtl::MTLViewport {
         originX: 0.0,
         originY: 0.0,
-        width: render_target.width as f64,
-        height: render_target.height as f64,
+        width: f64::from(render_target.width),
+        height: f64::from(render_target.height),
         znear: 0.0,
         zfar: 1.0,
     });
     encoder.set_scissor_rect(mtl::MTLScissorRect {
         x: 0,
         y: 0,
-        width: render_target.width as u64,
-        height: render_target.height as u64,
+        width: u64::from(render_target.width),
+        height: u64::from(render_target.height),
     });
 
     super::render_commands::record(

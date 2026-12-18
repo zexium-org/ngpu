@@ -53,7 +53,7 @@ pub(super) fn create(
     );
 
     let encoded_length = logical_device.sampler_encoder.encoded_length();
-    let offset = (encoding_index as u64) * encoded_length;
+    let offset = u64::from(encoding_index) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
         logical_device
             .sampler_encoder
@@ -106,14 +106,14 @@ pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
             sampler: sampler.sampler,
         };
         let ctx_h = super::context::context_handle_for_thread(state, device_handle);
-        if let Some(h) = ctx_h {
-            if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc
-                    .lock_unpoisoned()
-                    .deletion_queue
-                    .queue(barrier, deletion);
-                return;
-            }
+        if let Some(h) = ctx_h
+            && let Some(sc_arc) = state.contexts.get(&h)
+        {
+            sc_arc
+                .lock_unpoisoned()
+                .deletion_queue
+                .queue(barrier, deletion);
+            return;
         }
         if let Some(device) = state.devices.get(&device_handle) {
             device

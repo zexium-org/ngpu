@@ -136,7 +136,7 @@ fn encode_texture_slot(
     texture: &mtl::TextureRef,
 ) {
     let encoded_length = encoder.encoded_length();
-    let offset = (global as u64) * encoded_length;
+    let offset = u64::from(global) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
         encoder.set_argument_buffer(argument_buffer, offset);
         encoder.set_texture(0, texture);
@@ -263,8 +263,8 @@ pub(super) fn create(
     state.next_texture_handle += 1;
 
     let descriptor = TextureDescriptor::new();
-    descriptor.set_width(width as u64);
-    descriptor.set_height(height as u64);
+    descriptor.set_width(u64::from(width));
+    descriptor.set_height(u64::from(height));
     descriptor.set_mipmap_level_count(u64::from(extent.mip_levels));
     descriptor.set_pixel_format(format_to_mtl(format));
 
@@ -412,7 +412,6 @@ pub(super) fn create(
 }
 
 /// Write data to a subregion of a texture (synchronous: staging buffer + blit, then wait).
-#[allow(dead_code)]
 pub(super) fn write_region(
     state: &mut MetalState,
     texture_handle: TextureHandle,
@@ -505,14 +504,14 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
             texture: texture.texture,
             views: texture.storage_views,
         };
-        if let Some(h) = ctx_h {
-            if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc
-                    .lock_unpoisoned()
-                    .deletion_queue
-                    .queue(barrier, deletion);
-                return;
-            }
+        if let Some(h) = ctx_h
+            && let Some(sc_arc) = state.contexts.get(&h)
+        {
+            sc_arc
+                .lock_unpoisoned()
+                .deletion_queue
+                .queue(barrier, deletion);
+            return;
         }
         if let Some(device) = state.devices.get(&device_handle) {
             device

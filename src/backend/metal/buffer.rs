@@ -139,7 +139,7 @@ fn debug_assert_not_managed(buffer: &mtl::BufferRef) {
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn insert_buffer_common(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -179,7 +179,7 @@ fn insert_buffer_common(
     );
 
     let encoded_length = logical_device.argument_encoder.encoded_length();
-    let offset = (encoding_index as u64) * encoded_length;
+    let offset = u64::from(encoding_index) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
         logical_device
             .argument_encoder
@@ -194,7 +194,7 @@ fn insert_buffer_common(
     }
 
     if cpu_readable && is_storage {
-        let ptr = buffer.contents() as *mut u8;
+        let ptr = buffer.contents().cast::<u8>();
         if ptr.is_null() {
             anyhow::bail!("Metal buffer contents() returned null for CPU_READABLE");
         }
@@ -278,7 +278,7 @@ pub(super) fn create(
 /// Destroy a buffer, unregistering it from the bindless registry.
 ///
 /// Slot recycling is gated on per-slot last-use epochs stamped at submit time
-/// (`slot_last_seen`). Physical MTLBuffer teardown uses the max of those epochs
+/// (`slot_last_seen`). Physical `MTLBuffer` teardown uses the max of those epochs
 /// (merged with any reclamation-context barrier) — never a device-wide
 /// `timeline_scheduled_max` guess that could free a slot still referenced by
 /// another context's in-flight work.
@@ -290,8 +290,7 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
         let base_barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
         let base = ctx_h
             .filter(|_| !gpu_idle && base_barrier > 0)
-            .map(|h| vec![(h, base_barrier)])
-            .unwrap_or_default();
+            .map_or_default(|h| vec![(h, base_barrier)]);
 
         let barrier = if let Some(device) = state.devices.get(&device_handle) {
             let mut registry = device.descriptors.lock_unpoisoned();
@@ -307,14 +306,14 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
         let deletion = super::types::PendingDeletion::Buffer {
             buffer: buffer.buffer,
         };
-        if let Some(h) = ctx_h {
-            if let Some(sc_arc) = state.contexts.get(&h) {
-                sc_arc
-                    .lock_unpoisoned()
-                    .deletion_queue
-                    .queue(barrier, deletion);
-                return;
-            }
+        if let Some(h) = ctx_h
+            && let Some(sc_arc) = state.contexts.get(&h)
+        {
+            sc_arc
+                .lock_unpoisoned()
+                .deletion_queue
+                .queue(barrier, deletion);
+            return;
         }
         if let Some(device) = state.devices.get(&device_handle) {
             device
@@ -388,7 +387,7 @@ pub(super) fn write(
     if buffer.placement.host_mapped() {
         unsafe {
             let ptr = buffer.buffer.contents().add(offset as usize);
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
         }
     }
 
@@ -403,7 +402,7 @@ pub(super) fn write(
         .context("Invalid device handle")?;
 
     let staging = logical_device.device.new_buffer_with_data(
-        data.as_ptr() as *const _,
+        data.as_ptr().cast(),
         data.len() as u64,
         MTLResourceOptions::StorageModeShared,
     );
@@ -470,7 +469,7 @@ pub(super) fn query_texture_copy_footprint(
     format: crate::types::TextureFormat,
 ) -> crate::backend::TextureCopyFootprint {
     let row_pitch = width.saturating_mul(format.bytes_per_pixel());
-    let logical_bytes = row_pitch as u64 * height as u64;
+    let logical_bytes = u64::from(row_pitch) * u64::from(height);
     crate::backend::TextureCopyFootprint {
         width,
         height,

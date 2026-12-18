@@ -215,7 +215,7 @@ fn instance_extension_names(entry: &sys::Library) -> Result<HashSet<String>> {
 
 /// Enable `VK_KHR_surface` and the platform surface extension when the loader
 /// advertises both. Otherwise leave the instance headless.
-fn push_advertised_surface_extensions(
+const fn push_advertised_surface_extensions(
     extensions: &mut Vec<*const c_char>,
     available: &HashSet<String>,
 ) -> bool {
@@ -229,7 +229,7 @@ fn push_advertised_surface_extensions(
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
     {
         let _ = (extensions, available, surface);
-        return false;
+        false
     }
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
     {

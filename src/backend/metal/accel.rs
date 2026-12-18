@@ -19,7 +19,7 @@ fn write_bindless(
         .as_ref()
         .expect("accel encoder missing on device without ray tracing");
     let offset =
-        (ResourceRegistry::accel_global_index(local) as u64) * accel_encoder.encoded_length();
+        u64::from(ResourceRegistry::accel_global_index(local)) * accel_encoder.encoded_length();
     if offset + accel_encoder.encoded_length() > super::types::ARGUMENT_BUFFER_SIZE {
         return;
     }
@@ -38,8 +38,8 @@ fn dummy_triangle_descriptor(
     vertex_stride: u32,
 ) -> mtl::PrimitiveAccelerationStructureDescriptor {
     let geom = mtl::AccelerationStructureTriangleGeometryDescriptor::descriptor();
-    geom.set_triangle_count(max_triangles as u64);
-    geom.set_vertex_stride(vertex_stride as u64);
+    geom.set_triangle_count(u64::from(max_triangles));
+    geom.set_vertex_stride(u64::from(vertex_stride));
     geom.set_opaque(true);
     let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
     let prim = mtl::PrimitiveAccelerationStructureDescriptor::descriptor();
@@ -85,7 +85,7 @@ pub(super) fn create(
         }
         GpuAccelCreate::Tlas { max_instances } => {
             let inst = mtl::InstanceAccelerationStructureDescriptor::descriptor();
-            inst.set_instance_count(max_instances as u64);
+            inst.set_instance_count(u64::from(max_instances));
             (true, inst.into(), max_instances, 0, 0)
         }
     };
@@ -137,8 +137,7 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
     let base_barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
     let base = ctx_h
         .filter(|_| !gpu_idle && base_barrier > 0)
-        .map(|h| vec![(h, base_barrier)])
-        .unwrap_or_default();
+        .map_or_default(|h| vec![(h, base_barrier)]);
     let barrier = if let Some(device) = state.devices.get(&device_handle) {
         let mut registry = device.descriptors.lock_unpoisoned();
         let requirements = registry.bindless_retirement_requirements_for_accel(handle, base);
@@ -152,14 +151,14 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
         accel: accel.accel,
         scratch: accel.scratch,
     };
-    if let Some(h) = ctx_h {
-        if let Some(sc_arc) = state.contexts.get(&h) {
-            sc_arc
-                .lock_unpoisoned()
-                .deletion_queue
-                .queue(barrier, deletion);
-            return;
-        }
+    if let Some(h) = ctx_h
+        && let Some(sc_arc) = state.contexts.get(&h)
+    {
+        sc_arc
+            .lock_unpoisoned()
+            .deletion_queue
+            .queue(barrier, deletion);
+        return;
     }
     if let Some(device) = state.devices.get(&device_handle) {
         device
@@ -211,7 +210,7 @@ pub(super) fn encode_build(
                 .get(vertex_buffer)
                 .context("invalid vertex buffer")?;
             let vertex_end =
-                vertex_offset.saturating_add(*vertex_count as u64 * *vertex_stride as u64);
+                vertex_offset.saturating_add(u64::from(*vertex_count) * u64::from(*vertex_stride));
             anyhow::ensure!(
                 vertex_end <= vb.size,
                 "build_blas vertex range exceeds buffer size"
@@ -219,7 +218,7 @@ pub(super) fn encode_build(
             let geom = mtl::AccelerationStructureTriangleGeometryDescriptor::descriptor();
             geom.set_vertex_buffer(Some(&vb.buffer));
             geom.set_vertex_buffer_offset(*vertex_offset);
-            geom.set_vertex_stride(*vertex_stride as u64);
+            geom.set_vertex_stride(u64::from(*vertex_stride));
             geom.set_opaque(true);
             let tri_count = if *index_count > 0 {
                 anyhow::ensure!(
@@ -235,10 +234,10 @@ pub(super) fn encode_build(
                 "build_blas triangle count {tri_count} exceeds create-time max {}",
                 dest_as.max_primitives
             );
-            geom.set_triangle_count(tri_count as u64);
+            geom.set_triangle_count(u64::from(tri_count));
             if let Some(ib) = index_buffer {
                 let idx = state.buffers.get(ib).context("invalid index buffer")?;
-                let index_end = index_offset.saturating_add(*index_count as u64 * 4);
+                let index_end = index_offset.saturating_add(u64::from(*index_count) * 4);
                 anyhow::ensure!(
                     index_end <= idx.size,
                     "build_blas index range exceeds buffer size"
@@ -275,7 +274,7 @@ pub(super) fn encode_build(
                     [inst.transform[3], inst.transform[7], inst.transform[11]],
                 ];
                 d.options = mtl::MTLAccelerationStructureInstanceOptions::Opaque;
-                d.mask = inst.mask as u32;
+                d.mask = u32::from(inst.mask);
                 d.user_id = inst.custom_index;
                 d.acceleration_structure_index = (as_refs.len() - 1) as u32;
                 packed.push(d);
@@ -284,7 +283,7 @@ pub(super) fn encode_build(
                 * std::mem::size_of::<mtl::MTLAccelerationStructureUserIDInstanceDescriptor>())
                 as u64;
             let inst_buf = ld.device.new_buffer_with_data(
-                packed.as_ptr() as *const std::ffi::c_void,
+                packed.as_ptr().cast::<std::ffi::c_void>(),
                 byte_len,
                 MTLResourceOptions::StorageModeShared,
             );
@@ -298,7 +297,7 @@ pub(super) fn encode_build(
                 mtl::MTLAccelerationStructureUserIDInstanceDescriptor,
             >() as u64);
             let arr = mtl::Array::from_owned_slice(&as_refs);
-            tlas_desc.set_instanced_acceleration_structures(&arr);
+            tlas_desc.set_instanced_acceleration_structures(arr);
             encoder.build_acceleration_structure(&dest_as.accel, &tlas_desc, &dest_as.scratch, 0);
             uploads.push(inst_buf);
         }
@@ -307,5 +306,4 @@ pub(super) fn encode_build(
     Ok(())
 }
 
-#[allow(dead_code)]
-fn _device_ref(_: &DeviceRef) {}
+const fn _device_ref(_: &DeviceRef) {}

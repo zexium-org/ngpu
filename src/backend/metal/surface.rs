@@ -87,7 +87,7 @@ pub(super) fn create(
 
     let window_handle = window
         .window_handle()
-        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {:?}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e:?}"))?;
 
     let view = match window_handle.as_raw() {
         #[cfg(target_os = "macos")]
@@ -174,8 +174,8 @@ pub(super) fn create(
 
     let depth_texture = depth_format.map(|df| {
         let depth_desc = TextureDescriptor::new();
-        depth_desc.set_width(width as u64);
-        depth_desc.set_height(height as u64);
+        depth_desc.set_width(u64::from(width));
+        depth_desc.set_height(u64::from(height));
         depth_desc.set_pixel_format(depth_format_to_mtl(df));
         depth_desc.set_usage(MTLTextureUsage::RenderTarget);
         depth_desc.set_storage_mode(MTLStorageMode::Private);
@@ -203,7 +203,7 @@ pub(super) fn create(
             depth_format,
             depth_texture,
             current_frame: 0,
-            layer: layer as *mut std::ffi::c_void,
+            layer: layer.cast::<std::ffi::c_void>(),
             #[cfg(target_os = "ios")]
             ios_hosted_as_sublayer,
             drawable_slots: std::array::from_fn(|_| None),
@@ -259,12 +259,12 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
         unregister_surface_texture(state, tex_handle);
     }
 
-    if let (Some(dev), Some(slot_arr)) = (device_handle, slots) {
-        if let Some(logical_device) = state.devices.get(&dev) {
-            let mut registry = logical_device.descriptors.lock_unpoisoned();
-            for &local in &slot_arr {
-                registry.release_storage_image_slot(local);
-            }
+    if let (Some(dev), Some(slot_arr)) = (device_handle, slots)
+        && let Some(logical_device) = state.devices.get(&dev)
+    {
+        let mut registry = logical_device.descriptors.lock_unpoisoned();
+        for &local in &slot_arr {
+            registry.release_storage_image_slot(local);
         }
     }
 
@@ -273,7 +273,7 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
 
 /// Acquire the next swapchain image.
 ///
-/// Calls `nextDrawable` on the CAMetalLayer inside an autorelease pool and
+/// Calls `nextDrawable` on the `CAMetalLayer` inside an autorelease pool and
 /// registers the drawable's texture in the bindless descriptor set. The API
 /// returns autoreleased objects; Ngpu retains exactly one strong drawable ref
 /// and one strong texture ref (via [`register_surface_texture`]) before the pool
@@ -313,15 +313,15 @@ pub(super) fn acquire(
             .get(&surface)
             .context("Invalid surface handle")?;
         let mut tv = ss.bindless_slot_last_use[frame_slot];
-        if ss.drawable_slots[frame_slot].is_some() {
-            if let Some(sc_arc) = state.contexts.get(&ctx) {
-                tv = tv.max(
-                    sc_arc
-                        .lock_unpoisoned()
-                        .last_committed_timeline
-                        .unwrap_or(0),
-                );
-            }
+        if ss.drawable_slots[frame_slot].is_some()
+            && let Some(sc_arc) = state.contexts.get(&ctx)
+        {
+            tv = tv.max(
+                sc_arc
+                    .lock_unpoisoned()
+                    .last_committed_timeline
+                    .unwrap_or(0),
+            );
         }
         tv
     };
@@ -386,7 +386,7 @@ pub(super) fn acquire(
                 format,
                 bindless_slot,
             )?;
-            Ok((drawable as *mut std::ffi::c_void, tex_handle))
+            Ok((drawable.cast::<std::ffi::c_void>(), tex_handle))
         })?;
 
     {
@@ -555,12 +555,12 @@ pub(super) fn finish_present(
         }
     }
 
-    if let Some(signal_timeline) = finish.signal_timeline {
-        if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock_unpoisoned();
-            sc.last_submitted_seq = signal_timeline;
-            super::drain_completed_cbs(&mut sc);
-        }
+    if let Some(signal_timeline) = finish.signal_timeline
+        && let Some(sc_arc) = state.contexts.get(&ctx)
+    {
+        let mut sc = sc_arc.lock_unpoisoned();
+        sc.last_submitted_seq = signal_timeline;
+        super::drain_completed_cbs(&mut sc);
     }
 
     if let Some(ld) = state.devices.get(&device_handle) {
@@ -700,7 +700,7 @@ pub(super) fn capabilities(
     })
 }
 
-/// Set the present mode on the CAMetalLayer.
+/// Set the present mode on the `CAMetalLayer`.
 pub(super) fn set_present_mode(
     state: &mut MetalState,
     surface: SurfaceHandle,
@@ -753,8 +753,8 @@ pub(super) fn resize(
         let w = width.max(1);
         let h = height.max(1);
         let depth_desc = TextureDescriptor::new();
-        depth_desc.set_width(w as u64);
-        depth_desc.set_height(h as u64);
+        depth_desc.set_width(u64::from(w));
+        depth_desc.set_height(u64::from(h));
         depth_desc.set_pixel_format(depth_format_to_mtl(df));
         depth_desc.set_usage(MTLTextureUsage::RenderTarget);
         depth_desc.set_storage_mode(MTLStorageMode::Private);
@@ -762,7 +762,7 @@ pub(super) fn resize(
     }
 
     let layer = surface_state.layer as id;
-    let size = CGSize::new(width as f64, height as f64);
+    let size = CGSize::new(f64::from(width), f64::from(height));
     unsafe {
         #[cfg(target_os = "ios")]
         if surface_state.ios_hosted_as_sublayer {
@@ -794,8 +794,7 @@ pub(super) fn size(state: &MetalState, surface: SurfaceHandle) -> (u32, u32) {
     state
         .surfaces
         .get(&surface)
-        .map(|s| (s.width, s.height))
-        .unwrap_or((0, 0))
+        .map_or((0, 0), |s| (s.width, s.height))
 }
 
 /// Get surface format.
@@ -803,16 +802,15 @@ pub(super) fn format(state: &MetalState, surface: SurfaceHandle) -> TextureForma
     state
         .surfaces
         .get(&surface)
-        .map(|s| s.format)
-        .unwrap_or(TextureFormat::Rgba8Unorm)
+        .map_or(TextureFormat::Rgba8Unorm, |s| s.format)
 }
 
-/// Register the current drawable's MTLTexture at the surface's pre-reserved
+/// Register the current drawable's `MTLTexture` at the surface's pre-reserved
 /// bindless storage-image slot, so it's visible to compute shaders via
 /// `ngpu_direct_spatial<T>(n)` and to the public API via
 /// [`crate::surface::Frame::texture`].
 ///
-/// The slot (`bindless_slot`) is one of MAX_FRAMES_IN_FLIGHT rotating slots
+/// The slot (`bindless_slot`) is one of `MAX_FRAMES_IN_FLIGHT` rotating slots
 /// allocated in `create()` and released in `destroy()`. Only the *texture
 /// object* at offset `storage_image_global_index(bindless_slot) * encoded_length`
 /// is rewritten per frame. This is the "transient allocation path that doesn't
@@ -853,7 +851,7 @@ fn register_surface_texture(
         let global = ResourceRegistry::storage_image_global_index(bindless_slot);
 
         let encoded_length = logical_device.storage_image_encoder.encoded_length();
-        let offset = (global as u64) * encoded_length;
+        let offset = u64::from(global) * encoded_length;
         if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
             logical_device
                 .storage_image_encoder
@@ -903,7 +901,7 @@ fn register_surface_texture(
     Ok(handle)
 }
 
-/// Unregister the per-frame TextureHandle for the drawable, releasing the
+/// Unregister the per-frame `TextureHandle` for the drawable, releasing the
 /// owned `MTLTexture` (via `Drop` → `release`) and clearing the handle→slot
 /// map entry. The surface's bindless slot itself is NOT released here — it
 /// stays reserved across frames until the surface is destroyed.

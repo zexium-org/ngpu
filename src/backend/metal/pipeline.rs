@@ -86,11 +86,11 @@ pub(super) fn create_with_depth(
 
     let vs_function = vs_library
         .get_function("vs_main", None)
-        .map_err(|e| anyhow::anyhow!("Failed to get vertex function: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to get vertex function: {e}"))?;
 
     let fs_function = fs_library
         .get_function("fs_main", None)
-        .map_err(|e| anyhow::anyhow!("Failed to get fragment function: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to get fragment function: {e}"))?;
 
     let descriptor = mtl::RenderPipelineDescriptor::new();
     descriptor.set_vertex_function(Some(&vs_function));
@@ -105,16 +105,16 @@ pub(super) fn create_with_depth(
             .layouts()
             .object_at(super::types::VERTEX_BUFFER_START_SLOT)
             .expect("Metal vertex descriptor layout slot must be accessible");
-        layout.set_stride(vertex_layout.stride as u64);
+        layout.set_stride(u64::from(vertex_layout.stride));
         layout.set_step_function(mtl::MTLVertexStepFunction::PerVertex);
 
         for attr in &vertex_layout.attributes {
             let attr_desc = vertex_descriptor
                 .attributes()
-                .object_at(attr.location as u64)
+                .object_at(u64::from(attr.location))
                 .expect("Metal vertex attribute slot must be accessible");
             attr_desc.set_format(vertex_format_to_mtl(attr.format));
-            attr_desc.set_offset(attr.offset as u64);
+            attr_desc.set_offset(u64::from(attr.offset));
             attr_desc.set_buffer_index(super::types::VERTEX_BUFFER_START_SLOT);
         }
 
@@ -140,7 +140,7 @@ pub(super) fn create_with_depth(
     let pipeline = logical_device
         .device
         .new_render_pipeline_state(&descriptor)
-        .map_err(|e| anyhow::anyhow!("Failed to create render pipeline: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to create render pipeline: {e}"))?;
 
     let handle = state.next_pipeline_handle;
     state.next_pipeline_handle += 1;
@@ -155,13 +155,12 @@ pub(super) fn create_with_depth(
                 .get(&vertex_shader)
                 .and_then(|s| s.reflection.as_ref())
         })
-        .map(|r| {
+        .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
                 r.binding_element_strides.clone(),
             )
-        })
-        .unwrap_or_default();
+        });
 
     let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
 
@@ -205,9 +204,9 @@ pub(super) fn destroy(state: &mut MetalState, pipeline_handle: PipelineHandle) {
 fn threadgroup_from_source(source: &str) -> mtl::MTLSize {
     let [x, y, z] = crate::slang::parse_numthreads(source).unwrap_or([1, 1, 1]);
     mtl::MTLSize {
-        width: x as u64,
-        height: y as u64,
-        depth: z as u64,
+        width: u64::from(x),
+        height: u64::from(y),
+        depth: u64::from(z),
     }
 }
 
@@ -308,15 +307,14 @@ pub(super) fn create_mesh(
             .map_err(|e| anyhow::anyhow!("Failed to create mesh render pipeline: {e}"))
     })??;
 
-    let mesh_threadgroup = state
-        .shaders
-        .get(&mesh_shader)
-        .map(|s| threadgroup_from_source(&s.slang_source))
-        .unwrap_or(mtl::MTLSize {
+    let mesh_threadgroup = state.shaders.get(&mesh_shader).map_or(
+        mtl::MTLSize {
             width: 1,
             height: 1,
             depth: 1,
-        });
+        },
+        |s| threadgroup_from_source(&s.slang_source),
+    );
     let object_threadgroup = amplification
         .and_then(|amp| {
             state
@@ -340,13 +338,12 @@ pub(super) fn create_mesh(
                 .get(&fragment_shader)
                 .and_then(|s| s.reflection.as_ref())
         })
-        .map(|r| {
+        .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
                 r.binding_element_strides.clone(),
             )
-        })
-        .unwrap_or_default();
+        });
 
     let handle = state.next_pipeline_handle;
     state.next_pipeline_handle += 1;
@@ -367,8 +364,7 @@ pub(super) fn create_mesh(
     );
 
     eprintln!(
-        "[ngpu-mesh] created mesh PSO {handle} mesh_tg={:?} object_tg={:?}",
-        mesh_threadgroup, object_threadgroup
+        "[ngpu-mesh] created mesh PSO {handle} mesh_tg={mesh_threadgroup:?} object_tg={object_threadgroup:?}"
     );
     tracing::debug!("Created mesh render pipeline {handle}");
     Ok(handle)

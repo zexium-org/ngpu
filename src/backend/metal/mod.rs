@@ -35,7 +35,13 @@ mod texture;
 mod types;
 mod utils;
 
-use super::*;
+use super::{
+    AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind,
+    ComputePipelineHandle, ContextHandle, DeviceHandle, FrameToken, GpuBackendMut, GpuCommand,
+    GraphCommand, PipelineHandle, RenderCommand, RenderTargetHandle, SamplerDesc, SamplerHandle,
+    ShaderHandle, SubmitSync, SurfaceHandle, TextureFlags, TextureFormat, TextureHandle,
+    TextureKind,
+};
 use crate::sync::MutexExt;
 use crate::{ngpu_event, ngpu_span};
 use ::metal as mtl;
@@ -140,7 +146,7 @@ pub(in crate::backend::metal) fn wait_all_in_flight(state: &MetalState) -> Resul
     if state.device_lost.load(Ordering::Relaxed) {
         anyhow::bail!("GPU device is lost; refusing to wait for in-flight work");
     }
-    for device in state.devices.keys().copied().collect::<Vec<_>>() {
+    for device in state.devices.keys().copied() {
         wait_device_idle(state, device)?;
     }
     Ok(())
@@ -149,7 +155,7 @@ pub(in crate::backend::metal) fn wait_all_in_flight(state: &MetalState) -> Resul
 static METAL_VALIDATION_INIT: std::sync::Once = std::sync::Once::new();
 
 /// Metal backend for macOS.
-pub(crate) struct MetalBackend {
+pub struct MetalBackend {
     state: MetalState,
 }
 
@@ -461,8 +467,7 @@ impl GpuBackendMut for MetalBackend {
         self.state
             .contexts
             .get(&ctx)
-            .map(|sc| std::sync::Arc::clone(&sc.lock_unpoisoned().gpu_timing))
-            .unwrap_or_default()
+            .map_or_default(|sc| std::sync::Arc::clone(&sc.lock_unpoisoned().gpu_timing))
     }
 
     fn clone_context_reclamation_scope(
@@ -683,9 +688,8 @@ impl GpuBackendMut for MetalBackend {
         depth_stencil: Option<&crate::types::DepthStencilState>,
         debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
-        let shader_debug_name = debug_name
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("mesh_pipeline#{}", desc.mesh));
+        let shader_debug_name =
+            debug_name.map_or_else(|| format!("mesh_pipeline#{}", desc.mesh), str::to_owned);
         pipeline::create_mesh(
             &mut self.state,
             device,
@@ -877,11 +881,9 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
-        self.state
-            .contexts
-            .get(&ctx)
-            .map(|sc_arc| context::context_gpu_progress(&sc_arc.lock_unpoisoned()))
-            .unwrap_or(0)
+        self.state.contexts.get(&ctx).map_or(0, |sc_arc| {
+            context::context_gpu_progress(&sc_arc.lock_unpoisoned())
+        })
     }
 
     fn poll_signals(
@@ -901,10 +903,10 @@ impl GpuBackendMut for MetalBackend {
             std::mem::take(&mut *sc.pending_swapchain_returns.lock_unpoisoned());
         drop(sc);
         for (surface_handle, _image_index) in returns {
-            if let Some(surf) = self.state.surfaces.get_mut(&surface_handle) {
-                if surf.device_handle == device {
-                    surf.pending_acquire_count = surf.pending_acquire_count.saturating_sub(1);
-                }
+            if let Some(surf) = self.state.surfaces.get_mut(&surface_handle)
+                && surf.device_handle == device
+            {
+                surf.pending_acquire_count = surf.pending_acquire_count.saturating_sub(1);
             }
         }
         let sc2 = sc_arc.lock_unpoisoned();
@@ -942,16 +944,12 @@ impl GpuBackendMut for MetalBackend {
         device: DeviceHandle,
         category: crate::types::ResourceCategory,
     ) -> u32 {
-        self.state
-            .devices
-            .get(&device)
-            .map(|ld| {
-                ld.descriptors
-                    .lock_unpoisoned()
-                    .resource_registry
-                    .available_slots(category)
-            })
-            .unwrap_or(0)
+        self.state.devices.get(&device).map_or(0, |ld| {
+            ld.descriptors
+                .lock_unpoisoned()
+                .resource_registry
+                .available_slots(category)
+        })
     }
 
     fn max_bindless_slots_per_category(
@@ -1004,19 +1002,16 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {
-        self.state
-            .contexts
-            .get(&ctx)
-            .map(|sc_arc| sc_arc.lock_unpoisoned().deletion_queue.pending_len())
-            .unwrap_or(0)
+        self.state.contexts.get(&ctx).map_or(0, |sc_arc| {
+            sc_arc.lock_unpoisoned().deletion_queue.pending_len()
+        })
     }
 
     fn device_deferred_deletion_pending_count(&self, device: DeviceHandle) -> usize {
         self.state
             .devices
             .get(&device)
-            .map(|d| d.deletion_queue.lock_unpoisoned().pending_len())
-            .unwrap_or(0)
+            .map_or(0, |d| d.deletion_queue.lock_unpoisoned().pending_len())
     }
 
     fn buffer_heap_stats(&self, device: DeviceHandle) -> Option<super::BufferHeapStats> {
@@ -1042,11 +1037,9 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn in_flight_command_buffer_count(&self, ctx: ContextHandle) -> usize {
-        self.state
-            .contexts
-            .get(&ctx)
-            .map(|sc_arc| sc_arc.lock_unpoisoned().in_flight_command_buffers.len())
-            .unwrap_or(0)
+        self.state.contexts.get(&ctx).map_or(0, |sc_arc| {
+            sc_arc.lock_unpoisoned().in_flight_command_buffers.len()
+        })
     }
 }
 

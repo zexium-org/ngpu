@@ -44,11 +44,10 @@ impl BeltChunkTrait for MetalBeltChunk {
 
 fn allocate_chunk(device: &mtl::DeviceRef, size: u64) -> Result<MetalBeltChunk> {
     let buffer = device.new_buffer(size, mtl::MTLResourceOptions::StorageModeShared);
-    let mapped = buffer.contents() as *mut u8;
+    let mapped = buffer.contents().cast::<u8>();
     anyhow::ensure!(
         !mapped.is_null(),
-        "StagingBelt: new_buffer returned null contents (size={})",
-        size
+        "StagingBelt: new_buffer returned null contents (size={size})"
     );
     Ok(MetalBeltChunk {
         buffer,
@@ -68,7 +67,7 @@ pub(super) struct StagingBelt {
 }
 
 impl StagingBelt {
-    pub fn new(chunk_size: u64) -> Self {
+    pub const fn new(chunk_size: u64) -> Self {
         Self {
             core: StagingBeltCore::new(chunk_size),
         }
@@ -106,8 +105,8 @@ impl StagingBelt {
         self.core.finish(token);
     }
 
-    /// Drop oversized free chunks (MTLBuffer is ARC-managed; just drop).
-    #[allow(dead_code)]
+    /// Drop oversized free chunks (`MTLBuffer` is ARC-managed; just drop).
+    #[expect(dead_code)]
     pub fn trim(&mut self) {
         self.core.trim_free(|_ch| {});
     }
@@ -133,7 +132,7 @@ unsafe impl Sync for TextureStagingEntry {}
 
 impl TextureStagingEntry {
     /// CPU-writable pointer into the staging buffer.
-    pub fn mapped_ptr(&self) -> *mut u8 {
+    pub const fn mapped_ptr(&self) -> *mut u8 {
         self.mapped
     }
 }
@@ -143,11 +142,10 @@ fn allocate_texture_staging_entry(
     size: u64,
 ) -> Result<TextureStagingEntry> {
     let buffer = device.new_buffer(size, mtl::MTLResourceOptions::StorageModeShared);
-    let mapped = buffer.contents() as *mut u8;
+    let mapped = buffer.contents().cast::<u8>();
     anyhow::ensure!(
         !mapped.is_null(),
-        "TextureStagingPool: new_buffer returned null contents (size={})",
-        size
+        "TextureStagingPool: new_buffer returned null contents (size={size})"
     );
     Ok(TextureStagingEntry {
         buffer,
@@ -166,7 +164,7 @@ pub(super) struct TextureStagingPool {
 }
 
 impl TextureStagingPool {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             free: Vec::new(),
             in_flight: Vec::new(),
@@ -209,7 +207,7 @@ impl TextureStagingPool {
 
     /// Destroy all free and in-flight entries.
     ///
-    /// Safe to call at any time on device destroy — MTLBuffer is ARC-managed.
+    /// Safe to call at any time on device destroy — `MTLBuffer` is ARC-managed.
     pub fn destroy_all(&mut self) {
         self.free.clear();
         for (_, entries) in self.in_flight.drain(..) {

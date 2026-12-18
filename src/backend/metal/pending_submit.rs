@@ -80,7 +80,7 @@ fn apply_host_sidecar_before_gpu(sidecar: &MetalHostSidecar) -> Result<()> {
         unsafe {
             std::ptr::copy_nonoverlapping(
                 w.data.as_ptr(),
-                ptr.add(offset_usize) as *mut u8,
+                ptr.add(offset_usize).cast::<u8>(),
                 w.data.len(),
             );
         }
@@ -195,7 +195,7 @@ impl PendingSubmit for MetalCommitPendingSubmit {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn enqueue_metal_commit(
     ld: &SharedLogicalDevice,
     command_buffer: mtl::CommandBuffer,
@@ -309,7 +309,7 @@ impl PendingSubmit for MetalPresentPendingSubmit {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn enqueue_metal_present(
     ld: &SharedLogicalDevice,
     command_buffer: mtl::CommandBuffer,

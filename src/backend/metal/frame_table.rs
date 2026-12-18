@@ -33,15 +33,15 @@ impl FrameTableRing {
         }
     }
 
-    #[allow(dead_code)]
-    pub(super) fn depth(&self) -> u32 {
+    #[expect(dead_code)]
+    pub(super) const fn depth(&self) -> u32 {
         self.n
     }
 
     /// Advance submission counter and return `counter % N` before the increment is visible
     /// to the next caller (row for *this* submission).
     pub(super) fn next_row(&mut self) -> u32 {
-        let row = (self.counter % self.n as u64) as u32;
+        let row = (self.counter % u64::from(self.n)) as u32;
         self.counter += 1;
         row
     }
@@ -65,13 +65,13 @@ impl FrameTableRing {
 
 /// Byte offset of ring row `row` within the device-local table buffer.
 pub(super) fn row_byte_offset(row: u32) -> u64 {
-    (row as u64) * FRAME_TABLE_ROW_STRIDE as u64 * 4
+    u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE) * 4
 }
 
 /// Per-device frame-table GPU resources (stable arg-buffer descriptors + ring).
 pub(super) struct MetalFrameTable {
     /// Kept alive for arg-buffer slot 0 encoding; not read at runtime on Metal.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     selector: mtl::Buffer,
     /// GPU-visible table. Shared on Apple silicon; Private when placement is discrete.
     pub table: mtl::Buffer,
@@ -111,7 +111,7 @@ impl MetalFrameTable {
 
         let encoded_length = argument_encoder.encoded_length();
         for (slot, buf) in [(0u32, &selector), (1, &table)] {
-            let offset = (slot as u64) * encoded_length;
+            let offset = u64::from(slot) * encoded_length;
             if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
                 argument_encoder.set_argument_buffer(argument_buffer, offset);
                 argument_encoder.set_buffer(0, buf, 0);
@@ -126,7 +126,7 @@ impl MetalFrameTable {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(super) fn staging_buffer(&self) -> Option<&mtl::BufferRef> {
         self.staging.as_deref()
     }
@@ -159,10 +159,14 @@ impl MetalFrameTable {
         let src = &staging_data[0..copy_u32s];
 
         let writable = self.staging.as_ref().unwrap_or(&self.table);
-        let table_ptr = writable.contents() as *mut u32;
+        let table_ptr = writable.contents().cast::<u32>();
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
-        let dest_ptr =
-            unsafe { (table_ptr as *mut u8).add(row_byte_offset(row) as usize) as *mut u32 };
+        let dest_ptr = unsafe {
+            table_ptr
+                .cast::<u8>()
+                .add(row_byte_offset(row) as usize)
+                .cast::<u32>()
+        };
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr, copy_u32s);
         }
@@ -328,9 +332,14 @@ pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u3
     let dest_ptr = {
         let ft = ld.frame_table.lock_unpoisoned();
         let writable = ft.staging.as_ref().unwrap_or(&ft.table);
-        let table_ptr = writable.contents() as *mut u32;
+        let table_ptr = writable.contents().cast::<u32>();
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
-        unsafe { (table_ptr as *mut u8).add(row_byte_offset(row) as usize) as *mut u32 }
+        unsafe {
+            table_ptr
+                .cast::<u8>()
+                .add(row_byte_offset(row) as usize)
+                .cast::<u32>()
+        }
     };
     unsafe {
         std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr, copy_u32s);

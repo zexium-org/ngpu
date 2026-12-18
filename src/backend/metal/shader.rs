@@ -80,15 +80,15 @@ fn patch_compute_msl_entry_point_params(msl: &str) -> String {
     };
 
     let old_param = format!("{}{}{}", EP_NEEDLE, var_name, ")");
-    let new_param = format!("{}constant* {} [[buffer(1)]])", EP_NEEDLE, var_name);
+    let new_param = format!("{EP_NEEDLE}constant* {var_name} [[buffer(1)]])");
     let mut s = msl.replacen(&old_param, &new_param, 1);
 
-    let dot = format!("{}.", var_name);
-    let arrow = format!("{}->", var_name);
+    let dot = format!("{var_name}.");
+    let arrow = format!("{var_name}->");
     s = s.replace(&dot, &arrow);
 
-    let assign = format!("= {};", var_name);
-    let deref = format!("= *{};", var_name);
+    let assign = format!("= {var_name};");
+    let deref = format!("= *{var_name};");
     s = s.replace(&assign, &deref);
 
     s
@@ -98,7 +98,7 @@ fn patch_compute_msl_entry_point_params(msl: &str) -> String {
 ///
 /// Two patterns appear depending on the collective function:
 ///
-/// **Pattern 1** — explicit or implicit thread copy directly from a KernelContext field:
+/// **Pattern 1** — explicit or implicit thread copy directly from a `KernelContext` field:
 /// ```text
 ///     thread array<TYPE, int(N)> VAR = *kernelContext_M->FIELD;  // explicit thread
 ///           array<TYPE, int(N)> VAR = *kernelContext_M->FIELD;   // implicit thread
@@ -145,7 +145,7 @@ fn patch_msl_threadgroup_copies(msl: &str) -> String {
             if let (Some(gt), Some(eq)) = (s.rfind("> "), s.find(" = ")) {
                 if gt < eq {
                     let mut out = String::with_capacity(s.len() + 1);
-                    out.push_str(&s[..gt + 1]);
+                    out.push_str(&s[..=gt]);
                     out.push('&');
                     out.push_str(&s[gt + 1..]);
                     let after_gt = &s[gt + 2..];
@@ -261,7 +261,7 @@ pub(super) fn patch_mesh_msl_user_semantics(msl: &str) -> String {
     out
 }
 
-/// Patch vertex-shader MSL to inject the missing EntryPointParams [[buffer(1)]] binding.
+/// Patch vertex-shader MSL to inject the missing `EntryPointParams` [[buffer(1)]] binding.
 ///
 /// Slang's Metal backend generates `EntryPointParams_0` inside `KernelContext_0` for
 /// vertex shaders with `uniform` entry-point parameters, but — unlike compute shaders —
@@ -306,7 +306,7 @@ pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
             let after_arrow = &patched[arrow_pos + ASSIGN_NEEDLE.len()..];
             if let Some(semi_rel) = after_arrow.find(';') {
                 let semi_abs = arrow_pos + ASSIGN_NEEDLE.len() + semi_rel;
-                let injection = format!("\n    (&{})->entryPointParams_0 = _ngpu_ep;", kctx_name);
+                let injection = format!("\n    (&{kctx_name})->entryPointParams_0 = _ngpu_ep;");
                 let mut result = String::with_capacity(patched.len() + injection.len());
                 result.push_str(&patched[..=semi_abs]);
                 result.push_str(&injection);
@@ -485,9 +485,7 @@ pub(super) fn ensure_stage_compiled(
             .get(&shader_handle)
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
-        let fp = remap
-            .map(crate::slang::graphics_link::slot_remap_fingerprint)
-            .unwrap_or(0);
+        let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
         if fp != 0 {
             shader.remapped_libraries.contains_key(&(stage as u32, fp))
         } else {
@@ -504,9 +502,7 @@ pub(super) fn ensure_stage_compiled(
             .get(&shader_handle)
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
-        let fp = remap
-            .map(crate::slang::graphics_link::slot_remap_fingerprint)
-            .unwrap_or(0);
+        let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
         if fp == 0 {
             let need_compile = match stage {
                 SlangStage::Vertex => shader.vertex_library.is_none(),
@@ -520,14 +516,14 @@ pub(super) fn ensure_stage_compiled(
                 | SlangStage::Callable
                 | SlangStage::Mesh
                 | SlangStage::Amplification => !shader.extra_libraries.contains_key(&stage),
-                other => anyhow::bail!("Unsupported shader stage: {:?}", other),
+                other => anyhow::bail!("Unsupported shader stage: {other:?}"),
             };
             if !need_compile {
                 return Ok(());
             }
         }
         let entry_point = crate::slang::canonical_entry_point(stage)
-            .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {:?}", stage))?;
+            .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
         let source = crate::backend::shared::shader_source_with_stage_remap(
             &shader.slang_source,
             stage,
@@ -556,7 +552,11 @@ pub(super) fn ensure_stage_compiled(
         .device
         .clone();
 
-    let search_path_refs: Vec<&str> = scratch.search_paths.iter().map(|s| s.as_str()).collect();
+    let search_path_refs: Vec<&str> = scratch
+        .search_paths
+        .iter()
+        .map(std::string::String::as_str)
+        .collect();
     let extra_defines: Vec<(&str, &str)> = scratch
         .defines
         .iter()
@@ -591,8 +591,7 @@ pub(super) fn ensure_stage_compiled(
     let fp = shader
         .stage_slot_remaps
         .get(&stage)
-        .map(crate::slang::graphics_link::slot_remap_fingerprint)
-        .unwrap_or(0);
+        .map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
     if fp != 0 {
         shader
             .remapped_libraries
@@ -645,8 +644,7 @@ pub(super) fn stage_library(shader: &ShaderState, stage: SlangStage) -> Option<&
     let fp = shader
         .stage_slot_remaps
         .get(&stage)
-        .map(crate::slang::graphics_link::slot_remap_fingerprint)
-        .unwrap_or(0);
+        .map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
     if fp != 0 {
         return shader.remapped_libraries.get(&(stage as u32, fp));
     }
@@ -673,7 +671,11 @@ pub(super) fn create(
         ShaderState {
             device_handle: desc.device,
             slang_source: desc.slang_source.to_string(),
-            search_paths: desc.search_paths.iter().map(|s| s.to_string()).collect(),
+            search_paths: desc
+                .search_paths
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             defines: desc
                 .defines
                 .iter()

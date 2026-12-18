@@ -28,7 +28,7 @@ pub mod dx12;
 pub mod mock;
 
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-pub(crate) mod metal;
+pub mod metal;
 
 #[cfg(any(
     test,

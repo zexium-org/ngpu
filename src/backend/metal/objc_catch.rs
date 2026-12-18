@@ -17,7 +17,7 @@ pub(super) fn catch_objc<T>(label: &str, f: impl FnOnce() -> T) -> Result<T> {
             Ok(value)
         }
         Err(exc) => {
-            let owned = unsafe { objc::rc::StrongPtr::new(exc as *mut Object) };
+            let owned = unsafe { objc::rc::StrongPtr::new(exc.cast::<Object>()) };
             let msg = format_ns_exception(owned);
             eprintln!("[ngpu-mesh] NSException in {label}: {msg}");
             anyhow::bail!("Metal NSException in {label}: {msg}");

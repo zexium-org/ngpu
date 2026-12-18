@@ -156,44 +156,41 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
     let descriptor = mtl::CaptureDescriptor::new();
     descriptor.set_capture_command_queue(command_queue);
 
-    match &cfg.output {
-        Some(path) => {
-            if !manager.supports_destination(mtl::MTLCaptureDestination::GpuTraceDocument) {
-                tracing::error!(
-                    "NGPU_METAL_CAPTURE: GpuTraceDocument destination unsupported \
-                     (is METAL_CAPTURE_ENABLED=1 set?)"
-                );
-                FINISHED.store(true, Ordering::Relaxed);
-                return false;
-            }
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-            }
-            if path.exists() {
-                let _ = std::fs::remove_dir_all(path);
-                let _ = std::fs::remove_file(path);
-            }
-            descriptor.set_destination(mtl::MTLCaptureDestination::GpuTraceDocument);
-            descriptor.set_output_url(path);
-            tracing::info!(
-                path = %path.display(),
-                skip = cfg.skip,
-                frames = cfg.frames,
-                submit = n,
-                "NGPU_METAL_CAPTURE: starting GpuTraceDocument capture"
+    if let Some(path) = &cfg.output {
+        if !manager.supports_destination(mtl::MTLCaptureDestination::GpuTraceDocument) {
+            tracing::error!(
+                "NGPU_METAL_CAPTURE: GpuTraceDocument destination unsupported \
+                 (is METAL_CAPTURE_ENABLED=1 set?)"
             );
+            FINISHED.store(true, Ordering::Relaxed);
+            return false;
         }
-        None => {
-            descriptor.set_destination(mtl::MTLCaptureDestination::DeveloperTools);
-            tracing::info!(
-                skip = cfg.skip,
-                frames = cfg.frames,
-                submit = n,
-                "NGPU_METAL_CAPTURE: starting DeveloperTools capture"
-            );
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
         }
+        if path.exists() {
+            let _ = std::fs::remove_dir_all(path);
+            let _ = std::fs::remove_file(path);
+        }
+        descriptor.set_destination(mtl::MTLCaptureDestination::GpuTraceDocument);
+        descriptor.set_output_url(path);
+        tracing::info!(
+            path = %path.display(),
+            skip = cfg.skip,
+            frames = cfg.frames,
+            submit = n,
+            "NGPU_METAL_CAPTURE: starting GpuTraceDocument capture"
+        );
+    } else {
+        descriptor.set_destination(mtl::MTLCaptureDestination::DeveloperTools);
+        tracing::info!(
+            skip = cfg.skip,
+            frames = cfg.frames,
+            submit = n,
+            "NGPU_METAL_CAPTURE: starting DeveloperTools capture"
+        );
     }
 
     match manager.start_capture(&descriptor) {
@@ -244,7 +241,7 @@ impl CaptureSession {
         }
     }
 
-    pub fn is_active(&self) -> bool {
+    pub const fn is_active(&self) -> bool {
         self.active
     }
 }

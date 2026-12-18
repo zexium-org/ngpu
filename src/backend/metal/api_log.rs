@@ -35,9 +35,7 @@ impl ApiLogConfig {
         let path = std::env::var("NGPU_API_LOG")
             .ok()
             .filter(|s| !s.is_empty())?;
-        let sync = std::env::var("NGPU_API_LOG_SYNC")
-            .map(|v| v == "1")
-            .unwrap_or(false);
+        let sync = std::env::var("NGPU_API_LOG_SYNC").is_ok_and(|v| v == "1");
         Some(Self {
             path: PathBuf::from(path),
             sync,
@@ -54,10 +52,10 @@ fn t_us() -> f64 {
 
 #[inline]
 fn tid_name() -> String {
-    std::thread::current()
-        .name()
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{:?}", std::thread::current().id()))
+    std::thread::current().name().map_or_else(
+        || format!("{:?}", std::thread::current().id()),
+        str::to_owned,
+    )
 }
 
 const CHAN_CAP: usize = 4096;
@@ -118,8 +116,8 @@ pub(super) fn init() {
 
 static SYNC_WRITER: OnceLock<std::sync::Mutex<std::io::BufWriter<std::fs::File>>> = OnceLock::new();
 
-/// Emit a pre-formatted NDJSON line.  
-/// On the async path: `try_send` (non-blocking, drops on overflow).  
+/// Emit a pre-formatted NDJSON line.\
+/// On the async path: `try_send` (non-blocking, drops on overflow).\
 /// On the sync path: writes inline.
 #[inline]
 fn emit(line: String) {
@@ -140,7 +138,7 @@ pub(super) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// `encoder_open` — a new MTLComputeCommandEncoder or MTLBlitCommandEncoder was created.
+/// `encoder_open` — a new `MTLComputeCommandEncoder` or `MTLBlitCommandEncoder` was created.
 pub(super) fn log_encoder_open(kind: &'static str) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"encoder_open","kind":"{}"}}"#,
@@ -187,7 +185,7 @@ pub(super) fn log_dispatch_indirect(label: Option<&str>, buf: u64, offset: u64) 
     ));
 }
 
-/// `dispatch_batch` — batched indirect dispatches (DispatchBatch).
+/// `dispatch_batch` — batched indirect dispatches (`DispatchBatch`).
 pub(super) fn log_dispatch_batch(label: Option<&str>, count: u32) {
     let lbl = label.unwrap_or("?");
     emit(format!(
