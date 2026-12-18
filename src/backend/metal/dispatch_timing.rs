@@ -14,9 +14,9 @@
 //! Splitting encoders serializes dispatches and adds per-encoder cost, so absolute
 //! step times differ from normal runs; per-dispatch durations are what this is for.
 
+use super::mtl;
 use crate::checked::f64_from_u64;
-use metal as mtl;
-use objc::{msg_send, sel, sel_impl};
+use objc2::msg_send;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::PathBuf;
@@ -69,7 +69,7 @@ impl DispatchTimer {
         let timestamp = sets
             .iter()
             .find(|s| s.name().eq_ignore_ascii_case("timestamp"))?;
-        let desc = mtl::CounterSampleBufferDescriptor::new();
+        let desc = mtl::MTLCounterSampleBufferDescriptor::new();
         desc.set_counter_set(timestamp);
         desc.set_storage_mode(mtl::MTLStorageMode::Shared);
         desc.set_sample_count((2 * dispatches) as u64);
@@ -89,7 +89,7 @@ impl DispatchTimer {
         if n >= self.capacity {
             return None;
         }
-        let pass = mtl::ComputePassDescriptor::new().to_owned();
+        let pass = mtl::MTLComputePassDescriptor::new();
         let attachment = pass.sample_buffer_attachments().object_at(0)?;
         attachment.set_sample_buffer(&self.samples);
         attachment.set_start_of_encoder_sample_index((2 * n) as u64);
@@ -112,10 +112,9 @@ impl DispatchTimer {
         }
         let cb_index = NEXT_CB.fetch_add(1, Ordering::Relaxed);
         let timer = Arc::new(self);
-        let handler = block::ConcreteBlock::new(move |cb: &mtl::CommandBufferRef| {
+        let handler = block2::RcBlock::new(move |cb: &mtl::CommandBufferRef| {
             timer.report(cb, cb_index);
-        })
-        .copy();
+        });
         command_buffer.add_completed_handler(&handler);
     }
 
@@ -170,13 +169,13 @@ impl DispatchTimer {
 fn resolve(samples: &mtl::CounterSampleBufferRef, count: usize) -> Vec<u64> {
     let range = mtl::NSRange::new(0, count as u64);
     unsafe {
-        let data: *mut objc::runtime::Object = msg_send![samples, resolveCounterRange: range];
+        let data: *mut objc2::runtime::AnyObject = msg_send![samples, resolveCounterRange: range];
         if data.is_null() {
             return Vec::new();
         }
         let len: usize = msg_send![data, length];
         let mut out = vec![0u64; len / 8];
-        let () = msg_send![data, getBytes: out.as_mut_ptr() length: out.len() * 8];
+        let () = msg_send![data, getBytes: out.as_mut_ptr(), length: out.len() * 8];
         out
     }
 }

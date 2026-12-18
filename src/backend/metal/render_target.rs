@@ -2,13 +2,13 @@
 
 use super::super::TextureHandle;
 use super::super::{DeviceHandle, RenderTargetHandle};
+use super::mtl;
 use super::render_commands::{create_render_pass, record};
 use super::types::{MetalState, RenderTargetState};
 use super::utils::format_to_mtl;
 use crate::types::{ColorPassOps, RenderTargetSpec, TextureFlags, TextureKind};
-use ::metal as mtl;
 use anyhow::{Context, Result};
-use mtl::{MTLStorageMode, MTLTextureUsage, TextureDescriptor};
+use mtl::{MTLStorageMode, MTLTextureUsage};
 
 /// Render texture, optional resolve destination and operations of one pass slot.
 pub(super) type ColorSlot = (mtl::Texture, Option<mtl::Texture>, ColorPassOps);
@@ -84,7 +84,7 @@ pub(super) fn create_with_depth(
     let samples = u64::from(spec.samples.get());
     let multisampled = |desc: &TextureDescriptor| {
         if samples > 1 {
-            desc.set_texture_type(mtl::MTLTextureType::D2Multisample);
+            desc.set_texture_type(mtl::MTLTextureType::Type2DMultisample);
             desc.set_sample_count(samples);
         }
     };
@@ -93,7 +93,7 @@ pub(super) fn create_with_depth(
     let msaa = msaa_formats
         .iter()
         .map(|&format| {
-            let desc = TextureDescriptor::new();
+            let desc = mtl::MTLTextureDescriptor::new();
             desc.set_width(u64::from(width));
             desc.set_height(u64::from(height));
             desc.set_pixel_format(format_to_mtl(format));
@@ -105,7 +105,7 @@ pub(super) fn create_with_depth(
         .collect();
 
     let depth_texture = depth_format.map(|df| {
-        let depth_desc = TextureDescriptor::new();
+        let depth_desc = mtl::MTLTextureDescriptor::new();
         depth_desc.set_width(u64::from(width));
         depth_desc.set_height(u64::from(height));
         depth_desc.set_pixel_format(super::utils::depth_format_to_mtl(df));
@@ -229,8 +229,8 @@ pub(super) fn render_to(
     encoder.set_scissor_rect(mtl::MTLScissorRect {
         x: 0,
         y: 0,
-        width: u64::from(render_target.width),
-        height: u64::from(render_target.height),
+        width: render_target.width as usize,
+        height: render_target.height as usize,
     });
 
     record(

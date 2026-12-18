@@ -26,7 +26,7 @@ use std::sync::Arc;
 const DEFAULT_WORKGROUP: [u32; 3] = [64, 1, 1];
 use crate::timeline::TimelineValue;
 use crate::types::{BufferFlags, BufferKind, ResourceCategory};
-use objc::rc::autoreleasepool;
+use objc2::rc::autoreleasepool;
 
 /// True when this submission records GPU encoder work beyond CPU-only `WriteBuffer` nodes.
 ///
@@ -329,10 +329,10 @@ fn buffer_stride_for_arg_index(
         .find(|b| b.arg_buffer_index == index && b.access == expected_kind)
         .and_then(|b| b.element_stride)
 }
+use super::mtl;
 use anyhow::{Context, Result};
-use metal as mtl;
 use mtl::{MTLBlitOption, MTLOrigin, MTLSize};
-use objc::{msg_send, sel, sel_impl};
+use objc2::msg_send;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -452,7 +452,7 @@ pub(super) fn create(
         .map_err(|e| anyhow::anyhow!("Failed to get compute function: {e}"))?;
     function.set_label(&shader_debug_name);
 
-    let desc = mtl::ComputePipelineDescriptor::new();
+    let desc = mtl::MTLComputePipelineDescriptor::new();
     desc.set_label(&shader_debug_name);
     desc.set_compute_function(Some(&function));
     let pipeline = logical_device
@@ -668,9 +668,9 @@ impl<'a> SubmissionUploads<'a> {
 /// Threads per threadgroup declared by `pipeline`'s `[numthreads]` attribute.
 fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
     MTLSize {
-        width: u64::from(pipeline.workgroup_size[0]),
-        height: u64::from(pipeline.workgroup_size[1]),
-        depth: u64::from(pipeline.workgroup_size[2]),
+        width: pipeline.workgroup_size[0] as usize,
+        height: pipeline.workgroup_size[1] as usize,
+        depth: pipeline.workgroup_size[2] as usize,
     }
 }
 
@@ -1048,8 +1048,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             bytes_per_row,
             0,
             MTLSize {
-                width: u64::from(width),
-                height: u64::from(height),
+                width: width as usize,
+                height: height as usize,
                 depth: 1,
             },
             &tex_state.texture,
@@ -1132,16 +1132,16 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             u64::from(region.width) * u64::from(bytes_per_pixel),
             0,
             MTLSize {
-                width: u64::from(region.width),
-                height: u64::from(region.height),
+                width: region.width as usize,
+                height: region.height as usize,
                 depth: 1,
             },
             &tex_state.texture,
             0,
             u64::from(region.mip_level),
             MTLOrigin {
-                x: u64::from(region.x),
-                y: u64::from(region.y),
+                x: region.x as usize,
+                y: region.y as usize,
                 z: 0,
             },
             mtl::MTLBlitOption::empty(),
@@ -1209,9 +1209,9 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         self.in_debug_group(encoder, label, || {
             encoder.dispatch_thread_groups(
                 MTLSize {
-                    width: u64::from(x),
-                    height: u64::from(y),
-                    depth: u64::from(z),
+                    width: x as usize,
+                    height: y as usize,
+                    depth: z as usize,
                 },
                 thread_group_size(pipeline),
             );
@@ -1291,9 +1291,9 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             let wg_z = read_u32_ne(arg_data, wg_off + 8)?;
             encoder.dispatch_thread_groups(
                 MTLSize {
-                    width: u64::from(wg_x),
-                    height: u64::from(wg_y),
-                    depth: u64::from(wg_z),
+                    width: wg_x as usize,
+                    height: wg_y as usize,
+                    depth: wg_z as usize,
                 },
                 threads_per_group,
             );
@@ -1349,8 +1349,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             0,
             MTLOrigin { x: 0, y: 0, z: 0 },
             MTLSize {
-                width: w,
-                height: h,
+                width: src_state.width as usize,
+                height: src_state.height as usize,
                 depth: 1,
             },
             &dst_state.texture,
@@ -1386,21 +1386,21 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             0,
             u64::from(src_region.mip_level),
             MTLOrigin {
-                x: u64::from(src_region.x),
-                y: u64::from(src_region.y),
+                x: src_region.x as usize,
+                y: src_region.y as usize,
                 z: 0,
             },
             MTLSize {
-                width: u64::from(src_region.width),
-                height: u64::from(src_region.height),
+                width: src_region.width as usize,
+                height: src_region.height as usize,
                 depth: 1,
             },
             &dst_state.texture,
             0,
             u64::from(dst_region.mip_level),
             MTLOrigin {
-                x: u64::from(dst_region.x),
-                y: u64::from(dst_region.y),
+                x: dst_region.x as usize,
+                y: dst_region.y as usize,
                 z: 0,
             },
         );
@@ -1461,8 +1461,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             u64::from(layout.mip_level),
             MTLOrigin { x: 0, y: 0, z: 0 },
             MTLSize {
-                width: u64::from(layout.width),
-                height: u64::from(layout.height),
+                width: layout.width as usize,
+                height: layout.height as usize,
                 depth: 1,
             },
             &dst_state.buffer,
@@ -1500,8 +1500,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             0,
             MTLOrigin { x: 0, y: 0, z: 0 },
             MTLSize {
-                width: u64::from(src_rt.width),
-                height: u64::from(src_rt.height),
+                width: src_rt.width as usize,
+                height: src_rt.height as usize,
                 depth: 1,
             },
             &dst_state.texture,
@@ -1560,7 +1560,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         }
         let count: mtl::NSUInteger = resources.len() as mtl::NSUInteger;
         let ptr = resources.as_ptr();
-        let () = unsafe { msg_send![encoder, memoryBarrierWithResources: ptr count: count] };
+        let () = unsafe { msg_send![encoder, memoryBarrierWithResources: ptr, count: count] };
     }
 }
 
@@ -1782,7 +1782,7 @@ pub(super) fn submit(
     commands: &[GpuCommand],
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    autoreleasepool(|| submit_inner(state, ctx, commands, sync))
+    autoreleasepool(|_| submit_inner(state, ctx, commands, sync))
 }
 
 /// Rejects new work after a wait timeout marked the device lost.
@@ -1985,7 +1985,7 @@ pub(super) fn submit_graph(
     commands: &[super::super::GraphCommand],
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    autoreleasepool(|| submit_graph_inner(state, ctx, commands, sync))
+    autoreleasepool(|_| submit_graph_inner(state, ctx, commands, sync))
 }
 
 /// Compute batching and render-pass interleaving state of one graph submission.
@@ -2258,8 +2258,8 @@ fn record_render_pass_to_buffer(
     encoder.set_scissor_rect(mtl::MTLScissorRect {
         x: 0,
         y: 0,
-        width: u64::from(render_target.width),
-        height: u64::from(render_target.height),
+        width: render_target.width as usize,
+        height: render_target.height as usize,
     });
 
     super::render_commands::record(
@@ -2282,13 +2282,13 @@ fn record_render_pass_to_buffer(
 /// Returns `"<none>"` when the buffer has no attached error, or a best-effort
 /// diagnostic string when it does.
 pub(super) fn read_command_buffer_error_description(buf: &mtl::CommandBufferRef) -> String {
-    use objc::runtime::Object;
+    use objc2::runtime::AnyObject;
     unsafe {
-        let err: *mut Object = msg_send![buf, error];
+        let err: *mut AnyObject = msg_send![buf, error];
         if err.is_null() {
             return "<none>".into();
         }
-        let nsstr: *mut Object = msg_send![err, localizedDescription];
+        let nsstr: *mut AnyObject = msg_send![err, localizedDescription];
         if nsstr.is_null() {
             return "<error with no description>".into();
         }

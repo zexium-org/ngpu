@@ -18,11 +18,11 @@ use super::super::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
     RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
 };
+use super::mtl;
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use crate::types::{DepthFormat, TextureFormat};
-use ::metal as mtl;
 use mtl::{
     ArgumentEncoder, Buffer as MTLBuffer, CommandQueue,
     ComputePipelineState as MTLComputePipelineState, DepthStencilState as MTLDepthStencilState,
@@ -494,11 +494,11 @@ impl TextureHeapAllocator {
 const fn resource_storage_mode(options: MTLResourceOptions) -> mtl::MTLStorageMode {
     let bits =
         (options.bits() & mtl::MTLResourceStorageModeMask) >> mtl::MTLResourceStorageModeShift;
-    if bits == mtl::MTLStorageMode::Managed as u64 {
+    if bits == mtl::MTLStorageMode::Managed.0 {
         mtl::MTLStorageMode::Managed
-    } else if bits == mtl::MTLStorageMode::Private as u64 {
+    } else if bits == mtl::MTLStorageMode::Private.0 {
         mtl::MTLStorageMode::Private
-    } else if bits == mtl::MTLStorageMode::Memoryless as u64 {
+    } else if bits == mtl::MTLStorageMode::Memoryless.0 {
         mtl::MTLStorageMode::Memoryless
     } else {
         mtl::MTLStorageMode::Shared
@@ -512,7 +512,7 @@ pub(super) fn new_tracked_heap(
     size: u64,
     storage: mtl::MTLStorageMode,
 ) -> Heap {
-    let desc = mtl::HeapDescriptor::new();
+    let desc = mtl::MTLHeapDescriptor::new();
     desc.set_size(size);
     desc.set_storage_mode(storage);
     desc.set_cpu_cache_mode(mtl::MTLCPUCacheMode::DefaultCache);

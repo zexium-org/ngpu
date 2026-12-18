@@ -8,11 +8,9 @@
 //! - `render()` targets the already-acquired drawable
 //! - `present()` presents the drawable and unregisters its temporary texture handle
 //!
-//! ## Deprecation note
-//! This file uses `cocoa::base::id`, `NSRect`, and related types from the
-//! `cocoa`/`objc` 0.2.x ecosystem, which are deprecated in favour of the
-//! `objc2` crate. Migration is deferred until the `metal` and `cocoa` crates
-//! offer stable `objc2`-compatible bindings for `CAMetalLayer`.
+//! ## Types
+//! `id` and `nil` come from `objc_id`; geometry uses `NSRect`/`NSSize` from
+//! `objc2-foundation`, so every `msg_send!` argument implements `objc2::Encode`.
 #![allow(deprecated)]
 //! - `render()` uses the already-acquired drawable (does NOT call `nextDrawable` again)
 //! - `present()` presents the drawable and unregisters the temporary texture
@@ -43,6 +41,7 @@
 
 use super::super::{DeviceHandle, FrameToken, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::compute;
+use super::mtl;
 use super::objc_id::{NO, YES, id, nil};
 use super::types::{
     ARGUMENT_BUFFER_SIZE, MAX_FRAMES_IN_FLIGHT, MetalState, ResourceRegistry, SurfaceState,
@@ -53,12 +52,12 @@ use crate::checked::{CheckedAt, sat_u32_from_f64};
 use crate::sync::MutexExt;
 use crate::types::{PresentMode, TextureFormat};
 use anyhow::{Context, Result};
-use core_graphics_types::geometry::CGSize;
 use foreign_types::{ForeignType, ForeignTypeRef};
-use metal as mtl;
-use mtl::{MTLPixelFormat, MTLStorageMode, MTLTextureUsage, TextureDescriptor};
-use objc::rc::autoreleasepool;
-use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+use mtl::{MTLPixelFormat, MTLStorageMode, MTLTextureUsage};
+use objc2::rc::autoreleasepool;
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
+use objc2_foundation::{NSRect, NSSize};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 use std::sync::Arc;
 
@@ -137,11 +136,11 @@ unsafe fn install_layer(
         {
             let scale: f64 = msg_send![view, contentScaleFactor];
             let existing: id = msg_send![view, layer];
-            let is_metal: objc::runtime::BOOL =
+            let is_metal: objc2::runtime::Bool =
                 msg_send![existing, isKindOfClass: class!(CAMetalLayer)];
             let hosted_as_sublayer = is_metal == NO;
             let layer = if hosted_as_sublayer {
-                let bounds: core_graphics_types::geometry::CGRect = msg_send![view, bounds];
+                let bounds: NSRect = msg_send![view, bounds];
                 let () = msg_send![layer, setFrame: bounds];
                 let mask: usize = 18;
                 let () = msg_send![layer, setAutoresizingMask: mask];
@@ -168,12 +167,12 @@ unsafe fn view_pixel_size(view: id) -> (f64, f64) {
     unsafe {
         #[cfg(target_os = "macos")]
         {
-            let r: cocoa::foundation::NSRect = msg_send![view, frame];
+            let r: NSRect = msg_send![view, frame];
             (r.size.width, r.size.height)
         }
         #[cfg(target_os = "ios")]
         {
-            let r: core_graphics_types::geometry::CGRect = msg_send![view, bounds];
+            let r: NSRect = msg_send![view, bounds];
             let scale: f64 = msg_send![view, contentScaleFactor];
             (r.size.width * scale, r.size.height * scale)
         }
@@ -186,7 +185,7 @@ fn new_depth_texture(
     width: u32,
     height: u32,
 ) -> mtl::Texture {
-    let depth_desc = TextureDescriptor::new();
+    let depth_desc = mtl::MTLTextureDescriptor::new();
     depth_desc.set_width(u64::from(width));
     depth_desc.set_height(u64::from(height));
     depth_desc.set_pixel_format(depth_format_to_mtl(format));
@@ -217,7 +216,7 @@ pub(super) fn create(
     let (installed, width, height) = unsafe {
         let installed = install_layer(view, logical_device, config.alpha_mode);
         let (fw, fh) = view_pixel_size(view);
-        let () = msg_send![installed.layer, setDrawableSize: CGSize::new(fw, fh)];
+        let () = msg_send![installed.layer, setDrawableSize: NSSize::new(fw, fh)];
         (
             installed,
             sat_u32_from_f64(fw).max(1),
@@ -336,7 +335,7 @@ fn begin_acquire(state: &mut MetalState, surface: SurfaceHandle) -> Result<Acqui
         .get_mut(&surface)
         .context("Invalid surface handle")?;
     let layer = ss.layer as id;
-    let size: CGSize = unsafe { msg_send![layer, drawableSize] };
+    let size: NSSize = unsafe { msg_send![layer, drawableSize] };
     ss.width = sat_u32_from_f64(size.width).max(1);
     ss.height = sat_u32_from_f64(size.height).max(1);
     ss.current_frame = (ss.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
@@ -425,7 +424,7 @@ fn next_drawable(
     layer: id,
     slot: &AcquireSlot,
 ) -> Result<(*mut std::ffi::c_void, TextureHandle)> {
-    autoreleasepool(|| {
+    autoreleasepool(|_| {
         let _dz = crate::tracy_zone!("mtl.surface.nextDrawable");
         let drawable: id = unsafe { msg_send![layer, nextDrawable] };
 
@@ -437,7 +436,7 @@ fn next_drawable(
             let () = msg_send![drawable, retain];
         }
 
-        let texture_ptr: *mut Object = unsafe { msg_send![drawable, texture] };
+        let texture_ptr: *mut AnyObject = unsafe { msg_send![drawable, texture] };
         let texture: &mtl::TextureRef = unsafe { &*(texture_ptr as *const mtl::TextureRef) };
         let tex_handle = register_surface_texture(
             state,
@@ -737,7 +736,7 @@ struct MetalPresentGpuWork {
 impl PresentGpuWork for MetalPresentGpuWork {
     fn run(self: Box<Self>) -> Result<PresentFinishState> {
         let _tz = crate::tracy_zone!("mtl.present.gpu");
-        let owned_command_buffer = autoreleasepool(|| {
+        let owned_command_buffer = autoreleasepool(|_| {
             self.logical_device
                 .command_queue
                 .new_command_buffer()
@@ -842,7 +841,7 @@ pub(super) fn resize(
 
         let w = width.max(1);
         let h = height.max(1);
-        let depth_desc = TextureDescriptor::new();
+        let depth_desc = mtl::MTLTextureDescriptor::new();
         depth_desc.set_width(u64::from(w));
         depth_desc.set_height(u64::from(h));
         depth_desc.set_pixel_format(depth_format_to_mtl(df));
@@ -852,13 +851,13 @@ pub(super) fn resize(
     }
 
     let layer = surface_state.layer as id;
-    let size = CGSize::new(f64::from(width), f64::from(height));
+    let size = NSSize::new(f64::from(width), f64::from(height));
     unsafe {
         #[cfg(target_os = "ios")]
         if surface_state.ios_hosted_as_sublayer {
             let superlayer: id = msg_send![layer, superlayer];
             if superlayer != nil {
-                let bounds: core_graphics_types::geometry::CGRect = msg_send![superlayer, bounds];
+                let bounds: NSRect = msg_send![superlayer, bounds];
                 let () = msg_send![layer, setFrame: bounds];
             }
         }
@@ -921,11 +920,7 @@ fn register_surface_texture(
     let handle = state.next_texture_handle;
     state.next_texture_handle += 1;
 
-    let raw = texture.as_ptr();
-    unsafe {
-        let () = msg_send![raw as id, retain];
-    }
-    let texture_owned = unsafe { mtl::Texture::from_ptr(raw) };
+    let texture_owned = objc2::Message::retain(texture);
 
     let global_idx = {
         let logical_device = state

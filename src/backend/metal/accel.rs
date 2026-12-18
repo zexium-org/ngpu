@@ -1,13 +1,13 @@
 //! Metal primitive / instance acceleration structures and bindless encoding.
 
+use super::mtl;
 use super::types::{AccelState, MetalState, ResourceRegistry};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuAccelCreate};
 use crate::sync::MutexExt;
-use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::{DeviceRef, MTLResourceOptions};
-use objc::{msg_send, sel, sel_impl};
+use objc2::msg_send;
 
 fn write_bindless(
     ld: &super::types::LogicalDevice,
@@ -24,7 +24,7 @@ fn write_bindless(
     unsafe {
         let _: () = msg_send![
             accel_encoder.as_ref(),
-            setAccelerationStructure: accel.as_ref()
+            setAccelerationStructure: accel.as_ref(),
             atIndex: 0u64
         ];
     }
@@ -34,13 +34,13 @@ fn dummy_triangle_descriptor(
     max_triangles: u32,
     vertex_stride: u32,
 ) -> mtl::PrimitiveAccelerationStructureDescriptor {
-    let geom = mtl::AccelerationStructureTriangleGeometryDescriptor::descriptor();
+    let geom = mtl::MTLAccelerationStructureTriangleGeometryDescriptor::descriptor();
     geom.set_triangle_count(u64::from(max_triangles));
     geom.set_vertex_stride(u64::from(vertex_stride));
     geom.set_opaque(true);
     let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
-    let prim = mtl::PrimitiveAccelerationStructureDescriptor::descriptor();
-    prim.set_geometry_descriptors(mtl::Array::from_owned_slice(&[geom]));
+    let prim = mtl::MTLPrimitiveAccelerationStructureDescriptor::descriptor();
+    prim.set_geometry_descriptors(mtl::NSArray::from_retained_slice(&[geom]));
     prim
 }
 
@@ -85,7 +85,7 @@ pub(super) fn create(
             )
         }
         GpuAccelCreate::Tlas { max_instances } => {
-            let inst = mtl::InstanceAccelerationStructureDescriptor::descriptor();
+            let inst = mtl::MTLInstanceAccelerationStructureDescriptor::descriptor();
             inst.set_instance_count(u64::from(max_instances));
             (true, inst.into(), max_instances, 0, 0)
         }
@@ -234,7 +234,7 @@ fn encode_blas(
         vertex_end <= vb.size,
         "build_blas vertex range exceeds buffer size"
     );
-    let geom = mtl::AccelerationStructureTriangleGeometryDescriptor::descriptor();
+    let geom = mtl::MTLAccelerationStructureTriangleGeometryDescriptor::descriptor();
     geom.set_vertex_buffer(Some(&vb.buffer));
     geom.set_vertex_buffer_offset(*vertex_offset);
     geom.set_vertex_stride(u64::from(*vertex_stride));
@@ -266,8 +266,8 @@ fn encode_blas(
         geom.set_index_type(mtl::MTLIndexType::UInt32);
     }
     let geom: mtl::AccelerationStructureGeometryDescriptor = From::from(geom);
-    let prim = mtl::PrimitiveAccelerationStructureDescriptor::descriptor();
-    prim.set_geometry_descriptors(mtl::Array::from_owned_slice(&[geom]));
+    let prim = mtl::MTLPrimitiveAccelerationStructureDescriptor::descriptor();
+    prim.set_geometry_descriptors(mtl::NSArray::from_retained_slice(&[geom]));
     encoder.build_acceleration_structure(&dest_as.accel, &prim, &dest_as.scratch, 0);
     Ok(())
 }
@@ -278,7 +278,7 @@ fn instance_descriptor(
 ) -> mtl::MTLAccelerationStructureUserIDInstanceDescriptor {
     let t = &inst.transform;
     mtl::MTLAccelerationStructureUserIDInstanceDescriptor {
-        transformation_matrix: [
+        transformationMatrix: [
             [t[0], t[4], t[8]],
             [t[1], t[5], t[9]],
             [t[2], t[6], t[10]],
@@ -286,8 +286,8 @@ fn instance_descriptor(
         ],
         options: mtl::MTLAccelerationStructureInstanceOptions::Opaque,
         mask: u32::from(inst.mask),
-        user_id: inst.custom_index,
-        acceleration_structure_index: blas_index,
+        userID: inst.custom_index,
+        accelerationStructureIndex: blas_index,
         ..Default::default()
     }
 }
@@ -325,13 +325,13 @@ fn encode_tlas(
         byte_len,
         MTLResourceOptions::StorageModeShared,
     );
-    let tlas_desc = mtl::InstanceAccelerationStructureDescriptor::descriptor();
+    let tlas_desc = mtl::MTLInstanceAccelerationStructureDescriptor::descriptor();
     tlas_desc.set_instance_count(u64::try_from(instances.len())?);
     tlas_desc
         .set_instance_descriptor_type(mtl::MTLAccelerationStructureInstanceDescriptorType::UserID);
     tlas_desc.set_instance_descriptor_buffer(&inst_buf);
     tlas_desc.set_instance_descriptor_stride(descriptor_size);
-    tlas_desc.set_instanced_acceleration_structures(mtl::Array::from_owned_slice(&as_refs));
+    tlas_desc.set_instanced_acceleration_structures(mtl::NSArray::from_retained_slice(&as_refs));
     encoder.build_acceleration_structure(&dest_as.accel, &tlas_desc, &dest_as.scratch, 0);
     uploads.push(inst_buf);
     Ok(())

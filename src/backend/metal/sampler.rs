@@ -1,11 +1,11 @@
 //! Sampler management logic.
 
 use super::super::{DeviceHandle, SamplerHandle};
+use super::mtl;
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry};
 use super::utils::{address_mode_to_mtl, compare_to_mtl, filter_to_mtl, mipmap_mode_to_mtl};
 use crate::checked::sat_u64_from_f64;
 use crate::sync::MutexExt;
-use ::metal as mtl;
 use anyhow::{Context, Result};
 
 /// Create a sampler.
@@ -22,7 +22,7 @@ pub(super) fn create(
     let handle = state.next_sampler_handle;
     state.next_sampler_handle += 1;
 
-    let descriptor = mtl::SamplerDescriptor::new();
+    let descriptor = mtl::MTLSamplerDescriptor::new();
     descriptor.set_min_filter(filter_to_mtl(desc.min_filter));
     descriptor.set_mag_filter(filter_to_mtl(desc.mag_filter));
     descriptor.set_mip_filter(mipmap_mode_to_mtl(desc.mipmap_filter));

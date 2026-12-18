@@ -2,11 +2,11 @@
 //!
 //! Format conversion and helper functions for Metal types.
 
+use super::mtl;
 use crate::types::{
     AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
     PrimitiveTopology, TextureFormat, VertexFormat,
 };
-use ::metal as mtl;
 use mtl::{
     MTLBlendFactor, MTLBlendOperation, MTLCompareFunction, MTLIndexType, MTLPixelFormat,
     MTLPrimitiveType, MTLSamplerAddressMode, MTLSamplerMinMagFilter, MTLVertexFormat,

@@ -1,6 +1,7 @@
 //! Runtime management logic.
 
 use super::super::DeviceHandle;
+use super::mtl;
 use super::types::{
     ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice,
     MetalAdapterInfo, MetalState, TextureHeapAllocator,
@@ -9,7 +10,6 @@ use crate::backend::metal_storage::{HeapStorage, TextureStorage};
 use crate::backend::{AdapterInfo, BackendType};
 use crate::sync::MutexExt;
 use crate::types::DeviceType;
-use ::metal as mtl;
 use anyhow::{Context, Result};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -354,44 +354,47 @@ pub(super) fn create_argument_encoders(
     mtl::ArgumentEncoder,
     Option<mtl::ArgumentEncoder>,
 )> {
-    let buffer_arg_desc = mtl::ArgumentDescriptor::new();
+    let buffer_arg_desc = mtl::MTLArgumentDescriptor::new();
     buffer_arg_desc.set_index(0);
     buffer_arg_desc.set_data_type(mtl::MTLDataType::Pointer);
-    buffer_arg_desc.set_access(mtl::MTLArgumentAccess::ReadWrite);
-    let argument_encoder = device.new_argument_encoder(mtl::Array::from_slice(&[buffer_arg_desc]));
+    buffer_arg_desc.set_access(mtl::MTLBindingAccess::ReadWrite);
+    let argument_encoder =
+        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[buffer_arg_desc]));
     tracing::info!(
         "Created buffer ArgumentEncoder (encoded_length={})",
         argument_encoder.encoded_length()
     );
 
-    let texture_arg_desc = mtl::ArgumentDescriptor::new();
+    let texture_arg_desc = mtl::MTLArgumentDescriptor::new();
     texture_arg_desc.set_index(0);
     texture_arg_desc.set_data_type(mtl::MTLDataType::Texture);
-    texture_arg_desc.set_texture_type(mtl::MTLTextureType::D2);
-    texture_arg_desc.set_access(mtl::MTLArgumentAccess::ReadOnly);
-    let texture_encoder = device.new_argument_encoder(mtl::Array::from_slice(&[texture_arg_desc]));
+    texture_arg_desc.set_texture_type(mtl::MTLTextureType::Type2D);
+    texture_arg_desc.set_access(mtl::MTLBindingAccess::ReadOnly);
+    let texture_encoder =
+        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[texture_arg_desc]));
     tracing::info!(
         "Created texture ArgumentEncoder (encoded_length={})",
         texture_encoder.encoded_length()
     );
 
-    let storage_image_arg_desc = mtl::ArgumentDescriptor::new();
+    let storage_image_arg_desc = mtl::MTLArgumentDescriptor::new();
     storage_image_arg_desc.set_index(0);
     storage_image_arg_desc.set_data_type(mtl::MTLDataType::Texture);
-    storage_image_arg_desc.set_texture_type(mtl::MTLTextureType::D2);
-    storage_image_arg_desc.set_access(mtl::MTLArgumentAccess::ReadWrite);
+    storage_image_arg_desc.set_texture_type(mtl::MTLTextureType::Type2D);
+    storage_image_arg_desc.set_access(mtl::MTLBindingAccess::ReadWrite);
     let storage_image_encoder =
-        device.new_argument_encoder(mtl::Array::from_slice(&[storage_image_arg_desc]));
+        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[storage_image_arg_desc]));
     tracing::info!(
         "Created storage image ArgumentEncoder (encoded_length={})",
         storage_image_encoder.encoded_length()
     );
 
-    let sampler_arg_desc = mtl::ArgumentDescriptor::new();
+    let sampler_arg_desc = mtl::MTLArgumentDescriptor::new();
     sampler_arg_desc.set_index(0);
     sampler_arg_desc.set_data_type(mtl::MTLDataType::Sampler);
-    sampler_arg_desc.set_access(mtl::MTLArgumentAccess::ReadOnly);
-    let sampler_encoder = device.new_argument_encoder(mtl::Array::from_slice(&[sampler_arg_desc]));
+    sampler_arg_desc.set_access(mtl::MTLBindingAccess::ReadOnly);
+    let sampler_encoder =
+        device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[sampler_arg_desc]));
     let sampler_stride = sampler_encoder.encoded_length();
     tracing::info!(
         "Created sampler ArgumentEncoder (encoded_length={})",
@@ -403,11 +406,12 @@ pub(super) fn create_argument_encoders(
     require_encoder_stride("sampler", sampler_stride)?;
 
     let accel_encoder = if device.supports_raytracing() {
-        let accel_arg_desc = mtl::ArgumentDescriptor::new();
+        let accel_arg_desc = mtl::MTLArgumentDescriptor::new();
         accel_arg_desc.set_index(0);
         accel_arg_desc.set_data_type(mtl::MTLDataType::InstanceAccelerationStructure);
-        accel_arg_desc.set_access(mtl::MTLArgumentAccess::ReadOnly);
-        let accel_encoder = device.new_argument_encoder(mtl::Array::from_slice(&[accel_arg_desc]));
+        accel_arg_desc.set_access(mtl::MTLBindingAccess::ReadOnly);
+        let accel_encoder =
+            device.new_argument_encoder(mtl::NSArray::from_retained_slice(&[accel_arg_desc]));
         require_encoder_stride("acceleration structure", accel_encoder.encoded_length())?;
         tracing::info!(
             "Created accel ArgumentEncoder (encoded_length={})",

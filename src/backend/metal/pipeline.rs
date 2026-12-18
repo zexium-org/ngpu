@@ -2,6 +2,7 @@
 
 use super::super::shared::GraphicsPipelineCreateDesc;
 use super::super::{DeviceHandle, PipelineHandle, ShaderHandle};
+use super::mtl;
 use super::types::{MetalState, PipelineState, ShaderState};
 use super::utils::{
     blend_factor_to_mtl, blend_op_to_mtl, compare_to_mtl, depth_format_to_mtl, format_to_mtl,
@@ -10,7 +11,6 @@ use super::utils::{
 use crate::backend::GpuMeshPipelineDesc;
 use crate::slang::SlangStage;
 use crate::types::{ColorTargetState, ColorWrites, DepthStencilState};
-use ::metal as mtl;
 use anyhow::{Context, Result};
 
 /// Enable blending on `attachment` per `blend`. `None` keeps Metal's default (blending disabled).
@@ -66,7 +66,7 @@ fn stage_function(shader: &ShaderState, stage: SlangStage, entry: &str) -> Resul
 fn vertex_descriptor(
     vertex_layout: &crate::types::VertexBufferLayout,
 ) -> Result<mtl::VertexDescriptor> {
-    let descriptor = mtl::VertexDescriptor::new();
+    let descriptor = mtl::MTLVertexDescriptor::new();
     let layout = descriptor
         .layouts()
         .object_at(super::types::VERTEX_BUFFER_START_SLOT)
@@ -82,14 +82,14 @@ fn vertex_descriptor(
         attr_desc.set_offset(u64::from(attr.offset));
         attr_desc.set_buffer_index(super::types::VERTEX_BUFFER_START_SLOT);
     }
-    Ok(descriptor.to_owned())
+    Ok(descriptor)
 }
 
 fn new_depth_stencil_state(
     device: &mtl::DeviceRef,
     depth_stencil: &DepthStencilState,
 ) -> mtl::DepthStencilState {
-    let descriptor = mtl::DepthStencilDescriptor::new();
+    let descriptor = mtl::MTLDepthStencilDescriptor::new();
     descriptor.set_depth_compare_function(compare_to_mtl(depth_stencil.depth_compare));
     descriptor.set_depth_write_enabled(depth_stencil.depth_write_enabled);
     device.new_depth_stencil_state(&descriptor)
@@ -141,7 +141,7 @@ pub(super) fn create_with_depth(
     let vs_function = stage_function(vs_shader, SlangStage::Vertex, "vs_main")?;
     let fs_function = stage_function(fs_shader, SlangStage::Fragment, "fs_main")?;
 
-    let descriptor = mtl::RenderPipelineDescriptor::new();
+    let descriptor = mtl::MTLRenderPipelineDescriptor::new();
     descriptor.set_vertex_function(Some(&vs_function));
     descriptor.set_fragment_function(Some(&fs_function));
     apply_color_targets(descriptor.color_attachments(), raster.targets)?;
@@ -200,9 +200,9 @@ const ZERO_THREADGROUP: mtl::MTLSize = mtl::MTLSize {
 fn threadgroup_from_source(source: &str) -> mtl::MTLSize {
     let [x, y, z] = crate::slang::parse_numthreads(source).unwrap_or([1, 1, 1]);
     mtl::MTLSize {
-        width: u64::from(x),
-        height: u64::from(y),
-        depth: u64::from(z),
+        width: x as usize,
+        height: y as usize,
+        depth: z as usize,
     }
 }
 
@@ -245,7 +245,7 @@ pub(super) fn create_mesh(
         .map(|amp| stage_function(shader_of(amp)?, SlangStage::Amplification, "amp_main"))
         .transpose()?;
 
-    let descriptor = mtl::MeshRenderPipelineDescriptor::new();
+    let descriptor = mtl::MTLMeshRenderPipelineDescriptor::new();
     descriptor.set_mesh_function(Some(&mesh_function));
     descriptor.set_fragment_function(Some(&fs_function));
     if let Some(obj) = &object_function {

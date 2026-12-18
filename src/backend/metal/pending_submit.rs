@@ -5,16 +5,16 @@
 #![allow(deprecated)]
 
 use super::super::SurfaceHandle;
+use super::mtl;
 use super::objc_id::id;
 use super::types::{SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWaiter};
 use crate::backend::submission_worker::{PendingSubmit, allocate_timeline_value};
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
-use ::metal as mtl;
 use anyhow::Result;
-use block::ConcreteBlock;
-use objc::rc::autoreleasepool;
-use objc::{msg_send, sel, sel_impl};
+use block2::RcBlock;
+use objc2::msg_send;
+use objc2::rc::autoreleasepool;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -132,7 +132,7 @@ struct MetalCommitPendingSubmit {
 
 impl PendingSubmit for MetalCommitPendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
-        autoreleasepool(|| {
+        autoreleasepool(|_| {
             let _tz = crate::tracy_zone!("ngpu.submit_worker.mtl.commit", self.log_kind);
             apply_host_sidecar_before_gpu(&self.host_sidecar)?;
             let command_buffer_ref = self.command_buffer.as_ref();
@@ -145,7 +145,7 @@ impl PendingSubmit for MetalCommitPendingSubmit {
             let gpu_timing = self.gpu_timing;
             let log_kind = self.log_kind;
             let commit_instant = self.compute_commit_instant;
-            let handler = ConcreteBlock::new(move |cb: &mtl::CommandBufferRef| {
+            let handler = RcBlock::new(move |cb: &mtl::CommandBufferRef| {
                 let status = cb.status();
                 if status != mtl::MTLCommandBufferStatus::Completed {
                     let description = super::compute::read_command_buffer_error_description(cb);
@@ -153,15 +153,12 @@ impl PendingSubmit for MetalCommitPendingSubmit {
                         "GPU command buffer ({log_kind}, timeline={signal_value}) finished with status={status:?}: {description}"
                     );
                 }
-                let need_gpu_times =
-                    gpu_timing.is_some() || commit_instant.is_some() || crate::gpu_profiler::gpu_profile_enabled();
+                let need_gpu_times = gpu_timing.is_some()
+                    || commit_instant.is_some()
+                    || crate::gpu_profiler::gpu_profile_enabled();
                 if need_gpu_times {
-                    let (gpu_start, gpu_end): (f64, f64) = unsafe {
-                        (
-                            msg_send![cb, GPUStartTime],
-                            msg_send![cb, GPUEndTime],
-                        )
-                    };
+                    let (gpu_start, gpu_end): (f64, f64) =
+                        unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };
                     if let Some(ref timing) = gpu_timing {
                         timing.record_interval_secs(gpu_start, gpu_end);
                     }
@@ -177,8 +174,7 @@ impl PendingSubmit for MetalCommitPendingSubmit {
                     }
                 }
                 waiter.signal(signal_value);
-            })
-            .copy();
+            });
             command_buffer_ref.add_completed_handler(&handler);
             command_buffer_ref.encode_signal_event(self.timeline_event.as_ref(), signal_value);
             tracing::debug!(
@@ -257,7 +253,7 @@ struct MetalPresentPendingSubmit {
 
 impl PendingSubmit for MetalPresentPendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
-        autoreleasepool(|| {
+        autoreleasepool(|_| {
             let _tz = crate::tracy_zone!("ngpu.submit_worker.mtl.present");
 
             let command_buffer = self.command_buffer.as_ref();
@@ -274,7 +270,7 @@ impl PendingSubmit for MetalPresentPendingSubmit {
             let return_pending = std::sync::Arc::clone(&self.return_pending);
             let waiter = self.waiter.clone();
             let gpu_timing = self.gpu_timing;
-            let handler = ConcreteBlock::new(move |cb: &mtl::CommandBufferRef| {
+            let handler = RcBlock::new(move |cb: &mtl::CommandBufferRef| {
                 let (gpu_start, gpu_end): (f64, f64) =
                     unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };
                 gpu_timing.record_interval_secs(gpu_start, gpu_end);
@@ -286,8 +282,7 @@ impl PendingSubmit for MetalPresentPendingSubmit {
                         pending.push((surface, idx));
                     }
                 }
-            })
-            .copy();
+            });
             command_buffer.add_completed_handler(&handler);
             command_buffer.present_drawable(drawable_ref);
             if super::api_log::enabled() {

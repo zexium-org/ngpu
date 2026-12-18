@@ -11,8 +11,8 @@
 //! (tagged with timeline signal value) → `reclaim` (when `signaled_value >= token`).
 
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
+use super::mtl;
 use crate::checked::CheckedAt;
-use ::metal as mtl;
 use anyhow::Result;
 
 pub(super) use super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;

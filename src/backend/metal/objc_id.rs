@@ -1,20 +1,14 @@
-//! Thin objc `id` alias so Metal surface code compiles on macOS (cocoa) and iOS.
+//! Thin objc `id` alias shared by the macOS and iOS surface code.
 
-#![allow(deprecated)]
 #![allow(non_camel_case_types)]
 #![allow(non_upper_case_globals)]
 
-#[cfg(target_os = "macos")]
-pub use cocoa::base::{NO, YES, id, nil};
+use objc2::runtime::{AnyObject, Bool};
 
-#[cfg(target_os = "ios")]
-pub type id = *mut objc::runtime::Object;
+pub type id = *mut AnyObject;
 
-#[cfg(target_os = "ios")]
 pub const nil: id = std::ptr::null_mut();
 
-#[cfg(target_os = "ios")]
-pub const YES: objc::runtime::BOOL = true;
+pub const YES: Bool = Bool::YES;
 
-#[cfg(target_os = "ios")]
-pub const NO: objc::runtime::BOOL = false;
+pub const NO: Bool = Bool::NO;

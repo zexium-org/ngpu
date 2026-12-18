@@ -1,13 +1,13 @@
 //! Buffer management logic.
 
 use super::super::{BufferHandle, DeviceHandle};
+use super::mtl;
 use super::types::{
     ARGUMENT_BUFFER_SIZE, BufferState, MAX_HEAP_SIZE, MetalState, ResourceRegistry,
 };
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
 use crate::types::BufferFlags;
-use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::MTLResourceOptions;
 
@@ -431,7 +431,7 @@ pub(super) fn alloc_readback_buffer(
     device_handle: DeviceHandle,
     size: u64,
 ) -> Result<BufferHandle> {
-    use metal as mtl;
+    use super::mtl;
     let logical_device = state
         .devices
         .get(&device_handle)

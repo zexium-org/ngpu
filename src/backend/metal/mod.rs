@@ -20,6 +20,7 @@ mod device;
 mod dispatch_timing;
 mod frame_table;
 pub(super) mod metal_capture;
+mod mtl;
 mod objc_catch;
 mod objc_id;
 mod pending_submit;
@@ -44,9 +45,22 @@ use super::{
 };
 use crate::sync::MutexExt;
 use crate::{ngpu_event, ngpu_span};
-use ::metal as mtl;
 use anyhow::{Context, Result};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use types::MetalState;
+
+/// Every Metal device visible to the process; iOS exposes only the system default.
+fn all_devices() -> Vec<Retained<ProtocolObject<dyn mtl::MTLDevice>>> {
+    #[cfg(target_os = "macos")]
+    {
+        mtl::MTLCopyAllDevices().iter().collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        mtl::MTLCreateSystemDefaultDevice().into_iter().collect()
+    }
+}
 
 /// Returns `true` when each device's GPU timeline has caught up to all scheduled work.
 pub(in crate::backend::metal) fn gpu_is_idle(state: &MetalState) -> bool {
@@ -214,7 +228,7 @@ impl MetalBackend {
         let slang_compiler =
             crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
 
-        let adapters: Vec<types::MetalAdapterInfo> = ::metal::Device::all()
+        let adapters: Vec<types::MetalAdapterInfo> = all_devices()
             .into_iter()
             .enumerate()
             .map(|(idx, device)| {
@@ -1260,7 +1274,7 @@ mod tests {
         if shared_heaps {
             assert_eq!(
                 host_state.buffer.storage_mode(),
-                ::metal::MTLStorageMode::Shared
+                mtl::MTLStorageMode::Shared
             );
             assert!(
                 !host_state.buffer.contents().is_null(),
@@ -1271,7 +1285,7 @@ mod tests {
         } else {
             assert_eq!(
                 host_state.buffer.storage_mode(),
-                ::metal::MTLStorageMode::Private
+                mtl::MTLStorageMode::Private
             );
             assert!(!host_state.is_device_allocated);
             assert!(!host_state.placement.host_mapped());
@@ -1291,8 +1305,8 @@ mod tests {
             let ld = backend.state.devices.get(&handle).expect("logical device");
             (
                 ld.device.has_unified_memory(),
-                ld.device.supports_family(::metal::MTLGPUFamily::Apple1),
-                ld.device.supports_family(::metal::MTLGPUFamily::Mac2),
+                ld.device.supports_family(mtl::MTLGPUFamily::Apple1),
+                ld.device.supports_family(mtl::MTLGPUFamily::Mac2),
                 ld.memory,
                 ld.heap_allocator.lock_unpoisoned().heap_storage_mode(),
                 ld.texture_heap.lock_unpoisoned().heap_storage_mode(),
@@ -1310,9 +1324,9 @@ mod tests {
         assert_eq!(plan, features.plan());
         let shared_heaps = !plan.discrete;
         let heap_mode = if shared_heaps {
-            ::metal::MTLStorageMode::Shared
+            mtl::MTLStorageMode::Shared
         } else {
-            ::metal::MTLStorageMode::Private
+            mtl::MTLStorageMode::Private
         };
         assert_eq!(buffer_heap, heap_mode);
         assert_eq!(texture_heap, heap_mode);
@@ -1358,7 +1372,7 @@ mod tests {
         let gpu_state = backend.state.buffers.get(&gpu).unwrap();
         assert_eq!(
             gpu_state.buffer.storage_mode(),
-            ::metal::MTLStorageMode::Private
+            mtl::MTLStorageMode::Private
         );
         assert_eq!(gpu_state.is_device_allocated, shared_heaps);
         assert!(!gpu_state.placement.host_mapped());
@@ -1420,9 +1434,8 @@ mod tests {
     fn test_sampler_encoder_stride() {
         use super::device::create_argument_encoders;
         use super::types::ARGUMENT_BUFFER_SIZE;
-        use ::metal::Device as MTLDevice;
 
-        let device = MTLDevice::system_default().expect("No Metal device available");
+        let device = mtl::MTLCreateSystemDefaultDevice().expect("No Metal device available");
         let (buf_enc, tex_enc, si_enc, smp_enc, accel_enc) =
             create_argument_encoders(&device).expect("argument encoder strides");
 

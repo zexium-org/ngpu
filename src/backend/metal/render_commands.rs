@@ -4,18 +4,18 @@
 
 use super::super::shared;
 use super::super::{BufferHandle, DeviceHandle, PipelineHandle, RenderCommand};
+use super::mtl;
 use super::types::{LogicalDevice, PipelineState, PushLayout, RESOURCE_SLOT_BUFFER, TextureState};
 use super::utils::index_format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::IndexFormat;
-use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::MTLPrimitiveType;
 use std::collections::HashMap;
 
 /// metal-rs 0.33 omits object/mesh bits on [`MTLRenderStages`] (macOS 13 / iOS 16).
-const RENDER_STAGE_OBJECT: u64 = 1 << 3;
-const RENDER_STAGE_MESH: u64 = 1 << 4;
+const RENDER_STAGE_OBJECT: usize = 1 << 3;
+const RENDER_STAGE_MESH: usize = 1 << 4;
 
 pub(super) fn commands_use_mesh(commands: &[RenderCommand]) -> bool {
     commands
@@ -345,9 +345,9 @@ impl RenderRecorder<'_> {
         super::objc_catch::catch_objc("draw_mesh_threadgroups", || {
             self.encoder.draw_mesh_threadgroups(
                 mtl::MTLSize {
-                    width: u64::from(x),
-                    height: u64::from(y),
-                    depth: u64::from(z),
+                    width: x as usize,
+                    height: y as usize,
+                    depth: z as usize,
                 },
                 self.object_threadgroup,
                 self.mesh_threadgroup,
@@ -400,7 +400,7 @@ pub(super) fn create_render_pass<'a>(
     clear_depth: Option<f32>,
 ) -> Result<&'a mtl::RenderPassDescriptorRef> {
     use crate::types::{LoadOp, StoreOp};
-    let descriptor = mtl::RenderPassDescriptor::new();
+    let descriptor = mtl::MTLRenderPassDescriptor::new();
 
     for (slot, (texture, resolve, ops)) in colors.iter().enumerate() {
         let color_attachment = descriptor
@@ -412,12 +412,12 @@ pub(super) fn create_render_pass<'a>(
         match ops.load {
             LoadOp::Clear(color) => {
                 color_attachment.set_load_action(mtl::MTLLoadAction::Clear);
-                color_attachment.set_clear_color(mtl::MTLClearColor::new(
-                    f64::from(color.r),
-                    f64::from(color.g),
-                    f64::from(color.b),
-                    f64::from(color.a),
-                ));
+                color_attachment.set_clear_color(mtl::MTLClearColor {
+                    red: f64::from(color.r),
+                    green: f64::from(color.g),
+                    blue: f64::from(color.b),
+                    alpha: f64::from(color.a),
+                });
             }
             LoadOp::Load => color_attachment.set_load_action(mtl::MTLLoadAction::Load),
             LoadOp::Discard => color_attachment.set_load_action(mtl::MTLLoadAction::DontCare),

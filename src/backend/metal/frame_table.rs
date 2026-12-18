@@ -4,6 +4,7 @@
 //! init. Each submission CPU-memwrites the active row payload and selector cell;
 //! the N-frame ring guard prevents overwriting a row still read by in-flight GPU work.
 
+use super::mtl;
 use super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
 use crate::backend::GpuCommand;
 use crate::checked::{CheckedSpan, sat_u32};
@@ -13,7 +14,6 @@ use crate::frame_table::{
 };
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
-use ::metal as mtl;
 use anyhow::{Context, Result};
 use mtl::MTLResourceOptions;
 

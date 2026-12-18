@@ -2,13 +2,14 @@
 
 use super::super::shared::{ShaderDesc, ShaderStageCompileDesc};
 use super::super::{DeviceHandle, ShaderHandle};
+use super::mtl;
 use super::types::{MetalState, ShaderState};
 use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};
-use ::metal as mtl;
 use anyhow::{Context, Result};
 use foreign_types::ForeignType;
 use mtl::{Device as MTLDevice, Library};
-use objc::{msg_send, sel, sel_impl};
+use objc2::runtime::Bool;
+use objc2::{msg_send, sel};
 use std::collections::HashMap;
 
 /// Patch compute-shader MSL to fix Slang codegen bug that surfaces on Metal:
@@ -405,9 +406,9 @@ fn enable_precise_math(options: &mtl::CompileOptions) {
     const MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST: isize = 0;
     let raw = options.as_ptr();
     unsafe {
-        let supports_split: objc::runtime::BOOL =
+        let supports_split: Bool =
             msg_send![raw, respondsToSelector: sel!(setMathFloatingPointFunctions:)];
-        if supports_split == objc::runtime::YES {
+        if supports_split.as_bool() {
             let (): () = msg_send![raw, setMathMode: MTL_MATH_MODE_SAFE];
             let (): () = msg_send![raw, setMathFloatingPointFunctions: MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST];
         } else {
@@ -456,7 +457,7 @@ fn compile_stage_with_reflection(
     );
     dump_msl_if_requested(desc.entry_point, &msl_source);
 
-    let options = mtl::CompileOptions::new();
+    let options = mtl::MTLCompileOptions::new();
     if precise_math {
         enable_precise_math(&options);
     }

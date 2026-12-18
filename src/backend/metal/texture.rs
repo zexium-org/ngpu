@@ -1,14 +1,13 @@
 //! Texture management logic.
 
 use super::super::{DeviceHandle, GpuCommand, TextureHandle};
+use super::mtl;
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry, TextureState};
 use super::utils::format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
-use ::metal as mtl;
 use anyhow::{Context, Result};
-use mtl::{MTLTextureUsage, TextureDescriptor};
-use objc::{sel, sel_impl};
+use mtl::MTLTextureUsage;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,17 +147,17 @@ fn encode_texture_slot(
 /// The event pointer is borrowed from the caller for this call; no reference count changes.
 fn wait_shared_event(fence: &crate::types::ExternalFence) -> Result<()> {
     use crate::types::ExternalFenceHandle;
-    use objc::runtime::Object;
+    use objc2::runtime::{AnyObject, Bool};
     const TIMEOUT_MS: u64 = 5_000;
     let ExternalFenceHandle::MetalSharedEvent(event) = &fence.handle else {
         anyhow::bail!("Metal imports MTLSharedEvent fences only");
     };
-    let event = event.get() as *mut Object;
-    let signaled: objc::runtime::BOOL = unsafe {
-        objc::msg_send![event, waitUntilSignaledValue: fence.value timeoutMS: TIMEOUT_MS]
+    let event = event.get() as *mut AnyObject;
+    let signaled: Bool = unsafe {
+        objc2::msg_send![event, waitUntilSignaledValue: fence.value, timeoutMS: TIMEOUT_MS]
     };
     anyhow::ensure!(
-        signaled == super::objc_id::YES,
+        signaled.as_bool(),
         "Timed out waiting for the external acquire fence"
     );
     Ok(())
@@ -175,19 +174,18 @@ pub(super) fn import_external(
     desc: &crate::types::ExternalTextureDesc<'_>,
 ) -> Result<Vec<TextureHandle>> {
     use crate::types::ExternalHandle;
-    use foreign_types::ForeignType;
-    use objc::runtime::Object;
+    use objc2::runtime::AnyObject;
     let ExternalHandle::IoSurface(surface) = desc.handle else {
         anyhow::bail!("Metal imports IOSurface handles only");
     };
     if let Some(fence) = desc.acquire {
         wait_shared_event(fence)?;
     }
-    let surface = surface.get() as *mut Object;
+    let surface = surface.get() as *mut AnyObject;
     let mut handles = Vec::with_capacity(desc.planes.len());
     for (plane_index, plane) in (0u64..).zip(desc.planes) {
-        let descriptor = TextureDescriptor::new();
-        descriptor.set_texture_type(mtl::MTLTextureType::D2);
+        let descriptor = mtl::MTLTextureDescriptor::new();
+        descriptor.set_texture_type(mtl::MTLTextureType::Type2D);
         descriptor.set_width(u64::from(plane.width));
         descriptor.set_height(u64::from(plane.height));
         descriptor.set_pixel_format(format_to_mtl(plane.format));
@@ -197,11 +195,11 @@ pub(super) fn import_external(
             .devices
             .get_mut(&device_handle)
             .context("Invalid device handle")?;
-        let raw: *mut mtl::MTLTexture = unsafe {
-            objc::msg_send![
+        let raw: *mut AnyObject = unsafe {
+            objc2::msg_send![
                 logical_device.device,
-                newTextureWithDescriptor: &*descriptor
-                iosurface: surface
+                newTextureWithDescriptor: &*descriptor,
+                iosurface: surface,
                 plane: plane_index
             ]
         };
@@ -209,7 +207,12 @@ pub(super) fn import_external(
             !raw.is_null(),
             "newTextureWithDescriptor:iosurface:plane: returned nil for plane {plane_index}"
         );
-        let texture = unsafe { mtl::Texture::from_ptr(raw) };
+        let texture = unsafe {
+            objc2::rc::Retained::from_raw(
+                raw.cast::<objc2::runtime::ProtocolObject<dyn mtl::MTLTexture>>(),
+            )
+        }
+        .context("newTextureWithDescriptor:iosurface:plane: returned nil")?;
         let local = logical_device
             .descriptors
             .lock_unpoisoned()
@@ -295,7 +298,7 @@ fn register_texture_slots(
             } else {
                 let view = texture.new_texture_view_from_slice(
                     format_to_mtl(format),
-                    mtl::MTLTextureType::D2,
+                    mtl::MTLTextureType::Type2D,
                     mtl::NSRange::new(u64::from(mip_level), 1),
                     mtl::NSRange::new(0, 1),
                 );
@@ -349,7 +352,7 @@ pub(super) fn create(
     let handle = state.next_texture_handle;
     state.next_texture_handle += 1;
 
-    let descriptor = TextureDescriptor::new();
+    let descriptor = mtl::MTLTextureDescriptor::new();
     descriptor.set_width(u64::from(width));
     descriptor.set_height(u64::from(height));
     descriptor.set_mipmap_level_count(u64::from(extent.mip_levels));

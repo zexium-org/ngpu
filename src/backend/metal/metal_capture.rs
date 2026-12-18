@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use ::metal as mtl;
+use super::mtl;
 
 /// Parsed `NGPU_METAL_CAPTURE` configuration.
 #[derive(Clone, Debug)]
@@ -147,17 +147,17 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
         return true;
     }
 
-    let manager = mtl::CaptureManager::shared();
+    let manager = mtl::MTLCaptureManager::sharedCaptureManager();
     if manager.is_capturing() {
         tracing::warn!("NGPU_METAL_CAPTURE: CaptureManager already capturing; skipping start");
         return false;
     }
 
-    let descriptor = mtl::CaptureDescriptor::new();
+    let descriptor = mtl::MTLCaptureDescriptor::new();
     descriptor.set_capture_command_queue(command_queue);
 
     if let Some(path) = &cfg.output {
-        if !manager.supports_destination(mtl::MTLCaptureDestination::GpuTraceDocument) {
+        if !manager.supports_destination(mtl::MTLCaptureDestination::GPUTraceDocument) {
             tracing::error!(
                 "NGPU_METAL_CAPTURE: GpuTraceDocument destination unsupported \
                  (is METAL_CAPTURE_ENABLED=1 set?)"
@@ -174,7 +174,7 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
             let _ = std::fs::remove_dir_all(path);
             let _ = std::fs::remove_file(path);
         }
-        descriptor.set_destination(mtl::MTLCaptureDestination::GpuTraceDocument);
+        descriptor.set_destination(mtl::MTLCaptureDestination::GPUTraceDocument);
         descriptor.set_output_url(path);
         tracing::info!(
             path = %path.display(),
@@ -211,7 +211,7 @@ pub fn end_submit() {
     if !CAPTURING.swap(false, Ordering::Relaxed) {
         return;
     }
-    let manager = mtl::CaptureManager::shared();
+    let manager = mtl::MTLCaptureManager::sharedCaptureManager();
     manager.stop_capture();
     let done = CAPTURES_DONE.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(cfg) = CONFIG.as_ref() {
