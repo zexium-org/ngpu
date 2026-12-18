@@ -7,7 +7,7 @@ use super::types::{MetalState, ShaderState};
 use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};
 use anyhow::{Context, Result};
 use foreign_types::ForeignType;
-use mtl::{Device as MTLDevice, Library};
+use mtl::Library;
 use objc2::runtime::Bool;
 use objc2::{msg_send, sel};
 use std::collections::HashMap;
@@ -420,7 +420,7 @@ fn enable_precise_math(options: &mtl::CompileOptions) {
 /// Compile a shader stage to MSL and create a Metal library.
 fn compile_stage_with_reflection(
     slang_compiler: &SlangCompiler,
-    device: &MTLDevice,
+    device: &mtl::Device,
     desc: &ShaderStageCompileDesc<'_>,
 ) -> Result<(Library, Option<crate::slang::ShaderReflection>)> {
     let compile_outcome = slang_compiler.compile_bindless_with_reflection_and_defines(

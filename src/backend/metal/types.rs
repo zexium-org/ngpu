@@ -24,10 +24,8 @@ use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use crate::types::{DepthFormat, TextureFormat};
 use mtl::{
-    ArgumentEncoder, Buffer as MTLBuffer, CommandQueue,
-    ComputePipelineState as MTLComputePipelineState, DepthStencilState as MTLDepthStencilState,
-    Device as MTLDevice, Heap, Library, MTLPrimitiveType, MTLResourceOptions, RenderPipelineState,
-    SamplerState, SharedEvent, Texture as MTLTexture,
+    CommandQueue, Heap, Library, MTLPrimitiveType, MTLResourceOptions, RenderPipelineState,
+    SamplerState, SharedEvent, SyncArgumentEncoder,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,7 +86,7 @@ pub(super) const MAX_HEAP_SIZE: u64 = 1024 * 1024 * 1024;
 /// Fragmentation is not a concern within a frame because transient allocation
 /// pattern is strictly monotonic (all frees are deferred until after recording).
 pub struct HeapAllocator {
-    device: MTLDevice,
+    device: mtl::Device,
     primary: Heap,
     overflow: Vec<Heap>,
     high_water_mark: u64,
@@ -97,7 +95,7 @@ pub struct HeapAllocator {
 }
 
 impl HeapAllocator {
-    pub const fn new(device: MTLDevice, primary: Heap, primary_size: u64) -> Self {
+    pub const fn new(device: mtl::Device, primary: Heap, primary_size: u64) -> Self {
         Self {
             device,
             primary,
@@ -116,7 +114,7 @@ impl HeapAllocator {
     /// Returns `None` if the requested size is larger than [`MAX_HEAP_SIZE`]
     /// (see rationale there — we'd rather fail this one allocation than let
     /// a corrupt size request wedge the whole process).
-    pub fn allocate(&mut self, size: u64, options: MTLResourceOptions) -> Option<MTLBuffer> {
+    pub fn allocate(&mut self, size: u64, options: MTLResourceOptions) -> Option<mtl::Buffer> {
         if resource_storage_mode(options) != self.primary.storage_mode() {
             return None;
         }
@@ -361,7 +359,7 @@ impl HeapAllocator {
 /// Mirrors `HeapAllocator` for buffers: a long-lived primary heap plus
 /// ephemeral overflow heaps created on demand when the primary fills up.
 pub struct TextureHeapAllocator {
-    device: MTLDevice,
+    device: mtl::Device,
     primary: Heap,
     overflow: Vec<Heap>,
     /// Recorded for telemetry / future heap resize decisions.
@@ -373,7 +371,7 @@ pub struct TextureHeapAllocator {
 }
 
 impl TextureHeapAllocator {
-    pub const fn new(device: MTLDevice, primary: Heap, primary_size: u64) -> Self {
+    pub const fn new(device: mtl::Device, primary: Heap, primary_size: u64) -> Self {
         Self {
             device,
             primary,
@@ -387,7 +385,7 @@ impl TextureHeapAllocator {
     ///
     /// Tries primary, then all overflow heaps (newest first), then creates a
     /// new overflow. Overflow heap creation is capped to prevent runaway growth.
-    pub fn allocate(&mut self, descriptor: &mtl::TextureDescriptorRef) -> Option<MTLTexture> {
+    pub fn allocate(&mut self, descriptor: &mtl::TextureDescriptorRef) -> Option<mtl::Texture> {
         if descriptor.storage_mode() != self.primary.storage_mode() {
             return None;
         }
@@ -508,7 +506,7 @@ const fn resource_storage_mode(options: MTLResourceOptions) -> mtl::MTLStorageMo
 /// Tracked automatic heap. `storage` is Shared on Apple-family GPUs and
 /// Private otherwise. Managed is not a heap mode.
 pub(super) fn new_tracked_heap(
-    device: &MTLDevice,
+    device: &mtl::Device,
     size: u64,
     storage: mtl::MTLStorageMode,
 ) -> Heap {
@@ -529,23 +527,23 @@ pub(super) fn new_tracked_heap(
 #[expect(dead_code)]
 pub enum PendingDeletion {
     Buffer {
-        buffer: MTLBuffer,
+        buffer: mtl::Buffer,
     },
     Texture {
-        texture: MTLTexture,
+        texture: mtl::Texture,
         /// Per-mip storage-image views; the argument buffer references them until retirement.
-        views: Vec<MTLTexture>,
+        views: Vec<mtl::Texture>,
     },
     Sampler {
         sampler: SamplerState,
     },
     Accel {
         accel: mtl::AccelerationStructure,
-        scratch: MTLBuffer,
+        scratch: mtl::Buffer,
     },
     /// TLAS instance-descriptor upload, kept until the command buffer completes.
     AccelUpload {
-        buffer: MTLBuffer,
+        buffer: mtl::Buffer,
     },
 }
 
@@ -715,7 +713,7 @@ pub struct PendingSlotReclamation {
 ///
 /// Requires Argument Buffers Tier 2 (Apple Silicon, Intel 2017+, AMD 2015+).
 pub struct LogicalDevice {
-    pub device: MTLDevice,
+    pub device: mtl::Device,
     /// The single command queue shared by all contexts on this device.
     ///
     /// Metal guarantees that command buffers committed to the same queue execute
@@ -738,21 +736,21 @@ pub struct LogicalDevice {
     /// Multi-heap allocator for texture allocations (grows on demand)
     pub texture_heap: Mutex<TextureHeapAllocator>,
     /// CPU-visible argument buffer. On Apple silicon this is also what the GPU reads.
-    pub argument_buffer: MTLBuffer,
+    pub argument_buffer: mtl::Buffer,
     /// Private copy the GPU reads when placement is discrete. `None` on Apple silicon.
-    pub argument_device: Option<MTLBuffer>,
+    pub argument_device: Option<mtl::Buffer>,
     /// Encoder for writing buffers to the argument buffer
-    pub argument_encoder: ArgumentEncoder,
+    pub argument_encoder: SyncArgumentEncoder,
     /// Encoder for writing sampled textures (`ReadOnly`) to the argument buffer
-    pub texture_encoder: ArgumentEncoder,
+    pub texture_encoder: SyncArgumentEncoder,
     /// Encoder for writing storage images (`ReadWrite`) to the argument buffer
-    pub storage_image_encoder: ArgumentEncoder,
+    pub storage_image_encoder: SyncArgumentEncoder,
     /// Encoder for writing samplers to the argument buffer (`MTLDataType::Sampler`).
     /// Its `encoded_length()` is the authoritative per-slot stride for the sampler
     /// category; never hardcode 8 when encoding sampler offsets.
-    pub sampler_encoder: ArgumentEncoder,
+    pub sampler_encoder: SyncArgumentEncoder,
     /// Encoder for writing instance/primitive acceleration structures (when RT is available).
-    pub accel_encoder: Option<ArgumentEncoder>,
+    pub accel_encoder: Option<SyncArgumentEncoder>,
     /// Frame-table selector + device table (arg slots 0–1) and N-frame ring guard.
     pub frame_table: Mutex<super::frame_table::MetalFrameTable>,
     /// Registry tracking resource indices in the argument buffer
@@ -783,7 +781,7 @@ pub struct LogicalDevice {
 
 impl LogicalDevice {
     /// Buffer bound as `[[buffer(0)]]`. The Private copy when discrete placement stages uploads.
-    pub(crate) fn gpu_argument_buffer(&self) -> &MTLBuffer {
+    pub(crate) fn gpu_argument_buffer(&self) -> &mtl::Buffer {
         self.argument_device
             .as_ref()
             .unwrap_or(&self.argument_buffer)
@@ -1476,10 +1474,10 @@ impl DescriptorRegistry {
 #[derive(Clone)]
 pub struct BufferState {
     pub device_handle: DeviceHandle,
-    pub buffer: MTLBuffer,
+    pub buffer: mtl::Buffer,
     /// Logical byte size (API-visible).
     pub size: u64,
-    /// `true` when created via [`MTLDevice::new_buffer`] (jumbo) rather than a heap.
+    /// `true` when created via `MTLDevice.newBuffer` (jumbo) rather than a heap.
     #[cfg(test)]
     pub is_device_allocated: bool,
     /// Resolved once at allocation. `host_mapped()` is the CPU `contents()` check.
@@ -1526,7 +1524,7 @@ pub struct ShaderState {
 pub struct PipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: RenderPipelineState,
-    pub depth_stencil: Option<MTLDepthStencilState>,
+    pub depth_stencil: Option<mtl::DepthStencilState>,
     pub primitive_type: MTLPrimitiveType,
     /// Per push-constant slot category expectations from shader analysis.
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
@@ -1545,7 +1543,7 @@ pub struct PipelineState {
 /// Compute pipeline state.
 pub struct ComputePipelineState {
     pub device_handle: DeviceHandle,
-    pub pipeline: MTLComputePipelineState,
+    pub pipeline: mtl::ComputePipelineState,
     /// Thread group size from [numthreads(x, y, z)] attribute
     pub workgroup_size: [u32; 3],
     /// Per push-constant slot category expectations from shader analysis.
@@ -1565,9 +1563,9 @@ pub struct RenderTargetState {
     /// Owned by this render target; destroyed with it.
     pub colors: Vec<TextureHandle>,
     /// Multisampled textures rendered into and resolved to `colors`; empty without MSAA.
-    pub msaa: Vec<MTLTexture>,
+    pub msaa: Vec<mtl::Texture>,
     /// Depth buffer (optional)
-    pub depth_texture: Option<MTLTexture>,
+    pub depth_texture: Option<mtl::Texture>,
 }
 
 /// GPU texture state.
@@ -1576,7 +1574,7 @@ pub struct TextureState {
     pub width: u32,
     pub height: u32,
     pub format: TextureFormat,
-    pub texture: MTLTexture,
+    pub texture: mtl::Texture,
     /// Number of mip levels in the texture.
     pub mip_levels: u32,
     /// LOCAL storage-image slots (`storageImages[]`) indexed by mip level.
@@ -1584,7 +1582,7 @@ pub struct TextureState {
     pub storage_arg_indices: Vec<u32>,
     /// Texture views backing `storage_arg_indices` when `mip_levels > 1`
     /// (a single-level texture encodes `texture` itself, so this is empty).
-    pub storage_views: Vec<MTLTexture>,
+    pub storage_views: Vec<mtl::Texture>,
     /// LOCAL index in the sampled-texture pool (`textures[]`), covering all mip levels.
     pub sampled_arg_buffer_index: Option<u32>,
     /// `true` when the texture has storage-image slots (read/write residency).
@@ -1616,7 +1614,7 @@ pub struct AccelState {
     pub device_handle: DeviceHandle,
     pub is_tlas: bool,
     pub accel: mtl::AccelerationStructure,
-    pub scratch: MTLBuffer,
+    pub scratch: mtl::Buffer,
     pub max_primitives: u32,
     pub max_vertices: u32,
     pub vertex_stride: u32,
@@ -1634,7 +1632,7 @@ pub struct SurfaceState {
     pub format: TextureFormat,
     /// Depth buffer (optional)
     pub depth_format: Option<DepthFormat>,
-    pub depth_texture: Option<MTLTexture>,
+    pub depth_texture: Option<mtl::Texture>,
     /// Current frame index (`0..MAX_FRAMES_IN_FLIGHT`)
     pub current_frame: usize,
     /// The `CAMetalLayer` (stored as raw pointer for objc interop)

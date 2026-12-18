@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 /// the likelihood of overflow allocations. See types.rs `MAX_HEAP_SIZE` for the
 /// upper bound.
 const INITIAL_HEAP_SIZE: u64 = 64 * 1024 * 1024;
-use mtl::{Device as MTLDevice, MTLResourceOptions, MTLStorageMode};
+use mtl::{MTLResourceOptions, MTLStorageMode};
 
 /// Enumerate Metal adapters that meet the hardware floor.
 ///
@@ -135,8 +135,8 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         .iter()
         .find(|a| a.adapter_id == adapter_id)
         .map(|a| a.device.clone())
-        .or_else(|| MTLDevice::all().get(adapter_id as usize).cloned())
-        .or_else(MTLDevice::system_default)
+        .or_else(|| mtl::Device::all().get(adapter_id as usize).cloned())
+        .or_else(mtl::Device::system_default)
         .context("No Metal device available")?;
     let device = mtl_device;
 
@@ -210,11 +210,11 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         texture_heap: Mutex::new(texture_heap),
         argument_buffer,
         argument_device,
-        argument_encoder,
-        texture_encoder,
-        storage_image_encoder,
-        sampler_encoder,
-        accel_encoder,
+        argument_encoder: Mutex::new(argument_encoder),
+        texture_encoder: Mutex::new(texture_encoder),
+        storage_image_encoder: Mutex::new(storage_image_encoder),
+        sampler_encoder: Mutex::new(sampler_encoder),
+        accel_encoder: accel_encoder.map(Mutex::new),
         frame_table: Mutex::new(frame_table),
         descriptors: Arc::new(Mutex::new(DescriptorRegistry::new())),
         timeline_next: Arc::new(AtomicU64::new(1)),
@@ -239,7 +239,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
     Ok(handle)
 }
 
-fn device_facts(device: &MTLDevice) -> crate::backend::metal_storage::MetalDeviceFacts {
+fn device_facts(device: &mtl::Device) -> crate::backend::metal_storage::MetalDeviceFacts {
     use crate::backend::metal_storage::{MetalDeviceFacts, MetalDeviceTraits, MetalMemoryFeatures};
     let mut traits = MetalDeviceTraits::empty();
     traits.set(
@@ -322,7 +322,7 @@ pub(super) const fn texture_mtl_storage(storage: TextureStorage) -> MTLStorageMo
 /// costs more than implicit hazard tracking for this workload. Textures are a
 /// harder case still — render-target hazards span multiple command buffers.
 fn create_heaps(
-    device: &MTLDevice,
+    device: &mtl::Device,
     heap_size: u64,
     storage: HeapStorage,
 ) -> (HeapAllocator, TextureHeapAllocator) {
@@ -346,7 +346,7 @@ fn create_heaps(
 /// Create the four argument encoders used for buffers, sampled textures, storage images,
 /// and samplers.
 pub(super) fn create_argument_encoders(
-    device: &MTLDevice,
+    device: &mtl::Device,
 ) -> Result<(
     mtl::ArgumentEncoder,
     mtl::ArgumentEncoder,
