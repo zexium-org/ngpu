@@ -83,13 +83,13 @@ fn buffer_stride_for_bindless_index(
         }
         match cat {
             ResourceCategory::Scattered
-                if b.is_storage
+                if b.is_storage()
                     && (b.bindless_offset == Some(index)
                         || b.bindless_srv_offset == Some(index)) =>
             {
                 return b.element_stride;
             }
-            ResourceCategory::Broadcast if !b.is_storage && b.bindless_offset == Some(index) => {
+            ResourceCategory::Broadcast if !b.is_storage() && b.bindless_offset == Some(index) => {
                 return b.element_stride;
             }
             _ => {}
@@ -1364,11 +1364,11 @@ fn record_gpu_command(
                                         usage_to_dx12_sync(barrier.after, ctx.on_direct_queue),
                                         usage_to_dx12_access_for_buffer(
                                             barrier.before,
-                                            bs.is_storage,
+                                            bs.is_storage(),
                                         ),
                                         usage_to_dx12_access_for_buffer(
                                             barrier.after,
-                                            bs.is_storage,
+                                            bs.is_storage(),
                                         ),
                                     )
                                 }),
@@ -1425,7 +1425,7 @@ fn record_gpu_command(
                 *size
             };
             if clear_size > 0 {
-                if buf_state.is_storage {
+                if buf_state.is_storage() {
                     let logical_device = scope
                         .devices()
                         .get(&device_handle)
@@ -1495,7 +1495,7 @@ fn record_gpu_command(
                     .entries
                     .get(buf_handle)
                     .context("WriteBuffer: invalid buffer handle")?;
-                let owned = (buf_state.is_storage, buf_state.resource.clone());
+                let owned = (buf_state.is_storage(), buf_state.resource.clone());
                 drop(buffers_read);
                 owned
             };
@@ -2440,7 +2440,7 @@ pub(super) fn submit_with_scope(
                             .entries
                             .get(buf_handle)
                             .context("WriteBuffer pre-pass: invalid handle")?;
-                        let owned = (buf.is_storage, buf.device_handle);
+                        let owned = (buf.is_storage(), buf.device_handle);
                         drop(buffers_read);
                         owned
                     };
@@ -2738,7 +2738,7 @@ pub(super) fn submit_graph_with_scope(
                                 .entries
                                 .get(buf_handle)
                                 .context("WriteBuffer pre-pass: invalid handle")?;
-                            let owned = (buf.is_storage, buf.device_handle);
+                            let owned = (buf.is_storage(), buf.device_handle);
                             drop(buffers_read);
                             owned
                         };

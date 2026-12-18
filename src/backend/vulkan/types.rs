@@ -945,7 +945,8 @@ pub struct LogicalDevice {
     pub map_memory2: sys::ext::MapMemory2,
     /// Ray-tracing and mesh-shading features enabled on this device (optional).
     pub rt_mesh: super::device::RtMeshFeatures,
-    /// dma-buf 取り込み拡張を有効化済み。
+    /// dma-buf 取り込み拡張を有効化済み（取り込みは unix のみ）。
+    #[cfg(unix)]
     pub external_texture: bool,
     pub accel_khr: Option<sys::ext::AccelerationStructure>,
     pub rtp_khr: Option<sys::ext::RayTracingPipeline>,

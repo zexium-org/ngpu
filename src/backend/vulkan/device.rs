@@ -917,6 +917,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             has_swapchain: available_device_exts.contains("VK_KHR_swapchain"),
             map_memory2: map_memory2_loader,
             rt_mesh: physical_device.rt_mesh,
+            #[cfg(unix)]
             external_texture: physical_device.external_texture,
             accel_khr,
             rtp_khr,

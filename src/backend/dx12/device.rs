@@ -2,7 +2,7 @@
 
 use super::cast::saturating_u32;
 use super::pso_cache;
-use super::types::{self, DxgiAdapterInfo, LogicalDevice};
+use super::types::{self, AdapterCaps, AdapterGpuFeatures, DxgiAdapterInfo, LogicalDevice};
 use super::{DeviceHandle, Dx12State, utils};
 use crate::backend::{AdapterInfo, BackendType};
 use crate::sync::RwLockExt;
@@ -87,18 +87,6 @@ pub(super) fn enumerate(adapters: &[DxgiAdapterInfo]) -> Vec<AdapterInfo> {
         .collect()
 }
 
-/// Probe tiled-buffer / RT / mesh features without creating a full Ngpu device.
-#[derive(Clone, Copy, Default)]
-pub(super) struct AdapterGpuFeatures {
-    pub supports_reserved_buffers: bool,
-    pub ray_query: bool,
-    pub ray_tracing_pipelines: bool,
-    pub mesh_shaders: bool,
-    pub sample_support: crate::types::SampleSupport,
-    pub amplification_shaders: bool,
-    pub subgroup_width: Option<u32>,
-}
-
 pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuFeatures {
     let mut device: Option<ID3D12Device> = None;
     if unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &raw mut device) }.is_err() {
@@ -119,7 +107,10 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             )
             .is_ok()
         {
-            features.supports_reserved_buffers = d3d12_options.TiledResourcesTier.0 >= 1;
+            features.caps.set(
+                AdapterCaps::RESERVED_BUFFERS,
+                d3d12_options.TiledResourcesTier.0 >= 1,
+            );
         }
     }
 
@@ -133,9 +124,14 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             )
             .is_ok()
         {
-            features.ray_tracing_pipelines =
-                options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_0.0;
-            features.ray_query = options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0;
+            features.caps.set(
+                AdapterCaps::RAY_TRACING_PIPELINES,
+                options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_0.0,
+            );
+            features.caps.set(
+                AdapterCaps::RAY_QUERY,
+                options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0,
+            );
         }
     }
 
@@ -149,9 +145,10 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             )
             .is_ok()
         {
-            let mesh = options7.MeshShaderTier.0 >= D3D12_MESH_SHADER_TIER_1.0;
-            features.mesh_shaders = mesh;
-            features.amplification_shaders = mesh;
+            features.caps.set(
+                AdapterCaps::MESH_SHADERS,
+                options7.MeshShaderTier.0 >= D3D12_MESH_SHADER_TIER_1.0,
+            );
         }
     }
 
@@ -214,32 +211,32 @@ pub(super) fn adapter_capabilities(
     let Some(adapter) = adapters.iter().find(|a| a.adapter_id == adapter_id) else {
         return caps;
     };
-    if adapter.supports_reserved_buffers && !super::env_disable_reserved_buffers() {
+    if adapter.gpu.caps.contains(AdapterCaps::RESERVED_BUFFERS) && !super::env_disable_reserved_buffers() {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
         caps.buffer_page_size = 64 * 1024;
         caps.features
             .insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
     }
-    caps.sample_support = adapter.sample_support;
+    caps.sample_support = adapter.gpu.sample_support;
     caps.features.set(
         crate::runtime::RuntimeFeatures::RAY_QUERY,
-        adapter.ray_query,
+        adapter.gpu.caps.contains(AdapterCaps::RAY_QUERY),
     );
     caps.features.set(
         crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
-        adapter.ray_tracing_pipelines,
+        adapter.gpu.caps.contains(AdapterCaps::RAY_TRACING_PIPELINES),
     );
     caps.features.set(
         crate::runtime::RuntimeFeatures::MESH_SHADERS,
-        adapter.mesh_shaders,
+        adapter.gpu.caps.contains(AdapterCaps::MESH_SHADERS),
     );
     caps.features.set(
         crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS,
-        adapter.amplification_shaders,
+        adapter.gpu.caps.contains(AdapterCaps::MESH_SHADERS),
     );
     caps.features
         .insert(crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE);
-    caps.subgroup_width = adapter.subgroup_width;
+    caps.subgroup_width = adapter.gpu.subgroup_width;
     caps
 }
 
@@ -261,7 +258,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
 
     super::install_debug_layer_exception_handler();
 
-    let supports_reserved_buffers = adapter.supports_reserved_buffers;
+    let supports_reserved_buffers = adapter.gpu.caps.contains(AdapterCaps::RESERVED_BUFFERS);
     #[cfg(debug_assertions)]
     {
         let mut d3d12_options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();

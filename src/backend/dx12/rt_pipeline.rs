@@ -52,7 +52,7 @@ pub(super) fn create(
                 .adapters
                 .iter()
                 .find(|a| a.adapter_id == ld.adapter_id))
-            .is_some_and(|a| a.ray_tracing_pipelines),
+            .is_some_and(|a| a.gpu.caps.contains(super::types::AdapterCaps::RAY_TRACING_PIPELINES)),
         "DX12 adapter has no DXR ray tracing pipelines"
     );
 

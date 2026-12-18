@@ -2,7 +2,7 @@
 
 use super::barriers;
 use super::cast::saturating_u32;
-use super::types::{BufferState, Dx12State};
+use super::types::{BufferState, BufferTraits, Dx12State};
 use super::{BufferHandle, DeviceHandle};
 use crate::backend::BufferKind;
 use crate::sync::{MutexExt, RwLockExt};
@@ -405,21 +405,21 @@ pub(super) fn create(
             allocation_size,
             bindless_offset,
             bindless_srv_offset,
-            is_storage,
+            traits: if is_storage {
+                BufferTraits::STORAGE
+            } else {
+                BufferTraits::empty()
+            },
             upload_buffer,
             element_stride,
-            is_view: false,
             coherent_readback,
             coherent_readback_mapped,
             cpu_writable_upload_mapped,
             flags,
-            transient_placed: false,
             parent_for_view: None,
             view_byte_offset: None,
-            is_reserved: false,
             tile_byte_size: 0,
             reserved_tiles: Vec::new(),
-            is_withdraw_staging: false,
             texture_copy_footprint: None,
         },
     );
@@ -446,13 +446,13 @@ pub(super) fn destroy(state: &Dx12State, buffer_handle: BufferHandle) {
         let registry = device.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_buffer(buffer_handle, base)
     };
-    if buffer.is_view {
+    if buffer.traits.contains(BufferTraits::VIEW) {
         let deletion = super::types::PendingDeletion::BufferView { buffer_handle };
         queue_pending_deletion(device, requirements, deletion);
         return;
     }
 
-    if buffer.transient_placed {
+    if buffer.traits.contains(BufferTraits::TRANSIENT_PLACED) {
         device
             .descriptors
             .lock_unpoisoned()
@@ -461,7 +461,7 @@ pub(super) fn destroy(state: &Dx12State, buffer_handle: BufferHandle) {
     }
     if buffer.coherent_readback_mapped.is_some() {
         let no_write = D3D12_RANGE { Begin: 0, End: 0 };
-        if buffer.is_withdraw_staging {
+        if buffer.is_withdraw_staging() {
             unsafe { buffer.resource.Unmap(0, Some(&raw const no_write)) };
         } else if let Some(ref rb) = buffer.coherent_readback {
             unsafe { rb.Unmap(0, Some(&raw const no_write)) };
@@ -472,7 +472,7 @@ pub(super) fn destroy(state: &Dx12State, buffer_handle: BufferHandle) {
         resource: buffer.resource,
         upload_buffer: buffer.upload_buffer,
         coherent_readback: buffer.coherent_readback,
-        reserved_tiles: if buffer.is_reserved {
+        reserved_tiles: if buffer.traits.contains(BufferTraits::RESERVED) {
             Some(buffer.reserved_tiles)
         } else {
             None
@@ -630,7 +630,7 @@ pub(super) fn write(
         anyhow::bail!("Write would exceed buffer bounds");
     }
 
-    if buffer.is_storage
+    if buffer.is_storage()
         && let Some(stride) = buffer.element_stride
         && stride > 0
         && !u32::try_from(data.len())?.is_multiple_of(stride)
@@ -657,7 +657,7 @@ pub(super) fn write(
         return Ok(());
     }
 
-    if !buffer.is_storage {
+    if !buffer.is_storage() {
         let mut mapped_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let read_range = D3D12_RANGE { Begin: 0, End: 0 };
         unsafe {
@@ -809,7 +809,7 @@ pub(super) fn bindless_slot_kind_for_index(
             return Some(BindlessSlotKind::ReadOnlySrv);
         }
         if b.bindless_offset == Some(index) {
-            return Some(if b.is_storage {
+            return Some(if b.is_storage() {
                 BindlessSlotKind::StorageUav
             } else {
                 BindlessSlotKind::UniformCbv
@@ -902,21 +902,17 @@ pub(super) fn alloc_readback_buffer(
             allocation_size: size,
             bindless_offset: None,
             bindless_srv_offset: None,
-            is_storage: false,
+            traits: BufferTraits::empty() | BufferTraits::WITHDRAW_STAGING,
             upload_buffer: None,
             element_stride: None,
-            is_view: false,
             coherent_readback: None,
             coherent_readback_mapped: Some(mapped_addr),
             cpu_writable_upload_mapped: None,
             flags: BufferFlags::empty(),
-            transient_placed: false,
             parent_for_view: None,
             view_byte_offset: None,
-            is_reserved: false,
             tile_byte_size: 0,
             reserved_tiles: Vec::new(),
-            is_withdraw_staging: true,
             texture_copy_footprint: None,
         },
     );
@@ -995,21 +991,17 @@ pub(super) fn alloc_texture_readback_staging(
             allocation_size: layout.staging_bytes,
             bindless_offset: None,
             bindless_srv_offset: None,
-            is_storage: false,
+            traits: BufferTraits::empty() | BufferTraits::WITHDRAW_STAGING,
             upload_buffer: None,
             element_stride: None,
-            is_view: false,
             coherent_readback: None,
             coherent_readback_mapped: Some(mapped_addr),
             cpu_writable_upload_mapped: None,
             flags: BufferFlags::empty(),
-            transient_placed: false,
             parent_for_view: None,
             view_byte_offset: None,
-            is_reserved: false,
             tile_byte_size: 0,
             reserved_tiles: Vec::new(),
-            is_withdraw_staging: true,
             texture_copy_footprint: Some(layout),
         },
     );
@@ -1026,7 +1018,7 @@ pub(super) fn read_texture_readback_staging(
     let buffer = buffers
         .get(&buffer_handle)
         .context("Invalid buffer handle")?;
-    if !buffer.is_withdraw_staging {
+    if !buffer.is_withdraw_staging() {
         anyhow::bail!("read_texture_readback_staging requires a withdraw staging buffer");
     }
     if output.len() as u64 != layout.logical_bytes {
@@ -1061,7 +1053,7 @@ pub(super) fn read_readback_buffer(
     let Some(buffer) = buffers.get(&buffer_handle) else {
         anyhow::bail!("Invalid buffer handle");
     };
-    if !buffer.is_withdraw_staging {
+    if !buffer.is_withdraw_staging() {
         anyhow::bail!("read_readback_buffer requires a withdraw staging buffer");
     }
     let base = buffer

@@ -697,6 +697,84 @@ struct Dx12PresentGpuWork {
     existing_fence: u64,
 }
 
+impl Dx12PresentGpuWork {
+    /// Record, close and submit the scratch → backbuffer copy; returns the signalled fence value.
+    fn submit_backbuffer_copy(&self) -> Result<u64> {
+        let _tz = crate::tracy_zone!("dx12.present.copy_to_backbuffer");
+        unsafe { self.cmd_alloc.Reset() }
+            .context("Failed to reset command allocator for present copy")?;
+        let cmd_gfx: &ID3D12GraphicsCommandList = &self.cmd7;
+        unsafe { cmd_gfx.Reset(&self.cmd_alloc, None) }
+            .context("Failed to reset command list for present copy")?;
+
+        unsafe { cmd_gfx.DiscardResource(&self.backbuffer, None) };
+
+        let mut prep_barriers = vec![
+            barriers::texture_barrier_full(
+                &self.scratch_res,
+                D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+                D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+            ),
+            barriers::texture_barrier_full(
+                &self.backbuffer,
+                D3D12_BARRIER_SYNC_NONE,
+                D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_ACCESS_NO_ACCESS,
+                D3D12_BARRIER_ACCESS_COPY_DEST,
+                D3D12_BARRIER_LAYOUT_UNDEFINED,
+                D3D12_BARRIER_LAYOUT_COPY_DEST,
+            ),
+        ];
+        unsafe { barriers::barrier_textures(&self.cmd7, &prep_barriers) };
+        unsafe { barriers::drop_texture_barriers(&mut prep_barriers) };
+
+        unsafe { cmd_gfx.CopyResource(&self.backbuffer, &self.scratch_res) };
+
+        let mut post_barriers = vec![
+            barriers::texture_barrier_full(
+                &self.backbuffer,
+                D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_SYNC_NONE,
+                D3D12_BARRIER_ACCESS_COPY_DEST,
+                D3D12_BARRIER_ACCESS_NO_ACCESS,
+                D3D12_BARRIER_LAYOUT_COPY_DEST,
+                D3D12_BARRIER_LAYOUT_PRESENT,
+            ),
+            barriers::texture_barrier_full(
+                &self.scratch_res,
+                D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+                D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+            ),
+        ];
+        unsafe { barriers::barrier_textures(&self.cmd7, &post_barriers) };
+        unsafe { barriers::drop_texture_barriers(&mut post_barriers) };
+
+        unsafe { cmd_gfx.Close() }.context("Failed to close present copy command list")?;
+
+        let cmd_list: ID3D12CommandList =
+            cmd_gfx.cast().context("Failed to cast command list")?;
+        let fence = if self.submit_tv > 0 {
+            let waits = [(self.ctx_fence.clone(), self.submit_tv)];
+            execute_with_waits_and_signal_device(
+                &self.logical_device,
+                &waits,
+                &[Some(cmd_list)],
+            )?
+        } else {
+            execute_command_lists_and_signal_device(&self.logical_device, &[Some(cmd_list)])?
+        };
+        Ok(fence)
+    }
+}
+
 impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
     fn run(self: Box<Self>) -> Result<crate::backend::PresentFinishState> {
         let mut return_fence = self.existing_fence;
@@ -710,77 +788,7 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
                 self.image_index
             );
         } else {
-            let _tz = crate::tracy_zone!("dx12.present.copy_to_backbuffer");
-            unsafe { self.cmd_alloc.Reset() }
-                .context("Failed to reset command allocator for present copy")?;
-            let cmd_gfx: &ID3D12GraphicsCommandList = &self.cmd7;
-            unsafe { cmd_gfx.Reset(&self.cmd_alloc, None) }
-                .context("Failed to reset command list for present copy")?;
-
-            unsafe { cmd_gfx.DiscardResource(&self.backbuffer, None) };
-
-            let mut prep_barriers = vec![
-                barriers::texture_barrier_full(
-                    &self.scratch_res,
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                    D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
-                    D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-                ),
-                barriers::texture_barrier_full(
-                    &self.backbuffer,
-                    D3D12_BARRIER_SYNC_NONE,
-                    D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_ACCESS_NO_ACCESS,
-                    D3D12_BARRIER_ACCESS_COPY_DEST,
-                    D3D12_BARRIER_LAYOUT_UNDEFINED,
-                    D3D12_BARRIER_LAYOUT_COPY_DEST,
-                ),
-            ];
-            unsafe { barriers::barrier_textures(&self.cmd7, &prep_barriers) };
-            unsafe { barriers::drop_texture_barriers(&mut prep_barriers) };
-
-            unsafe { cmd_gfx.CopyResource(&self.backbuffer, &self.scratch_res) };
-
-            let mut post_barriers = vec![
-                barriers::texture_barrier_full(
-                    &self.backbuffer,
-                    D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_SYNC_NONE,
-                    D3D12_BARRIER_ACCESS_COPY_DEST,
-                    D3D12_BARRIER_ACCESS_NO_ACCESS,
-                    D3D12_BARRIER_LAYOUT_COPY_DEST,
-                    D3D12_BARRIER_LAYOUT_PRESENT,
-                ),
-                barriers::texture_barrier_full(
-                    &self.scratch_res,
-                    D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-                    D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-                    D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
-                ),
-            ];
-            unsafe { barriers::barrier_textures(&self.cmd7, &post_barriers) };
-            unsafe { barriers::drop_texture_barriers(&mut post_barriers) };
-
-            unsafe { cmd_gfx.Close() }.context("Failed to close present copy command list")?;
-
-            let cmd_list: ID3D12CommandList =
-                cmd_gfx.cast().context("Failed to cast command list")?;
-            return_fence = if self.submit_tv > 0 {
-                let waits = [(self.ctx_fence.clone(), self.submit_tv)];
-                execute_with_waits_and_signal_device(
-                    &self.logical_device,
-                    &waits,
-                    &[Some(cmd_list)],
-                )?
-            } else {
-                execute_command_lists_and_signal_device(&self.logical_device, &[Some(cmd_list)])?
-            };
+            return_fence = self.submit_backbuffer_copy()?;
             scratch_layout_updated = true;
         }
 

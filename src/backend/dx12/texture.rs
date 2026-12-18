@@ -394,31 +394,16 @@ pub(super) fn import_external(
     Ok(handles)
 }
 
-/// Create a texture with `extent.mip_levels` mip levels.
+/// Create the DEFAULT-heap committed 2D resource (all mips) in `COMMON` state.
 ///
-/// Slot layout: `storage_offsets[mip]` is the UAV of level `mip`; `sampled_offset` is a single
-/// SRV over all levels. Layout tracking is whole-resource (all barriers cover every subresource).
-pub(super) fn create(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
+/// Pushes [`crate::signal::Signal::Oversubscribed`] when the allocation fails.
+fn create_committed_resource(
+    logical_device: &super::types::LogicalDevice,
     extent: crate::backend::TextureExtent,
     format: TextureFormat,
-    access: TextureKind,
+    is_storage: bool,
     flags: TextureFlags,
-) -> Result<TextureHandle> {
-    extent.validate()?;
-    let (width, height) = (extent.width, extent.height);
-    let is_storage = matches!(
-        access,
-        TextureKind::Direct | TextureKind::DirectInterpolated
-    );
-
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?;
-
+) -> Result<ID3D12Resource> {
     let heap_properties = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -427,6 +412,7 @@ pub(super) fn create(
         VisibleNodeMask: 0,
     };
 
+    let (width, height) = (extent.width, extent.height);
     let mut resource_flags = if is_storage {
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
     } else {
@@ -470,7 +456,35 @@ pub(super) fn create(
         });
     }
     hr.context("Failed to create texture")?;
-    let resource = resource.context("CreateCommittedResource returned null")?;
+    resource.context("CreateCommittedResource returned null")
+}
+
+/// Create a texture with `extent.mip_levels` mip levels.
+///
+/// Slot layout: `storage_offsets[mip]` is the UAV of level `mip`; `sampled_offset` is a single
+/// SRV over all levels. Layout tracking is whole-resource (all barriers cover every subresource).
+pub(super) fn create(
+    state: &Dx12State,
+    device_handle: DeviceHandle,
+    extent: crate::backend::TextureExtent,
+    format: TextureFormat,
+    access: TextureKind,
+    flags: TextureFlags,
+) -> Result<TextureHandle> {
+    extent.validate()?;
+    let (width, height) = (extent.width, extent.height);
+    let is_storage = matches!(
+        access,
+        TextureKind::Direct | TextureKind::DirectInterpolated
+    );
+
+    let logical_device = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+
+    let resource = create_committed_resource(logical_device, extent, format, is_storage, flags)?;
 
     let handle = state.resources.textures.write_unpoisoned().alloc_handle();
 

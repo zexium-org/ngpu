@@ -2,7 +2,7 @@
 
 use super::BufferHandle;
 use super::cast::saturating_u32;
-use super::types::{BufferState, Dx12State, LogicalDevice, SharedContextFrameTable};
+use super::types::{BufferState, BufferTraits, Dx12State, LogicalDevice, SharedContextFrameTable};
 use crate::frame_table::{
     FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_ROWS, FRAME_TABLE_STAGING_BYTES, FRAME_TABLE_TABLE_U32S,
     FRAME_TABLE_USER_SLOT_BASE,
@@ -369,21 +369,17 @@ fn create_scattered_u32_buffer_registered(
             allocation_size: size,
             bindless_offset: Some(bindless_slot),
             bindless_srv_offset: None,
-            is_storage: true,
+            traits: BufferTraits::STORAGE,
             upload_buffer: None,
             element_stride: Some(4),
-            is_view: false,
             coherent_readback: None,
             coherent_readback_mapped: None,
             cpu_writable_upload_mapped: None,
             flags: crate::types::BufferFlags::empty(),
-            transient_placed: false,
             parent_for_view: None,
             view_byte_offset: None,
-            is_reserved: false,
             tile_byte_size: 0,
             reserved_tiles: Vec::new(),
-            is_withdraw_staging: false,
             texture_copy_footprint: None,
         },
     );

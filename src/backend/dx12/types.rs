@@ -550,25 +550,45 @@ mod registry_tests {
 }
 
 /// Information about a physical DXGI adapter.
+bitflags::bitflags! {
+    /// Boolean adapter capabilities probed at enumeration.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct AdapterCaps: u8 {
+        /// `D3D12_FEATURE_DATA_D3D12_OPTIONS::TiledResourcesTier` >= 1.
+        const RESERVED_BUFFERS = 1 << 0;
+        /// DXR tier 1.1 (`D3D12_RAYTRACING_TIER_1_1`) — inline ray query.
+        const RAY_QUERY = 1 << 1;
+        /// DXR tier 1.0+ — ray-tracing pipelines.
+        const RAY_TRACING_PIPELINES = 1 << 2;
+        /// `D3D12_MESH_SHADER_TIER_1` (amplification shaders ship with it).
+        const MESH_SHADERS = 1 << 3;
+    }
+}
+
+/// Probe result for tiled-buffer / RT / mesh features without creating a full Ngpu device.
+#[derive(Clone, Copy, Default)]
+pub struct AdapterGpuFeatures {
+    pub caps: AdapterCaps,
+    pub sample_support: crate::types::SampleSupport,
+    /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
+    pub subgroup_width: Option<u32>,
+}
+
+impl AdapterGpuFeatures {
+    /// DXR acceleration structures are available (ray query or RT pipelines).
+    pub fn has_dxr(&self) -> bool {
+        self.caps
+            .intersects(AdapterCaps::RAY_QUERY | AdapterCaps::RAY_TRACING_PIPELINES)
+    }
+}
+
 /// Named `DxgiAdapterInfo` to avoid conflict with `super::AdapterInfo`.
 #[derive(Clone)]
 pub struct DxgiAdapterInfo {
     pub adapter: Dxgi::IDXGIAdapter1,
     pub desc: Dxgi::DXGI_ADAPTER_DESC1,
     pub adapter_id: u32,
-    /// From `D3D12_FEATURE_DATA_D3D12_OPTIONS::TiledResourcesTier` at enumeration.
-    pub supports_reserved_buffers: bool,
-    /// DXR tier 1.1 (`D3D12_RAYTRACING_TIER_1_1`) — inline ray query.
-    pub ray_query: bool,
-    /// DXR tier 1.0+ — ray-tracing pipelines.
-    pub ray_tracing_pipelines: bool,
-    /// `D3D12_MESH_SHADER_TIER_1`.
-    pub mesh_shaders: bool,
-    pub sample_support: crate::types::SampleSupport,
-    /// Amplification shaders ship with mesh-shader tier 1.
-    pub amplification_shaders: bool,
-    /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
-    pub subgroup_width: Option<u32>,
+    pub gpu: AdapterGpuFeatures,
 }
 
 /// A slot in the compute command allocator pool.
@@ -1327,14 +1347,10 @@ pub struct BufferState {
     pub bindless_offset: Option<u32>,
     /// Secondary SRV descriptor offset for storage buffers (for read-only graphics access)
     pub bindless_srv_offset: Option<u32>,
-    /// Whether this is a storage buffer (uses UAV instead of CBV/SRV)
-    pub is_storage: bool,
     /// Upload buffer for DEFAULT heap resources (lazy-created on first CPU write)
     pub upload_buffer: Option<Direct3D12::ID3D12Resource>,
     /// `StructuredBuffer` element stride (for UAV clear rect calculations)
     pub element_stride: Option<u32>,
-    /// If true, this is a view into another buffer — don't free the resource on destroy.
-    pub is_view: bool,
     /// Direct3D 12: paired READBACK resource for [`crate::types::BufferFlags::CPU_READABLE`]
     /// storage buffers.
     pub coherent_readback: Option<Direct3D12::ID3D12Resource>,
@@ -1345,19 +1361,44 @@ pub struct BufferState {
     pub cpu_writable_upload_mapped: Option<usize>,
     /// Creation-time flags.
     pub flags: crate::types::BufferFlags,
-    /// Created with [`crate::backend::GpuBackendMut::place_buffer_in_transient_heap`] (placed resource).
-    pub transient_placed: bool,
+    /// Storage / view / placed / reserved / staging markers.
+    pub traits: BufferTraits,
     /// Parent buffer handle when [`Self::is_view`]; [`None`] for root buffers.
     pub parent_for_view: Option<BufferHandle>,
     /// Byte offset into the parent for views; [`None`] for root buffers.
     pub view_byte_offset: Option<u64>,
-    /// Built with [`ID3D12Device::CreateReservedResource`] + tile mappings.
-    pub is_reserved: bool,
     pub tile_byte_size: u32,
     pub reserved_tiles: Vec<Option<(Direct3D12::ID3D12Heap, u64)>>,
-    /// Grant-read staging buffer (READBACK heap, persistently mapped; no bindless slot).
-    pub is_withdraw_staging: bool,
     pub texture_copy_footprint: Option<crate::backend::TextureCopyFootprint>,
+}
+
+bitflags::bitflags! {
+    /// Boolean properties of a [`BufferState`].
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct BufferTraits: u8 {
+        /// Storage buffer (uses UAV instead of CBV/SRV).
+        const STORAGE = 1 << 0;
+        /// View into another buffer — the resource is not freed on destroy.
+        const VIEW = 1 << 1;
+        /// Created with [`crate::backend::GpuBackendMut::place_buffer_in_transient_heap`] (placed resource).
+        const TRANSIENT_PLACED = 1 << 2;
+        /// Built with [`ID3D12Device::CreateReservedResource`] + tile mappings.
+        const RESERVED = 1 << 3;
+        /// Grant-read staging buffer (READBACK heap, persistently mapped; no bindless slot).
+        const WITHDRAW_STAGING = 1 << 4;
+    }
+}
+
+impl BufferState {
+    /// Storage buffer (UAV) rather than CBV/SRV.
+    pub const fn is_storage(&self) -> bool {
+        self.traits.contains(BufferTraits::STORAGE)
+    }
+
+    /// Grant-read staging buffer.
+    pub const fn is_withdraw_staging(&self) -> bool {
+        self.traits.contains(BufferTraits::WITHDRAW_STAGING)
+    }
 }
 
 /// Shader module state with cached compiled bytecode.

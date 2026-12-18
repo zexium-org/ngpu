@@ -41,50 +41,47 @@ pub fn process_shared() -> Result<Arc<Dx12ProcessShared>> {
         .map_err(|e| anyhow::anyhow!("Failed to initialize DX12 process resources: {e}"))
 }
 
-fn init_process_shared() -> Result<Dx12ProcessShared> {
+/// One-time debug-layer, DRED and GBV setup (debug mode only).
+fn init_debug_layer() {
     DEBUG_LAYER_INIT.call_once(|| {
-        if is_debug_mode() {
-            if env_enable_dred() {
-                super::diagnostic::prepare_dred_env();
-            }
+        if !is_debug_mode() {
+            return;
+        }
+        if env_enable_dred() {
+            super::diagnostic::prepare_dred_env();
+        }
 
-            let mut debug_interface: Option<ID3D12Debug> = None;
-            if unsafe { D3D12GetDebugInterface(&raw mut debug_interface) }.is_ok()
-                && let Some(d) = debug_interface
-            {
-                unsafe { d.EnableDebugLayer() };
-                tracing::info!("D3D12 debug layer enabled");
+        let mut debug_interface: Option<ID3D12Debug> = None;
+        if unsafe { D3D12GetDebugInterface(&raw mut debug_interface) }.is_err() {
+            return;
+        }
+        let Some(d) = debug_interface else {
+            return;
+        };
+        unsafe { d.EnableDebugLayer() };
+        tracing::info!("D3D12 debug layer enabled");
 
-                if env_enable_dred() {
-                    super::diagnostic::enable_dred_settings();
-                }
+        if env_enable_dred() {
+            super::diagnostic::enable_dred_settings();
+        }
 
-                let enable_gbv = std::env::var("NGPU_DX12_GBV")
-                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-                if enable_gbv {
-                    if let Ok(debug1) = d.cast::<ID3D12Debug1>() {
-                        unsafe { debug1.SetEnableGPUBasedValidation(true) };
-                        tracing::info!("D3D12 GPU-Based Validation (GBV) enabled");
-                    } else {
-                        tracing::warn!(
-                            "ID3D12Debug1 not available — GPU-Based Validation unavailable"
-                        );
-                    }
-                }
-            }
+        let enable_gbv = std::env::var("NGPU_DX12_GBV")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        if !enable_gbv {
+            return;
+        }
+        if let Ok(debug1) = d.cast::<ID3D12Debug1>() {
+            unsafe { debug1.SetEnableGPUBasedValidation(true) };
+            tracing::info!("D3D12 GPU-Based Validation (GBV) enabled");
+        } else {
+            tracing::warn!("ID3D12Debug1 not available — GPU-Based Validation unavailable");
         }
     });
+}
 
-    let factory_flags = if is_debug_mode() {
-        DXGI_CREATE_FACTORY_DEBUG
-    } else {
-        DXGI_CREATE_FACTORY_FLAGS(0)
-    };
-
-    let factory: IDXGIFactory4 =
-        unsafe { CreateDXGIFactory2(factory_flags) }.context("Failed to create DXGI factory")?;
-
-    let allow_tearing = factory
+/// `DXGI_FEATURE_PRESENT_ALLOW_TEARING` support of `factory`.
+fn query_allow_tearing(factory: &IDXGIFactory4) -> bool {
+    factory
         .cast::<IDXGIFactory5>()
         .ok()
         .and_then(|f5| {
@@ -98,82 +95,83 @@ fn init_process_shared() -> Result<Dx12ProcessShared> {
             };
             hr.ok().map(|()| allow != 0)
         })
-        .unwrap_or(false);
+        .unwrap_or(false)
+}
+
+/// UTF-8 adapter name without the trailing NUL padding.
+fn adapter_name(desc: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> String {
+    String::from_utf16_lossy(&desc.Description)
+        .trim_end_matches('\0')
+        .to_string()
+}
+
+/// Enumerate non-software adapters in DXGI order; the DXGI index is the adapter id.
+fn enumerate_hardware_adapters(factory: &IDXGIFactory4) -> Vec<DxgiAdapterInfo> {
+    let mut adapters = Vec::new();
+    for adapter_index in 0u32.. {
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(adapter_index) }) else {
+            break;
+        };
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        if DXGI_ADAPTER_FLAG(desc.Flags.cast_signed()).contains(DXGI_ADAPTER_FLAG_SOFTWARE) {
+            continue;
+        }
+        tracing::info!("  [{}] {}", adapter_index, adapter_name(&desc));
+        let gpu = device::query_adapter_gpu_features(&adapter);
+        adapters.push(DxgiAdapterInfo {
+            adapter,
+            desc,
+            adapter_id: adapter_index,
+            gpu,
+        });
+    }
+    adapters
+}
+
+/// The WARP software adapter, or [`None`] (with a warning) when unavailable.
+fn probe_warp_adapter(factory: &IDXGIFactory4) -> Option<DxgiAdapterInfo> {
+    let warp: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }
+        .inspect_err(|e| tracing::warn!("EnumWarpAdapter failed: {:?}", e))
+        .ok()?;
+    let adapter = warp
+        .cast::<IDXGIAdapter1>()
+        .inspect_err(|e| tracing::warn!("WARP IDXGIAdapter cast failed: {:?}", e))
+        .ok()?;
+    let desc = unsafe { adapter.GetDesc1() }
+        .inspect_err(|e| tracing::warn!("WARP GetDesc1 failed: {:?}", e))
+        .ok()?;
+    tracing::info!("  [{}] {} (WARP)", WARP_ADAPTER_ID, adapter_name(&desc));
+    let gpu = device::query_adapter_gpu_features(&adapter);
+    Some(DxgiAdapterInfo {
+        adapter,
+        desc,
+        adapter_id: WARP_ADAPTER_ID,
+        gpu,
+    })
+}
+
+fn init_process_shared() -> Result<Dx12ProcessShared> {
+    init_debug_layer();
+
+    let factory_flags = if is_debug_mode() {
+        DXGI_CREATE_FACTORY_DEBUG
+    } else {
+        DXGI_CREATE_FACTORY_FLAGS(0)
+    };
+    let factory: IDXGIFactory4 =
+        unsafe { CreateDXGIFactory2(factory_flags) }.context("Failed to create DXGI factory")?;
+
+    let allow_tearing = query_allow_tearing(&factory);
     tracing::info!("DXGI tearing support: {allow_tearing}");
 
-    let mut adapters = Vec::new();
-    let mut adapter_index = 0u32;
-
-    loop {
-        let adapter_result: Result<IDXGIAdapter1, _> =
-            unsafe { factory.EnumAdapters1(adapter_index) };
-        match adapter_result {
-            Ok(adapter) => {
-                let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
-                    continue;
-                };
-
-                let flags = DXGI_ADAPTER_FLAG(desc.Flags.cast_signed());
-                if !flags.contains(DXGI_ADAPTER_FLAG_SOFTWARE) {
-                    let name = String::from_utf16_lossy(&desc.Description)
-                        .trim_end_matches('\0')
-                        .to_string();
-                    tracing::info!("  [{}] {}", adapter_index, name);
-
-                    let gpu = device::query_adapter_gpu_features(&adapter);
-                    adapters.push(DxgiAdapterInfo {
-                        adapter,
-                        desc,
-                        adapter_id: adapter_index,
-                        supports_reserved_buffers: gpu.supports_reserved_buffers,
-                        ray_query: gpu.ray_query,
-                        ray_tracing_pipelines: gpu.ray_tracing_pipelines,
-                        mesh_shaders: gpu.mesh_shaders,
-                        amplification_shaders: gpu.amplification_shaders,
-                        subgroup_width: gpu.subgroup_width,
-                        sample_support: gpu.sample_support,
-                    });
-                }
-                adapter_index += 1;
-            }
-            Err(_) => break,
-        }
-    }
-
+    let mut adapters = enumerate_hardware_adapters(&factory);
     tracing::info!("Found {} hardware DXGI adapters", adapters.len());
 
     if env_allow_warp() {
-        let warp_result: windows::core::Result<IDXGIAdapter> = unsafe { factory.EnumWarpAdapter() };
-        match warp_result {
-            Ok(warp) => match warp.cast::<IDXGIAdapter1>() {
-                Ok(adapter) => match unsafe { adapter.GetDesc1() } {
-                    Ok(desc) => {
-                        let name = String::from_utf16_lossy(&desc.Description)
-                            .trim_end_matches('\0')
-                            .to_string();
-                        tracing::info!("  [{}] {} (WARP)", WARP_ADAPTER_ID, name);
-                        let gpu = device::query_adapter_gpu_features(&adapter);
-                        adapters.push(DxgiAdapterInfo {
-                            adapter,
-                            desc,
-                            adapter_id: WARP_ADAPTER_ID,
-                            supports_reserved_buffers: gpu.supports_reserved_buffers,
-                            ray_query: gpu.ray_query,
-                            ray_tracing_pipelines: gpu.ray_tracing_pipelines,
-                            mesh_shaders: gpu.mesh_shaders,
-                            amplification_shaders: gpu.amplification_shaders,
-                            subgroup_width: gpu.subgroup_width,
-                            sample_support: gpu.sample_support,
-                        });
-                    }
-                    Err(e) => tracing::warn!("WARP GetDesc1 failed: {:?}", e),
-                },
-                Err(e) => tracing::warn!("WARP IDXGIAdapter cast failed: {:?}", e),
-            },
-            Err(e) => tracing::warn!("EnumWarpAdapter failed: {:?}", e),
-        }
+        adapters.extend(probe_warp_adapter(&factory));
     }
-
     tracing::info!(
         "Total {} DX12 adapters (including WARP if enabled)",
         adapters.len()

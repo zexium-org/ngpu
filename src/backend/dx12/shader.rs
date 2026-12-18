@@ -156,7 +156,7 @@ pub(super) fn ensure_stage_compiled(
             .adapters
             .iter()
             .find(|a| a.adapter_id == ld.adapter_id)
-            .is_some_and(|a| a.ray_query || a.ray_tracing_pipelines)
+            .is_some_and(|a| a.gpu.has_dxr())
     {
         defines.push(("NGPU_RAY_QUERY", "1"));
     }
