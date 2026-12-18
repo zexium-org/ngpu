@@ -759,15 +759,10 @@ impl Dx12PresentGpuWork {
 
         unsafe { cmd_gfx.Close() }.context("Failed to close present copy command list")?;
 
-        let cmd_list: ID3D12CommandList =
-            cmd_gfx.cast().context("Failed to cast command list")?;
+        let cmd_list: ID3D12CommandList = cmd_gfx.cast().context("Failed to cast command list")?;
         let fence = if self.submit_tv > 0 {
             let waits = [(self.ctx_fence.clone(), self.submit_tv)];
-            execute_with_waits_and_signal_device(
-                &self.logical_device,
-                &waits,
-                &[Some(cmd_list)],
-            )?
+            execute_with_waits_and_signal_device(&self.logical_device, &waits, &[Some(cmd_list)])?
         } else {
             execute_command_lists_and_signal_device(&self.logical_device, &[Some(cmd_list)])?
         };

@@ -211,7 +211,9 @@ pub(super) fn adapter_capabilities(
     let Some(adapter) = adapters.iter().find(|a| a.adapter_id == adapter_id) else {
         return caps;
     };
-    if adapter.gpu.caps.contains(AdapterCaps::RESERVED_BUFFERS) && !super::env_disable_reserved_buffers() {
+    if adapter.gpu.caps.contains(AdapterCaps::RESERVED_BUFFERS)
+        && !super::env_disable_reserved_buffers()
+    {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
         caps.buffer_page_size = 64 * 1024;
         caps.features
@@ -224,7 +226,10 @@ pub(super) fn adapter_capabilities(
     );
     caps.features.set(
         crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
-        adapter.gpu.caps.contains(AdapterCaps::RAY_TRACING_PIPELINES),
+        adapter
+            .gpu
+            .caps
+            .contains(AdapterCaps::RAY_TRACING_PIPELINES),
     );
     caps.features.set(
         crate::runtime::RuntimeFeatures::MESH_SHADERS,

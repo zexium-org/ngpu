@@ -940,6 +940,125 @@ pub(super) fn write_region(
     Ok(())
 }
 
+/// Group copy indices by destination texture, preserving first-seen texture order.
+fn group_copies_by_texture(
+    copies: &[StagedTextureUpload],
+) -> (
+    Vec<TextureHandle>,
+    std::collections::HashMap<TextureHandle, Vec<usize>>,
+) {
+    let mut texture_order: Vec<TextureHandle> = Vec::new();
+    let mut groups: std::collections::HashMap<TextureHandle, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, copy) in copies.iter().enumerate() {
+        groups
+            .entry(copy.texture_handle)
+            .or_insert_with(|| {
+                texture_order.push(copy.texture_handle);
+                Vec::new()
+            })
+            .push(i);
+    }
+    (texture_order, groups)
+}
+
+/// Record the copies at `indices` into `tex_handle` (copy-dest barrier, copies, shader-resource
+/// barrier) and publish the resulting layout.
+fn record_texture_group(
+    state: &Dx12State,
+    command_list: &ID3D12GraphicsCommandList,
+    command_list7: &ID3D12GraphicsCommandList7,
+    copies: &[StagedTextureUpload],
+    tex_handle: TextureHandle,
+    indices: &[usize],
+) -> Result<()> {
+    let after_layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
+    let layout_before = indices
+        .first()
+        .and_then(|&first| copies.get(first))
+        .context("flush_pending_copies: empty texture group")?
+        .layout_before;
+    let layout_before_barrier = super::texture_layout_for_command_list(layout_before, true);
+    let resource = {
+        let textures_read = state.resources.textures.read_unpoisoned();
+        textures_read
+            .entries
+            .get(&tex_handle)
+            .context("flush_pending_copies: texture disappeared")?
+            .resource
+            .clone()
+    };
+
+    let mut b_to_copy = [barriers::texture_barrier_full(
+        &resource,
+        D3D12_BARRIER_SYNC_ALL,
+        D3D12_BARRIER_SYNC_COPY,
+        access_for_layout(layout_before),
+        D3D12_BARRIER_ACCESS_COPY_DEST,
+        layout_before_barrier,
+        D3D12_BARRIER_LAYOUT_COPY_DEST,
+    )];
+    unsafe { barriers::barrier_textures(command_list7, &b_to_copy) };
+    unsafe { barriers::drop_texture_barriers(&mut b_to_copy) };
+
+    for &idx in indices {
+        let copy = copies
+            .get(idx)
+            .context("flush_pending_copies: copy index out of range")?;
+
+        let src_location = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: unsafe { std::mem::transmute_copy(copy.source.resource()) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: copy.footprint.Offset,
+                    Footprint: copy.footprint.Footprint,
+                },
+            },
+        };
+
+        let dst_location = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: unsafe { std::mem::transmute_copy(&resource) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
+        };
+
+        unsafe {
+            command_list.CopyTextureRegion(
+                &raw const dst_location,
+                copy.dst_x,
+                copy.dst_y,
+                0,
+                &raw const src_location,
+                None,
+            );
+        }
+    }
+
+    let mut b_to_shader = [barriers::texture_barrier_full(
+        &resource,
+        D3D12_BARRIER_SYNC_COPY,
+        D3D12_BARRIER_SYNC_ALL,
+        D3D12_BARRIER_ACCESS_COPY_DEST,
+        D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+        D3D12_BARRIER_LAYOUT_COPY_DEST,
+        after_layout,
+    )];
+    unsafe { barriers::barrier_textures(command_list7, &b_to_shader) };
+    unsafe { barriers::drop_texture_barriers(&mut b_to_shader) };
+
+    {
+        let mut textures_write = state.resources.textures.write_unpoisoned();
+        if let Some(tex) = textures_write.entries.get_mut(&tex_handle) {
+            tex.last_layout = after_layout;
+        }
+    }
+
+    Ok(())
+}
+
 /// Execute staged texture uploads on a dedicated command list and wait (sync path).
 pub(super) fn execute_staged_uploads_sync(
     state: &Dx12State,
@@ -981,107 +1100,19 @@ pub(super) fn execute_staged_uploads_sync(
     let command_list7: ID3D12GraphicsCommandList7 =
         command_list.cast().context("ID3D12GraphicsCommandList7")?;
 
-    let mut texture_order: Vec<TextureHandle> = Vec::new();
-    let mut groups: std::collections::HashMap<TextureHandle, Vec<usize>> =
-        std::collections::HashMap::new();
-    for (i, copy) in copies.iter().enumerate() {
-        groups
-            .entry(copy.texture_handle)
-            .or_insert_with(|| {
-                texture_order.push(copy.texture_handle);
-                Vec::new()
-            })
-            .push(i);
-    }
-
-    let after_layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
-
-    for tex_handle in &texture_order {
+    let (texture_order, groups) = group_copies_by_texture(&copies);
+    for tex_handle in texture_order {
         let indices = groups
-            .get(tex_handle)
+            .get(&tex_handle)
             .context("flush_pending_copies: texture group missing")?;
-        let layout_before = indices
-            .first()
-            .and_then(|&first| copies.get(first))
-            .context("flush_pending_copies: empty texture group")?
-            .layout_before;
-        let layout_before_barrier = super::texture_layout_for_command_list(layout_before, true);
-        let resource = {
-            let textures_read = state.resources.textures.read_unpoisoned();
-            textures_read
-                .entries
-                .get(tex_handle)
-                .context("flush_pending_copies: texture disappeared")?
-                .resource
-                .clone()
-        };
-
-        let mut b_to_copy = [barriers::texture_barrier_full(
-            &resource,
-            D3D12_BARRIER_SYNC_ALL,
-            D3D12_BARRIER_SYNC_COPY,
-            access_for_layout(layout_before),
-            D3D12_BARRIER_ACCESS_COPY_DEST,
-            layout_before_barrier,
-            D3D12_BARRIER_LAYOUT_COPY_DEST,
-        )];
-        unsafe { barriers::barrier_textures(&command_list7, &b_to_copy) };
-        unsafe { barriers::drop_texture_barriers(&mut b_to_copy) };
-
-        for &idx in indices {
-            let copy = copies
-                .get(idx)
-                .context("flush_pending_copies: copy index out of range")?;
-
-            let src_location = D3D12_TEXTURE_COPY_LOCATION {
-                pResource: unsafe { std::mem::transmute_copy(copy.source.resource()) },
-                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                        Offset: copy.footprint.Offset,
-                        Footprint: copy.footprint.Footprint,
-                    },
-                },
-            };
-
-            let dst_location = D3D12_TEXTURE_COPY_LOCATION {
-                pResource: unsafe { std::mem::transmute_copy(&resource) },
-                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    SubresourceIndex: 0,
-                },
-            };
-
-            unsafe {
-                command_list.CopyTextureRegion(
-                    &raw const dst_location,
-                    copy.dst_x,
-                    copy.dst_y,
-                    0,
-                    &raw const src_location,
-                    None,
-                );
-            }
-        }
-
-        let mut b_to_shader = [barriers::texture_barrier_full(
-            &resource,
-            D3D12_BARRIER_SYNC_COPY,
-            D3D12_BARRIER_SYNC_ALL,
-            D3D12_BARRIER_ACCESS_COPY_DEST,
-            D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-            D3D12_BARRIER_LAYOUT_COPY_DEST,
-            after_layout,
-        )];
-        unsafe { barriers::barrier_textures(&command_list7, &b_to_shader) };
-        unsafe { barriers::drop_texture_barriers(&mut b_to_shader) };
-
-        {
-            let mut textures_write = state.resources.textures.write_unpoisoned();
-            if let Some(tex) = textures_write.entries.get_mut(tex_handle) {
-                tex.last_layout = after_layout;
-            }
-        }
+        record_texture_group(
+            state,
+            &command_list,
+            &command_list7,
+            &copies,
+            tex_handle,
+            indices,
+        )?;
     }
 
     unsafe { command_list.Close() }

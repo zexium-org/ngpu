@@ -559,7 +559,11 @@ fn store_compute_pso_blob(
             .context("GetCachedBlob (compute PSO)")?
     };
     let new_blob = unsafe { pso_cache::id3dblob_to_vec(&blob) };
-    pso_cache::record_compute_blob(&mut logical_device.pso_cache.write_unpoisoned(), key, &new_blob);
+    pso_cache::record_compute_blob(
+        &mut logical_device.pso_cache.write_unpoisoned(),
+        key,
+        &new_blob,
+    );
     Ok(())
 }
 
@@ -2318,7 +2322,11 @@ fn drain_completed_context_work(
     let _tz = crate::tracy_zone!("ngpu.submit.dx12.deletion_drain");
     let ctx_completed = unsafe { ctx_fence.GetCompletedValue() };
     let mut sc_guard = scope.sc.lock_unpoisoned();
-    super::context::drain_context_deletion_queue_up_to(logical_device, &mut sc_guard, ctx_completed);
+    super::context::drain_context_deletion_queue_up_to(
+        logical_device,
+        &mut sc_guard,
+        ctx_completed,
+    );
     super::context::drain_pending_gpu_profiles_up_to(logical_device, &mut sc_guard, ctx_completed);
 }
 
@@ -2442,7 +2450,7 @@ fn execute_signal_and_finish_device(
 }
 
 /// Commands that must be recorded on the device DIRECT queue (DXR).
-fn is_device_queue_command(command: &GpuCommand) -> bool {
+const fn is_device_queue_command(command: &GpuCommand) -> bool {
     matches!(
         command,
         GpuCommand::SetRayTracingPipeline(_)
@@ -2468,7 +2476,7 @@ fn acquire_submit_slot(
 }
 
 /// Commands that carry CPU data to be staged before recording.
-fn is_upload_command(command: &GpuCommand) -> bool {
+const fn is_upload_command(command: &GpuCommand) -> bool {
     matches!(
         command,
         GpuCommand::WriteBuffer { .. }
@@ -2513,7 +2521,9 @@ impl UploadPrepass {
                         .entries
                         .get(buf_handle)
                         .context("WriteBuffer pre-pass: invalid handle")?;
-                    (buf.is_storage(), buf.device_handle)
+                    let owned = (buf.is_storage(), buf.device_handle);
+                    drop(buffers_read);
+                    owned
                 };
                 if is_storage {
                     let ld = scope
@@ -2711,8 +2721,11 @@ pub(super) fn submit_with_scope(
         UploadPrepass::default()
     };
 
-    let mut dx_gpu_profile =
-        begin_gpu_profile(scope, &command_list, dx12_collect_dispatch_labels(&commands));
+    let mut dx_gpu_profile = begin_gpu_profile(
+        scope,
+        &command_list,
+        dx12_collect_dispatch_labels(&commands),
+    );
 
     let mut row_guard = super::frame_table::RowReservation::new(scope.frame_table());
     let (belt_idx_final, pending_deletions, frame_table_row, _rt_geom_keep) = {
@@ -2786,7 +2799,7 @@ pub(super) fn submit(
 }
 
 /// Global barrier ordering compute/copy writes before render-pass reads and writes.
-fn compute_to_render_barrier() -> D3D12_GLOBAL_BARRIER {
+const fn compute_to_render_barrier() -> D3D12_GLOBAL_BARRIER {
     D3D12_GLOBAL_BARRIER {
         SyncBefore: D3D12_BARRIER_SYNC(
             D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_COPY.0,
@@ -2798,8 +2811,7 @@ fn compute_to_render_barrier() -> D3D12_GLOBAL_BARRIER {
                 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0,
         ),
         AccessBefore: D3D12_BARRIER_ACCESS(
-            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0
-                | D3D12_BARRIER_ACCESS_COPY_DEST.0,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0,
         ),
         AccessAfter: D3D12_BARRIER_ACCESS(
             D3D12_BARRIER_ACCESS_RENDER_TARGET.0
@@ -2967,7 +2979,14 @@ pub(super) fn submit_graph_with_scope(
             &mut dx_gpu_profile,
         );
 
-        record_graph_commands(scope, device_handle, ctx, &mut cmd_ctx, &mut row_guard, commands)?;
+        record_graph_commands(
+            scope,
+            device_handle,
+            ctx,
+            &mut cmd_ctx,
+            &mut row_guard,
+            commands,
+        )?;
 
         debug_assert_eq!(
             cmd_ctx.texture_upload_idx,

@@ -549,7 +549,6 @@ mod registry_tests {
     }
 }
 
-/// Information about a physical DXGI adapter.
 bitflags::bitflags! {
     /// Boolean adapter capabilities probed at enumeration.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -582,6 +581,8 @@ impl AdapterGpuFeatures {
     }
 }
 
+/// Information about a physical DXGI adapter.
+///
 /// Named `DxgiAdapterInfo` to avoid conflict with `super::AdapterInfo`.
 #[derive(Clone)]
 pub struct DxgiAdapterInfo {

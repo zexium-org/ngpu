@@ -557,6 +557,59 @@ const fn mesh_pso_tail(
     }
 }
 
+/// Fixed-function rasterizer state shared by all mesh pipelines.
+fn mesh_rasterizer_desc() -> D3D12_RASTERIZER_DESC {
+    D3D12_RASTERIZER_DESC {
+        FillMode: D3D12_FILL_MODE_SOLID,
+        CullMode: D3D12_CULL_MODE_NONE,
+        FrontCounterClockwise: true.into(),
+        DepthBias: 0,
+        DepthBiasClamp: 0.0,
+        SlopeScaledDepthBias: 0.0,
+        DepthClipEnable: true.into(),
+        MultisampleEnable: false.into(),
+        AntialiasedLineEnable: false.into(),
+        ForcedSampleCount: 0,
+        ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
+    }
+}
+
+/// Create the mesh PSO from a pipeline-state stream, with an amplification stage when given.
+fn create_mesh_pso(
+    logical_device: &super::types::LogicalDevice,
+    root: PsoSubobject<*mut core::ffi::c_void>,
+    tail: MeshPsoTail,
+    amplification_bytecode: Option<&[u8]>,
+) -> Result<ID3D12PipelineState> {
+    if let Some(as_bytes) = amplification_bytecode {
+        let mut stream = MeshPsoStreamWithAmp {
+            root_signature: root,
+            as_shader: PsoSubobject {
+                ty: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS,
+                value: shader_bytecode(as_bytes),
+            },
+            tail,
+        };
+        let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
+            SizeInBytes: std::mem::size_of_val(&stream),
+            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream).cast(),
+        };
+        unsafe { logical_device.device.CreatePipelineState(&raw const desc) }
+            .context("CreatePipelineState (mesh+amplification PSO)")
+    } else {
+        let mut stream = MeshPsoStream {
+            root_signature: root,
+            tail,
+        };
+        let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
+            SizeInBytes: std::mem::size_of_val(&stream),
+            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream).cast(),
+        };
+        unsafe { logical_device.device.CreatePipelineState(&raw const desc) }
+            .context("CreatePipelineState (mesh PSO)")
+    }
+}
+
 /// Create a mesh (+ optional amplification) graphics pipeline via a PSO stream.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create_mesh(
@@ -598,19 +651,7 @@ pub(super) fn create_mesh(
     let (depth_stencil_desc, dsv_format) = utils::depth_stencil_state(depth_stencil);
 
     let blend = utils::blend_desc_for_targets(raster.targets);
-    let rasterizer = D3D12_RASTERIZER_DESC {
-        FillMode: D3D12_FILL_MODE_SOLID,
-        CullMode: D3D12_CULL_MODE_NONE,
-        FrontCounterClockwise: true.into(),
-        DepthBias: 0,
-        DepthBiasClamp: 0.0,
-        SlopeScaledDepthBias: 0.0,
-        DepthClipEnable: true.into(),
-        MultisampleEnable: false.into(),
-        AntialiasedLineEnable: false.into(),
-        ForcedSampleCount: 0,
-        ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
-    };
+    let rasterizer = mesh_rasterizer_desc();
     let (rtv_formats, rtv_count) = utils::rtv_formats_for_targets(raster.targets);
     let rtv = D3D12_RT_FORMAT_ARRAY {
         NumRenderTargets: rtv_count,
@@ -631,33 +672,7 @@ pub(super) fn create_mesh(
         dsv_format,
     );
 
-    let pipeline_state: ID3D12PipelineState = if let Some(as_bytes) = as_bytecode.as_deref() {
-        let mut stream = MeshPsoStreamWithAmp {
-            root_signature: root,
-            as_shader: PsoSubobject {
-                ty: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS,
-                value: shader_bytecode(as_bytes),
-            },
-            tail,
-        };
-        let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
-            SizeInBytes: std::mem::size_of_val(&stream),
-            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream).cast(),
-        };
-        unsafe { logical_device.device.CreatePipelineState(&raw const desc) }
-            .context("CreatePipelineState (mesh+amplification PSO)")?
-    } else {
-        let mut stream = MeshPsoStream {
-            root_signature: root,
-            tail,
-        };
-        let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
-            SizeInBytes: std::mem::size_of_val(&stream),
-            pPipelineStateSubobjectStream: std::ptr::addr_of_mut!(stream).cast(),
-        };
-        unsafe { logical_device.device.CreatePipelineState(&raw const desc) }
-            .context("CreatePipelineState (mesh PSO)")?
-    };
+    let pipeline_state = create_mesh_pso(logical_device, root, tail, as_bytecode.as_deref())?;
 
     let handle = state.resources.pipelines.write_unpoisoned().alloc_handle();
     let shaders_read = state.resources.shaders.read_unpoisoned();
