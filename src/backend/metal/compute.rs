@@ -550,9 +550,6 @@ pub(super) fn begin_compute_encoder<'a>(
         residency.declare_for_compute(encoder);
     }
 
-    // SAFETY: `BufferRef` and `ResourceRef` are both `#[repr(transparent)]` wrappers over the same
-    // Objective-C object. The frame-table guard is a temporary of this statement, so the
-    // reference stays valid for the whole `use_resources` call and is not stored afterwards.
     encoder.use_resources(
         &[unsafe {
             std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(
