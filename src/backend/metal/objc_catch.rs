@@ -18,16 +18,16 @@ pub(super) fn catch_objc<T>(label: &str, f: impl FnOnce() -> T) -> Result<T> {
         }
         Err(exc) => {
             let owned = unsafe { objc::rc::StrongPtr::new(exc.cast::<Object>()) };
-            let msg = format_ns_exception(owned);
+            let msg = format_ns_exception(&owned);
             eprintln!("[ngpu-mesh] NSException in {label}: {msg}");
             anyhow::bail!("Metal NSException in {label}: {msg}");
         }
     }
 }
 
-fn format_ns_exception(exc: objc::rc::StrongPtr) -> String {
+fn format_ns_exception(exc: &objc::rc::StrongPtr) -> String {
     unsafe {
-        let obj: *mut Object = *exc;
+        let obj: *mut Object = **exc;
         if obj.is_null() {
             return "<null NSException>".into();
         }

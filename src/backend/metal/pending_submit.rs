@@ -203,15 +203,13 @@ pub(super) fn enqueue_metal_commit(
     timeline_event: mtl::SharedEvent,
     waiter: TimelineWaiter,
     host_sidecar: MetalHostSidecar,
-    sc_arc: Option<SharedMetalSubmissionContext>,
+    sc_arc: Option<&SharedMetalSubmissionContext>,
     log_kind: &'static str,
     api_log_commit: bool,
     compute_commit_instant: Option<Instant>,
 ) -> Result<()> {
     ld.submission_worker.check_error()?;
-    let gpu_timing = sc_arc
-        .as_ref()
-        .map(|sc| track_in_flight_cb(sc, signal_value, &command_buffer));
+    let gpu_timing = sc_arc.map(|sc| track_in_flight_cb(sc, signal_value, &command_buffer));
     let inline = host_sidecar.host_observed.is_empty()
         && host_sidecar.deferred_writes.is_empty()
         && ld.submission_worker.is_idle();
@@ -235,7 +233,7 @@ pub(super) fn enqueue_metal_commit(
     match submitted {
         Ok(()) => Ok(()),
         Err(e) => {
-            if let Some(ref sc_arc) = sc_arc {
+            if let Some(sc_arc) = sc_arc {
                 untrack_in_flight_cb(sc_arc, signal_value);
             }
             Err(e)
@@ -316,7 +314,7 @@ pub(super) fn enqueue_metal_present(
     signal_value: TimelineValue,
     timeline_event: mtl::SharedEvent,
     waiter: TimelineWaiter,
-    sc_arc: SharedMetalSubmissionContext,
+    sc_arc: &SharedMetalSubmissionContext,
     surface: SurfaceHandle,
     drawable_ptr: usize,
     return_image: Option<u32>,
@@ -326,7 +324,7 @@ pub(super) fn enqueue_metal_present(
     ld.timeline_scheduled_max
         .fetch_max(signal_value, Ordering::Relaxed);
     ld.submission_worker.check_error()?;
-    let gpu_timing = track_in_flight_cb(&sc_arc, signal_value, &command_buffer);
+    let gpu_timing = track_in_flight_cb(sc_arc, signal_value, &command_buffer);
     match ld.submission_worker.enqueue(
         signal_value,
         Box::new(MetalPresentPendingSubmit {
@@ -345,7 +343,7 @@ pub(super) fn enqueue_metal_present(
     ) {
         Ok(()) => Ok(()),
         Err(e) => {
-            untrack_in_flight_cb(&sc_arc, signal_value);
+            untrack_in_flight_cb(sc_arc, signal_value);
             Err(e)
         }
     }

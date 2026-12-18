@@ -74,11 +74,11 @@ fn allocate_mtl_storage_buffer(
             .devices
             .get(&device_handle)
             .context("Invalid device handle")?;
-        if let Some(buf) = logical_device
+        let allocated = logical_device
             .heap_allocator
             .lock_unpoisoned()
-            .allocate(allocation_size, options)
-        {
+            .allocate(allocation_size, options);
+        if let Some(buf) = allocated {
             debug_assert_not_managed(&buf);
             return Ok((buf, false, placement));
         }
@@ -103,11 +103,11 @@ fn allocate_mtl_storage_buffer(
             .devices
             .get(&device_handle)
             .context("Invalid device handle")?;
-        if let Some(buf) = logical_device
+        let allocated = logical_device
             .heap_allocator
             .lock_unpoisoned()
-            .allocate(allocation_size, options)
-        {
+            .allocate(allocation_size, options);
+        if let Some(buf) = allocated {
             debug_assert_not_managed(&buf);
             return Ok((buf, false, placement));
         }

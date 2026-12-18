@@ -333,6 +333,7 @@ pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u3
         let ft = ld.frame_table.lock_unpoisoned();
         let writable = ft.staging.as_ref().unwrap_or(&ft.table);
         let table_ptr = writable.contents().cast::<u32>();
+        drop(ft);
         anyhow::ensure!(!table_ptr.is_null(), "frame table buffer has null contents");
         unsafe {
             table_ptr

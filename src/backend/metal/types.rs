@@ -615,6 +615,7 @@ impl TimelineWaiter {
         if value > *signaled {
             *signaled = value;
         }
+        drop(signaled);
         cvar.notify_all();
     }
 

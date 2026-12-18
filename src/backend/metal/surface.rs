@@ -417,9 +417,7 @@ pub(super) fn acquire(
 
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock_unpoisoned();
-            let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-            super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
+            super::drain_context_deletion_queue_to_signaled(sc_arc);
         }
         let retired = super::context::device_retired(state, device_handle);
         ld.process_deletion_queue_up_to(
@@ -468,10 +466,7 @@ pub(super) fn prepare_present_work(
     let Some(drawable_ptr) = drawable_ptr else {
         let present_timeline = if state.devices.contains_key(&device_handle) {
             if let Some(sc_arc) = state.contexts.get(&ctx) {
-                let mut sc = sc_arc.lock_unpoisoned();
-                let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-                super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
-                ctx_signaled
+                super::drain_context_deletion_queue_to_signaled(sc_arc)
             } else {
                 super::context::device_retired(state, device_handle)
             }
@@ -532,7 +527,7 @@ pub(super) fn prepare_present_work(
 /// Bookkeeping after [`MetalPresentGpuWork::run`] — brief global backend lock only.
 pub(super) fn finish_present(
     state: &mut MetalState,
-    finish: PresentFinishState,
+    finish: &PresentFinishState,
     _submit_tv: TimelineValue,
 ) -> Result<TimelineValue> {
     let surface = finish.frame.surface;
@@ -559,16 +554,14 @@ pub(super) fn finish_present(
     if let Some(signal_timeline) = finish.signal_timeline
         && let Some(sc_arc) = state.contexts.get(&ctx)
     {
-        let mut sc = sc_arc.lock_unpoisoned();
+        let sc = &mut *sc_arc.lock_unpoisoned();
         sc.last_submitted_seq = signal_timeline;
-        super::drain_completed_cbs(&mut sc);
+        super::drain_completed_cbs(sc);
     }
 
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock_unpoisoned();
-            let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-            super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
+            super::drain_context_deletion_queue_to_signaled(sc_arc);
         }
         let retired = super::context::device_retired(state, device_handle);
         ld.process_deletion_queue_up_to(
@@ -661,7 +654,7 @@ impl PresentGpuWork for MetalPresentGpuWork {
             signal_value,
             self.timeline_event,
             self.waiter,
-            self.sc_arc,
+            &self.sc_arc,
             self.surface,
             self.drawable_ptr,
             self.return_image,

@@ -68,13 +68,12 @@ pub(super) fn context_handle_for_thread(
     let thread = std::thread::current().id();
     state.contexts.iter().find_map(|(h, sc_arc)| {
         let sc = sc_arc.lock_unpoisoned();
-        if sc.device == device
-            && let Some((t, _)) = sc.reclamation_context
-            && t == thread
-        {
-            return Some(*h);
-        }
-        None
+        let found = sc.device == device
+            && sc
+                .reclamation_context
+                .is_some_and(|(reclaiming_thread, _)| reclaiming_thread == thread);
+        drop(sc);
+        found.then_some(*h)
     })
 }
 
@@ -266,7 +265,9 @@ pub(super) fn snapshot_context_completed_values(
             if sc.device != device {
                 return None;
             }
-            Some((id, context_gpu_progress(&sc)))
+            let progress = context_gpu_progress(&sc);
+            drop(sc);
+            Some((id, progress))
         })
         .collect()
 }

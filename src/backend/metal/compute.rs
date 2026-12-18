@@ -355,6 +355,7 @@ fn maybe_log_mem_diag(ld: &super::types::LogicalDevice) {
             let heap_primary_mib = ha.primary_size() / (1024 * 1024);
             let heap_overflow = ha.overflow_count();
             let heap_hwm_mib = ha.high_water_mark() / (1024 * 1024);
+            drop(ha);
             tracing::info!(
                 target: "ngpu::diag::mem",
                 metal_current_allocated_mib = mib,
@@ -549,13 +550,17 @@ pub(super) fn begin_compute_encoder<'a>(
         residency.declare_for_compute(encoder);
     }
 
-    {
-        let ft = logical_device.frame_table.lock_unpoisoned();
-        let tbl_ref: &mtl::BufferRef = ft.table_buffer();
-        let tbl_resource =
-            unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(tbl_ref) };
-        encoder.use_resources(&[tbl_resource], mtl::MTLResourceUsage::Read);
-    }
+    // SAFETY: `BufferRef` and `ResourceRef` are both `#[repr(transparent)]` wrappers over the same
+    // Objective-C object. The frame-table guard is a temporary of this statement, so the
+    // reference stays valid for the whole `use_resources` call and is not stored afterwards.
+    encoder.use_resources(
+        &[unsafe {
+            std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(
+                logical_device.frame_table.lock_unpoisoned().table_buffer(),
+            )
+        }],
+        mtl::MTLResourceUsage::Read,
+    );
 
     encoder.set_buffer(0, Some(logical_device.gpu_argument_buffer()), 0);
     encoder
@@ -1717,7 +1722,7 @@ fn submit_inner(
         timeline_event,
         waiter,
         host_sidecar,
-        Some(sc_arc),
+        Some(&sc_arc),
         "compute",
         true,
         Some(compute_commit_instant),
@@ -1744,9 +1749,7 @@ fn submit_inner(
     }
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock_unpoisoned();
-            let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-            super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
+            super::drain_context_deletion_queue_to_signaled(sc_arc);
         }
         let retired = super::context::device_retired(state, device_handle);
         super::process_device_deletions_up_to(state, device_handle, retired);
@@ -1997,7 +2000,7 @@ fn submit_graph_inner(
         timeline_event,
         waiter,
         host_sidecar,
-        Some(sc_arc),
+        Some(&sc_arc),
         "graph",
         false,
         None,
@@ -2024,9 +2027,7 @@ fn submit_graph_inner(
     }
     if let Some(ld) = state.devices.get(&device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock_unpoisoned();
-            let ctx_signaled = sc.timeline_event.as_ref().signaled_value();
-            super::drain_context_deletion_queue_up_to(&mut sc, ctx_signaled);
+            super::drain_context_deletion_queue_to_signaled(sc_arc);
         }
         let retired = super::context::device_retired(state, device_handle);
         super::process_device_deletions_up_to(state, device_handle, retired);

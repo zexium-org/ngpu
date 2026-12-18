@@ -160,7 +160,7 @@ impl DeviceResidencyCore {
         }
     }
 
-    fn on_buffer_event(&self, event: TableEvent<'_, BufferHandle, BufferState>) {
+    fn on_buffer_event(&self, event: &TableEvent<'_, BufferHandle, BufferState>) {
         let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
             TableEvent::Inserted { value, .. } => {
@@ -176,7 +176,7 @@ impl DeviceResidencyCore {
         self.finish_mutation(guard, changed);
     }
 
-    fn on_texture_event(&self, event: TableEvent<'_, TextureHandle, TextureState>) {
+    fn on_texture_event(&self, event: &TableEvent<'_, TextureHandle, TextureState>) {
         let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
             TableEvent::Inserted { value, .. } => {
@@ -202,7 +202,7 @@ impl DeviceResidencyCore {
         self.finish_mutation(guard, changed);
     }
 
-    fn on_accel_event(&self, event: TableEvent<'_, AccelerationStructureHandle, AccelState>) {
+    fn on_accel_event(&self, event: &TableEvent<'_, AccelerationStructureHandle, AccelState>) {
         let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
             TableEvent::Inserted { value, .. } => guard.accel.insert(accel_resource_ptr(value)),
@@ -232,15 +232,15 @@ impl DeviceResidency {
             sets: Mutex::new(ResidencySets::default()),
             changed: Signal::new(),
         });
-        let buf_sub =
-            buffers.connect_scoped_weak(device_handle, &core, DeviceResidencyCore::on_buffer_event);
-        let tex_sub = textures.connect_scoped_weak(
-            device_handle,
-            &core,
-            DeviceResidencyCore::on_texture_event,
-        );
-        let acc_sub =
-            accels.connect_scoped_weak(device_handle, &core, DeviceResidencyCore::on_accel_event);
+        let buf_sub = buffers.connect_scoped_weak(device_handle, &core, |core, event| {
+            core.on_buffer_event(&event);
+        });
+        let tex_sub = textures.connect_scoped_weak(device_handle, &core, |core, event| {
+            core.on_texture_event(&event)
+        });
+        let acc_sub = accels.connect_scoped_weak(device_handle, &core, |core, event| {
+            core.on_accel_event(&event);
+        });
         Self {
             core,
             _subscriptions: [buf_sub, tex_sub, acc_sub],

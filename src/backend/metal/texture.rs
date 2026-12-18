@@ -17,11 +17,11 @@ const UPLOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 fn submit_texture_upload_sync(
     state: &mut MetalState,
     device_handle: DeviceHandle,
-    command: GpuCommand,
+    command: &GpuCommand,
 ) -> Result<()> {
     let ctx = super::context::create(state, device_handle)?;
     let result = (|| {
-        let signal = super::compute::submit(state, ctx, std::slice::from_ref(&command), None)?;
+        let signal = super::compute::submit(state, ctx, std::slice::from_ref(command), None)?;
         if !super::context::wait_until_device_seq_at_least(
             state,
             device_handle,
@@ -55,11 +55,11 @@ fn allocate_mtl_texture(
             .devices
             .get(&device_handle)
             .context("Invalid device handle")?;
-        if let Some(tex) = logical_device
+        let allocated = logical_device
             .texture_heap
             .lock_unpoisoned()
-            .allocate(descriptor)
-        {
+            .allocate(descriptor);
+        if let Some(tex) = allocated {
             return Ok((tex, true));
         }
     }
@@ -83,11 +83,11 @@ fn allocate_mtl_texture(
             .devices
             .get(&device_handle)
             .context("Invalid device handle")?;
-        if let Some(tex) = logical_device
+        let allocated = logical_device
             .texture_heap
             .lock_unpoisoned()
-            .allocate(descriptor)
-        {
+            .allocate(descriptor);
+        if let Some(tex) = allocated {
             return Ok((tex, true));
         }
     }
@@ -448,7 +448,7 @@ pub(super) fn write_region(
     submit_texture_upload_sync(
         state,
         device_handle,
-        GpuCommand::WriteTextureRegion {
+        &GpuCommand::WriteTextureRegion {
             texture: texture_handle,
             region,
             data: Arc::from(data),

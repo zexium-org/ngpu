@@ -87,6 +87,7 @@ impl GpuTimingAccumulator {
             let (old_start, old_end) = st.window.remove(0);
             st.settled_busy_ns = st.settled_busy_ns.saturating_add(old_end - old_start);
         }
+        drop(st);
     }
 
     pub(crate) fn snapshot(&self) -> ContextGpuTiming {

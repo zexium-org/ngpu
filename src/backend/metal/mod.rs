@@ -87,6 +87,16 @@ pub(in crate::backend::metal) fn process_device_deletions_up_to(
 /// Only safe after [`wait_all_in_flight`] has confirmed device-wide GPU idle
 /// (e.g. [`GpuBackendMut::reset_buffer_heaps`]). Per-context [`finish_timeline_wait`]
 /// must use [`LogicalDevice::process_deletion_queue_up_to`] instead.
+/// Drains the context's deletion queue up to its signaled timeline value and returns that value.
+pub(in crate::backend::metal) fn drain_context_deletion_queue_to_signaled(
+    sc_arc: &types::SharedMetalSubmissionContext,
+) -> u64 {
+    let sc = &mut *sc_arc.lock_unpoisoned();
+    let signaled = sc.timeline_event.as_ref().signaled_value();
+    drain_context_deletion_queue_up_to(sc, signaled);
+    signaled
+}
+
 pub(in crate::backend::metal) fn drain_all_pending_slots(state: &MetalState) {
     for device in state.devices.values() {
         device.descriptors.lock_unpoisoned().drain_pending_slots();
@@ -376,7 +386,7 @@ impl crate::backend::GpuBackendPresentSplit for MetalBackend {
         finish: crate::backend::PresentFinishState,
         submit_tv: crate::timeline::TimelineValue,
     ) -> Result<crate::timeline::TimelineValue> {
-        surface::finish_present(&mut self.state, finish, submit_tv)
+        surface::finish_present(&mut self.state, &finish, submit_tv)
     }
 }
 
@@ -736,7 +746,7 @@ impl GpuBackendMut for MetalBackend {
         colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()> {
-        render_target::render_to(&mut self.state, device, target, colors, commands)
+        render_target::render_to(&self.state, device, target, colors, commands)
     }
 
     fn import_external_texture(
@@ -920,7 +930,7 @@ impl GpuBackendMut for MetalBackend {
         commands: &[GpuCommand],
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit(&mut self.state, ctx, commands, sync)
+        compute::submit(&self.state, ctx, commands, sync)
     }
 
     fn submit_graph(
@@ -929,7 +939,7 @@ impl GpuBackendMut for MetalBackend {
         commands: &[GraphCommand],
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit_graph(&mut self.state, ctx, commands, sync)
+        compute::submit_graph(&self.state, ctx, commands, sync)
     }
 
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
@@ -966,7 +976,7 @@ impl GpuBackendMut for MetalBackend {
             tracing::warn!("reset_buffer_heaps skipped: could not confirm GPU idle ({e})");
             return;
         }
-        drain_all_pending_slots(&mut self.state);
+        drain_all_pending_slots(&self.state);
         if let Some(logical_device) = self.state.devices.get(&device) {
             logical_device
                 .heap_allocator
