@@ -706,9 +706,7 @@ impl GpuBackendMut for MetalBackend {
         pipeline::create_mesh(
             &mut self.state,
             device,
-            desc.mesh,
-            desc.fragment,
-            desc.amplification,
+            desc,
             raster,
             depth_stencil,
             shader_debug_name,

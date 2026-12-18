@@ -554,14 +554,10 @@ pub(super) fn begin_compute_encoder<'a>(
         residency.declare_for_compute(encoder);
     }
 
-    encoder.use_resources(
-        &[unsafe {
-            std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(
-                logical_device.frame_table.lock_unpoisoned().table_buffer(),
-            )
-        }],
-        mtl::MTLResourceUsage::Read,
-    );
+    let frame_table = logical_device.frame_table.lock_unpoisoned();
+    let table_resource: &mtl::ResourceRef = frame_table.table_buffer();
+    encoder.use_resources(&[table_resource], mtl::MTLResourceUsage::Read);
+    drop(frame_table);
 
     encoder.set_buffer(0, Some(logical_device.gpu_argument_buffer()), 0);
     encoder
@@ -691,20 +687,10 @@ fn write_host_mapped(buffer: &mtl::BufferRef, offset: u64, data: &[u8]) -> Resul
         return Ok(false);
     }
     let offset = usize::try_from(offset)?;
-    // SAFETY: `ptr` is non-null and addresses `buffer.length()` bytes of host-visible memory
-    // that lives as long as `buffer`. The caller's bounds check keeps
-    // `offset..offset + data.len()` inside that range, and `data` is a distinct host
-    // allocation, so the ranges cannot overlap. The write happens before the command buffer
-    // is committed (`gpu_idle` and no earlier GPU work in this command buffer), so the GPU
-    // cannot read the range concurrently.
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            data.as_ptr(),
-            ptr.cast::<u8>().add(offset),
-            data.len(),
-        );
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>().add(offset), data.len());
     }
-    true
+    Ok(true)
 }
 
 /// Records one batch of compute-queue commands into a command buffer.
@@ -1196,9 +1182,9 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 )
             })?;
         }
-        let absolute_base =
-            self.prologue_row.unwrap_or(0) * crate::frame_table::FRAME_TABLE_ROW_STRIDE
-                + frame_table_base;
+        let absolute_base = self.prologue_row.unwrap_or(0)
+            * crate::frame_table::FRAME_TABLE_ROW_STRIDE
+            + frame_table_base;
         let mut layout = PushLayout::default();
         shared::fill_frame_table_dispatch(&mut layout, absolute_base, user);
         shared::set_frame_table_slots(
@@ -1557,17 +1543,13 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 BarrierResource::Buffer(handle) => {
                     if let Some(buf_state) = state.buffers.get(&handle) {
                         let buf_ref: &mtl::BufferRef = &buf_state.buffer;
-                        resources.push(unsafe {
-                            std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref)
-                        });
+                        resources.push(buf_ref);
                     }
                 }
                 BarrierResource::Texture(handle) => {
                     if let Some(tex_state) = state.textures.get(&handle) {
                         let tex_ref: &mtl::TextureRef = &tex_state.texture;
-                        resources.push(unsafe {
-                            std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref)
-                        });
+                        resources.push(tex_ref);
                     }
                 }
             }
@@ -1623,14 +1605,140 @@ type StagedUploads = (Vec<StagedBufferUpload>, Vec<TextureStagingEntry>, bool);
 /// (i.e. the GPU timeline has caught up to `last_committed_timeline`).  It is
 /// forwarded to `record_commands_to_buffer` so the fast-path check there uses the
 /// same value computed here — keeping the pre-pass and command loop in sync.
+/// Accumulates staged upload buffers while [`stage_uploads`] walks one submission.
+struct UploadStager<'s> {
+    state: &'s MetalState,
+    ctx: ContextHandle,
+    device: mtl::Device,
+    /// `gpu_idle` and the submission encodes GPU work: small host-mapped writes bypass the belt.
+    fast_path_allowed: bool,
+    belt_slices: Vec<StagedBufferUpload>,
+    texture_scratches: Vec<TextureStagingEntry>,
+    has_gpu_work: bool,
+}
+
+impl UploadStager<'_> {
+    const SMALL_WRITE_THRESHOLD: usize = 4096;
+
+    fn context(&self) -> Result<&super::types::SharedMetalSubmissionContext> {
+        self.state
+            .contexts
+            .get(&self.ctx)
+            .context("stage_uploads: invalid context handle")
+    }
+
+    fn stage_write_buffer(&mut self, buffer: BufferHandle, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let host_mapped_contents = self
+            .state
+            .buffers
+            .get(&buffer)
+            .is_some_and(|b| b.placement.host_mapped() && !b.buffer.contents().is_null());
+        let fast_path = self.fast_path_allowed
+            && !self.has_gpu_work
+            && host_mapped_contents
+            && data.len() <= Self::SMALL_WRITE_THRESHOLD;
+        if fast_path {
+            return Ok(());
+        }
+        let slice = self
+            .context()?
+            .lock_unpoisoned()
+            .staging_belt
+            .write(&self.device, data)?;
+        self.belt_slices.push(slice);
+        self.has_gpu_work = true;
+        Ok(())
+    }
+
+    /// Copies `bytes` into a pooled texture staging buffer.
+    fn stage_texture_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        let entry = self
+            .context()?
+            .lock_unpoisoned()
+            .texture_staging_pool
+            .acquire(&self.device, u64::try_from(bytes.len())?)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.mapped_ptr(), bytes.len());
+        }
+        self.texture_scratches.push(entry);
+        self.has_gpu_work = true;
+        Ok(())
+    }
+
+    fn stage_buffer_to_texture(
+        &mut self,
+        src: BufferHandle,
+        src_offset: u64,
+        dst: TextureHandle,
+        region: &TextureRegion,
+    ) -> Result<()> {
+        let tex = self
+            .state
+            .textures
+            .get(&dst)
+            .context("CopyBufferToTexture: invalid texture handle")?;
+        let bpp = tex.format.bytes_per_pixel();
+        let flat_len = usize::try_from(region.width)?
+            .checked_mul(usize::try_from(region.height)?)
+            .and_then(|pixels| pixels.checked_mul(usize::try_from(bpp).ok()?))
+            .context("CopyBufferToTexture: flat byte size overflow")?;
+        if flat_len == 0 {
+            return Ok(());
+        }
+        let data =
+            super::buffer::cpu_writable_flat_slice(&self.state.buffers, src, src_offset, flat_len)?;
+        self.stage_texture_bytes(data)
+    }
+
+    fn stage_command(&mut self, cmd: &GpuCommand) -> Result<()> {
+        match cmd {
+            GpuCommand::WriteBuffer { buffer, data, .. } => self.stage_write_buffer(*buffer, data),
+            GpuCommand::WriteTexture { data, .. } | GpuCommand::WriteTextureRegion { data, .. } => {
+                if data.is_empty() {
+                    return Ok(());
+                }
+                self.stage_texture_bytes(data)
+            }
+            GpuCommand::CopyBufferToTexture {
+                src,
+                src_offset,
+                dst,
+                region,
+                ..
+            } => self.stage_buffer_to_texture(*src, *src_offset, *dst, region),
+            GpuCommand::ClearBuffer { .. }
+            | GpuCommand::CopyBuffer { .. }
+            | GpuCommand::CopyTexture { .. }
+            | GpuCommand::CopyTextureRegion { .. }
+            | GpuCommand::CopyTextureToReadback { .. }
+            | GpuCommand::CopyToCpuReadableTwin { .. }
+            | GpuCommand::CopyRenderTarget { .. }
+            | GpuCommand::SetPipeline(_)
+            | GpuCommand::BindResourcesRaw { .. }
+            | GpuCommand::Dispatch { .. }
+            | GpuCommand::DispatchBatch { .. }
+            | GpuCommand::DispatchIndirect { .. }
+            | GpuCommand::BuildAccelerationStructure(_) => {
+                self.has_gpu_work = true;
+                Ok(())
+            }
+            GpuCommand::FrameTableStaging { .. }
+            | GpuCommand::ResourceBarrier(_)
+            | GpuCommand::SetRayTracingPipeline(_)
+            | GpuCommand::TraceRays { .. } => Ok(()),
+        }
+    }
+}
+
 fn stage_uploads<C: Borrow<GpuCommand>>(
     state: &MetalState,
     ctx: ContextHandle,
     device_handle: super::super::DeviceHandle,
     commands: &[C],
 ) -> Result<StagedUploads> {
-    const SMALL_WRITE_THRESHOLD: usize = 4096;
-
     let has_upload = commands.iter().any(|c| {
         matches!(
             c.borrow(),
@@ -1651,146 +1759,26 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
         return Ok((Vec::new(), Vec::new(), gpu_idle));
     }
 
-    {
-        if let Some(sc_arc) = state.contexts.get(&ctx) {
-            let mut sc = sc_arc.lock_unpoisoned();
-            let completed = sc.timeline_event.as_ref().signaled_value();
-            sc.staging_belt.reclaim(completed);
-            sc.texture_staging_pool.reclaim(completed);
-        }
+    if let Some(sc_arc) = state.contexts.get(&ctx) {
+        let mut sc = sc_arc.lock_unpoisoned();
+        let completed = sc.timeline_event.as_ref().signaled_value();
+        sc.staging_belt.reclaim(completed);
+        sc.texture_staging_pool.reclaim(completed);
     }
 
-    let mut belt_slices: Vec<(mtl::Buffer, u64)> = Vec::new();
-    let mut texture_scratches: Vec<TextureStagingEntry> = Vec::new();
-    let mut would_have_gpu_work = false;
-
-    let device_mtl: mtl::Device = state
-        .devices
-        .get(&device_handle)
-        .context("stage_uploads: invalid device handle")?
-        .device
-        .clone();
-
+    let mut stager = UploadStager {
+        state,
+        ctx,
+        device: device_of(state, device_handle)?.device.clone(),
+        fast_path_allowed: gpu_idle && submission_has_gpu_encoder_work(commands),
+        belt_slices: Vec::new(),
+        texture_scratches: Vec::new(),
+        has_gpu_work: false,
+    };
     for cmd in commands.iter().map(Borrow::borrow) {
-        match cmd {
-            GpuCommand::WriteBuffer {
-                buffer: buf_handle,
-                data,
-                ..
-            } => {
-                if data.is_empty() {
-                    continue;
-                }
-                let (host_mapped, contents_null) =
-                    state.buffers.get(buf_handle).map_or((false, true), |b| {
-                        let mapped = b.placement.host_mapped();
-                        let null = !mapped || b.buffer.contents().is_null();
-                        (mapped, null)
-                    });
-
-                let fast_path = gpu_idle
-                    && !would_have_gpu_work
-                    && submission_has_gpu_encoder_work(commands)
-                    && host_mapped
-                    && data.len() <= SMALL_WRITE_THRESHOLD
-                    && !contents_null;
-
-                if fast_path {
-                } else {
-                    let sc_arc = state
-                        .contexts
-                        .get(&ctx)
-                        .context("stage_uploads: invalid context handle")?;
-                    let (buf, off) = sc_arc
-                        .lock_unpoisoned()
-                        .staging_belt
-                        .write(&device_mtl, data)?;
-                    belt_slices.push((buf, off));
-                    would_have_gpu_work = true;
-                }
-            }
-            GpuCommand::WriteTexture { data, .. } | GpuCommand::WriteTextureRegion { data, .. } => {
-                if data.is_empty() {
-                    continue;
-                }
-                let sc_arc = state
-                    .contexts
-                    .get(&ctx)
-                    .context("stage_uploads: invalid context handle")?;
-                let entry = sc_arc
-                    .lock_unpoisoned()
-                    .texture_staging_pool
-                    .acquire(&device_mtl, data.len() as u64)?;
-                unsafe {
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), entry.mapped_ptr(), data.len());
-                }
-                texture_scratches.push(entry);
-                would_have_gpu_work = true;
-            }
-            GpuCommand::CopyBufferToTexture {
-                src,
-                src_offset,
-                dst,
-                region,
-                ..
-            } => {
-                let tex = state
-                    .textures
-                    .get(dst)
-                    .context("CopyBufferToTexture: invalid texture handle")?;
-                let bpp = tex.format.bytes_per_pixel();
-                let flat_len = (region.width as usize)
-                    .checked_mul(region.height as usize)
-                    .and_then(|h| h.checked_mul(bpp as usize))
-                    .context("CopyBufferToTexture: flat byte size overflow")?;
-                if flat_len == 0 {
-                    continue;
-                }
-                let data = super::buffer::cpu_writable_flat_slice(
-                    &state.buffers,
-                    *src,
-                    *src_offset,
-                    flat_len,
-                )?;
-                let sc_arc = state
-                    .contexts
-                    .get(&ctx)
-                    .context("stage_uploads: invalid context handle")?;
-                let entry = sc_arc
-                    .lock_unpoisoned()
-                    .texture_staging_pool
-                    .acquire(&device_mtl, flat_len as u64)?;
-                unsafe {
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), entry.mapped_ptr(), flat_len);
-                }
-                texture_scratches.push(entry);
-                would_have_gpu_work = true;
-            }
-            GpuCommand::ClearBuffer { .. }
-            | GpuCommand::CopyBuffer { .. }
-            | GpuCommand::CopyTexture { .. }
-            | GpuCommand::CopyTextureRegion { .. }
-            | GpuCommand::CopyTextureToReadback { .. }
-            | GpuCommand::CopyToCpuReadableTwin { .. }
-            | GpuCommand::CopyRenderTarget { .. }
-            | GpuCommand::SetPipeline(_)
-            | GpuCommand::BindResourcesRaw { .. }
-            | GpuCommand::Dispatch { .. }
-            | GpuCommand::DispatchBatch { .. }
-            | GpuCommand::DispatchIndirect { .. } => {
-                would_have_gpu_work = true;
-            }
-            GpuCommand::FrameTableStaging { .. }
-            | GpuCommand::ResourceBarrier(_)
-            | GpuCommand::SetRayTracingPipeline(_)
-            | GpuCommand::TraceRays { .. } => {}
-            GpuCommand::BuildAccelerationStructure(_) => {
-                would_have_gpu_work = true;
-            }
-        }
+        stager.stage_command(cmd)?;
     }
-
-    Ok((belt_slices, texture_scratches, gpu_idle))
+    Ok((stager.belt_slices, stager.texture_scratches, gpu_idle))
 }
 
 /// Submit compute commands without blocking. Returns the timeline value signaled when the work completes.
@@ -1803,6 +1791,122 @@ pub(super) fn submit(
     autoreleasepool(|| submit_inner(state, ctx, commands, sync))
 }
 
+/// Rejects new work after a wait timeout marked the device lost.
+fn ensure_device_alive(state: &MetalState) -> Result<()> {
+    anyhow::ensure!(
+        !state.device_lost.load(Ordering::Relaxed),
+        "GPU device is lost (earlier wait timed out); refusing to submit new work"
+    );
+    Ok(())
+}
+
+fn device_of(
+    state: &MetalState,
+    device_handle: DeviceHandle,
+) -> Result<&super::types::SharedLogicalDevice> {
+    state
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")
+}
+
+fn context_signaled_value(state: &MetalState, ctx: ContextHandle) -> TimelineValue {
+    state.contexts.get(&ctx).map_or(0, |sc_arc| {
+        sc_arc
+            .lock_unpoisoned()
+            .timeline_event
+            .as_ref()
+            .signaled_value()
+    })
+}
+
+/// Starts a GPU capture (when requested) and a labelled command buffer on the device queue.
+fn open_command_buffer(
+    ld: &super::types::LogicalDevice,
+    label: &str,
+) -> (super::metal_capture::CaptureSession, mtl::CommandBuffer) {
+    let capture_session = super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
+    let command_buffer = ld.command_queue.new_command_buffer().to_owned();
+    if capture_session.is_active() {
+        command_buffer.set_label(label);
+    }
+    (capture_session, command_buffer)
+}
+
+/// Per-submission values of [`commit_submission`].
+struct CommitRequest<'a> {
+    command_buffer: mtl::CommandBuffer,
+    sync: Option<&'a SubmitSync>,
+    log_kind: &'static str,
+    api_log_commit: bool,
+    commit_instant: Option<std::time::Instant>,
+    prologue_row: Option<u32>,
+    texture_scratches: Vec<TextureStagingEntry>,
+    accel_uploads: Vec<mtl::Buffer>,
+}
+
+/// Enqueues the recorded command buffer and retires per-submission bookkeeping.
+fn commit_submission(
+    state: &MetalState,
+    ctx: ContextHandle,
+    device_handle: DeviceHandle,
+    used_slots: impl IntoIterator<Item = MetalSlotKey>,
+    request: CommitRequest<'_>,
+) -> Result<TimelineValue> {
+    let ld = device_of(state, device_handle)?.clone();
+    let sc_arc = state
+        .contexts
+        .get(&ctx)
+        .context("Invalid context handle")?
+        .clone();
+    let (waiter, timeline_event) = {
+        let sc = sc_arc.lock_unpoisoned();
+        (sc.timeline_waiter.clone(), sc.timeline_event.clone())
+    };
+
+    let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
+    ld.descriptors
+        .lock_unpoisoned()
+        .record_slot_usage(ctx, signal_value, used_slots);
+    let host_sidecar = resolve_host_sidecar(state, request.sync)?;
+    super::pending_submit::enqueue_metal_commit(
+        &ld,
+        request.command_buffer,
+        signal_value,
+        timeline_event,
+        waiter,
+        host_sidecar,
+        Some(&sc_arc),
+        request.log_kind,
+        request.api_log_commit,
+        request.commit_instant,
+    )?;
+
+    {
+        let mut sc = sc_arc.lock_unpoisoned();
+        sc.staging_belt.finish(signal_value);
+        sc.texture_staging_pool
+            .release(signal_value, request.texture_scratches);
+        sc.last_committed_timeline = Some(signal_value);
+        sc.last_submitted_seq = signal_value;
+        for buffer in request.accel_uploads {
+            sc.deletion_queue.queue(
+                signal_value,
+                super::types::PendingDeletion::AccelUpload { buffer },
+            );
+        }
+    }
+    if let Some(row) = request.prologue_row {
+        super::frame_table::record_submission_for_device(&ld, row, signal_value);
+    }
+    super::drain_context_deletion_queue_to_signaled(&sc_arc);
+    let retired = super::context::device_retired(state, device_handle);
+    super::process_device_deletions_up_to(state, device_handle, retired);
+    maybe_log_mem_diag(&ld);
+
+    Ok(signal_value)
+}
+
 fn submit_inner(
     state: &MetalState,
     ctx: ContextHandle,
@@ -1810,9 +1914,7 @@ fn submit_inner(
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     let _tz = tracy_zone!("mtl.submit");
-    if state.device_lost.load(Ordering::Relaxed) {
-        anyhow::bail!("GPU device is lost (earlier wait timed out); refusing to submit new work");
-    }
+    ensure_device_alive(state)?;
 
     let mut owned_commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut owned_commands);
@@ -1829,135 +1931,51 @@ fn submit_inner(
     }
 
     let device_handle = super::context::context_device(state, ctx)?;
+    let ld = device_of(state, device_handle)?;
+    let completed = context_signaled_value(state, ctx);
+    let prologue_row = super::frame_table::extract_staging_from_commands(commands)
+        .map(|data| {
+            super::frame_table::run_prologue_for_device(state, device_handle, ld, &data, completed)
+        })
+        .transpose()?;
 
-    let completed = state.contexts.get(&ctx).map_or(0, |sc_arc| {
-        sc_arc
-            .lock_unpoisoned()
-            .timeline_event
-            .as_ref()
-            .signaled_value()
-    });
-
-    let prologue_row =
-        if let Some(data) = super::frame_table::extract_staging_from_commands(commands) {
-            let ld = state
-                .devices
-                .get(&device_handle)
-                .context("Invalid device handle")?;
-            Some(super::frame_table::run_prologue_for_device(
-                state,
-                device_handle,
-                ld,
-                &data,
-                completed,
-            )?)
-        } else {
-            None
-        };
-
-    let (_capture_session, owned_command_buffer) = {
-        let ld = state
-            .devices
-            .get(&device_handle)
-            .context("Invalid device handle")?;
-        let capture_session =
-            super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
-        let cb = ld.command_queue.new_command_buffer().to_owned();
-        if capture_session.is_active() {
-            cb.set_label("ngpu.capture.submit");
-        }
-        (capture_session, cb)
-    };
-    let command_buffer_ref = owned_command_buffer.as_ref();
-    encode_wait_for_epochs(state, command_buffer_ref, sync)?;
+    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit");
+    encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
 
     let (belt_slices, texture_scratches, gpu_idle) =
         stage_uploads(state, ctx, device_handle, commands)?;
-
-    let accel_uploads = {
-        let ld = state
-            .devices
-            .get(&device_handle)
-            .context("Invalid device handle")?;
-        let residency = resolve_context_residency(state, ctx, ld);
-        let mut uploads = SubmissionUploads::new(&belt_slices, &texture_scratches);
-        record_commands_to_buffer(
-            RecordContext {
-                state,
-                command_buffer: command_buffer_ref,
-                logical_device: ld,
-                residency: &residency,
-                gpu_idle,
-            },
-            commands,
-            prologue_row,
-            &mut uploads,
-        )?;
-        uploads.into_accel_uploads()
-    };
-
-    let ld = state
-        .devices
-        .get(&device_handle)
-        .context("Invalid device handle")?
-        .clone();
-    let sc_arc = state
-        .contexts
-        .get(&ctx)
-        .context("Invalid context handle")?
-        .clone();
-    let waiter = sc_arc.lock_unpoisoned().timeline_waiter.clone();
-    let timeline_event = sc_arc.lock_unpoisoned().timeline_event.clone();
-
-    let compute_commit_instant = std::time::Instant::now();
-    let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
-    let used_slots = collect_metal_slots_from_gpu_commands(state, commands);
-    ld.descriptors
-        .lock_unpoisoned()
-        .record_slot_usage(ctx, signal_value, used_slots);
-    let host_sidecar = resolve_host_sidecar(state, sync)?;
-    super::pending_submit::enqueue_metal_commit(
-        &ld,
-        owned_command_buffer,
-        signal_value,
-        timeline_event,
-        waiter,
-        host_sidecar,
-        Some(&sc_arc),
-        "compute",
-        true,
-        Some(compute_commit_instant),
+    let residency = resolve_context_residency(state, ctx, ld);
+    let mut uploads = SubmissionUploads::new(&belt_slices, &texture_scratches);
+    record_commands_to_buffer(
+        RecordContext {
+            state,
+            command_buffer: command_buffer.as_ref(),
+            logical_device: ld,
+            residency: &residency,
+            gpu_idle,
+        },
+        commands,
+        prologue_row,
+        &mut uploads,
     )?;
+    let accel_uploads = uploads.into_accel_uploads();
 
-    if let Some(sc_arc) = state.contexts.get(&ctx) {
-        let mut sc = sc_arc.lock_unpoisoned();
-        sc.staging_belt.finish(signal_value);
-        sc.texture_staging_pool
-            .release(signal_value, texture_scratches);
-        sc.last_committed_timeline = Some(signal_value);
-        sc.last_submitted_seq = signal_value;
-        for buffer in accel_uploads {
-            sc.deletion_queue.queue(
-                signal_value,
-                super::types::PendingDeletion::AccelUpload { buffer },
-            );
-        }
-    }
-    if let Some(row) = prologue_row
-        && let Some(ld) = state.devices.get(&device_handle)
-    {
-        super::frame_table::record_submission_for_device(ld, row, signal_value);
-    }
-    if let Some(ld) = state.devices.get(&device_handle) {
-        if let Some(sc_arc) = state.contexts.get(&ctx) {
-            super::drain_context_deletion_queue_to_signaled(sc_arc);
-        }
-        let retired = super::context::device_retired(state, device_handle);
-        super::process_device_deletions_up_to(state, device_handle, retired);
-        maybe_log_mem_diag(ld);
-    }
-
-    Ok(signal_value)
+    commit_submission(
+        state,
+        ctx,
+        device_handle,
+        collect_metal_slots_from_gpu_commands(state, commands),
+        CommitRequest {
+            command_buffer,
+            sync,
+            log_kind: "compute",
+            api_log_commit: true,
+            commit_instant: Some(std::time::Instant::now()),
+            prologue_row,
+            texture_scratches,
+            accel_uploads,
+        },
+    )
 }
 
 /// Submit a mixed compute + render graph in a single command buffer.
@@ -1976,250 +1994,209 @@ pub(super) fn submit_graph(
     autoreleasepool(|| submit_graph_inner(state, ctx, commands, sync))
 }
 
+/// Compute batching and render-pass interleaving state of one graph submission.
+struct GraphRecording<'a> {
+    cx: RecordContext<'a>,
+    graph: &'a [GraphCommand],
+    device_handle: DeviceHandle,
+    completed: TimelineValue,
+    prologue_row: Option<u32>,
+    uploads: SubmissionUploads<'a>,
+    compute_batch: Vec<&'a GpuCommand>,
+}
+
+impl<'a> GraphRecording<'a> {
+    fn record(&mut self, cmd: &'a GraphCommand) -> Result<()> {
+        match cmd {
+            GraphCommand::Compute(compute) => {
+                self.compute_batch.push(compute);
+                Ok(())
+            }
+            GraphCommand::Render {
+                target,
+                colors,
+                commands,
+            } => {
+                self.flush_compute()?;
+                self.record_render(*target, colors, commands)
+            }
+        }
+    }
+
+    /// Records the pending compute batch; Metal orders it before the next encoder.
+    fn flush_compute(&mut self) -> Result<()> {
+        if self.compute_batch.is_empty() {
+            return Ok(());
+        }
+        record_commands_to_buffer(
+            self.cx,
+            &self.compute_batch,
+            self.prologue_row,
+            &mut self.uploads,
+        )?;
+        self.compute_batch.clear();
+        Ok(())
+    }
+
+    fn record_render(
+        &mut self,
+        target: super::super::RenderTargetHandle,
+        colors: &[crate::types::ColorPassOps],
+        render_cmds: &[RenderCommand],
+    ) -> Result<()> {
+        let state = self.cx.state;
+        let (render_staging, lowered_render, has_render_bindings) =
+            super::frame_table::prepare_render_commands(
+                state.validation,
+                &state.buffers,
+                &state.pipelines,
+                render_cmds,
+            )?;
+        if has_render_bindings {
+            self.sync_render_bindings(&render_staging)?;
+        }
+        record_render_pass_to_buffer(
+            state,
+            self.cx.command_buffer,
+            self.cx.logical_device,
+            self.device_handle,
+            RenderPassSubmit {
+                target,
+                color_ops: colors,
+                commands: &lowered_render,
+                prologue_row: self.prologue_row,
+            },
+        )
+    }
+
+    /// Publishes the render pass's frame-table words, running the prologue on first use.
+    fn sync_render_bindings(&mut self, render_staging: &[u32]) -> Result<()> {
+        let ld = self.cx.logical_device;
+        let Some(row) = self.prologue_row else {
+            self.prologue_row = Some(super::frame_table::run_prologue_for_device(
+                self.cx.state,
+                self.device_handle,
+                ld,
+                render_staging,
+                self.completed,
+            )?);
+            return Ok(());
+        };
+        let graph_staging = super::frame_table::extract_staging_from_graph(self.graph).map_or_else(
+            || vec![0u32; crate::frame_table::FRAME_TABLE_TABLE_U32S],
+            |data| data.to_vec(),
+        );
+        let sync_data =
+            super::frame_table::merge_staging_for_render_sync(&graph_staging, render_staging);
+        super::frame_table::sync_table_row_to_device(ld, &sync_data, row)
+    }
+}
+
+fn log_graph_submit_diag(commands: &[GraphCommand]) {
+    if !tracing::enabled!(target: "ngpu::diag::submit", tracing::Level::INFO) {
+        return;
+    }
+    let gpu_cmds = commands.iter().filter_map(|c| match c {
+        GraphCommand::Compute(gc) => Some(gc),
+        GraphCommand::Render { .. } => None,
+    });
+    let (dispatch_count, pipeline_names) = summarise_commands(gpu_cmds);
+    let render_passes = commands
+        .iter()
+        .filter(|c| matches!(c, GraphCommand::Render { .. }))
+        .count();
+    tracing::info!(
+        target: "ngpu::diag::submit",
+        dispatch_count,
+        render_passes,
+        ?pipeline_names,
+        "gpu.submit kind=graph"
+    );
+}
+
 fn submit_graph_inner(
     state: &MetalState,
     ctx: ContextHandle,
-    commands: &[super::super::GraphCommand],
+    commands: &[GraphCommand],
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    use super::super::GraphCommand;
-
     let _tz = tracy_zone!("mtl.submit_graph");
-
-    if state.device_lost.load(Ordering::Relaxed) {
-        anyhow::bail!("GPU device is lost (earlier wait timed out); refusing to submit new work");
-    }
-
-    if tracing::enabled!(target: "ngpu::diag::submit", tracing::Level::INFO) {
-        let gpu_cmds = commands.iter().filter_map(|c| {
-            if let GraphCommand::Compute(gc) = c {
-                Some(gc)
-            } else {
-                None
-            }
-        });
-        let (dispatch_count, pipeline_names) = summarise_commands(gpu_cmds);
-        let render_passes = commands
-            .iter()
-            .filter(|c| matches!(c, GraphCommand::Render { .. }))
-            .count();
-        tracing::info!(
-            target: "ngpu::diag::submit",
-            dispatch_count,
-            render_passes,
-            ?pipeline_names,
-            "gpu.submit kind=graph"
-        );
-    }
+    ensure_device_alive(state)?;
+    log_graph_submit_diag(commands);
 
     let device_handle = super::context::context_device(state, ctx)?;
+    let ld = device_of(state, device_handle)?;
+    let completed = context_signaled_value(state, ctx);
+    let prologue_row = super::frame_table::extract_staging_from_graph(commands)
+        .map(|data| {
+            super::frame_table::run_prologue_for_device(state, device_handle, ld, &data, completed)
+        })
+        .transpose()?;
 
-    let completed = state.contexts.get(&ctx).map_or(0, |sc_arc| {
-        sc_arc
-            .lock_unpoisoned()
-            .timeline_event
-            .as_ref()
-            .signaled_value()
-    });
-
-    let mut prologue_row =
-        if let Some(data) = super::frame_table::extract_staging_from_graph(commands) {
-            let ld = state
-                .devices
-                .get(&device_handle)
-                .context("Invalid device handle")?;
-            Some(super::frame_table::run_prologue_for_device(
-                state,
-                device_handle,
-                ld,
-                &data,
-                completed,
-            )?)
-        } else {
-            None
-        };
-
-    let (_capture_session, owned_command_buffer) = {
-        let ld = state
-            .devices
-            .get(&device_handle)
-            .context("Invalid device handle")?;
-        let capture_session =
-            super::metal_capture::CaptureSession::start(ld.command_queue.as_ref());
-        let cb = ld.command_queue.new_command_buffer().to_owned();
-        if capture_session.is_active() {
-            cb.set_label("ngpu.capture.submit_graph");
-        }
-        (capture_session, cb)
-    };
-    let command_buffer_ref = owned_command_buffer.as_ref();
-    encode_wait_for_epochs(state, command_buffer_ref, sync)?;
+    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit_graph");
+    encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
 
     let all_compute_cmds: Vec<&GpuCommand> = commands
         .iter()
-        .filter_map(|c| {
-            if let GraphCommand::Compute(gpu_cmd) = c {
-                Some(gpu_cmd)
-            } else {
-                None
-            }
+        .filter_map(|c| match c {
+            GraphCommand::Compute(gpu_cmd) => Some(gpu_cmd),
+            GraphCommand::Render { .. } => None,
         })
         .collect();
-
     let (belt_slices, texture_scratches, gpu_idle) =
         stage_uploads(state, ctx, device_handle, &all_compute_cmds)?;
 
-    let accel_uploads = {
-        let ld = state
-            .devices
-            .get(&device_handle)
-            .context("Invalid device handle")?;
-        let residency = resolve_context_residency(state, ctx, ld);
-
-        let mut compute_batch: Vec<&GpuCommand> = Vec::with_capacity(all_compute_cmds.len());
-        let mut uploads = SubmissionUploads::new(&belt_slices, &texture_scratches);
-        let cx = RecordContext {
+    let residency = resolve_context_residency(state, ctx, ld);
+    let mut recording = GraphRecording {
+        cx: RecordContext {
             state,
-            command_buffer: command_buffer_ref,
+            command_buffer: command_buffer.as_ref(),
             logical_device: ld,
             residency: &residency,
             gpu_idle,
-        };
-
-        for cmd in commands {
-            match cmd {
-                GraphCommand::Compute(c) => {
-                    compute_batch.push(c);
-                }
-                GraphCommand::Render {
-                    target,
-                    colors,
-                    commands: render_cmds,
-                } => {
-                    if !compute_batch.is_empty() {
-                        record_commands_to_buffer(
-                            cx,
-                            &compute_batch,
-                            prologue_row,
-                            &mut uploads,
-                        )?;
-                        compute_batch.clear();
-                    }
-
-                    let (render_staging, lowered_render, has_render_bindings) =
-                        super::frame_table::prepare_render_commands(
-                            state.validation,
-                            &state.buffers,
-                            &state.pipelines,
-                            render_cmds,
-                        )?;
-                    if has_render_bindings {
-                        if let Some(row) = prologue_row {
-                            let graph_staging =
-                                super::frame_table::extract_staging_from_graph(commands)
-                                    .map_or_else(
-                                        || vec![0u32; crate::frame_table::FRAME_TABLE_TABLE_U32S],
-                                        |data| data.to_vec(),
-                                    );
-                            let sync_data = super::frame_table::merge_staging_for_render_sync(
-                                &graph_staging,
-                                &render_staging,
-                            );
-                            super::frame_table::sync_table_row_to_device(ld, &sync_data, row)?;
-                        } else {
-                            prologue_row = Some(super::frame_table::run_prologue_for_device(
-                                state,
-                                device_handle,
-                                ld,
-                                &render_staging,
-                                completed,
-                            )?);
-                        }
-                    }
-
-                    record_render_pass_to_buffer(
-                        state,
-                        command_buffer_ref,
-                        ld,
-                        device_handle,
-                        *target,
-                        colors,
-                        &lowered_render,
-                        prologue_row,
-                    )?;
-                }
-            }
-        }
-
-        if !compute_batch.is_empty() {
-            record_commands_to_buffer(cx, &compute_batch, prologue_row, &mut uploads)?;
-        }
-        uploads.into_accel_uploads()
+        },
+        graph: commands,
+        device_handle,
+        completed,
+        prologue_row,
+        uploads: SubmissionUploads::new(&belt_slices, &texture_scratches),
+        compute_batch: Vec::with_capacity(all_compute_cmds.len()),
     };
+    for cmd in commands {
+        recording.record(cmd)?;
+    }
+    recording.flush_compute()?;
+    let GraphRecording {
+        prologue_row,
+        uploads,
+        ..
+    } = recording;
+    let accel_uploads = uploads.into_accel_uploads();
 
-    let ld = state
-        .devices
-        .get(&device_handle)
-        .context("Invalid device handle")?
-        .clone();
-    let sc_arc = state
-        .contexts
-        .get(&ctx)
-        .context("Invalid context handle")?
-        .clone();
-    let waiter = sc_arc.lock_unpoisoned().timeline_waiter.clone();
-    let timeline_event = sc_arc.lock_unpoisoned().timeline_event.clone();
-
-    let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
-    let used_slots = graph_slot_set(state, commands);
-    ld.descriptors.lock_unpoisoned().record_slot_usage(
+    commit_submission(
+        state,
         ctx,
-        signal_value,
-        used_slots.iter().copied(),
-    );
-    let host_sidecar = resolve_host_sidecar(state, sync)?;
-    super::pending_submit::enqueue_metal_commit(
-        &ld,
-        owned_command_buffer,
-        signal_value,
-        timeline_event,
-        waiter,
-        host_sidecar,
-        Some(&sc_arc),
-        "graph",
-        false,
-        None,
-    )?;
+        device_handle,
+        graph_slot_set(state, commands).iter().copied(),
+        CommitRequest {
+            command_buffer,
+            sync,
+            log_kind: "graph",
+            api_log_commit: false,
+            commit_instant: None,
+            prologue_row,
+            texture_scratches,
+            accel_uploads,
+        },
+    )
+}
 
-    if let Some(sc_arc) = state.contexts.get(&ctx) {
-        let mut sc = sc_arc.lock_unpoisoned();
-        sc.staging_belt.finish(signal_value);
-        sc.texture_staging_pool
-            .release(signal_value, texture_scratches);
-        sc.last_committed_timeline = Some(signal_value);
-        sc.last_submitted_seq = signal_value;
-        for buffer in accel_uploads {
-            sc.deletion_queue.queue(
-                signal_value,
-                super::types::PendingDeletion::AccelUpload { buffer },
-            );
-        }
-    }
-    if let Some(row) = prologue_row
-        && let Some(ld) = state.devices.get(&device_handle)
-    {
-        super::frame_table::record_submission_for_device(ld, row, signal_value);
-    }
-    if let Some(ld) = state.devices.get(&device_handle) {
-        if let Some(sc_arc) = state.contexts.get(&ctx) {
-            super::drain_context_deletion_queue_to_signaled(sc_arc);
-        }
-        let retired = super::context::device_retired(state, device_handle);
-        super::process_device_deletions_up_to(state, device_handle, retired);
-        maybe_log_mem_diag(ld);
-    }
-
-    Ok(signal_value)
+/// One offscreen render pass of a graph submission.
+struct RenderPassSubmit<'a> {
+    target: super::super::RenderTargetHandle,
+    color_ops: &'a [crate::types::ColorPassOps],
+    commands: &'a [RenderCommand],
+    prologue_row: Option<u32>,
 }
 
 /// Record an offscreen render pass into an existing command buffer (no commit/wait).
@@ -2228,18 +2205,21 @@ fn record_render_pass_to_buffer(
     command_buffer: &mtl::CommandBufferRef,
     logical_device: &super::types::LogicalDevice,
     device_handle: DeviceHandle,
-    target: super::super::RenderTargetHandle,
-    color_ops: &[crate::types::ColorPassOps],
-    commands: &[super::super::RenderCommand],
-    prologue_row: Option<u32>,
+    pass: RenderPassSubmit<'_>,
 ) -> Result<()> {
+    let RenderPassSubmit {
+        target,
+        color_ops,
+        commands,
+        prologue_row,
+    } = pass;
     let render_target = state
         .render_targets
         .get(&target)
         .context("Invalid render target")?;
 
     let clear_depth = commands.iter().find_map(|cmd| match cmd {
-        super::super::RenderCommand::ClearDepth(depth) => Some(*depth),
+        RenderCommand::ClearDepth(depth) => Some(*depth),
         _ => None,
     });
 
@@ -2255,9 +2235,6 @@ fn record_render_pass_to_buffer(
     );
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
-    if is_mesh {
-        eprintln!("[ngpu-mesh] record_render_pass_to_buffer is_mesh=true");
-    }
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
     let encoder = if is_mesh {
         super::objc_catch::catch_objc("new_render_command_encoder(mesh)", || {

@@ -116,8 +116,6 @@ pub fn sat_u32_from_f64(value: f64) -> u32 {
     if value >= LIMIT {
         return u32::MAX;
     }
-    // SAFETY: `value` is neither NaN nor infinite (`< LIMIT`), and `0.0 < value < 2^32`, so its
-    // truncation toward zero lies in `0..=u32::MAX`, the precondition of `to_int_unchecked`.
     unsafe { value.to_int_unchecked() }
 }
 

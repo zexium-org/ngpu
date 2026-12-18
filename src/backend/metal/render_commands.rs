@@ -177,106 +177,55 @@ fn declare_render_textures(
     }
 }
 
-/// Record render commands into a Metal render command encoder.
-pub(super) fn record(
-    encoder: &mtl::RenderCommandEncoderRef,
-    commands: &[RenderCommand],
-    pipelines: &HashMap<PipelineHandle, PipelineState>,
-    buffers: &HashMap<BufferHandle, super::types::BufferState>,
+/// Pipeline and index-buffer state carried across the commands of one render pass.
+struct RenderRecorder<'a> {
+    encoder: &'a mtl::RenderCommandEncoderRef,
+    pipelines: &'a HashMap<PipelineHandle, PipelineState>,
+    buffers: &'a HashMap<BufferHandle, super::types::BufferState>,
     prologue_row: Option<u32>,
-) -> Result<()> {
-    let mut current_index_buffer: Option<(BufferHandle, u64, IndexFormat)> = None;
-    let mut current_primitive_type = MTLPrimitiveType::Triangle;
-    let mut current_is_mesh = false;
-    let mut current_object_tg = mtl::MTLSize {
-        width: 0,
-        height: 0,
-        depth: 0,
-    };
-    let mut current_mesh_tg = mtl::MTLSize {
-        width: 1,
-        height: 1,
-        depth: 1,
-    };
+    index_buffer: Option<(BufferHandle, u64, IndexFormat)>,
+    primitive_type: MTLPrimitiveType,
+    is_mesh: bool,
+    object_threadgroup: mtl::MTLSize,
+    mesh_threadgroup: mtl::MTLSize,
+}
 
-    for cmd in commands {
+impl RenderRecorder<'_> {
+    fn record(&mut self, cmd: &RenderCommand) -> Result<()> {
         match cmd {
-            RenderCommand::ClearDepth(_) => {}
-            RenderCommand::SetPipeline(pipeline_handle)
-            | RenderCommand::SetMeshPipeline(pipeline_handle) => {
-                if let Some(pipeline) = pipelines.get(pipeline_handle) {
-                    if pipeline.is_mesh {
-                        super::objc_catch::catch_objc("set_render_pipeline_state(mesh)", || {
-                            encoder.set_render_pipeline_state(&pipeline.pipeline);
-                        })?;
-                    } else {
-                        encoder.set_render_pipeline_state(&pipeline.pipeline);
-                    }
-                    current_primitive_type = pipeline.primitive_type;
-                    current_is_mesh = pipeline.is_mesh;
-                    current_object_tg = pipeline.object_threadgroup;
-                    current_mesh_tg = pipeline.mesh_threadgroup;
-                    if let Some(ds) = &pipeline.depth_stencil {
-                        encoder.set_depth_stencil_state(ds);
-                    }
-                }
+            RenderCommand::ClearDepth(_) => Ok(()),
+            RenderCommand::SetPipeline(handle) | RenderCommand::SetMeshPipeline(handle) => {
+                self.set_pipeline(*handle)
             }
             RenderCommand::SetVertexBuffer {
                 slot,
                 buffer,
                 offset,
             } => {
-                if let Some(buf) = buffers.get(buffer) {
-                    let metal_slot = u64::from(*slot) + super::types::VERTEX_BUFFER_START_SLOT;
-                    encoder.set_vertex_buffer(metal_slot, Some(&buf.buffer), *offset);
-                } else {
-                    tracing::error!(
-                        "SetVertexBuffer: buffer handle {buffer} not found; vertex binding will be missing"
-                    );
-                }
+                self.set_vertex_buffer(*slot, *buffer, *offset);
+                Ok(())
             }
             RenderCommand::SetIndexBuffer {
                 buffer,
                 offset,
                 format,
             } => {
-                current_index_buffer = Some((*buffer, *offset, *format));
+                self.index_buffer = Some((*buffer, *offset, *format));
+                Ok(())
             }
-            RenderCommand::BindResources { .. } => {
-                anyhow::bail!(
-                    "RenderCommand::BindResources must be lowered before Metal record; \
-                     use frame_table::prepare_render_commands or lower_render_pass_commands"
-                );
-            }
+            RenderCommand::BindResources { .. } => anyhow::bail!(
+                "RenderCommand::BindResources must be lowered before Metal record; \
+                 use frame_table::prepare_render_commands or lower_render_pass_commands"
+            ),
             RenderCommand::BindResourcesRaw {
-                indices: raw_indices,
-                user: raw_user,
+                indices,
+                user,
                 frame_table_base,
-            } => {
-                if !raw_indices.is_empty() {
-                    anyhow::bail!(
-                        "BindResourcesRaw with indices in frame-table path: \
-                         use frame_table::prepare_render_commands or lower_render_pass_commands"
-                    );
-                }
-                let absolute_base = prologue_row.unwrap_or(0)
-                    * crate::frame_table::FRAME_TABLE_ROW_STRIDE
-                    + frame_table_base;
-                let mut layout = PushLayout::default();
-                shared::fill_frame_table_dispatch(&mut layout, absolute_base, raw_user);
-                shared::set_frame_table_slots(
-                    &mut layout,
-                    crate::frame_table::FRAME_TABLE_SELECTOR_SLOT,
-                    crate::frame_table::FRAME_TABLE_DEVICE_SLOT,
-                );
-                bind_push_bytes(encoder, layout.as_bytes(), current_is_mesh)?;
-            }
-            RenderCommand::BindResourcesTyped { .. } => {
-                anyhow::bail!(
-                    "BindResourcesTyped in frame-table path: \
-                     use frame_table::lower_render_pass_commands or prepare_render_commands"
-                );
-            }
+            } => self.bind_resources_raw(indices, user, *frame_table_base),
+            RenderCommand::BindResourcesTyped { .. } => anyhow::bail!(
+                "BindResourcesTyped in frame-table path: \
+                 use frame_table::lower_render_pass_commands or prepare_render_commands"
+            ),
             RenderCommand::Draw {
                 vertex_count,
                 instance_count,
@@ -286,12 +235,13 @@ pub(super) fn record(
                 if *first_instance != 0 {
                     tracing::warn!("Metal backend: first_instance != 0 not supported");
                 }
-                encoder.draw_primitives_instanced(
-                    current_primitive_type,
+                self.encoder.draw_primitives_instanced(
+                    self.primitive_type,
                     u64::from(*first_vertex),
                     u64::from(*vertex_count),
                     u64::from(*instance_count),
                 );
+                Ok(())
             }
             RenderCommand::DrawIndexed {
                 index_count,
@@ -303,49 +253,138 @@ pub(super) fn record(
                 if *first_instance != 0 || *base_vertex != 0 {
                     tracing::warn!("Metal backend: first_instance/base_vertex != 0 not supported");
                 }
-                if let Some((buffer_handle, offset, format)) = current_index_buffer {
-                    if let Some(buf) = buffers.get(&buffer_handle) {
-                        let index_type = index_format_to_mtl(format);
-                        let index_offset =
-                            offset + (u64::from(*first_index) * u64::from(format.size()));
-                        encoder.draw_indexed_primitives_instanced(
-                            current_primitive_type,
-                            u64::from(*index_count),
-                            index_type,
-                            &buf.buffer,
-                            index_offset,
-                            u64::from(*instance_count),
-                        );
-                    } else {
-                        tracing::error!(
-                            "DrawIndexed: index buffer handle {buffer_handle} not found; draw call skipped"
-                        );
-                    }
-                }
+                self.draw_indexed(*index_count, *instance_count, *first_index);
+                Ok(())
             }
-            RenderCommand::DispatchMesh { x, y, z } => {
-                anyhow::ensure!(
-                    current_is_mesh,
-                    "DispatchMesh requires a mesh pipeline (set_mesh_pipeline)"
-                );
-                eprintln!(
-                    "[ngpu-mesh] draw_mesh_threadgroups grid=({x},{y},{z}) object_tg={current_object_tg:?} mesh_tg={current_mesh_tg:?}"
-                );
-                super::objc_catch::catch_objc("draw_mesh_threadgroups", || {
-                    encoder.draw_mesh_threadgroups(
-                        mtl::MTLSize {
-                            width: u64::from(*x),
-                            height: u64::from(*y),
-                            depth: u64::from(*z),
-                        },
-                        current_object_tg,
-                        current_mesh_tg,
-                    );
-                })?;
-            }
+            RenderCommand::DispatchMesh { x, y, z } => self.dispatch_mesh(*x, *y, *z),
         }
     }
-    Ok(())
+
+    fn set_pipeline(&mut self, handle: PipelineHandle) -> Result<()> {
+        let Some(pipeline) = self.pipelines.get(&handle) else {
+            return Ok(());
+        };
+        if pipeline.is_mesh {
+            super::objc_catch::catch_objc("set_render_pipeline_state(mesh)", || {
+                self.encoder.set_render_pipeline_state(&pipeline.pipeline);
+            })?;
+        } else {
+            self.encoder.set_render_pipeline_state(&pipeline.pipeline);
+        }
+        self.primitive_type = pipeline.primitive_type;
+        self.is_mesh = pipeline.is_mesh;
+        self.object_threadgroup = pipeline.object_threadgroup;
+        self.mesh_threadgroup = pipeline.mesh_threadgroup;
+        if let Some(ds) = &pipeline.depth_stencil {
+            self.encoder.set_depth_stencil_state(ds);
+        }
+        Ok(())
+    }
+
+    fn set_vertex_buffer(&self, slot: u32, buffer: BufferHandle, offset: u64) {
+        let Some(buf) = self.buffers.get(&buffer) else {
+            tracing::error!(
+                "SetVertexBuffer: buffer handle {buffer} not found; vertex binding will be missing"
+            );
+            return;
+        };
+        let metal_slot = u64::from(slot) + super::types::VERTEX_BUFFER_START_SLOT;
+        self.encoder
+            .set_vertex_buffer(metal_slot, Some(&buf.buffer), offset);
+    }
+
+    fn bind_resources_raw(
+        &self,
+        indices: &[u32],
+        user: &[u32],
+        frame_table_base: u32,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            indices.is_empty(),
+            "BindResourcesRaw with indices in frame-table path: \
+             use frame_table::prepare_render_commands or lower_render_pass_commands"
+        );
+        let absolute_base = self.prologue_row.unwrap_or(0)
+            * crate::frame_table::FRAME_TABLE_ROW_STRIDE
+            + frame_table_base;
+        let mut layout = PushLayout::default();
+        shared::fill_frame_table_dispatch(&mut layout, absolute_base, user);
+        shared::set_frame_table_slots(
+            &mut layout,
+            crate::frame_table::FRAME_TABLE_SELECTOR_SLOT,
+            crate::frame_table::FRAME_TABLE_DEVICE_SLOT,
+        );
+        bind_push_bytes(self.encoder, layout.as_bytes(), self.is_mesh)
+    }
+
+    fn draw_indexed(&self, index_count: u32, instance_count: u32, first_index: u32) {
+        let Some((buffer_handle, offset, format)) = self.index_buffer else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(&buffer_handle) else {
+            tracing::error!(
+                "DrawIndexed: index buffer handle {buffer_handle} not found; draw call skipped"
+            );
+            return;
+        };
+        self.encoder.draw_indexed_primitives_instanced(
+            self.primitive_type,
+            u64::from(index_count),
+            index_format_to_mtl(format),
+            &buf.buffer,
+            offset + u64::from(first_index) * u64::from(format.size()),
+            u64::from(instance_count),
+        );
+    }
+
+    fn dispatch_mesh(&self, x: u32, y: u32, z: u32) -> Result<()> {
+        anyhow::ensure!(
+            self.is_mesh,
+            "DispatchMesh requires a mesh pipeline (set_mesh_pipeline)"
+        );
+        super::objc_catch::catch_objc("draw_mesh_threadgroups", || {
+            self.encoder.draw_mesh_threadgroups(
+                mtl::MTLSize {
+                    width: u64::from(x),
+                    height: u64::from(y),
+                    depth: u64::from(z),
+                },
+                self.object_threadgroup,
+                self.mesh_threadgroup,
+            );
+        })?;
+        Ok(())
+    }
+}
+
+/// Record render commands into a Metal render command encoder.
+pub(super) fn record(
+    encoder: &mtl::RenderCommandEncoderRef,
+    commands: &[RenderCommand],
+    pipelines: &HashMap<PipelineHandle, PipelineState>,
+    buffers: &HashMap<BufferHandle, super::types::BufferState>,
+    prologue_row: Option<u32>,
+) -> Result<()> {
+    let mut recorder = RenderRecorder {
+        encoder,
+        pipelines,
+        buffers,
+        prologue_row,
+        index_buffer: None,
+        primitive_type: MTLPrimitiveType::Triangle,
+        is_mesh: false,
+        object_threadgroup: mtl::MTLSize {
+            width: 0,
+            height: 0,
+            depth: 0,
+        },
+        mesh_threadgroup: mtl::MTLSize {
+            width: 1,
+            height: 1,
+            depth: 1,
+        },
+    };
+    commands.iter().try_for_each(|cmd| recorder.record(cmd))
 }
 
 /// Create a render pass descriptor for the given color attachments (pass slot order).

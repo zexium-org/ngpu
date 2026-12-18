@@ -244,6 +244,93 @@ pub(super) fn import_external(
     Ok(handles)
 }
 
+fn texture_usage(access: TextureKind, flags: TextureFlags) -> MTLTextureUsage {
+    let mut usage = match access {
+        TextureKind::Interpolated => MTLTextureUsage::ShaderRead,
+        TextureKind::Direct | TextureKind::DirectInterpolated => {
+            MTLTextureUsage::ShaderWrite | MTLTextureUsage::ShaderRead
+        }
+    };
+    if flags.contains(TextureFlags::RENDER_TARGET) {
+        usage |= MTLTextureUsage::RenderTarget;
+    }
+    if flags.contains(TextureFlags::COPY_SRC) {
+        usage |= MTLTextureUsage::ShaderRead;
+    }
+    usage
+}
+
+/// Bindless slots of a new texture: per-mip storage-image slots (with their views) and one
+/// sampled slot over all mips.
+struct TextureSlots {
+    storage_arg_indices: Vec<u32>,
+    storage_views: Vec<mtl::Texture>,
+    sampled_arg_buffer_index: Option<u32>,
+}
+
+fn register_texture_slots(
+    logical_device: &super::types::LogicalDevice,
+    handle: TextureHandle,
+    texture: &mtl::TextureRef,
+    format: TextureFormat,
+    mip_levels: u32,
+    access: TextureKind,
+) -> TextureSlots {
+    let mut storage_arg_indices = Vec::new();
+    let mut storage_views = Vec::new();
+    if matches!(
+        access,
+        TextureKind::Direct | TextureKind::DirectInterpolated
+    ) {
+        for mip_level in 0..mip_levels {
+            let local = logical_device
+                .descriptors
+                .lock_unpoisoned()
+                .resource_registry
+                .register_storage_image(handle);
+            let global = ResourceRegistry::storage_image_global_index(local);
+            let encoder = &logical_device.storage_image_encoder;
+            if mip_levels == 1 {
+                encode_texture_slot(&logical_device.argument_buffer, encoder, global, texture);
+            } else {
+                let view = texture.new_texture_view_from_slice(
+                    format_to_mtl(format),
+                    mtl::MTLTextureType::D2,
+                    mtl::NSRange::new(u64::from(mip_level), 1),
+                    mtl::NSRange::new(0, 1),
+                );
+                encode_texture_slot(&logical_device.argument_buffer, encoder, global, &view);
+                storage_views.push(view);
+            }
+            storage_arg_indices.push(local);
+        }
+    }
+
+    let has_sampled = matches!(
+        access,
+        TextureKind::Interpolated | TextureKind::DirectInterpolated
+    );
+    let sampled_arg_buffer_index = has_sampled.then(|| {
+        let local = logical_device
+            .descriptors
+            .lock_unpoisoned()
+            .resource_registry
+            .register_texture(handle);
+        encode_texture_slot(
+            &logical_device.argument_buffer,
+            &logical_device.texture_encoder,
+            ResourceRegistry::texture_global_index(local),
+            texture,
+        );
+        local
+    });
+    TextureSlots {
+        storage_arg_indices,
+        storage_views,
+        sampled_arg_buffer_index,
+    }
+}
+
 /// Create a texture with `extent.mip_levels` mip levels.
 ///
 /// Slot layout: `storage_arg_indices[mip]` is the storage-image slot of level `mip` (a
@@ -267,23 +354,7 @@ pub(super) fn create(
     descriptor.set_height(u64::from(height));
     descriptor.set_mipmap_level_count(u64::from(extent.mip_levels));
     descriptor.set_pixel_format(format_to_mtl(format));
-
-    let mut mtl_usage = mtl::MTLTextureUsage::Unknown;
-    match access {
-        TextureKind::Interpolated => {
-            mtl_usage |= MTLTextureUsage::ShaderRead;
-        }
-        TextureKind::Direct | TextureKind::DirectInterpolated => {
-            mtl_usage |= MTLTextureUsage::ShaderWrite | MTLTextureUsage::ShaderRead;
-        }
-    }
-    if flags.contains(TextureFlags::RENDER_TARGET) {
-        mtl_usage |= MTLTextureUsage::RenderTarget;
-    }
-    if flags.contains(TextureFlags::COPY_SRC) {
-        mtl_usage |= MTLTextureUsage::ShaderRead;
-    }
-    descriptor.set_usage(mtl_usage);
+    descriptor.set_usage(texture_usage(access, flags));
     let storage_mode = {
         let logical_device = state
             .devices
@@ -305,68 +376,24 @@ pub(super) fn create(
 
     let logical_device = state
         .devices
-        .get_mut(&device_handle)
+        .get(&device_handle)
         .context("Invalid device handle")?;
-
+    let TextureSlots {
+        storage_arg_indices,
+        storage_views,
+        sampled_arg_buffer_index,
+    } = register_texture_slots(
+        logical_device,
+        handle,
+        &texture,
+        format,
+        extent.mip_levels,
+        access,
+    );
     let is_storage_image = matches!(
         access,
         TextureKind::Direct | TextureKind::DirectInterpolated
     );
-    let has_sampled = matches!(
-        access,
-        TextureKind::Interpolated | TextureKind::DirectInterpolated
-    );
-
-    let mut storage_arg_indices = Vec::new();
-    let mut storage_views = Vec::new();
-    if is_storage_image {
-        for mip_level in 0..extent.mip_levels {
-            let local = logical_device
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .register_storage_image(handle);
-            let global = ResourceRegistry::storage_image_global_index(local);
-            if extent.mip_levels == 1 {
-                encode_texture_slot(
-                    &logical_device.argument_buffer,
-                    &logical_device.storage_image_encoder,
-                    global,
-                    &texture,
-                );
-            } else {
-                let view = texture.new_texture_view_from_slice(
-                    format_to_mtl(format),
-                    mtl::MTLTextureType::D2,
-                    mtl::NSRange::new(u64::from(mip_level), 1),
-                    mtl::NSRange::new(0, 1),
-                );
-                encode_texture_slot(
-                    &logical_device.argument_buffer,
-                    &logical_device.storage_image_encoder,
-                    global,
-                    &view,
-                );
-                storage_views.push(view);
-            }
-            storage_arg_indices.push(local);
-        }
-    }
-
-    let sampled_arg_buffer_index = has_sampled.then(|| {
-        let local = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_texture(handle);
-        encode_texture_slot(
-            &logical_device.argument_buffer,
-            &logical_device.texture_encoder,
-            ResourceRegistry::texture_global_index(local),
-            &texture,
-        );
-        local
-    });
     tracing::debug!(
         "Allocated texture {} from {} at storage slots {:?} sampled slot {:?} mips={}",
         handle,

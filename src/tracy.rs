@@ -30,7 +30,7 @@ macro_rules! tracy_zone {
         $crate::_tracy_client::span!($name, 0)
     };
     ($name:expr, $text:expr) => {{
-        let mut span = $crate::_tracy_client::span!($name, 0);
+        let span = $crate::_tracy_client::span!($name, 0);
         span.emit_text($text);
         span
     }};

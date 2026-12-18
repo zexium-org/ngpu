@@ -343,10 +343,7 @@ pub(super) fn cpu_writable_flat_slice(
     }
     let offset = usize::try_from(offset)?;
     Ok(unsafe {
-        std::slice::from_raw_parts(
-            buffer.buffer.contents().add(offset) as *const u8,
-            len,
-        )
+        std::slice::from_raw_parts(buffer.buffer.contents().add(offset) as *const u8, len)
     })
 }
 

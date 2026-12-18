@@ -125,9 +125,9 @@ fn patch_msl_threadgroup_copies(msl: &str) -> String {
             && line.contains("= *kernelContext");
         let is_p2 = trimmed.starts_with("thread array<")
             && !line.contains("= *kernelContext")
-            && line.split_once(" = ").is_some_and(|(_, rhs)| {
-                tg_ref_vars.contains(rhs.trim_end_matches(';').trim())
-            });
+            && line
+                .split_once(" = ")
+                .is_some_and(|(_, rhs)| tg_ref_vars.contains(rhs.trim_end_matches(';').trim()));
 
         let patched = if is_p1_explicit || is_p1_implicit || is_p2 {
             let s = if is_p1_implicit {
@@ -164,7 +164,6 @@ fn bind_threadgroup_reference(
     if gt >= eq {
         return line.to_string();
     }
-    // `"> "` is ASCII: `head` ends with `>`, `tail` starts with the space.
     let Some((head, tail)) = line.split_at_checked(gt + 1) else {
         return line.to_string();
     };
@@ -311,6 +310,112 @@ pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
     format!("{prefix}{ASSIGN_NEEDLE}{assignment_rest};{injection}{tail}")
 }
 
+fn log_parameter_blocks(reflection: &crate::slang::ShaderReflection, entry_point: &str) {
+    if reflection.parameter_blocks.is_empty() {
+        return;
+    }
+    tracing::debug!(
+        "Shader {} has {} ParameterBlock(s):",
+        entry_point,
+        reflection.parameter_blocks.len()
+    );
+    for pb in &reflection.parameter_blocks {
+        tracing::debug!(
+            "  - {} at slot {} (size={}, alignment={}, fields={})",
+            pb.name,
+            pb.binding_slot,
+            pb.size,
+            pb.alignment,
+            pb.fields.len()
+        );
+        for field in &pb.fields {
+            tracing::debug!(
+                "    - {}: {:?} at offset {} (size={})",
+                field.name,
+                field.resource_kind,
+                field.offset,
+                field.size
+            );
+        }
+    }
+}
+
+/// Applies the stage-specific MSL rewrites; stages without a rewrite pass through unchanged.
+fn patch_msl_for_stage(stage: SlangStage, entry_point: &str, raw_msl: String) -> String {
+    let log_if_changed = |before: &str, after: &str, what: &str| {
+        if before != after {
+            tracing::debug!("Applied {what} for {entry_point}");
+        }
+    };
+    match stage {
+        SlangStage::Vertex => {
+            let patched = patch_vertex_msl_entry_point_params(&raw_msl);
+            log_if_changed(
+                &raw_msl,
+                &patched,
+                "vertex EntryPointParams [[buffer(1)]] patch",
+            );
+            let patched2 = patch_vertex_stage_in_pointer(&patched);
+            log_if_changed(
+                &patched,
+                &patched2,
+                "vertex [[stage_in]] pointer-to-value patch",
+            );
+            patched2
+        }
+        SlangStage::Compute => {
+            let patched = patch_compute_msl(&raw_msl);
+            log_if_changed(
+                &raw_msl,
+                &patched,
+                "compute MSL patches (EntryPointParams / threadgroup copy)",
+            );
+            patched
+        }
+        SlangStage::Mesh => {
+            let patched = patch_mesh_msl_user_semantics(&raw_msl);
+            log_if_changed(&raw_msl, &patched, "mesh [[user]] semantic rename patch");
+            patched
+        }
+        _ => raw_msl,
+    }
+}
+
+/// Writes `msl` below `$NGPU_DUMP_SHADERS` when the variable is set; dump failures are ignored.
+fn dump_msl_if_requested(entry_point: &str, msl: &str) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static DUMP_IDX: AtomicU32 = AtomicU32::new(0);
+    let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") else {
+        return;
+    };
+    let idx = DUMP_IDX.fetch_add(1, Ordering::Relaxed);
+    let dir = std::path::Path::new(&dump_dir);
+    let _ = std::fs::create_dir_all(dir);
+    let filename = format!("{idx:03}_{entry_point}.metal");
+    if let Ok(mut f) = std::fs::File::create(dir.join(&filename)) {
+        let _ = f.write_all(msl.as_bytes());
+        tracing::info!("Dumped MSL to {}/{}", dump_dir, filename);
+    }
+}
+
+/// Selects precise floating-point math; falls back to `fastMathEnabled = NO` on older OSes.
+fn enable_precise_math(options: &mtl::CompileOptions) {
+    const MTL_MATH_MODE_SAFE: isize = 0;
+    const MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST: isize = 0;
+    let raw = options.as_ptr();
+    unsafe {
+        let supports_split: objc::runtime::BOOL =
+            msg_send![raw, respondsToSelector: sel!(setMathFloatingPointFunctions:)];
+        if supports_split == objc::runtime::YES {
+            let (): () = msg_send![raw, setMathMode: MTL_MATH_MODE_SAFE];
+            let (): () = msg_send![raw, setMathFloatingPointFunctions: MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST];
+        } else {
+            options.set_fast_math_enabled(false);
+        }
+    }
+}
+
 /// Compile a shader stage to MSL and create a Metal library.
 fn compile_stage_with_reflection(
     slang_compiler: &SlangCompiler,
@@ -330,32 +435,7 @@ fn compile_stage_with_reflection(
     let result = compile_outcome
         .with_context(|| format!("Failed to compile {} shader stage", desc.entry_point))?;
 
-    if !result.reflection.parameter_blocks.is_empty() {
-        tracing::debug!(
-            "Shader {} has {} ParameterBlock(s):",
-            desc.entry_point,
-            result.reflection.parameter_blocks.len()
-        );
-        for pb in &result.reflection.parameter_blocks {
-            tracing::debug!(
-                "  - {} at slot {} (size={}, alignment={}, fields={})",
-                pb.name,
-                pb.binding_slot,
-                pb.size,
-                pb.alignment,
-                pb.fields.len()
-            );
-            for field in &pb.fields {
-                tracing::debug!(
-                    "    - {}: {:?} at offset {} (size={})",
-                    field.name,
-                    field.resource_kind,
-                    field.offset,
-                    field.size
-                );
-            }
-        }
-    }
+    log_parameter_blocks(&result.reflection, desc.entry_point);
 
     let raw_msl = result
         .shader
@@ -367,80 +447,18 @@ fn compile_stage_with_reflection(
             .extra_defines
             .iter()
             .any(|(name, _)| *name == crate::shader::PRECISE_MATH_DEFINE);
-
-    let msl_source = if desc.stage == SlangStage::Vertex {
-        let patched = patch_vertex_msl_entry_point_params(&raw_msl);
-        if patched != raw_msl {
-            tracing::debug!(
-                "Applied vertex EntryPointParams [[buffer(1)]] patch for {}",
-                desc.entry_point
-            );
-        }
-        let patched2 = patch_vertex_stage_in_pointer(&patched);
-        if patched2 != patched {
-            tracing::debug!(
-                "Applied vertex [[stage_in]] pointer-to-value patch for {}",
-                desc.entry_point
-            );
-        }
-        patched2
-    } else if desc.stage == SlangStage::Compute {
-        let patched = patch_compute_msl(&raw_msl);
-        if patched != raw_msl {
-            tracing::debug!(
-                "Applied compute MSL patches (EntryPointParams / threadgroup copy) for {}",
-                desc.entry_point
-            );
-        }
-        patched
-    } else if desc.stage == SlangStage::Mesh {
-        let patched = patch_mesh_msl_user_semantics(&raw_msl);
-        if patched != raw_msl {
-            tracing::debug!(
-                "Applied mesh [[user]] semantic rename patch for {}",
-                desc.entry_point
-            );
-        }
-        patched
-    } else {
-        raw_msl
-    };
+    let msl_source = patch_msl_for_stage(desc.stage, desc.entry_point, raw_msl);
 
     tracing::debug!(
         "Compiled MSL {} shader ({} bytes)",
         desc.entry_point,
         msl_source.len()
     );
-
-    if let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") {
-        use std::io::Write;
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static DUMP_IDX: AtomicU32 = AtomicU32::new(0);
-        let idx = DUMP_IDX.fetch_add(1, Ordering::Relaxed);
-        let dir = std::path::Path::new(&dump_dir);
-        let _ = std::fs::create_dir_all(dir);
-        let filename = format!("{:03}_{}.metal", idx, desc.entry_point);
-        if let Ok(mut f) = std::fs::File::create(dir.join(&filename)) {
-            let _ = f.write_all(msl_source.as_bytes());
-            tracing::info!("Dumped MSL to {}/{}", dump_dir, filename);
-        }
-    }
+    dump_msl_if_requested(desc.entry_point, &msl_source);
 
     let options = mtl::CompileOptions::new();
     if precise_math {
-        const MTL_MATH_MODE_SAFE: isize = 0;
-        const MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST: isize = 0;
-        let raw = options.as_ptr();
-        unsafe {
-            let supports_split: objc::runtime::BOOL =
-                msg_send![raw, respondsToSelector: sel!(setMathFloatingPointFunctions:)];
-            if supports_split == objc::runtime::YES {
-                let (): () = msg_send![raw, setMathMode: MTL_MATH_MODE_SAFE];
-                let (): () = msg_send![raw, setMathFloatingPointFunctions: MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST];
-            } else {
-                options.set_fast_math_enabled(false);
-            }
-        }
+        enable_precise_math(&options);
     }
     let library = device
         .new_library_with_source(&msl_source, &options)
@@ -455,145 +473,147 @@ fn compile_stage_with_reflection(
     Ok((library, Some(result.reflection)))
 }
 
-/// Ensure a shader stage is compiled. Compiles on first access.
-pub(super) fn ensure_stage_compiled(
+/// Inputs copied out of a [`ShaderState`] so compilation runs without borrowing `MetalState`.
+struct CompileScratch {
+    device_handle: DeviceHandle,
+    slang_source: String,
+    search_paths: Vec<String>,
+    optimization_level: crate::types::OptimizationLevel,
+    defines: Vec<(String, String)>,
+    layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
+    entry_point: &'static str,
+}
+
+fn slot_remap_fingerprint_of(shader: &ShaderState, stage: SlangStage) -> u64 {
+    shader
+        .stage_slot_remaps
+        .get(&stage)
+        .map_or(0, crate::slang::graphics_link::slot_remap_fingerprint)
+}
+
+/// Whether the identity (unremapped) library cache of `stage` is empty.
+fn identity_library_missing(shader: &ShaderState, stage: SlangStage) -> Result<bool> {
+    Ok(match stage {
+        SlangStage::Vertex => shader.vertex_library.is_none(),
+        SlangStage::Fragment => shader.fragment_library.is_none(),
+        SlangStage::Compute => shader.compute_library.is_none(),
+        SlangStage::RayGeneration
+        | SlangStage::Intersection
+        | SlangStage::AnyHit
+        | SlangStage::ClosestHit
+        | SlangStage::Miss
+        | SlangStage::Callable
+        | SlangStage::Mesh
+        | SlangStage::Amplification => !shader.extra_libraries.contains_key(&stage),
+        other => anyhow::bail!("Unsupported shader stage: {other:?}"),
+    })
+}
+
+/// Compile inputs for `stage`, or `None` when its library is already cached.
+fn compile_scratch(shader: &ShaderState, stage: SlangStage) -> Result<Option<CompileScratch>> {
+    let fingerprint = slot_remap_fingerprint_of(shader, stage);
+    if fingerprint != 0 {
+        if shader
+            .remapped_libraries
+            .contains_key(&(stage as u32, fingerprint))
+        {
+            return Ok(None);
+        }
+    } else if !identity_library_missing(shader, stage)? {
+        return Ok(None);
+    }
+    let entry_point = crate::slang::canonical_entry_point(stage)
+        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
+    let slang_source = crate::backend::shared::shader_source_with_stage_remap(
+        &shader.slang_source,
+        stage,
+        shader.stage_slot_remaps.get(&stage),
+    )
+    .into_owned();
+    Ok(Some(CompileScratch {
+        device_handle: shader.device_handle,
+        slang_source,
+        search_paths: shader.search_paths.clone(),
+        optimization_level: shader.optimization_level,
+        defines: shader.defines.clone(),
+        layout_checks: shader.layout_checks.clone(),
+        entry_point,
+    }))
+}
+
+fn compile_scratch_library(
     state: &mut MetalState,
-    shader_handle: ShaderHandle,
-    stage: SlangStage,
-) -> Result<()> {
-    struct CompileScratch {
-        device_handle: DeviceHandle,
-        slang_source: String,
-        search_paths: Vec<String>,
-        optimization_level: crate::types::OptimizationLevel,
-        defines: Vec<(String, String)>,
-        layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
-        entry_point: &'static str,
-    }
-
-    let remapped_hit = {
-        let shader = state
-            .shaders
-            .get(&shader_handle)
-            .context("Invalid shader handle")?;
-        let remap = shader.stage_slot_remaps.get(&stage);
-        let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
-        if fp != 0 {
-            shader.remapped_libraries.contains_key(&(stage as u32, fp))
-        } else {
-            false
-        }
-    };
-    if remapped_hit {
-        return Ok(());
-    }
-
-    let maybe_scratch: Option<CompileScratch> = {
-        let shader = state
-            .shaders
-            .get(&shader_handle)
-            .context("Invalid shader handle")?;
-        let remap = shader.stage_slot_remaps.get(&stage);
-        let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
-        if fp == 0 {
-            let need_compile = match stage {
-                SlangStage::Vertex => shader.vertex_library.is_none(),
-                SlangStage::Fragment => shader.fragment_library.is_none(),
-                SlangStage::Compute => shader.compute_library.is_none(),
-                SlangStage::RayGeneration
-                | SlangStage::Intersection
-                | SlangStage::AnyHit
-                | SlangStage::ClosestHit
-                | SlangStage::Miss
-                | SlangStage::Callable
-                | SlangStage::Mesh
-                | SlangStage::Amplification => !shader.extra_libraries.contains_key(&stage),
-                other => anyhow::bail!("Unsupported shader stage: {other:?}"),
-            };
-            if !need_compile {
-                return Ok(());
-            }
-        }
-        let entry_point = crate::slang::canonical_entry_point(stage)
-            .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
-        let source = crate::backend::shared::shader_source_with_stage_remap(
-            &shader.slang_source,
-            stage,
-            remap,
-        )
-        .into_owned();
-        Some(CompileScratch {
-            device_handle: shader.device_handle,
-            slang_source: source,
-            search_paths: shader.search_paths.clone(),
-            optimization_level: shader.optimization_level,
-            defines: shader.defines.clone(),
-            layout_checks: shader.layout_checks.clone(),
-            entry_point,
-        })
-    };
-
-    let Some(scratch) = maybe_scratch else {
-        return Ok(());
-    };
-
+    scratch: &CompileScratch,
+    shader_stage: SlangStage,
+) -> Result<(Library, Option<crate::slang::ShaderReflection>)> {
+    let supports_raytracing = state
+        .devices
+        .get(&scratch.device_handle)
+        .context("Shader's device no longer valid")?
+        .device
+        .supports_raytracing();
     let mtl_dev = state
         .devices
         .get(&scratch.device_handle)
         .context("Shader's device no longer valid")?
         .device
         .clone();
-
-    let search_path_refs: Vec<&str> = scratch
-        .search_paths
-        .iter()
-        .map(std::string::String::as_str)
-        .collect();
-    let extra_defines: Vec<(&str, &str)> = scratch
+    let search_path_refs: Vec<&str> = scratch.search_paths.iter().map(String::as_str).collect();
+    let mut extra_defines: Vec<(&str, &str)> = scratch
         .defines
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    let mut extra_defines = extra_defines;
-    if extra_defines.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY")
-        && state
-            .devices
-            .get(&scratch.device_handle)
-            .is_some_and(|ld| ld.device.supports_raytracing())
-    {
+    if supports_raytracing && extra_defines.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY") {
         extra_defines.push(("NGPU_RAY_QUERY", "1"));
     }
     let compile_desc = ShaderStageCompileDesc {
         slang_source: &scratch.slang_source,
         search_paths: &search_path_refs,
         entry_point: scratch.entry_point,
-        stage,
+        stage: shader_stage,
         extra_defines: &extra_defines,
         layout_checks: &scratch.layout_checks,
         optimization_level: scratch.optimization_level,
     };
-
     let compiler = state.slang_compiler_mut_or_init()?;
-    let (library, reflection) = compile_stage_with_reflection(compiler, &mtl_dev, &compile_desc)?;
+    compile_stage_with_reflection(compiler, &mtl_dev, &compile_desc)
+}
+
+/// Ensure a shader stage is compiled. Compiles on first access.
+pub(super) fn ensure_stage_compiled(
+    state: &mut MetalState,
+    shader_handle: ShaderHandle,
+    shader_stage: SlangStage,
+) -> Result<()> {
+    let scratch = {
+        let shader = state
+            .shaders
+            .get(&shader_handle)
+            .context("Invalid shader handle")?;
+        compile_scratch(shader, shader_stage)?
+    };
+    let Some(scratch) = scratch else {
+        return Ok(());
+    };
+
+    let (library, reflection) = compile_scratch_library(state, &scratch, shader_stage)?;
 
     let shader = state
         .shaders
         .get_mut(&shader_handle)
-        .expect("shader handle must be valid after ensure_stage_compiled");
-    let fp = shader
-        .stage_slot_remaps
-        .get(&stage)
-        .map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
-    if fp != 0 {
+        .context("Invalid shader handle")?;
+    let fingerprint = slot_remap_fingerprint_of(shader, shader_stage);
+    if fingerprint != 0 {
         shader
             .remapped_libraries
-            .insert((stage as u32, fp), library);
+            .insert((shader_stage as u32, fingerprint), library);
     } else {
-        install_metal_stage_library(shader, stage, library);
+        install_metal_stage_library(shader, shader_stage, library);
     }
 
     if shader.reflection.is_none() {
-        let reflection = reflection.map(|mut r| {
+        shader.reflection = reflection.map(|mut r| {
             if r.push_constant_categories.is_empty() {
                 r.push_constant_categories =
                     crate::slang::virtual_main::extract_push_constant_categories(
@@ -602,13 +622,10 @@ pub(super) fn ensure_stage_compiled(
             }
             r
         });
-        shader.reflection = reflection;
     }
-
     if !scratch.layout_checks.is_empty() {
         shader.layout_checks.clear();
     }
-
     Ok(())
 }
 

@@ -43,9 +43,7 @@
 
 use super::super::{DeviceHandle, FrameToken, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::compute;
-#[cfg(target_os = "macos")]
-use super::objc_id::YES;
-use super::objc_id::{NO, id, nil};
+use super::objc_id::{NO, YES, id, nil};
 use super::types::{
     ARGUMENT_BUFFER_SIZE, MAX_FRAMES_IN_FLIGHT, MetalState, ResourceRegistry, SurfaceState,
     TextureState,
@@ -68,6 +66,135 @@ use super::types::{SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWa
 use crate::backend::{PresentFinishState, PresentGpuWork};
 use crate::timeline::TimelineValue;
 
+/// `CAMetalLayer` installed on a window view.
+struct InstalledLayer {
+    layer: id,
+    /// The view already hosted a non-Metal layer, so the new layer was added as a sublayer.
+    #[cfg(target_os = "ios")]
+    hosted_as_sublayer: bool,
+}
+
+/// Native view of `window`.
+fn native_view(window: &dyn HasWindowHandle) -> Result<id> {
+    let window_handle = window
+        .window_handle()
+        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e:?}"))?;
+    match window_handle.as_raw() {
+        #[cfg(target_os = "macos")]
+        RawWindowHandle::AppKit(handle) => Ok(handle.ns_view.as_ptr() as id),
+        #[cfg(target_os = "ios")]
+        RawWindowHandle::UiKit(handle) => Ok(handle.ui_view.as_ptr() as id),
+        other => anyhow::bail!("expected AppKit/UiKit window handle, got {other:?}"),
+    }
+}
+
+/// Points `layer` at the device and applies the shared presentation settings.
+///
+/// # Safety
+/// `layer` must be a live `CAMetalLayer`.
+unsafe fn configure_layer(
+    layer: id,
+    logical_device: &super::types::LogicalDevice,
+    alpha_mode: crate::types::SurfaceAlphaMode,
+) {
+    let pixel_format = if logical_device.memory.discrete {
+        MTLPixelFormat::BGRA8Unorm
+    } else {
+        MTLPixelFormat::RGBA8Unorm
+    };
+    let opaque = if alpha_mode == crate::types::SurfaceAlphaMode::PreMultiplied {
+        NO
+    } else {
+        YES
+    };
+    unsafe {
+        let () = msg_send![layer, setDevice: logical_device.device.as_ptr()];
+        let () = msg_send![layer, setPixelFormat: pixel_format];
+        let () = msg_send![layer, setFramebufferOnly: NO];
+        let () = msg_send![layer, setOpaque: opaque];
+    }
+}
+
+/// Attaches a new `CAMetalLayer` to `view`.
+///
+/// # Safety
+/// `view` must be a live `NSView` (macOS) or `UIView` (iOS) that outlives this call.
+unsafe fn install_layer(
+    view: id,
+    logical_device: &super::types::LogicalDevice,
+    alpha_mode: crate::types::SurfaceAlphaMode,
+) -> InstalledLayer {
+    unsafe {
+        let layer: id = msg_send![class!(CAMetalLayer), layer];
+        #[cfg(target_os = "macos")]
+        {
+            configure_layer(layer, logical_device, alpha_mode);
+            let () = msg_send![view, setWantsLayer: YES];
+            let () = msg_send![view, setLayer: layer];
+            InstalledLayer { layer }
+        }
+        #[cfg(target_os = "ios")]
+        {
+            let scale: f64 = msg_send![view, contentScaleFactor];
+            let existing: id = msg_send![view, layer];
+            let is_metal: objc::runtime::BOOL =
+                msg_send![existing, isKindOfClass: class!(CAMetalLayer)];
+            let hosted_as_sublayer = is_metal == NO;
+            let layer = if hosted_as_sublayer {
+                let bounds: core_graphics_types::geometry::CGRect = msg_send![view, bounds];
+                let () = msg_send![layer, setFrame: bounds];
+                let mask: usize = 18;
+                let () = msg_send![layer, setAutoresizingMask: mask];
+                let () = msg_send![existing, addSublayer: layer];
+                layer
+            } else {
+                existing
+            };
+            configure_layer(layer, logical_device, alpha_mode);
+            let () = msg_send![layer, setContentsScale: scale];
+            InstalledLayer {
+                layer,
+                hosted_as_sublayer,
+            }
+        }
+    }
+}
+
+/// Drawable size of `view` in pixels.
+///
+/// # Safety
+/// `view` must be a live `NSView` (macOS) or `UIView` (iOS).
+unsafe fn view_pixel_size(view: id) -> (f64, f64) {
+    unsafe {
+        #[cfg(target_os = "macos")]
+        {
+            let r: cocoa::foundation::NSRect = msg_send![view, frame];
+            (r.size.width, r.size.height)
+        }
+        #[cfg(target_os = "ios")]
+        {
+            let r: core_graphics_types::geometry::CGRect = msg_send![view, bounds];
+            let scale: f64 = msg_send![view, contentScaleFactor];
+            (r.size.width * scale, r.size.height * scale)
+        }
+    }
+}
+
+fn new_depth_texture(
+    device: &mtl::DeviceRef,
+    format: crate::types::DepthFormat,
+    width: u32,
+    height: u32,
+) -> mtl::Texture {
+    let depth_desc = TextureDescriptor::new();
+    depth_desc.set_width(u64::from(width));
+    depth_desc.set_height(u64::from(height));
+    depth_desc.set_pixel_format(depth_format_to_mtl(format));
+    depth_desc.set_usage(MTLTextureUsage::RenderTarget);
+    depth_desc.set_storage_mode(MTLStorageMode::Private);
+    device.new_texture(&depth_desc)
+}
+
 /// Create a surface for window presentation.
 /// When `config.depth_format` is `Some`, a depth buffer is created for 3D rendering.
 ///
@@ -83,105 +210,23 @@ pub(super) fn create(
     let depth_format = config.depth_format;
     let logical_device = state
         .devices
-        .get_mut(&device_handle)
+        .get(&device_handle)
         .context("Invalid device handle")?;
+    let view = native_view(window)?;
 
-    let window_handle = window
-        .window_handle()
-        .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e:?}"))?;
-
-    let view = match window_handle.as_raw() {
-        #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(handle) => handle.ns_view.as_ptr() as id,
-        #[cfg(target_os = "ios")]
-        RawWindowHandle::UiKit(handle) => handle.ui_view.as_ptr() as id,
-        other => anyhow::bail!("expected AppKit/UiKit window handle, got {other:?}"),
+    let (installed, width, height) = unsafe {
+        let installed = install_layer(view, logical_device, config.alpha_mode);
+        let (fw, fh) = view_pixel_size(view);
+        let () = msg_send![installed.layer, setDrawableSize: CGSize::new(fw, fh)];
+        (
+            installed,
+            sat_u32_from_f64(fw).max(1),
+            sat_u32_from_f64(fh).max(1),
+        )
     };
-
-    #[cfg(target_os = "ios")]
-    let mut ios_hosted_as_sublayer = false;
-    let (layer, width, height) = unsafe {
-        let layer: id = msg_send![class!(CAMetalLayer), layer];
-        let () = msg_send![layer, setDevice: logical_device.device.as_ptr()];
-        let pixel_format = if logical_device.memory.discrete {
-            MTLPixelFormat::BGRA8Unorm
-        } else {
-            MTLPixelFormat::RGBA8Unorm
-        };
-        let () = msg_send![layer, setPixelFormat: pixel_format];
-        let () = msg_send![layer, setFramebufferOnly: NO];
-
-        #[cfg(target_os = "macos")]
-        {
-            let () = msg_send![view, setWantsLayer: YES];
-            let () = msg_send![view, setLayer: layer];
-        }
-        #[cfg(target_os = "ios")]
-        {
-            let scale: f64 = msg_send![view, contentScaleFactor];
-            let () = msg_send![layer, setContentsScale: scale];
-            let existing: id = msg_send![view, layer];
-            let is_metal: objc::runtime::BOOL =
-                msg_send![existing, isKindOfClass: class!(CAMetalLayer)];
-            if is_metal != NO {
-                layer = existing;
-                let () = msg_send![layer, setDevice: logical_device.device.as_ptr()];
-                let pixel_format = if logical_device.memory.discrete {
-                    MTLPixelFormat::BGRA8Unorm
-                } else {
-                    MTLPixelFormat::RGBA8Unorm
-                };
-                let () = msg_send![layer, setPixelFormat: pixel_format];
-                let () = msg_send![layer, setFramebufferOnly: NO];
-                let () = msg_send![layer, setContentsScale: scale];
-            } else {
-                ios_hosted_as_sublayer = true;
-                let bounds: core_graphics_types::geometry::CGRect = msg_send![view, bounds];
-                let () = msg_send![layer, setFrame: bounds];
-                let mask: usize = 18;
-                let () = msg_send![layer, setAutoresizingMask: mask];
-                let () = msg_send![existing, addSublayer: layer];
-            }
-        }
-
-        let opaque = if config.alpha_mode == crate::types::SurfaceAlphaMode::PreMultiplied {
-            NO
-        } else {
-            YES
-        };
-        let () = msg_send![layer, setOpaque: opaque];
-
-        let (fw, fh) = {
-            #[cfg(target_os = "macos")]
-            {
-                let r: cocoa::foundation::NSRect = msg_send![view, frame];
-                (r.size.width, r.size.height)
-            }
-            #[cfg(target_os = "ios")]
-            {
-                let r: core_graphics_types::geometry::CGRect = msg_send![view, bounds];
-                let scale: f64 = msg_send![view, contentScaleFactor];
-                (r.size.width * scale, r.size.height * scale)
-            }
-        };
-        let size = CGSize::new(fw, fh);
-        let () = msg_send![layer, setDrawableSize: size];
-
-        let w = sat_u32_from_f64(fw).max(1);
-        let h = sat_u32_from_f64(fh).max(1);
-
-        (layer, w, h)
-    };
-
-    let depth_texture = depth_format.map(|df| {
-        let depth_desc = TextureDescriptor::new();
-        depth_desc.set_width(u64::from(width));
-        depth_desc.set_height(u64::from(height));
-        depth_desc.set_pixel_format(depth_format_to_mtl(df));
-        depth_desc.set_usage(MTLTextureUsage::RenderTarget);
-        depth_desc.set_storage_mode(MTLStorageMode::Private);
-        logical_device.device.new_texture(&depth_desc)
-    });
+    let layer = installed.layer;
+    let depth_texture =
+        depth_format.map(|df| new_depth_texture(&logical_device.device, df, width, height));
 
     let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = std::array::from_fn(|_| {
         logical_device
@@ -206,7 +251,7 @@ pub(super) fn create(
             current_frame: 0,
             layer: layer.cast::<std::ffi::c_void>(),
             #[cfg(target_os = "ios")]
-            ios_hosted_as_sublayer,
+            ios_hosted_as_sublayer: installed.hosted_as_sublayer,
             drawable_slots: std::array::from_fn(|_| None),
             drawable_texture_handles: std::array::from_fn(|_| None),
             current_texture_handle: None,
@@ -272,76 +317,85 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
     state.surfaces.remove(&surface);
 }
 
-/// Acquire the next swapchain image.
-///
-/// Calls `nextDrawable` on the `CAMetalLayer` inside an autorelease pool and
-/// registers the drawable's texture in the bindless descriptor set. The API
-/// returns autoreleased objects; Ngpu retains exactly one strong drawable ref
-/// and one strong texture ref (via [`register_surface_texture`]) before the pool
-/// drains. The texture handle is available via `frame_texture()` until
-/// `present()` is called.
-pub(super) fn acquire(
-    state: &mut MetalState,
+/// Frame slot and surface parameters fixed at the start of an acquire.
+struct AcquireSlot {
+    device_handle: DeviceHandle,
+    width: u32,
+    height: u32,
+    format: TextureFormat,
+    frame_slot: usize,
+    bindless_slot: u32,
+}
+
+/// Advances to the next frame slot and refreshes the surface size from the layer.
+fn begin_acquire(state: &mut MetalState, surface: SurfaceHandle) -> Result<AcquireSlot> {
+    let ss = state
+        .surfaces
+        .get_mut(&surface)
+        .context("Invalid surface handle")?;
+    let layer = ss.layer as id;
+    let size: CGSize = unsafe { msg_send![layer, drawableSize] };
+    ss.width = sat_u32_from_f64(size.width).max(1);
+    ss.height = sat_u32_from_f64(size.height).max(1);
+    ss.current_frame = (ss.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    let frame_slot = ss.current_frame;
+    Ok(AcquireSlot {
+        device_handle: ss.device_handle,
+        width: ss.width,
+        height: ss.height,
+        format: ss.format,
+        frame_slot,
+        bindless_slot: *ss.bindless_storage_slots.at(frame_slot)?,
+    })
+}
+
+/// Blocks until the GPU no longer uses the bindless slot of `frame_slot`.
+fn wait_for_slot(
+    state: &MetalState,
     surface: SurfaceHandle,
     ctx: super::ContextHandle,
-) -> Result<(SwapchainImageHandle, u32)> {
-    let _tz = crate::tracy_zone!("mtl.surface.acquire");
+    device_handle: DeviceHandle,
+    frame_slot: usize,
+) -> Result<()> {
+    let ss = state
+        .surfaces
+        .get(&surface)
+        .context("Invalid surface handle")?;
+    let mut slot_busy_until = *ss.bindless_slot_last_use.at(frame_slot)?;
+    if ss.drawable_slots.at(frame_slot)?.is_some()
+        && let Some(sc_arc) = state.contexts.get(&ctx)
+    {
+        slot_busy_until = slot_busy_until.max(
+            sc_arc
+                .lock_unpoisoned()
+                .last_committed_timeline
+                .unwrap_or(0),
+        );
+    }
+    if slot_busy_until <= super::context::device_retired(state, device_handle) {
+        return Ok(());
+    }
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-    let (device_handle, width, height, format, frame_slot, bindless_slot) = {
-        let ss = state
-            .surfaces
-            .get_mut(&surface)
-            .context("Invalid surface handle")?;
-        let layer = ss.layer as id;
-        let size: CGSize = unsafe { msg_send![layer, drawableSize] };
-        ss.width = sat_u32_from_f64(size.width).max(1);
-        ss.height = sat_u32_from_f64(size.height).max(1);
-        ss.current_frame = (ss.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
-        let frame_slot = ss.current_frame;
-        (
-            ss.device_handle,
-            ss.width,
-            ss.height,
-            ss.format,
-            frame_slot,
-            *ss.bindless_storage_slots.at(frame_slot)?,
-        )
-    };
-
-    let slot_busy_until = {
-        let ss = state
-            .surfaces
-            .get(&surface)
-            .context("Invalid surface handle")?;
-        let mut tv = *ss.bindless_slot_last_use.at(frame_slot)?;
-        if ss.drawable_slots.at(frame_slot)?.is_some()
-            && let Some(sc_arc) = state.contexts.get(&ctx)
-        {
-            tv = tv.max(
-                sc_arc
-                    .lock_unpoisoned()
-                    .last_committed_timeline
-                    .unwrap_or(0),
-            );
-        }
-        tv
-    };
-    if slot_busy_until > super::context::device_retired(state, device_handle) {
-        const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-        let _wz = crate::tracy_zone!("mtl.surface.acquire.wait_slot");
-        if !super::context::wait_until_device_seq_at_least(
+    let _wz = crate::tracy_zone!("mtl.surface.acquire.wait_slot");
+    anyhow::ensure!(
+        super::context::wait_until_device_seq_at_least(
             state,
             device_handle,
             slot_busy_until,
             TIMEOUT,
-        ) {
-            anyhow::bail!(
-                "surface acquire timed out waiting for timeline {slot_busy_until} to free bindless slot"
-            );
-        }
-    }
+        ),
+        "surface acquire timed out waiting for timeline {slot_busy_until} to free bindless slot"
+    );
+    Ok(())
+}
 
+/// Drops the drawable and texture a previous acquire left in `frame_slot` without presenting.
+fn release_unpresented_drawable(
+    state: &mut MetalState,
+    surface: SurfaceHandle,
+    frame_slot: usize,
+) -> Result<()> {
     if let Some(tex_handle) = state
         .surfaces
         .get(&surface)
@@ -360,56 +414,89 @@ pub(super) fn acquire(
         }
         *ss.drawable_texture_handles.at_mut(frame_slot)? = None;
     }
+    Ok(())
+}
 
-    let layer = state.surfaces.get(&surface).unwrap().layer as id;
-    let (drawable_ptr, tex_handle) =
-        autoreleasepool(|| -> Result<(*mut std::ffi::c_void, TextureHandle)> {
-            let _dz = crate::tracy_zone!("mtl.surface.nextDrawable");
-            let drawable: id = unsafe { msg_send![layer, nextDrawable] };
+/// Retains the layer's next drawable and registers its texture in the bindless set.
+fn next_drawable(
+    state: &mut MetalState,
+    layer: id,
+    slot: &AcquireSlot,
+) -> Result<(*mut std::ffi::c_void, TextureHandle)> {
+    autoreleasepool(|| {
+        let _dz = crate::tracy_zone!("mtl.surface.nextDrawable");
+        let drawable: id = unsafe { msg_send![layer, nextDrawable] };
 
-            if super::api_log::enabled() {
-                super::api_log::log_next_drawable(drawable != nil);
-            }
+        if super::api_log::enabled() {
+            super::api_log::log_next_drawable(drawable != nil);
+        }
+        anyhow::ensure!(drawable != nil, crate::error::SurfaceError::Timeout);
+        unsafe {
+            let () = msg_send![drawable, retain];
+        }
 
-            if drawable == nil {
-                anyhow::bail!(crate::error::SurfaceError::Timeout);
-            }
-            unsafe {
-                let () = msg_send![drawable, retain];
-            }
+        let texture_ptr: *mut Object = unsafe { msg_send![drawable, texture] };
+        let texture: &mtl::TextureRef = unsafe { &*(texture_ptr as *const mtl::TextureRef) };
+        let tex_handle = register_surface_texture(
+            state,
+            slot.device_handle,
+            texture,
+            slot.width,
+            slot.height,
+            slot.format,
+            slot.bindless_slot,
+        )?;
+        Ok((drawable.cast::<std::ffi::c_void>(), tex_handle))
+    })
+}
 
-            let texture_ptr: *mut Object = unsafe { msg_send![drawable, texture] };
-            let texture: &mtl::TextureRef = unsafe { &*(texture_ptr as *const mtl::TextureRef) };
+/// Stores the acquired drawable in its slot and returns the swapchain image index.
+fn record_acquired(
+    state: &mut MetalState,
+    surface: SurfaceHandle,
+    frame_slot: usize,
+    drawable_ptr: *mut std::ffi::c_void,
+    tex_handle: TextureHandle,
+) -> Result<u32> {
+    let ss = state
+        .surfaces
+        .get_mut(&surface)
+        .context("Invalid surface handle")?;
+    let image_index = u32::try_from(frame_slot)?;
+    *ss.drawable_slots.at_mut(frame_slot)? = Some(drawable_ptr);
+    *ss.drawable_texture_handles.at_mut(frame_slot)? = Some(tex_handle);
+    ss.current_texture_handle = Some(tex_handle);
+    ss.last_acquired_image_index = Some(image_index);
+    ss.pending_acquire_count = ss.pending_acquire_count.saturating_add(1);
+    Ok(image_index)
+}
 
-            let tex_handle = register_surface_texture(
-                state,
-                device_handle,
-                texture,
-                width,
-                height,
-                format,
-                bindless_slot,
-            )?;
-            Ok((drawable.cast::<std::ffi::c_void>(), tex_handle))
-        })?;
+/// Acquire the next swapchain image.
+///
+/// Calls `nextDrawable` on the `CAMetalLayer` inside an autorelease pool and
+/// registers the drawable's texture in the bindless descriptor set. The API
+/// returns autoreleased objects; Ngpu retains exactly one strong drawable ref
+/// and one strong texture ref (via [`register_surface_texture`]) before the pool
+/// drains. The texture handle is available via `frame_texture()` until
+/// `present()` is called.
+pub(super) fn acquire(
+    state: &mut MetalState,
+    surface: SurfaceHandle,
+    ctx: super::ContextHandle,
+) -> Result<(SwapchainImageHandle, u32)> {
+    let _tz = crate::tracy_zone!("mtl.surface.acquire");
 
-    {
-        let ss = state.surfaces.get_mut(&surface).unwrap();
-        *ss.drawable_slots.at_mut(frame_slot)? = Some(drawable_ptr);
-    }
+    let slot = begin_acquire(state, surface)?;
+    wait_for_slot(state, surface, ctx, slot.device_handle, slot.frame_slot)?;
+    release_unpresented_drawable(state, surface, slot.frame_slot)?;
 
-    let image_index = {
-        let ss = state
-            .surfaces
-            .get_mut(&surface)
-            .expect("surface registered above");
-        let image_index = u32::try_from(frame_slot)?;
-        *ss.drawable_texture_handles.at_mut(frame_slot)? = Some(tex_handle);
-        ss.current_texture_handle = Some(tex_handle);
-        ss.last_acquired_image_index = Some(image_index);
-        ss.pending_acquire_count = ss.pending_acquire_count.saturating_add(1);
-        image_index
-    };
+    let layer = state
+        .surfaces
+        .get(&surface)
+        .context("Invalid surface handle")?
+        .layer as id;
+    let (drawable_ptr, tex_handle) = next_drawable(state, layer, &slot)?;
+    let image_index = record_acquired(state, surface, slot.frame_slot, drawable_ptr, tex_handle)?;
 
     if let Some(sc_arc) = state.contexts.get(&ctx) {
         sc_arc
@@ -418,16 +505,16 @@ pub(super) fn acquire(
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
 
-    if let Some(ld) = state.devices.get(&device_handle) {
+    if let Some(ld) = state.devices.get(&slot.device_handle) {
         if let Some(sc_arc) = state.contexts.get(&ctx) {
             super::drain_context_deletion_queue_to_signaled(sc_arc);
         }
-        let retired = super::context::device_retired(state, device_handle);
+        let retired = super::context::device_retired(state, slot.device_handle);
         ld.process_deletion_queue_up_to(
             retired,
             Some(&super::context::snapshot_context_completed_values(
                 state,
-                device_handle,
+                slot.device_handle,
             )),
         );
     }
@@ -551,7 +638,9 @@ pub(super) fn finish_present(
         }
         if let Some(surface_state) = state.surfaces.get_mut(&surface) {
             *surface_state.drawable_slots.at_mut(present_slot)? = None;
-            *surface_state.drawable_texture_handles.at_mut(present_slot)? = None;
+            *surface_state
+                .drawable_texture_handles
+                .at_mut(present_slot)? = None;
             let last_use = surface_state.bindless_slot_last_use.at_mut(present_slot)?;
             *last_use = (*last_use).max(finish.present_timeline);
         }

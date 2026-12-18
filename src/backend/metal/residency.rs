@@ -31,7 +31,7 @@ fn buffer_resource_ptr(state: &BufferState) -> Option<usize> {
         return None;
     }
     let buf_ref: &mtl::BufferRef = &state.buffer;
-    let res_ref = unsafe { std::mem::transmute::<&mtl::BufferRef, &mtl::ResourceRef>(buf_ref) };
+    let res_ref: &mtl::ResourceRef = buf_ref;
     Some(std::ptr::from_ref(res_ref) as usize)
 }
 
@@ -44,7 +44,7 @@ enum TextureTier {
 #[inline]
 fn texture_tier_and_ptr(state: &TextureState) -> (TextureTier, usize) {
     let tex_ref: &mtl::TextureRef = &state.texture;
-    let res_ref = unsafe { std::mem::transmute::<&mtl::TextureRef, &mtl::ResourceRef>(tex_ref) };
+    let res_ref: &mtl::ResourceRef = tex_ref;
     let tier = if state.is_storage_image {
         TextureTier::ReadWrite
     } else {
@@ -56,8 +56,7 @@ fn texture_tier_and_ptr(state: &TextureState) -> (TextureTier, usize) {
 #[inline]
 fn accel_resource_ptr(state: &AccelState) -> usize {
     let as_ref: &mtl::AccelerationStructureRef = &state.accel;
-    let res_ref =
-        unsafe { std::mem::transmute::<&mtl::AccelerationStructureRef, &mtl::ResourceRef>(as_ref) };
+    let res_ref: &mtl::ResourceRef = as_ref;
     std::ptr::from_ref(res_ref) as usize
 }
 
