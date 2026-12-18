@@ -31,6 +31,7 @@ pub(super) fn color_attachments(
                 .and_then(|index| render_target.colors.get(index))
                 .context("Color attachment index out of range")?;
             let texture = state
+                .resources
                 .textures
                 .get(handle)
                 .context("Render target color texture missing")?;
@@ -56,7 +57,7 @@ pub(super) fn create_with_depth(
 ) -> Result<RenderTargetHandle> {
     let (width, height, depth_format) = (spec.width, spec.height, spec.depth);
     anyhow::ensure!(
-        state.devices.contains_key(&device_handle),
+        state.devices.logical.contains_key(&device_handle),
         "Invalid device handle"
     );
 
@@ -82,6 +83,7 @@ pub(super) fn create_with_depth(
     }
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -135,10 +137,10 @@ pub(super) fn create_with_depth(
         })
         .transpose()?;
 
-    let handle = state.next_render_target_handle;
-    state.next_render_target_handle += 1;
+    let handle = state.resources.next_render_target_handle;
+    state.resources.next_render_target_handle += 1;
 
-    state.render_targets.insert(
+    state.resources.render_targets.insert(
         handle,
         RenderTargetState {
             device_handle,
@@ -162,7 +164,7 @@ pub(super) fn create_with_depth(
 
 /// Destroy a Metal offscreen render target (ARC drop frees GPU objects).
 pub(super) fn destroy(state: &mut MetalState, target: RenderTargetHandle) {
-    if let Some(render_target) = state.render_targets.remove(&target) {
+    if let Some(render_target) = state.resources.render_targets.remove(&target) {
         for color in render_target.colors {
             super::texture::destroy(state, color);
         }
@@ -179,14 +181,15 @@ pub(super) fn render_to(
 ) -> Result<()> {
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
     let (staging_data, lowered_commands, has_bindings) =
         super::frame_table::prepare_render_commands(
             state.validation,
-            &state.buffers,
-            &state.pipelines,
+            &state.resources.buffers,
+            &state.resources.pipelines,
             commands,
         )?;
 
@@ -204,6 +207,7 @@ pub(super) fn render_to(
     };
 
     let render_target = state
+        .resources
         .render_targets
         .get(&target)
         .context("Invalid render target")?;
@@ -238,8 +242,8 @@ pub(super) fn render_to(
     super::render_commands::declare_pass_resources(
         &encoder,
         logical_device,
-        &state.buffers,
-        &state.textures,
+        &state.resources.buffers,
+        &state.resources.textures,
         render_target.device_handle,
         is_mesh,
     )?;
@@ -262,8 +266,8 @@ pub(super) fn render_to(
     record(
         &encoder,
         &lowered_commands,
-        &state.pipelines,
-        &state.buffers,
+        &state.resources.pipelines,
+        &state.resources.buffers,
         prologue_row,
     )?;
 
@@ -276,7 +280,7 @@ pub(super) fn render_to(
     command_buffer.waitUntilCompleted();
 
     if let Some(row) = prologue_row
-        && let Some(ld) = state.devices.get(&device_handle)
+        && let Some(ld) = state.devices.logical.get(&device_handle)
     {
         super::frame_table::record_submission_for_device(ld, row, completed);
     }

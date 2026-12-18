@@ -552,12 +552,14 @@ fn compile_scratch_library(
 ) -> Result<(Library, Option<crate::slang::ShaderReflection>)> {
     let supports_raytracing = state
         .devices
+        .logical
         .get(&scratch.device_handle)
         .context("Shader's device no longer valid")?
         .device
         .supportsRaytracing();
     let mtl_dev = state
         .devices
+        .logical
         .get(&scratch.device_handle)
         .context("Shader's device no longer valid")?
         .device
@@ -592,6 +594,7 @@ pub(super) fn ensure_stage_compiled(
 ) -> Result<()> {
     let scratch = {
         let shader = state
+            .resources
             .shaders
             .get(&shader_handle)
             .context("Invalid shader handle")?;
@@ -604,6 +607,7 @@ pub(super) fn ensure_stage_compiled(
     let (library, reflection) = compile_scratch_library(state, &scratch, shader_stage)?;
 
     let shader = state
+        .resources
         .shaders
         .get_mut(&shader_handle)
         .context("Invalid shader handle")?;

@@ -41,10 +41,12 @@ pub(super) fn context_gpu_progress(sc: &MetalSubmissionContext) -> u64 {
 pub(super) fn device_retired(state: &MetalState, device: DeviceHandle) -> u64 {
     let floor = state
         .devices
+        .logical
         .get(&device)
         .map_or(0, |d| d.retired_floor.load(Ordering::Relaxed));
     let max_ctx = state
         .contexts
+        .map
         .values()
         .filter_map(|sc_arc| {
             let sc = sc_arc.lock_unpoisoned();
@@ -69,7 +71,7 @@ pub(super) fn context_handle_for_thread(
     device: DeviceHandle,
 ) -> Option<super::ContextHandle> {
     let thread = std::thread::current().id();
-    state.contexts.iter().find_map(|(h, sc_arc)| {
+    state.contexts.map.iter().find_map(|(h, sc_arc)| {
         let sc = sc_arc.lock_unpoisoned();
         let found = sc.device == device
             && sc
@@ -83,6 +85,7 @@ pub(super) fn context_handle_for_thread(
 pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<ContextHandle> {
     let ld = state
         .devices
+        .logical
         .get(&device)
         .context("Invalid device handle")?;
 
@@ -94,9 +97,9 @@ pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<Con
     let timeline_waiter = TimelineWaiter::new_with_signals(std::sync::Arc::clone(&signal_queue));
     let residency = super::residency::ContextResidencySlot::connect(&ld.residency);
 
-    let id = state.next_context_id;
-    state.next_context_id = state.next_context_id.saturating_add(1);
-    state.contexts.insert(
+    let id = state.contexts.next_id;
+    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+    state.contexts.map.insert(
         id,
         Arc::new(Mutex::new(MetalSubmissionContext {
             device,
@@ -148,7 +151,7 @@ pub(super) fn detach_for_destroy(
     state: &mut MetalState,
     ctx: ContextHandle,
 ) -> Option<MetalContextDestroyWork> {
-    let sc_arc = state.contexts.remove(&ctx)?;
+    let sc_arc = state.contexts.map.remove(&ctx)?;
     let sc_mutex = std::sync::Arc::try_unwrap(sc_arc)
         .map_err(|_| tracing::error!("context {ctx} Arc still has extra owners at destroy"))
         .ok()?;
@@ -156,7 +159,7 @@ pub(super) fn detach_for_destroy(
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let device = sc.device;
-    let ld = state.devices.get(&device)?.clone();
+    let ld = state.devices.logical.get(&device)?.clone();
     Some(MetalContextDestroyWork { sc, ld })
 }
 
@@ -180,6 +183,7 @@ fn finish_destroy(work: Box<MetalContextDestroyWork>) {
 pub(super) fn context_device(state: &MetalState, ctx: ContextHandle) -> Result<DeviceHandle> {
     Ok(state
         .contexts
+        .map
         .get(&ctx)
         .context("invalid context handle")?
         .lock_unpoisoned()
@@ -206,7 +210,7 @@ pub(super) fn wait_until_device_seq_at_least(
         let remaining = timeout.saturating_sub(start.elapsed());
         if let Some(cb) = oldest_in_flight_cb(state, device) {
             cb.waitUntilCompleted();
-            for sc_arc in state.contexts.values() {
+            for sc_arc in state.contexts.map.values() {
                 let mut sc = sc_arc.lock_unpoisoned();
                 if sc.device == device {
                     super::drain_completed_cbs(&mut sc);
@@ -214,7 +218,7 @@ pub(super) fn wait_until_device_seq_at_least(
             }
             continue;
         }
-        let found_waiter = state.contexts.values().find_map(|sc_arc| {
+        let found_waiter = state.contexts.map.values().find_map(|sc_arc| {
             let sc = sc_arc.lock_unpoisoned();
             if sc.device == device && sc.timeline_event.signaledValue() < seq {
                 Some(sc.timeline_waiter.clone())
@@ -244,6 +248,7 @@ pub(super) fn oldest_in_flight_cb(
 ) -> Option<Retained<ProtocolObject<dyn mtl::MTLCommandBuffer>>> {
     state
         .contexts
+        .map
         .values()
         .filter_map(|sc_arc| {
             let sc = sc_arc.lock_unpoisoned();
@@ -268,6 +273,7 @@ pub(super) fn snapshot_context_completed_values(
 ) -> std::collections::HashMap<ContextHandle, u64> {
     state
         .contexts
+        .map
         .iter()
         .filter_map(|(&id, sc_arc)| {
             let sc = sc_arc.lock_unpoisoned();
@@ -287,7 +293,7 @@ pub(super) fn reclamation_barrier(state: &MetalState, device: DeviceHandle, gpu_
         return 0;
     }
     let thread = std::thread::current().id();
-    for sc_arc in state.contexts.values() {
+    for sc_arc in state.contexts.map.values() {
         let sc = sc_arc.lock_unpoisoned();
         if sc.device == device
             && let Some((t, epoch)) = sc.reclamation_context
@@ -298,6 +304,7 @@ pub(super) fn reclamation_barrier(state: &MetalState, device: DeviceHandle, gpu_
     }
     state
         .devices
+        .logical
         .get(&device)
         .map_or(0, |d| d.timeline_scheduled_max.load(Ordering::Relaxed))
 }

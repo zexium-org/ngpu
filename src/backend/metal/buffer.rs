@@ -42,6 +42,7 @@ fn allocate_mtl_storage_buffer(
 
     let discrete = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?
         .memory
@@ -66,6 +67,7 @@ fn allocate_mtl_storage_buffer(
     if !placement.is_from_heap() {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let buf = logical_device
@@ -80,6 +82,7 @@ fn allocate_mtl_storage_buffer(
     {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let allocated = logical_device
@@ -97,6 +100,7 @@ fn allocate_mtl_storage_buffer(
         let retired = super::context::device_retired(state, device_handle);
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
@@ -109,6 +113,7 @@ fn allocate_mtl_storage_buffer(
     {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let allocated = logical_device
@@ -127,6 +132,7 @@ fn allocate_mtl_storage_buffer(
     });
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let buf = logical_device
@@ -166,15 +172,17 @@ fn insert_buffer_common(
 ) -> Result<()> {
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let arg_buffer_index = {
-        let mut registry = logical_device.descriptors.lock_unpoisoned();
-        match access {
-            BufferKind::Broadcast => registry.resource_registry.register_uniform_buffer(handle),
-            BufferKind::Scattered => registry.resource_registry.register_storage_buffer(handle),
-        }
+    let arg_buffer_index = match access {
+        BufferKind::Broadcast => logical_device
+            .resource_registry
+            .register_uniform_buffer(handle),
+        BufferKind::Scattered => logical_device
+            .resource_registry
+            .register_storage_buffer(handle),
     };
     let encoding_index = match access {
         BufferKind::Broadcast => ResourceRegistry::uniform_global_index(arg_buffer_index),
@@ -218,7 +226,7 @@ fn insert_buffer_common(
         );
     }
 
-    state.buffers.insert(
+    state.resources.buffers.insert(
         &handle,
         BufferState {
             device_handle,
@@ -271,8 +279,8 @@ pub(super) fn create(
         anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE");
     }
 
-    let handle = state.next_buffer_handle;
-    state.next_buffer_handle += 1;
+    let handle = state.resources.next_buffer_handle;
+    state.resources.next_buffer_handle += 1;
 
     let (buffer, is_device_allocated, placement) =
         allocate_mtl_storage_buffer(state, device_handle, size, access, flags)?;
@@ -302,7 +310,7 @@ pub(super) fn create(
 /// another context's in-flight work.
 pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
     let gpu_idle = super::gpu_is_idle(state);
-    if let Some(buffer) = state.buffers.remove(&buffer_handle) {
+    if let Some(buffer) = state.resources.buffers.remove(&buffer_handle) {
         let device_handle = buffer.device_handle;
         let ctx_h = super::context::context_handle_for_thread(state, device_handle);
         let base_barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
@@ -312,6 +320,7 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
 
         let barrier = state
             .devices
+            .logical
             .get(&device_handle)
             .map_or(base_barrier, |device| {
                 let mut registry = device.descriptors.lock_unpoisoned();
@@ -326,7 +335,7 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
             buffer: buffer.buffer,
         };
         if let Some(h) = ctx_h
-            && let Some(sc_arc) = state.contexts.get(&h)
+            && let Some(sc_arc) = state.contexts.map.get(&h)
         {
             sc_arc
                 .lock_unpoisoned()
@@ -334,7 +343,7 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
                 .queue(barrier, deletion);
             return;
         }
-        if let Some(device) = state.devices.get(&device_handle) {
+        if let Some(device) = state.devices.logical.get(&device_handle) {
             device
                 .deletion_queue
                 .lock_unpoisoned()
@@ -392,6 +401,7 @@ pub(super) fn write(
     data: &[u8],
 ) -> Result<()> {
     let buffer = state
+        .resources
         .buffers
         .get(&buffer_handle)
         .context("Invalid buffer handle")?;
@@ -419,6 +429,7 @@ pub(super) fn write(
     let device_handle = buffer.device_handle;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
@@ -459,6 +470,7 @@ pub(super) fn write(
 /// Get the bindless index for a buffer.
 pub(super) fn bindless_index(state: &MetalState, buffer_handle: BufferHandle) -> Option<u32> {
     state
+        .resources
         .buffers
         .get(&buffer_handle)
         .map(|b| b.arg_buffer_index)
@@ -473,6 +485,7 @@ pub(super) fn alloc_readback_buffer(
     use super::mtl;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let buffer = logical_device
@@ -484,9 +497,9 @@ pub(super) fn alloc_readback_buffer(
         )
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
-    let handle = state.next_buffer_handle;
-    state.next_buffer_handle += 1;
-    state.buffers.insert(
+    let handle = state.resources.next_buffer_handle;
+    state.resources.next_buffer_handle += 1;
+    state.resources.buffers.insert(
         &handle,
         BufferState {
             device_handle,
@@ -531,7 +544,7 @@ pub(super) fn alloc_texture_readback_staging(
     layout: crate::backend::TextureCopyFootprint,
 ) -> Result<BufferHandle> {
     let handle = alloc_readback_buffer(state, device_handle, layout.staging_bytes)?;
-    state.buffers.replace_with(&handle, |cur| {
+    state.resources.buffers.replace_with(&handle, |cur| {
         let mut next = cur.clone();
         next.texture_copy_footprint = Some(layout);
         next
@@ -549,6 +562,7 @@ pub(super) fn read_texture_readback_staging(
         anyhow::bail!("read_texture_readback_staging size mismatch");
     }
     let buffer = state
+        .resources
         .buffers
         .get(&buffer_handle)
         .context("Invalid buffer handle")?;
@@ -580,6 +594,7 @@ pub(super) fn read_readback_buffer(
     output: &mut [u8],
 ) -> Result<()> {
     let buffer = state
+        .resources
         .buffers
         .get(&buffer_handle)
         .context("Invalid buffer handle")?;

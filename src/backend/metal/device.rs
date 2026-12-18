@@ -4,7 +4,7 @@ use super::super::DeviceHandle;
 use super::mtl;
 use super::types::{
     ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice,
-    MetalAdapterInfo, MetalState, TextureHeapAllocator,
+    MetalAdapterInfo, MetalState, ResourceRegistry, TextureHeapAllocator,
 };
 use crate::backend::metal_storage::{HeapStorage, TextureStorage};
 use crate::backend::{AdapterInfo, BackendType};
@@ -220,8 +220,8 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         memory.discrete,
     )?;
 
-    let handle = state.next_device_handle;
-    state.next_device_handle += 1;
+    let handle = state.devices.next_handle;
+    state.devices.next_handle += 1;
 
     tracing::info!(
         "Created Metal device {} for adapter {} ({})",
@@ -230,6 +230,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         device.name().to_string(),
     );
 
+    let resource_registry = Arc::new(ResourceRegistry::new());
     let ld = Arc::new(LogicalDevice {
         device,
         command_queue,
@@ -244,7 +245,10 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         sampler_encoder: Mutex::new(sampler_encoder),
         accel_encoder: accel_encoder.map(Mutex::new),
         frame_table: Mutex::new(frame_table),
-        descriptors: Arc::new(Mutex::new(DescriptorRegistry::new())),
+        descriptors: Arc::new(Mutex::new(DescriptorRegistry::new(Arc::clone(
+            &resource_registry,
+        )))),
+        resource_registry,
         timeline_next: Arc::new(AtomicU64::new(1)),
         timeline_scheduled_max: AtomicU64::new(0),
         retired_floor: AtomicU64::new(0),
@@ -255,14 +259,14 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         )?),
         residency: super::residency::DeviceResidency::connect(
             handle,
-            &state.buffers,
-            &state.textures,
-            &state.accels,
+            &state.resources.buffers,
+            &state.resources.textures,
+            &state.resources.accels,
         ),
     });
 
     super::frame_table::init_device(ld.as_ref());
-    state.devices.insert(handle, ld);
+    state.devices.logical.insert(handle, ld);
 
     Ok(handle)
 }
@@ -495,37 +499,48 @@ fn require_encoder_stride(name: &str, encoded_length: u64) -> Result<()> {
 
 /// Destroy a logical device and clean up resources owned by it.
 pub(super) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
-    if let Some(ld) = state.devices.remove(&device_handle) {
+    if let Some(ld) = state.devices.logical.remove(&device_handle) {
         let _ = ld.submission_worker.flush();
         ld.deletion_queue.lock_unpoisoned().flush_all();
         state
+            .resources
             .buffers
             .retain(|_, b| b.device_handle != device_handle);
         state
+            .resources
             .shaders
             .retain(|_, s| s.device_handle != device_handle);
         state
+            .resources
             .pipelines
             .retain(|_, p| p.device_handle != device_handle);
         state
+            .resources
             .compute_pipelines
             .retain(|_, p| p.device_handle != device_handle);
         state
+            .resources
             .render_targets
             .retain(|_, t| t.device_handle != device_handle);
         state
+            .resources
             .surfaces
             .retain(|_, s| s.device_handle != device_handle);
         state
+            .resources
             .textures
             .retain(|_, t| t.device_handle != device_handle);
         state
+            .resources
             .samplers
             .retain(|_, s| s.device_handle != device_handle);
-        state.accels.retain(|_, a| a.device_handle != device_handle);
-        state.buffers.remove_scope(&device_handle);
-        state.textures.remove_scope(&device_handle);
-        state.accels.remove_scope(&device_handle);
+        state
+            .resources
+            .accels
+            .retain(|_, a| a.device_handle != device_handle);
+        state.resources.buffers.remove_scope(&device_handle);
+        state.resources.textures.remove_scope(&device_handle);
+        state.resources.accels.remove_scope(&device_handle);
 
         tracing::info!("Destroyed Metal device {}", device_handle);
     }
@@ -533,5 +548,5 @@ pub(super) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
 
 /// Check if a device handle is valid.
 pub(super) fn is_valid(state: &MetalState, device_handle: DeviceHandle) -> bool {
-    state.devices.contains_key(&device_handle)
+    state.devices.logical.contains_key(&device_handle)
 }

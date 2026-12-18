@@ -1,6 +1,6 @@
 //! Signal-driven, incrementally patched `MTLResource` residency sets for Metal encoders.
 //!
-//! Instead of scanning and sorting `MetalState::{buffers, textures, accels}` behind a global
+//! Instead of scanning and sorting `MetalState::resources` behind a global
 //! generation counter, each [`LogicalDevice`](super::types::LogicalDevice) owns a
 //! [`DeviceResidency`] subscriber wired to its `DeviceHandle` scope on the three observable
 //! resource tables:

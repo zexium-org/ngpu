@@ -65,7 +65,7 @@ fn all_devices() -> Vec<Retained<ProtocolObject<dyn mtl::MTLDevice>>> {
 
 /// Returns `true` when each device's GPU timeline has caught up to all scheduled work.
 pub(in crate::backend::metal) fn gpu_is_idle(state: &MetalState) -> bool {
-    state.devices.iter().all(|(device, ld)| {
+    state.devices.logical.iter().all(|(device, ld)| {
         ld.timeline_scheduled_max
             .load(std::sync::atomic::Ordering::Relaxed)
             == 0
@@ -90,7 +90,7 @@ pub(in crate::backend::metal) fn process_device_deletions_up_to(
     completed: crate::timeline::TimelineValue,
 ) {
     let completed_by_context = context::snapshot_context_completed_values(state, device);
-    if let Some(ld) = state.devices.get(&device) {
+    if let Some(ld) = state.devices.logical.get(&device) {
         ld.process_deletion_queue_up_to(completed, Some(&completed_by_context));
     }
 }
@@ -113,7 +113,7 @@ pub(in crate::backend::metal) fn drain_context_deletion_queue_to_signaled(
 }
 
 pub(in crate::backend::metal) fn drain_all_pending_slots(state: &MetalState) {
-    for device in state.devices.values() {
+    for device in state.devices.logical.values() {
         device.descriptors.lock_unpoisoned().drain_pending_slots();
     }
 }
@@ -144,6 +144,7 @@ pub(in crate::backend::metal) fn wait_device_idle(
     }
     let ld = state
         .devices
+        .logical
         .get(&device)
         .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
     let target = ld
@@ -172,7 +173,7 @@ pub(in crate::backend::metal) fn wait_all_in_flight(state: &MetalState) -> Resul
     if state.device_lost.load(Ordering::Relaxed) {
         anyhow::bail!("GPU device is lost; refusing to wait for in-flight work");
     }
-    for device in state.devices.keys().copied() {
+    for device in state.devices.logical.keys().copied() {
         wait_device_idle(state, device)?;
     }
     Ok(())
@@ -246,28 +247,9 @@ impl MetalBackend {
             state: MetalState {
                 adapters,
                 device_lost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                devices: std::collections::HashMap::new(),
-                next_device_handle: 1,
-                contexts: std::collections::HashMap::new(),
-                next_context_id: 1,
-                buffers: crate::observer::ObservableTable::with_scope(|b| b.device_handle),
-                next_buffer_handle: 1,
-                shaders: std::collections::HashMap::new(),
-                next_shader_handle: 1,
-                pipelines: std::collections::HashMap::new(),
-                next_pipeline_handle: 1,
-                compute_pipelines: std::collections::HashMap::new(),
-                next_compute_pipeline_handle: 1,
-                render_targets: std::collections::HashMap::new(),
-                next_render_target_handle: 1,
-                surfaces: std::collections::HashMap::new(),
-                next_surface_handle: 1,
-                textures: crate::observer::ObservableTable::with_scope(|t| t.device_handle),
-                next_texture_handle: 1,
-                samplers: std::collections::HashMap::new(),
-                next_sampler_handle: 1,
-                accels: crate::observer::ObservableTable::with_scope(|a| a.device_handle),
-                next_accel_handle: 1,
+                devices: types::DeviceState::new(),
+                contexts: types::ContextState::new(),
+                resources: types::ResourceTables::new(),
                 slang_compiler: Some(slang_compiler),
                 validation,
             },
@@ -278,7 +260,7 @@ impl MetalBackend {
 impl Drop for MetalBackend {
     fn drop(&mut self) {
         tracing::info!("Shutting down Metal backend");
-        let device_handles: Vec<_> = self.state.devices.keys().copied().collect();
+        let device_handles: Vec<_> = self.state.devices.logical.keys().copied().collect();
         for handle in device_handles {
             device::destroy(&mut self.state, handle);
         }
@@ -295,7 +277,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
             return Ok(None);
         }
         let device = self.context_device(ctx)?;
-        let Some(ld) = self.state.devices.get(&device) else {
+        let Some(ld) = self.state.devices.logical.get(&device) else {
             return Ok(None);
         };
         let horizon = ld
@@ -328,7 +310,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
             return Ok(None);
         }
 
-        let cb_to_wait = self.state.contexts.get(&ctx).and_then(|sc_arc| {
+        let cb_to_wait = self.state.contexts.map.get(&ctx).and_then(|sc_arc| {
             let sc = sc_arc.lock_unpoisoned();
             sc.in_flight_command_buffers
                 .iter()
@@ -349,6 +331,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         let waiter = self
             .state
             .contexts
+            .map
             .get(&ctx)
             .context("Invalid context handle")?
             .lock_unpoisoned()
@@ -368,14 +351,14 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
     ) -> Result<()> {
         use std::sync::atomic::Ordering;
         let device = self.context_device(ctx)?;
-        if let Some(ld) = self.state.devices.get(&device) {
+        if let Some(ld) = self.state.devices.logical.get(&device) {
             let _ = ld.submission_worker.flush();
             ld.submission_worker.check_error()?;
         }
         let _dz = crate::tracy_zone!("mtl.wait_until.deletion_queue");
         let retired = context::device_retired(&self.state, device);
-        if self.state.devices.contains_key(&device) {
-            if let Some(sc_arc) = self.state.contexts.get(&ctx) {
+        if self.state.devices.logical.contains_key(&device) {
+            if let Some(sc_arc) = self.state.contexts.map.get(&ctx) {
                 let mut sc = sc_arc.lock_unpoisoned();
                 drain_completed_cbs(&mut sc);
                 drain_context_deletion_queue_up_to(&mut sc, value);
@@ -436,6 +419,7 @@ impl GpuBackendMut for MetalBackend {
         let ctxs: Vec<_> = self
             .state
             .contexts
+            .map
             .iter()
             .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device)
             .map(|(id, _)| *id)
@@ -469,14 +453,14 @@ impl GpuBackendMut for MetalBackend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextDeferredDeletionFlush>> {
-        let sc = std::sync::Arc::clone(self.state.contexts.get(&ctx)?);
+        let sc = std::sync::Arc::clone(self.state.contexts.map.get(&ctx)?);
         let device_handle = {
             let sc_guard = sc.lock_unpoisoned();
             sc_guard.device
         };
         Some(std::sync::Arc::new(MetalContextDeferredDeletionFlush {
             sc,
-            ld: std::sync::Arc::clone(self.state.devices.get(&device_handle)?),
+            ld: std::sync::Arc::clone(self.state.devices.logical.get(&device_handle)?),
         }))
     }
 
@@ -484,7 +468,7 @@ impl GpuBackendMut for MetalBackend {
         &self,
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextGpuProgress>> {
-        let sc = std::sync::Arc::clone(self.state.contexts.get(&ctx)?);
+        let sc = std::sync::Arc::clone(self.state.contexts.map.get(&ctx)?);
         Some(std::sync::Arc::new(MetalContextGpuProgress { sc }))
     }
 
@@ -494,6 +478,7 @@ impl GpuBackendMut for MetalBackend {
     ) -> std::sync::Arc<crate::context::GpuTimingAccumulator> {
         self.state
             .contexts
+            .map
             .get(&ctx)
             .map_or_default(|sc| std::sync::Arc::clone(&sc.lock_unpoisoned().gpu_timing))
     }
@@ -502,7 +487,7 @@ impl GpuBackendMut for MetalBackend {
         &self,
         ctx: ContextHandle,
     ) -> std::sync::Arc<dyn crate::backend::ContextReclamationScope> {
-        if let Some(sc) = self.state.contexts.get(&ctx) {
+        if let Some(sc) = self.state.contexts.map.get(&ctx) {
             return std::sync::Arc::new(MetalContextReclamationScope {
                 sc: std::sync::Arc::clone(sc),
             });
@@ -618,9 +603,9 @@ impl GpuBackendMut for MetalBackend {
         layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
     ) -> Result<ShaderHandle> {
         shader::create(
-            &self.state.devices,
-            &mut self.state.shaders,
-            &mut self.state.next_shader_handle,
+            &self.state.devices.logical,
+            &mut self.state.resources.shaders,
+            &mut self.state.resources.next_shader_handle,
             crate::backend::shared::ShaderDesc::new(
                 device,
                 slang_source,
@@ -633,7 +618,11 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn destroy_shader(&mut self, shader: ShaderHandle) {
-        shader::destroy(&self.state.devices, &mut self.state.shaders, shader);
+        shader::destroy(
+            &self.state.devices.logical,
+            &mut self.state.resources.shaders,
+            shader,
+        );
     }
 
     fn create_pipeline(
@@ -662,7 +651,7 @@ impl GpuBackendMut for MetalBackend {
         stage: crate::slang::SlangStage,
         remap: std::collections::HashMap<String, u32>,
     ) {
-        if let Some(s) = self.state.shaders.get_mut(&shader) {
+        if let Some(s) = self.state.resources.shaders.get_mut(&shader) {
             s.stage_slot_remaps.insert(stage, remap);
         }
     }
@@ -680,7 +669,13 @@ impl GpuBackendMut for MetalBackend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Option<crate::slang::graphics_link::StageInterface> {
-        let reflection = self.state.shaders.get(&shader)?.reflection.as_ref()?;
+        let reflection = self
+            .state
+            .resources
+            .shaders
+            .get(&shader)?
+            .reflection
+            .as_ref()?;
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
             crate::slang::SlangStage::Fragment => "fragment",
@@ -700,7 +695,7 @@ impl GpuBackendMut for MetalBackend {
         pipeline: PipelineHandle,
         contract: &crate::slang::graphics_link::PipelineResourceContract,
     ) {
-        if let Some(ps) = self.state.pipelines.get_mut(&pipeline) {
+        if let Some(ps) = self.state.resources.pipelines.get_mut(&pipeline) {
             ps.push_constant_categories = contract.categories();
             if ps.binding_element_strides.len() != contract.resources.len() {
                 ps.binding_element_strides = vec![None; contract.resources.len()];
@@ -743,6 +738,7 @@ impl GpuBackendMut for MetalBackend {
     ) -> Option<TextureHandle> {
         let index = usize::try_from(index).ok()?;
         self.state
+            .resources
             .render_targets
             .get(&target)?
             .colors
@@ -908,7 +904,7 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
-        self.state.contexts.get(&ctx).map_or(0, |sc_arc| {
+        self.state.contexts.map.get(&ctx).map_or(0, |sc_arc| {
             context::context_gpu_progress(&sc_arc.lock_unpoisoned())
         })
     }
@@ -921,7 +917,7 @@ impl GpuBackendMut for MetalBackend {
         let Ok(device) = self.context_device(ctx) else {
             return Vec::new();
         };
-        let sc_arc = match self.state.contexts.get(&ctx) {
+        let sc_arc = match self.state.contexts.map.get(&ctx) {
             Some(sc) => sc.clone(),
             None => return Vec::new(),
         };
@@ -930,7 +926,7 @@ impl GpuBackendMut for MetalBackend {
             std::mem::take(&mut *sc.pending_swapchain_returns.lock_unpoisoned());
         drop(sc);
         for (surface_handle, _image_index) in returns {
-            if let Some(surf) = self.state.surfaces.get_mut(&surface_handle)
+            if let Some(surf) = self.state.resources.surfaces.get_mut(&surface_handle)
                 && surf.device_handle == device
             {
                 surf.pending_acquire_count = surf.pending_acquire_count.saturating_sub(1);
@@ -971,12 +967,11 @@ impl GpuBackendMut for MetalBackend {
         device: DeviceHandle,
         category: crate::types::ResourceCategory,
     ) -> u32 {
-        self.state.devices.get(&device).map_or(0, |ld| {
-            ld.descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .available_slots(category)
-        })
+        self.state
+            .devices
+            .logical
+            .get(&device)
+            .map_or(0, |ld| ld.resource_registry.available_slots(category))
     }
 
     fn max_bindless_slots_per_category(
@@ -993,7 +988,7 @@ impl GpuBackendMut for MetalBackend {
             return;
         }
         drain_all_pending_slots(&self.state);
-        if let Some(logical_device) = self.state.devices.get(&device) {
+        if let Some(logical_device) = self.state.devices.logical.get(&device) {
             logical_device
                 .heap_allocator
                 .lock_unpoisoned()
@@ -1002,7 +997,7 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn ensure_buffer_heap_capacity(&mut self, device: DeviceHandle, min_capacity: u64) {
-        if let Some(logical_device) = self.state.devices.get(&device) {
+        if let Some(logical_device) = self.state.devices.logical.get(&device) {
             logical_device
                 .heap_allocator
                 .lock_unpoisoned()
@@ -1011,7 +1006,7 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn compact_overflow_heaps(&mut self, device: DeviceHandle) {
-        if let Some(logical_device) = self.state.devices.get(&device) {
+        if let Some(logical_device) = self.state.devices.logical.get(&device) {
             logical_device
                 .heap_allocator
                 .lock_unpoisoned()
@@ -1029,7 +1024,7 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {
-        self.state.contexts.get(&ctx).map_or(0, |sc_arc| {
+        self.state.contexts.map.get(&ctx).map_or(0, |sc_arc| {
             sc_arc.lock_unpoisoned().deletion_queue.pending_len()
         })
     }
@@ -1037,12 +1032,13 @@ impl GpuBackendMut for MetalBackend {
     fn device_deferred_deletion_pending_count(&self, device: DeviceHandle) -> usize {
         self.state
             .devices
+            .logical
             .get(&device)
             .map_or(0, |d| d.deletion_queue.lock_unpoisoned().pending_len())
     }
 
     fn buffer_heap_stats(&self, device: DeviceHandle) -> Option<super::BufferHeapStats> {
-        self.state.devices.get(&device).map(|ld| {
+        self.state.devices.logical.get(&device).map(|ld| {
             let ha = ld.heap_allocator.lock_unpoisoned();
             super::BufferHeapStats {
                 buffer_count: ha.buffer_count(),
@@ -1054,7 +1050,7 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn texture_heap_stats(&self, device: DeviceHandle) -> Option<super::TextureHeapStats> {
-        self.state.devices.get(&device).map(|ld| {
+        self.state.devices.logical.get(&device).map(|ld| {
             let th = ld.texture_heap.lock_unpoisoned();
             super::TextureHeapStats {
                 texture_count: th.texture_count(),
@@ -1064,7 +1060,7 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn in_flight_command_buffer_count(&self, ctx: ContextHandle) -> usize {
-        self.state.contexts.get(&ctx).map_or(0, |sc_arc| {
+        self.state.contexts.map.get(&ctx).map_or(0, |sc_arc| {
             sc_arc.lock_unpoisoned().in_flight_command_buffers.len()
         })
     }
@@ -1297,7 +1293,12 @@ mod tests {
         let mut backend = MetalBackend::new().unwrap();
         let handle = backend.create_device(0).expect("create Metal device");
         let (unified, apple, mac2, plan, buffer_heap, texture_heap) = {
-            let ld = backend.state.devices.get(&handle).expect("logical device");
+            let ld = backend
+                .state
+                .devices
+                .logical
+                .get(&handle)
+                .expect("logical device");
             (
                 ld.device.hasUnifiedMemory(),
                 ld.device.supportsFamily(mtl::MTLGPUFamily::Apple1),
@@ -1362,14 +1363,17 @@ mod tests {
         )
         .expect("texture");
 
-        assert_host_buffer_placement(backend.state.buffers.get(&host).unwrap(), shared_heaps);
+        assert_host_buffer_placement(
+            backend.state.resources.buffers.get(&host).unwrap(),
+            shared_heaps,
+        );
 
-        let gpu_state = backend.state.buffers.get(&gpu).unwrap();
+        let gpu_state = backend.state.resources.buffers.get(&gpu).unwrap();
         assert_eq!(gpu_state.buffer.storageMode(), mtl::MTLStorageMode::Private);
         assert_eq!(gpu_state.is_device_allocated, shared_heaps);
         assert!(!gpu_state.placement.host_mapped());
 
-        let tex_state = backend.state.textures.get(&tex).unwrap();
+        let tex_state = backend.state.resources.textures.get(&tex).unwrap();
         assert_eq!(tex_state.texture.storageMode(), heap_mode);
         assert!(tex_state.is_heap_allocated);
         assert_eq!(

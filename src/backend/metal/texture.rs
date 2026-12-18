@@ -53,6 +53,7 @@ fn allocate_mtl_texture(
     {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let allocated = logical_device
@@ -69,6 +70,7 @@ fn allocate_mtl_texture(
         let retired = super::context::device_retired(state, device_handle);
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
@@ -81,6 +83,7 @@ fn allocate_mtl_texture(
     {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let allocated = logical_device
@@ -104,6 +107,7 @@ fn allocate_mtl_texture(
         let retired = super::context::device_retired(state, device_handle);
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
@@ -121,6 +125,7 @@ fn allocate_mtl_texture(
     });
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let tex = logical_device
@@ -200,9 +205,10 @@ pub(super) fn import_external(
         }
         descriptor.setPixelFormat(format_to_mtl(plane.format));
         descriptor.setUsage(MTLTextureUsage::ShaderRead);
-        let handle = state.next_texture_handle;
+        let handle = state.resources.next_texture_handle;
         let logical_device = state
             .devices
+            .logical
             .get_mut(&device_handle)
             .context("Invalid device handle")?;
         let raw: *mut AnyObject = unsafe {
@@ -224,19 +230,15 @@ pub(super) fn import_external(
         }
         .context("newTextureWithDescriptor:iosurface:plane: returned nil")?;
         let texture = mtl::Texture::from(texture);
-        let local = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_texture(handle);
+        let local = logical_device.resource_registry.register_texture(handle);
         encode_texture_slot(
             &logical_device.argument_buffer,
             &logical_device.texture_encoder,
             ResourceRegistry::texture_global_index(local),
             &texture,
         );
-        state.next_texture_handle += 1;
-        state.textures.insert(
+        state.resources.next_texture_handle += 1;
+        state.resources.textures.insert(
             &handle,
             TextureState {
                 device_handle,
@@ -298,8 +300,6 @@ fn register_texture_slots(
     ) {
         for mip_level in 0..mip_levels {
             let local = logical_device
-                .descriptors
-                .lock_unpoisoned()
                 .resource_registry
                 .register_storage_image(handle);
             let global = ResourceRegistry::storage_image_global_index(local);
@@ -329,11 +329,7 @@ fn register_texture_slots(
         TextureKind::Interpolated | TextureKind::DirectInterpolated
     );
     let sampled_arg_buffer_index = has_sampled.then(|| {
-        let local = logical_device
-            .descriptors
-            .lock_unpoisoned()
-            .resource_registry
-            .register_texture(handle);
+        let local = logical_device.resource_registry.register_texture(handle);
         encode_texture_slot(
             &logical_device.argument_buffer,
             &logical_device.texture_encoder,
@@ -364,8 +360,8 @@ pub(super) fn create(
 ) -> Result<TextureHandle> {
     extent.validate()?;
     let (width, height) = (extent.width, extent.height);
-    let handle = state.next_texture_handle;
-    state.next_texture_handle += 1;
+    let handle = state.resources.next_texture_handle;
+    state.resources.next_texture_handle += 1;
 
     let descriptor = mtl::MTLTextureDescriptor::new();
     unsafe {
@@ -378,6 +374,7 @@ pub(super) fn create(
     let storage_mode = {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
         crate::backend::metal_storage::debug_refuse_shared_resource(
@@ -396,6 +393,7 @@ pub(super) fn create(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let TextureSlots {
@@ -427,7 +425,7 @@ pub(super) fn create(
         extent.mip_levels,
     );
 
-    state.textures.insert(
+    state.resources.textures.insert(
         &handle,
         TextureState {
             device_handle,
@@ -470,11 +468,13 @@ pub(super) fn write_region(
         height,
     } = region;
     let device_handle = state
+        .resources
         .textures
         .get(&texture_handle)
         .context("Invalid texture handle")?
         .device_handle;
     let texture = state
+        .resources
         .textures
         .get(&texture_handle)
         .context("Invalid texture handle")?;
@@ -523,11 +523,11 @@ pub(super) fn write_region(
 /// Slot reclaim is gated on `slot_last_seen` epochs stamped at submit time.
 pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
     let gpu_idle = super::gpu_is_idle(state);
-    if let Some(texture) = state.textures.remove(&texture_handle) {
+    if let Some(texture) = state.resources.textures.remove(&texture_handle) {
         let device_handle = texture.device_handle;
         let ctx_h = super::context::context_handle_for_thread(state, device_handle);
         let base_barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
-        let barrier = if let Some(device) = state.devices.get(&device_handle) {
+        let barrier = if let Some(device) = state.devices.logical.get(&device_handle) {
             let mut registry = device.descriptors.lock_unpoisoned();
             let keys = registry.resource_registry.texture_slot_keys(texture_handle);
             registry.unregister_texture(texture_handle);
@@ -549,7 +549,7 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
             views: texture.storage_views,
         };
         if let Some(h) = ctx_h
-            && let Some(sc_arc) = state.contexts.get(&h)
+            && let Some(sc_arc) = state.contexts.map.get(&h)
         {
             sc_arc
                 .lock_unpoisoned()
@@ -557,7 +557,7 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
                 .queue(barrier, deletion);
             return;
         }
-        if let Some(device) = state.devices.get(&device_handle) {
+        if let Some(device) = state.devices.logical.get(&device_handle) {
             device
                 .deletion_queue
                 .lock_unpoisoned()
@@ -573,7 +573,7 @@ pub(super) fn bindless_index(
     texture_handle: TextureHandle,
     mip_level: u32,
 ) -> Option<u32> {
-    let texture = state.textures.get(&texture_handle)?;
+    let texture = state.resources.textures.get(&texture_handle)?;
     let storage = usize::try_from(mip_level)
         .ok()
         .and_then(|level| texture.storage_arg_indices.get(level).copied());
@@ -590,6 +590,7 @@ pub(super) fn bindless_sampled_index(
     texture_handle: TextureHandle,
 ) -> Option<u32> {
     state
+        .resources
         .textures
         .get(&texture_handle)
         .and_then(|t| t.sampled_arg_buffer_index)

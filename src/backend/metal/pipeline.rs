@@ -110,7 +110,7 @@ fn reflection_tables(
 ) {
     shaders
         .iter()
-        .find_map(|handle| state.shaders.get(handle)?.reflection.as_ref())
+        .find_map(|handle| state.resources.shaders.get(handle)?.reflection.as_ref())
         .map_or_default(|r| {
             (
                 r.push_constant_categories.clone(),
@@ -133,13 +133,16 @@ pub(super) fn create_with_depth(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let vs_shader = state
+        .resources
         .shaders
         .get(&vertex_shader)
         .context("Invalid vertex shader")?;
     let fs_shader = state
+        .resources
         .shaders
         .get(&fragment_shader)
         .context("Invalid fragment shader")?;
@@ -169,9 +172,9 @@ pub(super) fn create_with_depth(
 
     let (push_constant_categories, binding_element_strides) =
         reflection_tables(state, [fragment_shader, vertex_shader]);
-    let handle = state.next_pipeline_handle;
-    state.next_pipeline_handle += 1;
-    state.pipelines.insert(
+    let handle = state.resources.next_pipeline_handle;
+    state.resources.next_pipeline_handle += 1;
+    state.resources.pipelines.insert(
         handle,
         PipelineState {
             device_handle,
@@ -196,7 +199,7 @@ pub(super) fn create_with_depth(
 
 /// Destroy a graphics pipeline.
 pub(super) fn destroy(state: &mut MetalState, pipeline_handle: PipelineHandle) {
-    state.pipelines.remove(&pipeline_handle);
+    state.resources.pipelines.remove(&pipeline_handle);
 }
 
 const ZERO_THREADGROUP: mtl::MTLSize = mtl::MTLSize {
@@ -236,10 +239,12 @@ pub(super) fn create_mesh(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let shader_of = |handle: ShaderHandle| {
         state
+            .resources
             .shaders
             .get(&handle)
             .with_context(|| format!("Invalid shader {handle}"))
@@ -283,16 +288,16 @@ pub(super) fn create_mesh(
 
     let mesh_threadgroup = threadgroup_from_source(&mesh_state.slang_source);
     let object_threadgroup = amplification
-        .and_then(|amp| state.shaders.get(&amp))
+        .and_then(|amp| state.resources.shaders.get(&amp))
         .map_or(ZERO_THREADGROUP, |s| {
             threadgroup_from_source(&s.slang_source)
         });
     let (push_constant_categories, binding_element_strides) =
         reflection_tables(state, [mesh_shader, fragment_shader]);
 
-    let handle = state.next_pipeline_handle;
-    state.next_pipeline_handle += 1;
-    state.pipelines.insert(
+    let handle = state.resources.next_pipeline_handle;
+    state.resources.next_pipeline_handle += 1;
+    state.resources.pipelines.insert(
         handle,
         PipelineState {
             device_handle,

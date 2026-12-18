@@ -17,11 +17,12 @@ pub(super) fn create(
 ) -> Result<SamplerHandle> {
     let logical_device = state
         .devices
+        .logical
         .get_mut(&device_handle)
         .context("Invalid device handle")?;
 
-    let handle = state.next_sampler_handle;
-    state.next_sampler_handle += 1;
+    let handle = state.resources.next_sampler_handle;
+    state.resources.next_sampler_handle += 1;
 
     let descriptor = mtl::MTLSamplerDescriptor::new();
     descriptor.setMinFilter(filter_to_mtl(desc.min_filter));
@@ -46,11 +47,7 @@ pub(super) fn create(
         .newSamplerStateWithDescriptor(&descriptor)
         .ok_or_else(|| anyhow::anyhow!("newSamplerStateWithDescriptor returned nil"))?;
 
-    let index = logical_device
-        .descriptors
-        .lock_unpoisoned()
-        .resource_registry
-        .register_sampler(handle);
+    let index = logical_device.resource_registry.register_sampler(handle);
     let encoding_index = ResourceRegistry::sampler_global_index(index);
     tracing::debug!(
         "Registered sampler {} at bindless local={} global={}",
@@ -97,7 +94,7 @@ pub(super) fn create(
         );
     }
 
-    state.samplers.insert(
+    state.resources.samplers.insert(
         handle,
         super::types::SamplerState_ {
             device_handle,
@@ -112,23 +109,19 @@ pub(super) fn create(
 
 /// Destroy a sampler.
 pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
-    if let Some(sampler) = state.samplers.remove(&sampler_handle) {
+    if let Some(sampler) = state.resources.samplers.remove(&sampler_handle) {
         let device_handle = sampler.device_handle;
         let gpu_idle = super::gpu_is_idle(state);
         let barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
-        if let Some(device) = state.devices.get(&device_handle) {
-            device
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .unregister_sampler(sampler_handle);
+        if let Some(device) = state.devices.logical.get(&device_handle) {
+            device.resource_registry.unregister_sampler(sampler_handle);
         }
         let deletion = super::types::PendingDeletion::Sampler {
             sampler: sampler.sampler,
         };
         let ctx_h = super::context::context_handle_for_thread(state, device_handle);
         if let Some(h) = ctx_h
-            && let Some(sc_arc) = state.contexts.get(&h)
+            && let Some(sc_arc) = state.contexts.map.get(&h)
         {
             sc_arc
                 .lock_unpoisoned()
@@ -136,7 +129,7 @@ pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
                 .queue(barrier, deletion);
             return;
         }
-        if let Some(device) = state.devices.get(&device_handle) {
+        if let Some(device) = state.devices.logical.get(&device_handle) {
             device
                 .deletion_queue
                 .lock_unpoisoned()
@@ -148,6 +141,7 @@ pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
 /// Get the bindless index for a sampler.
 pub(super) fn bindless_index(state: &MetalState, sampler_handle: SamplerHandle) -> Option<u32> {
     state
+        .resources
         .samplers
         .get(&sampler_handle)
         .map(|s| s.arg_buffer_index)

@@ -100,7 +100,7 @@ fn collect_metal_slots_from_graph_commands(
                             buffers: buf_handles,
                         } => {
                             for h in buf_handles {
-                                if let Some(buf) = state.buffers.get(h) {
+                                if let Some(buf) = state.resources.buffers.get(h) {
                                     slots.push(MetalSlotKey::from_buffer(
                                         buf.access,
                                         buf.arg_buffer_index,
@@ -110,7 +110,7 @@ fn collect_metal_slots_from_graph_commands(
                         }
                         RenderCommand::BindResourcesRaw { indices, .. } => {
                             if let Some(h) = current_render_pipeline
-                                && let Some(p) = state.pipelines.get(&h)
+                                && let Some(p) = state.resources.pipelines.get(&h)
                             {
                                 slots.extend(collect_metal_slots_from_raw_bind(
                                     indices,
@@ -165,7 +165,7 @@ fn collect_metal_slots_from_gpu_command(
         GpuCommand::SetPipeline(p) => *current_pipeline = Some(*p),
         GpuCommand::BindResourcesRaw { indices, .. } => {
             if let Some(h) = *current_pipeline
-                && let Some(p) = state.compute_pipelines.get(&h)
+                && let Some(p) = state.resources.compute_pipelines.get(&h)
             {
                 slots.extend(collect_metal_slots_from_raw_bind(
                     indices,
@@ -188,6 +188,7 @@ fn apply_cpu_epoch_waits(state: &MetalState, sync: Option<&SubmitSync>) -> Resul
     for epoch in &s.cpu_waits {
         let waiter = state
             .contexts
+            .map
             .get(&epoch.context)
             .with_context(|| {
                 format!(
@@ -232,6 +233,7 @@ fn resolve_host_sidecar(
     for epoch in &s.host_observed_waits {
         let waiter = state
             .contexts
+            .map
             .get(&epoch.context)
             .with_context(|| {
                 format!(
@@ -246,10 +248,10 @@ fn resolve_host_sidecar(
     }
     let mut deferred_writes = Vec::with_capacity(s.deferred_host_writes.len());
     for w in &s.deferred_host_writes {
-        let buffer_state = state
-            .buffers
-            .get(&w.buffer)
-            .with_context(|| format!("deferred host write: invalid buffer handle {}", w.buffer))?;
+        let buffer_state =
+            state.resources.buffers.get(&w.buffer).with_context(|| {
+                format!("deferred host write: invalid buffer handle {}", w.buffer)
+            })?;
         if !buffer_state.flags.contains(BufferFlags::CPU_WRITABLE) {
             anyhow::bail!(
                 "deferred host write requires CPU_WRITABLE buffer (handle={})",
@@ -298,6 +300,7 @@ fn encode_wait_for_epochs(
     for epoch in &s.waits {
         let producer_event = state
             .contexts
+            .map
             .get(&epoch.context)
             .with_context(|| {
                 format!(
@@ -324,6 +327,7 @@ fn buffer_stride_for_arg_index(
         _ => return None,
     };
     state
+        .resources
         .buffers
         .values()
         .find(|b| b.arg_buffer_index == index && b.access == expected_kind)
@@ -424,10 +428,12 @@ pub(super) fn create(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
 
     let shader = state
+        .resources
         .shaders
         .get(&compute_shader)
         .context("Invalid compute shader")?;
@@ -470,10 +476,11 @@ pub(super) fn create(
         )
         .map_err(|e| anyhow::anyhow!("Failed to create compute pipeline: {e}"))?;
 
-    let handle = state.next_compute_pipeline_handle;
-    state.next_compute_pipeline_handle += 1;
+    let handle = state.resources.next_compute_pipeline_handle;
+    state.resources.next_compute_pipeline_handle += 1;
 
     let (cats, strides) = state
+        .resources
         .shaders
         .get(&compute_shader)
         .and_then(|s| s.reflection.as_ref())
@@ -484,7 +491,7 @@ pub(super) fn create(
             )
         });
 
-    state.compute_pipelines.insert(
+    state.resources.compute_pipelines.insert(
         handle,
         ComputePipelineState {
             device_handle,
@@ -506,7 +513,7 @@ pub(super) fn create(
 
 /// Destroy a compute pipeline.
 pub(super) fn destroy(state: &mut MetalState, pipeline_handle: ComputePipelineHandle) {
-    state.compute_pipelines.remove(&pipeline_handle);
+    state.resources.compute_pipelines.remove(&pipeline_handle);
 }
 
 /// Begin a fresh compute encoder on the command buffer with heap and argument buffer bindings.
@@ -525,7 +532,7 @@ fn resolve_context_residency(
     ctx: ContextHandle,
     logical_device: &super::types::LogicalDevice,
 ) -> Arc<super::residency::ResidencyLists> {
-    state.contexts.get(&ctx).map_or_else(
+    state.contexts.map.get(&ctx).map_or_else(
         || logical_device.residency.snapshot(),
         |sc_arc| {
             sc_arc
@@ -994,6 +1001,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     fn clear_buffer(&mut self, buffer: BufferHandle, offset: u64, size: u64) -> Result<()> {
         let state = self.cx.state;
         let buf_state = state
+            .resources
             .buffers
             .get(&buffer)
             .context("ClearBuffer: invalid buffer handle")?;
@@ -1019,6 +1027,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
 
         let state = self.cx.state;
         let buf_state = state
+            .resources
             .buffers
             .get(&handle)
             .context("WriteBuffer: invalid buffer handle")?;
@@ -1061,6 +1070,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     ) -> Result<()> {
         let state = self.cx.state;
         let tex_state = state
+            .resources
             .textures
             .get(&handle)
             .context("WriteTexture: invalid texture handle")?;
@@ -1101,6 +1111,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     ) -> Result<()> {
         let state = self.cx.state;
         let tex_state = state
+            .resources
             .textures
             .get(&handle)
             .context("WriteTextureRegion: invalid texture handle")?;
@@ -1131,6 +1142,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     ) -> Result<()> {
         let state = self.cx.state;
         let tex_state = state
+            .resources
             .textures
             .get(&handle)
             .context("CopyBufferToTexture: invalid texture handle")?;
@@ -1174,7 +1186,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     fn set_pipeline(&mut self, handle: ComputePipelineHandle) -> Result<()> {
         let state = self.cx.state;
         let encoder = self.compute_encoder()?;
-        if let Some(pipeline) = state.compute_pipelines.get(&handle) {
+        if let Some(pipeline) = state.resources.compute_pipelines.get(&handle) {
             encoder.setComputePipelineState(&pipeline.pipeline);
             self.current_pipeline = Some(pipeline);
         }
@@ -1341,6 +1353,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         let state = self.cx.state;
         let encoder = self.compute_encoder()?;
         let buf_state = state
+            .resources
             .buffers
             .get(&buffer)
             .context("DispatchIndirect: invalid buffer handle")?;
@@ -1367,10 +1380,12 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         self.blit_for_texture(src)?;
         let encoder = self.blit_for_texture(dst)?;
         let src_state = state
+            .resources
             .textures
             .get(&src)
             .context("CopyTexture: src texture not found")?;
         let dst_state = state
+            .resources
             .textures
             .get(&dst)
             .context("CopyTexture: dst texture not found")?;
@@ -1400,10 +1415,12 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         self.blit_for_texture(src)?;
         let encoder = self.blit_for_texture(dst)?;
         let src_state = state
+            .resources
             .textures
             .get(&src)
             .context("CopyTextureRegion: src texture not found")?;
         let dst_state = state
+            .resources
             .textures
             .get(&dst)
             .context("CopyTextureRegion: dst texture not found")?;
@@ -1438,8 +1455,16 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         let state = self.cx.state;
         self.blit_for_buffer(src)?;
         let encoder = self.blit_for_buffer(dst)?;
-        let src_state = state.buffers.get(&src).context("CopyBuffer: invalid src")?;
-        let dst_state = state.buffers.get(&dst).context("CopyBuffer: invalid dst")?;
+        let src_state = state
+            .resources
+            .buffers
+            .get(&src)
+            .context("CopyBuffer: invalid src")?;
+        let dst_state = state
+            .resources
+            .buffers
+            .get(&dst)
+            .context("CopyBuffer: invalid dst")?;
         if src_offset.saturating_add(size) > src_state.size
             || dst_offset.saturating_add(size) > dst_state.size
         {
@@ -1469,11 +1494,13 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         let state = self.cx.state;
         let encoder = self.blit_for_buffer(dst)?;
         let src_state = state
+            .resources
             .textures
             .get(&src)
             .context("CopyTextureToReadback: invalid src")?;
         src_state.level_extent(layout.mip_level)?;
         let dst_state = state
+            .resources
             .buffers
             .get(&dst)
             .context("CopyTextureToReadback: invalid dst")?;
@@ -1495,15 +1522,17 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         let state = self.cx.state;
         let encoder = self.blit_for_texture(dst)?;
         let src_rt = state
+            .resources
             .render_targets
             .get(&src)
             .context("CopyRenderTarget: src render target not found")?;
         let src_color = src_rt
             .colors
             .first()
-            .and_then(|handle| state.textures.get(handle))
+            .and_then(|handle| state.resources.textures.get(handle))
             .context("CopyRenderTarget: src color texture not found")?;
         let dst_state = state
+            .resources
             .textures
             .get(&dst)
             .context("CopyRenderTarget: dst texture not found")?;
@@ -1540,13 +1569,13 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         for barrier in barriers {
             match barrier.resource {
                 BarrierResource::Buffer(handle) => {
-                    if let Some(buf_state) = state.buffers.get(&handle) {
+                    if let Some(buf_state) = state.resources.buffers.get(&handle) {
                         let buf_ref: &mtl::BufferRef = &buf_state.buffer;
                         resources.push(mtl::as_resource(buf_ref));
                     }
                 }
                 BarrierResource::Texture(handle) => {
-                    if let Some(tex_state) = state.textures.get(&handle) {
+                    if let Some(tex_state) = state.resources.textures.get(&handle) {
                         let tex_ref: &mtl::TextureRef = &tex_state.texture;
                         resources.push(mtl::as_resource(tex_ref));
                     }
@@ -1622,6 +1651,7 @@ impl UploadStager<'_> {
     fn context(&self) -> Result<&super::types::SharedMetalSubmissionContext> {
         self.state
             .contexts
+            .map
             .get(&self.ctx)
             .context("stage_uploads: invalid context handle")
     }
@@ -1632,6 +1662,7 @@ impl UploadStager<'_> {
         }
         let host_mapped_contents = self
             .state
+            .resources
             .buffers
             .get(&buffer)
             .is_some_and(|b| b.placement.host_mapped());
@@ -1676,6 +1707,7 @@ impl UploadStager<'_> {
     ) -> Result<()> {
         let tex = self
             .state
+            .resources
             .textures
             .get(&dst)
             .context("CopyBufferToTexture: invalid texture handle")?;
@@ -1687,8 +1719,12 @@ impl UploadStager<'_> {
         if flat_len == 0 {
             return Ok(());
         }
-        let data =
-            super::buffer::cpu_writable_flat_slice(&self.state.buffers, src, src_offset, flat_len)?;
+        let data = super::buffer::cpu_writable_flat_slice(
+            &self.state.resources.buffers,
+            src,
+            src_offset,
+            flat_len,
+        )?;
         self.stage_texture_bytes(data)
     }
 
@@ -1748,7 +1784,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
         )
     });
 
-    let gpu_idle = state.contexts.get(&ctx).is_none_or(|sc_arc| {
+    let gpu_idle = state.contexts.map.get(&ctx).is_none_or(|sc_arc| {
         let sc = sc_arc.lock_unpoisoned();
         sc.last_committed_timeline
             .is_none_or(|last| sc.timeline_event.signaledValue() >= last)
@@ -1758,7 +1794,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
         return Ok((Vec::new(), Vec::new(), gpu_idle));
     }
 
-    if let Some(sc_arc) = state.contexts.get(&ctx) {
+    if let Some(sc_arc) = state.contexts.map.get(&ctx) {
         let mut sc = sc_arc.lock_unpoisoned();
         let completed = sc.timeline_event.signaledValue();
         sc.staging_belt.reclaim(completed);
@@ -1805,12 +1841,13 @@ fn device_of(
 ) -> Result<&super::types::SharedLogicalDevice> {
     state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")
 }
 
 fn context_signaled_value(state: &MetalState, ctx: ContextHandle) -> TimelineValue {
-    state.contexts.get(&ctx).map_or(0, |sc_arc| {
+    state.contexts.map.get(&ctx).map_or(0, |sc_arc| {
         sc_arc.lock_unpoisoned().timeline_event.signaledValue()
     })
 }
@@ -1855,6 +1892,7 @@ fn commit_submission(
     let ld = device_of(state, device_handle)?.clone();
     let sc_arc = state
         .contexts
+        .map
         .get(&ctx)
         .context("Invalid context handle")?
         .clone();
@@ -2047,8 +2085,8 @@ impl<'a> GraphRecording<'a> {
         let (render_staging, lowered_render, has_render_bindings) =
             super::frame_table::prepare_render_commands(
                 state.validation,
-                &state.buffers,
-                &state.pipelines,
+                &state.resources.buffers,
+                &state.resources.pipelines,
                 render_cmds,
             )?;
         if has_render_bindings {
@@ -2214,6 +2252,7 @@ fn record_render_pass_to_buffer(
         prologue_row,
     } = pass;
     let render_target = state
+        .resources
         .render_targets
         .get(&target)
         .context("Invalid render target")?;
@@ -2249,8 +2288,8 @@ fn record_render_pass_to_buffer(
     super::render_commands::declare_pass_resources(
         &encoder,
         logical_device,
-        &state.buffers,
-        &state.textures,
+        &state.resources.buffers,
+        &state.resources.textures,
         device_handle,
         is_mesh,
     )?;
@@ -2273,8 +2312,8 @@ fn record_render_pass_to_buffer(
     super::render_commands::record(
         &encoder,
         commands,
-        &state.pipelines,
-        &state.buffers,
+        &state.resources.pipelines,
+        &state.resources.buffers,
         prologue_row,
     )?;
 

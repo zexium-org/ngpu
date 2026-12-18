@@ -214,6 +214,7 @@ pub(super) fn create(
     let depth_format = config.depth_format;
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
     let view = native_view(window)?;
@@ -235,16 +236,14 @@ pub(super) fn create(
 
     let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = std::array::from_fn(|_| {
         logical_device
-            .descriptors
-            .lock_unpoisoned()
             .resource_registry
             .reserve_storage_image_slot()
     });
 
-    let handle = state.next_surface_handle;
-    state.next_surface_handle += 1;
+    let handle = state.resources.next_surface_handle;
+    state.resources.next_surface_handle += 1;
 
-    state.surfaces.insert(
+    state.resources.surfaces.insert(
         handle,
         SurfaceState {
             device_handle,
@@ -279,7 +278,7 @@ pub(super) fn create(
 /// Destroy a surface.
 pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
     let (device_handle, slots, drawable_texture_handles, drawable_slots, current_texture_handle) =
-        state.surfaces.get(&surface).map_or(
+        state.resources.surfaces.get(&surface).map_or(
             (
                 None,
                 None,
@@ -313,7 +312,7 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
     }
 
     if let (Some(dev), Some(slot_arr)) = (device_handle, slots)
-        && let Some(logical_device) = state.devices.get(&dev)
+        && let Some(logical_device) = state.devices.logical.get(&dev)
     {
         let mut registry = logical_device.descriptors.lock_unpoisoned();
         for &local in &slot_arr {
@@ -321,7 +320,7 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
         }
     }
 
-    state.surfaces.remove(&surface);
+    state.resources.surfaces.remove(&surface);
 }
 
 /// Frame slot and surface parameters fixed at the start of an acquire.
@@ -337,6 +336,7 @@ struct AcquireSlot {
 /// Advances to the next frame slot and refreshes the surface size from the layer.
 fn begin_acquire(state: &mut MetalState, surface: SurfaceHandle) -> Result<AcquireSlot> {
     let ss = state
+        .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
@@ -367,12 +367,13 @@ fn wait_for_slot(
     const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
     let ss = state
+        .resources
         .surfaces
         .get(&surface)
         .context("Invalid surface handle")?;
     let mut slot_busy_until = *ss.bindless_slot_last_use.at(frame_slot)?;
     if ss.drawable_slots.at(frame_slot)?.is_some()
-        && let Some(sc_arc) = state.contexts.get(&ctx)
+        && let Some(sc_arc) = state.contexts.map.get(&ctx)
     {
         slot_busy_until = slot_busy_until.max(
             sc_arc
@@ -404,6 +405,7 @@ fn release_unpresented_drawable(
     frame_slot: usize,
 ) -> Result<()> {
     if let Some(tex_handle) = state
+        .resources
         .surfaces
         .get(&surface)
         .map(|s| s.drawable_texture_handles.at(frame_slot).copied())
@@ -413,7 +415,7 @@ fn release_unpresented_drawable(
         tracing::warn!("Previous drawable in slot {frame_slot} was not presented; cleaning up");
         unregister_surface_texture(state, tex_handle);
     }
-    if let Some(ss) = state.surfaces.get_mut(&surface) {
+    if let Some(ss) = state.resources.surfaces.get_mut(&surface) {
         if let Some(d) = ss.drawable_slots.at_mut(frame_slot)?.take() {
             unsafe {
                 let (): () = msg_send![d as id, release];
@@ -466,6 +468,7 @@ fn record_acquired(
     tex_handle: TextureHandle,
 ) -> Result<u32> {
     let ss = state
+        .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
@@ -498,6 +501,7 @@ pub(super) fn acquire(
     release_unpresented_drawable(state, surface, slot.frame_slot)?;
 
     let layer = state
+        .resources
         .surfaces
         .get(&surface)
         .context("Invalid surface handle")?
@@ -505,15 +509,15 @@ pub(super) fn acquire(
     let (drawable_ptr, tex_handle) = next_drawable(state, layer, &slot)?;
     let image_index = record_acquired(state, surface, slot.frame_slot, drawable_ptr, tex_handle)?;
 
-    if let Some(sc_arc) = state.contexts.get(&ctx) {
+    if let Some(sc_arc) = state.contexts.map.get(&ctx) {
         sc_arc
             .lock_unpoisoned()
             .signal_queue
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
 
-    if let Some(ld) = state.devices.get(&slot.device_handle) {
-        if let Some(sc_arc) = state.contexts.get(&ctx) {
+    if let Some(ld) = state.devices.logical.get(&slot.device_handle) {
+        if let Some(sc_arc) = state.contexts.map.get(&ctx) {
             super::drain_context_deletion_queue_to_signaled(sc_arc);
         }
         let retired = super::context::device_retired(state, slot.device_handle);
@@ -532,6 +536,7 @@ pub(super) fn acquire(
 /// Get the texture handle for the currently acquired surface frame.
 pub(super) fn frame_texture(state: &MetalState, surface: SurfaceHandle) -> Option<TextureHandle> {
     state
+        .resources
         .surfaces
         .get(&surface)
         .and_then(|s| s.current_texture_handle)
@@ -548,6 +553,7 @@ pub(super) fn prepare_present_work(
     let ctx = frame.context;
 
     let surface_state = state
+        .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
@@ -564,8 +570,8 @@ pub(super) fn prepare_present_work(
     surface_state.last_acquired_image_index = None;
 
     let Some(drawable_ptr) = drawable_ptr else {
-        let present_timeline = if state.devices.contains_key(&device_handle) {
-            state.contexts.get(&ctx).map_or_else(
+        let present_timeline = if state.devices.logical.contains_key(&device_handle) {
+            state.contexts.map.get(&ctx).map_or_else(
                 || super::context::device_retired(state, device_handle),
                 super::drain_context_deletion_queue_to_signaled,
             )
@@ -573,7 +579,7 @@ pub(super) fn prepare_present_work(
             super::context::device_retired(state, device_handle)
         };
         let retired = super::context::device_retired(state, device_handle);
-        if let Some(ld) = state.devices.get(&device_handle) {
+        if let Some(ld) = state.devices.logical.get(&device_handle) {
             ld.process_deletion_queue_up_to(
                 retired,
                 Some(&super::context::snapshot_context_completed_values(
@@ -590,11 +596,13 @@ pub(super) fn prepare_present_work(
 
     let logical_device = state
         .devices
+        .logical
         .get(&device_handle)
         .context("Runtime no longer valid")?
         .clone();
     let sc_arc = state
         .contexts
+        .map
         .get(&ctx)
         .context("Invalid context handle")?
         .clone();
@@ -633,6 +641,7 @@ pub(super) fn finish_present(
     let present_slot = finish.frame.present_slot as usize;
     let ctx = finish.frame.context;
     let device_handle = state
+        .resources
         .surfaces
         .get(&surface)
         .map(|s| s.device_handle)
@@ -642,7 +651,7 @@ pub(super) fn finish_present(
         if let Some(th) = finish.scratch_texture {
             unregister_surface_texture(state, th);
         }
-        if let Some(surface_state) = state.surfaces.get_mut(&surface) {
+        if let Some(surface_state) = state.resources.surfaces.get_mut(&surface) {
             *surface_state.drawable_slots.at_mut(present_slot)? = None;
             *surface_state
                 .drawable_texture_handles
@@ -653,15 +662,15 @@ pub(super) fn finish_present(
     }
 
     if let Some(signal_timeline) = finish.signal_timeline
-        && let Some(sc_arc) = state.contexts.get(&ctx)
+        && let Some(sc_arc) = state.contexts.map.get(&ctx)
     {
         let sc = &mut *sc_arc.lock_unpoisoned();
         sc.last_submitted_seq = signal_timeline;
         super::drain_completed_cbs(sc);
     }
 
-    if let Some(ld) = state.devices.get(&device_handle) {
-        if let Some(sc_arc) = state.contexts.get(&ctx) {
+    if let Some(ld) = state.devices.logical.get(&device_handle) {
+        if let Some(sc_arc) = state.contexts.map.get(&ctx) {
             super::drain_context_deletion_queue_to_signaled(sc_arc);
         }
         let retired = super::context::device_retired(state, device_handle);
@@ -680,6 +689,7 @@ pub(super) fn finish_present(
 pub(super) fn submit_frame(state: &mut MetalState, frame: &FrameToken) -> Result<TimelineValue> {
     let pending = {
         let surf = state
+            .resources
             .surfaces
             .get_mut(&frame.surface)
             .context("Invalid surface handle")?;
@@ -692,6 +702,7 @@ pub(super) fn submit_frame(state: &mut MetalState, frame: &FrameToken) -> Result
 
     let sc_arc = state
         .contexts
+        .map
         .get(&frame.context)
         .context("Invalid context handle")?;
     let sc = sc_arc.lock_unpoisoned();
@@ -785,6 +796,7 @@ pub(super) fn capabilities(
 ) -> Result<crate::types::SurfaceCapabilities> {
     use crate::types::{SurfaceAlphaMode, SurfaceCapabilities};
     let surface_state = state
+        .resources
         .surfaces
         .get(&surface)
         .context("Invalid surface handle")?;
@@ -802,6 +814,7 @@ pub(super) fn set_present_mode(
     mode: PresentMode,
 ) -> Result<()> {
     let surface_state = state
+        .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
@@ -832,6 +845,7 @@ pub(super) fn resize(
     height: u32,
 ) -> Result<()> {
     let surface_state = state
+        .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
@@ -842,6 +856,7 @@ pub(super) fn resize(
     if let Some(df) = surface_state.depth_format {
         let logical_device = state
             .devices
+            .logical
             .get(&surface_state.device_handle)
             .context("Runtime no longer valid")?;
 
@@ -879,8 +894,13 @@ pub(super) fn resize(
     }
 
     surface_state.pending_acquire_count = 0;
-    if let Some(device_handle) = state.surfaces.get(&surface).map(|s| s.device_handle) {
-        for sc_arc in state.contexts.values() {
+    if let Some(device_handle) = state
+        .resources
+        .surfaces
+        .get(&surface)
+        .map(|s| s.device_handle)
+    {
+        for sc_arc in state.contexts.map.values() {
             let sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
                 sc.pending_swapchain_returns.lock_unpoisoned().clear();
@@ -895,6 +915,7 @@ pub(super) fn resize(
 /// Get surface dimensions.
 pub(super) fn size(state: &MetalState, surface: SurfaceHandle) -> (u32, u32) {
     state
+        .resources
         .surfaces
         .get(&surface)
         .map_or((0, 0), |s| (s.width, s.height))
@@ -903,6 +924,7 @@ pub(super) fn size(state: &MetalState, surface: SurfaceHandle) -> (u32, u32) {
 /// Get surface format.
 pub(super) fn format(state: &MetalState, surface: SurfaceHandle) -> TextureFormat {
     state
+        .resources
         .surfaces
         .get(&surface)
         .map_or(TextureFormat::Rgba8Unorm, |s| s.format)
@@ -931,20 +953,19 @@ fn register_surface_texture(
     format: TextureFormat,
     bindless_slot: u32,
 ) -> Result<TextureHandle> {
-    let handle = state.next_texture_handle;
-    state.next_texture_handle += 1;
+    let handle = state.resources.next_texture_handle;
+    state.resources.next_texture_handle += 1;
 
     let texture_owned = objc2::Message::retain(texture);
 
     let global_idx = {
         let logical_device = state
             .devices
+            .logical
             .get(&device_handle)
             .context("Runtime no longer valid")?;
 
         logical_device
-            .descriptors
-            .lock_unpoisoned()
             .resource_registry
             .bind_storage_image_slot(handle, bindless_slot);
         let global = ResourceRegistry::storage_image_global_index(bindless_slot);
@@ -984,7 +1005,7 @@ fn register_surface_texture(
         global
     };
 
-    state.textures.insert(
+    state.resources.textures.insert(
         &handle,
         TextureState {
             device_handle,
@@ -1019,13 +1040,9 @@ fn register_surface_texture(
 /// map entry. The surface's bindless slot itself is NOT released here — it
 /// stays reserved across frames until the surface is destroyed.
 fn unregister_surface_texture(state: &mut MetalState, tex_handle: TextureHandle) {
-    if let Some(tex_state) = state.textures.remove(&tex_handle) {
-        if let Some(device) = state.devices.get(&tex_state.device_handle) {
-            device
-                .descriptors
-                .lock_unpoisoned()
-                .resource_registry
-                .unregister_texture(tex_handle);
+    if let Some(tex_state) = state.resources.textures.remove(&tex_handle) {
+        if let Some(device) = state.devices.logical.get(&tex_state.device_handle) {
+            device.resource_registry.unregister_texture(tex_handle);
         }
         tracing::debug!("Unregistered surface drawable texture {}", tex_handle);
     }
