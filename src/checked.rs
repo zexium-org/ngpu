@@ -108,6 +108,10 @@ pub fn read_u32_ne(bytes: &[u8], offset: usize) -> Result<u32> {
 }
 
 /// `f64 → u32`, truncating toward zero; NaN and values `<= 0` map to 0, values `>= 2^32` to `u32::MAX`.
+#[cfg_attr(
+    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    expect(dead_code)
+)]
 pub fn sat_u32_from_f64(value: f64) -> u32 {
     const LIMIT: f64 = 4_294_967_296.0;
     if value.is_nan() || value <= 0.0 {

@@ -40,13 +40,12 @@ fn allocate_mtl_storage_buffer(
 )> {
     use crate::backend::metal_storage::{MetalBufferPlacement, buffer_is_host_visible};
 
-    let discrete = state
+    let logical_device = state
         .devices
         .logical
         .get(&device_handle)
-        .context("Invalid device handle")?
-        .memory
-        .discrete;
+        .context("Invalid device handle")?;
+    let discrete = logical_device.memory.discrete;
     let host = buffer_is_host_visible(kind, flags, discrete);
     let oversize = allocation_size > MAX_HEAP_SIZE;
     let placement = match (host, discrete, oversize) {
@@ -65,11 +64,6 @@ fn allocate_mtl_storage_buffer(
     };
 
     if !placement.is_from_heap() {
-        let logical_device = state
-            .devices
-            .logical
-            .get(&device_handle)
-            .context("Invalid device handle")?;
         let buf = logical_device
             .device
             .newBufferWithLength_options(mtl::ns_uint(allocation_size), options)
@@ -80,11 +74,6 @@ fn allocate_mtl_storage_buffer(
     }
 
     {
-        let logical_device = state
-            .devices
-            .logical
-            .get(&device_handle)
-            .context("Invalid device handle")?;
         let allocated = logical_device
             .heap_allocator
             .lock_unpoisoned()
@@ -98,11 +87,6 @@ fn allocate_mtl_storage_buffer(
     {
         let _tz = crate::tracy_zone!("mtl.heap_allocator.drain_reclaim");
         let retired = super::context::device_retired(state, device_handle);
-        let logical_device = state
-            .devices
-            .logical
-            .get(&device_handle)
-            .context("Invalid device handle")?;
         let completed = super::context::snapshot_context_completed_values(state, device_handle);
         logical_device.process_deletion_queue_up_to(retired, Some(&completed));
         logical_device
@@ -111,11 +95,6 @@ fn allocate_mtl_storage_buffer(
             .compact_overflow();
     }
     {
-        let logical_device = state
-            .devices
-            .logical
-            .get(&device_handle)
-            .context("Invalid device handle")?;
         let allocated = logical_device
             .heap_allocator
             .lock_unpoisoned()
@@ -130,11 +109,6 @@ fn allocate_mtl_storage_buffer(
         reason: crate::signal::OversubscribedReason::BufferHeap,
         size_hint: allocation_size,
     });
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?;
     let buf = logical_device
         .device
         .newBufferWithLength_options(mtl::ns_uint(allocation_size), options)

@@ -139,10 +139,7 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        {
-            let backend = &self.runtime.inner.backend;
-            backend.destroy_surface(self.handle);
-        }
+        self.runtime.inner.backend.destroy_surface(self.handle);
     }
 }
 

@@ -29,6 +29,9 @@ impl BindlessId {
 }
 
 /// Drop 時に `destroy` を呼ぶバックエンド資源。
+///
+/// `destroy` は `&self` で呼ばれ、ロックを保持せずに戻る。バックエンドは破棄を
+/// 自身の遅延キューへ積むため、任意のスレッド・任意の Drop 順で呼べる。
 struct Owned {
     runtime: Runtime,
     handle: u64,
@@ -47,10 +50,7 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        {
-            let backend = &self.runtime.inner.backend;
-            (self.destroy)(&**backend, self.handle);
-        }
+        (self.destroy)(&*self.runtime.inner.backend, self.handle);
     }
 }
 
@@ -588,5 +588,61 @@ impl crate::accel::AccelerationStructure {
     pub fn bindless_id(&self) -> Option<BindlessId> {
         self.handle(ResourceAccess::Read)
             .map(|handle| BindlessId(handle.index()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Device;
+
+    const THREADS: usize = 8;
+    const BUFFERS_PER_THREAD: usize = 100;
+
+    fn desc() -> BufferDesc<'static> {
+        BufferDesc {
+            label: None,
+            size: 256,
+            kind: BufferKind::Scattered,
+            element_stride: Some(4),
+            flags: BufferFlags::empty(),
+        }
+    }
+
+    /// Every thread creates buffers on one device, drops half at once and returns the
+    /// rest. The caller drops those on another thread, so `Owned::drop` runs concurrently
+    /// with creation and on a thread other than the creator.
+    #[test]
+    fn concurrent_buffer_create_and_cross_thread_drop() -> Result<()> {
+        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let device = device.clone();
+                std::thread::spawn(move || -> Result<Vec<Buffer>> {
+                    let mut kept = Vec::new();
+                    for index in 0..BUFFERS_PER_THREAD {
+                        let buffer = device.create_buffer(&desc())?;
+                        if index % 2 == 0 {
+                            kept.push(buffer);
+                        }
+                    }
+                    Ok(kept)
+                })
+            })
+            .collect();
+        let mut kept = Vec::new();
+        for handle in handles {
+            kept.extend(handle.join().expect("worker thread panicked")?);
+        }
+        assert_eq!(kept.len(), THREADS * BUFFERS_PER_THREAD / 2);
+        let ids: Vec<_> = kept
+            .iter()
+            .filter_map(|buffer| buffer.bindless_id(ResourceAccess::ReadWrite))
+            .collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "live buffers share a bindless id");
+        drop(kept);
+        device.create_buffer(&desc())?;
+        Ok(())
     }
 }

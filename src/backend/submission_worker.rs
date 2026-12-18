@@ -1,7 +1,7 @@
 //! Per-device FIFO submission worker.
 
 use crate::sync::MutexExt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -58,14 +58,63 @@ impl SubmissionEpochWait {
     }
 }
 
+/// First worker error, consumed by exactly one caller.
+///
+/// `set` mirrors the slot's occupancy and is only written while `slot` is locked, so
+/// it never disagrees with the slot. The error-free hot path
+/// ([`Self::is_set`], [`Self::take`]) is one atomic load; `slot` is locked only when an
+/// error is stored or consumed.
+///
+/// Lock order: `slot` is a leaf. No other lock is taken while it is held.
+#[derive(Default)]
+struct ErrorLatch {
+    set: AtomicBool,
+    slot: Mutex<Option<anyhow::Error>>,
+}
+
+impl ErrorLatch {
+    fn is_set(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+
+    /// Store `error`, replacing any earlier one only when `replace`.
+    ///
+    /// The flag is written while `slot` is locked, before the slot changes.
+    fn store(&self, error: anyhow::Error, replace: bool) {
+        let mut slot = self.slot.lock_unpoisoned();
+        if slot.is_some() && !replace {
+            return;
+        }
+        self.set.store(true, Ordering::Release);
+        *slot = Some(error);
+    }
+
+    /// Consume the stored error. The flag is cleared while `slot` is locked, so a
+    /// concurrent `store` is never left with a cleared flag.
+    fn take(&self) -> Option<anyhow::Error> {
+        if !self.is_set() {
+            return None;
+        }
+        let mut slot = self.slot.lock_unpoisoned();
+        self.set.store(false, Ordering::Release);
+        slot.take()
+    }
+}
+
+/// Per-device FIFO worker.
+///
+/// Synchronization: submit counters and the error flag are atomics. The only blocking
+/// primitive is `wait_notify` (a leaf `Condvar` pair), entered after the epoch check
+/// fails, and never held while user code runs. `ErrorLatch::slot` is locked only on
+/// the error path.
 pub struct SubmissionWorker {
     submitted_epoch: Arc<AtomicU64>,
     /// Submits enqueued and not yet executed.
     pending: Arc<AtomicU64>,
-    latched_error: Arc<Mutex<Option<anyhow::Error>>>,
+    latched_error: Arc<ErrorLatch>,
     wait_notify: Arc<(Mutex<()>, Condvar)>,
     sender: std::sync::mpsc::SyncSender<WorkerMessage>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl SubmissionWorker {
@@ -75,7 +124,7 @@ impl SubmissionWorker {
         let (sender, receiver) = std::sync::mpsc::sync_channel(capacity.max(1));
         let submitted_epoch = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(AtomicU64::new(0));
-        let latched_error: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+        let latched_error = Arc::new(ErrorLatch::default());
         let wait_notify = Arc::new((Mutex::new(()), Condvar::new()));
         let epoch_worker = Arc::clone(&submitted_epoch);
         let pending_worker = Arc::clone(&pending);
@@ -99,7 +148,7 @@ impl SubmissionWorker {
             latched_error,
             wait_notify,
             sender,
-            thread: Mutex::new(Some(thread)),
+            thread: Some(thread),
         })
     }
 
@@ -115,11 +164,7 @@ impl SubmissionWorker {
     }
 
     pub fn check_error(&self) -> Result<()> {
-        let value = self.latched_error.lock_unpoisoned().take();
-        if let Some(err) = value {
-            return Err(err);
-        }
-        Ok(())
+        self.latched_error.take().map_or(Ok(()), Err)
     }
 
     /// Enqueue work on the FIFO worker thread.
@@ -160,7 +205,7 @@ impl SubmissionWorker {
             }
             Err(e) => {
                 advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
-                *self.latched_error.lock_unpoisoned() = Some(e);
+                self.latched_error.store(e, true);
                 notify_waiters(&self.wait_notify);
                 self.check_error()
             }
@@ -217,13 +262,12 @@ impl SubmissionWorker {
         self.check_error()
     }
 
-    pub fn shutdown(&self) {
+    fn shutdown(&mut self) {
         let _ = self.flush();
         if self.sender.try_send(WorkerMessage::Shutdown).is_err() {
             let _ = self.sender.send(WorkerMessage::Shutdown);
         }
-        let value = self.thread.lock_unpoisoned().take();
-        if let Some(handle) = value {
+        if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
     }
@@ -253,14 +297,12 @@ fn notify_waiters(wait_notify: &Arc<(Mutex<()>, Condvar)>) {
 fn wait_for_submitted_epoch(
     submitted_epoch: &AtomicU64,
     wait_notify: &Arc<(Mutex<()>, Condvar)>,
-    latched_error: &Arc<Mutex<Option<anyhow::Error>>>,
+    latched_error: &ErrorLatch,
     tv: u64,
     deadline: Option<Instant>,
 ) -> Result<bool> {
     'wait: while submitted_epoch.load(Ordering::Acquire) < tv {
-        if latched_error.lock_unpoisoned().is_some()
-            && let Some(err) = latched_error.lock_unpoisoned().take()
-        {
+        if let Some(err) = latched_error.take() {
             return Err(err);
         }
         if let Some(d) = deadline
@@ -270,10 +312,9 @@ fn wait_for_submitted_epoch(
         }
         let mut guard = wait_notify.0.lock_unpoisoned();
         while submitted_epoch.load(Ordering::Acquire) < tv {
-            if latched_error.lock_unpoisoned().is_some() {
+            if latched_error.is_set() {
                 drop(guard);
-                let value = latched_error.lock_unpoisoned().take();
-                if let Some(err) = value {
+                if let Some(err) = latched_error.take() {
                     return Err(err);
                 }
                 continue 'wait;
@@ -317,7 +358,7 @@ fn worker_loop(
     receiver: &std::sync::mpsc::Receiver<WorkerMessage>,
     submitted_epoch: &Arc<AtomicU64>,
     pending: &Arc<AtomicU64>,
-    latched_error: &Arc<Mutex<Option<anyhow::Error>>>,
+    latched_error: &ErrorLatch,
     wait_notify: &Arc<(Mutex<()>, Condvar)>,
 ) {
     #[cfg(feature = "tracy")]
@@ -340,19 +381,17 @@ fn worker_loop(
                     }
                     Err(e) => {
                         advance_submitted_epoch(submitted_epoch, wait_notify, tv);
-                        let mut slot = latched_error.lock_unpoisoned();
-                        if slot.is_none() {
-                            if tracing::enabled!(target: "ngpu::submit", tracing::Level::WARN) {
-                                tracing::warn!(
-                                    target: "ngpu::submit",
-                                    timeline = tv,
-                                    error = %format_args!("{:#}", e),
-                                    "submit worker job failed"
-                                );
-                            }
-                            *slot = Some(e);
-                            drop(slot);
+                        if tracing::enabled!(target: "ngpu::submit", tracing::Level::WARN)
+                            && !latched_error.is_set()
+                        {
+                            tracing::warn!(
+                                target: "ngpu::submit",
+                                timeline = tv,
+                                error = %format_args!("{:#}", e),
+                                "submit worker job failed"
+                            );
                         }
+                        latched_error.store(e, false);
                         notify_waiters(wait_notify);
                     }
                 }
@@ -360,7 +399,7 @@ fn worker_loop(
             }
             WorkerMessage::Flush { done } => {
                 let _flush = crate::tracy_zone!("ngpu.submit_worker.flush");
-                let res = latched_error.lock_unpoisoned().take().map_or(Ok(()), Err);
+                let res = latched_error.take().map_or(Ok(()), Err);
                 let _ = done.send(res);
             }
             WorkerMessage::Shutdown => break,
@@ -376,4 +415,207 @@ pub fn allocate_timeline_value(timeline_next: &AtomicU64) -> u64 {
 #[cfg(any(feature = "vulkan", feature = "dx12"))]
 pub fn submission_horizon(timeline_next: &AtomicU64) -> u64 {
     timeline_next.load(Ordering::Acquire).saturating_sub(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    const THREADS: usize = 8;
+    const JOBS_PER_THREAD: usize = 200;
+
+    struct Job(Box<dyn FnOnce() -> Result<()> + Send>);
+
+    impl PendingSubmit for Job {
+        fn execute(self: Box<Self>) -> Result<()> {
+            (self.0)()
+        }
+    }
+
+    fn job(f: impl FnOnce() -> Result<()> + Send + 'static) -> Box<dyn PendingSubmit> {
+        Box::new(Job(Box::new(f)))
+    }
+
+    fn worker() -> Arc<SubmissionWorker> {
+        Arc::new(SubmissionWorker::new(8).expect("spawn worker"))
+    }
+
+    #[test]
+    fn concurrent_enqueue_runs_every_job_and_reaches_the_highest_epoch() {
+        let worker = worker();
+        let timeline = Arc::new(AtomicU64::new(1));
+        let executed = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    for _ in 0..JOBS_PER_THREAD {
+                        let tv = allocate_timeline_value(&timeline);
+                        let executed = Arc::clone(&executed);
+                        worker
+                            .enqueue(
+                                tv,
+                                job(move || {
+                                    executed.fetch_add(1, Ordering::Relaxed);
+                                    Ok(())
+                                }),
+                            )
+                            .expect("enqueue");
+                    }
+                });
+            }
+        });
+        worker.flush().expect("flush");
+        assert_eq!(executed.load(Ordering::Relaxed), THREADS * JOBS_PER_THREAD);
+        assert!(worker.is_idle());
+        let highest = timeline.load(Ordering::Acquire) - 1;
+        worker.wait_submitted(highest).expect("highest epoch");
+    }
+
+    #[test]
+    fn jobs_execute_in_enqueue_order_from_one_producer() {
+        let worker = worker();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for tv in 1..=JOBS_PER_THREAD as u64 {
+            let seen = Arc::clone(&seen);
+            worker
+                .enqueue(
+                    tv,
+                    job(move || {
+                        seen.lock_unpoisoned().push(tv);
+                        Ok(())
+                    }),
+                )
+                .expect("enqueue");
+        }
+        worker.flush().expect("flush");
+        let seen = seen.lock_unpoisoned();
+        assert!(seen.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(seen.len(), JOBS_PER_THREAD);
+    }
+
+    #[test]
+    fn waiters_on_many_threads_wake_when_the_epoch_is_reached() {
+        let worker = worker();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(AtomicBool::new(false));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let worker = Arc::clone(&worker);
+                let woken = Arc::clone(&woken);
+                thread::spawn(move || {
+                    worker.wait_submitted(1).expect("wait");
+                    woken.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+        let release = Arc::clone(&gate);
+        worker
+            .enqueue(
+                1,
+                job(move || {
+                    release.store(true, Ordering::SeqCst);
+                    Ok(())
+                }),
+            )
+            .expect("enqueue");
+        for handle in handles {
+            handle.join().expect("waiter panicked");
+        }
+        assert!(gate.load(Ordering::SeqCst));
+        assert_eq!(woken.load(Ordering::SeqCst), THREADS);
+    }
+
+    #[test]
+    fn a_latched_error_is_delivered_to_exactly_one_caller() {
+        let worker = worker();
+        worker
+            .enqueue(1, job(|| Err(anyhow::anyhow!("boom"))))
+            .expect("enqueue");
+        while !worker.latched_error.is_set() {
+            thread::yield_now();
+        }
+        let delivered = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    if worker.check_error().is_err() {
+                        delivered.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(delivered.load(Ordering::SeqCst), 1);
+        worker.check_error().expect("error already consumed");
+    }
+
+    #[test]
+    fn only_the_first_error_is_latched() {
+        let worker = worker();
+        let gate = Arc::new(AtomicBool::new(false));
+        let hold = Arc::clone(&gate);
+        worker
+            .enqueue(
+                1,
+                job(move || {
+                    while !hold.load(Ordering::Acquire) {
+                        thread::yield_now();
+                    }
+                    Err(anyhow::anyhow!("first"))
+                }),
+            )
+            .expect("enqueue");
+        worker
+            .enqueue(2, job(|| Err(anyhow::anyhow!("second"))))
+            .expect("enqueue");
+        gate.store(true, Ordering::Release);
+        while !worker.is_idle() {
+            thread::yield_now();
+        }
+        let error = worker.check_error().expect_err("latched error");
+        assert_eq!(error.to_string(), "first");
+        worker.check_error().expect("second error was dropped");
+    }
+
+    #[test]
+    fn a_failing_job_wakes_a_waiter_with_the_error() {
+        let worker = worker();
+        let waiter = {
+            let worker = Arc::clone(&worker);
+            thread::spawn(move || worker.wait_submitted(u64::MAX))
+        };
+        thread::sleep(Duration::from_millis(20));
+        worker
+            .enqueue(1, job(|| Err(anyhow::anyhow!("device lost"))))
+            .expect("enqueue");
+        let error = waiter
+            .join()
+            .expect("waiter panicked")
+            .expect_err("waiter receives the latched error");
+        assert_eq!(error.to_string(), "device lost");
+    }
+
+    #[test]
+    fn dropping_the_worker_drains_queued_jobs() {
+        let executed = Arc::new(AtomicUsize::new(0));
+        {
+            let worker = worker();
+            for tv in 1..=JOBS_PER_THREAD as u64 {
+                let executed = Arc::clone(&executed);
+                worker
+                    .enqueue(
+                        tv,
+                        job(move || {
+                            executed.fetch_add(1, Ordering::Relaxed);
+                            Ok(())
+                        }),
+                    )
+                    .expect("enqueue");
+            }
+        }
+        assert_eq!(executed.load(Ordering::Relaxed), JOBS_PER_THREAD);
+    }
 }

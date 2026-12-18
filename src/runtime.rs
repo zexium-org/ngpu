@@ -1222,10 +1222,7 @@ impl Drop for DeviceInner {
         if let Some(slang) = self.slang.get() {
             slang.flush_disk_cache();
         }
-        {
-            let backend = &self.backend;
-            backend.destroy_device(self.handle);
-        }
+        self.backend.destroy_device(self.handle);
     }
 }
 

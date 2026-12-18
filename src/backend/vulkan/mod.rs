@@ -215,37 +215,32 @@ fn instance_extension_names(entry: &sys::Library) -> Result<HashSet<String>> {
 
 /// Enable `VK_KHR_surface` and the platform surface extension when the loader
 /// advertises both. Otherwise leave the instance headless.
-const fn push_advertised_surface_extensions(
+fn push_advertised_surface_extensions(
     extensions: &mut Vec<*const c_char>,
     available: &HashSet<String>,
 ) -> bool {
     let surface = c"VK_KHR_surface";
-    #[cfg(target_os = "windows")]
-    let platform = c"VK_KHR_win32_surface";
-    #[cfg(target_os = "linux")]
-    let platform = c"VK_KHR_wayland_surface";
-    #[cfg(target_os = "android")]
-    let platform = c"VK_KHR_android_surface";
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
-    {
-        let _ = (extensions, available, surface);
+    let platform = if cfg!(target_os = "windows") {
+        c"VK_KHR_win32_surface"
+    } else if cfg!(target_os = "linux") {
+        c"VK_KHR_wayland_surface"
+    } else if cfg!(target_os = "android") {
+        c"VK_KHR_android_surface"
+    } else {
+        return false;
+    };
+    let surface_name = surface.to_string_lossy();
+    let platform_name = platform.to_string_lossy();
+    if available.contains(surface_name.as_ref()) && available.contains(platform_name.as_ref()) {
+        extensions.push(surface.as_ptr());
+        extensions.push(platform.as_ptr());
+        true
+    } else {
+        tracing::info!(
+            "instance extensions {surface_name} and {platform_name} are not both available; \
+             creating a headless Vulkan instance (presentation needs both)"
+        );
         false
-    }
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
-    {
-        let surface_name = surface.to_string_lossy();
-        let platform_name = platform.to_string_lossy();
-        if available.contains(surface_name.as_ref()) && available.contains(platform_name.as_ref()) {
-            extensions.push(surface.as_ptr());
-            extensions.push(platform.as_ptr());
-            true
-        } else {
-            tracing::info!(
-                "instance extensions {surface_name} and {platform_name} are not both available; \
-                 creating a headless Vulkan instance (presentation needs both)"
-            );
-            false
-        }
     }
 }
 
