@@ -33,7 +33,7 @@ fn write_mask_to_mtl(mask: ColorWrites) -> mtl::MTLColorWriteMask {
 fn apply_color_targets(
     attachments: &mtl::RenderPipelineColorAttachmentDescriptorArrayRef,
     targets: &[ColorTargetState],
-) -> Result<()> {
+) {
     for (slot, target) in targets.iter().enumerate() {
         let attachment = unsafe { attachments.objectAtIndexedSubscript(mtl::ns_uint(slot)) };
         attachment.setPixelFormat(format_to_mtl(target.format));
@@ -49,7 +49,6 @@ fn apply_color_targets(
         attachment.setDestinationAlphaBlendFactor(blend_factor_to_mtl(blend.alpha.dst_factor));
         attachment.setAlphaBlendOperation(blend_op_to_mtl(blend.alpha.op));
     }
-    Ok(())
 }
 
 /// Entry function `entry` of the `stage` library of `shader`.
@@ -63,9 +62,7 @@ fn stage_function(shader: &ShaderState, stage: SlangStage, entry: &str) -> Resul
 }
 
 /// Vertex descriptor with one interleaved buffer at `VERTEX_BUFFER_START_SLOT`.
-fn vertex_descriptor(
-    vertex_layout: &crate::types::VertexBufferLayout,
-) -> Result<mtl::VertexDescriptor> {
+fn vertex_descriptor(vertex_layout: &crate::types::VertexBufferLayout) -> mtl::VertexDescriptor {
     let descriptor = mtl::MTLVertexDescriptor::new();
     let layout = unsafe {
         descriptor
@@ -88,7 +85,7 @@ fn vertex_descriptor(
             attr_desc.setBufferIndex(mtl::ns_uint(super::types::VERTEX_BUFFER_START_SLOT));
         }
     }
-    Ok(descriptor)
+    descriptor
 }
 
 fn new_depth_stencil_state(
@@ -152,17 +149,19 @@ pub(super) fn create_with_depth(
     let descriptor = mtl::MTLRenderPipelineDescriptor::new();
     descriptor.setVertexFunction(Some(vs_function.as_ref()));
     descriptor.setFragmentFunction(Some(fs_function.as_ref()));
-    apply_color_targets(&descriptor.colorAttachments(), raster.targets)?;
+    apply_color_targets(&descriptor.colorAttachments(), raster.targets);
     descriptor.setRasterSampleCount(mtl::ns_uint(raster.samples.get()));
     if !raster.vertex_layout.attributes.is_empty() {
-        let vertex_desc = vertex_descriptor(raster.vertex_layout)?;
+        let vertex_desc = vertex_descriptor(raster.vertex_layout);
         descriptor.setVertexDescriptor(Some(vertex_desc.as_ref()));
     }
-    let depth_stencil_state = raster.depth_stencil.map(|ds| {
-        descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
-        new_depth_stencil_state(&logical_device.device, ds)
-    })
-    .transpose()?;
+    let depth_stencil_state = raster
+        .depth_stencil
+        .map(|ds| {
+            descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+            new_depth_stencil_state(&logical_device.device, ds)
+        })
+        .transpose()?;
     let pipeline = logical_device
         .device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
@@ -264,12 +263,13 @@ pub(super) fn create_mesh(
             descriptor.setObjectFunction(Some(obj.as_ref()));
         }
     }
-    apply_color_targets(&descriptor.colorAttachments(), raster.targets)?;
-    let depth_stencil_state = depth_stencil.map(|ds| {
-        descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
-        new_depth_stencil_state(&logical_device.device, ds)
-    })
-    .transpose()?;
+    apply_color_targets(&descriptor.colorAttachments(), raster.targets);
+    let depth_stencil_state = depth_stencil
+        .map(|ds| {
+            descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+            new_depth_stencil_state(&logical_device.device, ds)
+        })
+        .transpose()?;
     let pipeline = super::objc_catch::catch_objc("new_mesh_render_pipeline_state", || {
         logical_device
             .device

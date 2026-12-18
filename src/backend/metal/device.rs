@@ -38,14 +38,14 @@ pub(super) fn enumerate(adapters: &[MetalAdapterInfo]) -> Vec<AdapterInfo> {
             facts.floor_rejection().is_none_or(|reason| {
                 eprintln!(
                     "ngpu: skipping Metal adapter '{}' ({reason}; {facts:?})",
-                    entry.device.name().to_string(),
+                    entry.device.name(),
                 );
                 false
             })
         })
         .map(|entry| {
             let device = &entry.device;
-            let name = device.name().to_string().to_string();
+            let name = device.name().to_string();
             let device_type = if device.isLowPower() {
                 DeviceType::IntegratedGpu
             } else {
@@ -129,30 +129,42 @@ fn host_page_size() -> u64 {
     16 * 1024
 }
 
-/// Create a logical device from an adapter ID.
-pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHandle> {
-    let mtl_device = state
+/// Device of the enumerated adapter `adapter_id`, else the n-th system device, else the default.
+fn select_device(state: &MetalState, adapter_id: u32) -> Result<mtl::Device> {
+    state
         .adapters
         .iter()
         .find(|a| a.adapter_id == adapter_id)
         .map(|a| a.device.clone())
         .or_else(|| mtl::MTLCopyAllDevices().iter().nth(adapter_id as usize))
         .or_else(|| mtl::MTLCreateSystemDefaultDevice())
-        .context("No Metal device available")?;
-    let device = mtl_device;
+        .context("No Metal device available")
+}
+
+/// Device facts, or an error when the device is below the supported floor.
+fn supported_facts(
+    device: &mtl::Device,
+) -> Result<crate::backend::metal_storage::MetalDeviceFacts> {
+    let facts = device_facts(device);
+    if let Some(reason) = facts.floor_rejection() {
+        anyhow::bail!(
+            "{reason} ({}; {facts:?}). \
+             Intel and AMD Mac support is best-effort and untested on hardware.",
+            device.name(),
+        );
+    }
+    Ok(facts)
+}
+
+/// Create a logical device from an adapter ID.
+pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHandle> {
+    let device = select_device(state, adapter_id)?;
 
     let command_queue = device
         .newCommandQueue()
         .ok_or_else(|| anyhow::anyhow!("newCommandQueue returned nil"))?;
 
-    let facts = device_facts(&device);
-    if let Some(reason) = facts.floor_rejection() {
-        anyhow::bail!(
-            "{reason} ({}; {facts:?}). \
-             Intel and AMD Mac support is best-effort and untested on hardware.",
-            device.name().to_string(),
-        );
-    }
+    let facts = supported_facts(&device)?;
 
     let features = facts.memory_features();
     let memory = features.plan();

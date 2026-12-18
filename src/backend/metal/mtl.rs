@@ -51,7 +51,6 @@ pub type PrimitiveAccelerationStructureDescriptor =
     Retained<MTLPrimitiveAccelerationStructureDescriptor>;
 pub type RenderCommandEncoderRef = ProtocolObject<dyn MTLRenderCommandEncoder>;
 pub type RenderPassDescriptor = Retained<MTLRenderPassDescriptor>;
-pub type RenderPassDescriptorRef = MTLRenderPassDescriptor;
 pub type RenderPipelineColorAttachmentDescriptorArrayRef =
     MTLRenderPipelineColorAttachmentDescriptorArray;
 pub type RenderPipelineState = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
@@ -80,6 +79,10 @@ impl ThreadSafeResource for ProtocolObject<dyn MTLHeap> {}
 /// Thread safety: restricted to [`ThreadSafeResource`] implementors, each justified there.
 pub struct Shared<P: ThreadSafeResource>(Retained<P>);
 
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "soundness is argued per `ThreadSafeResource` implementor"
+)]
 unsafe impl<P: ThreadSafeResource> Send for Shared<P> {}
 unsafe impl<P: ThreadSafeResource> Sync for Shared<P> {}
 
@@ -112,6 +115,10 @@ impl<P: ThreadSafeResource> Clone for Shared<P> {
 /// `Mutex` (see [`SyncArgumentEncoder`]), which serializes all access.
 pub struct Exclusive<P: Message>(Retained<P>);
 
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "`Exclusive` is `!Sync`; moving between threads is allowed by Metal for these types"
+)]
 unsafe impl<P: Message> Send for Exclusive<P> {}
 
 impl<P: Message> From<Retained<P>> for Exclusive<P> {

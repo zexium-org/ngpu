@@ -202,7 +202,7 @@ fn insert_buffer_common(
                 .setArgumentBuffer_offset(
                     Some(logical_device.argument_buffer.as_ref()),
                     mtl::ns_uint(offset),
-                )
+                );
         };
         unsafe {
             logical_device

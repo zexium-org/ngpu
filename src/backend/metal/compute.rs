@@ -334,8 +334,7 @@ use anyhow::{Context, Result};
 use mtl::{
     MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _, MTLCommandEncoder as _,
     MTLCommandQueue as _, MTLComputeCommandEncoder as _, MTLDevice as _, MTLFunction as _,
-    MTLLibrary as _,
-    MTLRenderCommandEncoder as _, MTLSharedEvent as _,
+    MTLLibrary as _, MTLRenderCommandEncoder as _, MTLSharedEvent as _,
 };
 use mtl::{MTLBlitOption, MTLOrigin, MTLSize};
 use objc2::msg_send;
@@ -572,7 +571,7 @@ pub(super) fn begin_compute_encoder(
     unsafe {
         encoder.useResources_count_usage(
             std::ptr::NonNull::from(&[table_resource]).cast(),
-            (&[table_resource]).len(),
+            [table_resource].len(),
             mtl::MTLResourceUsage::Read,
         );
     }
@@ -687,7 +686,7 @@ impl<'a> SubmissionUploads<'a> {
 }
 
 /// Threads per threadgroup declared by `pipeline`'s `[numthreads]` attribute.
-fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
+const fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
     MTLSize {
         width: pipeline.workgroup_size[0] as usize,
         height: pipeline.workgroup_size[1] as usize,
@@ -815,9 +814,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             GpuCommand::CopyBufferToTexture { dst, region, .. } => {
                 self.copy_buffer_to_texture(*dst, region)
             }
-            GpuCommand::SetPipeline(handle) => {
-                self.set_pipeline(*handle)
-            }
+            GpuCommand::SetPipeline(handle) => self.set_pipeline(*handle),
             GpuCommand::BindResourcesRaw {
                 indices,
                 user,
@@ -828,12 +825,10 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 workgroups_x,
                 workgroups_y,
                 workgroups_z,
-            } => {
-                self.dispatch(
-                    label.as_deref(),
-                    [*workgroups_x, *workgroups_y, *workgroups_z],
-                )
-            }
+            } => self.dispatch(
+                label.as_deref(),
+                [*workgroups_x, *workgroups_y, *workgroups_z],
+            ),
             GpuCommand::DispatchBatch {
                 label,
                 arg_data,
@@ -1093,7 +1088,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 width: width as usize,
                 height: height as usize,
                 depth: 1,
-            }, &tex_state.texture, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 }, mtl::MTLBlitOption::empty())
+            }, &tex_state.texture, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 }, mtl::MTLBlitOption::empty());
         };
         Ok(())
     }
@@ -1172,7 +1167,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 x: region.x as usize,
                 y: region.y as usize,
                 z: 0,
-            }, mtl::MTLBlitOption::empty())
+            }, mtl::MTLBlitOption::empty());
         };
     }
 
@@ -1389,7 +1384,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 width: src_state.width as usize,
                 height: src_state.height as usize,
                 depth: 1,
-            }, &dst_state.texture, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 })
+            }, &dst_state.texture, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 });
         };
         Ok(())
     }
@@ -1427,7 +1422,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 x: dst_region.x as usize,
                 y: dst_region.y as usize,
                 z: 0,
-            })
+            });
         };
         Ok(())
     }
@@ -1487,7 +1482,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 width: layout.width as usize,
                 height: layout.height as usize,
                 depth: 1,
-            }, &dst_state.buffer, mtl::ns_uint(layout.footprint_offset), mtl::ns_uint(layout.tight_row_bytes()), mtl::ns_uint(layout.staging_bytes), MTLBlitOption::empty())
+            }, &dst_state.buffer, mtl::ns_uint(layout.footprint_offset), mtl::ns_uint(layout.tight_row_bytes()), mtl::ns_uint(layout.staging_bytes), MTLBlitOption::empty());
         };
         Ok(())
     }
@@ -1517,7 +1512,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 width: src_rt.width as usize,
                 height: src_rt.height as usize,
                 depth: 1,
-            }, &dst_state.texture, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 })
+            }, &dst_state.texture, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 });
         };
         Ok(())
     }
@@ -1816,10 +1811,7 @@ fn device_of(
 
 fn context_signaled_value(state: &MetalState, ctx: ContextHandle) -> TimelineValue {
     state.contexts.get(&ctx).map_or(0, |sc_arc| {
-        sc_arc
-            .lock_unpoisoned()
-            .timeline_event
-            .signaledValue()
+        sc_arc.lock_unpoisoned().timeline_event.signaledValue()
     })
 }
 
@@ -2240,7 +2232,7 @@ fn record_render_pass_to_buffer(
         &attachments,
         render_target.depth_texture.as_ref().map(|t| &***t),
         clear_depth,
-    )?;
+    );
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
     super::frame_table::stage_bindless_uploads(logical_device, command_buffer);

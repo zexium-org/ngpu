@@ -222,7 +222,7 @@ pub(super) fn render_to(
         &attachments,
         render_target.depth_texture.as_ref().map(|t| &***t),
         clear_depth,
-    )?;
+    );
 
     let command_buffer = logical_device
         .command_queue

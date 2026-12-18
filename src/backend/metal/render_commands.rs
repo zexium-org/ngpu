@@ -310,7 +310,7 @@ impl RenderRecorder<'_> {
                 Some(buf.buffer.as_ref()),
                 mtl::ns_uint(offset),
                 mtl::ns_uint(metal_slot),
-            )
+            );
         };
     }
 
@@ -414,7 +414,7 @@ pub(super) fn create_render_pass(
     )],
     depth_texture: Option<&mtl::TextureRef>,
     clear_depth: Option<f32>,
-) -> Result<mtl::RenderPassDescriptor> {
+) -> mtl::RenderPassDescriptor {
     use crate::types::{LoadOp, StoreOp};
     let descriptor = mtl::MTLRenderPassDescriptor::new();
 
@@ -424,7 +424,7 @@ pub(super) fn create_render_pass(
                 .colorAttachments()
                 .objectAtIndexedSubscript(mtl::ns_uint(slot))
         };
-        color_attachment.setTexture(Some(texture.as_ref()));
+        color_attachment.setTexture(Some(*texture));
 
         match ops.load {
             LoadOp::Clear(color) => {
@@ -450,7 +450,7 @@ pub(super) fn create_render_pass(
 
     if let Some(depth) = depth_texture {
         let depth_attachment = descriptor.depthAttachment();
-        depth_attachment.setTexture(Some(depth.as_ref()));
+        depth_attachment.setTexture(Some(depth));
         if let Some(depth_value) = clear_depth {
             depth_attachment.setLoadAction(mtl::MTLLoadAction::Clear);
             depth_attachment.setClearDepth(f64::from(depth_value));
@@ -460,5 +460,5 @@ pub(super) fn create_render_pass(
         depth_attachment.setStoreAction(mtl::MTLStoreAction::Store);
     }
 
-    Ok(descriptor)
+    descriptor
 }

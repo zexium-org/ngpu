@@ -23,7 +23,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 
 static PATH: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     std::env::var_os("NGPU_METAL_DISPATCH_TIMING")
@@ -117,12 +117,9 @@ impl DispatchTimer {
             return;
         }
         let cb_index = NEXT_CB.fetch_add(1, Ordering::Relaxed);
-        let timer = Arc::new(self);
         let handler = block2::RcBlock::new(move |cb: NonNull<mtl::CommandBufferRef>| {
-            // SAFETY: Metal passes the completing command buffer, valid for the call.
-            timer.report(unsafe { cb.as_ref() }, cb_index);
+            self.report(unsafe { cb.as_ref() }, cb_index);
         });
-        // SAFETY: `addCompletedHandler` copies the block (retain); `handler` outlives the call.
         unsafe {
             command_buffer.addCompletedHandler(block2::RcBlock::as_ptr(&handler));
         }

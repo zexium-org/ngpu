@@ -360,7 +360,8 @@ fn encode_tlas(
     unsafe {
         tlas_desc.setInstanceDescriptorStride(mtl::ns_uint(descriptor_size));
     }
-    tlas_desc.setInstancedAccelerationStructures(Some(&mtl::NSArray::from_retained_slice(&as_refs)));
+    tlas_desc
+        .setInstancedAccelerationStructures(Some(&mtl::NSArray::from_retained_slice(&as_refs)));
     encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
         &dest_as.accel,
         &tlas_desc,

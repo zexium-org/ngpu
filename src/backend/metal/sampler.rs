@@ -74,13 +74,13 @@ pub(super) fn create(
                 .setArgumentBuffer_offset(
                     Some(logical_device.argument_buffer.as_ref()),
                     mtl::ns_uint(offset),
-                )
+                );
         };
         unsafe {
             logical_device
                 .sampler_encoder
                 .lock_unpoisoned()
-                .setSamplerState_atIndex(Some(sampler.as_ref()), 0)
+                .setSamplerState_atIndex(Some(sampler.as_ref()), 0);
         };
         tracing::trace!(
             "Encoded sampler {} at arg buffer offset {} (stride={})",

@@ -108,7 +108,10 @@ impl MetalFrameTable {
         };
         let (table, staging) = if discrete {
             (
-                new_buffer(FRAME_TABLE_TABLE_BYTES, MTLResourceOptions::StorageModePrivate)?,
+                new_buffer(
+                    FRAME_TABLE_TABLE_BYTES,
+                    MTLResourceOptions::StorageModePrivate,
+                )?,
                 Some(new_buffer(
                     FRAME_TABLE_TABLE_BYTES,
                     MTLResourceOptions::StorageModeShared,
@@ -116,7 +119,10 @@ impl MetalFrameTable {
             )
         } else {
             (
-                new_buffer(FRAME_TABLE_TABLE_BYTES, MTLResourceOptions::StorageModeShared)?,
+                new_buffer(
+                    FRAME_TABLE_TABLE_BYTES,
+                    MTLResourceOptions::StorageModeShared,
+                )?,
                 None,
             )
         };

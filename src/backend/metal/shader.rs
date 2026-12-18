@@ -404,7 +404,7 @@ fn dump_msl_if_requested(entry_point: &str, msl: &str) {
 fn enable_precise_math(options: &mtl::CompileOptions) {
     const MTL_MATH_MODE_SAFE: isize = 0;
     const MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST: isize = 0;
-    let raw = objc2::rc::Retained::as_ptr(&options);
+    let raw = objc2::rc::Retained::as_ptr(options);
     unsafe {
         let supports_split: Bool =
             msg_send![raw, respondsToSelector: sel!(setMathFloatingPointFunctions:)];

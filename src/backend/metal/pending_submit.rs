@@ -148,7 +148,6 @@ impl PendingSubmit for MetalCommitPendingSubmit {
             let log_kind = self.log_kind;
             let commit_instant = self.compute_commit_instant;
             let handler = RcBlock::new(move |cb: NonNull<mtl::CommandBufferRef>| {
-                // SAFETY: Metal passes the completing command buffer, valid for this call.
                 let cb = unsafe { cb.as_ref() };
                 let status = cb.status();
                 if status != mtl::MTLCommandBufferStatus::Completed {
@@ -283,7 +282,6 @@ impl PendingSubmit for MetalPresentPendingSubmit {
             let waiter = self.waiter.clone();
             let gpu_timing = self.gpu_timing;
             let handler = RcBlock::new(move |cb: NonNull<mtl::CommandBufferRef>| {
-                // SAFETY: Metal passes the completing command buffer, valid for this call.
                 let cb = unsafe { cb.as_ref() };
                 let (gpu_start, gpu_end): (f64, f64) =
                     unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };

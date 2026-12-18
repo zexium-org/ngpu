@@ -229,10 +229,9 @@ pub(super) fn create(
         )
     };
     let layer = installed.layer;
-    let depth_texture =
-        depth_format
-            .map(|df| new_depth_texture(&logical_device.device, df, width, height))
-            .transpose()?;
+    let depth_texture = depth_format
+        .map(|df| new_depth_texture(&logical_device.device, df, width, height))
+        .transpose()?;
 
     let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = std::array::from_fn(|_| {
         logical_device
@@ -965,13 +964,13 @@ fn register_surface_texture(
                     .setArgumentBuffer_offset(
                         Some(logical_device.argument_buffer.as_ref()),
                         mtl::ns_uint(offset),
-                    )
+                    );
             };
             unsafe {
                 logical_device
                     .storage_image_encoder
                     .lock_unpoisoned()
-                    .setTexture_atIndex(Some(&*texture_owned), 0)
+                    .setTexture_atIndex(Some(&*texture_owned), 0);
             };
         } else {
             tracing::error!(

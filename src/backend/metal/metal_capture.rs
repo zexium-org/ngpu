@@ -147,8 +147,6 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
         return true;
     }
 
-    // SAFETY: `sharedCaptureManager` has no preconditions; it returns the process-wide
-    // singleton retained for the lifetime of `manager`.
     let manager = unsafe { mtl::MTLCaptureManager::sharedCaptureManager() };
     if manager.isCapturing() {
         tracing::warn!("NGPU_METAL_CAPTURE: CaptureManager already capturing; skipping start");
@@ -177,9 +175,9 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
             let _ = std::fs::remove_file(path);
         }
         descriptor.setDestination(mtl::MTLCaptureDestination::GPUTraceDocument);
-        descriptor.setOutputURL(Some(&mtl::NSURL::fileURLWithPath(&mtl::NSString::from_str(
-            &path.to_string_lossy(),
-        ))));
+        descriptor.setOutputURL(Some(&mtl::NSURL::fileURLWithPath(
+            &mtl::NSString::from_str(&path.to_string_lossy()),
+        )));
         tracing::info!(
             path = %path.display(),
             skip = cfg.skip,
