@@ -124,6 +124,16 @@ impl CommandEncoder {
         self.fail(NgpuError::Validation(message.to_owned()));
     }
 
+    pub(super) fn check_buffer(&mut self, buffer: &Buffer) -> bool {
+        let outcome = buffer.check_runtime(&self.runtime);
+        self.check(outcome)
+    }
+
+    pub(super) fn check_texture(&mut self, texture: &Texture) -> bool {
+        let outcome = texture.check_runtime(&self.runtime);
+        self.check(outcome)
+    }
+
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !resources.is_empty() || !words.is_empty() {
             self.push(GpuCommand::BindResourcesRaw {
@@ -156,6 +166,15 @@ impl CommandEncoder {
     pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_>]) {
         if barriers.is_empty() {
             return;
+        }
+        for barrier in barriers {
+            let valid = match barrier {
+                ResourceBarrier::Buffer { buffer, .. } => self.check_buffer(buffer),
+                ResourceBarrier::Texture { texture, .. } => self.check_texture(texture),
+            };
+            if !valid {
+                return;
+            }
         }
         let lowered = barriers
             .iter()
@@ -204,6 +223,9 @@ impl CommandEncoder {
         dst_offset: u64,
         size: u64,
     ) {
+        if !self.check_buffer(src) || !self.check_buffer(dst) {
+            return;
+        }
         let in_range = src
             .check_range(src_offset, size)
             .and_then(|()| dst.check_range(dst_offset, size));
@@ -233,6 +255,9 @@ impl CommandEncoder {
         dst: &Texture,
         region: &TextureDataLayout,
     ) {
+        if !self.check_buffer(src) || !self.check_texture(dst) {
+            return;
+        }
         let valid = dst
             .check_region(region)
             .and_then(|()| src.check_range(src_offset, dst.region_bytes(region)));
@@ -257,6 +282,9 @@ impl CommandEncoder {
         dst: &Texture,
         region: &TextureCopyRegion,
     ) {
+        if !self.check_texture(src) || !self.check_texture(dst) {
+            return;
+        }
         let src_rect = TextureDataLayout {
             mip_level: 0,
             x: region.src_x,
@@ -310,6 +338,9 @@ impl CommandEncoder {
     /// 対象は `Direct` / `DirectInterpolated`（段ごとの UAV を使う）。段間に自動でバリアを入れる。
     /// 奇数寸法の端は最終画素へクランプする。生成後に読む側は、自身でバリアを挿入すること。
     pub fn generate_mipmaps(&mut self, texture: &Texture) {
+        if !self.check_texture(texture) {
+            return;
+        }
         if !matches!(
             texture.kind(),
             TextureKind::Direct | TextureKind::DirectInterpolated
@@ -384,6 +415,9 @@ impl CommandEncoder {
         src: &super::pipeline::RenderTarget,
         dst: &Texture,
     ) {
+        if !self.check(src.check_runtime(&self.runtime)) || !self.check_texture(dst) {
+            return;
+        }
         if src.width() != dst.width()
             || src.height() != dst.height()
             || src.format() != dst.format()
@@ -406,6 +440,9 @@ impl CommandEncoder {
         staging: u64,
         layout: crate::texture::TextureCopyFootprint,
     ) {
+        if !self.check_texture(src) {
+            return;
+        }
         self.hold(src.keepalive());
         self.push(GpuCommand::CopyTextureToReadback {
             src: src.raw(),
@@ -424,6 +461,9 @@ impl CommandEncoder {
         staging: u64,
         size: u64,
     ) {
+        if !self.check_buffer(src) {
+            return;
+        }
         self.hold(src.keepalive());
         self.push(GpuCommand::CopyBuffer {
             src: src.raw(),
@@ -459,6 +499,10 @@ pub struct ComputePass<'a> {
 impl ComputePass<'_> {
     /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
+        let outcome = pipeline.check_runtime(&self.encoder.runtime);
+        if !self.encoder.check(outcome) {
+            return;
+        }
         self.encoder.hold(pipeline.keepalive());
         self.encoder.push(GpuCommand::SetPipeline(pipeline.raw()));
         self.pipeline_bound = true;
@@ -512,6 +556,9 @@ impl ComputePass<'_> {
                 .fail_validation("dispatch_workgroups_indirect before set_pipeline");
             return;
         }
+        if !self.encoder.check_buffer(buffer) {
+            return;
+        }
         let in_range = buffer.check_range(offset, 12);
         if !self.encoder.check(in_range) {
             return;
@@ -534,6 +581,10 @@ pub struct RayTracingPass<'a> {
 impl RayTracingPass<'_> {
     /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &RayTracingPipeline) {
+        let outcome = pipeline.check_runtime(&self.encoder.runtime);
+        if !self.encoder.check(outcome) {
+            return;
+        }
         self.encoder.hold(pipeline.keepalive());
         self.encoder
             .push(GpuCommand::SetRayTracingPipeline(pipeline.raw()));
@@ -630,6 +681,28 @@ mod tests {
         let mut invalid = device.create_command_encoder(None);
         invalid.copy_buffer_to_buffer(&a, 32, &b, 0, 64);
         assert!(invalid.finish().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_resources_and_submission_indices_from_another_device() -> Result<()> {
+        let (device_a, queue_a) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let (device_b, queue_b) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let buffer_a = buffer(&device_a, 64)?;
+        let buffer_b = buffer(&device_b, 64)?;
+
+        assert!(queue_b.write_buffer(&buffer_a, 0, &[0; 4]).is_err());
+        let mut encoder = device_b.create_command_encoder(None);
+        encoder.copy_buffer_to_buffer(&buffer_a, 0, &buffer_b, 0, 64);
+        assert!(encoder.finish().is_err());
+
+        let index = queue_a.submit([])?;
+        assert!(!queue_b.is_complete(index));
+        assert!(
+            queue_b
+                .poll(crate::api::Maintain::WaitForSubmission(index))
+                .is_err()
+        );
         Ok(())
     }
 

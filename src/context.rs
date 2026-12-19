@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Cumulative GPU execution timing observed for completed submissions on a [`Context`].
 ///
 /// Backends with native command-buffer hardware timestamps (such as Metal)
@@ -119,6 +121,7 @@ pub struct Context {
 }
 
 pub(crate) struct ContextInner {
+    id: u64,
     device: Runtime,
     handle: ContextHandle,
     deletion_flush: Option<Arc<dyn crate::backend::ContextDeferredDeletionFlush>>,
@@ -183,6 +186,7 @@ impl Context {
         };
         Ok(Self {
             inner: Arc::new(ContextInner {
+                id: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
                 device,
                 handle,
                 deletion_flush: Some(deletion_flush),
@@ -209,6 +213,10 @@ impl Context {
     #[must_use]
     pub fn gpu_timing(&self) -> ContextGpuTiming {
         self.inner.gpu_timing.snapshot()
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.inner.id
     }
 
     pub(crate) fn backend_handle(&self) -> ContextHandle {

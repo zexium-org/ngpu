@@ -69,6 +69,10 @@ pub struct AccelInstance<'a> {
 }
 
 impl AccelerationStructure {
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.inner._device
+    }
+
     /// Allocate an empty triangle BLAS sized for `max_triangles` (indexed or not).
     ///
     /// # Errors

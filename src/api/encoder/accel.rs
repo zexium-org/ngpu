@@ -3,6 +3,7 @@
 use super::{CommandEncoder, Keepalive};
 use crate::accel::{AccelInstance, AccelKind, AccelerationStructure};
 use crate::api::Buffer;
+use crate::api::resource::check_same_runtime;
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuCommand};
 use std::sync::Arc;
 
@@ -50,6 +51,16 @@ impl CommandEncoder {
                 index_offset,
                 index_count,
             } => {
+                let outcome =
+                    check_same_runtime(&self.runtime, dest.runtime(), "acceleration structure")
+                        .and_then(|()| vertex_buffer.check_runtime(&self.runtime))
+                        .and_then(|()| match index_buffer {
+                            Some(buffer) => buffer.check_runtime(&self.runtime),
+                            None => Ok(()),
+                        });
+                if !self.check(outcome) {
+                    return;
+                }
                 if dest.kind != AccelKind::Blas {
                     self.fail_validation("BLAS build requires a BLAS destination");
                     return;
@@ -78,6 +89,19 @@ impl CommandEncoder {
     }
 
     fn build_tlas(&mut self, dest: &AccelerationStructure, instances: &[AccelInstance<'_>]) {
+        let outcome = check_same_runtime(&self.runtime, dest.runtime(), "acceleration structure")
+            .and_then(|()| {
+                instances.iter().try_for_each(|instance| {
+                    check_same_runtime(
+                        &self.runtime,
+                        instance.blas.runtime(),
+                        "acceleration structure",
+                    )
+                })
+            });
+        if !self.check(outcome) {
+            return;
+        }
         if dest.kind != AccelKind::Tlas {
             self.fail_validation("TLAS build requires a TLAS destination");
             return;

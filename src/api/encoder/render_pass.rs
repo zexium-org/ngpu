@@ -81,6 +81,12 @@ impl CommandEncoder {
     /// レンダーパスを開始する。`RenderPass` の Drop でパスが確定する。
     pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_>) -> RenderPass<'_> {
         tracing::trace!(label = ?desc.label, "begin render pass");
+        for attachment in desc.colors {
+            let outcome = attachment.target.check_runtime(&self.runtime);
+            if !self.check(outcome) {
+                break;
+            }
+        }
         let validated = validate_colors(desc.colors);
         let (target, slot_formats, valid) = match validated {
             Ok((target, formats)) => {
@@ -145,6 +151,10 @@ impl RenderPass<'_> {
 
     /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        let outcome = pipeline.check_runtime(&self.encoder.runtime);
+        if !self.encoder.check(outcome) {
+            return;
+        }
         let matches = pipeline.targets().len() == self.slot_formats.len()
             && pipeline
                 .targets()
@@ -193,6 +203,9 @@ impl RenderPass<'_> {
 
     /// 頂点バッファを設定する。
     pub fn set_vertex_buffer(&mut self, slot: u32, buffer: &Buffer, offset: u64) {
+        if !self.encoder.check_buffer(buffer) {
+            return;
+        }
         let in_range = buffer.check_range(offset, 0);
         if !self.encoder.check(in_range) {
             return;
@@ -207,6 +220,9 @@ impl RenderPass<'_> {
 
     /// インデックスバッファを設定する。
     pub fn set_index_buffer(&mut self, buffer: &Buffer, offset: u64, format: IndexFormat) {
+        if !self.encoder.check_buffer(buffer) {
+            return;
+        }
         let in_range = buffer.check_range(offset, 0);
         if !self.encoder.check(in_range) {
             return;
