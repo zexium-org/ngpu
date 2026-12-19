@@ -4,11 +4,12 @@ Slang ネイティブの Vulkan 1.4 / DX12 Enhanced Barriers / Metal Argument Bu
 
 - シェーダー: Slang → SPIR-V / DXIL / MSL
 - 資源参照: `BindlessId(u32)` を Push Constants で受け渡し
-- 設計指針・ロードマップ: [AGENTS.md](AGENTS.md)
+- 設計指針: [CONTRIBUTING.md](CONTRIBUTING.md)
+- ロードマップ: [PLAN.md](PLAN.md)
 
 ## ライセンス
 
 | 範囲 | ライセンス |
 | --- | --- |
 | [`Goldy` 由来のソースコード](https://github.com/koubaa/goldy) | [MIT](LICENSE.MIT) |
-| [`ngpu` が変更・追加したソースコード](https://github.com/zexero/ngpu) | [MPL](LICENSE)
+| [`ngpu` が変更・追加したソースコード](https://github.com/zexium-org/ngpu) | [MPL-2.0](LICENSE)
