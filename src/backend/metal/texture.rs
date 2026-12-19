@@ -8,7 +8,7 @@ use crate::sync::MutexExt;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use mtl::MTLTextureUsage;
-use mtl::{MTLArgumentEncoder as _, MTLCommandBuffer as _, MTLDevice as _, MTLTexture as _};
+use mtl::{MTLCommandBuffer as _, MTLDevice as _, MTLTexture as _};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -103,7 +103,7 @@ fn allocate_mtl_texture(
             "Metal texture heap saturated — waiting for oldest in-flight command buffer \
              to reclaim archive",
         );
-        cb.waitUntilCompleted();
+        cb.wait_until_completed();
         let retired = super::context::device_retired(state, device_handle);
         let logical_device = state
             .devices
@@ -144,14 +144,10 @@ fn encode_texture_slot(
     global: u32,
     texture: &mtl::TextureRef,
 ) {
-    let encoder = encoder.lock_unpoisoned();
-    let encoded_length = mtl::u64_from_ns(encoder.encodedLength());
+    let encoded_length = mtl::u64_from_ns(encoder.encoded_length());
     let offset = u64::from(global) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        unsafe {
-            encoder.setArgumentBuffer_offset(Some(argument_buffer), mtl::ns_uint(offset));
-            encoder.setTexture_atIndex(Some(texture), 0);
-        }
+        encoder.encode_texture(argument_buffer, offset, texture);
     }
 }
 

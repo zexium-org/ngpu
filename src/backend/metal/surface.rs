@@ -52,7 +52,7 @@ use crate::checked::{CheckedAt, sat_u32_from_f64};
 use crate::sync::MutexExt;
 use crate::types::{PresentMode, TextureFormat};
 use anyhow::{Context, Result};
-use mtl::{MTLArgumentEncoder as _, MTLCommandQueue as _, MTLDevice as _, MTLSharedEvent as _};
+use mtl::{MTLCommandQueue as _, MTLDevice as _, MTLSharedEvent as _};
 use mtl::{MTLPixelFormat, MTLStorageMode, MTLTextureUsage};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
@@ -970,29 +970,15 @@ fn register_surface_texture(
             .bind_storage_image_slot(handle, bindless_slot);
         let global = ResourceRegistry::storage_image_global_index(bindless_slot);
 
-        let encoded_length = mtl::u64_from_ns(
-            logical_device
-                .storage_image_encoder
-                .lock_unpoisoned()
-                .encodedLength(),
-        );
+        let encoded_length =
+            mtl::u64_from_ns(logical_device.storage_image_encoder.encoded_length());
         let offset = u64::from(global) * encoded_length;
         if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-            unsafe {
-                logical_device
-                    .storage_image_encoder
-                    .lock_unpoisoned()
-                    .setArgumentBuffer_offset(
-                        Some(logical_device.argument_buffer.as_ref()),
-                        mtl::ns_uint(offset),
-                    );
-            };
-            unsafe {
-                logical_device
-                    .storage_image_encoder
-                    .lock_unpoisoned()
-                    .setTexture_atIndex(Some(&*texture_owned), 0);
-            };
+            logical_device.storage_image_encoder.encode_texture(
+                logical_device.argument_buffer.as_ref(),
+                offset,
+                &texture_owned,
+            );
         } else {
             tracing::error!(
                 "register_surface_texture: argument buffer overflow — \

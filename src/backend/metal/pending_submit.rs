@@ -100,10 +100,8 @@ fn track_in_flight_cb(
     command_buffer: &mtl::CommandBuffer,
 ) -> Arc<crate::context::GpuTimingAccumulator> {
     let mut sc = sc_arc.lock_unpoisoned();
-    sc.in_flight_command_buffers.push_back((
-        signal_value,
-        mtl::CommandBuffer::from((**command_buffer).clone()),
-    ));
+    sc.in_flight_command_buffers
+        .push_back((signal_value, command_buffer.wait_handle()));
     super::drain_completed_cbs(&mut sc);
     Arc::clone(&sc.gpu_timing)
 }

@@ -122,7 +122,7 @@ pub(super) fn declare_pass_resources(
             for buf_state in buffers.values() {
                 if buf_state.device_handle == device_handle {
                     encoder.useResource_usage_stages(
-                        mtl::as_resource(&**buf_state.buffer),
+                        mtl::as_resource(&*buf_state.buffer),
                         mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
                         render_stages,
                     );
@@ -147,7 +147,7 @@ pub(super) fn declare_pass_resources(
         for buf_state in buffers.values() {
             if buf_state.device_handle == device_handle {
                 encoder.useResource_usage_stages(
-                    mtl::as_resource(&**buf_state.buffer),
+                    mtl::as_resource(&*buf_state.buffer),
                     mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
                     render_stages,
                 );
@@ -183,7 +183,7 @@ fn declare_render_textures(
             mtl::MTLResourceUsage::Read
         };
         encoder.useResource_usage_stages(
-            mtl::as_resource(&**tex_state.texture),
+            mtl::as_resource(&*tex_state.texture),
             usage,
             render_stages,
         );

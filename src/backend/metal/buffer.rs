@@ -11,8 +11,8 @@ use crate::types::BufferFlags;
 use anyhow::{Context, Result};
 use mtl::MTLResourceOptions;
 use mtl::{
-    MTLArgumentEncoder as _, MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _,
-    MTLCommandEncoder as _, MTLCommandQueue as _, MTLDevice as _, MTLResource as _,
+    MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _, MTLCommandEncoder as _,
+    MTLCommandQueue as _, MTLDevice as _, MTLResource as _,
 };
 
 /// Heap allocation, or a direct device buffer when the heap cannot hold this resource.
@@ -169,29 +169,14 @@ fn insert_buffer_common(
         arg_buffer_index
     );
 
-    let encoded_length = mtl::u64_from_ns(
-        logical_device
-            .argument_encoder
-            .lock_unpoisoned()
-            .encodedLength(),
-    );
+    let encoded_length = mtl::u64_from_ns(logical_device.argument_encoder.encoded_length());
     let offset = u64::from(encoding_index) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        unsafe {
-            logical_device
-                .argument_encoder
-                .lock_unpoisoned()
-                .setArgumentBuffer_offset(
-                    Some(logical_device.argument_buffer.as_ref()),
-                    mtl::ns_uint(offset),
-                );
-        };
-        unsafe {
-            logical_device
-                .argument_encoder
-                .lock_unpoisoned()
-                .setBuffer_offset_atIndex(Some(buffer.as_ref()), 0, 0);
-        }
+        logical_device.argument_encoder.encode_buffer(
+            logical_device.argument_buffer.as_ref(),
+            offset,
+            buffer.as_ref(),
+        );
         tracing::trace!(
             "Encoded buffer {} at arg buffer offset {} (slot {})",
             handle,
