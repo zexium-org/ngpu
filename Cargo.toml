@@ -29,7 +29,7 @@ tracing-subscriber = { version = "0.3", features = [
 tracy-client = { version = "0.19", default-features = false, optional = true }
 
 bitflags = "2.6"
-rustc-hash = "2"
+rustc-hash = { version = "2", optional = true }
 bytemuck = { version = "1.25.0", features = ["derive"] }
 dirs = "7"
 scopeguard = "1.2"
@@ -75,7 +75,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 [features]
 default = ["vulkan", "metal", "dx12", "instrumentation", "graphics"]
 graphics = ["dep:raw-window-handle"]
-gpu = []
+gpu = ["dep:rustc-hash"]
 vulkan = ["dep:vulkane", "graphics", "gpu"]
 dx12 = ["dep:windows", "graphics", "gpu"]
 metal = [

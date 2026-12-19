@@ -3,9 +3,11 @@
 use super::Result;
 use super::encoder::Keepalive;
 use super::resource::check_same_runtime;
+#[cfg(feature = "graphics")]
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
+#[cfg(feature = "graphics")]
 use crate::types::{TextureFlags, TextureKind};
 use std::sync::Arc;
 
