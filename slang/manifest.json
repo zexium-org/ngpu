@@ -1,9 +1,9 @@
 {
-  "version": "2026.13",
-  "description": "Slang shader compiler libraries required by ngpu",
-  "download_url_template": "https://github.com/shader-slang/slang/releases/download/v{version}/slang-{version}-{platform}.zip",
+  "description": "Slang shader compiler libraries required by ngpu. The latest GitHub release is fetched at build time; no version or SHA-256 is pinned here.",
   "platforms": {
     "windows-x86_64": {
+      "repository": "shader-slang/slang",
+      "asset": "slang-{version}-{platform}.zip",
       "files": [
         "slang-compiler.dll",
         "slang.dll",
@@ -12,105 +12,66 @@
         "slang-glsl-module.dll",
         "slang-llvm.dll"
       ],
-      "primary": "slang-compiler.dll",
-      "archive_sha256": "6bae110faa3b51ea00316e0a1dd4f40b11eb196a2e3a135074300bf2d5d4c777",
-      "file_sha256": {
-        "slang-compiler.dll": "85e4923b00f3351df9388516208d4f094ba170edb70c6c6ee419ecbc1b5f3bb3",
-        "slang.dll": "13debef7c8ddc83991bf860ebd0ade11936090a806e88ae61fab740ecac3c0e2",
-        "slang-rt.dll": "40ea2ca5833a240488e6f19f8a3c687c67617d1a67b712f603d6a5807ae68eef",
-        "slang-glslang.dll": "7f7ea093652283b3db028fb5c85fd90f28ddc5c5a7d5fbd36c4d8bf5f780d87e",
-        "slang-glsl-module.dll": "ad39e1c4eda085b733cb6c3651fa4de4a7439b67bad12466dd848e75d3a75811",
-        "slang-llvm.dll": "ca1d181ffe3a948efd042a81251304bb24278b4f6d6c275ff2318694303ce8d8"
-      }
+      "primary": "slang-compiler.dll"
     },
     "linux-x86_64": {
+      "repository": "shader-slang/slang",
+      "asset": "slang-{version}-{platform}.zip",
       "files": [
         "libslang-compiler.so",
         "libslang.so",
         "libslang-rt.so",
-        "libslang-glslang-2026.13.so",
-        "libslang-glsl-module-2026.13.so",
+        "libslang-glslang-{version}.so",
+        "libslang-glsl-module-{version}.so",
         "libslang-llvm.so"
       ],
-      "primary": "libslang-compiler.so",
-      "archive_sha256": "3563957e4a0d4cfed6d6b92ea088103e93533f02181018fcfbe56d7b831ff619",
-      "file_sha256": {
-        "libslang-compiler.so": "bdfb9d2635cc8f65b6b46886f3b355eca5c5db0b3da33e0d1afdfdefaf83ab90",
-        "libslang.so": "bdfb9d2635cc8f65b6b46886f3b355eca5c5db0b3da33e0d1afdfdefaf83ab90",
-        "libslang-rt.so": "8bdd0841ca0f1dadc1845570cfd385dc392e04a9df52a0f36c2f1d71d43d2138",
-        "libslang-glslang-2026.13.so": "f796a6ea76b066276d633ec99a2bea3fd66338c0eb9cb907cf5be23b5707e4a6",
-        "libslang-glsl-module-2026.13.so": "350a2170b83d8145856c69294243c9ece52f0328b661c3f3e56076ca82ea888c",
-        "libslang-llvm.so": "8afca730a94e3caf5fb55a13372cab3843762bf09d1520599e5c75d0af009ccf"
-      }
+      "primary": "libslang-compiler.so"
     },
     "linux-aarch64": {
+      "repository": "shader-slang/slang",
+      "asset": "slang-{version}-{platform}.zip",
       "files": [
         "libslang-compiler.so",
         "libslang.so",
         "libslang-rt.so",
-        "libslang-glslang-2026.13.so",
-        "libslang-glsl-module-2026.13.so"
+        "libslang-glslang-{version}.so",
+        "libslang-glsl-module-{version}.so"
       ],
-      "primary": "libslang-compiler.so",
-      "archive_sha256": "3b951f7180b4234ee248e8dc9e7724b127533eec861e40728a54d968e2cc1adb",
-      "file_sha256": {
-        "libslang-compiler.so": "c8d4f7d658f9cf95ca3e6030e993ffd040fd5045d7f504ce41e6f2411090c565",
-        "libslang.so": "c8d4f7d658f9cf95ca3e6030e993ffd040fd5045d7f504ce41e6f2411090c565",
-        "libslang-rt.so": "63ba5424ff93ff2ed18645bf88ae439d63cfdfd271075e2c9f096b5a0675b7bd",
-        "libslang-glslang-2026.13.so": "fe0f0d14e26b12afaa7f693807f2a476ee24978f83e42b2a377d72d5042aca9c",
-        "libslang-glsl-module-2026.13.so": "165a4a65569a2a27234afbb1edc6d3b6fb53986a13ac7a40bf203826aa2d4af2"
-      }
+      "primary": "libslang-compiler.so"
     },
     "macos-x86_64": {
+      "repository": "shader-slang/slang",
+      "asset": "slang-{version}-{platform}.zip",
       "files": [
         "libslang-compiler.dylib",
         "libslang.dylib",
         "libslang-rt.dylib",
-        "libslang-glslang-2026.13.dylib",
-        "libslang-glsl-module-2026.13.dylib"
+        "libslang-glslang-{version}.dylib",
+        "libslang-glsl-module-{version}.dylib"
       ],
-      "primary": "libslang-compiler.dylib",
-      "archive_sha256": "38ab5df7545c3eaddefc9983e5cfa27ebd49df4d6b82f2093686bb0c2888252b",
-      "file_sha256": {
-        "libslang-compiler.dylib": "4d17c7543bafea70f5e46d1bf72401b980cbe281581532493db2bef20e41135a",
-        "libslang.dylib": "4d17c7543bafea70f5e46d1bf72401b980cbe281581532493db2bef20e41135a",
-        "libslang-rt.dylib": "825c2f3b18d053419744b4e1f7b458ce4113f0540af3fe56da481237f80da08e",
-        "libslang-glslang-2026.13.dylib": "5b7a9cb0b567166b92e6e6be327b2b89004c167c3b0833da0155c2c45c839ba5",
-        "libslang-glsl-module-2026.13.dylib": "2c78fa3e8f5ac0558a27a145a5cd18e80d81d7fdd156d3092933160e6c79bca7"
-      }
+      "primary": "libslang-compiler.dylib"
     },
     "macos-aarch64": {
+      "repository": "shader-slang/slang",
+      "asset": "slang-{version}-{platform}.zip",
       "files": [
         "libslang-compiler.dylib",
         "libslang.dylib",
         "libslang-rt.dylib",
-        "libslang-glslang-2026.13.dylib",
-        "libslang-glsl-module-2026.13.dylib",
+        "libslang-glslang-{version}.dylib",
+        "libslang-glsl-module-{version}.dylib",
         "libslang-llvm.dylib"
       ],
-      "primary": "libslang-compiler.dylib",
-      "archive_sha256": "85a70992c978b17ae95660377afe00ff1dd9b9f9302ca19ac8190165f8dab77b",
-      "file_sha256": {
-        "libslang-compiler.dylib": "801993500231fafec01823ba92205751d41ea70582e23a781713d86dde3523bd",
-        "libslang.dylib": "801993500231fafec01823ba92205751d41ea70582e23a781713d86dde3523bd",
-        "libslang-rt.dylib": "7c35033a5f6b259f5d88be6d50f2e37d6bfdaeb8fc9c3f5b212020ea15db69a3",
-        "libslang-glslang-2026.13.dylib": "0210acf20387b405ef66e3570192139487f220891a96fabf82f536875a88e111",
-        "libslang-glsl-module-2026.13.dylib": "fa9c48b8b8e94b955e28b24f402a82ac62d5868d2c704516dc6eb65975e29a7f",
-        "libslang-llvm.dylib": "b669865e5dcd4c7a57326b795be3b3e88edd73dcb138952d2ecc088a0761eb26"
-      }
+      "primary": "libslang-compiler.dylib"
     },
     "android-aarch64": {
+      "repository": "zeozeozeo/slang-android",
+      "asset": "slang-android-{tag}.zip",
       "files": [
         "libslang-compiler.so",
         "libslang.so"
       ],
-      "primary": "libslang-compiler.so",
-      "archive_sha256": "eeb2206d5bfa83b32e0cbf6d4b191dd15bf5bc3e0046f1d5378737913ed68099",
-      "file_sha256": {
-        "libslang-compiler.so": "92a86ac6969dfd0ca0568f737e98fe35ad387f2081378f6271108f24f5816a32",
-        "libslang.so": "92a86ac6969dfd0ca0568f737e98fe35ad387f2081378f6271108f24f5816a32"
-      },
-      "download_url": "https://github.com/zeozeozeo/slang-android/releases/download/v{version}/slang-android-v{version}.zip"
+      "primary": "libslang-compiler.so"
     }
   }
 }

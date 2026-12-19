@@ -1,12 +1,17 @@
 #!/bin/bash
-# Downloads and verifies the pinned Slang binaries for every supported platform.
-# Usage: ./download.sh [version]
+# Downloads and verifies the latest Slang binaries for every supported platform.
+# Usage: ./download.sh
 #
-# The version and SHA-256 hashes come from manifest.json. An explicit version
-# is accepted only when it matches the manifest; bump the manifest hashes in
-# the same change as a version bump.
+# No version or SHA-256 is pinned. Each platform's latest GitHub release is
+# queried, the exact asset is selected, and the archive is verified against
+# the SHA-256 digest returned by the GitHub Releases API.
 
 set -euo pipefail
+
+if [ "$#" -ne 0 ]; then
+    echo "error: download.sh always fetches the latest Slang release; version arguments are not supported" >&2
+    exit 1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -43,33 +48,55 @@ verify_sha256() {
     fi
 }
 
-MANIFEST_VERSION="$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')"
-VERSION="${1:-$MANIFEST_VERSION}"
-if [ "$VERSION" != "$MANIFEST_VERSION" ]; then
-    echo "error: requested Slang ${VERSION}, but manifest.json pins ${MANIFEST_VERSION}" >&2
-    echo "Update manifest.json version and every archive/file SHA-256 together." >&2
-    exit 1
-fi
-
-# Emit: platform<TAB>archive-url<TAB>archive-sha256<TAB>file<TAB>file-sha256
-# one row per required file. The manifest is the single source of truth.
+# Emit one row per required file:
+# platform<TAB>tag<TAB>asset<TAB>url<TAB>digest<TAB>filename
+# Latest-release metadata is queried once per repository.
 MANIFEST_ROWS="$(python3 - <<'PY'
 import json
+import os
+import sys
+import urllib.request
 
 manifest = json.load(open("manifest.json"))
-version = manifest["version"]
+api_base = os.environ.get("NGPU_SLANG_GITHUB_API_URL", "https://api.github.com").rstrip("/")
+token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+releases = {}
+
+def latest(repository):
+    if repository not in releases:
+        request = urllib.request.Request(
+            f"{api_base}/repos/{repository}/releases/latest",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "ngpu-download",
+                **({"Authorization": f"Bearer {token}"} if token else {}),
+            },
+        )
+        with urllib.request.urlopen(request) as response:
+            releases[repository] = json.load(response)
+    return releases[repository]
+
 for platform, info in manifest["platforms"].items():
-    if platform == "android-aarch64":
-        url = info["download_url"].format(version=version)
-    else:
-        url = manifest["download_url_template"].format(version=version, platform=platform)
-    for filename in info["files"]:
+    release = latest(info["repository"])
+    tag = release["tag_name"]
+    version = tag[1:] if tag.startswith("v") else tag
+    asset_name = info["asset"].format(platform=platform, tag=tag, version=version)
+    assets = [asset for asset in release.get("assets", []) if asset.get("name") == asset_name]
+    if len(assets) != 1:
+        sys.exit(f"error: latest {info['repository']} release {tag} has no exact asset {asset_name}")
+    asset = assets[0]
+    digest = asset.get("digest") or ""
+    if not digest.startswith("sha256:") or len(digest) != len("sha256:") + 64:
+        sys.exit(f"error: GitHub asset {asset_name} has no SHA-256 digest; refusing unverified download")
+    for template in info["files"]:
+        filename = template.format(platform=platform, tag=tag, version=version)
         print("\t".join([
             platform,
-            url,
-            info["archive_sha256"],
+            tag,
+            asset_name,
+            asset["browser_download_url"],
+            digest.removeprefix("sha256:").lower(),
             filename,
-            info["file_sha256"][filename],
         ]))
 PY
 )"
@@ -77,38 +104,81 @@ PY
 WORK_DIR="$(mktemp -d "$SCRIPT_DIR/.ngpu-slang-download.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-echo "Downloading and verifying Slang v${VERSION} binaries..."
+echo "Downloading and verifying latest Slang binaries..."
 
 current_platform=""
+current_tag=""
+current_asset=""
+current_digest=""
 archive_path=""
 extract_dir=""
 stage_dir=""
 destination_dir=""
+metadata_rows=""
 
 install_staged_platform() {
     if [ -z "$current_platform" ]; then
         return
     fi
     mkdir -p "$destination_dir"
+    # Remove versioned libraries recorded by a previous cache metadata file
+    # that are no longer in the current file list.
+    if [ -f "$destination_dir/.ngpu-slang-cache.json" ]; then
+        python3 - "$destination_dir/.ngpu-slang-cache.json" "$stage_dir" "$destination_dir" <<'PY'
+import json
+import os
+import sys
+
+metadata_path, stage_dir, destination_dir = sys.argv[1:]
+try:
+    old_files = json.load(open(metadata_path)).get("files", {})
+except Exception:
+    old_files = {}
+for filename in old_files:
+    if "/" not in filename and "\\" not in filename and not os.path.exists(os.path.join(stage_dir, filename)):
+        try:
+            os.remove(os.path.join(destination_dir, filename))
+        except FileNotFoundError:
+            pass
+PY
+    fi
     for staged in "$stage_dir"/*; do
         mv -f "$staged" "$destination_dir/$(basename "$staged")"
     done
-    echo "  ✓ ${current_platform}"
+    # Cache metadata is written outside the repository's tracked files
+    # (slang/bin/ is gitignored) and records hashes computed at download time.
+    printf '%s' "$metadata_rows" | python3 -c '
+import json
+import sys
+
+tag, asset, digest = sys.argv[1:4]
+files = {}
+for line in sys.stdin:
+    filename, file_hash = line.rstrip("\n").split("\t")
+    files[filename] = file_hash
+json.dump({"tag": tag, "asset": asset, "digest": digest, "files": files}, open(sys.argv[4], "w"), indent=2, sort_keys=True)
+open(sys.argv[4], "a").write("\n")
+' "$current_tag" "$current_asset" "$current_digest" "$destination_dir/.ngpu-slang-cache.json"
+    echo "  ✓ ${current_platform} (${current_tag})"
 }
 
-while IFS=$'\t' read -r platform url archive_sha256 filename file_sha256; do
+while IFS=$'\t' read -r platform tag asset url digest filename; do
     if [ "$platform" != "$current_platform" ]; then
         install_staged_platform
         current_platform="$platform"
+        current_tag="$tag"
+        current_asset="$asset"
+        current_digest="$digest"
+        metadata_rows=""
         destination_dir="bin/${platform}"
         archive_path="${WORK_DIR}/${platform}.zip"
         extract_dir="${WORK_DIR}/${platform}-extract"
         stage_dir="${WORK_DIR}/${platform}-stage"
         mkdir -p "$extract_dir" "$stage_dir"
 
-        echo "  Downloading ${platform}..."
-        curl -fsSL --retry 3 -o "${archive_path}.part" "$url"
-        verify_sha256 "${archive_path}.part" "$archive_sha256" "Slang archive"
+        echo "  Downloading ${platform} ${tag}..."
+        curl -fsSL --retry 3 -H "User-Agent: ngpu-download" -o "${archive_path}.part" "$url"
+        verify_sha256 "${archive_path}.part" "$digest" "Slang archive"
         mv -f "${archive_path}.part" "$archive_path"
         unzip -q -o "$archive_path" -d "$extract_dir"
     fi
@@ -123,10 +193,9 @@ while IFS=$'\t' read -r platform url archive_sha256 filename file_sha256; do
         exit 1
     fi
 
-    # Dereference symlinks so bin/ contains the exact verified bytes that
-    # build.rs embeds.
+    # Dereference symlinks so bin/ contains the exact bytes build.rs embeds.
     cp -L "$source_path" "${stage_dir}/${filename}"
-    verify_sha256 "${stage_dir}/${filename}" "$file_sha256" "Slang library"
+    metadata_rows+="${filename}"$'\t'"$(sha256_file "${stage_dir}/${filename}")"$'\n'
 done <<EOF
 $MANIFEST_ROWS
 EOF
@@ -134,5 +203,5 @@ EOF
 install_staged_platform
 
 echo ""
-echo "Done! Verified libraries downloaded to bin/"
+echo "Done! Latest verified libraries downloaded to bin/"
 ls -la bin/*/

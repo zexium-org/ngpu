@@ -1,8 +1,10 @@
 //! Build script for Ngpu.
 //!
 //! Embeds Slang compiler binaries into the library using `include_bytes`!.
-//! Downloads Slang if vendored binaries are not present.
-//! Reads from slang/manifest.json for version, file lists, and pinned SHA-256 hashes.
+//! Every build queries the latest GitHub release and downloads it when the
+//! verified cache does not already match that release. The archive SHA-256 is
+//! verified against the digest returned by the GitHub Releases API; no Slang
+//! version or hash is pinned in this repository.
 //!
 //! Missing, incomplete, or mismatched Slang binaries fail the build. Set
 //! `NGPU_ALLOW_MISSING_SLANG=1` only for builds that intentionally embed no
@@ -18,17 +20,41 @@ use std::path::{Path, PathBuf};
 /// Slang manifest structure (subset we need)
 #[derive(Debug)]
 struct SlangManifest {
-    version: String,
     platforms: std::collections::HashMap<String, PlatformInfo>,
 }
 
 #[derive(Debug)]
 struct PlatformInfo {
+    repository: String,
+    asset_template: String,
+    file_templates: Vec<String>,
+    primary_template: String,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedPlatform {
     files: Vec<String>,
     primary: String,
-    archive_sha256: String,
+}
+
+#[derive(Debug, Clone)]
+struct ReleaseAsset {
+    tag: String,
+    version: String,
+    name: String,
+    url: String,
+    digest: String,
+}
+
+#[derive(Debug, Clone)]
+struct CacheMetadata {
+    tag: String,
+    asset: String,
+    digest: String,
     file_sha256: std::collections::HashMap<String, String>,
 }
+
+const CACHE_METADATA_FILE: &str = ".ngpu-slang-cache.json";
 
 /// Cargo-provided directory named by `name`, as an I/O error when the variable is unset.
 fn cargo_dir(name: &str) -> io::Result<PathBuf> {
@@ -144,8 +170,8 @@ fn is_sha256(value: &str) -> bool {
 /// Minimal SHA-256 implementation for build-script verification.
 ///
 /// Keeping this dependency-free avoids adding a build dependency solely to
-/// verify the pinned Slang archives. Correctness is exercised against every
-/// archive and library hash in `slang/manifest.json` during normal builds.
+/// verify downloaded Slang archives against the GitHub API digest and cached
+/// libraries against hashes recorded when they were downloaded.
 struct Sha256 {
     state: [u32; 8],
     buffer: [u8; 64],
@@ -303,10 +329,14 @@ fn verify_sha256(path: &Path, expected: &str, description: &str) -> io::Result<(
     Ok(())
 }
 
-fn verify_slang_dir(dir: &Path, platform_info: &PlatformInfo) -> io::Result<()> {
-    for file in &platform_info.files {
-        let expected = platform_info.file_sha256.get(file).ok_or_else(|| {
-            invalid_data(format!("slang/manifest.json has no SHA-256 for {file}"))
+fn verify_slang_dir(
+    dir: &Path,
+    files: &[String],
+    file_sha256: &std::collections::HashMap<String, String>,
+) -> io::Result<()> {
+    for file in files {
+        let expected = file_sha256.get(file).ok_or_else(|| {
+            invalid_data(format!("Slang cache metadata has no SHA-256 for {file}"))
         })?;
         verify_sha256(&dir.join(file), expected, "Slang library")?;
     }
@@ -323,8 +353,12 @@ fn unique_temp_path(parent: &Path, stem: &str) -> PathBuf {
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-env-changed=NGPU_SLANG_PATH");
     println!("cargo:rerun-if-env-changed=NGPU_SLANG_PLATFORM");
+    println!("cargo:rerun-if-env-changed=NGPU_SLANG_GITHUB_API_URL");
+    println!("cargo:rerun-if-env-changed=GITHUB_TOKEN");
+    println!("cargo:rerun-if-env-changed=GH_TOKEN");
     println!("cargo:rerun-if-env-changed={ALLOW_MISSING_SLANG_ENV}");
     println!("cargo:rerun-if-changed=slang/manifest.json");
+    force_rerun_every_build()?;
 
     let manifest_dir = cargo_dir("CARGO_MANIFEST_DIR")?;
     emit_ngpu_std_hash(&manifest_dir);
@@ -349,6 +383,41 @@ fn main() -> io::Result<()> {
     }
 }
 
+fn force_rerun_every_build() -> io::Result<()> {
+    // Updating a declared rerun-if-changed file on every run makes Cargo rerun
+    // this script on the next invocation, so the latest-release check below
+    // really happens on every build rather than only after source changes.
+    let stamp = cargo_dir("OUT_DIR")?.join("ngpu-slang-latest-check.stamp");
+    println!("cargo:rerun-if-changed={}", stamp.display());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    fs::write(&stamp, format!("{nanos}\n"))
+}
+
+fn expand_template(template: &str, platform: &str, tag: &str, version: &str) -> String {
+    template
+        .replace("{platform}", platform)
+        .replace("{tag}", tag)
+        .replace("{version}", version)
+}
+
+fn resolve_platform(
+    info: &PlatformInfo,
+    platform: &str,
+    tag: &str,
+    version: &str,
+) -> ResolvedPlatform {
+    ResolvedPlatform {
+        files: info
+            .file_templates
+            .iter()
+            .map(|file| expand_template(file, platform, tag, version))
+            .collect(),
+        primary: expand_template(&info.primary_template, platform, tag, version),
+    }
+}
+
 fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
     let manifest_path = manifest_dir.join("slang").join("manifest.json");
     let manifest = load_manifest(&manifest_path)
@@ -363,62 +432,363 @@ fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
         )
     })?;
 
-    let slang_bin_dir =
-        resolve_slang_bin_dir(manifest_dir, &platform_dir, &manifest, platform_info)?;
-    generate_embedded_module(
-        &manifest.version,
-        &slang_bin_dir,
-        platform_info,
-        &platform_dir,
-    )?;
-    Ok(manifest.version)
+    match query_latest_release(platform_info, &platform_dir) {
+        Ok(release) => {
+            let resolved =
+                resolve_platform(platform_info, &platform_dir, &release.tag, &release.version);
+            if !resolved.files.contains(&resolved.primary) {
+                return Err(invalid_data(format!(
+                    "primary Slang library {} is not in the file list for {platform_dir}",
+                    resolved.primary
+                )));
+            }
+            let (slang_bin_dir, metadata) =
+                resolve_slang_bin_dir(manifest_dir, &platform_dir, &release, &resolved)?;
+            generate_embedded_module(
+                &release.version,
+                &slang_bin_dir,
+                &resolved,
+                &metadata.file_sha256,
+                &platform_dir,
+            )?;
+            Ok(release.version)
+        }
+        Err(error) => {
+            // Offline / rate-limited builds may reuse a previously verified
+            // cache, but never an unverified vendored directory.
+            if let Some((dir, metadata)) = find_verified_cache(manifest_dir, &platform_dir) {
+                let version = metadata
+                    .tag
+                    .strip_prefix('v')
+                    .unwrap_or(&metadata.tag)
+                    .to_owned();
+                let resolved =
+                    resolve_platform(platform_info, &platform_dir, &metadata.tag, &version);
+                println!(
+                    "cargo:warning=Could not query latest Slang release ({error}); using previously verified cached Slang {} from {}",
+                    metadata.tag,
+                    dir.display()
+                );
+                generate_embedded_module(
+                    &version,
+                    &dir,
+                    &resolved,
+                    &metadata.file_sha256,
+                    &platform_dir,
+                )?;
+                Ok(version)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
-/// Locate verified Slang libraries, downloading once into the local gitignored
-/// cache when possible and falling back to `OUT_DIR` for read-only checkouts.
+fn cache_candidates(manifest_dir: &Path, platform_dir: &str) -> io::Result<Vec<PathBuf>> {
+    Ok(vec![
+        manifest_dir.join("slang").join("bin").join(platform_dir),
+        cargo_dir("OUT_DIR")?.join("slang_bin").join(platform_dir),
+    ])
+}
+
+fn find_verified_cache(
+    manifest_dir: &Path,
+    platform_dir: &str,
+) -> Option<(PathBuf, CacheMetadata)> {
+    for dir in cache_candidates(manifest_dir, platform_dir).ok()? {
+        if let Ok(metadata) = read_cache_metadata(&dir) {
+            let files: Vec<String> = metadata.file_sha256.keys().cloned().collect();
+            if !files.is_empty() && verify_slang_dir(&dir, &files, &metadata.file_sha256).is_ok() {
+                return Some((dir, metadata));
+            }
+        }
+    }
+    None
+}
+
+/// Locate libraries matching the latest release, downloading into the local
+/// gitignored cache when possible and falling back to `OUT_DIR` for read-only
+/// checkouts.
 fn resolve_slang_bin_dir(
     manifest_dir: &Path,
     platform_dir: &str,
-    manifest: &SlangManifest,
-    platform_info: &PlatformInfo,
-) -> io::Result<PathBuf> {
-    let vendored_dir = manifest_dir.join("slang").join("bin").join(platform_dir);
-    let out_bin_dir = cargo_dir("OUT_DIR")?.join("slang_bin").join(platform_dir);
-    emit_rerun_if_changed(&vendored_dir, &platform_info.files);
-    emit_rerun_if_changed(&out_bin_dir, &platform_info.files);
-
-    if verify_slang_dir(&vendored_dir, platform_info).is_ok() {
-        return Ok(vendored_dir);
+    release: &ReleaseAsset,
+    resolved: &ResolvedPlatform,
+) -> io::Result<(PathBuf, CacheMetadata)> {
+    let candidates = cache_candidates(manifest_dir, platform_dir)?;
+    for dir in &candidates {
+        if let Ok(metadata) = read_cache_metadata(dir)
+            && metadata.tag == release.tag
+            && metadata.asset == release.name
+            && metadata.digest == release.digest
+            && verify_slang_dir(dir, &resolved.files, &metadata.file_sha256).is_ok()
+        {
+            println!(
+                "cargo:warning=Using cached latest Slang {} ({}) from {}",
+                release.tag,
+                release.name,
+                dir.display()
+            );
+            return Ok((dir.clone(), metadata));
+        }
     }
-    if verify_slang_dir(&out_bin_dir, platform_info).is_ok() {
-        return Ok(out_bin_dir);
-    }
 
+    let vendored_dir = candidates[0].clone();
     let destination = if dir_is_writable(&vendored_dir) {
         vendored_dir
     } else {
         println!(
-            "cargo:warning=Cannot write {}; downloading Slang v{} into OUT_DIR",
+            "cargo:warning=Cannot write {}; downloading latest Slang {} into OUT_DIR",
             vendored_dir.display(),
-            manifest.version
+            release.tag
         );
-        out_bin_dir
+        candidates[1].clone()
     };
     println!(
-        "cargo:warning=Downloading verified Slang v{} for {} into {}",
-        manifest.version,
+        "cargo:warning=Downloading latest Slang {} ({}) for {} into {}",
+        release.tag,
+        release.name,
         platform_dir,
         destination.display()
     );
-    download_slang(&destination, platform_dir, &manifest.version, platform_info)?;
-    verify_slang_dir(&destination, platform_info)?;
-    Ok(destination)
+    let metadata = download_slang(&destination, release, resolved)?;
+    Ok((destination, metadata))
 }
 
-fn emit_rerun_if_changed(dir: &Path, files: &[String]) {
-    for file in files {
-        println!("cargo:rerun-if-changed={}", dir.join(file).display());
+fn read_cache_metadata(dir: &Path) -> io::Result<CacheMetadata> {
+    let path = dir.join(CACHE_METADATA_FILE);
+    let content = fs::read_to_string(&path)?;
+    let tag = extract_json_string(&content, "tag")
+        .ok_or_else(|| invalid_data(format!("{} has no tag", path.display())))?;
+    let asset = extract_json_string(&content, "asset")
+        .ok_or_else(|| invalid_data(format!("{} has no asset", path.display())))?;
+    let digest = extract_json_string(&content, "digest")
+        .ok_or_else(|| invalid_data(format!("{} has no digest", path.display())))?;
+    if !is_sha256(&digest) {
+        return Err(invalid_data(format!(
+            "{} has an invalid digest",
+            path.display()
+        )));
     }
+    let (_, files_section) = content
+        .split_once("\"files\"")
+        .ok_or_else(|| invalid_data(format!("{} has no files", path.display())))?;
+    // Limit parsing to the files object itself; metadata written by
+    // download.sh sorts keys, so other fields may follow it.
+    let files_section = extract_json_object(files_section)
+        .ok_or_else(|| invalid_data(format!("{} has a malformed files object", path.display())))?;
+    let mut file_sha256 = std::collections::HashMap::new();
+    for (file, hash) in extract_json_string_pairs(files_section) {
+        if file.contains(['/', '\\']) || !is_sha256(&hash) {
+            return Err(invalid_data(format!(
+                "{} has an invalid file entry {file}",
+                path.display()
+            )));
+        }
+        file_sha256.insert(file, hash);
+    }
+    if file_sha256.is_empty() {
+        return Err(invalid_data(format!("{} lists no files", path.display())));
+    }
+    Ok(CacheMetadata {
+        tag,
+        asset,
+        digest,
+        file_sha256,
+    })
+}
+
+fn write_cache_metadata(dir: &Path, metadata: &CacheMetadata) -> io::Result<()> {
+    let mut files: Vec<(&String, &String)> = metadata.file_sha256.iter().collect();
+    files.sort();
+    let files_json = files
+        .iter()
+        .map(|(file, hash)| format!("    \"{file}\": \"{hash}\""))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let content = format!(
+        "{{\n  \"tag\": \"{}\",\n  \"asset\": \"{}\",\n  \"digest\": \"{}\",\n  \"files\": {{\n{}\n  }}\n}}\n",
+        metadata.tag, metadata.asset, metadata.digest, files_json
+    );
+    let path = dir.join(CACHE_METADATA_FILE);
+    let temp = unique_temp_path(dir, "ngpu-slang-cache");
+    fs::write(&temp, content)?;
+    fs::rename(&temp, &path)
+}
+
+fn extract_json_object(input: &str) -> Option<&str> {
+    let start = input.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, ch) in input[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&input[start..start + offset + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_json_string_pairs(json: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut rest = json;
+    while let Some((key, after_key)) = take_json_string(rest) {
+        let Some(after_colon) = after_key.trim_start().strip_prefix(':') else {
+            break;
+        };
+        let Some((value, after_value)) = take_json_string(after_colon) else {
+            break;
+        };
+        pairs.push((key, value));
+        rest = after_value;
+    }
+    pairs
+}
+
+fn take_json_string(input: &str) -> Option<(String, &str)> {
+    let start = input.find('"')? + 1;
+    let mut value = String::new();
+    let mut chars = input[start..].char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        match ch {
+            '"' => return Some((value, &input[start + offset + 1..])),
+            '\\' => {
+                let (_, escaped) = chars.next()?;
+                value.push(match escaped {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    other => other,
+                });
+            }
+            other => value.push(other),
+        }
+    }
+    None
+}
+
+fn query_latest_release(info: &PlatformInfo, platform_dir: &str) -> io::Result<ReleaseAsset> {
+    let api_base = env::var("NGPU_SLANG_GITHUB_API_URL")
+        .unwrap_or_else(|_| "https://api.github.com".to_owned());
+    let url = format!(
+        "{}/repos/{}/releases/latest",
+        api_base.trim_end_matches('/'),
+        info.repository
+    );
+    let mut command = std::process::Command::new("curl");
+    command.args([
+        "-fsSL",
+        "--retry",
+        "3",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: ngpu-build",
+    ]);
+    if let Ok(token) = env::var("GITHUB_TOKEN").or_else(|_| env::var("GH_TOKEN"))
+        && !token.trim().is_empty()
+    {
+        command
+            .arg("-H")
+            .arg(format!("Authorization: Bearer {}", token.trim()));
+    }
+    let output = command
+        .arg(&url)
+        .output()
+        .map_err(|e| io::Error::new(e.kind(), format!("failed to run curl for {url}: {e}")))?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "GitHub latest-release query failed for {} with status {}: {}",
+            info.repository,
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let json = String::from_utf8(output.stdout)
+        .map_err(|e| invalid_data(format!("GitHub API returned non-UTF-8 JSON: {e}")))?;
+    parse_latest_release(&json, info, platform_dir)
+}
+
+fn parse_latest_release(
+    json: &str,
+    info: &PlatformInfo,
+    platform_dir: &str,
+) -> io::Result<ReleaseAsset> {
+    let tag = extract_json_string(json, "tag_name").ok_or_else(|| {
+        invalid_data(format!(
+            "GitHub latest release for {} has no tag_name",
+            info.repository
+        ))
+    })?;
+    let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+    let asset_name = expand_template(&info.asset_template, platform_dir, &tag, &version);
+
+    // Exact asset-name match: similarly named debug-info/glibc assets must not
+    // be selected. Fields for this asset follow its name in the API response.
+    let name_marker = format!("\"name\": \"{asset_name}\"");
+    let name_marker_compact = format!("\"name\":\"{asset_name}\"");
+    let asset_start = json
+        .find(&name_marker)
+        .or_else(|| json.find(&name_marker_compact))
+        .ok_or_else(|| {
+            invalid_data(format!(
+                "latest {} release {tag} has no asset {asset_name}",
+                info.repository
+            ))
+        })?;
+    let asset_section = &json[asset_start..];
+    let asset_section = match asset_section[1..].find("\"name\":") {
+        Some(next) => &asset_section[..next + 1],
+        None => asset_section,
+    };
+    let url = extract_json_string(asset_section, "browser_download_url").ok_or_else(|| {
+        invalid_data(format!(
+            "GitHub asset {asset_name} has no browser_download_url"
+        ))
+    })?;
+    let digest_field = extract_json_string(asset_section, "digest").ok_or_else(|| {
+        invalid_data(format!(
+            "GitHub asset {asset_name} has no digest; refusing unverified download"
+        ))
+    })?;
+    let digest = digest_field
+        .strip_prefix("sha256:")
+        .ok_or_else(|| {
+            invalid_data(format!(
+                "GitHub asset {asset_name} digest is not SHA-256: {digest_field}"
+            ))
+        })?
+        .to_ascii_lowercase();
+    if !is_sha256(&digest) {
+        return Err(invalid_data(format!(
+            "GitHub asset {asset_name} has an invalid SHA-256 digest"
+        )));
+    }
+    Ok(ReleaseAsset {
+        tag,
+        version,
+        name: asset_name,
+        url,
+        digest,
+    })
 }
 
 /// True when we can create `dir` and write a file into it.
@@ -468,10 +838,11 @@ pub const SLANG_PRIMARY: &str = "";
 fn generate_embedded_module(
     version: &str,
     vendored_dir: &Path,
-    platform_info: &PlatformInfo,
+    resolved: &ResolvedPlatform,
+    file_sha256: &std::collections::HashMap<String, String>,
     platform_dir: &str,
 ) -> io::Result<()> {
-    verify_slang_dir(vendored_dir, platform_info)?;
+    verify_slang_dir(vendored_dir, &resolved.files, file_sha256)?;
     let embedded_path = cargo_dir("OUT_DIR")?.join("slang_embedded.rs");
 
     let mut parts = vec![
@@ -483,12 +854,12 @@ fn generate_embedded_module(
         ),
         format!(
             "/// Primary Slang library filename\npub const SLANG_PRIMARY: &str = \"{}\";\n\n",
-            platform_info.primary
+            resolved.primary
         ),
         "/// Embedded Slang library files (filename, bytes)\npub const SLANG_FILES: &[(&str, &[u8])] = &[\n".to_owned(),
     ];
 
-    for file in &platform_info.files {
+    for file in &resolved.files {
         let file_path = vendored_dir.join(file);
         let abs_path = file_path.canonicalize().map_err(|e| {
             io::Error::new(
@@ -519,12 +890,7 @@ fn write_if_changed(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
 
 fn load_manifest(path: &Path) -> io::Result<SlangManifest> {
     let content = fs::read_to_string(path)?;
-
-    let version = extract_json_string(&content, "version")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing version"))?;
-
     let mut platforms = std::collections::HashMap::new();
-
     for platform in &[
         "windows-x86_64",
         "linux-x86_64",
@@ -535,65 +901,48 @@ fn load_manifest(path: &Path) -> io::Result<SlangManifest> {
     ] {
         let info = extract_platform_info(&content, platform).ok_or_else(|| {
             invalid_data(format!(
-                "slang/manifest.json is missing complete pinned data for {platform}"
+                "slang/manifest.json is missing complete platform data for {platform}"
             ))
         })?;
         platforms.insert((*platform).to_owned(), info);
     }
-
-    Ok(SlangManifest { version, platforms })
+    Ok(SlangManifest { platforms })
 }
 
 fn extract_json_string(json: &str, key: &str) -> Option<String> {
     let (_, after_key) = json.split_once(&format!("\"{key}\""))?;
     let (_, after_colon) = after_key.split_once(':')?;
-    let (_, value_start) = after_colon.split_once('"')?;
-    let (value, _) = value_start.split_once('"')?;
-    Some(value.to_owned())
+    let (value, _) = take_json_string(after_colon)?;
+    Some(value)
 }
 
 fn extract_platform_info(json: &str, platform: &str) -> Option<PlatformInfo> {
     let (_, section) = json.split_once(&format!("\"{platform}\""))?;
+    // Fields are read by first occurrence after the platform key, so later
+    // platforms in the manifest cannot leak into this platform.
+    let repository = extract_json_string(section, "repository")?;
+    let asset_template = extract_json_string(section, "asset")?;
     let (_, after_files) = section.split_once("\"files\"")?;
     let (_, after_open) = after_files.split_once('[')?;
     let (array_content, _) = after_open.split_once(']')?;
-
-    let files: Vec<String> = array_content
-        .split(',')
-        .filter_map(|s| {
-            s.trim()
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .map(str::to_owned)
-        })
-        .collect();
-    if files.is_empty() || files.iter().any(|file| file.contains(['/', '\\'])) {
-        return None;
-    }
-
-    let primary = extract_json_string(section, "primary")?;
-    if !files.contains(&primary) {
-        return None;
-    }
-    let archive_sha256 = extract_json_string(section, "archive_sha256")?;
-    if !is_sha256(&archive_sha256) {
-        return None;
-    }
-    let (_, hashes_section) = section.split_once("\"file_sha256\"")?;
-    let mut file_sha256 = std::collections::HashMap::new();
-    for file in &files {
-        let hash = extract_json_string(hashes_section, file)?;
-        if !is_sha256(&hash) {
+    let mut file_templates = Vec::new();
+    let mut rest = array_content;
+    while let Some((file, after)) = take_json_string(rest) {
+        if file.contains(['/', '\\']) {
             return None;
         }
-        file_sha256.insert(file.clone(), hash);
+        file_templates.push(file);
+        rest = after;
     }
-
+    if file_templates.is_empty() {
+        return None;
+    }
+    let primary_template = extract_json_string(section, "primary")?;
     Some(PlatformInfo {
-        files,
-        primary,
-        archive_sha256,
-        file_sha256,
+        repository,
+        asset_template,
+        file_templates,
+        primary_template,
     })
 }
 
@@ -627,37 +976,21 @@ fn get_platform_dir() -> io::Result<String> {
     Ok(dir.to_owned())
 }
 
-fn slang_download_url(platform_dir: &str, version: &str) -> (String, String) {
-    if platform_dir == "android-aarch64" {
-        let zip_name = format!("slang-android-v{version}.zip");
-        let url = format!(
-            "https://github.com/zeozeozeo/slang-android/releases/download/v{version}/{zip_name}"
-        );
-        return (zip_name, url);
-    }
-    let zip_name = format!("slang-{version}-{platform_dir}.zip");
-    let url =
-        format!("https://github.com/shader-slang/slang/releases/download/v{version}/{zip_name}");
-    (zip_name, url)
-}
-
-/// Download, verify, and atomically install the pinned Slang archive.
+/// Download, verify, and install the latest Slang archive.
 ///
-/// The archive hash is checked before extraction. Every required library is
-/// then checked against its own pinned hash in a staging directory before any
-/// file is renamed into `destination`; a partial or tampered download can
-/// therefore never be embedded.
+/// The archive hash is checked against the GitHub API digest before
+/// extraction. Required libraries are staged, hashed, renamed into
+/// `destination`, and recorded in cache metadata; a partial or tampered
+/// download can therefore never be embedded or later trusted as cache.
 fn download_slang(
     destination: &Path,
-    platform_dir: &str,
-    version: &str,
-    platform_info: &PlatformInfo,
-) -> io::Result<()> {
+    release: &ReleaseAsset,
+    resolved: &ResolvedPlatform,
+) -> io::Result<CacheMetadata> {
     fs::create_dir_all(destination)?;
     let out_dir = cargo_dir("OUT_DIR")?;
     fs::create_dir_all(&out_dir)?;
-    let (zip_name, url) = slang_download_url(platform_dir, version);
-    let zip_part = unique_temp_path(&out_dir, &format!("{zip_name}.part"));
+    let zip_part = unique_temp_path(&out_dir, &format!("{}.part", release.name));
     let extract_dir = unique_temp_path(&out_dir, "slang-extract");
     let destination_parent = destination.parent().ok_or_else(|| {
         invalid_data(format!(
@@ -666,54 +999,86 @@ fn download_slang(
         ))
     })?;
     let stage_dir = unique_temp_path(destination_parent, "ngpu-slang-stage");
+    let previous_metadata = read_cache_metadata(destination).ok();
 
     let result = (|| {
         let status = std::process::Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
+            .args([
+                "-fsSL",
+                "--retry",
+                "3",
+                "-H",
+                "User-Agent: ngpu-build",
+                "-o",
+            ])
             .arg(&zip_part)
-            .arg(&url)
+            .arg(&release.url)
             .status()
-            .map_err(|e| io::Error::new(e.kind(), format!("failed to run curl for {url}: {e}")))?;
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("failed to run curl for {}: {e}", release.url),
+                )
+            })?;
         if !status.success() {
             return Err(io::Error::other(format!(
-                "curl download failed for {url} with status {status}"
+                "curl download failed for {} with status {status}",
+                release.url
             )));
         }
-        verify_sha256(&zip_part, &platform_info.archive_sha256, "Slang archive")?;
+        verify_sha256(&zip_part, &release.digest, "Slang archive")?;
 
         fs::create_dir_all(&extract_dir)?;
         extract_archive(&zip_part, &extract_dir)?;
         fs::create_dir_all(&stage_dir)?;
 
-        for file_name in &platform_info.files {
+        let mut file_sha256 = std::collections::HashMap::new();
+        for file_name in &resolved.files {
             let src_path = find_file_recursive(&extract_dir, file_name).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("required Slang library {file_name} not found in {zip_name}"),
+                    format!(
+                        "required Slang library {file_name} not found in {}",
+                        release.name
+                    ),
                 )
             })?;
-            let expected = platform_info.file_sha256.get(file_name).ok_or_else(|| {
-                invalid_data(format!(
-                    "slang/manifest.json has no SHA-256 for {file_name}"
-                ))
-            })?;
-            verify_sha256(&src_path, expected, "extracted Slang library")?;
             let staged = stage_dir.join(file_name);
             fs::copy(&src_path, &staged)?;
-            verify_sha256(&staged, expected, "staged Slang library")?;
+            file_sha256.insert(file_name.clone(), sha256_file(&staged)?);
         }
+        verify_slang_dir(&stage_dir, &resolved.files, &file_sha256)?;
 
-        for file_name in &platform_info.files {
+        for file_name in &resolved.files {
             fs::rename(stage_dir.join(file_name), destination.join(file_name))?;
         }
-        verify_slang_dir(destination, platform_info)?;
+        verify_slang_dir(destination, &resolved.files, &file_sha256)?;
+
+        let metadata = CacheMetadata {
+            tag: release.tag.clone(),
+            asset: release.name.clone(),
+            digest: release.digest.clone(),
+            file_sha256,
+        };
+        write_cache_metadata(destination, &metadata)?;
+
+        // Remove versioned libraries from a previous release that are no
+        // longer part of the current file list.
+        if let Some(previous) = &previous_metadata {
+            for old_file in previous.file_sha256.keys() {
+                if !resolved.files.contains(old_file) {
+                    let _ = fs::remove_file(destination.join(old_file));
+                }
+            }
+        }
         println!(
-            "cargo:warning=Downloaded and verified {}/{} Slang libraries to {}",
-            platform_info.files.len(),
-            platform_info.files.len(),
+            "cargo:warning=Downloaded and verified {}/{} Slang {} libraries to {}",
+            resolved.files.len(),
+            resolved.files.len(),
+            release.tag,
             destination.display()
         );
-        Ok(())
+        Ok(metadata)
     })();
 
     let _ = fs::remove_file(&zip_part);
