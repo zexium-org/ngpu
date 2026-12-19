@@ -16,6 +16,16 @@ pub fn backend_of(runtime: &Runtime) -> &SharedBackend {
     &runtime.inner.backend
 }
 
+pub(super) fn check_same_runtime(expected: &Runtime, actual: &Runtime, what: &str) -> Result<()> {
+    if Arc::ptr_eq(&expected.inner, &actual.inner) {
+        Ok(())
+    } else {
+        Err(NgpuError::Validation(format!(
+            "{what} was created on a different device"
+        )))
+    }
+}
+
 /// 資源参照用バインドレス ID。push constants へ生の `u32` として渡す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindlessId(u32);
@@ -39,6 +49,10 @@ struct Owned {
 }
 
 impl Owned {
+    fn check_runtime(&self, runtime: &Runtime, what: &str) -> Result<()> {
+        check_same_runtime(runtime, &self.runtime, what)
+    }
+
     fn new(runtime: &Runtime, handle: u64, destroy: fn(&dyn GpuBackend, u64)) -> Self {
         Self {
             runtime: runtime.clone(),
@@ -141,6 +155,10 @@ impl Buffer {
 
     pub(super) fn raw(&self) -> u64 {
         self.shared.owned.handle
+    }
+
+    pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
+        self.shared.owned.check_runtime(runtime, "buffer")
     }
 
     pub(super) fn keepalive(&self) -> super::encoder::Keepalive {
@@ -427,6 +445,10 @@ impl Texture {
 
     pub(super) fn raw(&self) -> u64 {
         self.shared.owned.handle
+    }
+
+    pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
+        self.shared.owned.check_runtime(runtime, "texture")
     }
 
     pub(super) fn keepalive(&self) -> super::encoder::Keepalive {

@@ -13,7 +13,10 @@ use std::sync::Arc;
 
 /// 提出の完了判定に使うタイムライン値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SubmissionIndex(TimelineValue);
+pub struct SubmissionIndex {
+    value: TimelineValue,
+    context_id: u64,
+}
 
 /// [`Queue::poll`] の動作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,17 +64,17 @@ fn lower_compute_bindings(commands: &mut Vec<GraphCommand>) -> Result<()> {
     Ok(())
 }
 
-#[cfg_attr(
-    not(feature = "graphics"),
-    expect(dead_code, reason = "used by surface presentation")
-)]
 impl SubmissionIndex {
-    pub(crate) const fn from_value(value: TimelineValue) -> Self {
-        Self(value)
+    pub(crate) const fn new(context_id: u64, value: TimelineValue) -> Self {
+        Self { value, context_id }
     }
 
     pub(crate) const fn value(self) -> TimelineValue {
-        self.0
+        self.value
+    }
+
+    pub(crate) const fn belongs_to(self, context_id: u64) -> bool {
+        self.context_id == context_id
     }
 }
 
@@ -102,7 +105,10 @@ impl Queue {
             commands.extend(buffer.commands);
         }
         if commands.is_empty() {
-            return Ok(SubmissionIndex(self.context.high_water_timeline()));
+            return Ok(SubmissionIndex::new(
+                self.context.id(),
+                self.context.high_water_timeline(),
+            ));
         }
         lower_compute_bindings(&mut commands)?;
         let value = self
@@ -111,7 +117,7 @@ impl Queue {
             .submit_graph(self.context.backend_handle(), &commands, None)
             .map_err(|error| self.context.classify(error))?;
         self.context.advance_high_water_timeline(value);
-        Ok(SubmissionIndex(value))
+        Ok(SubmissionIndex::new(self.context.id(), value))
     }
 
     /// バッファへホストデータを書き込む。
@@ -119,6 +125,7 @@ impl Queue {
     /// # Errors
     /// 範囲外、またはバックエンドが書き込みに失敗した場合。
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
+        buffer.check_runtime(self.context.runtime())?;
         let len = u64::try_from(data.len()).map_err(|error| NgpuError::Backend(error.into()))?;
         buffer.check_range(offset, len)?;
         let backend = backend_of(self.context.runtime());
@@ -136,6 +143,7 @@ impl Queue {
         data: &[u8],
         region: &TextureDataLayout,
     ) -> Result<()> {
+        texture.check_runtime(self.context.runtime())?;
         texture.check_region(region)?;
         let expected = texture.region_bytes(region);
         let actual = u64::try_from(data.len()).map_err(|error| NgpuError::Backend(error.into()))?;
@@ -156,6 +164,7 @@ impl Queue {
     /// # Errors
     /// 範囲外、またはバックエンドが確保・提出・待機・読み出しに失敗した場合。
     pub fn read_buffer(&self, buffer: &Buffer, offset: u64, out: &mut [u8]) -> Result<()> {
+        buffer.check_runtime(self.context.runtime())?;
         let size = u64::try_from(out.len()).map_err(|error| NgpuError::Backend(error.into()))?;
         if size == 0 {
             return Ok(());
@@ -198,7 +207,7 @@ impl Queue {
     /// `index` までの提出が GPU で完了したか。
     #[must_use]
     pub fn is_complete(&self, index: SubmissionIndex) -> bool {
-        self.context.gpu_progress() >= index.0
+        index.belongs_to(self.context.id()) && self.context.gpu_progress() >= index.value()
     }
 
     /// 完了待ちと遅延破棄の回収。
@@ -208,7 +217,14 @@ impl Queue {
     pub fn poll(&self, maintain: Maintain) -> Result<()> {
         match maintain {
             Maintain::Poll => {}
-            Maintain::WaitForSubmission(index) => self.context.wait_until(index.0)?,
+            Maintain::WaitForSubmission(index) => {
+                if !index.belongs_to(self.context.id()) {
+                    return Err(NgpuError::Validation(
+                        "submission index belongs to a different queue".to_owned(),
+                    ));
+                }
+                self.context.wait_until(index.value())?
+            }
             Maintain::Wait => self.context.wait_until_idle()?,
         }
         self.context.flush_deferred_deletions();

@@ -2,11 +2,10 @@
 
 use super::Result;
 use super::encoder::Keepalive;
-#[cfg(feature = "graphics")]
+use super::resource::check_same_runtime;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
-#[cfg(feature = "graphics")]
 use crate::types::{TextureFlags, TextureKind};
 use std::sync::Arc;
 
@@ -22,6 +21,7 @@ pub struct ComputePipelineDesc<'a> {
 /// コンピュートパイプライン。複製は同一パイプラインへの参照。
 #[derive(Clone)]
 pub struct ComputePipeline {
+    runtime: Runtime,
     inner: Arc<crate::compute::ComputePipeline>,
 }
 
@@ -30,8 +30,13 @@ impl ComputePipeline {
         let inner =
             crate::compute::ComputePipeline::new_with_label(runtime, desc.shader, desc.label)?;
         Ok(Self {
+            runtime: runtime.clone(),
             inner: Arc::new(inner),
         })
+    }
+
+    pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
+        check_same_runtime(runtime, &self.runtime, "compute pipeline")
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -46,6 +51,7 @@ impl ComputePipeline {
 /// レイトレーシングパイプライン。複製は同一パイプラインへの参照。
 #[derive(Clone)]
 pub struct RayTracingPipeline {
+    runtime: Runtime,
     inner: Arc<crate::rt_pipeline::RayTracingPipeline>,
 }
 
@@ -56,8 +62,13 @@ impl RayTracingPipeline {
     ) -> Result<Self> {
         let inner = crate::rt_pipeline::RayTracingPipeline::new(runtime, desc)?;
         Ok(Self {
+            runtime: runtime.clone(),
             inner: Arc::new(inner),
         })
+    }
+
+    pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
+        check_same_runtime(runtime, &self.runtime, "ray tracing pipeline")
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -93,6 +104,7 @@ pub struct RenderPipelineDesc<'a> {
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub struct RenderPipeline {
+    runtime: Runtime,
     inner: Arc<crate::pipeline::RenderPipeline>,
 }
 
@@ -109,8 +121,13 @@ impl RenderPipeline {
             .sample_count(desc.sample_count)
             .build()?;
         Ok(Self {
+            runtime: runtime.clone(),
             inner: Arc::new(inner),
         })
+    }
+
+    pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
+        check_same_runtime(runtime, &self.runtime, "render pipeline")
     }
 
     pub(super) fn sample_count(&self) -> crate::types::SampleCount {
@@ -170,6 +187,10 @@ impl RenderTarget {
         Ok(Self {
             inner: Arc::new(inner),
         })
+    }
+
+    pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
+        check_same_runtime(runtime, self.inner.runtime(), "render target")
     }
 
     pub(super) fn raw(&self) -> u64 {

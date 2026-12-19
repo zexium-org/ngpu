@@ -36,6 +36,11 @@ impl Surface {
     where
         W: HasWindowHandle + HasDisplayHandle,
     {
+        if !std::sync::Arc::ptr_eq(&device.runtime().inner, &queue.context().runtime().inner) {
+            return Err(NgpuError::Validation(
+                "surface device and queue belong to different devices".to_owned(),
+            ));
+        }
         let runtime = device.runtime().clone();
         let handle = {
             let backend = backend_of(&runtime);
@@ -177,6 +182,11 @@ impl SurfaceFrame {
     fn present_inner(&mut self, after: Option<SubmissionIndex>) -> Result<SubmissionIndex> {
         self.presented = true;
         let submit_value = match after {
+            Some(index) if !index.belongs_to(self.context.id()) => {
+                return Err(NgpuError::Validation(
+                    "submission index belongs to a different queue".to_owned(),
+                ));
+            }
             Some(index) => index.value(),
             None => backend_of(&self.runtime).submit_frame(&self.token)?,
         };
@@ -184,7 +194,7 @@ impl SurfaceFrame {
         let finish = work.run()?;
         let present_value = backend_of(&self.runtime).finish_present(finish, submit_value)?;
         self.context.advance_high_water_timeline(present_value);
-        Ok(SubmissionIndex::from_value(present_value))
+        Ok(SubmissionIndex::new(self.context.id(), present_value))
     }
 }
 
