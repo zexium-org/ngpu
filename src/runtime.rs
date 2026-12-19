@@ -8,13 +8,14 @@
 
 use crate::backend::{self, SharedBackend};
 use crate::error::NgpuError;
+use crate::error::Result;
 use crate::handles::DeviceHandle;
 use crate::shader_library::ShaderLibrary;
 use crate::slang::{ShaderTarget, SlangCompiler, StructLayout};
 use crate::sync::MutexExt;
 use crate::types::{BackendType, BufferResizeCost, DeviceType, ResourceCategory, TextureFormat};
 use crate::validation_env::Validation;
-use anyhow::{Context, Result};
+use anyhow::Context;
 use bitflags::bitflags;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,7 +103,8 @@ impl Instance {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn with_validation(validation: Validation) -> Result<Self> {
-        let backend = backend::create_shared_backend(validation)?;
+        let backend = backend::create_shared_backend(validation)
+            .map_err(crate::error::NgpuError::from_backend)?;
         let backend_type = backend.backend_type();
         tracing::info!(?backend_type, ?validation, "Ngpu instance created");
         Ok(Self { backend })
@@ -154,7 +156,11 @@ impl Instance {
 
         tracing::info!(?opts.power_preference, "Requesting GPU adapter");
         let adapters = self.enumerate_adapters();
-        anyhow::ensure!(!adapters.is_empty(), "No GPU adapters available");
+        if !(!adapters.is_empty()) {
+            return Err(crate::error::NgpuError::Validation(
+                "No GPU adapters available".to_string(),
+            ));
+        };
 
         let adapter = match opts.power_preference {
             PowerPreference::HighPerformance => adapters
@@ -178,7 +184,8 @@ impl Instance {
                 .or_else(|| adapters.first()),
             PowerPreference::None => adapters.first(),
         }
-        .context("No GPU adapters available")?;
+        .context("No GPU adapters available")
+        .map_err(crate::error::NgpuError::from_backend)?;
 
         tracing::info!(
             adapter_id = adapter.inner.info.id,
@@ -310,9 +317,9 @@ impl Adapter {
         );
         let storage_binding_range = match desc.storage_binding_range {
             Some(bytes) if bytes < MIN_STORAGE_BINDING_RANGE => {
-                anyhow::bail!(
+                return Err(crate::error::NgpuError::Validation(format!(
                     "storage_binding_range {bytes} is below {MIN_STORAGE_BINDING_RANGE} bytes"
-                )
+                )));
             }
             Some(bytes) => bytes.min(self.inner.caps.storage_binding_range),
             None => self.inner.caps.storage_binding_range,
@@ -322,7 +329,9 @@ impl Adapter {
             "Creating device for adapter"
         );
         let backend = &self.inner.backend;
-        let handle = backend.create_device(self.inner.info.id)?;
+        let handle = backend
+            .create_device(self.inner.info.id)
+            .map_err(crate::error::NgpuError::from_backend)?;
         if storage_binding_range < self.inner.caps.storage_binding_range {
             backend.limit_storage_binding_range(handle, storage_binding_range);
         }
@@ -684,7 +693,9 @@ impl ShaderLibraryRegistry {
     fn register(&mut self, library: ShaderLibrary) -> Result<()> {
         let name = library.name().to_string();
         if self.libraries.contains_key(&name) {
-            anyhow::bail!("Library '{name}' is already registered");
+            return Err(crate::error::NgpuError::Validation(format!(
+                "Library '{name}' is already registered"
+            )));
         }
         self.libraries.insert(name, library);
         self.dirty = true;
@@ -725,7 +736,8 @@ impl ShaderLibraryRegistry {
                 unique_id
             ));
             std::fs::create_dir_all(&temp_dir)
-                .context("Failed to create shader library temp directory")?;
+                .context("Failed to create shader library temp directory")
+                .map_err(crate::error::NgpuError::from_backend)?;
             self.temp_dir = Some(temp_dir);
         }
 
@@ -733,7 +745,8 @@ impl ShaderLibraryRegistry {
             let temp_dir = self
                 .temp_dir
                 .as_ref()
-                .context("shader library temp directory missing")?;
+                .context("shader library temp directory missing")
+                .map_err(crate::error::NgpuError::from_backend)?;
 
             for library in self.libraries.values() {
                 for (module_path, source) in library.modules() {
@@ -745,11 +758,13 @@ impl ShaderLibraryRegistry {
 
                     if let Some(parent) = file_path.parent() {
                         std::fs::create_dir_all(parent)
-                            .context("Failed to create module directory")?;
+                            .context("Failed to create module directory")
+                            .map_err(crate::error::NgpuError::from_backend)?;
                     }
 
                     std::fs::write(&file_path, source)
-                        .with_context(|| format!("Failed to write module: {module_path}"))?;
+                        .with_context(|| format!("Failed to write module: {module_path}"))
+                        .map_err(crate::error::NgpuError::from_backend)?;
                 }
             }
 
@@ -759,7 +774,8 @@ impl ShaderLibraryRegistry {
         let temp_dir = self
             .temp_dir
             .clone()
-            .context("shader library temp directory missing")?;
+            .context("shader library temp directory missing")
+            .map_err(crate::error::NgpuError::from_backend)?;
         Ok(vec![temp_dir])
     }
 }
@@ -810,7 +826,7 @@ impl Runtime {
     }
 
     /// Create the submission context owned by an [`api::Queue`](crate::api::Queue).
-    pub(crate) fn create_context(&self) -> Result<crate::context::Context, NgpuError> {
+    pub(crate) fn create_context(&self) -> Result<crate::context::Context> {
         crate::context::Context::new(self.clone())
     }
 
@@ -918,7 +934,7 @@ impl Runtime {
     /// println!("Surface format: {:?}", caps.preferred_surface_format);
     /// println!("RenderTarget format: {:?}", caps.preferred_render_target_format);
     /// println!("Zero-copy CPU storage readback: {}", caps.features.contains(RuntimeFeatures::ZERO_COPY_STORAGE_READBACK));
-    /// # Ok::<(), anyhow::Error>(())
+    /// # Ok::<(), ngpu::api::NgpuError>(())
     /// ```
     #[must_use]
     pub fn capabilities(&self) -> RuntimeCapabilities {
@@ -1077,11 +1093,11 @@ impl Runtime {
         width: u32,
         height: u32,
         format: crate::types::TextureFormat,
-    ) -> Result<crate::texture::TextureCopyFootprint, NgpuError> {
+    ) -> Result<crate::texture::TextureCopyFootprint> {
         let backend = &self.inner.backend;
         backend
             .query_texture_copy_footprint(self.inner.handle, width, height, format)
-            .map_err(NgpuError::Backend)
+            .map_err(NgpuError::from_backend)
     }
 
     /// Get search paths for shader compilation (internal use).
@@ -1118,8 +1134,9 @@ impl Runtime {
             BackendType::Dx12 => ShaderTarget::Dxil,
             BackendType::Metal => ShaderTarget::Metal,
         };
-        let compiler =
-            SlangCompiler::new().context("Failed to create Slang compiler for reflect_struct")?;
+        let compiler = SlangCompiler::new()
+            .context("Failed to create Slang compiler for reflect_struct")
+            .map_err(crate::error::NgpuError::from_backend)?;
         compiler.reflect_struct_layout(shader_source, target, &path_refs, type_name)
     }
 
@@ -1196,7 +1213,11 @@ impl Runtime {
                 result = Some(f(mock));
             }
         });
-        result.context("Runtime::with_mock_backend: backend is not MockBackend")
+        result.ok_or_else(|| {
+            NgpuError::Validation(
+                "Runtime::with_mock_backend: backend is not MockBackend".to_owned(),
+            )
+        })
     }
 }
 

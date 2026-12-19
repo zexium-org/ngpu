@@ -49,12 +49,23 @@ pub(super) struct TextureLease {
 }
 
 impl TextureLease {
+    #[cfg_attr(
+        not(feature = "graphics"),
+        expect(dead_code, reason = "surface leases are only created with graphics")
+    )]
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             valid: RwLock::new(true),
         })
     }
 
+    #[cfg_attr(
+        not(feature = "graphics"),
+        expect(
+            dead_code,
+            reason = "surface leases are only invalidated with graphics"
+        )
+    )]
     pub(super) fn invalidate(&self) {
         *self.valid.write_unpoisoned() = false;
     }
@@ -177,13 +188,15 @@ impl Buffer {
         }
         tracing::trace!(label = ?desc.label, size = desc.size, "creating buffer");
         let backend = backend_of(runtime);
-        let handle = backend.create_buffer(
-            runtime.inner.handle,
-            desc.size,
-            desc.kind,
-            desc.element_stride,
-            desc.flags,
-        )?;
+        let handle = backend
+            .create_buffer(
+                runtime.inner.handle,
+                desc.size,
+                desc.kind,
+                desc.element_stride,
+                desc.flags,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
         let (uav, srv, cbv) = match desc.kind {
             BufferKind::Broadcast => (None, None, backend.buffer_bindless_index(handle)),
             BufferKind::Scattered => (
@@ -379,17 +392,19 @@ impl Texture {
         }
         tracing::trace!(label = ?desc.label, mip_levels, "creating texture");
         let backend = backend_of(runtime);
-        let handle = backend.create_texture(
-            runtime.inner.handle,
-            TextureExtent {
-                width: desc.width,
-                height: desc.height,
-                mip_levels,
-            },
-            desc.format,
-            desc.kind,
-            desc.flags,
-        )?;
+        let handle = backend
+            .create_texture(
+                runtime.inner.handle,
+                TextureExtent {
+                    width: desc.width,
+                    height: desc.height,
+                    mip_levels,
+                },
+                desc.format,
+                desc.kind,
+                desc.flags,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }
@@ -668,7 +683,9 @@ pub struct Sampler {
 impl Sampler {
     pub(super) fn create(runtime: &Runtime, desc: &crate::types::SamplerDesc) -> Result<Self> {
         let backend = backend_of(runtime);
-        let handle = backend.create_sampler(runtime.inner.handle, desc)?;
+        let handle = backend
+            .create_sampler(runtime.inner.handle, desc)
+            .map_err(crate::error::NgpuError::from_backend)?;
         let id = backend.sampler_bindless_index(handle);
         Ok(Self {
             shared: Arc::new(SamplerShared {
@@ -731,24 +748,20 @@ mod tests {
             flags: TextureFlags::empty(),
             mip_levels: 1,
         })?;
-        runtime
-            .with_mock_backend(|mock| {
-                assert_eq!(mock.buffer_count(), 1);
-                assert_eq!(mock.texture_count(), 1);
-                drop(buffer);
-                drop(texture);
-                // Still alive in the backend: destroy is queued, not lost and
-                // not executed re-entrantly under the lock.
-                assert_eq!(mock.buffer_count(), 1);
-                assert_eq!(mock.texture_count(), 1);
-            })
-            .map_err(NgpuError::Backend)?;
-        runtime
-            .with_mock_backend(|mock| {
-                assert_eq!(mock.buffer_count(), 0);
-                assert_eq!(mock.texture_count(), 0);
-            })
-            .map_err(NgpuError::Backend)?;
+        runtime.with_mock_backend(|mock| {
+            assert_eq!(mock.buffer_count(), 1);
+            assert_eq!(mock.texture_count(), 1);
+            drop(buffer);
+            drop(texture);
+            // Still alive in the backend: destroy is queued, not lost and
+            // not executed re-entrantly under the lock.
+            assert_eq!(mock.buffer_count(), 1);
+            assert_eq!(mock.texture_count(), 1);
+        })?;
+        runtime.with_mock_backend(|mock| {
+            assert_eq!(mock.buffer_count(), 0);
+            assert_eq!(mock.texture_count(), 0);
+        })?;
         Ok(())
     }
 
@@ -774,13 +787,8 @@ mod tests {
         // Would deadlock/block until release if Drop took the backend lock.
         drop(buffer);
         release_tx.send(()).expect("release lock holder");
-        holder
-            .join()
-            .expect("lock holder panicked")
-            .map_err(NgpuError::Backend)?;
-        runtime
-            .with_mock_backend(|mock| assert_eq!(mock.buffer_count(), 0))
-            .map_err(NgpuError::Backend)?;
+        holder.join().expect("lock holder panicked")?;
+        runtime.with_mock_backend(|mock| assert_eq!(mock.buffer_count(), 0))?;
         Ok(())
     }
 

@@ -11,7 +11,8 @@
 use crate::checked::sat_u32;
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Result, bail};
+use crate::error::Result;
+use anyhow::Context;
 
 use super::virtual_main::{
     EntryDef, Param, ParamKind, Stage, find_all_entries, flatten_bindless_params,
@@ -371,7 +372,7 @@ fn merge_named_resources(
                     || !types_compatible(&existing.ty, &res.ty)
                     || existing.access != res.access
                 {
-                    bail!(
+                    return Err(crate::error::NgpuError::Validation(format!(
                         "graphics pipeline resource `{}` is declared incompatibly by {} (`{}` {:?}/{:?}) \
                          and {} (`{}` {:?}/{:?}). Shared names must use the same type, category, and access.",
                         res.name,
@@ -383,7 +384,7 @@ fn merge_named_resources(
                         res.ty,
                         res.category,
                         res.access
-                    );
+                    )));
                 }
                 if !existing.declaring_stages.iter().any(|s| s == label) {
                     existing.declaring_stages.push((*label).to_string());
@@ -411,18 +412,19 @@ fn merge_named_resources(
             .iter()
             .map(|(_, label, res)| format!("{label} ({})", res.len()))
             .collect();
-        bail!(
+        return Err(crate::error::NgpuError::Validation(format!(
             "graphics pipeline bindless contract has {} unique resources (limit is {MAX_DISPATCH_RESOURCES}). \
              Contributing stages: {}. Split unused resources out of virtual-main, or share names across stages.",
             order.len(),
             contributors.join(", ")
-        );
+        )));
     }
 
     let resources: Vec<PipelineResource> = order
         .iter()
         .map(|n| by_name.remove(n).context("resource recorded in order"))
-        .collect::<Result<_>>()?;
+        .collect::<anyhow::Result<_>>()
+        .map_err(crate::error::NgpuError::from_backend)?;
 
     let mut remaps: HashMap<Stage, SlotRemap> = HashMap::new();
     for (stage, _, stage_res) in stages {
@@ -432,7 +434,8 @@ fn merge_named_resources(
                 resources
                     .iter()
                     .position(|r| r.name == res.name)
-                    .context("merged resource present")?,
+                    .context("merged resource present")
+                    .map_err(crate::error::NgpuError::from_backend)?,
             );
             map.insert(res.name.clone(), slot);
         }
@@ -673,10 +676,10 @@ pub fn link_payload_fields(
         }
     }
     if !errors.is_empty() {
-        bail!(
+        return Err(crate::error::NgpuError::Validation(format!(
             "graphics pipeline payload link failed ({producer_stage} → {consumer_stage}):\n  {}",
             errors.join("\n  ")
-        );
+        )));
     }
     Ok(links)
 }
@@ -724,11 +727,11 @@ pub fn validate_vertex_layout(
     }
     if layout.attributes.is_empty() {
         let names: Vec<String> = required.iter().map(|f| f.describe()).collect();
-        bail!(
+        return Err(crate::error::NgpuError::Validation(format!(
             "vertex stage expects input attributes [{}] but RenderPipelineDesc.vertex_layout is empty. \
              Provide a VertexBufferLayout (or GpuType::vertex_buffer_layout) that matches those semantics.",
             names.join(", ")
-        );
+        )));
     }
     let mut attrs: Vec<_> = layout.attributes.iter().collect();
     attrs.sort_by_key(|a| a.location);
@@ -757,10 +760,10 @@ pub fn validate_vertex_layout(
         }
     }
     if !errors.is_empty() {
-        bail!(
+        return Err(crate::error::NgpuError::Validation(format!(
             "vertex input layout does not match the vertex stage:\n  {}",
             errors.join("\n  ")
-        );
+        )));
     }
     Ok(())
 }
@@ -843,18 +846,16 @@ fn link_or_same_type(
     }
     match (producer_ty, consumer_ty) {
         (Some(a), Some(b)) if a == b => Ok(Vec::new()),
-        (Some(a), Some(b)) => {
-            bail!(
-                "graphics pipeline payload link failed ({producer_stage} → {consumer_stage}): \
+        (Some(a), Some(b)) => Err(crate::error::NgpuError::Validation(format!(
+            "graphics pipeline payload link failed ({producer_stage} → {consumer_stage}): \
                  producer writes `{a}` but consumer reads `{b}`, and neither type's fields were \
                  visible in the shader source. Define the payload struct once (for example in a \
                  shared module) or give both structs matching semantics / shapes."
-            )
-        }
-        (None, Some(b)) => bail!(
+        ))),
+        (None, Some(b)) => Err(crate::error::NgpuError::Validation(format!(
             "graphics pipeline payload link failed ({producer_stage} → {consumer_stage}): \
              {consumer_stage} expects `{b}` but {producer_stage} has no payload output"
-        ),
+        ))),
         (Some(_) | None, None) => Ok(Vec::new()),
     }
 }
@@ -873,8 +874,12 @@ pub fn link_raster_pipeline(
     if vs.is_none() && fs.is_none() {
         return Ok(None);
     }
-    let vs = vs.context("raster pipeline is missing a [ngpu_vertex] entry point")?;
-    let fs = fs.context("raster pipeline is missing a [ngpu_fragment] entry point")?;
+    let vs = vs
+        .context("raster pipeline is missing a [ngpu_vertex] entry point")
+        .map_err(crate::error::NgpuError::from_backend)?;
+    let fs = fs
+        .context("raster pipeline is missing a [ngpu_fragment] entry point")
+        .map_err(crate::error::NgpuError::from_backend)?;
 
     let sources = [vs_source, fs_source];
     let vs_out = payload_outputs_for(&vs, &sources);
@@ -929,8 +934,12 @@ pub fn link_mesh_pipeline(
     if mesh.is_none() && fs.is_none() {
         return Ok(None);
     }
-    let mesh = mesh.context("mesh pipeline is missing a [ngpu_mesh] entry point")?;
-    let fs = fs.context("mesh pipeline is missing a [ngpu_fragment] entry point")?;
+    let mesh = mesh
+        .context("mesh pipeline is missing a [ngpu_mesh] entry point")
+        .map_err(crate::error::NgpuError::from_backend)?;
+    let fs = fs
+        .context("mesh pipeline is missing a [ngpu_fragment] entry point")
+        .map_err(crate::error::NgpuError::from_backend)?;
     let amp = amp_source.and_then(|src| entry_for_stage(src, Stage::Amplification));
 
     let mut sources = vec![mesh_source, fs_source];

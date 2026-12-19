@@ -89,7 +89,8 @@ impl ReadbackRing {
         .map(|footprint| TextureCopyFootprint {
             mip_level,
             ..footprint
-        })?;
+        })
+        .map_err(crate::error::NgpuError::from_backend)?;
         let mut ring = Self {
             queue: queue.clone(),
             layout,
@@ -102,7 +103,7 @@ impl ReadbackRing {
                 backend.alloc_texture_readback_staging(runtime.inner.handle, layout)
             };
             ring.slots.push(Slot {
-                staging: allocated?,
+                staging: allocated.map_err(crate::error::NgpuError::from_backend)?,
                 state: SlotState::Free,
             });
         }
@@ -114,7 +115,8 @@ impl ReadbackRing {
     /// # Errors
     /// サイズが `usize` に収まらない場合。
     pub fn byte_len(&self) -> Result<usize> {
-        usize::try_from(self.layout.logical_bytes).map_err(|error| NgpuError::Backend(error.into()))
+        usize::try_from(self.layout.logical_bytes)
+            .map_err(|error| NgpuError::Validation(error.to_string()))
     }
 
     /// 次の空きスロットへ `texture` のコピーを記録する。`texture` は `COPY_SRC` 可能な状態であること。
@@ -197,7 +199,7 @@ impl ReadbackRing {
             let backend = backend_of(queue.context().runtime());
             backend.read_texture_readback_staging(slot.staging, layout, out)
         };
-        read?;
+        read.map_err(crate::error::NgpuError::from_backend)?;
         slot.state = SlotState::Free;
         Ok(true)
     }

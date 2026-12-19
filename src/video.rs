@@ -261,7 +261,7 @@ mod tests {
     fn nv12_import_yields_two_bindless_planes() -> Result<()> {
         use crate::types::{DmaBufPlane, ExternalHandle};
         let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-        let file = std::fs::File::open("/dev/null").map_err(|e| NgpuError::Backend(e.into()))?;
+        let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
         let plane = DmaBufPlane {
             fd_index: 0,
             offset: 0,

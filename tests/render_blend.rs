@@ -2,9 +2,9 @@
 
 mod common;
 
-use anyhow::{Result, ensure};
 use bytemuck::cast_slice;
 use common::Gpu;
+use ngpu::api::Result;
 use ngpu::api::builtins;
 use ngpu::api::readback::ReadbackRing;
 use ngpu::api::{
@@ -170,7 +170,11 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
     queue.poll(Maintain::WaitForSubmission(index))?;
 
     let mut pixels = vec![0; ring.byte_len()?];
-    ensure!(ring.try_read(ticket, &mut pixels)?, "readback not ready");
+    if !(ring.try_read(ticket, &mut pixels)?) {
+        return Err(ngpu::api::NgpuError::Validation(
+            "readback not ready".to_string(),
+        ));
+    };
     Ok(pixels)
 }
 
@@ -181,21 +185,26 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
     let pixels = render_and_read(&gpu, blend, SampleCount::X1)?;
     let columns = expected_columns(reference);
     let row_bytes = SIZE as usize * CHANNELS;
-    ensure!(
-        pixels.len() == row_bytes * SIZE as usize,
-        "unexpected readback size {}",
-        pixels.len()
-    );
+    if !(pixels.len() == row_bytes * SIZE as usize) {
+        return Err(ngpu::api::NgpuError::Validation(format!(
+            "unexpected readback size {}",
+            pixels.len()
+        )));
+    };
 
     for (y, row) in pixels.chunks_exact(row_bytes).enumerate() {
         let (texels, _) = row.as_chunks::<CHANNELS>();
         for (x, actual) in texels.iter().enumerate() {
             for (channel, (&got, &want)) in actual.iter().zip(&columns[x]).enumerate() {
                 let want = want.clamp(0.0, 1.0) * UNORM8_MAX;
-                ensure!(
-                    (f32::from(got) - want).abs() <= TOLERANCE,
-                    "pixel ({x}, {y}) channel {channel}: got {got}, expected {want:.1}"
-                );
+                if !matches!(
+                    (f32::from(got) - want).abs().partial_cmp(&TOLERANCE),
+                    Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                ) {
+                    return Err(ngpu::api::NgpuError::Validation(format!(
+                        "pixel ({x}, {y}) channel {channel}: got {got}, expected {want:.1}"
+                    )));
+                };
             }
         }
     }
@@ -220,6 +229,10 @@ fn msaa_resolve_matches_single_sample() -> Result<()> {
     };
     let single = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X1)?;
     let resolved = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X4)?;
-    ensure!(single == resolved, "4x resolve differs from single sample");
+    if !(single == resolved) {
+        return Err(ngpu::api::NgpuError::Validation(
+            "4x resolve differs from single sample".to_string(),
+        ));
+    };
     Ok(())
 }
