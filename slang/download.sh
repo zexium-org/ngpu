@@ -1,94 +1,138 @@
 #!/bin/bash
-# Downloads Slang binaries for all supported platforms
+# Downloads and verifies the pinned Slang binaries for every supported platform.
 # Usage: ./download.sh [version]
 #
-# This script downloads pre-built Slang binaries from GitHub releases
-# and extracts them to the appropriate bin/ subdirectories.
+# The version and SHA-256 hashes come from manifest.json. An explicit version
+# is accepted only when it matches the manifest; bump the manifest hashes in
+# the same change as a version bump.
 
-set -e
-
-VERSION="${1:-2026.13}"
-BASE_URL="https://github.com/shader-slang/slang/releases/download/v${VERSION}"
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "Downloading Slang v${VERSION} binaries..."
-
-# Platform configurations: "github-name local-dir"
-PLATFORMS=(
-    "windows-x86_64 windows-x86_64"
-    "linux-x86_64 linux-x86_64"
-    "linux-aarch64 linux-aarch64"
-    "macos-x86_64 macos-x86_64"
-    "macos-aarch64 macos-aarch64"
-)
-
-# Android aarch64 is a community zip (not shader-slang/slang).
-# ngpu/build.rs downloads it for Android aarch64.
-
-for platform_pair in "${PLATFORMS[@]}"; do
-    read -r github_name local_dir <<< "$platform_pair"
-    
-    echo "  Downloading ${github_name}..."
-    
-    mkdir -p "bin/${local_dir}"
-    
-    ZIP_URL="${BASE_URL}/slang-${VERSION}-${github_name}.zip"
-    TMP_ZIP="/tmp/slang-${github_name}.zip"
-    TMP_DIR="/tmp/slang-extract-${github_name}"
-    
-    if curl -fsSL "$ZIP_URL" -o "$TMP_ZIP" 2>/dev/null; then
-        # Extract to temp directory first
-        rm -rf "$TMP_DIR"
-        mkdir -p "$TMP_DIR"
-        unzip -q -o "$TMP_ZIP" -d "$TMP_DIR"
-        
-        # Copy libraries - handle different archive structures
-        # Archives may have files in: lib/, bin/, or nested in a subdirectory
-        # Use -L to dereference symlinks (Linux uses symlinks for .so files)
-        
-        # Try direct lib/ and bin/ directories first (newer archive format)
-        for dir in "$TMP_DIR/lib" "$TMP_DIR/bin"; do
-            if [ -d "$dir" ]; then
-                # Windows: slang.dll, slang-glslang.dll
-                cp -L "$dir"/slang*.dll "bin/${local_dir}/" 2>/dev/null || true
-                # Linux: libslang*.so* (including versioned like libslang-glslang-2026.13.so)
-                cp -L "$dir"/libslang*.so* "bin/${local_dir}/" 2>/dev/null || true
-                # macOS: libslang*.dylib
-                cp -L "$dir"/libslang*.dylib "bin/${local_dir}/" 2>/dev/null || true
-            fi
-        done
-        
-        # Try nested subdirectory (older archive format: slang-VERSION-PLATFORM/lib/)
-        for dir in "$TMP_DIR"/*/lib "$TMP_DIR"/*/bin; do
-            if [ -d "$dir" ]; then
-                cp -L "$dir"/slang*.dll "bin/${local_dir}/" 2>/dev/null || true
-                cp -L "$dir"/libslang*.so* "bin/${local_dir}/" 2>/dev/null || true
-                cp -L "$dir"/libslang*.dylib "bin/${local_dir}/" 2>/dev/null || true
-            fi
-        done
-        
-        # Cleanup
-        rm -rf "$TMP_DIR" "$TMP_ZIP"
-        
-        # Verify what we got
-        count=$(ls -1 "bin/${local_dir}/"*slang* 2>/dev/null | wc -l || echo 0)
-        if [ "$count" -gt 0 ]; then
-            echo "    ✓ ${github_name} (${count} files)"
-        else
-            echo "    ✗ ${github_name} (no libraries found in archive)"
-        fi
-    else
-        echo "    ✗ ${github_name} (not available or download failed)"
+for command in python3 curl unzip find; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "error: ${command} is required" >&2
+        exit 1
     fi
 done
 
-echo ""
-echo "Done! Libraries downloaded to bin/"
-ls -la bin/*/
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        echo "error: sha256sum or shasum is required" >&2
+        return 1
+    fi
+}
+
+verify_sha256() {
+    local path="$1"
+    local expected="$2"
+    local description="$3"
+    local actual
+    actual="$(sha256_file "$path")"
+    if [ "$actual" != "$expected" ]; then
+        echo "error: SHA-256 mismatch for ${description} ${path}" >&2
+        echo "  expected: ${expected}" >&2
+        echo "  actual:   ${actual}" >&2
+        return 1
+    fi
+}
+
+MANIFEST_VERSION="$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')"
+VERSION="${1:-$MANIFEST_VERSION}"
+if [ "$VERSION" != "$MANIFEST_VERSION" ]; then
+    echo "error: requested Slang ${VERSION}, but manifest.json pins ${MANIFEST_VERSION}" >&2
+    echo "Update manifest.json version and every archive/file SHA-256 together." >&2
+    exit 1
+fi
+
+# Emit: platform<TAB>archive-url<TAB>archive-sha256<TAB>file<TAB>file-sha256
+# one row per required file. The manifest is the single source of truth.
+MANIFEST_ROWS="$(python3 - <<'PY'
+import json
+
+manifest = json.load(open("manifest.json"))
+version = manifest["version"]
+for platform, info in manifest["platforms"].items():
+    if platform == "android-aarch64":
+        url = info["download_url"].format(version=version)
+    else:
+        url = manifest["download_url_template"].format(version=version, platform=platform)
+    for filename in info["files"]:
+        print("\t".join([
+            platform,
+            url,
+            info["archive_sha256"],
+            filename,
+            info["file_sha256"][filename],
+        ]))
+PY
+)"
+
+WORK_DIR="$(mktemp -d "$SCRIPT_DIR/.ngpu-slang-download.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+echo "Downloading and verifying Slang v${VERSION} binaries..."
+
+current_platform=""
+archive_path=""
+extract_dir=""
+stage_dir=""
+destination_dir=""
+
+install_staged_platform() {
+    if [ -z "$current_platform" ]; then
+        return
+    fi
+    mkdir -p "$destination_dir"
+    for staged in "$stage_dir"/*; do
+        mv -f "$staged" "$destination_dir/$(basename "$staged")"
+    done
+    echo "  ✓ ${current_platform}"
+}
+
+while IFS=$'\t' read -r platform url archive_sha256 filename file_sha256; do
+    if [ "$platform" != "$current_platform" ]; then
+        install_staged_platform
+        current_platform="$platform"
+        destination_dir="bin/${platform}"
+        archive_path="${WORK_DIR}/${platform}.zip"
+        extract_dir="${WORK_DIR}/${platform}-extract"
+        stage_dir="${WORK_DIR}/${platform}-stage"
+        mkdir -p "$extract_dir" "$stage_dir"
+
+        echo "  Downloading ${platform}..."
+        curl -fsSL --retry 3 -o "${archive_path}.part" "$url"
+        verify_sha256 "${archive_path}.part" "$archive_sha256" "Slang archive"
+        mv -f "${archive_path}.part" "$archive_path"
+        unzip -q -o "$archive_path" -d "$extract_dir"
+    fi
+
+    source_path="$(find "$extract_dir" -type f -name "$filename" -print -quit)"
+    if [ -z "$source_path" ]; then
+        # Required libraries may be symlinks to versioned files in the archive.
+        source_path="$(find "$extract_dir" -type l -name "$filename" -print -quit)"
+    fi
+    if [ -z "$source_path" ]; then
+        echo "error: required Slang library ${filename} not found in ${platform} archive" >&2
+        exit 1
+    fi
+
+    # Dereference symlinks so bin/ contains the exact verified bytes that
+    # build.rs embeds.
+    cp -L "$source_path" "${stage_dir}/${filename}"
+    verify_sha256 "${stage_dir}/${filename}" "$file_sha256" "Slang library"
+done <<EOF
+$MANIFEST_ROWS
+EOF
+
+install_staged_platform
 
 echo ""
-echo "Note: For development, you can also use slang from your Vulkan SDK:"
-echo "  - Windows: C:/VulkanSDK/*/Bin/slang.dll"
-echo "  - Linux: /usr/share/vulkan/..."
+echo "Done! Verified libraries downloaded to bin/"
+ls -la bin/*/

@@ -24,16 +24,29 @@ slang/
 ## Who runs `download.sh`?
 
 **Application developers do not.** `cargo build` runs ngpu's `build.rs`, which
-downloads the pinned Slang version into `bin/{platform}/` when missing, then
-embeds those bytes into the ngpu library.
+downloads the pinned Slang version into `bin/{platform}/` when missing (or into
+`OUT_DIR` for a read-only checkout), verifies the archive and every required
+library against the SHA-256 hashes in `manifest.json`, then embeds those bytes
+into the ngpu library. Missing, incomplete, unsupported, or mismatched
+binaries fail the build instead of silently embedding an empty module.
+
+For a build that intentionally embeds no Slang compiler, opt out explicitly:
+
+```bash
+NGPU_ALLOW_MISSING_SLANG=1 cargo build
+```
 
 Run `download.sh` when **bumping the pinned Slang version** or preparing **release
 artifacts** that copy DLLs next to shipped binaries:
 
 ```bash
-./download.sh              # version from manifest.json
-./download.sh 2026.13      # explicit version
+./download.sh              # version and hashes from manifest.json
+./download.sh 2026.13      # explicit version; must match manifest.json
 ```
+
+When bumping Slang, update `version`, every `archive_sha256`, and every
+`file_sha256` in `manifest.json` together. File hashes are for the
+dereferenced library bytes embedded by `build.rs`.
 
 ## How is slang.h used
 
