@@ -5,15 +5,17 @@ use super::{
     AccelerationStructureHandle, AdapterInfo, Arc, BackendType, BufferFlags, BufferHandle,
     BufferHeapStats, BufferKind, ComputePipelineHandle, ContextDeferredDeletionFlush,
     ContextDestroyHandle, ContextGpuProgress, ContextHandle, ContextReclamationScope,
-    ContextSubmitSession, DeviceHandle, GpuAccelCreate, GpuBackendMut, GpuMeshPipelineDesc,
-    GpuRayTracingPipelineDesc, MutexExt, PipelineHandle, RayTracingPipelineHandle,
-    RenderTargetHandle, Result, SamplerDesc, SamplerHandle, ShaderHandle, TextureCopyFootprint,
-    TextureExtent, TextureFlags, TextureFormat, TextureHandle, TextureHeapStats, TextureKind,
-    TextureRegion, TimelineBlockingWait, UnlockedComputePrepare, VideoMemoryInfo,
-    submission_worker,
+    ContextSubmitSession, DeviceHandle, GpuAccelCreate, GpuBackendMut, GpuRayTracingPipelineDesc,
+    MutexExt, RayTracingPipelineHandle, Result, SamplerDesc, SamplerHandle, ShaderHandle,
+    TextureCopyFootprint, TextureExtent, TextureFlags, TextureFormat, TextureHandle,
+    TextureHeapStats, TextureKind, TextureRegion, TimelineBlockingWait, UnlockedComputePrepare,
+    VideoMemoryInfo, submission_worker,
 };
 #[cfg(feature = "graphics")]
-use super::{FrameToken, PresentFinishState, PresentGpuWork, PresentMode, SurfaceHandle};
+use super::{
+    FrameToken, GpuMeshPipelineDesc, PipelineHandle, PresentFinishState, PresentGpuWork,
+    PresentMode, RenderTargetHandle, SurfaceHandle,
+};
 use std::sync::{Mutex, MutexGuard};
 
 /// Shared, lock-free-to-callers backend handle.

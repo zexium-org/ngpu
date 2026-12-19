@@ -7,6 +7,10 @@ use std::hash::{BuildHasher, Hash};
 use anyhow::{Result, anyhow};
 
 /// Lookup that reports an unregistered handle as an error.
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 pub trait HandleMapExt<K, V> {
     /// Returns the value registered under `key`.
     ///

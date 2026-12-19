@@ -161,7 +161,6 @@ use crate::types::BindlessSlotKind;
 /// Unit tests call those directly; backends call them through this wrapper with the
 /// [`crate::Validation`] they were created with.
 #[cfg(any(
-    test,
     feature = "vulkan",
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
@@ -746,6 +745,10 @@ pub enum GpuCommand {
 
 /// Create-time sizing for [`GpuBackendMut::create_acceleration_structure`].
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "fields are read by GPU backends")
+)]
 pub enum GpuAccelCreate {
     BlasTriangles {
         max_triangles: u32,
@@ -787,6 +790,10 @@ pub enum AccelBuildCommand {
 
 /// Shader modules for a triangle-hit RT pipeline (one raygen, one miss, one closest-hit).
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "fields are read by GPU backends")
+)]
 pub struct GpuRayTracingPipelineDesc {
     pub raygen: ShaderHandle,
     pub miss: ShaderHandle,
@@ -795,6 +802,10 @@ pub struct GpuRayTracingPipelineDesc {
 
 /// Mesh (+ optional amplification) graphics pipeline.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "fields are read by GPU backends")
+)]
 pub struct GpuMeshPipelineDesc {
     pub mesh: ShaderHandle,
     pub fragment: ShaderHandle,
@@ -803,6 +814,10 @@ pub struct GpuMeshPipelineDesc {
 
 /// Mixed compute + offscreen render commands from [`crate::api::CommandEncoder`].
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    not(feature = "graphics"),
+    expect(dead_code, reason = "render variant is constructed by graphics code")
+)]
 pub enum GraphCommand {
     /// Compute / upload / barrier from [`GpuCommand`].
     Compute(GpuCommand),
@@ -1821,6 +1836,17 @@ pub fn create_shared_backend(validation: crate::Validation) -> Result<SharedBack
 /// Create a specific backend by type.
 pub fn create_backend(
     backend_type: BackendType,
+    #[cfg_attr(
+        not(any(
+            feature = "vulkan",
+            all(feature = "dx12", target_os = "windows"),
+            all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+        )),
+        expect(
+            unused_variables,
+            reason = "no backend is compiled in this configuration"
+        )
+    )]
     validation: crate::Validation,
 ) -> Result<Box<dyn GpuBackendMut>> {
     match backend_type {

@@ -61,6 +61,10 @@ fn lower_compute_bindings(commands: &mut Vec<GraphCommand>) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(
+    not(feature = "graphics"),
+    expect(dead_code, reason = "used by surface presentation")
+)]
 impl SubmissionIndex {
     pub(crate) const fn from_value(value: TimelineValue) -> Self {
         Self(value)

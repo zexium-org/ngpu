@@ -15,6 +15,10 @@ pub struct Epoch {
 }
 
 /// Inline capacity before spilling to heap for [`SmallContextMap`].
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 const SMALL_CONTEXT_INLINE_CAP: usize = 4;
 
 /// Inline storage for per-context maps keyed by opaque context handle.
@@ -23,12 +27,20 @@ const SMALL_CONTEXT_INLINE_CAP: usize = 4;
 /// heap allocation and `SipHash` overhead of `HashMap` at that scale. Spills to a `Vec`
 /// when more than `SMALL_CONTEXT_INLINE_CAP` distinct contexts are recorded.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 pub struct SmallContextMap<T: Copy + Default> {
     inline: [(ContextHandle, T); SMALL_CONTEXT_INLINE_CAP],
     inline_len: u8,
     spill: Vec<(ContextHandle, T)>,
 }
 
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 impl<T: Copy + Default> SmallContextMap<T> {
     pub fn new() -> Self {
         Self {
@@ -65,6 +77,10 @@ impl<T: Copy + Default> SmallContextMap<T> {
     }
 }
 
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 impl SmallContextMap<TimelineValue> {
     pub fn mark_max(&mut self, key: ContextHandle, tv: TimelineValue) {
         match self.get_mut(key) {
