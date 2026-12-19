@@ -7,7 +7,7 @@ use super::utils::{address_mode_to_mtl, compare_to_mtl, filter_to_mtl, mipmap_mo
 use crate::checked::sat_u64_from_f64;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
-use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
+use mtl::MTLDevice as _;
 
 /// Create a sampler.
 pub(super) fn create(
@@ -56,29 +56,14 @@ pub(super) fn create(
         encoding_index
     );
 
-    let encoded_length = mtl::u64_from_ns(
-        logical_device
-            .sampler_encoder
-            .lock_unpoisoned()
-            .encodedLength(),
-    );
+    let encoded_length = mtl::u64_from_ns(logical_device.sampler_encoder.encoded_length());
     let offset = u64::from(encoding_index) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        unsafe {
-            logical_device
-                .sampler_encoder
-                .lock_unpoisoned()
-                .setArgumentBuffer_offset(
-                    Some(logical_device.argument_buffer.as_ref()),
-                    mtl::ns_uint(offset),
-                );
-        };
-        unsafe {
-            logical_device
-                .sampler_encoder
-                .lock_unpoisoned()
-                .setSamplerState_atIndex(Some(sampler.as_ref()), 0);
-        };
+        logical_device.sampler_encoder.encode_sampler(
+            logical_device.argument_buffer.as_ref(),
+            offset,
+            sampler.as_ref(),
+        );
         tracing::trace!(
             "Encoded sampler {} at arg buffer offset {} (stride={})",
             handle,

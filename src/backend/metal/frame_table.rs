@@ -135,7 +135,7 @@ impl MetalFrameTable {
                 unsafe {
                     argument_encoder
                         .setArgumentBuffer_offset(Some(argument_buffer), mtl::ns_uint(offset));
-                    argument_encoder.setBuffer_offset_atIndex(Some(&***buf), 0, 0);
+                    argument_encoder.setBuffer_offset_atIndex(Some(&**buf), 0, 0);
                 }
             }
         }
@@ -150,7 +150,7 @@ impl MetalFrameTable {
 
     #[expect(dead_code)]
     pub(super) fn staging_buffer(&self) -> Option<&mtl::BufferRef> {
-        self.staging.as_ref().map(|buffer| &***buffer)
+        self.staging.as_deref()
     }
 
     pub(super) fn table_buffer(&self) -> &mtl::BufferRef {

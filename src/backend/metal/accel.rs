@@ -8,8 +8,8 @@ use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use mtl::{DeviceRef, MTLResourceOptions};
 use mtl::{
-    MTLAccelerationStructureCommandEncoder as _, MTLArgumentEncoder as _, MTLCommandBuffer as _,
-    MTLCommandEncoder as _, MTLDevice as _,
+    MTLAccelerationStructureCommandEncoder as _, MTLCommandBuffer as _, MTLCommandEncoder as _,
+    MTLDevice as _,
 };
 use objc2::rc::Retained;
 
@@ -19,20 +19,12 @@ fn write_bindless(
     accel: &mtl::AccelerationStructure,
     local: u32,
 ) {
-    let accel_encoder = accel_encoder.lock_unpoisoned();
-    let offset = u64::from(ResourceRegistry::accel_global_index(local))
-        * mtl::u64_from_ns(accel_encoder.encodedLength());
-    if offset + mtl::u64_from_ns(accel_encoder.encodedLength()) > super::types::ARGUMENT_BUFFER_SIZE
-    {
+    let encoded_length = mtl::u64_from_ns(accel_encoder.encoded_length());
+    let offset = u64::from(ResourceRegistry::accel_global_index(local)) * encoded_length;
+    if offset + encoded_length > super::types::ARGUMENT_BUFFER_SIZE {
         return;
     }
-    unsafe {
-        accel_encoder
-            .setArgumentBuffer_offset(Some(ld.argument_buffer.as_ref()), mtl::ns_uint(offset));
-    }
-    unsafe {
-        accel_encoder.setAccelerationStructure_atIndex(Some(accel), 0);
-    }
+    accel_encoder.encode_acceleration_structure(ld.argument_buffer.as_ref(), offset, accel);
 }
 
 fn dummy_triangle_descriptor(
@@ -345,7 +337,7 @@ fn encode_tlas(
             .get(&inst.blas)
             .context("invalid instance BLAS")?;
         let blas_index = u32::try_from(as_refs.len())?;
-        as_refs.push(Retained::clone(&blas.accel));
+        as_refs.push(blas.accel.retained());
         packed.push(instance_descriptor(inst, blas_index));
     }
     let descriptor_size = u64::try_from(std::mem::size_of::<

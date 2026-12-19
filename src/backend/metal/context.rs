@@ -8,9 +8,7 @@ use crate::backend::ContextDestroyHandle;
 use crate::sync::MutexExt;
 use anyhow::{Context as _, Result};
 use mtl::MTLCommandBufferStatus;
-use mtl::{MTLCommandBuffer as _, MTLDevice as _, MTLSharedEvent as _};
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use mtl::{MTLDevice as _, MTLSharedEvent as _};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -136,7 +134,7 @@ pub(super) struct MetalContextDestroyWork {
 impl ContextDestroyHandle for MetalContextDestroyWork {
     fn wait(&self) -> Result<()> {
         for (_, cb) in &self.sc.in_flight_command_buffers {
-            cb.waitUntilCompleted();
+            cb.wait_until_completed();
         }
         Ok(())
     }
@@ -209,7 +207,7 @@ pub(super) fn wait_until_device_seq_at_least(
         }
         let remaining = timeout.saturating_sub(start.elapsed());
         if let Some(cb) = oldest_in_flight_cb(state, device) {
-            cb.waitUntilCompleted();
+            cb.wait_until_completed();
             for sc_arc in state.contexts.map.values() {
                 let mut sc = sc_arc.lock_unpoisoned();
                 if sc.device == device {
@@ -245,7 +243,7 @@ pub(super) fn wait_until_device_seq_at_least(
 pub(super) fn oldest_in_flight_cb(
     state: &MetalState,
     device: DeviceHandle,
-) -> Option<Retained<ProtocolObject<dyn mtl::MTLCommandBuffer>>> {
+) -> Option<mtl::CommandBufferWait> {
     state
         .contexts
         .map
@@ -257,7 +255,7 @@ pub(super) fn oldest_in_flight_cb(
             }
             sc.in_flight_command_buffers
                 .front()
-                .map(|(tv, cb)| (*tv, Retained::clone(cb)))
+                .map(|(tv, cb)| (*tv, cb.clone()))
         })
         .min_by_key(|(tv, _)| *tv)
         .map(|(_, cb)| cb)
