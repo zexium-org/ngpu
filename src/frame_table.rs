@@ -187,6 +187,10 @@ impl FrameTableStaging {
 }
 
 /// Lower render bind commands into frame-table routing (`BindResourcesRaw` + base).
+#[cfg_attr(
+    all(not(feature = "gpu"), not(test)),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 pub fn lower_render_pass_commands(
     staging: &mut FrameTableStaging,
     commands: &[crate::backend::RenderCommand],

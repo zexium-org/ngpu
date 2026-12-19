@@ -6,6 +6,10 @@ use std::slice::SliceIndex;
 use anyhow::{Result, anyhow};
 
 /// Element access by position.
+#[cfg_attr(
+    all(not(feature = "gpu"), not(test)),
+    expect(dead_code, reason = "mutable access is used by GPU backends")
+)]
 pub trait CheckedAt<T> {
     /// Returns the element at `index`.
     ///
@@ -87,6 +91,10 @@ pub fn f64_from_u64(value: u64) -> f64 {
 }
 
 /// Nearest `u32 → f32` without `as` casts.
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 pub fn f32_from_u32(value: u32) -> f32 {
     let [b0, b1, b2, b3] = value.to_le_bytes();
     let low = u16::from_le_bytes([b0, b1]);
@@ -98,6 +106,10 @@ pub fn f32_from_u32(value: u32) -> f32 {
 ///
 /// # Errors
 /// Fails when fewer than 4 bytes remain at `offset`.
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 pub fn read_u32_ne(bytes: &[u8], offset: usize) -> Result<u32> {
     let end = offset
         .checked_add(4)
@@ -124,6 +136,10 @@ pub fn sat_u32_from_f64(value: f64) -> u32 {
 }
 
 /// `f64 → u64`, truncating toward zero; NaN and values `<= 0` map to 0, values `>= 2^64` to `u64::MAX`.
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 pub fn sat_u64_from_f64(value: f64) -> u64 {
     const LIMIT: f64 = 18_446_744_073_709_551_616.0;
     if value.is_nan() || value <= 0.0 {

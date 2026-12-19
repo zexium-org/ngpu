@@ -5,15 +5,20 @@
 
 use super::{
     AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle,
-    ContextDestroyHandle, ContextHandle, DeviceHandle, FrameToken, GpuAccelCreate, GpuBackendMut,
-    GpuCommand, GraphCommand, PipelineHandle, RenderCommand, RenderTargetHandle, SamplerHandle,
-    ShaderHandle, SubmitSync, SurfaceHandle, SwapchainImageHandle, TextureHandle,
+    ContextDestroyHandle, ContextHandle, DeviceHandle, GpuAccelCreate, GpuBackendMut, GpuCommand,
+    GraphCommand, RenderCommand, SamplerHandle, ShaderHandle, SubmitSync, TextureHandle,
 };
-use crate::checked::{CheckedSpan, unorm8};
+#[cfg(feature = "graphics")]
+use super::{FrameToken, PipelineHandle, RenderTargetHandle, SurfaceHandle, SwapchainImageHandle};
+use crate::checked::CheckedSpan;
+#[cfg(feature = "graphics")]
+use crate::checked::unorm8;
 use crate::sync::MutexExt;
+#[cfg(feature = "graphics")]
+use crate::types::DepthStencilState;
 use crate::types::{
-    BackendType, BufferFlags, BufferKind, DepthFormat, DepthStencilState, DeviceType, SamplerDesc,
-    TextureFlags, TextureFormat, TextureKind,
+    BackendType, BufferFlags, BufferKind, DepthFormat, DeviceType, SamplerDesc, TextureFlags,
+    TextureFormat, TextureKind,
 };
 use anyhow::{Context as _, Result};
 use std::collections::HashMap;

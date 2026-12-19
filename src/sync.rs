@@ -15,6 +15,10 @@ impl<T: ?Sized> MutexExt<T> for Mutex<T> {
 }
 
 /// [`RwLock`] locking that discards the poison flag.
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "used by GPU backends")
+)]
 pub trait RwLockExt<T: ?Sized> {
     /// Acquires shared access; a poisoned lock yields its guard unchanged.
     fn read_unpoisoned(&self) -> RwLockReadGuard<'_, T>;

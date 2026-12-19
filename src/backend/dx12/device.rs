@@ -56,7 +56,7 @@ fn device_with_enhanced_barriers(device: &ID3D12Device) -> Result<ID3D12Device10
     }
     if !options12.EnhancedBarriersSupported.as_bool() {
         anyhow::bail!(
-            "Ngpu DX12 requires D3D12 enhanced barriers (Windows 11 + WDDM 3.0+ driver, or WARP with NGPU_DX12_ALLOW_WARP=1 on Win11)"
+            "Ngpu DX12 requires D3D12 enhanced barriers (Windows 11 + WDDM 3.0+ driver, or WARP with NGPU_DX12_FORCE_WARP=1 on Win11)"
         );
     }
     device
