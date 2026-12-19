@@ -1187,6 +1187,10 @@ impl Runtime {
         })
     }
 
+    /// The closure runs under the backend lock. Dropping the last reference to a
+    /// resource inside it does not deadlock: the destroy is deferred and runs
+    /// after the closure returns, before this call returns.
+    ///
     /// # Errors
     /// Fails when the backend is not `MockBackend`.
     #[doc(hidden)]

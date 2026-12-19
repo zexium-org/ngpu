@@ -354,6 +354,18 @@ impl MockBackend {
         }
     }
 
+    /// Live buffer count (destroy/deferral tests).
+    #[cfg(test)]
+    pub(crate) fn buffer_count(&self) -> usize {
+        self.buffers.len()
+    }
+
+    /// Live texture count (destroy/deferral tests).
+    #[cfg(test)]
+    pub(crate) fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
+
     fn context_state(
         &self,
         ctx: ContextHandle,

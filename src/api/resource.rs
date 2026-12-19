@@ -90,8 +90,12 @@ impl TextureLease {
 
 /// Drop 時に `destroy` を呼ぶバックエンド資源。
 ///
-/// `destroy` は `&self` で呼ばれ、ロックを保持せずに戻る。バックエンドは破棄を
-/// 自身の遅延キューへ積むため、任意のスレッド・任意の Drop 順で呼べる。
+/// `destroy` は `&self` で呼ばれる。バックエンドのロックが保持されている間
+/// （別スレッドの操作中や `with_mock_backend` のクロージャ内など）は、破棄は
+/// ロック外の遅延キューへ積まれ、ロック解放後の次のバックエンド操作・
+/// クロージャ終了時・バックエンド終了時のいずれか早い時点で実行される。
+/// そのため任意のスレッド・任意の Drop 順で呼んでもデッドロックしない。
+/// GPU 上の退役待ちは各バックエンド自身の遅延破棄が担う。
 struct Owned {
     runtime: Runtime,
     handle: u64,
@@ -708,6 +712,76 @@ mod tests {
             element_stride: Some(4),
             flags: BufferFlags::empty(),
         }
+    }
+
+    /// Dropping the last Buffer/Texture inside `with_mock_backend` (which holds the
+    /// backend lock) must not deadlock: destroys are deferred until the closure
+    /// returns, then run before `with_mock_backend` itself returns.
+    #[test]
+    fn drop_inside_with_mock_backend_defers_destroy_until_closure_returns() -> Result<()> {
+        let runtime = (*crate::test_support::mock_runtime()).clone();
+        let (device, _queue) = Device::new(runtime.clone())?;
+        let buffer = device.create_buffer(&desc())?;
+        let texture = device.create_texture(&TextureDesc {
+            label: None,
+            width: 4,
+            height: 4,
+            format: TextureFormat::Rgba8Unorm,
+            kind: TextureKind::Direct,
+            flags: TextureFlags::empty(),
+            mip_levels: 1,
+        })?;
+        runtime
+            .with_mock_backend(|mock| {
+                assert_eq!(mock.buffer_count(), 1);
+                assert_eq!(mock.texture_count(), 1);
+                drop(buffer);
+                drop(texture);
+                // Still alive in the backend: destroy is queued, not lost and
+                // not executed re-entrantly under the lock.
+                assert_eq!(mock.buffer_count(), 1);
+                assert_eq!(mock.texture_count(), 1);
+            })
+            .map_err(|error| NgpuError::Backend(error))?;
+        runtime
+            .with_mock_backend(|mock| {
+                assert_eq!(mock.buffer_count(), 0);
+                assert_eq!(mock.texture_count(), 0);
+            })
+            .map_err(|error| NgpuError::Backend(error))?;
+        Ok(())
+    }
+
+    /// A drop on another thread while the backend lock is held must return
+    /// immediately (queued), and the destroy must run once the lock is released.
+    #[test]
+    fn drop_while_backend_lock_held_on_another_thread_does_not_block() -> Result<()> {
+        let runtime = (*crate::test_support::mock_runtime()).clone();
+        let (device, _queue) = Device::new(runtime.clone())?;
+        let buffer = device.create_buffer(&desc())?;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let runtime = runtime.clone();
+            std::thread::spawn(move || {
+                runtime.with_mock_backend(|_mock| {
+                    entered_tx.send(()).expect("entered signal");
+                    release_rx.recv().expect("release signal");
+                })
+            })
+        };
+        entered_rx.recv().expect("lock holder entered");
+        // Would deadlock/block until release if Drop took the backend lock.
+        drop(buffer);
+        release_tx.send(()).expect("release lock holder");
+        holder
+            .join()
+            .expect("lock holder panicked")
+            .map_err(|error| NgpuError::Backend(error))?;
+        runtime
+            .with_mock_backend(|mock| assert_eq!(mock.buffer_count(), 0))
+            .map_err(|error| NgpuError::Backend(error))?;
+        Ok(())
     }
 
     /// Every thread creates buffers on one device, drops half at once and returns the
