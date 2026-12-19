@@ -2,7 +2,6 @@
 
 mod common;
 
-use anyhow::{Result, anyhow};
 use common::Gpu;
 use ngpu::api::BufferKind;
 use ngpu::api::{
@@ -10,6 +9,7 @@ use ngpu::api::{
     Device, Queue, ResourceBarrier, ShaderDesc, Stage, Usage,
 };
 use ngpu::api::{BufferFlags, ResourceAccess};
+use ngpu::api::{NgpuError, Result};
 
 const GROUP_SIZE: u32 = 64;
 const WORD_BYTES: u64 = 4;
@@ -25,13 +25,13 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 ";
 
 fn storage_buffer(device: &Device, values: &[u32]) -> Result<Buffer> {
-    Ok(device.create_buffer_init(&BufferInitDesc {
+    device.create_buffer_init(&BufferInitDesc {
         label: Some("data"),
         contents: bytemuck::cast_slice(values),
         kind: BufferKind::Scattered,
         element_stride: Some(4),
         flags: BufferFlags::COPY_SRC,
-    })?)
+    })
 }
 
 fn read_words(queue: &Queue, buffer: &Buffer, first_word: u64, count: usize) -> Result<Vec<u32>> {
@@ -47,7 +47,7 @@ fn read_words(queue: &Queue, buffer: &Buffer, first_word: u64, count: usize) -> 
 fn read_write_binding(buffer: &Buffer) -> Result<BindlessId> {
     buffer
         .bindless_id(ResourceAccess::ReadWrite)
-        .ok_or_else(|| anyhow!("storage buffer has no UAV binding"))
+        .ok_or_else(|| NgpuError::Validation("storage buffer has no UAV binding".to_string()))
 }
 
 fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
@@ -56,10 +56,10 @@ fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
         source: DOUBLE_SHADER,
         gpu_types: &[],
     })?;
-    Ok(device.create_compute_pipeline(&ComputePipelineDesc {
+    device.create_compute_pipeline(&ComputePipelineDesc {
         label: Some("double"),
         shader: &shader,
-    })?)
+    })
 }
 
 const fn compute_usage(access: Access) -> Usage {

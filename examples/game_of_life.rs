@@ -6,7 +6,6 @@
 //!
 //! Run with: `cargo run --example game_of_life`
 
-use anyhow::{Result, anyhow};
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
     Access, BindlessId, Buffer, BufferInitDesc, ColorAttachment, ComputePipeline,
@@ -17,6 +16,7 @@ use ngpu::api::{
     BufferFlags, BufferKind, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
     RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
+use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
     report_average_fps, reveal_window,
@@ -37,7 +37,7 @@ const CELL_COUNT: u32 = GRID_WIDTH * GRID_HEIGHT;
 fn binding(buffer: &Buffer, access: ResourceAccess) -> Result<BindlessId> {
     buffer
         .bindless_id(access)
-        .ok_or_else(|| anyhow!("cell buffer has no {access:?} binding"))
+        .ok_or_else(|| NgpuError::Validation(format!("cell buffer has no {access:?} binding")))
 }
 
 const fn usage(access: Access, stage: Stage) -> Usage {

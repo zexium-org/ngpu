@@ -76,7 +76,7 @@ struct App {
 }
 
 impl App {
-    fn new() -> anyhow::Result<Self> {
+    fn new() -> ngpu::api::Result<Self> {
         Ok(Self {
             instance: Instance::new()?,
             gpu: None,
@@ -92,7 +92,7 @@ impl App {
         label: &str,
         z: f32,
         color: [f32; 3],
-    ) -> anyhow::Result<Buffer> {
+    ) -> ngpu::api::Result<Buffer> {
         Ok(device.create_buffer_init(&BufferInitDesc {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
@@ -102,7 +102,7 @@ impl App {
         })?)
     }
 
-    fn init_gpu(&mut self, window: Option<&Window>) -> anyhow::Result<()> {
+    fn init_gpu(&mut self, window: Option<&Window>) -> ngpu::api::Result<()> {
         let runtime = self
             .instance
             .request_adapter(&RequestAdapterOptions::default())?
@@ -149,7 +149,7 @@ impl App {
         Ok(())
     }
 
-    fn render_frame(&mut self) -> anyhow::Result<()> {
+    fn render_frame(&mut self) -> ngpu::api::Result<()> {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             if size.width == 0 || size.height == 0 {
@@ -285,7 +285,7 @@ impl ApplicationHandler for App {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ngpu::api::Result<()> {
     init_tracing();
 
     if capture_requested() {

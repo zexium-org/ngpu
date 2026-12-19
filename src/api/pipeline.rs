@@ -257,7 +257,8 @@ impl RenderTarget {
             &desc.color_formats,
             desc.depth,
             desc.sample_count,
-        )?;
+        )
+        .map_err(crate::error::NgpuError::from_backend)?;
         Ok(Self {
             inner: Arc::new(inner),
         })

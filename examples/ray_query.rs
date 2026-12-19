@@ -5,7 +5,6 @@
 //!
 //! Run with: cargo run --example `ray_query` --features examples
 
-use anyhow::{Result, anyhow};
 use ngpu::api::{
     AccelBuild, Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline,
     ComputePipelineDesc, Device, Maintain, Queue, ResourceBarrier, ShaderDesc, Stage,
@@ -16,6 +15,7 @@ use ngpu::api::{
     RuntimeDescriptor,
 };
 use ngpu::api::{BufferFlags, ResourceAccess, TextureFlags, TextureKind};
+use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
     report_average_fps, reveal_window,
@@ -122,7 +122,7 @@ struct RenderState {
 }
 
 fn binding(id: Option<BindlessId>, what: &str) -> Result<BindlessId> {
-    id.ok_or_else(|| anyhow!("{what} has no binding"))
+    id.ok_or_else(|| NgpuError::Validation(format!("{what} has no binding")))
 }
 
 const fn usage(access: Access, stage: Stage) -> Usage {

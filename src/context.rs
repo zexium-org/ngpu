@@ -13,6 +13,7 @@ use std::sync::Arc;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -162,14 +163,14 @@ impl Context {
             let backend = &device.inner.backend;
             backend
                 .create_context(device.inner.handle)
-                .map_err(NgpuError::Backend)?
+                .map_err(NgpuError::from_backend)?
         };
         let (deletion_flush, reclamation_scope) = {
             let backend = &device.inner.backend;
             let deletion_flush = backend
                 .clone_context_deletion_flush(handle)
                 .ok_or_else(|| {
-                    NgpuError::Backend(anyhow::anyhow!("missing context deletion flush"))
+                    NgpuError::from_backend(anyhow::anyhow!("missing context deletion flush"))
                 })?;
             let reclamation_scope = backend.clone_context_reclamation_scope(handle);
             (deletion_flush, reclamation_scope)
@@ -179,7 +180,7 @@ impl Context {
             (
                 backend
                     .clone_context_submit_session(handle)
-                    .map_err(NgpuError::Backend)?,
+                    .map_err(NgpuError::from_backend)?,
                 backend.clone_context_gpu_progress(handle),
                 backend.clone_context_gpu_timing(handle),
             )
@@ -227,15 +228,15 @@ impl Context {
         &self,
     ) -> Result<&dyn crate::backend::ContextSubmitSession, NgpuError> {
         self.inner.submit_session.as_deref().ok_or_else(|| {
-            NgpuError::Backend(anyhow::anyhow!("context submit session already released"))
+            NgpuError::from_backend(anyhow::anyhow!("context submit session already released"))
         })
     }
 
     pub(crate) fn classify(&self, e: anyhow::Error) -> NgpuError {
         if self.runtime().is_device_lost() {
-            return NgpuError::DeviceLost;
+            return NgpuError::DeviceLost(crate::error::BackendErrorSource::from_anyhow(e));
         }
-        NgpuError::Backend(e)
+        NgpuError::from_backend(e)
     }
 
     /// Latest GPU completion counter on this context's timeline.
@@ -255,6 +256,47 @@ impl Context {
     /// Block until the timeline reaches at least `value`.
     pub(crate) fn wait_until(&self, value: TimelineValue) -> Result<(), NgpuError> {
         self.wait_until_context(self.inner.handle, value)
+    }
+
+    pub(crate) fn wait_until_timeout(
+        &self,
+        value: TimelineValue,
+        timeout: Duration,
+    ) -> Result<(), NgpuError> {
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return self.wait_until(value);
+        };
+        // Surface a latched submission failure instead of masking it as a
+        // timeout: wait for the worker epoch (bounded by the same deadline)
+        // before polling GPU progress.
+        if self.gpu_progress() < value {
+            let backend = &self.inner.device.inner.backend;
+            let submission_wait = backend
+                .take_timeline_submission_epoch_wait(self.inner.handle, value)
+                .map_err(|e| self.classify(e))?;
+            if let Some(wait) = submission_wait
+                && !wait.wait_timeout(deadline).map_err(|e| self.classify(e))?
+            {
+                return Err(NgpuError::SubmitTimeout { timeout });
+            }
+        }
+        loop {
+            if self.gpu_progress() >= value {
+                return self.wait_until(value);
+            }
+            if self.runtime().is_device_lost() {
+                return Err(NgpuError::DeviceLost(
+                    crate::error::BackendErrorSource::from_anyhow(anyhow::anyhow!(
+                        "device lost while waiting for timeline value {value}"
+                    )),
+                ));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(NgpuError::SubmitTimeout { timeout });
+            }
+            std::thread::sleep((deadline - now).min(Duration::from_micros(250)));
+        }
     }
 
     fn wait_until_context(
@@ -307,6 +349,20 @@ impl Context {
             return Ok(());
         }
         self.wait_until(hw)
+    }
+
+    /// Block until every submission scheduled on this context has retired,
+    /// or return [`NgpuError::SubmitTimeout`] after `timeout`.
+    ///
+    /// # Errors
+    /// Returns [`NgpuError::SubmitTimeout`] on expiry, or another error if
+    /// waiting fails (for example, device loss).
+    pub fn wait_until_idle_timeout(&self, timeout: Duration) -> Result<(), NgpuError> {
+        let hw = self.high_water_timeline();
+        if hw == 0 {
+            return Ok(());
+        }
+        self.wait_until_timeout(hw, timeout)
     }
 
     /// The largest [`TimelineValue`] ever returned by a submit on this context.

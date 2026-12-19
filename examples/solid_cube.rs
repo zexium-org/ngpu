@@ -143,7 +143,7 @@ fn project_face(face: &Face, time: f32) -> ProjectedFace {
 }
 
 /// Projected vertices and indices with faces ordered far to near.
-fn build_frame(cube: &[Face], time: f32) -> anyhow::Result<(Vec<Vertex2D>, Vec<u16>)> {
+fn build_frame(cube: &[Face], time: f32) -> ngpu::api::Result<(Vec<Vertex2D>, Vec<u16>)> {
     let mut faces: Vec<ProjectedFace> = cube.iter().map(|face| project_face(face, time)).collect();
     faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
 
@@ -176,7 +176,7 @@ struct App {
 }
 
 impl App {
-    fn new() -> anyhow::Result<Self> {
+    fn new() -> ngpu::api::Result<Self> {
         Ok(Self {
             instance: Instance::new()?,
             gpu: None,
@@ -187,7 +187,7 @@ impl App {
         })
     }
 
-    fn init_gpu(&mut self, window: Option<&Window>) -> anyhow::Result<()> {
+    fn init_gpu(&mut self, window: Option<&Window>) -> ngpu::api::Result<()> {
         let runtime = self
             .instance
             .request_adapter(&RequestAdapterOptions::default())?
@@ -242,7 +242,7 @@ impl App {
         Ok(())
     }
 
-    fn render_frame(&mut self) -> anyhow::Result<()> {
+    fn render_frame(&mut self) -> ngpu::api::Result<()> {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             if size.width == 0 || size.height == 0 {
@@ -361,7 +361,7 @@ impl ApplicationHandler for App {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ngpu::api::Result<()> {
     init_tracing();
 
     if capture_requested() {

@@ -9,8 +9,8 @@
 //! in Metal structured buffers, which would desync the packer from reflection.
 
 use crate::checked::{CheckedSpan, sat_u32};
+use crate::error::Result;
 use crate::types::{VertexAttribute, VertexBufferLayout, VertexFormat};
-use anyhow::{Result, bail};
 use std::fmt::Write as _;
 
 /// Portable field types supported by [`GpuType`].
@@ -99,10 +99,12 @@ impl GpuFieldType {
             Self::F32x4 => VertexFormat::Float32x4,
             Self::U32 => VertexFormat::Uint32,
             Self::I32 => VertexFormat::Sint32,
-            _ => bail!(
-                "GpuType field type `{}` cannot be used as a raster vertex attribute",
-                self.slang_name()
-            ),
+            _ => {
+                return Err(crate::error::NgpuError::Validation(format!(
+                    "GpuType field type `{}` cannot be used as a raster vertex attribute",
+                    self.slang_name()
+                )));
+            }
         })
     }
 }
@@ -166,37 +168,36 @@ impl GpuType<'_> {
     /// Returns an error if the operation fails.
     pub fn packed(&self) -> Result<PackedGpuLayout> {
         if self.type_name.is_empty() {
-            bail!("GpuType name cannot be empty");
+            return Err(crate::error::NgpuError::Validation(
+                "GpuType name cannot be empty".to_string(),
+            ));
         }
         let mut fields = Vec::with_capacity(self.fields.len());
         let mut cursor = 0usize;
         let mut struct_align = 4usize;
         for field in self.fields {
             if field.name.starts_with("__ngpu_pad") {
-                bail!(
+                return Err(crate::error::NgpuError::Validation(format!(
                     "GpuType `{}` field `{}` uses reserved prefix `__ngpu_pad`",
-                    self.type_name,
-                    field.name
-                );
+                    self.type_name, field.name
+                )));
             }
             let expected = field.ty.size();
             if field.size != expected {
-                bail!(
+                return Err(crate::error::NgpuError::Validation(format!(
                     "GpuType `{}` field `{}` is {} bytes but `{}` requires {}",
                     self.type_name,
                     field.name,
                     field.size,
                     field.ty.slang_name(),
                     expected
-                );
+                )));
             }
             if field.offset + field.size > self.rust_size {
-                bail!(
+                return Err(crate::error::NgpuError::Validation(format!(
                     "GpuType `{}` field `{}` extends past host size {}",
-                    self.type_name,
-                    field.name,
-                    self.rust_size
-                );
+                    self.type_name, field.name, self.rust_size
+                )));
             }
             let storage_offset = place_storage_field(cursor, field.size, field.ty.align());
             if field.ty.align() >= 16 {
@@ -255,25 +256,31 @@ impl GpuType<'_> {
     /// Returns an error if the operation fails.
     pub fn encode_bytes(&self, host_bytes: &[u8]) -> Result<Vec<u8>> {
         if !host_bytes.len().is_multiple_of(self.rust_size) {
-            bail!(
+            return Err(crate::error::NgpuError::Validation(format!(
                 "GpuType `{}` host blob length {} is not a multiple of {}",
                 self.type_name,
                 host_bytes.len(),
                 self.rust_size
-            );
+            )));
         }
         let packed = self.packed()?;
         let count = host_bytes.len().checked_div(self.rust_size).unwrap_or(0);
         let mut out = vec![0u8; count * packed.stride];
         for i in 0..count {
-            let src = host_bytes.span(i * self.rust_size..)?;
+            let src = host_bytes
+                .span(i * self.rust_size..)
+                .map_err(crate::error::NgpuError::from_backend)?;
             let dst_base = i * packed.stride;
             for field in &packed.fields {
                 let src_range = field.host_offset..field.host_offset + field.size;
                 let dst_range =
                     dst_base + field.storage_offset..dst_base + field.storage_offset + field.size;
-                out.span_mut(dst_range)?
-                    .copy_from_slice(src.span(src_range)?);
+                out.span_mut(dst_range)
+                    .map_err(crate::error::NgpuError::from_backend)?
+                    .copy_from_slice(
+                        src.span(src_range)
+                            .map_err(crate::error::NgpuError::from_backend)?,
+                    );
             }
         }
         Ok(out)
@@ -285,12 +292,12 @@ impl GpuType<'_> {
     /// Returns an error if the operation fails.
     pub fn encode_pod_slice<T: bytemuck::Pod>(&self, items: &[T]) -> Result<Vec<u8>> {
         if std::mem::size_of::<T>() != self.rust_size {
-            bail!(
+            return Err(crate::error::NgpuError::Validation(format!(
                 "GpuType `{}` host size {} does not match `size_of` {}",
                 self.type_name,
                 self.rust_size,
                 std::mem::size_of::<T>()
-            );
+            )));
         }
         if self.storage_matches_host()? {
             return Ok(bytemuck::cast_slice(items).to_vec());
@@ -412,10 +419,10 @@ fn emit_padding(
         return Ok(());
     }
     if !byte_count.is_multiple_of(4) {
-        bail!(
+        return Err(crate::error::NgpuError::Validation(format!(
             "GpuType `{type_name}` has an unrepresentable {byte_count}-byte padding gap at offset {start}; \
              generated Slang padding currently requires 4-byte granularity"
-        );
+        )));
     }
     for word in 0..(byte_count / 4) {
         let name = format!("__ngpu_pad{}", *pad_index);

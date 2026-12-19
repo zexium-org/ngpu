@@ -3,8 +3,9 @@
 //! Provides a safe, ergonomic interface for compiling Slang shaders.
 
 use crate::checked::sat_u32;
+use crate::error::Result;
 use crate::sync::MutexExt;
-use anyhow::{Context, Result};
+use anyhow::Context;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
@@ -218,11 +219,11 @@ impl StructLayout {
         if errors.is_empty() {
             Ok(())
         } else {
-            anyhow::bail!(
+            Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
                 "Struct layout mismatch for `{}`:\n{}",
                 self.name,
                 errors.join("\n")
-            );
+            )))
         }
     }
 }
@@ -376,7 +377,9 @@ fn entry_point_code_blob(
         (library.get_entry_point_code_blob)(request, entry_index, target_index, &raw mut blob)
     };
     if !slang_succeeded(result) || blob.is_null() {
-        anyhow::bail!("Failed to get compiled shader code for entry point {entry_index}");
+        return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+            "Failed to get compiled shader code for entry point {entry_index}"
+        )));
     }
     let (data_ptr, data_size) = unsafe { blob_get_data(blob) };
     let data = unsafe { std::slice::from_raw_parts(data_ptr, data_size) }.to_vec();
@@ -470,9 +473,9 @@ impl SlangCompiler {
         };
 
         if !slang_succeeded(result) || global_session.is_null() {
-            anyhow::bail!(
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
                 "Failed to create Slang global session (result={result}, ptr={global_session:?})"
-            );
+            )));
         }
         tracing::debug!("Global session created: {:?}", global_session);
 
@@ -620,9 +623,9 @@ impl SlangCompiler {
             )
         };
         if !slang_succeeded(result) || session.is_null() {
-            anyhow::bail!(
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
                 "Failed to create Slang session with preprocessor defines (result={result}, ptr={session:?})"
-            );
+            )));
         }
         tracing::debug!("Session with defines created: {:?}", session);
 
@@ -643,9 +646,9 @@ impl SlangCompiler {
         let mut request: *mut SlangCompileRequest = ptr::null_mut();
         let result = unsafe { session_create_compile_request(session, &raw mut request) };
         if !slang_succeeded(result) || request.is_null() {
-            anyhow::bail!(
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
                 "Failed to create Slang compile request (result={result}, ptr={request:?})"
-            );
+            )));
         }
         tracing::debug!("Compile request created: {:?}", request);
 
@@ -664,7 +667,9 @@ impl SlangCompiler {
         let target_index =
             unsafe { (self.library.add_code_gen_target)(request, target.to_slang_target() as i32) };
         if target_index < 0 {
-            anyhow::bail!("Failed to add code generation target");
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+                "Failed to add code generation target"
+            )));
         }
         if target != ShaderTarget::Dxil {
             return Ok(target_index);
@@ -706,11 +711,15 @@ impl SlangCompiler {
             )
         };
         if translation_unit < 0 {
-            anyhow::bail!("Failed to add translation unit");
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+                "Failed to add translation unit"
+            )));
         }
 
         let source_path = CString::new("shader.slang")?;
-        let source_cstr = CString::new(source).context("Source contains null bytes")?;
+        let source_cstr = CString::new(source)
+            .context("Source contains null bytes")
+            .map_err(crate::error::NgpuError::from_backend)?;
         unsafe {
             (self.library.add_translation_unit_source_string)(
                 request,
@@ -721,7 +730,9 @@ impl SlangCompiler {
         }
 
         for (name, stage) in entry_points {
-            let name_cstr = CString::new(*name).context("Entry point name contains null bytes")?;
+            let name_cstr = CString::new(*name)
+                .context("Entry point name contains null bytes")
+                .map_err(crate::error::NgpuError::from_backend)?;
             let entry_index = unsafe {
                 (self.library.add_entry_point)(
                     request,
@@ -731,7 +742,9 @@ impl SlangCompiler {
                 )
             };
             if entry_index < 0 {
-                anyhow::bail!("Failed to add entry point: {name}");
+                return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+                    "Failed to add entry point: {name}"
+                )));
             }
         }
         Ok(())
@@ -765,7 +778,9 @@ impl SlangCompiler {
                 .to_string_lossy()
                 .into_owned()
         };
-        anyhow::bail!("Slang compilation failed:\n{diagnostic}");
+        Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+            "Slang compilation failed:\n{diagnostic}"
+        )))
     }
 
     /// Compile with reflection data.
@@ -873,7 +888,9 @@ impl SlangCompiler {
             if let Some(hit) = disk.get(cache_key) {
                 crate::shader_timing::record("slang.disk_hit", "", t2.elapsed());
                 drop(disk);
-                return hit.with_context(|| "decode shader disk cache");
+                return hit
+                    .with_context(|| "decode shader disk cache")
+                    .map_err(crate::error::NgpuError::from_backend);
             }
             crate::shader_timing::record("slang.disk_miss_lookup", "", t2.elapsed());
         }
@@ -1000,22 +1017,30 @@ impl SlangCompiler {
     ) -> Result<StructLayout> {
         let reflection_ptr = unsafe { (self.library.get_reflection)(request) };
         if reflection_ptr.is_null() {
-            anyhow::bail!("No Slang reflection available after compile");
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+                "No Slang reflection available after compile"
+            )));
         }
 
-        let name_cstr = CString::new(type_name).context("type_name contains null bytes")?;
+        let name_cstr = CString::new(type_name)
+            .context("type_name contains null bytes")
+            .map_err(crate::error::NgpuError::from_backend)?;
         let ty = unsafe {
             (self.library.reflection_find_type_by_name)(reflection_ptr, name_cstr.as_ptr())
         };
         if ty.is_null() {
-            anyhow::bail!("Slang reflection: type `{type_name}` not found");
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+                "Slang reflection: type `{type_name}` not found"
+            )));
         }
 
         let layout_ptr = unsafe {
             (self.library.reflection_get_type_layout)(reflection_ptr, ty, SlangLayoutRules::Default)
         };
         if layout_ptr.is_null() {
-            anyhow::bail!("Slang reflection: failed to get layout for `{type_name}`");
+            return Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
+                "Slang reflection: failed to get layout for `{type_name}`"
+            )));
         }
 
         Ok(self.extract_struct_layout_uniform(layout_ptr, type_name))
@@ -1736,11 +1761,11 @@ impl SessionDescInputs {
         let macro_names = defines
             .iter()
             .map(|(k, _)| CString::new(*k))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let macro_values = defines
             .iter()
             .map(|(_, v)| CString::new(*v))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let macros = macro_names
             .iter()
             .zip(macro_values.iter())
@@ -1753,7 +1778,7 @@ impl SessionDescInputs {
         let search_path_cstrings = search_paths
             .iter()
             .map(|p| CString::new(*p))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let search_path_ptrs = search_path_cstrings.iter().map(|s| s.as_ptr()).collect();
 
         Ok(Self {

@@ -19,6 +19,13 @@ pub trait RwLockExt<T: ?Sized> {
     /// Acquires shared access; a poisoned lock yields its guard unchanged.
     fn read_unpoisoned(&self) -> RwLockReadGuard<'_, T>;
     /// Acquires exclusive access; a poisoned lock yields its guard unchanged.
+    #[cfg_attr(
+        not(feature = "graphics"),
+        expect(
+            dead_code,
+            reason = "only surface lease invalidation takes the write lock"
+        )
+    )]
     fn write_unpoisoned(&self) -> RwLockWriteGuard<'_, T>;
 }
 

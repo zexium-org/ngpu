@@ -4,7 +4,6 @@
 //!
 //! Run with: `cargo run --example compute_particles`
 
-use anyhow::{Result, anyhow};
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
     Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ColorAttachment, ComputePipeline,
@@ -15,6 +14,7 @@ use ngpu::api::{
     BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
     RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
+use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
     report_average_fps, reveal_window,
@@ -46,7 +46,7 @@ ngpu::gpu_struct! {
 fn binding(buffer: &Buffer, access: ResourceAccess) -> Result<BindlessId> {
     buffer
         .bindless_id(access)
-        .ok_or_else(|| anyhow!("buffer has no {access:?} binding"))
+        .ok_or_else(|| NgpuError::Validation(format!("buffer has no {access:?} binding")))
 }
 
 const fn usage(access: Access, stage: Stage) -> Usage {

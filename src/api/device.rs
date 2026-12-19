@@ -57,7 +57,8 @@ impl Device {
     /// # Errors
     /// `contents` が空、作成または書き込みに失敗した場合。
     pub fn create_buffer_init(&self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
-        let size = u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Backend(e.into()))?;
+        let size =
+            u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?;
         let buffer = self.create_buffer(&BufferDesc {
             label: desc.label,
             size,
@@ -69,7 +70,7 @@ impl Device {
             let backend = backend_of(&self.runtime);
             backend.write_buffer(buffer.raw(), 0, desc.contents)
         };
-        written?;
+        written.map_err(crate::error::NgpuError::from_backend)?;
         Ok(buffer)
     }
 
@@ -115,11 +116,7 @@ impl Device {
     /// ソースのコンパイルに失敗した場合。
     pub fn create_shader(&self, desc: &ShaderDesc<'_>) -> Result<ShaderModule> {
         tracing::trace!(label = ?desc.label, "creating shader");
-        Ok(ShaderModule::from_slang_with_gpu_types(
-            &self.runtime,
-            desc.source,
-            desc.gpu_types,
-        )?)
+        ShaderModule::from_slang_with_gpu_types(&self.runtime, desc.source, desc.gpu_types)
     }
 
     /// コンピュートパイプラインを作る。
@@ -190,12 +187,12 @@ impl Device {
         max_vertices: u32,
         vertex_stride: u32,
     ) -> Result<AccelerationStructure> {
-        Ok(AccelerationStructure::blas_triangles(
+        AccelerationStructure::blas_triangles(
             &self.runtime,
             max_triangles,
             max_vertices,
             vertex_stride,
-        )?)
+        )
     }
 
     /// TLAS を作る。
@@ -203,7 +200,7 @@ impl Device {
     /// # Errors
     /// アダプターが非対応、または `max_instances` が 0 の場合。
     pub fn create_tlas(&self, max_instances: u32) -> Result<AccelerationStructure> {
-        Ok(AccelerationStructure::tlas(&self.runtime, max_instances)?)
+        AccelerationStructure::tlas(&self.runtime, max_instances)
     }
 
     /// コマンドエンコーダを作る。
