@@ -2,13 +2,17 @@
 //!
 //! Embeds Slang compiler binaries into the library using `include_bytes`!.
 //! Downloads Slang if vendored binaries are not present.
-//! Reads from slang/manifest.json for version and file lists.
+//! Reads from slang/manifest.json for version, file lists, and pinned SHA-256 hashes.
+//!
+//! Missing, incomplete, or mismatched Slang binaries fail the build. Set
+//! `NGPU_ALLOW_MISSING_SLANG=1` only for builds that intentionally embed no
+//! Slang compiler (for example, documentation or unsupported-platform checks).
 
 #![allow(clippy::uninlined_format_args)]
 
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// Slang manifest structure (subset we need)
@@ -22,6 +26,8 @@ struct SlangManifest {
 struct PlatformInfo {
     files: Vec<String>,
     primary: String,
+    archive_sha256: String,
+    file_sha256: std::collections::HashMap<String, String>,
 }
 
 /// Cargo-provided directory named by `name`, as an I/O error when the variable is unset.
@@ -113,131 +119,305 @@ fn fnv1a_64_mix(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
+const ALLOW_MISSING_SLANG_ENV: &str = "NGPU_ALLOW_MISSING_SLANG";
+
+fn allow_missing_slang() -> bool {
+    env::var(ALLOW_MISSING_SLANG_ENV).is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
+}
+
+fn invalid_data(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// Minimal SHA-256 implementation for build-script verification.
+///
+/// Keeping this dependency-free avoids adding a build dependency solely to
+/// verify the pinned Slang archives. Correctness is exercised against every
+/// archive and library hash in `slang/manifest.json` during normal builds.
+struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffer_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    #[rustfmt::skip]
+    const K: [u32; 64] = [
+        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
+        0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe,
+        0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f,
+        0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da, 0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
+        0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc,
+        0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
+        0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070, 0x19a4_c116,
+        0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+        0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ],
+            buffer: [0; 64],
+            buffer_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn update(&mut self, mut input: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(input.len() as u64);
+        if self.buffer_len > 0 {
+            let take = (64 - self.buffer_len).min(input.len());
+            self.buffer[self.buffer_len..self.buffer_len + take].copy_from_slice(&input[..take]);
+            self.buffer_len += take;
+            input = &input[take..];
+            if self.buffer_len == 64 {
+                let block = self.buffer;
+                self.compress(&block);
+                self.buffer_len = 0;
+            }
+        }
+        while input.len() >= 64 {
+            let mut block = [0; 64];
+            block.copy_from_slice(&input[..64]);
+            self.compress(&block);
+            input = &input[64..];
+        }
+        if !input.is_empty() {
+            self.buffer[..input.len()].copy_from_slice(input);
+            self.buffer_len = input.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for (k, word) in Self::K.into_iter().zip(w) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(k)
+                .wrapping_add(word);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (state, value) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *state = state.wrapping_add(value);
+        }
+    }
+
+    fn finalize(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buffer_len != 56 {
+            self.update(&[0]);
+        }
+        // Append length without counting it in total_len.
+        let len_bytes = bit_len.to_be_bytes();
+        self.buffer[56..64].copy_from_slice(&len_bytes);
+        let block = self.buffer;
+        self.compress(&block);
+        self.state
+            .iter()
+            .map(|word| format!("{word:08x}"))
+            .collect()
+    }
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize())
+}
+
+fn verify_sha256(path: &Path, expected: &str, description: &str) -> io::Result<()> {
+    let actual = sha256_file(path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot read {description} {}: {e}", path.display()),
+        )
+    })?;
+    if actual != expected {
+        return Err(invalid_data(format!(
+            "SHA-256 mismatch for {description} {}: expected {expected}, got {actual}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn verify_slang_dir(dir: &Path, platform_info: &PlatformInfo) -> io::Result<()> {
+    for file in &platform_info.files {
+        let expected = platform_info.file_sha256.get(file).ok_or_else(|| {
+            invalid_data(format!("slang/manifest.json has no SHA-256 for {file}"))
+        })?;
+        verify_sha256(&dir.join(file), expected, "Slang library")?;
+    }
+    Ok(())
+}
+
+fn unique_temp_path(parent: &Path, stem: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    parent.join(format!(".{stem}-{}-{nanos}", std::process::id()))
+}
+
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-env-changed=NGPU_SLANG_PATH");
+    println!("cargo:rerun-if-env-changed=NGPU_SLANG_PLATFORM");
+    println!("cargo:rerun-if-env-changed={ALLOW_MISSING_SLANG_ENV}");
     println!("cargo:rerun-if-changed=slang/manifest.json");
 
     let manifest_dir = cargo_dir("CARGO_MANIFEST_DIR")?;
-
     emit_ngpu_std_hash(&manifest_dir);
 
-    let manifest_path = manifest_dir.join("slang").join("manifest.json");
-
-    let manifest = match load_manifest(&manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            println!("cargo:warning=Failed to load slang/manifest.json: {}", e);
-            generate_empty_embedded_module("unknown")?;
-            emit_ngpu_cache_version(None);
-            return Ok(());
+    match embed_slang(&manifest_dir) {
+        Ok(version) => {
+            emit_ngpu_cache_version(Some(version.as_str()));
+            Ok(())
         }
-    };
+        Err(error) if allow_missing_slang() => {
+            println!(
+                "cargo:warning=Embedding no Slang compiler because {ALLOW_MISSING_SLANG_ENV} is set: {error}"
+            );
+            let platform_dir = get_platform_dir().unwrap_or_else(|_| "unknown".to_owned());
+            generate_empty_embedded_module(&platform_dir)?;
+            emit_ngpu_cache_version(None);
+            Ok(())
+        }
+        Err(error) => Err(invalid_data(format!(
+            "{error}\nSet {ALLOW_MISSING_SLANG_ENV}=1 only if this build intentionally embeds no Slang compiler."
+        ))),
+    }
+}
+
+fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
+    let manifest_path = manifest_dir.join("slang").join("manifest.json");
+    let manifest = load_manifest(&manifest_path)
+        .map_err(|e| invalid_data(format!("failed to load {}: {e}", manifest_path.display())))?;
 
     let platform_dir = get_platform_dir()?;
     println!("cargo:warning=Ngpu Slang embed platform: {}", platform_dir);
-    let Some(platform_info) = manifest.platforms.get(&platform_dir) else {
-        println!("cargo:warning=Platform {} not in manifest", platform_dir);
-        generate_empty_embedded_module(&platform_dir)?;
-        emit_ngpu_cache_version(Some(manifest.version.as_str()));
-        return Ok(());
-    };
+    let platform_info = manifest.platforms.get(&platform_dir).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("Slang platform {platform_dir} is not in slang/manifest.json"),
+        )
+    })?;
 
-    let Some(slang_bin_dir) =
-        resolve_slang_bin_dir(&manifest_dir, &platform_dir, &manifest, platform_info)?
-    else {
-        generate_empty_embedded_module(&platform_dir)?;
-        emit_ngpu_cache_version(Some(manifest.version.as_str()));
-        return Ok(());
-    };
-
+    let slang_bin_dir =
+        resolve_slang_bin_dir(manifest_dir, &platform_dir, &manifest, platform_info)?;
     generate_embedded_module(
         &manifest.version,
         &slang_bin_dir,
         platform_info,
         &platform_dir,
     )?;
-    emit_ngpu_cache_version(Some(manifest.version.as_str()));
-    Ok(())
+    Ok(manifest.version)
 }
 
-/// Locate Slang libraries, downloading once into the local gitignored cache when possible.
+/// Locate verified Slang libraries, downloading once into the local gitignored
+/// cache when possible and falling back to `OUT_DIR` for read-only checkouts.
 fn resolve_slang_bin_dir(
     manifest_dir: &Path,
     platform_dir: &str,
     manifest: &SlangManifest,
     platform_info: &PlatformInfo,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<PathBuf> {
     let vendored_dir = manifest_dir.join("slang").join("bin").join(platform_dir);
     let out_bin_dir = cargo_dir("OUT_DIR")?.join("slang_bin").join(platform_dir);
+    emit_rerun_if_changed(&vendored_dir, &platform_info.files);
+    emit_rerun_if_changed(&out_bin_dir, &platform_info.files);
 
-    if slang_binaries_present(&vendored_dir, platform_info) {
-        emit_rerun_if_changed_existing(&vendored_dir, &platform_info.files);
-        return Ok(Some(vendored_dir));
+    if verify_slang_dir(&vendored_dir, platform_info).is_ok() {
+        return Ok(vendored_dir);
+    }
+    if verify_slang_dir(&out_bin_dir, platform_info).is_ok() {
+        return Ok(out_bin_dir);
     }
 
-    if dir_is_writable(&vendored_dir) {
+    let destination = if dir_is_writable(&vendored_dir) {
+        vendored_dir
+    } else {
         println!(
-            "cargo:warning=Downloading Slang v{} for {} into {}",
-            manifest.version,
-            platform_dir,
-            vendored_dir.display()
+            "cargo:warning=Cannot write {}; downloading Slang v{} into OUT_DIR",
+            vendored_dir.display(),
+            manifest.version
         );
-        if let Err(e) = download_slang_to_vendored(
-            &vendored_dir,
-            platform_dir,
-            &manifest.version,
-            &platform_info.files,
-        ) {
-            println!("cargo:warning=Failed to download Slang: {}", e);
-            println!("cargo:warning=Run: cd slang && ./download.sh");
-            println!(
-                "cargo:rerun-if-changed={}",
-                vendored_dir.join(&platform_info.primary).display()
-            );
-            return Ok(None);
-        }
-        emit_rerun_if_changed_existing(&vendored_dir, &platform_info.files);
-        return Ok(Some(vendored_dir));
-    }
-
-    if slang_binaries_present(&out_bin_dir, platform_info) {
-        emit_rerun_if_changed_existing(&out_bin_dir, &platform_info.files);
-        return Ok(Some(out_bin_dir));
-    }
-
+        out_bin_dir
+    };
     println!(
-        "cargo:warning=Cannot write {} (publish verification?); downloading Slang v{} into OUT_DIR",
-        vendored_dir.display(),
-        manifest.version
-    );
-    if let Err(e) = download_slang_to_vendored(
-        &out_bin_dir,
+        "cargo:warning=Downloading verified Slang v{} for {} into {}",
+        manifest.version,
         platform_dir,
-        &manifest.version,
-        &platform_info.files,
-    ) {
-        println!("cargo:warning=Failed to download Slang: {}", e);
-        println!("cargo:warning=Run: cd slang && ./download.sh");
-        println!(
-            "cargo:rerun-if-changed={}",
-            out_bin_dir.join(&platform_info.primary).display()
-        );
-        return Ok(None);
-    }
-    emit_rerun_if_changed_existing(&out_bin_dir, &platform_info.files);
-    Ok(Some(out_bin_dir))
+        destination.display()
+    );
+    download_slang(&destination, platform_dir, &manifest.version, platform_info)?;
+    verify_slang_dir(&destination, platform_info)?;
+    Ok(destination)
 }
 
-fn slang_binaries_present(dir: &Path, platform_info: &PlatformInfo) -> bool {
-    dir.join(&platform_info.primary).exists()
-}
-
-fn emit_rerun_if_changed_existing(dir: &Path, files: &[String]) {
+fn emit_rerun_if_changed(dir: &Path, files: &[String]) {
     for file in files {
-        let path = dir.join(file);
-        if path.exists() {
-            println!("cargo:rerun-if-changed={}", path.display());
-        }
+        println!("cargo:rerun-if-changed={}", dir.join(file).display());
     }
 }
 
@@ -291,6 +471,7 @@ fn generate_embedded_module(
     platform_info: &PlatformInfo,
     platform_dir: &str,
 ) -> io::Result<()> {
+    verify_slang_dir(vendored_dir, platform_info)?;
     let embedded_path = cargo_dir("OUT_DIR")?.join("slang_embedded.rs");
 
     let mut parts = vec![
@@ -309,25 +490,18 @@ fn generate_embedded_module(
 
     for file in &platform_info.files {
         let file_path = vendored_dir.join(file);
-        if file_path.exists() {
-            let abs_path = file_path
-                .canonicalize()
-                .unwrap_or_else(|_| file_path.clone());
-
-            let path_str = abs_path.display().to_string();
-            let path_str = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
-
-            let escaped_path = path_str.replace('\\', "/");
-
-            parts.push(format!(
-                "    (\"{file}\", include_bytes!(\"{escaped_path}\")),\n"
-            ));
-        } else {
-            println!(
-                "cargo:warning=Slang file not found: {}",
-                file_path.display()
-            );
-        }
+        let abs_path = file_path.canonicalize().map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("cannot resolve Slang library {}: {e}", file_path.display()),
+            )
+        })?;
+        let path_str = abs_path.display().to_string();
+        let path_str = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+        let escaped_path = path_str.replace('\\', "/");
+        parts.push(format!(
+            "    (\"{file}\", include_bytes!(\"{escaped_path}\")),\n"
+        ));
     }
 
     parts.push("];\n".to_owned());
@@ -359,9 +533,12 @@ fn load_manifest(path: &Path) -> io::Result<SlangManifest> {
         "macos-aarch64",
         "android-aarch64",
     ] {
-        if let Some(info) = extract_platform_info(&content, platform) {
-            platforms.insert((*platform).to_owned(), info);
-        }
+        let info = extract_platform_info(&content, platform).ok_or_else(|| {
+            invalid_data(format!(
+                "slang/manifest.json is missing complete pinned data for {platform}"
+            ))
+        })?;
+        platforms.insert((*platform).to_owned(), info);
     }
 
     Ok(SlangManifest { version, platforms })
@@ -390,10 +567,34 @@ fn extract_platform_info(json: &str, platform: &str) -> Option<PlatformInfo> {
                 .map(str::to_owned)
         })
         .collect();
+    if files.is_empty() || files.iter().any(|file| file.contains(['/', '\\'])) {
+        return None;
+    }
 
     let primary = extract_json_string(section, "primary")?;
+    if !files.contains(&primary) {
+        return None;
+    }
+    let archive_sha256 = extract_json_string(section, "archive_sha256")?;
+    if !is_sha256(&archive_sha256) {
+        return None;
+    }
+    let (_, hashes_section) = section.split_once("\"file_sha256\"")?;
+    let mut file_sha256 = std::collections::HashMap::new();
+    for file in &files {
+        let hash = extract_json_string(hashes_section, file)?;
+        if !is_sha256(&hash) {
+            return None;
+        }
+        file_sha256.insert(file.clone(), hash);
+    }
 
-    Some(PlatformInfo { files, primary })
+    Some(PlatformInfo {
+        files,
+        primary,
+        archive_sha256,
+        file_sha256,
+    })
 }
 
 /// Slang zip/platform folder for the **cargo target**, not the machine running build.rs.
@@ -440,39 +641,90 @@ fn slang_download_url(platform_dir: &str, version: &str) -> (String, String) {
     (zip_name, url)
 }
 
-/// Download Slang binaries directly to the vendored directory
-fn download_slang_to_vendored(
-    vendored_dir: &Path,
+/// Download, verify, and atomically install the pinned Slang archive.
+///
+/// The archive hash is checked before extraction. Every required library is
+/// then checked against its own pinned hash in a staging directory before any
+/// file is renamed into `destination`; a partial or tampered download can
+/// therefore never be embedded.
+fn download_slang(
+    destination: &Path,
     platform_dir: &str,
     version: &str,
-    required_files: &[String],
+    platform_info: &PlatformInfo,
 ) -> io::Result<()> {
-    fs::create_dir_all(vendored_dir)?;
-
+    fs::create_dir_all(destination)?;
     let out_dir = cargo_dir("OUT_DIR")?;
+    fs::create_dir_all(&out_dir)?;
     let (zip_name, url) = slang_download_url(platform_dir, version);
+    let zip_part = unique_temp_path(&out_dir, &format!("{zip_name}.part"));
+    let extract_dir = unique_temp_path(&out_dir, "slang-extract");
+    let destination_parent = destination.parent().ok_or_else(|| {
+        invalid_data(format!(
+            "Slang destination has no parent directory: {}",
+            destination.display()
+        ))
+    })?;
+    let stage_dir = unique_temp_path(destination_parent, "ngpu-slang-stage");
 
-    let zip_path = out_dir.join(&zip_name);
+    let result = (|| {
+        let status = std::process::Command::new("curl")
+            .args(["-fsSL", "--retry", "3", "-o"])
+            .arg(&zip_part)
+            .arg(&url)
+            .status()
+            .map_err(|e| io::Error::new(e.kind(), format!("failed to run curl for {url}: {e}")))?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "curl download failed for {url} with status {status}"
+            )));
+        }
+        verify_sha256(&zip_part, &platform_info.archive_sha256, "Slang archive")?;
 
-    let status = std::process::Command::new("curl")
-        .args(["-fsSL", "-o"])
-        .arg(&zip_path)
-        .arg(&url)
-        .status()?;
+        fs::create_dir_all(&extract_dir)?;
+        extract_archive(&zip_part, &extract_dir)?;
+        fs::create_dir_all(&stage_dir)?;
 
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "curl download failed for {}",
-            url
-        )));
-    }
+        for file_name in &platform_info.files {
+            let src_path = find_file_recursive(&extract_dir, file_name).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("required Slang library {file_name} not found in {zip_name}"),
+                )
+            })?;
+            let expected = platform_info.file_sha256.get(file_name).ok_or_else(|| {
+                invalid_data(format!(
+                    "slang/manifest.json has no SHA-256 for {file_name}"
+                ))
+            })?;
+            verify_sha256(&src_path, expected, "extracted Slang library")?;
+            let staged = stage_dir.join(file_name);
+            fs::copy(&src_path, &staged)?;
+            verify_sha256(&staged, expected, "staged Slang library")?;
+        }
 
-    let extract_dir = out_dir.join("slang_extract");
+        for file_name in &platform_info.files {
+            fs::rename(stage_dir.join(file_name), destination.join(file_name))?;
+        }
+        verify_slang_dir(destination, platform_info)?;
+        println!(
+            "cargo:warning=Downloaded and verified {}/{} Slang libraries to {}",
+            platform_info.files.len(),
+            platform_info.files.len(),
+            destination.display()
+        );
+        Ok(())
+    })();
+
+    let _ = fs::remove_file(&zip_part);
     let _ = fs::remove_dir_all(&extract_dir);
-    fs::create_dir_all(&extract_dir)?;
+    let _ = fs::remove_dir_all(&stage_dir);
+    result
+}
 
+fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
     #[cfg(target_os = "windows")]
-    {
+    let status = {
         let system_tar = std::env::var_os("SystemRoot").map(|root| {
             let mut path = PathBuf::from(root);
             path.push("System32");
@@ -482,92 +734,37 @@ fn download_slang_to_vendored(
         let tar = system_tar
             .filter(|path| path.is_file())
             .unwrap_or_else(|| PathBuf::from("tar.exe"));
-        let status = std::process::Command::new(&tar)
+        std::process::Command::new(&tar)
             .args(["-xf"])
-            .arg(&zip_path)
+            .arg(zip_path)
             .arg("-C")
-            .arg(&extract_dir)
-            .status()?;
-
-        if !status.success() {
-            return Err(io::Error::other("tar extract failed"));
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let status = std::process::Command::new("unzip")
-            .args(["-o", "-q"])
-            .arg(&zip_path)
-            .arg("-d")
-            .arg(&extract_dir)
-            .status()?;
-
-        if !status.success() {
-            return Err(io::Error::other("unzip failed"));
-        }
-    }
-
-    let mut copied = 0;
-    for file_name in required_files {
-        if let Some(src_path) = find_file_recursive(&extract_dir, file_name) {
-            let dest = vendored_dir.join(file_name);
-            fs::copy(&src_path, &dest)?;
-            copied += 1;
-        } else {
-            println!(
-                "cargo:warning=Slang file not found in archive: {}",
-                file_name
-            );
-        }
-    }
-
-    if copied == 0 {
-        warn_extract_listing(&extract_dir);
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "No Slang libraries found in downloaded archive",
-        ));
-    }
-
-    println!(
-        "cargo:warning=Downloaded {}/{} Slang libraries to {}",
-        copied,
-        required_files.len(),
-        vendored_dir.display()
-    );
-
-    let _ = fs::remove_file(&zip_path);
-    let _ = fs::remove_dir_all(&extract_dir);
-
-    Ok(())
-}
-
-fn walk_extract_listing(dir: &Path, shown: &mut i32) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+            .arg(extract_dir)
+            .status()
     };
-    for entry in entries.filter_map(std::result::Result::ok) {
-        if *shown >= 12 {
-            return;
-        }
-        let path = entry.path();
-        println!("cargo:warning=extracted {}", path.display());
-        *shown += 1;
-        if path.is_dir() {
-            walk_extract_listing(&path, shown);
-        }
-    }
-}
+    #[cfg(not(target_os = "windows"))]
+    let status = std::process::Command::new("unzip")
+        .args(["-o", "-q"])
+        .arg(zip_path)
+        .arg("-d")
+        .arg(extract_dir)
+        .status();
 
-fn warn_extract_listing(dir: &Path) {
-    let mut shown = 0;
-    walk_extract_listing(dir, &mut shown);
-    if shown == 0 {
-        println!(
-            "cargo:warning=Slang extract directory is empty: {}",
-            dir.display()
-        );
+    let status = status.map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "failed to extract Slang archive {}: {e}",
+                zip_path.display()
+            ),
+        )
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "failed to extract Slang archive {} with status {status}",
+            zip_path.display()
+        )))
     }
 }
 
