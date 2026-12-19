@@ -9,19 +9,26 @@ use super::{
     MutexExt, RayTracingPipelineHandle, Result, SamplerDesc, SamplerHandle, ShaderHandle,
     TextureCopyFootprint, TextureExtent, TextureFlags, TextureFormat, TextureHandle,
     TextureHeapStats, TextureKind, TextureRegion, TimelineBlockingWait, UnlockedComputePrepare,
-    VideoMemoryInfo, submission_worker,
+    VideoMemoryInfo, run_context_destroy, submission_worker,
 };
 #[cfg(feature = "graphics")]
 use super::{
     FrameToken, GpuMeshPipelineDesc, PipelineHandle, PresentFinishState, PresentGpuWork,
     PresentMode, RenderTargetHandle, SurfaceHandle,
 };
-use std::sync::{Mutex, MutexGuard};
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
-/// Shared, lock-free-to-callers backend handle.
+/// Shared backend handle. Callers do not manage the backend mutex directly.
 pub type SharedBackend = Arc<dyn GpuBackend>;
 
 /// `&self` backend interface. Implementations own their synchronization.
+///
+/// Destroy methods must be safe to call from resource `Drop`, including while another
+/// backend operation (or a `with_any_mut` callback) holds the backend lock on the same
+/// thread. Implementations may therefore defer the concrete destroy until the lock is
+/// available; deferred destroys run before the next backend operation and on backend
+/// shutdown. The concrete backend remains responsible for GPU retirement deferral.
 pub trait GpuBackend: Send + Sync {
     /// Run `f` on the concrete backend (test hook for downcasting).
     #[cfg(test)]
@@ -49,6 +56,13 @@ pub trait GpuBackend: Send + Sync {
         &self,
         ctx: ContextHandle,
     ) -> Option<Box<dyn ContextDestroyHandle>>;
+
+    /// Destroy a context, deferring if the backend lock is currently held.
+    fn destroy_context(&self, ctx: ContextHandle) {
+        if let Some(handle) = self.detach_context_for_destroy(ctx) {
+            run_context_destroy(handle);
+        }
+    }
 
     fn clone_context_deletion_flush(
         &self,
@@ -411,9 +425,40 @@ pub trait GpuBackend: Send + Sync {
     ) -> Result<std::sync::Arc<dyn ContextSubmitSession>>;
 }
 
+/// A destroy deferred because the backend mutex was held when `Drop` ran.
+///
+/// The queue lives outside the backend mutex, so enqueueing never waits for a backend
+/// operation (or a `with_any_mut` callback) on another thread, and never deadlocks when
+/// the current thread already holds that mutex. Items are executed FIFO.
+enum DeferredDestroy {
+    Device(DeviceHandle),
+    Context(ContextHandle),
+    Buffer(BufferHandle),
+    ReadbackBuffer(BufferHandle),
+    Shader(ShaderHandle),
+    #[cfg(feature = "graphics")]
+    Pipeline(PipelineHandle),
+    #[cfg(feature = "graphics")]
+    RenderTarget(RenderTargetHandle),
+    Texture(TextureHandle),
+    Sampler(SamplerHandle),
+    AccelerationStructure(AccelerationStructureHandle),
+    #[cfg(feature = "graphics")]
+    Surface(SurfaceHandle),
+    ComputePipeline(ComputePipelineHandle),
+    RayTracingPipeline(RayTracingPipelineHandle),
+}
+
 /// Serializes a [`GpuBackendMut`] backend behind one mutex.
+///
+/// Non-destroy operations take the mutex directly. Destroy operations enqueue onto a
+/// separate FIFO queue and then try to drain it: if the mutex is free the destroy runs
+/// synchronously as before; if it is held (by this thread's `with_any_mut` callback or
+/// by another thread) the destroy runs before the next backend operation, after the
+/// callback returns, or when this backend is dropped, whichever comes first.
 pub struct SerialBackend {
     inner: Arc<Mutex<Box<dyn GpuBackendMut>>>,
+    deferred_destroys: Mutex<VecDeque<DeferredDestroy>>,
 }
 
 impl SerialBackend {
@@ -426,18 +471,100 @@ impl SerialBackend {
     /// Wrap an already shared backend as a [`SharedBackend`].
     #[must_use]
     pub fn from_shared(inner: Arc<Mutex<Box<dyn GpuBackendMut>>>) -> SharedBackend {
-        Arc::new(Self { inner })
+        Arc::new(Self {
+            inner,
+            deferred_destroys: Mutex::new(VecDeque::new()),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Box<dyn GpuBackendMut>> {
-        self.inner.lock_unpoisoned()
+        self.drain_deferred_destroys(self.inner.lock_unpoisoned())
+    }
+
+    fn enqueue_destroy(&self, destroy: DeferredDestroy) {
+        self.deferred_destroys.lock_unpoisoned().push_back(destroy);
+        self.try_drain_deferred_destroys();
+    }
+
+    fn try_drain_deferred_destroys(&self) {
+        match self.inner.try_lock() {
+            Ok(guard) => drop(self.drain_deferred_destroys(guard)),
+            Err(TryLockError::Poisoned(error)) => {
+                drop(self.drain_deferred_destroys(error.into_inner()));
+            }
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
+
+    /// Execute queued destroys FIFO, returning the backend guard for the caller's own
+    /// operation so no queued destroy is overtaken by a later backend call.
+    fn drain_deferred_destroys<'a>(
+        &'a self,
+        mut guard: MutexGuard<'a, Box<dyn GpuBackendMut>>,
+    ) -> MutexGuard<'a, Box<dyn GpuBackendMut>> {
+        loop {
+            // Pop one at a time without holding the queue lock across backend code:
+            // a destroy may drop further resources, whose destroys enqueue (and fail
+            // to re-take the backend mutex) and are then picked up by this loop.
+            let Some(destroy) = self.deferred_destroys.lock_unpoisoned().pop_front() else {
+                return guard;
+            };
+            match destroy {
+                DeferredDestroy::Device(device) => guard.destroy_device(device),
+                DeferredDestroy::Context(ctx) => {
+                    // Match `destroy_context`: detach under the lock, then wait/finish
+                    // without holding it, then re-acquire and keep draining.
+                    let handle = guard.detach_context_for_destroy(ctx);
+                    drop(guard);
+                    if let Some(handle) = handle {
+                        run_context_destroy(handle);
+                    }
+                    guard = self.inner.lock_unpoisoned();
+                }
+                DeferredDestroy::Buffer(buffer) => guard.destroy_buffer(buffer),
+                DeferredDestroy::ReadbackBuffer(buffer) => guard.free_readback_buffer(buffer),
+                DeferredDestroy::Shader(shader) => guard.destroy_shader(shader),
+                #[cfg(feature = "graphics")]
+                DeferredDestroy::Pipeline(pipeline) => guard.destroy_pipeline(pipeline),
+                #[cfg(feature = "graphics")]
+                DeferredDestroy::RenderTarget(target) => guard.destroy_render_target(target),
+                DeferredDestroy::Texture(texture) => guard.destroy_texture(texture),
+                DeferredDestroy::Sampler(sampler) => guard.destroy_sampler(sampler),
+                DeferredDestroy::AccelerationStructure(accel) => {
+                    guard.destroy_acceleration_structure(accel);
+                }
+                #[cfg(feature = "graphics")]
+                DeferredDestroy::Surface(surface) => guard.destroy_surface(surface),
+                DeferredDestroy::ComputePipeline(pipeline) => {
+                    guard.destroy_compute_pipeline(pipeline);
+                }
+                DeferredDestroy::RayTracingPipeline(pipeline) => {
+                    guard.destroy_ray_tracing_pipeline(pipeline);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for SerialBackend {
+    fn drop(&mut self) {
+        // Shutdown must not leak queued destroys. Blocking here is safe: any backend
+        // call in progress holds an `Arc` to this backend, so the last reference
+        // cannot be dropped from inside such a call in safe code.
+        if !self.deferred_destroys.lock_unpoisoned().is_empty() {
+            drop(self.drain_deferred_destroys(self.inner.lock_unpoisoned()));
+        }
     }
 }
 
 impl GpuBackend for SerialBackend {
     #[cfg(test)]
     fn with_any_mut(&self, f: &mut dyn FnMut(&mut dyn std::any::Any)) {
-        f(self.lock().as_any_mut());
+        let mut guard = self.lock();
+        f(guard.as_any_mut());
+        // Resources dropped by the callback queued their destroys instead of
+        // deadlocking on the lock this call holds; run them before returning.
+        drop(self.drain_deferred_destroys(guard));
     }
 
     fn backend_type(&self) -> BackendType {
@@ -461,7 +588,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_device(&self, device: DeviceHandle) {
-        self.lock().destroy_device(device);
+        self.enqueue_destroy(DeferredDestroy::Device(device));
     }
 
     fn is_device_valid(&self, device: DeviceHandle) -> bool {
@@ -481,6 +608,10 @@ impl GpuBackend for SerialBackend {
         ctx: ContextHandle,
     ) -> Option<Box<dyn ContextDestroyHandle>> {
         self.lock().detach_context_for_destroy(ctx)
+    }
+
+    fn destroy_context(&self, ctx: ContextHandle) {
+        self.enqueue_destroy(DeferredDestroy::Context(ctx));
     }
 
     fn clone_context_deletion_flush(
@@ -532,7 +663,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_buffer(&self, buffer: BufferHandle) {
-        self.lock().destroy_buffer(buffer);
+        self.enqueue_destroy(DeferredDestroy::Buffer(buffer));
     }
 
     fn write_buffer(&self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
@@ -548,7 +679,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn free_readback_buffer(&self, buffer: BufferHandle) {
-        self.lock().free_readback_buffer(buffer);
+        self.enqueue_destroy(DeferredDestroy::ReadbackBuffer(buffer));
     }
 
     fn query_texture_copy_footprint(
@@ -625,7 +756,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_shader(&self, shader: ShaderHandle) {
-        self.lock().destroy_shader(shader);
+        self.enqueue_destroy(DeferredDestroy::Shader(shader));
     }
 
     #[cfg(feature = "graphics")]
@@ -642,7 +773,7 @@ impl GpuBackend for SerialBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_pipeline(&self, pipeline: PipelineHandle) {
-        self.lock().destroy_pipeline(pipeline);
+        self.enqueue_destroy(DeferredDestroy::Pipeline(pipeline));
     }
 
     #[cfg(feature = "graphics")]
@@ -665,7 +796,7 @@ impl GpuBackend for SerialBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_render_target(&self, target: RenderTargetHandle) {
-        self.lock().destroy_render_target(target);
+        self.enqueue_destroy(DeferredDestroy::RenderTarget(target));
     }
 
     fn create_texture(
@@ -690,7 +821,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_texture(&self, texture: TextureHandle) {
-        self.lock().destroy_texture(texture);
+        self.enqueue_destroy(DeferredDestroy::Texture(texture));
     }
 
     fn import_external_texture(
@@ -718,7 +849,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_sampler(&self, sampler: SamplerHandle) {
-        self.lock().destroy_sampler(sampler);
+        self.enqueue_destroy(DeferredDestroy::Sampler(sampler));
     }
 
     fn sampler_bindless_index(&self, sampler: SamplerHandle) -> Option<u32> {
@@ -734,7 +865,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_acceleration_structure(&self, accel: AccelerationStructureHandle) {
-        self.lock().destroy_acceleration_structure(accel);
+        self.enqueue_destroy(DeferredDestroy::AccelerationStructure(accel));
     }
 
     fn accel_bindless_index(&self, accel: AccelerationStructureHandle) -> Option<u32> {
@@ -754,7 +885,7 @@ impl GpuBackend for SerialBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_surface(&self, surface: SurfaceHandle) {
-        self.lock().destroy_surface(surface);
+        self.enqueue_destroy(DeferredDestroy::Surface(surface));
     }
 
     #[cfg(feature = "graphics")]
@@ -827,7 +958,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_compute_pipeline(&self, pipeline: ComputePipelineHandle) {
-        self.lock().destroy_compute_pipeline(pipeline);
+        self.enqueue_destroy(DeferredDestroy::ComputePipeline(pipeline));
     }
 
     fn compute_shader_target(&self) -> Option<crate::slang::ShaderTarget> {
@@ -866,7 +997,7 @@ impl GpuBackend for SerialBackend {
     }
 
     fn destroy_ray_tracing_pipeline(&self, pipeline: RayTracingPipelineHandle) {
-        self.lock().destroy_ray_tracing_pipeline(pipeline);
+        self.enqueue_destroy(DeferredDestroy::RayTracingPipeline(pipeline));
     }
 
     #[cfg(feature = "graphics")]

@@ -900,13 +900,6 @@ pub fn destroy_context_mut(backend: &mut dyn GpuBackendMut, ctx: ContextHandle) 
         run_context_destroy(handle);
     }
 }
-/// Destroy `ctx` without holding the global backend lock across blocking GPU work.
-pub fn destroy_context(backend: &SharedBackend, ctx: ContextHandle) {
-    if let Some(handle) = backend.detach_context_for_destroy(ctx) {
-        run_context_destroy(handle);
-    }
-}
-
 /// Per-context deferred GPU deletion flush cloned out of the backend so
 /// [`Context::boundary_crossed`](crate::Context::boundary_crossed) does not need the global
 /// backend mutex for `flush_deferred_deletions`.

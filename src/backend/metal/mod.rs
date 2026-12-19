@@ -21,7 +21,7 @@ mod dispatch_timing;
 mod frame_table;
 pub(super) mod metal_capture;
 mod mtl;
-use mtl::{MTLCommandBuffer as _, MTLSharedEvent as _};
+use mtl::MTLSharedEvent as _;
 mod objc_catch;
 mod objc_id;
 mod pending_submit;
@@ -316,7 +316,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
                 .iter()
                 .find(|(tv, _)| *tv >= value)
                 .map(|(_, cb)| MetalCommandBufferBlockingWait {
-                    cb: mtl::CommandBuffer::from((**cb).clone()),
+                    cb: cb.clone(),
                     event: sc.timeline_event.clone(),
                     waiter: sc.timeline_waiter.clone(),
                     value,
@@ -1087,7 +1087,7 @@ impl crate::backend::GpuBackendSubmitSession for MetalBackend {
 /// between event-stream ticks about 1 µs apart. A wait that outlasts its prediction
 /// falls back to `waitUntilCompleted`.
 struct MetalCommandBufferBlockingWait {
-    cb: mtl::CommandBuffer,
+    cb: mtl::CommandBufferWait,
     event: mtl::SharedEvent,
     waiter: types::TimelineWaiter,
     value: crate::timeline::TimelineValue,
@@ -1148,7 +1148,7 @@ impl crate::backend::TimelineBlockingWait for MetalCommandBufferBlockingWait {
         let start = std::time::Instant::now();
         let predicted = std::time::Duration::from_nanos(self.estimate_ns.load(Ordering::Relaxed));
         if !self.poll_predicted(start, predicted) {
-            self.cb.waitUntilCompleted();
+            self.cb.wait_until_completed();
         }
         let took = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.estimate_ns.store(took, Ordering::Relaxed);

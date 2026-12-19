@@ -695,7 +695,8 @@ pub struct MetalSubmissionContext {
     pub signal_queue: std::sync::Arc<crate::signal::SignalQueue>,
     /// Last device-global seq value submitted on this context.
     pub last_submitted_seq: u64,
-    pub in_flight_command_buffers: VecDeque<(crate::timeline::TimelineValue, mtl::CommandBuffer)>,
+    pub in_flight_command_buffers:
+        VecDeque<(crate::timeline::TimelineValue, mtl::CommandBufferWait)>,
     /// Thread-scoped reclamation epoch from [`ContextReclamationScope::set_epoch`].
     pub reclamation_context: Option<(std::thread::ThreadId, u64)>,
     /// Swapchain returns posted from completion handlers; drained on `poll_signals`.
