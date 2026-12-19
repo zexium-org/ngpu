@@ -258,6 +258,7 @@ impl RenderTarget {
                 TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
             ),
             Some(self.keepalive()),
+            None,
         ))
     }
 }
