@@ -33,7 +33,8 @@
 //! ```
 
 use crate::GpuType;
-use anyhow::{Context, Result};
+use crate::error::Result;
+use anyhow::Context;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -108,7 +109,10 @@ impl ShaderLibrary {
         let mut seen = std::collections::HashSet::with_capacity(gpu_types.len());
         for gpu_type in gpu_types {
             if !seen.insert(gpu_type.type_name) {
-                anyhow::bail!("duplicate generated GpuType `{}`", gpu_type.type_name);
+                return Err(crate::error::NgpuError::Validation(format!(
+                    "duplicate generated GpuType `{}`",
+                    gpu_type.type_name
+                )));
             }
             generated.push_str(&gpu_type.to_slang_source()?);
             generated.push('\n');
@@ -169,7 +173,7 @@ impl ShaderLibrary {
     /// use std::path::Path;
     ///
     /// let lib = ShaderLibrary::from_directory("mylib", Path::new("shaders/mylib"))?;
-    /// # Ok::<(), anyhow::Error>(())
+    /// # Ok::<(), ngpu::NgpuError>(())
     /// ```
     ///
     /// # Errors
@@ -178,9 +182,9 @@ impl ShaderLibrary {
         let mut modules = HashMap::new();
 
         let primary_path = path.join(format!("{name}.slang"));
-        let primary_source = std::fs::read_to_string(&primary_path).with_context(|| {
-            format!("Failed to read primary module: {}", primary_path.display())
-        })?;
+        let primary_source = std::fs::read_to_string(&primary_path)
+            .with_context(|| format!("Failed to read primary module: {}", primary_path.display()))
+            .map_err(crate::error::NgpuError::from_backend)?;
         modules.insert(name.to_string(), primary_source);
 
         let subdir = path.join(name);
@@ -206,16 +210,19 @@ impl ShaderLibrary {
             if path.is_file() && path.extension().is_some_and(|e| e == "slang") {
                 let stem = path
                     .file_stem()
-                    .with_context(|| format!("Path has no file_stem: {}", path.display()))?
+                    .with_context(|| format!("Path has no file_stem: {}", path.display()))
+                    .map_err(crate::error::NgpuError::from_backend)?
                     .to_string_lossy();
                 let module_name = format!("{prefix}/{stem}");
                 let source = std::fs::read_to_string(&path)
-                    .with_context(|| format!("Failed to read module: {}", path.display()))?;
+                    .with_context(|| format!("Failed to read module: {}", path.display()))
+                    .map_err(crate::error::NgpuError::from_backend)?;
                 modules.insert(module_name, source);
             } else if path.is_dir() {
                 let dir_name = path
                     .file_name()
-                    .with_context(|| format!("Path has no file_name: {}", path.display()))?
+                    .with_context(|| format!("Path has no file_name: {}", path.display()))
+                    .map_err(crate::error::NgpuError::from_backend)?
                     .to_string_lossy();
                 let new_prefix = format!("{prefix}/{dir_name}");
                 Self::read_submodules(modules, &new_prefix, &path)?;

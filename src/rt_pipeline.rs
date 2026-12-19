@@ -1,9 +1,9 @@
 //! Ray-tracing pipelines (`TraceRays` / `DispatchRays`) with an internal SBT.
 
 use crate::backend::{GpuRayTracingPipelineDesc, RayTracingPipelineHandle, SharedBackend};
+use crate::error::Result;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
-use anyhow::Result;
 use std::sync::Arc;
 
 /// DX12 `D3D12_RAYTRACING_SHADER_CONFIG::MaxPayloadSizeInBytes`.
@@ -59,28 +59,33 @@ impl RayTracingPipeline {
         desc: &RayTracingPipelineDesc<'_>,
         label: Option<&str>,
     ) -> Result<Self> {
-        anyhow::ensure!(
-            device
-                .capabilities()
-                .features
-                .contains(crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
-            "this adapter does not support ray tracing pipelines \
+        if !(device
+            .capabilities()
+            .features
+            .contains(crate::RuntimeFeatures::RAY_TRACING_PIPELINES))
+        {
+            return Err(crate::error::NgpuError::Validation(
+                "this adapter does not support ray tracing pipelines \
              (RuntimeFeatures::RAY_TRACING_PIPELINES is clear). \
              hint: use inline RayQuery in a [ngpu_compute] kernel when RAY_QUERY is set \
              (all Metal RT, many iGPUs). Full TraceRays needs Vulkan VK_KHR_ray_tracing_pipeline \
              or DXR. Query device.capabilities().features."
-        );
+                    .to_string(),
+            ));
+        };
         tracing::debug!(?label, "Creating ray tracing pipeline");
         let backend = &device.inner.backend;
-        let handle = backend.create_ray_tracing_pipeline(
-            device.inner.handle,
-            GpuRayTracingPipelineDesc {
-                raygen: desc.raygen.handle,
-                miss: desc.miss.handle,
-                closest_hit: desc.closest_hit.handle,
-            },
-            label,
-        )?;
+        let handle = backend
+            .create_ray_tracing_pipeline(
+                device.inner.handle,
+                GpuRayTracingPipelineDesc {
+                    raygen: desc.raygen.handle,
+                    miss: desc.miss.handle,
+                    closest_hit: desc.closest_hit.handle,
+                },
+                label,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
         Ok(Self {
             _device: device.clone(),
             backend: Arc::clone(&device.inner.backend),

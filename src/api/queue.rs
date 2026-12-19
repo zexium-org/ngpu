@@ -10,6 +10,7 @@ use crate::error::NgpuError;
 use crate::frame_table::FrameTableStaging;
 use crate::timeline::TimelineValue;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// 提出の完了判定に使うタイムライン値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,6 +26,13 @@ pub enum Maintain {
     Poll,
     /// 指定提出の完了まで待つ。
     WaitForSubmission(SubmissionIndex),
+    /// 指定提出の完了まで、最大で `timeout` だけ待つ。
+    WaitForSubmissionTimeout {
+        /// 待つ提出。
+        index: SubmissionIndex,
+        /// 最大待機時間。期限切れは [`NgpuError::SubmitTimeout`]。
+        timeout: Duration,
+    },
     /// 全提出の完了まで待つ。
     Wait,
 }
@@ -126,10 +134,13 @@ impl Queue {
     /// 範囲外、またはバックエンドが書き込みに失敗した場合。
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
         buffer.check_runtime(self.context.runtime())?;
-        let len = u64::try_from(data.len()).map_err(|error| NgpuError::Backend(error.into()))?;
+        let len =
+            u64::try_from(data.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
         buffer.check_range(offset, len)?;
         let backend = backend_of(self.context.runtime());
-        Ok(backend.write_buffer(buffer.raw(), offset, data)?)
+        backend
+            .write_buffer(buffer.raw(), offset, data)
+            .map_err(crate::error::NgpuError::from_backend)
     }
 
     /// テクスチャの 1 ミップ段の矩形へ密詰めのホストデータを書き込む。
@@ -146,14 +157,17 @@ impl Queue {
         texture.check_runtime(self.context.runtime())?;
         texture.check_region(region)?;
         let expected = texture.region_bytes(region);
-        let actual = u64::try_from(data.len()).map_err(|error| NgpuError::Backend(error.into()))?;
+        let actual =
+            u64::try_from(data.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
         if actual != expected {
             return Err(NgpuError::Validation(format!(
                 "texture data is {actual} bytes, expected {expected}"
             )));
         }
         let backend = backend_of(self.context.runtime());
-        Ok(backend.write_texture_region(texture.raw(), region.into(), data)?)
+        backend
+            .write_texture_region(texture.raw(), region.into(), data)
+            .map_err(crate::error::NgpuError::from_backend)
     }
 
     /// `offset` から `out.len()` バイトを読み戻す。提出の完了まで待つブロッキング呼び出し。
@@ -165,13 +179,16 @@ impl Queue {
     /// 範囲外、またはバックエンドが確保・提出・待機・読み出しに失敗した場合。
     pub fn read_buffer(&self, buffer: &Buffer, offset: u64, out: &mut [u8]) -> Result<()> {
         buffer.check_runtime(self.context.runtime())?;
-        let size = u64::try_from(out.len()).map_err(|error| NgpuError::Backend(error.into()))?;
+        let size =
+            u64::try_from(out.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
         if size == 0 {
             return Ok(());
         }
         buffer.check_range(offset, size)?;
         let runtime = self.context.runtime();
-        let staging = backend_of(runtime).alloc_readback_buffer(runtime.inner.handle, size)?;
+        let staging = backend_of(runtime)
+            .alloc_readback_buffer(runtime.inner.handle, size)
+            .map_err(crate::error::NgpuError::from_backend)?;
         let read = self.copy_and_read(buffer, offset, staging, out);
         {
             let backend = backend_of(runtime);
@@ -187,14 +204,17 @@ impl Queue {
         staging: u64,
         out: &mut [u8],
     ) -> Result<()> {
-        let size = u64::try_from(out.len()).map_err(|error| NgpuError::Backend(error.into()))?;
+        let size =
+            u64::try_from(out.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
         let mut encoder =
             CommandEncoder::new(self.context.runtime(), Some("read_buffer"), Arc::default());
         encoder.copy_buffer_to_staging(buffer, offset, staging, size);
         let index = self.submit([encoder.finish()?])?;
         self.poll(Maintain::WaitForSubmission(index))?;
         let backend = backend_of(self.context.runtime());
-        Ok(backend.read_readback_buffer(staging, out)?)
+        backend
+            .read_readback_buffer(staging, out)
+            .map_err(crate::error::NgpuError::from_backend)
     }
 
     /// このキューのコンテキストが保持する遅延破棄の待ち件数（テスト用）。
@@ -208,6 +228,17 @@ impl Queue {
     #[must_use]
     pub fn is_complete(&self, index: SubmissionIndex) -> bool {
         index.belongs_to(self.context.id()) && self.context.gpu_progress() >= index.value()
+    }
+
+    /// `index` の完了まで最大で `timeout` だけ待ち、遅延破棄を回収する。
+    ///
+    /// 期限切れでも提出は取り消されず、後から再度待てる。
+    ///
+    /// # Errors
+    /// 別キューの `index`、期限切れ（[`NgpuError::SubmitTimeout`]）、
+    /// または待機中にデバイスロストなどが発生した場合。
+    pub fn wait_timeout(&self, index: SubmissionIndex, timeout: Duration) -> Result<()> {
+        self.poll(Maintain::WaitForSubmissionTimeout { index, timeout })
     }
 
     /// 完了待ちと遅延破棄の回収。
@@ -225,9 +256,40 @@ impl Queue {
                 }
                 self.context.wait_until(index.value())?
             }
+            Maintain::WaitForSubmissionTimeout { index, timeout } => {
+                if !index.belongs_to(self.context.id()) {
+                    return Err(NgpuError::Validation(
+                        "submission index belongs to a different queue".to_owned(),
+                    ));
+                }
+                self.context.wait_until_timeout(index.value(), timeout)?
+            }
             Maintain::Wait => self.context.wait_until_idle()?,
         }
         self.context.flush_deferred_deletions();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Device;
+
+    #[test]
+    fn wait_timeout_returns_submit_timeout_for_incomplete_submission() -> Result<()> {
+        let (_device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let completed = queue.submit([])?;
+        queue.wait_timeout(completed, Duration::ZERO)?;
+
+        let incomplete = SubmissionIndex::new(queue.context.id(), u64::MAX);
+        let error = queue
+            .wait_timeout(incomplete, Duration::from_millis(1))
+            .expect_err("future submission cannot complete");
+        assert!(matches!(
+            error,
+            NgpuError::SubmitTimeout { timeout } if timeout == Duration::from_millis(1)
+        ));
         Ok(())
     }
 }

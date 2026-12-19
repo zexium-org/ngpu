@@ -1,6 +1,5 @@
 //! Raw-RGBA frame dump for book clips.
 
-use anyhow::{bail, ensure};
 use ngpu::TextureFormat;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -55,9 +54,11 @@ impl CaptureDump {
     /// # Errors
     ///
     /// Fails when `NGPU_EXAMPLE_CAPTURE` is unset or its file cannot be created.
-    pub fn from_env() -> anyhow::Result<Self> {
+    pub fn from_env() -> ngpu::Result<Self> {
         let Some(path) = capture_path() else {
-            bail!("{CAPTURE_ENV} is not set");
+            return Err(ngpu::NgpuError::Validation(format!(
+                "{CAPTURE_ENV} is not set"
+            )));
         };
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -103,17 +104,18 @@ impl CaptureDump {
     /// # Errors
     ///
     /// Fails when `pixels` does not match the capture size or the write fails.
-    pub fn write_rgba(&mut self, pixels: &[u8]) -> anyhow::Result<()> {
+    pub fn write_rgba(&mut self, pixels: &[u8]) -> ngpu::Result<()> {
         let expected = (self.width as usize)
             .saturating_mul(self.height as usize)
             .saturating_mul(BYTES_PER_PIXEL);
-        ensure!(
-            pixels.len() == expected,
-            "capture frame is {} bytes, expected {expected} ({}x{} rgba)",
-            pixels.len(),
-            self.width,
-            self.height
-        );
+        if !(pixels.len() == expected) {
+            return Err(ngpu::NgpuError::Validation(format!(
+                "capture frame is {} bytes, expected {expected} ({}x{} rgba)",
+                pixels.len(),
+                self.width,
+                self.height
+            )));
+        };
         self.writer.write_all(pixels)?;
         self.written += 1;
         self.time += self.frame_dt;

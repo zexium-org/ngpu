@@ -3,7 +3,8 @@
 //! Handles finding and loading the Slang shared library across platforms.
 //! Slang binaries are embedded at compile time and extracted to a cache directory.
 
-use anyhow::{Context, Result};
+use crate::error::Result;
+use anyhow::Context;
 use libloading::Library;
 use std::fs;
 use std::path::PathBuf;
@@ -190,12 +191,14 @@ impl std::ops::Deref for SlangLibrary {
 /// The returned pointer is valid only while `library` stays loaded.
 unsafe fn load_symbol<T: Copy>(library: &Library, name: &'static [u8]) -> Result<T> {
     // SAFETY: the caller guarantees that `T` matches the symbol's signature.
-    let symbol = unsafe { library.get::<T>(name) }.with_context(|| {
-        format!(
-            "Failed to load {}",
-            String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name))
-        )
-    })?;
+    let symbol = unsafe { library.get::<T>(name) }
+        .with_context(|| {
+            format!(
+                "Failed to load {}",
+                String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name))
+            )
+        })
+        .map_err(crate::error::NgpuError::from_backend)?;
     Ok(*symbol)
 }
 
@@ -225,7 +228,8 @@ impl SlangLibrary {
 
         // Safety: We're loading a known library with a stable C ABI
         let library = unsafe { Library::new(&lib_path) }
-            .with_context(|| format!("Failed to load Slang library from {}", lib_path.display()))?;
+            .with_context(|| format!("Failed to load Slang library from {}", lib_path.display()))
+            .map_err(crate::error::NgpuError::from_backend)?;
 
         ngpu_event!(
             "slang.library.load",
@@ -273,12 +277,12 @@ impl SlangLibrary {
             return Ok(path);
         }
 
-        anyhow::bail!(
+        Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
             "Could not find or extract Slang library. Options:\n\
              1. Ensure slang is bundled next to the executable\n\
              2. Set NGPU_SLANG_PATH environment variable\n\
              3. Slang version {SLANG_VERSION} may not be embedded"
-        )
+        )))
     }
 
     /// Find vendored library next to the executable.
@@ -372,9 +376,9 @@ impl SlangLibrary {
         );
 
         // Create cache directory
-        fs::create_dir_all(cache_dir).with_context(|| {
-            format!("Failed to create cache directory: {}", cache_dir.display())
-        })?;
+        fs::create_dir_all(cache_dir)
+            .with_context(|| format!("Failed to create cache directory: {}", cache_dir.display()))
+            .map_err(crate::error::NgpuError::from_backend)?;
 
         // Extract each file. PID-scoped temp names avoid conflicts when multiple
         // processes extract concurrently (e.g. cargo-nextest parallel workers).
@@ -383,9 +387,9 @@ impl SlangLibrary {
             let dest_path = cache_dir.join(filename);
             let temp_path = cache_dir.join(format!("{filename}.{pid}.tmp"));
 
-            fs::write(&temp_path, bytes).with_context(|| {
-                format!("Failed to write Slang library: {}", temp_path.display())
-            })?;
+            fs::write(&temp_path, bytes)
+                .with_context(|| format!("Failed to write Slang library: {}", temp_path.display()))
+                .map_err(crate::error::NgpuError::from_backend)?;
 
             // rename is atomic on POSIX; on Windows it replaces the target.
             // If another process already placed the file, that's fine.
@@ -394,13 +398,15 @@ impl SlangLibrary {
                     let _ = fs::remove_file(&temp_path);
                     tracing::debug!("Extracted by another process: {filename}");
                 } else {
-                    return Err(e).with_context(|| {
-                        format!(
-                            "Failed to rename {} to {}",
-                            temp_path.display(),
-                            dest_path.display()
-                        )
-                    });
+                    return Err::<(), anyhow::Error>(e.into())
+                        .with_context(|| {
+                            format!(
+                                "Failed to rename {} to {}",
+                                temp_path.display(),
+                                dest_path.display()
+                            )
+                        })
+                        .map_err(crate::error::NgpuError::from_backend);
                 }
             } else {
                 tracing::debug!("Extracted: {filename} ({} bytes)", bytes.len());
@@ -410,7 +416,8 @@ impl SlangLibrary {
         // Write the sentinel last so a partial extraction never leaves a valid marker.
         let sentinel_tmp = cache_dir.join(format!("version.{pid}.txt"));
         fs::write(&sentinel_tmp, SLANG_VERSION)
-            .context("Failed to write Slang version sentinel")?;
+            .context("Failed to write Slang version sentinel")
+            .map_err(crate::error::NgpuError::from_backend)?;
         let _ = fs::rename(&sentinel_tmp, cache_dir.join("version.txt"));
 
         ngpu_event!(

@@ -1,7 +1,6 @@
 //! Frame destination: window swapchain or capture dump.
 
 use crate::recording::CaptureDump;
-use anyhow::ensure;
 use ngpu::api::{
     CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex,
     Surface, Texture, TextureCopyRegion, TextureDesc,
@@ -41,14 +40,14 @@ impl Output {
         format: TextureFormat,
         (width, height): (u32, u32),
         depth: Option<DepthFormat>,
-    ) -> anyhow::Result<RenderTarget> {
-        Ok(device.create_render_target(&RenderTargetDesc {
+    ) -> ngpu::Result<RenderTarget> {
+        device.create_render_target(&RenderTargetDesc {
             width: width.max(1),
             height: height.max(1),
             color_formats: vec![format],
             depth,
             sample_count: ngpu::SampleCount::X1,
-        })?)
+        })
     }
 
     /// Recreate the offscreen target with a depth attachment; kept across [`Self::resize`].
@@ -56,7 +55,7 @@ impl Output {
     /// # Errors
     ///
     /// Fails when the render target cannot be created.
-    pub fn with_depth(mut self, device: &Device, depth: DepthFormat) -> anyhow::Result<Self> {
+    pub fn with_depth(mut self, device: &Device, depth: DepthFormat) -> ngpu::Result<Self> {
         self.depth = Some(depth);
         self.target = Self::target_for(device, self.target.format(), self.size(), self.depth)?;
         Ok(self)
@@ -67,7 +66,7 @@ impl Output {
     /// # Errors
     ///
     /// Fails when the surface or render target cannot be created.
-    pub fn window(device: &Device, queue: &Queue, window: &Window) -> anyhow::Result<Self> {
+    pub fn window(device: &Device, queue: &Queue, window: &Window) -> ngpu::Result<Self> {
         let surface = Surface::new(device, queue, window, &SurfaceConfig::default())?;
         let target = Self::target_for(device, surface.format()?, surface.size()?, None)?;
         Ok(Self {
@@ -82,7 +81,7 @@ impl Output {
     /// # Errors
     ///
     /// Fails when the dump file, capture texture, readback ring or render target cannot be created.
-    pub fn capture(device: &Device, queue: &Queue) -> anyhow::Result<Self> {
+    pub fn capture(device: &Device, queue: &Queue) -> ngpu::Result<Self> {
         let dump = CaptureDump::from_env()?;
         let (width, height) = dump.size();
         let format = CaptureDump::format();
@@ -156,7 +155,7 @@ impl Output {
     /// # Errors
     ///
     /// Fails when the surface or render target cannot be resized.
-    pub fn resize(&mut self, device: &Device, width: u32, height: u32) -> anyhow::Result<()> {
+    pub fn resize(&mut self, device: &Device, width: u32, height: u32) -> ngpu::Result<()> {
         if let Sink::Window(surface) = &self.sink {
             surface.resize(width, height)?;
             self.target =
@@ -180,7 +179,7 @@ impl Output {
         &mut self,
         queue: &Queue,
         encoder: CommandEncoder,
-    ) -> anyhow::Result<SubmissionIndex> {
+    ) -> ngpu::Result<SubmissionIndex> {
         self.submit(queue, encoder, &Source::Target)
     }
 
@@ -194,7 +193,7 @@ impl Output {
         queue: &Queue,
         encoder: CommandEncoder,
         source: &Texture,
-    ) -> anyhow::Result<SubmissionIndex> {
+    ) -> ngpu::Result<SubmissionIndex> {
         self.submit(queue, encoder, &Source::Texture(source))
     }
 
@@ -229,7 +228,7 @@ impl Output {
         queue: &Queue,
         mut encoder: CommandEncoder,
         source: &Source<'_>,
-    ) -> anyhow::Result<SubmissionIndex> {
+    ) -> ngpu::Result<SubmissionIndex> {
         let submitted = match &mut self.sink {
             Sink::Window(surface) => {
                 let frame = surface.begin_frame()?;
@@ -243,10 +242,11 @@ impl Output {
                 let index = queue.submit([encoder.finish()?])?;
                 capture.ring.commit(ticket, index)?;
                 queue.poll(Maintain::WaitForSubmission(index))?;
-                ensure!(
-                    capture.ring.try_read(ticket, &mut capture.pixels)?,
-                    "capture readback not ready"
-                );
+                if !(capture.ring.try_read(ticket, &mut capture.pixels)?) {
+                    return Err(ngpu::NgpuError::Validation(
+                        "capture readback not ready".to_string(),
+                    ));
+                };
                 capture.dump.write_rgba(&capture.pixels)?;
                 index
             }

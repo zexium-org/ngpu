@@ -52,7 +52,7 @@ struct App {
 }
 
 impl App {
-    fn new() -> anyhow::Result<Self> {
+    fn new() -> ngpu::Result<Self> {
         Ok(Self {
             instance: Instance::new()?,
             gpu: None,
@@ -73,7 +73,7 @@ impl App {
         run_limit_secs().unwrap_or(60.0)
     }
 
-    fn init_gpu(&mut self, window: Option<&Window>) -> anyhow::Result<()> {
+    fn init_gpu(&mut self, window: Option<&Window>) -> ngpu::Result<()> {
         let runtime = self
             .instance
             .request_adapter(&RequestAdapterOptions::default())?
@@ -126,7 +126,7 @@ impl App {
         Ok(())
     }
 
-    fn render_frame(&mut self) -> anyhow::Result<()> {
+    fn render_frame(&mut self) -> ngpu::Result<()> {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             if size.width == 0 || size.height == 0 {
@@ -252,7 +252,7 @@ impl ApplicationHandler for App {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ngpu::Result<()> {
     init_tracing();
 
     if capture_requested() {

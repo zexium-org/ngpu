@@ -5,7 +5,6 @@
 
 mod common;
 
-use anyhow::{Result, anyhow};
 use common::Gpu;
 use ngpu::api::{
     AccelBuild, BindlessId, Buffer, BufferInitDesc, ComputePipelineDesc, Device, Maintain,
@@ -13,6 +12,7 @@ use ngpu::api::{
 };
 use ngpu::types::{BufferFlags, ResourceAccess};
 use ngpu::{AccelInstance, AccelerationStructure, BufferKind, RayTracingPipelineDesc};
+use ngpu::{NgpuError, Result};
 
 const RAY_COUNT: u32 = 8;
 const OPEN_MASK: u8 = 0xFF;
@@ -80,7 +80,7 @@ impl Scene {
     fn tlas_binding(&self) -> Result<BindlessId> {
         self.tlas
             .bindless_id()
-            .ok_or_else(|| anyhow!("TLAS has no binding"))
+            .ok_or_else(|| NgpuError::Validation("TLAS has no binding".to_string()))
     }
 }
 
@@ -123,18 +123,18 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
 }
 
 fn hit_buffer(device: &Device) -> Result<Buffer> {
-    Ok(device.create_buffer_init(&BufferInitDesc {
+    device.create_buffer_init(&BufferInitDesc {
         label: Some("hits"),
         contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
         kind: BufferKind::Scattered,
         element_stride: Some(4),
         flags: BufferFlags::COPY_SRC,
-    })?)
+    })
 }
 
 fn hit_binding(hits: &Buffer) -> Result<BindlessId> {
     hits.bindless_id(ResourceAccess::ReadWrite)
-        .ok_or_else(|| anyhow!("hit buffer has no UAV binding"))
+        .ok_or_else(|| NgpuError::Validation("hit buffer has no UAV binding".to_string()))
 }
 
 fn read_hits(gpu: &Gpu, hits: &Buffer) -> Result<Vec<u32>> {

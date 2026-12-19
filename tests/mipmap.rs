@@ -2,8 +2,8 @@
 
 mod common;
 
-use anyhow::{Result, ensure};
 use common::Gpu;
+use ngpu::Result;
 use ngpu::api::{Maintain, TextureDataLayout, TextureDesc};
 use ngpu::readback::ReadbackRing;
 use ngpu::{TextureFlags, TextureFormat, TextureKind};
@@ -61,11 +61,12 @@ fn generated_levels_match_box_filter() -> Result<()> {
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
         mip_levels: 0,
     })?;
-    ensure!(
-        texture.mip_levels() == 4,
-        "expected 4 levels, got {}",
-        texture.mip_levels()
-    );
+    if !(texture.mip_levels() == 4) {
+        return Err(ngpu::NgpuError::Validation(format!(
+            "expected 4 levels, got {}",
+            texture.mip_levels()
+        )));
+    };
     queue.write_texture(
         &texture,
         &base_pixels(),
@@ -93,16 +94,22 @@ fn generated_levels_match_box_filter() -> Result<()> {
         ring.commit(ticket, index)?;
         queue.poll(Maintain::WaitForSubmission(index))?;
         let mut actual = vec![0; ring.byte_len()?];
-        ensure!(ring.try_read(ticket, &mut actual)?, "readback not ready");
-        ensure!(
-            actual.len() == expected.len(),
-            "level {level}: size mismatch"
-        );
+        if !(ring.try_read(ticket, &mut actual)?) {
+            return Err(ngpu::NgpuError::Validation(
+                "readback not ready".to_string(),
+            ));
+        };
+        if !(actual.len() == expected.len()) {
+            return Err(ngpu::NgpuError::Validation(format!(
+                "level {level}: size mismatch"
+            )));
+        };
         for (offset, (&got, &want)) in actual.iter().zip(&expected).enumerate() {
-            ensure!(
-                (i32::from(got) - i32::from(want)).abs() <= TOLERANCE,
-                "level {level} byte {offset}: got {got}, expected {want}"
-            );
+            if !((i32::from(got) - i32::from(want)).abs() <= TOLERANCE) {
+                return Err(ngpu::NgpuError::Validation(format!(
+                    "level {level} byte {offset}: got {got}, expected {want}"
+                )));
+            };
         }
         expected = reduce(&expected, size);
         size = (size / 2).max(1);

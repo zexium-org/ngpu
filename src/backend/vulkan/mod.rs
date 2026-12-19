@@ -1675,6 +1675,8 @@ impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
             if e == sys::Error::ERROR_DEVICE_LOST {
                 self.device_lost
                     .store(true, std::sync::atomic::Ordering::Relaxed);
+                return Err(anyhow::Error::new(crate::error::BackendFailure::DeviceLost)
+                    .context(format!("wait_semaphores: {e:?}")));
             }
             anyhow::bail!("wait_semaphores: {e:?}");
         }

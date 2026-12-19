@@ -43,9 +43,10 @@
 
 use crate::OptimizationLevel;
 use crate::backend::{ShaderHandle, SharedBackend};
+use crate::error::Result;
 use crate::runtime::Runtime;
 use crate::slang::{GpuType, LayoutCheck, OwnedLayoutCheck};
-use anyhow::{Context, Result, bail};
+use anyhow::Context;
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
@@ -155,7 +156,7 @@ impl ShaderModule {
     ///         return float4(rainbow(input.uv.x), 1.0);
     ///     }
     /// "#)?;
-    /// # Ok::<(), anyhow::Error>(())
+    /// # Ok::<(), ngpu::NgpuError>(())
     /// ```
     ///
     /// # Errors
@@ -311,7 +312,10 @@ impl ShaderModule {
         let mut names = std::collections::HashSet::with_capacity(gpu_types.len());
         for gpu_type in gpu_types {
             if !names.insert(gpu_type.type_name) {
-                bail!("duplicate generated GpuType `{}`", gpu_type.type_name);
+                return Err(crate::error::NgpuError::Validation(format!(
+                    "duplicate generated GpuType `{}`",
+                    gpu_type.type_name
+                )));
             }
             generated_checks.push(gpu_type.generate()?.check);
         }
@@ -321,7 +325,8 @@ impl ShaderModule {
 
         let library_paths = device
             .get_shader_search_paths()
-            .context("Failed to prepare shader library paths")?;
+            .context("Failed to prepare shader library paths")
+            .map_err(crate::error::NgpuError::from_backend)?;
         let all_paths: Vec<String> = library_paths
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
@@ -329,14 +334,16 @@ impl ShaderModule {
         let path_refs: Vec<&str> = all_paths.iter().map(std::string::String::as_str).collect();
 
         let backend = &device.inner.backend;
-        let handle = backend.create_shader_with_checks(
-            device.inner.handle,
-            source,
-            &path_refs,
-            &[],
-            OptimizationLevel::default(),
-            generated_checks,
-        )?;
+        let handle = backend
+            .create_shader_with_checks(
+                device.inner.handle,
+                source,
+                &path_refs,
+                &[],
+                OptimizationLevel::default(),
+                generated_checks,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
         backend.destroy_shader(handle);
         Ok(())
     }
@@ -357,7 +364,10 @@ impl ShaderModule {
         let mut names = std::collections::HashSet::with_capacity(gpu_types.len());
         for gpu_type in gpu_types {
             if !names.insert(gpu_type.type_name) {
-                bail!("duplicate generated GpuType `{}`", gpu_type.type_name);
+                return Err(crate::error::NgpuError::Validation(format!(
+                    "duplicate generated GpuType `{}`",
+                    gpu_type.type_name
+                )));
             }
             let generated = gpu_type.generate()?;
             generated_source.push_str(&generated.source);
@@ -391,7 +401,8 @@ impl ShaderModule {
 
         let library_paths = device
             .get_shader_search_paths()
-            .context("Failed to prepare shader library paths")?;
+            .context("Failed to prepare shader library paths")
+            .map_err(crate::error::NgpuError::from_backend)?;
 
         let all_paths: Vec<String> = library_paths
             .iter()
@@ -472,22 +483,26 @@ impl ShaderModule {
 
         let backend = &device.inner.backend;
         let handle = if layout_checks.is_empty() {
-            backend.create_shader_with_paths(
-                device.inner.handle,
-                source.as_ref(),
-                &path_refs,
-                &define_refs,
-                optimization_level,
-            )?
+            backend
+                .create_shader_with_paths(
+                    device.inner.handle,
+                    source.as_ref(),
+                    &path_refs,
+                    &define_refs,
+                    optimization_level,
+                )
+                .map_err(crate::error::NgpuError::from_backend)?
         } else {
-            backend.create_shader_with_checks(
-                device.inner.handle,
-                source.as_ref(),
-                &path_refs,
-                &define_refs,
-                optimization_level,
-                layout_checks.to_vec(),
-            )?
+            backend
+                .create_shader_with_checks(
+                    device.inner.handle,
+                    source.as_ref(),
+                    &path_refs,
+                    &define_refs,
+                    optimization_level,
+                    layout_checks.to_vec(),
+                )
+                .map_err(crate::error::NgpuError::from_backend)?
         };
 
         tracing::debug!("Shader module created");

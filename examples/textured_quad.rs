@@ -5,7 +5,6 @@
 //!
 //! Run with: `cargo run --example textured_quad --features examples`
 
-use anyhow::{Result, anyhow};
 use ngpu::api::{
     BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc,
     RenderPipeline, RenderPipelineDesc, Sampler, ShaderDesc, Texture, TextureDataLayout,
@@ -19,6 +18,7 @@ use ngpu::{
         TextureKind,
     },
 };
+use ngpu::{NgpuError, Result};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
     report_average_fps, reveal_window,
@@ -201,10 +201,10 @@ impl App {
 
         let texture_id = texture
             .bindless_id(ResourceAccess::Read, 0)
-            .ok_or_else(|| anyhow!("texture has no read binding"))?;
+            .ok_or_else(|| NgpuError::Validation(format!("texture has no read binding")))?;
         let sampler_id = sampler
             .bindless_id()
-            .ok_or_else(|| anyhow!("sampler has no binding"))?;
+            .ok_or_else(|| NgpuError::Validation(format!("sampler has no binding")))?;
 
         self.gpu = Some(Gpu {
             device,
@@ -335,7 +335,7 @@ impl ApplicationHandler for App {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ngpu::Result<()> {
     init_tracing();
 
     if capture_requested() {

@@ -1,6 +1,7 @@
 //! Render pipeline management.
 
 use crate::backend::{GpuBackend, PipelineHandle, SharedBackend};
+use crate::error::Result;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use crate::slang::ffi::SlangStage;
@@ -13,7 +14,6 @@ use crate::types::{
     ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, SampleCount,
     TextureFormat, VertexBufferLayout,
 };
-use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -195,29 +195,35 @@ impl<'a> RenderPipelineBuilder<'a> {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn build(self) -> Result<RenderPipeline> {
-        let vertex_shader = self
-            .vertex
-            .ok_or_else(|| anyhow::anyhow!("RenderPipeline::builder requires .vertex(&shader)"))?;
+        let vertex_shader = self.vertex.ok_or_else(|| {
+            crate::error::NgpuError::Validation(
+                "RenderPipeline::builder requires .vertex(&shader)".to_owned(),
+            )
+        })?;
         let fragment_shader = self.fragment.ok_or_else(|| {
-            anyhow::anyhow!("RenderPipeline::builder requires .fragment(&shader)")
+            crate::error::NgpuError::Validation(
+                "RenderPipeline::builder requires .fragment(&shader)".to_owned(),
+            )
         })?;
         let desc = &self.desc;
-        anyhow::ensure!(
-            (1..=MAX_COLOR_TARGETS).contains(&desc.targets.len()),
-            "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
-            desc.targets.len()
-        );
+        if !((1..=MAX_COLOR_TARGETS).contains(&desc.targets.len())) {
+            return Err(crate::error::NgpuError::Validation(format!(
+                "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
+                desc.targets.len()
+            )));
+        };
 
         let capabilities = self.device.capabilities();
         for target in &desc.targets {
-            anyhow::ensure!(
-                capabilities
-                    .supported_sample_counts(target.format)
-                    .contains(desc.sample_count.flag()),
-                "{:?} is not supported for {:?}",
-                desc.sample_count,
-                target.format
-            );
+            if !(capabilities
+                .supported_sample_counts(target.format)
+                .contains(desc.sample_count.flag()))
+            {
+                return Err(crate::error::NgpuError::Validation(format!(
+                    "{:?} is not supported for {:?}",
+                    desc.sample_count, target.format
+                )));
+            };
         }
 
         tracing::debug!(
@@ -267,12 +273,14 @@ impl<'a> RenderPipelineBuilder<'a> {
         )
         .with_depth_stencil(desc.depth_stencil.as_ref())
         .with_samples(desc.sample_count);
-        let handle = backend.create_pipeline(
-            self.device.inner.handle,
-            vertex_shader.handle,
-            fragment_shader.handle,
-            &raster,
-        )?;
+        let handle = backend
+            .create_pipeline(
+                self.device.inner.handle,
+                vertex_shader.handle,
+                fragment_shader.handle,
+                &raster,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
 
         let interface = if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
@@ -434,34 +442,42 @@ impl<'a> MeshPipelineBuilder<'a> {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn build(self) -> Result<MeshPipeline> {
-        let mesh = self
-            .mesh
-            .ok_or_else(|| anyhow::anyhow!("MeshPipeline::builder requires .mesh(&shader)"))?;
-        let fragment = self
-            .fragment
-            .ok_or_else(|| anyhow::anyhow!("MeshPipeline::builder requires .fragment(&shader)"))?;
-        anyhow::ensure!(
-            self.device
-                .capabilities()
-                .features
-                .contains(crate::RuntimeFeatures::MESH_SHADERS),
-            "this adapter does not support mesh shaders (RuntimeFeatures::MESH_SHADERS is clear). \
+        let mesh = self.mesh.ok_or_else(|| {
+            crate::error::NgpuError::Validation(
+                "MeshPipeline::builder requires .mesh(&shader)".to_owned(),
+            )
+        })?;
+        let fragment = self.fragment.ok_or_else(|| {
+            crate::error::NgpuError::Validation(
+                "MeshPipeline::builder requires .fragment(&shader)".to_owned(),
+            )
+        })?;
+        if !(self
+            .device
+            .capabilities()
+            .features
+            .contains(crate::RuntimeFeatures::MESH_SHADERS))
+        {
+            return Err(crate::error::NgpuError::Validation("this adapter does not support mesh shaders (RuntimeFeatures::MESH_SHADERS is clear). \
              hint: skip MeshPipeline::new, or pick an adapter with mesh shaders \
              (Vulkan VK_EXT_mesh_shader, DX12 mesh tier 1, Metal Apple7 / Mac2). \
-             Query device.capabilities().features."
-        );
-        if self.amplification.is_some() {
-            anyhow::ensure!(
-                self.device
-                    .capabilities()
-                    .features
-                    .contains(crate::RuntimeFeatures::AMPLIFICATION_SHADERS),
+             Query device.capabilities().features.".to_string()));
+        };
+        if self.amplification.is_some()
+            && !(self
+                .device
+                .capabilities()
+                .features
+                .contains(crate::RuntimeFeatures::AMPLIFICATION_SHADERS))
+        {
+            return Err(crate::error::NgpuError::Validation(
                 "this adapter does not support amplification/task shaders \
                  (RuntimeFeatures::AMPLIFICATION_SHADERS is clear). \
                  hint: set MeshPipelineDesc::amplification to None, or pick an adapter that \
                  sets AMPLIFICATION_SHADERS."
-            );
-        }
+                    .to_string(),
+            ));
+        };
         tracing::debug!(?self.label, "Creating mesh pipeline");
 
         let mut linked = crate::slang::graphics_link::link_mesh_pipeline(
@@ -510,17 +526,19 @@ impl<'a> MeshPipelineBuilder<'a> {
             let _ = backend.compile_shader_stage(fragment.handle, SlangStage::Fragment);
             refine_mesh_from_reflection(&**backend, mesh, fragment, self.amplification, link)?;
         }
-        let handle = backend.create_mesh_pipeline(
-            self.device.inner.handle,
-            crate::backend::GpuMeshPipelineDesc {
-                mesh: mesh.handle,
-                fragment: fragment.handle,
-                amplification: self.amplification.map(|s| s.handle),
-            },
-            &raster,
-            self.depth_stencil.as_ref(),
-            self.label,
-        )?;
+        let handle = backend
+            .create_mesh_pipeline(
+                self.device.inner.handle,
+                crate::backend::GpuMeshPipelineDesc {
+                    mesh: mesh.handle,
+                    fragment: fragment.handle,
+                    amplification: self.amplification.map(|s| s.handle),
+                },
+                &raster,
+                self.depth_stencil.as_ref(),
+                self.label,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
         let interface = if let Some(link) = linked {
             backend.apply_graphics_resource_contract(handle, &link.interface.resources);
             link.interface

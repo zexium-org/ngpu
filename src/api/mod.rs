@@ -32,4 +32,4 @@ pub use resource::{
 pub use surface::{Surface, SurfaceFrame};
 
 /// 公開 API 共通の結果型。
-pub type Result<T> = std::result::Result<T, crate::NgpuError>;
+pub use crate::error::{NgpuError, Result};

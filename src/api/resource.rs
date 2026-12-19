@@ -123,13 +123,15 @@ impl Buffer {
         }
         tracing::trace!(label = ?desc.label, size = desc.size, "creating buffer");
         let backend = backend_of(runtime);
-        let handle = backend.create_buffer(
-            runtime.inner.handle,
-            desc.size,
-            desc.kind,
-            desc.element_stride,
-            desc.flags,
-        )?;
+        let handle = backend
+            .create_buffer(
+                runtime.inner.handle,
+                desc.size,
+                desc.kind,
+                desc.element_stride,
+                desc.flags,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
         let (uav, srv, cbv) = match desc.kind {
             BufferKind::Broadcast => (None, None, backend.buffer_bindless_index(handle)),
             BufferKind::Scattered => (
@@ -323,17 +325,19 @@ impl Texture {
         }
         tracing::trace!(label = ?desc.label, mip_levels, "creating texture");
         let backend = backend_of(runtime);
-        let handle = backend.create_texture(
-            runtime.inner.handle,
-            TextureExtent {
-                width: desc.width,
-                height: desc.height,
-                mip_levels,
-            },
-            desc.format,
-            desc.kind,
-            desc.flags,
-        )?;
+        let handle = backend
+            .create_texture(
+                runtime.inner.handle,
+                TextureExtent {
+                    width: desc.width,
+                    height: desc.height,
+                    mip_levels,
+                },
+                desc.format,
+                desc.kind,
+                desc.flags,
+            )
+            .map_err(crate::error::NgpuError::from_backend)?;
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }
@@ -585,7 +589,9 @@ pub struct Sampler {
 impl Sampler {
     pub(super) fn create(runtime: &Runtime, desc: &crate::types::SamplerDesc) -> Result<Self> {
         let backend = backend_of(runtime);
-        let handle = backend.create_sampler(runtime.inner.handle, desc)?;
+        let handle = backend
+            .create_sampler(runtime.inner.handle, desc)
+            .map_err(crate::error::NgpuError::from_backend)?;
         let id = backend.sampler_bindless_index(handle);
         Ok(Self {
             shared: Arc::new(SamplerShared {

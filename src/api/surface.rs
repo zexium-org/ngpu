@@ -45,7 +45,8 @@ impl Surface {
         let handle = {
             let backend = backend_of(&runtime);
             backend.create_surface(runtime.inner.handle, window, window, config)
-        }?;
+        }
+        .map_err(crate::error::NgpuError::from_backend)?;
         let surface = Self {
             runtime,
             context: queue.context().clone(),
@@ -105,7 +106,9 @@ impl Surface {
             return Ok(());
         }
         let backend = backend_of(&self.runtime);
-        Ok(backend.surface_resize(self.handle, width, height)?)
+        backend
+            .surface_resize(self.handle, width, height)
+            .map_err(crate::error::NgpuError::from_backend)
     }
 
     /// 現在のピクセル寸法。
@@ -129,7 +132,9 @@ impl Surface {
     /// # Errors
     /// バックエンドが問い合わせに失敗した場合。
     pub fn capabilities(&self) -> Result<SurfaceCapabilities> {
-        Ok(backend_of(&self.runtime).surface_capabilities(self.handle)?)
+        backend_of(&self.runtime)
+            .surface_capabilities(self.handle)
+            .map_err(crate::error::NgpuError::from_backend)
     }
 
     /// 表示モードを変更する。
@@ -138,7 +143,9 @@ impl Surface {
     /// バックエンドが非対応のモードの場合。
     pub fn set_present_mode(&self, mode: PresentMode) -> Result<()> {
         let backend = backend_of(&self.runtime);
-        Ok(backend.surface_set_present_mode(self.handle, mode)?)
+        backend
+            .surface_set_present_mode(self.handle, mode)
+            .map_err(crate::error::NgpuError::from_backend)
     }
 }
 
@@ -188,11 +195,17 @@ impl SurfaceFrame {
                 ));
             }
             Some(index) => index.value(),
-            None => backend_of(&self.runtime).submit_frame(&self.token)?,
+            None => backend_of(&self.runtime)
+                .submit_frame(&self.token)
+                .map_err(crate::error::NgpuError::from_backend)?,
         };
-        let work = backend_of(&self.runtime).take_present_gpu_work(self.token, submit_value)?;
-        let finish = work.run()?;
-        let present_value = backend_of(&self.runtime).finish_present(finish, submit_value)?;
+        let work = backend_of(&self.runtime)
+            .take_present_gpu_work(self.token, submit_value)
+            .map_err(crate::error::NgpuError::from_backend)?;
+        let finish = work.run().map_err(crate::error::NgpuError::from_backend)?;
+        let present_value = backend_of(&self.runtime)
+            .finish_present(finish, submit_value)
+            .map_err(crate::error::NgpuError::from_backend)?;
         self.context.advance_high_water_timeline(present_value);
         Ok(SubmissionIndex::new(self.context.id(), present_value))
     }

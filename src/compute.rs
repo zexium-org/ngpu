@@ -1,9 +1,9 @@
 //! Compute pipeline management.
 
 use crate::backend::{ComputePipelineHandle, SharedBackend};
+use crate::error::Result;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
-use anyhow::Result;
 use std::sync::Arc;
 
 /// Native compute PSO lifetime. [`ComputePipeline`] and recorded commands share this
@@ -103,20 +103,28 @@ impl ComputePipeline {
                 .inner
                 .backend
                 .unlocked_compute_prepare(compute_shader.handle);
-            job.map(|job| job()).transpose()?
+            job.map(|job| job())
+                .transpose()
+                .map_err(crate::error::NgpuError::from_backend)?
         };
 
         let backend = &device.inner.backend;
         if let Some((bytecode, reflection)) = seeded {
-            backend.seed_compute_stage(compute_shader.handle, &bytecode, reflection)?;
+            backend
+                .seed_compute_stage(compute_shader.handle, &bytecode, reflection)
+                .map_err(crate::error::NgpuError::from_backend)?;
         }
         if let Some(prepared) = prepared {
-            backend.seed_compute_pipeline(compute_shader.handle, prepared)?;
+            backend
+                .seed_compute_pipeline(compute_shader.handle, prepared)
+                .map_err(crate::error::NgpuError::from_backend)?;
         }
 
         let handle = {
             let _tz = crate::tracy_zone!("ngpu.compute_pipeline.create_pso");
-            backend.create_compute_pipeline(device.inner.handle, compute_shader.handle, label)?
+            backend
+                .create_compute_pipeline(device.inner.handle, compute_shader.handle, label)
+                .map_err(crate::error::NgpuError::from_backend)?
         };
 
         tracing::debug!("Compute pipeline created");
