@@ -23,12 +23,12 @@ slang/
 
 ## Who runs `download.sh`?
 
-**Application developers do not.** `cargo build` / `pip install -e` runs `goldy/build.rs`,
-which downloads the pinned Slang version into `bin/{platform}/` when missing, then
-embeds those bytes into the Goldy library.
+**Application developers do not.** `cargo build` runs ngpu's `build.rs`, which
+downloads the pinned Slang version into `bin/{platform}/` when missing, then
+embeds those bytes into the ngpu library.
 
 Run `download.sh` when **bumping the pinned Slang version** or preparing **release
-artifacts** (CI, wheels, FFI packages) that copy DLLs next to shipped binaries:
+artifacts** that copy DLLs next to shipped binaries:
 
 ```bash
 ./download.sh              # version from manifest.json
@@ -41,10 +41,10 @@ It is actually unused. It is just a local reference for the ffi implementation.
 
 ## Runtime loading
 
-At runtime Goldy loads Slang dynamically (search order in `goldy/src/slang/loader.rs`):
+At runtime ngpu loads Slang dynamically (search order in `src/slang/loader.rs`):
 
-1. `GOLDY_SLANG_PATH` if set
-2. Slang DLLs next to the running executable (wheel / FFI layout)
+1. `NGPU_SLANG_PATH` if set
+2. Slang DLLs next to the running executable
 3. Cache directory — extracted from bytes embedded at compile time
 
 ## Version

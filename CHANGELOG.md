@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+> Note: ngpu was derived from Goldy. Older entries below are inherited upstream
+> history and may describe APIs, backends, bindings, or environment variables
+> that ngpu has removed or renamed. Treat the current README and source as the
+> authority for supported functionality.
+
 ## [Unreleased]
 
 ### Added
@@ -42,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RenderPipelineDesc::target_format` and `RenderPipelineDesc::blend` are removed.
   `copy_render_target_to_texture` copies color attachment 0.
 - Mesh pipelines keep a single color target.
-- The Vulkan backend uses `vulkane::raw` (pinned `=0.50`) through an internal facade instead of
+- The Vulkan backend uses `vulkane::raw` (pinned `=0.53`) through an internal facade instead of
   `ash`. The `vulkan` feature no longer depends on `ash`. Public API is unchanged.
 
 ### Removed

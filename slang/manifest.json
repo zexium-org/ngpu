@@ -1,6 +1,6 @@
 {
   "version": "2026.13",
-  "description": "Slang shader compiler libraries required by Goldy",
+  "description": "Slang shader compiler libraries required by ngpu",
   "download_url_template": "https://github.com/shader-slang/slang/releases/download/v{version}/slang-{version}-{platform}.zip",
   "platforms": {
     "windows-x86_64": {
