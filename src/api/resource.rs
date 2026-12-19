@@ -5,11 +5,12 @@ use crate::backend::{GpuBackend, SharedBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::runtime::RuntimeFeatures;
+use crate::sync::RwLockExt;
 use crate::types::{
     BufferFlags, BufferKind, ExternalTextureDesc, ResourceAccess, TextureFlags, TextureFormat,
     TextureKind,
 };
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 /// ランタイムの共有バックエンドを返す。
 pub fn backend_of(runtime: &Runtime) -> &SharedBackend {
@@ -35,6 +36,55 @@ impl BindlessId {
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
+    }
+}
+
+/// スワップチェーン画像のように、所有者側の操作で失効するテクスチャの有効期間。
+///
+/// 提出・ホスト書き込みは読み取りロックを保持したままバックエンドへ渡すため、
+/// present / resize / surface 破棄による失効と競合しない。記録だけでは提出を保証せず、
+/// `Queue::submit` が提出直前に再検証する。
+pub(super) struct TextureLease {
+    valid: RwLock<bool>,
+}
+
+impl TextureLease {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            valid: RwLock::new(true),
+        })
+    }
+
+    pub(super) fn invalidate(&self) {
+        *self.valid.write_unpoisoned() = false;
+    }
+
+    pub(super) fn is_valid(&self) -> bool {
+        *self.valid.read_unpoisoned()
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        if self.is_valid() {
+            Ok(())
+        } else {
+            Err(Self::expired())
+        }
+    }
+
+    pub(super) fn lock_valid(&self) -> Result<RwLockReadGuard<'_, bool>> {
+        let guard = self.valid.read_unpoisoned();
+        if *guard {
+            Ok(guard)
+        } else {
+            Err(Self::expired())
+        }
+    }
+
+    fn expired() -> NgpuError {
+        NgpuError::Validation(
+            "surface texture is no longer valid after present, resize, or surface destruction"
+                .to_owned(),
+        )
     }
 }
 
@@ -292,8 +342,10 @@ struct TextureShared {
     kind: TextureKind,
     flags: TextureFlags,
     slots: TextureSlots,
-    /// 借用テクスチャの所有者（レンダーターゲット）。Drop まで寿命を保つ。
+    /// 借用テクスチャの所有者（レンダーターゲット／サーフェス）。Drop まで寿命を保つ。
     _parent: Option<super::encoder::Keepalive>,
+    /// サーフェス画像だけが持つ失効可能な有効期間。
+    lease: Option<Arc<TextureLease>>,
 }
 
 /// GPU テクスチャ。複製は同一資源への参照。
@@ -351,6 +403,7 @@ impl Texture {
                 flags: desc.flags,
                 slots,
                 _parent: None,
+                lease: None,
             }),
         })
     }
@@ -411,6 +464,7 @@ impl Texture {
                     flags: TextureFlags::empty(),
                     slots: TextureSlots::query(&**backend, handle, TextureKind::Interpolated, 1),
                     _parent: None,
+                    lease: None,
                 }),
             })
             .collect())
@@ -425,6 +479,7 @@ impl Texture {
         (width, height, format): (u32, u32, TextureFormat),
         (kind, flags): (TextureKind, TextureFlags),
         parent: Option<super::encoder::Keepalive>,
+        lease: Option<Arc<TextureLease>>,
     ) -> Self {
         let backend = backend_of(runtime);
         let slots = TextureSlots::query(&**backend, handle, kind, 1);
@@ -439,6 +494,7 @@ impl Texture {
                 flags,
                 slots,
                 _parent: parent,
+                lease,
             }),
         }
     }
@@ -448,7 +504,22 @@ impl Texture {
     }
 
     pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
-        self.shared.owned.check_runtime(runtime, "texture")
+        self.shared.owned.check_runtime(runtime, "texture")?;
+        match &self.shared.lease {
+            Some(lease) => lease.check(),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn lease(&self) -> Option<Arc<TextureLease>> {
+        self.shared.lease.clone()
+    }
+
+    pub(super) fn lock_lease(&self) -> Result<Option<RwLockReadGuard<'_, bool>>> {
+        match &self.shared.lease {
+            Some(lease) => lease.lock_valid().map(Some),
+            None => Ok(None),
+        }
     }
 
     pub(super) fn keepalive(&self) -> super::encoder::Keepalive {
@@ -540,6 +611,14 @@ impl Texture {
     /// UAV（`Write` / `ReadWrite`）は段ごとのスロットで、`mip_level` 段が無ければ `None`。
     #[must_use]
     pub fn bindless_id(&self, access: ResourceAccess, mip_level: u32) -> Option<BindlessId> {
+        if self
+            .shared
+            .lease
+            .as_ref()
+            .is_some_and(|lease| !lease.is_valid())
+        {
+            return None;
+        }
         let storage = || {
             usize::try_from(mip_level)
                 .ok()

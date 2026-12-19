@@ -5,7 +5,7 @@
 
 use super::Result;
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
-use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout};
+use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout, TextureLease};
 use crate::backend::{BarrierResource, GpuCommand, GraphCommand, TextureRegion};
 pub use crate::barrier::{Access, Stage, Usage};
 use crate::error::NgpuError;
@@ -69,6 +69,7 @@ pub struct CommandEncoder {
     runtime: Runtime,
     commands: Vec<GraphCommand>,
     keepalive: Vec<Keepalive>,
+    leases: Vec<Arc<TextureLease>>,
     error: Option<NgpuError>,
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
 }
@@ -77,6 +78,7 @@ pub struct CommandEncoder {
 pub struct CommandBuffer {
     pub(super) runtime: Runtime,
     pub(super) commands: Vec<GraphCommand>,
+    pub(super) leases: Vec<Arc<TextureLease>>,
     _keepalive: Vec<Keepalive>,
 }
 
@@ -91,6 +93,7 @@ impl CommandEncoder {
             runtime: runtime.clone(),
             commands: Vec::new(),
             keepalive: Vec::new(),
+            leases: Vec::new(),
             error: None,
             mip_pipeline,
         }
@@ -131,7 +134,15 @@ impl CommandEncoder {
 
     pub(super) fn check_texture(&mut self, texture: &Texture) -> bool {
         let outcome = texture.check_runtime(&self.runtime);
-        self.check(outcome)
+        if !self.check(outcome) {
+            return false;
+        }
+        if let Some(lease) = texture.lease()
+            && !self.leases.iter().any(|held| Arc::ptr_eq(held, &lease))
+        {
+            self.leases.push(lease);
+        }
+        true
     }
 
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
@@ -479,14 +490,18 @@ impl CommandEncoder {
     /// # Errors
     /// 記録中に不正が検出された場合、最初の 1 件を返す。
     pub fn finish(self) -> Result<CommandBuffer> {
-        match self.error {
-            Some(error) => Err(error),
-            None => Ok(CommandBuffer {
-                runtime: self.runtime,
-                commands: self.commands,
-                _keepalive: self.keepalive,
-            }),
+        if let Some(error) = self.error {
+            return Err(error);
         }
+        for lease in &self.leases {
+            lease.check()?;
+        }
+        Ok(CommandBuffer {
+            runtime: self.runtime,
+            commands: self.commands,
+            leases: self.leases,
+            _keepalive: self.keepalive,
+        })
     }
 }
 
