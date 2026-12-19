@@ -152,7 +152,7 @@ impl Drop for ContextInner {
         self.gpu_progress.take();
         self.reclamation_scope.take();
         self.submit_session.take();
-        crate::backend::destroy_context(&self.device.inner.backend, self.handle);
+        self.device.inner.backend.destroy_context(self.handle);
     }
 }
 

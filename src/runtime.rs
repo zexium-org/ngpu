@@ -1175,10 +1175,13 @@ impl Runtime {
         })
     }
 
+    /// The closure runs under the backend lock. Dropping the last reference to a
+    /// resource inside it does not deadlock: the destroy is deferred and runs
+    /// after the closure returns, before this call returns.
+    ///
     /// # Errors
     /// Fails when the backend is not `MockBackend`.
     #[cfg(test)]
-    #[expect(dead_code, reason = "test introspection hook for the mock backend")]
     pub(crate) fn with_mock_backend<R>(
         &self,
         f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R,

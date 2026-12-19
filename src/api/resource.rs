@@ -742,13 +742,13 @@ mod tests {
                 assert_eq!(mock.buffer_count(), 1);
                 assert_eq!(mock.texture_count(), 1);
             })
-            .map_err(|error| NgpuError::Backend(error))?;
+            .map_err(NgpuError::Backend)?;
         runtime
             .with_mock_backend(|mock| {
                 assert_eq!(mock.buffer_count(), 0);
                 assert_eq!(mock.texture_count(), 0);
             })
-            .map_err(|error| NgpuError::Backend(error))?;
+            .map_err(NgpuError::Backend)?;
         Ok(())
     }
 
@@ -777,10 +777,10 @@ mod tests {
         holder
             .join()
             .expect("lock holder panicked")
-            .map_err(|error| NgpuError::Backend(error))?;
+            .map_err(NgpuError::Backend)?;
         runtime
             .with_mock_backend(|mock| assert_eq!(mock.buffer_count(), 0))
-            .map_err(|error| NgpuError::Backend(error))?;
+            .map_err(NgpuError::Backend)?;
         Ok(())
     }
 
