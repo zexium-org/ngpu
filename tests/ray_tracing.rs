@@ -11,8 +11,8 @@ use ngpu::api::{
     AccelBuild, BindlessId, Buffer, BufferInitDesc, ComputePipelineDesc, Device, Maintain,
     ShaderDesc,
 };
-use ngpu::types::{BufferFlags, ResourceAccess};
-use ngpu::{AccelInstance, AccelerationStructure, BufferKind, RayTracingPipelineDesc};
+use ngpu::api::{AccelInstance, AccelerationStructure, BufferKind, RayTracingPipelineDesc};
+use ngpu::api::{BufferFlags, ResourceAccess};
 
 const RAY_COUNT: u32 = 8;
 const OPEN_MASK: u8 = 0xFF;
@@ -151,7 +151,7 @@ fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<O
         .runtime()
         .capabilities()
         .features
-        .contains(ngpu::RuntimeFeatures::RAY_QUERY)
+        .contains(ngpu::api::RuntimeFeatures::RAY_QUERY)
     {
         return Ok(None);
     }
@@ -221,7 +221,7 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
         .runtime()
         .capabilities()
         .features
-        .contains(ngpu::RuntimeFeatures::RAY_TRACING_PIPELINES)
+        .contains(ngpu::api::RuntimeFeatures::RAY_TRACING_PIPELINES)
     {
         return Ok(());
     }

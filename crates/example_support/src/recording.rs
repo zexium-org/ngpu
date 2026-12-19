@@ -1,7 +1,7 @@
 //! Raw-RGBA frame dump for book clips.
 
 use anyhow::{bail, ensure};
-use ngpu::TextureFormat;
+use ngpu::api::TextureFormat;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;

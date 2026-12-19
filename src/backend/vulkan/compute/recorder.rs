@@ -33,7 +33,7 @@ pub(super) struct GpuCommandRecorder<'a, 's, 'u> {
     cmd: sys::CommandBuffer,
     on_graphics_queue: bool,
     /// Layout checks applied to raw bindings; empty on the graph path, which does not validate them.
-    raw_binding_validation: crate::Validation,
+    raw_binding_validation: crate::validation_env::Validation,
     vk_gpu_profile: Option<&'u VulkanGpuProfilePool>,
     belt_slices: &'u [(sys::Buffer, u64)],
     texture_upload_scratch: &'u [super::super::texture::ComputeTextureScratch],
@@ -127,7 +127,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             scope,
             cmd,
             on_graphics_queue,
-            crate::Validation::empty(),
+            crate::validation_env::Validation::empty(),
             vk_gpu_profile,
             uploads,
         )
@@ -137,7 +137,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         scope: &'a VulkanSubmitScope<'s>,
         cmd: sys::CommandBuffer,
         on_graphics_queue: bool,
-        raw_binding_validation: crate::Validation,
+        raw_binding_validation: crate::validation_env::Validation,
         vk_gpu_profile: Option<&'u VulkanGpuProfilePool>,
         uploads: &'u StagedUploads,
     ) -> Result<Self> {

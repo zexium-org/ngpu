@@ -1,9 +1,11 @@
 //! Pipeline and shader bytecode cache integration checks.
 
-use ngpu::shader_cache::{NGPU_SHADER_CACHE_MAGIC, ShaderBytecodeDiskCache};
 #[cfg(feature = "vulkan")]
-use ngpu::types::BackendType;
-use ngpu::{ComputePipeline, Instance, RequestAdapterOptions, RuntimeDescriptor, ShaderModule};
+use ngpu::api::BackendType;
+use ngpu::api::shader_cache::{NGPU_SHADER_CACHE_MAGIC, ShaderBytecodeDiskCache};
+use ngpu::api::{
+    ComputePipelineDesc, Device, Instance, RequestAdapterOptions, RuntimeDescriptor, ShaderModule,
+};
 /// Simple compute shader (same intent as [`compute_integration::DOUBLE_SHADER`]).
 const CACHE_TEST_COMPUTE: &str = r"
 import ngpu_std;
@@ -16,7 +18,7 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 ";
 
 #[cfg(feature = "vulkan")]
-fn try_vulkan_gpu() -> Option<(Instance, ngpu::Runtime)> {
+fn try_vulkan_gpu() -> Option<(Instance, ngpu::api::Runtime)> {
     let instance = Instance::new().ok()?;
     let device = instance
         .request_adapter(&RequestAdapterOptions::default())
@@ -43,9 +45,16 @@ fn vk_pipeline_cache_file_written_on_drop() {
 
     let shader =
         ShaderModule::from_slang(&device, CACHE_TEST_COMPUTE).expect("compile CACHE_TEST_COMPUTE");
-    let pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
+    let (api_device, _queue) = Device::new(device.clone()).expect("api device");
+    let pipeline = api_device
+        .create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })
+        .expect("compute pipeline");
 
     drop(pipeline);
+    drop(api_device);
     drop(shader);
     drop(device);
 
@@ -65,8 +74,15 @@ fn vk_pipeline_cache_survives_reload() {
     };
     let shader =
         ShaderModule::from_slang(&device, CACHE_TEST_COMPUTE).expect("compile CACHE_TEST_COMPUTE");
-    let pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
+    let (api_device, _queue) = Device::new(device.clone()).expect("api device");
+    let pipeline = api_device
+        .create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })
+        .expect("compute pipeline");
     drop(pipeline);
+    drop(api_device);
     drop(shader);
     drop(device);
 
@@ -81,8 +97,13 @@ fn vk_pipeline_cache_survives_reload() {
         "second device backend mismatch"
     );
     let shader2 = ShaderModule::from_slang(&device2, CACHE_TEST_COMPUTE).expect("compile phase 2");
-    let _pipeline2 =
-        ComputePipeline::new(&device2, &shader2).expect("compute pipeline after reload");
+    let (api_device2, _queue2) = Device::new(device2.clone()).expect("api device 2");
+    let _pipeline2 = api_device2
+        .create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader2,
+        })
+        .expect("compute pipeline after reload");
 }
 
 /// Compiled Slang shaders flush `shader_cache.bin.zst` on runtime/compiler teardown,
@@ -106,9 +127,16 @@ fn shader_cache_survives_runtime_reload() {
 
     let shader =
         ShaderModule::from_slang(&device, CACHE_TEST_COMPUTE).expect("compile CACHE_TEST_COMPUTE");
-    let pipeline = ComputePipeline::new(&device, &shader).expect("compute pipeline");
+    let (api_device, _queue) = Device::new(device.clone()).expect("api device");
+    let pipeline = api_device
+        .create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })
+        .expect("compute pipeline");
 
     drop(pipeline);
+    drop(api_device);
     drop(shader);
     drop(device);
 
@@ -131,8 +159,15 @@ fn shader_cache_survives_runtime_reload() {
         .expect("second runtime");
     let shader2 = ShaderModule::from_slang(&device2, CACHE_TEST_COMPUTE)
         .expect("compile from persisted cache");
-    let pipeline2 = ComputePipeline::new(&device2, &shader2).expect("pipeline after cache reload");
+    let (api_device2, _queue2) = Device::new(device2.clone()).expect("api device 2");
+    let pipeline2 = api_device2
+        .create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader2,
+        })
+        .expect("pipeline after cache reload");
     drop(pipeline2);
+    drop(api_device2);
     drop(shader2);
     drop(device2);
     drop(instance);

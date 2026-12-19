@@ -881,7 +881,9 @@ fn wait_frame_slot_timelines(
     current_frame: usize,
 ) -> Result<()> {
     let _wz = crate::tracy_zone!("vk.surface.wait_compute");
-    let timeline_checks = state.validation.contains(crate::Validation::TIMELINE);
+    let timeline_checks = state
+        .validation
+        .contains(crate::validation_env::Validation::TIMELINE);
     let surface_state = state
         .resources
         .surfaces

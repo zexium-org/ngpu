@@ -132,12 +132,84 @@ impl RenderPipeline {
         check_same_runtime(runtime, &self.runtime, "render pipeline")
     }
 
+    /// Reflected vertex input, payload links, fragment outputs, and resource contract.
+    #[must_use]
+    pub fn interface(&self) -> &crate::slang::GraphicsPipelineInterface {
+        self.inner.interface()
+    }
+
     pub(super) fn sample_count(&self) -> crate::types::SampleCount {
         self.inner.sample_count()
     }
 
     pub(super) fn targets(&self) -> &[crate::types::ColorTargetState] {
         self.inner.targets()
+    }
+
+    pub(super) fn raw(&self) -> u64 {
+        self.inner.handle
+    }
+
+    pub(super) fn keepalive(&self) -> Keepalive {
+        Arc::clone(&self.inner) as Keepalive
+    }
+}
+
+/// [`Device::create_mesh_pipeline`](super::Device::create_mesh_pipeline) の記述子。
+#[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub struct MeshPipelineDesc<'a> {
+    /// デバッグ名。
+    pub label: Option<&'a str>,
+    /// `[ngpu_mesh]` / `mesh_main` モジュール。
+    pub mesh: &'a ShaderModule,
+    /// `[ngpu_fragment]` / `fs_main` モジュール。
+    pub fragment: &'a ShaderModule,
+    /// 任意の `[ngpu_amplification]` / `amp_main` モジュール。
+    pub amplification: Option<&'a ShaderModule>,
+    /// カラー出力形式。描画先スロット 0 と一致させる。
+    pub target_format: crate::types::TextureFormat,
+    /// 深度ステンシル状態。`None` で深度テストなし。
+    pub depth_stencil: Option<crate::types::DepthStencilState>,
+}
+
+/// メッシュシェーダーパイプライン。複製は同一パイプラインへの参照。
+#[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub struct MeshPipeline {
+    runtime: Runtime,
+    inner: Arc<crate::pipeline::MeshPipeline>,
+}
+
+#[cfg(feature = "graphics")]
+impl MeshPipeline {
+    pub(super) fn create(runtime: &Runtime, desc: &MeshPipelineDesc<'_>) -> Result<Self> {
+        let inner = crate::pipeline::MeshPipeline::builder(runtime)
+            .mesh(desc.mesh)
+            .fragment(desc.fragment)
+            .amplification(desc.amplification)
+            .target_format(desc.target_format)
+            .depth_stencil(desc.depth_stencil.clone())
+            .label(desc.label)
+            .build()?;
+        Ok(Self {
+            runtime: runtime.clone(),
+            inner: Arc::new(inner),
+        })
+    }
+
+    pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
+        check_same_runtime(runtime, &self.runtime, "mesh pipeline")
+    }
+
+    /// Reflected mesh output, payload links, fragment outputs, and resource contract.
+    #[must_use]
+    pub fn interface(&self) -> &crate::slang::GraphicsPipelineInterface {
+        self.inner.interface()
+    }
+
+    pub(super) fn target_format(&self) -> crate::types::TextureFormat {
+        self.inner.target_format()
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -258,7 +330,6 @@ impl RenderTarget {
                 TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
             ),
             Some(self.keepalive()),
-            None,
         ))
     }
 }

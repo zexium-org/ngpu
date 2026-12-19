@@ -4,12 +4,12 @@ mod common;
 
 use anyhow::{Result, anyhow};
 use common::Gpu;
-use ngpu::BufferKind;
+use ngpu::api::BufferKind;
 use ngpu::api::{
     Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline, ComputePipelineDesc,
     Device, Queue, ResourceBarrier, ShaderDesc, Stage, Usage,
 };
-use ngpu::types::{BufferFlags, ResourceAccess};
+use ngpu::api::{BufferFlags, ResourceAccess};
 
 const GROUP_SIZE: u32 = 64;
 const WORD_BYTES: u64 = 4;

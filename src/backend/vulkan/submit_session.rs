@@ -1,6 +1,6 @@
 //! Lock-free per-context submit session (Phase 5b-iv).
 //!
-//! Cloned at [`crate::Context::new`] under a brief global lock; recording + queue
+//! Cloned at [`crate::context::Context::new`] under a brief global lock; recording + queue
 //! submit never touch the global backend mutex.
 
 use super::compute;
@@ -31,7 +31,7 @@ pub struct VulkanSubmitView<'a> {
     pub textures: &'a SharedTextureTable,
     pub accels: &'a SharedAccelTable,
     pub compute_fence_pool: &'a SharedComputeFencePool,
-    pub validation: crate::Validation,
+    pub validation: crate::validation_env::Validation,
 }
 
 impl VulkanState {
@@ -101,7 +101,7 @@ pub struct VulkanSubmitSession {
     compute_fence_pool: SharedComputeFencePool,
     device_owner_handle: Option<ContextHandle>,
     validation_sink: Option<Arc<super::debug_utils::ValidationSink>>,
-    validation: crate::Validation,
+    validation: crate::validation_env::Validation,
 }
 
 impl VulkanSubmitSession {

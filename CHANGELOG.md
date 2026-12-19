@@ -52,6 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Legacy duplicate public API.** The crate root no longer exposes implementation
+  modules or duplicate pipeline/context types; `ngpu::api` is the sole public API
+  (specialized functionality under `ngpu::api::{readback, video, slang,
+  shader_cache, shaders, instrumentation, tracy}`, macros remain at the crate
+  root). Mesh pipelines are created with `Device::create_mesh_pipeline` and
+  recorded with `RenderPass::set_mesh_pipeline` / `draw_mesh_tasks`; context
+  diagnostics and signal polling live on `Queue`.
 - **CPU dispatch and CPU backend.** `Scheme::cpu_node`, `SchemeCpuNodeBuilder`,
   `NodeKind::CpuDispatch`, `goldy::cpu_dispatch`, `goldy::cpu_shaders`, `BackendType::Cpu`
   (`GOLDY_BACKEND=cpu`), `ShaderTarget::HostCallable`, and `Validation::host_access` are gone.

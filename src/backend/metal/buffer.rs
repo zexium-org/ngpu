@@ -11,8 +11,8 @@ use crate::types::BufferFlags;
 use anyhow::{Context, Result};
 use mtl::MTLResourceOptions;
 use mtl::{
-    MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _, MTLCommandEncoder as _,
-    MTLCommandQueue as _, MTLDevice as _, MTLResource as _,
+    MTLArgumentEncoder as _, MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _,
+    MTLCommandEncoder as _, MTLCommandQueue as _, MTLDevice as _, MTLResource as _,
 };
 
 /// Heap allocation, or a direct device buffer when the heap cannot hold this resource.
@@ -169,14 +169,29 @@ fn insert_buffer_common(
         arg_buffer_index
     );
 
-    let encoded_length = mtl::u64_from_ns(logical_device.argument_encoder.encoded_length());
+    let encoded_length = mtl::u64_from_ns(
+        logical_device
+            .argument_encoder
+            .lock_unpoisoned()
+            .encodedLength(),
+    );
     let offset = u64::from(encoding_index) * encoded_length;
     if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        logical_device.argument_encoder.encode_buffer(
-            logical_device.argument_buffer.as_ref(),
-            offset,
-            buffer.as_ref(),
-        );
+        unsafe {
+            logical_device
+                .argument_encoder
+                .lock_unpoisoned()
+                .setArgumentBuffer_offset(
+                    Some(logical_device.argument_buffer.as_ref()),
+                    mtl::ns_uint(offset),
+                );
+        };
+        unsafe {
+            logical_device
+                .argument_encoder
+                .lock_unpoisoned()
+                .setBuffer_offset_atIndex(Some(buffer.as_ref()), 0, 0);
+        }
         tracing::trace!(
             "Encoded buffer {} at arg buffer offset {} (slot {})",
             handle,
@@ -340,7 +355,7 @@ pub(super) fn cpu_writable_flat_slice(
 ///
 /// [`BufferFlags::CPU_WRITABLE`] buffers are persistently mapped (Shared storage). A host
 /// `contents()` memcpy is sufficient and matches Vulkan host-visible writes / DX12's
-/// UPLOAD mapping. Per the public [`crate::Buffer::write`] contract, callers must only
+/// UPLOAD mapping. Per the public `Queue::write_buffer` contract, callers must only
 /// write when the buffer is **settled** or **fresh** — there is no queue-ordered blit to
 /// serialize behind in-flight GPU readers.
 ///

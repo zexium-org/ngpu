@@ -1,9 +1,9 @@
 //! Persistent Slang compilation cache (`~/.cache/ngpu/shader_cache.bin.zst`).
 //!
-//! Entries are `rkyv` archives of [`CompiledShaderWithReflection`]. Decoding validates every
+//! Entries are `rkyv` archives of [`crate::api::slang::CompiledShaderWithReflection`]. Decoding validates every
 //! archive with `bytecheck` before reading it, so a corrupt entry yields an error, never UB.
 //!
-//! Invalidated when [`NGPU_CACHE_VERSION`] or [`NGPU_SHADER_CACHE_MAGIC`] changes
+//! Invalidated when `NGPU_CACHE_VERSION` or `NGPU_SHADER_CACHE_MAGIC` changes
 //! (version defined in crate [`build.rs`](../build.rs)).
 
 use crate::checked::CheckedSpan;
@@ -64,7 +64,7 @@ pub(crate) fn hash_ngpu_std_sources(files: &[(&str, &[u8])]) -> u64 {
 /// Build-time fingerprint: package version + git short hash + bundled Slang version.
 pub const NGPU_CACHE_VERSION: &str = env!("NGPU_CACHE_VERSION");
 
-/// One archived [`CompiledShaderWithReflection`]. `rkyv` validation requires the archive root to be
+/// One archived [`crate::api::slang::CompiledShaderWithReflection`]. `rkyv` validation requires the archive root to be
 /// aligned, which [`AlignedVec`] guarantees independent of where the blob sits in the file buffer.
 type ArchiveBlob = AlignedVec;
 

@@ -1,7 +1,7 @@
 //! GPU 統合テスト共通部。アダプターが無い環境ではテストを素通りさせる。
 
 use ngpu::api::{Device, Queue};
-use ngpu::{Instance, RequestAdapterOptions, RuntimeDescriptor};
+use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 
 /// 既定アダプター上の [`Device`] と [`Queue`]。
 ///

@@ -41,11 +41,11 @@ macro_rules! tracy_zone {
 macro_rules! tracy_zone {
     ($name:expr) => {{
         let _ = $name;
-        $crate::tracy::NoopZone
+        $crate::api::tracy::NoopZone
     }};
     ($name:expr, $text:expr) => {{
         let _ = ($name, $text);
-        $crate::tracy::NoopZone
+        $crate::api::tracy::NoopZone
     }};
 }
 

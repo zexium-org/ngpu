@@ -1374,7 +1374,11 @@ pub struct RenderTargetState {
     pub depth_image: Option<sys::Image>,
     pub depth_memory: Option<sys::DeviceMemory>,
     pub depth_view: Option<sys::ImageView>,
-    /// Command buffer for rendering
+    /// Command buffer for rendering (legacy `render_to_target` path).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the legacy render_to_target path")
+    )]
     pub command_buffer: sys::CommandBuffer,
 }
 
@@ -2272,7 +2276,7 @@ pub(super) struct StagingState {
 /// [`LogicalDevice::resource_registry`].
 pub(super) struct VulkanState {
     /// The validation this backend was created with.
-    pub validation: crate::Validation,
+    pub validation: crate::validation_env::Validation,
     pub instance: sys::Instance,
     pub physical_devices: Vec<PhysicalDeviceInfo>,
     pub devices: DeviceState,

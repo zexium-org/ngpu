@@ -489,23 +489,23 @@ bitflags! {
         /// Inline ray queries (Vulkan `VK_KHR_ray_query` + acceleration structures, DXR tier 1.1,
         /// Metal `supportsRaytracing`).
         ///
-        /// When set, [`crate::AccelerationStructure`] create/build and `Accel` shader
+        /// When set, [`crate::accel::AccelerationStructure`] create/build and `Accel` shader
         /// parameters are available. WebGPU clears this until WGSL inline ray query is wired
         /// through Slang.
         const RAY_QUERY = 1 << 4;
         /// Ray-tracing pipelines (Vulkan `VK_KHR_ray_tracing_pipeline`, DXR tier 1.0+). Metal
         /// clears this (use [`Self::RAY_QUERY`] instead).
         ///
-        /// When set, [`crate::RayTracingPipeline`] and [`crate::api::RayTracingPass::trace_rays`] are available.
+        /// When set, [`crate::api::RayTracingPipeline`] and [`crate::api::RayTracingPass::trace_rays`] are available.
         const RAY_TRACING_PIPELINES = 1 << 5;
         /// Mesh shaders (Vulkan `VK_EXT_mesh_shader`, DX12 mesh-shader tier 1, Metal Apple7 /
         /// Mac2 / Metal3).
         ///
-        /// When set, [`crate::MeshPipeline`] and mesh dispatch are available on Vulkan, DX12, and Metal.
+        /// When set, [`crate::api::MeshPipeline`] and mesh dispatch are available on Vulkan, DX12, and Metal.
         const MESH_SHADERS = 1 << 6;
         /// Amplification / task / object shaders alongside mesh shaders.
         ///
-        /// When set, [`crate::MeshPipelineDesc::amplification`] may be set.
+        /// When set, [`crate::api::MeshPipelineDesc::amplification`] may be set.
         const AMPLIFICATION_SHADERS = 1 << 7;
         /// External image import ([`crate::api::Device::import_texture`],
         /// [`crate::video::PlanarVideoFrame::from_external`]).
@@ -619,7 +619,7 @@ impl Default for RuntimeCapabilities {
 /// - Command recording does not touch the backend
 /// - Submission uses per-context sessions
 ///
-/// See the [module documentation](self) for best practices.
+/// See the crate documentation for best practices.
 ///
 /// # Shader Libraries
 ///
@@ -628,7 +628,7 @@ impl Default for RuntimeCapabilities {
 /// library is registered by default.
 ///
 /// ```rust,ignore
-/// use ngpu::ShaderLibrary;
+/// use ngpu::api::ShaderLibrary;
 ///
 /// // Register a custom library
 /// runtime.register_library(ShaderLibrary::from_source("mylib", "module mylib;"))?;
@@ -785,12 +785,6 @@ impl Runtime {
         self.inner.adapter.id()
     }
 
-    /// Identity of this handle's device substrate. Clones of the same [`Runtime`] share it.
-    #[must_use]
-    pub fn substrate_ptr(&self) -> *const () {
-        Arc::as_ptr(&self.inner).cast()
-    }
-
     /// Get the device type (discrete GPU, integrated GPU, CPU/software, etc.).
     #[must_use]
     pub fn device_type(&self) -> DeviceType {
@@ -815,14 +809,8 @@ impl Runtime {
         self.inner.backend.is_device_valid(self.inner.handle)
     }
 
-    /// Create a submission/timeline context bound to this device.
-    ///
-    /// The context holds an `Arc` clone of the device substrate, so the device
-    /// outlives the context. Submit, wait, signal, and reclamation APIs live on [`Context`].
-    ///
-    /// # Errors
-    /// Returns an error if the operation fails.
-    pub fn create_context(&self) -> Result<crate::context::Context, NgpuError> {
+    /// Create the submission context owned by an [`api::Queue`](crate::api::Queue).
+    pub(crate) fn create_context(&self) -> Result<crate::context::Context, NgpuError> {
         crate::context::Context::new(self.clone())
     }
 
@@ -855,7 +843,7 @@ impl Runtime {
     /// the given `category`.
     ///
     /// Use this to check remaining capacity and make adaptive cleanup
-    /// decisions (e.g. calling [`Context::flush_deferred_deletions`](crate::Context::flush_deferred_deletions)
+    /// decisions (e.g. calling `Queue::poll`
     /// when slots are low) rather than relying on fixed heuristics.
     ///
     /// Returns `u32::MAX` on backends that don't enforce a per-category cap
@@ -875,7 +863,7 @@ impl Runtime {
         backend.max_bindless_slots_per_category(self.inner.handle, category)
     }
 
-    /// Maximum concurrent [`crate::Context`]s this device can create.
+    /// Maximum concurrent submission contexts this device can create.
     ///
     /// On Vulkan this is the size of the per-device compute-queue pool (fixed at
     /// device create). On DX12/Metal it is effectively unlimited (`u32::MAX`).
@@ -920,7 +908,7 @@ impl Runtime {
     /// # Example
     ///
     /// ```rust,no_run
-    /// use ngpu::{Instance, RequestAdapterOptions, RuntimeDescriptor, RuntimeFeatures};
+    /// use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor, RuntimeFeatures};
     ///
     /// let instance = Instance::new()?;
     /// let adapter = instance.request_adapter(&RequestAdapterOptions::default())?;
@@ -963,7 +951,7 @@ impl Runtime {
     /// # Example
     ///
     /// ```rust,ignore
-    /// use ngpu::ShaderLibrary;
+    /// use ngpu::api::ShaderLibrary;
     ///
     /// let my_lib = ShaderLibrary::from_source("myutils", r#"
     ///     module myutils;
@@ -1076,7 +1064,7 @@ impl Runtime {
     /// Query the platform row-pitch and staging buffer layout for an UPLOAD from a 2-D texture region.
     ///
     /// On DX12 rows are padded to 256-byte alignment; on Vulkan and Metal rows are tight
-    /// (`width × bpp`).  Use the returned [`crate::TextureCopyFootprint`] to allocate
+    /// (`width × bpp`).  Use the returned [`crate::texture::TextureCopyFootprint`] to allocate
     /// a `CPU_WRITABLE` buffer of `staging_bytes` capacity and write each row at `row_pitch`
     /// stride starting from byte `footprint_offset` — then pass `row_pitch` as the
     /// `src_row_pitch` argument to a buffer-to-texture copy so the
@@ -1106,7 +1094,7 @@ impl Runtime {
 
     /// Reflect the memory layout of a Slang `struct` by compiling `shader_source` once for reflection.
     ///
-    /// Search paths include registered shader libraries (same as [`ShaderModule::from_slang`](crate::ShaderModule::from_slang)). The
+    /// Search paths include registered shader libraries (same as [`ShaderModule::from_slang`](crate::api::ShaderModule::from_slang)). The
     /// active backend's codegen target (SPIR-V / DXIL / Metal) is used so reported layout matches
     /// real shader compilation.
     ///
@@ -1187,14 +1175,11 @@ impl Runtime {
         })
     }
 
-    /// The closure runs under the backend lock. Dropping the last reference to a
-    /// resource inside it does not deadlock: the destroy is deferred and runs
-    /// after the closure returns, before this call returns.
-    ///
     /// # Errors
     /// Fails when the backend is not `MockBackend`.
-    #[doc(hidden)]
-    pub fn with_mock_backend<R>(
+    #[cfg(test)]
+    #[expect(dead_code, reason = "test introspection hook for the mock backend")]
+    pub(crate) fn with_mock_backend<R>(
         &self,
         f: impl FnOnce(&mut crate::backend::mock::MockBackend) -> R,
     ) -> Result<R> {

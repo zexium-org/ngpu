@@ -21,7 +21,7 @@ mod dispatch_timing;
 mod frame_table;
 pub(super) mod metal_capture;
 mod mtl;
-use mtl::MTLSharedEvent as _;
+use mtl::{MTLCommandBuffer as _, MTLSharedEvent as _};
 mod objc_catch;
 mod objc_id;
 mod pending_submit;
@@ -187,22 +187,22 @@ pub struct MetalBackend {
 }
 
 impl MetalBackend {
-    /// Create a new Metal backend, validating as [`crate::Validation::from_env`] requests.
+    /// Create a new Metal backend, validating as [`crate::validation_env::Validation::from_env`] requests.
     #[cfg(test)]
     pub fn new() -> Result<Self> {
-        Self::with_validation(crate::Validation::from_env())
+        Self::with_validation(crate::validation_env::Validation::from_env())
     }
 
     /// Create a Metal backend with explicit validation. `MTL_SHADER_VALIDATION` is
     /// process-wide, so only the first backend's `gpu_api` choice reaches Metal itself.
-    pub fn with_validation(validation: crate::Validation) -> Result<Self> {
+    pub fn with_validation(validation: crate::validation_env::Validation) -> Result<Self> {
         let _span = ngpu_span!("backend.metal.init").entered();
         tracing::info!("Initializing Metal backend");
 
         api_log::init();
 
         METAL_VALIDATION_INIT.call_once(|| {
-            if validation.contains(crate::Validation::GPU_API)
+            if validation.contains(crate::validation_env::Validation::GPU_API)
                 && std::env::var_os("MTL_SHADER_VALIDATION").is_none()
             {
                 unsafe { std::env::set_var("MTL_SHADER_VALIDATION", "1") };
@@ -214,7 +214,7 @@ impl MetalBackend {
             }
         });
         let shader_validation = std::env::var_os("MTL_SHADER_VALIDATION").is_some_and(|v| v != "0");
-        if shader_validation != validation.contains(crate::Validation::GPU_API) {
+        if shader_validation != validation.contains(crate::validation_env::Validation::GPU_API) {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(
@@ -222,7 +222,7 @@ impl MetalBackend {
                     "Metal shader validation is {} for the whole process (MTL_SHADER_VALIDATION), \
                      but this backend requested GPU API validation {}",
                     if shader_validation { "on" } else { "off" },
-                    if validation.contains(crate::Validation::GPU_API) { "on" } else { "off" },
+                    if validation.contains(crate::validation_env::Validation::GPU_API) { "on" } else { "off" },
                 );
             });
         }
@@ -316,7 +316,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
                 .iter()
                 .find(|(tv, _)| *tv >= value)
                 .map(|(_, cb)| MetalCommandBufferBlockingWait {
-                    cb: cb.clone(),
+                    cb: mtl::CommandBuffer::from((**cb).clone()),
                     event: sc.timeline_event.clone(),
                     waiter: sc.timeline_waiter.clone(),
                     value,
@@ -391,6 +391,7 @@ impl crate::backend::GpuBackendPresentSplit for MetalBackend {
 }
 
 impl GpuBackendMut for MetalBackend {
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -399,7 +400,7 @@ impl GpuBackendMut for MetalBackend {
         BackendType::Metal
     }
 
-    fn validation(&self) -> crate::Validation {
+    fn validation(&self) -> crate::validation_env::Validation {
         self.state.validation
     }
 
@@ -1086,7 +1087,7 @@ impl crate::backend::GpuBackendSubmitSession for MetalBackend {
 /// between event-stream ticks about 1 µs apart. A wait that outlasts its prediction
 /// falls back to `waitUntilCompleted`.
 struct MetalCommandBufferBlockingWait {
-    cb: mtl::CommandBufferWait,
+    cb: mtl::CommandBuffer,
     event: mtl::SharedEvent,
     waiter: types::TimelineWaiter,
     value: crate::timeline::TimelineValue,
@@ -1147,7 +1148,7 @@ impl crate::backend::TimelineBlockingWait for MetalCommandBufferBlockingWait {
         let start = std::time::Instant::now();
         let predicted = std::time::Duration::from_nanos(self.estimate_ns.load(Ordering::Relaxed));
         if !self.poll_predicted(start, predicted) {
-            self.cb.wait_until_completed();
+            self.cb.waitUntilCompleted();
         }
         let took = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.estimate_ns.store(took, Ordering::Relaxed);

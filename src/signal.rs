@@ -1,4 +1,4 @@
-//! GPU backend signals and the delivery queue used by [`crate::Context::poll_signals`].
+//! GPU backend signals and the delivery queue used by [`crate::api::Queue::poll_signals`].
 //!
 //! Async signals (`BoundaryCrossed`, swapchain events) are pushed from driver callback
 //! threads or backend internals into a per-device [`SignalQueue`] (mutex-protected `Vec`;
@@ -23,7 +23,7 @@ pub enum OversubscribedReason {
 /// A non-blocking notification from the GPU backend.
 ///
 /// GPU completion (`BoundaryCrossed`) is serviced inside
-/// [`crate::Context::poll_signals_and_service`] and is **not** returned to clients.
+/// [`crate::api::Queue::poll_signals`] and is **not** returned to clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
     /// A swapchain drawable was handed to the client (`Surface::begin` / acquire).
@@ -41,6 +41,20 @@ pub enum Signal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum QueuedSignal {
     /// GPU completion handler advanced the monotonic timeline to `epoch`.
+    #[cfg_attr(
+        all(
+            not(test),
+            not(any(
+                feature = "vulkan",
+                all(feature = "dx12", target_os = "windows"),
+                all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "boundary signals are produced by GPU backends and the mock"
+        )
+    )]
     BoundaryCrossed {
         epoch: TimelineValue,
     },
@@ -75,6 +89,20 @@ impl SignalQueue {
         self.push_queued(QueuedSignal::Client(signal));
     }
 
+    #[cfg_attr(
+        all(
+            not(test),
+            not(any(
+                feature = "vulkan",
+                all(feature = "dx12", target_os = "windows"),
+                all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "boundary signals are produced by GPU backends and the mock"
+        )
+    )]
     pub(crate) fn push_boundary_crossed(&self, epoch: TimelineValue) {
         self.push_queued(QueuedSignal::BoundaryCrossed { epoch });
     }
@@ -116,7 +144,7 @@ fn drain_sync_signals() -> Vec<Signal> {
 /// Drain async queue first, then thread-local synchronous signals.
 ///
 /// Boundary-crossed events are returned in the queued list for internal servicing;
-/// [`crate::Context::poll_signals_and_service`] filters them from the client-facing result.
+/// [`crate::api::Queue::poll_signals`] filters them from the client-facing result.
 /// `Oversubscribed` always trails because it fires on the calling thread after
 /// the async queue snapshot is already taken.
 pub(crate) fn drain_all_queued_signals(queue: &SignalQueue) -> Vec<QueuedSignal> {

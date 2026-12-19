@@ -8,9 +8,9 @@ use ngpu::api::{
     Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
     RenderPipelineDesc, ShaderDesc,
 };
-use ngpu::{
+use ngpu::api::{
     BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, shader::builtins,
+    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, builtins,
 };
 use ngpu_example_support::{
     FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
@@ -112,7 +112,7 @@ impl App {
                 ..Default::default()
             }],
             depth_stencil: None,
-            sample_count: ngpu::SampleCount::X1,
+            sample_count: ngpu::api::SampleCount::X1,
         })?;
 
         self.gpu = Some(Gpu {

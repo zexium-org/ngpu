@@ -28,10 +28,10 @@
 //!
 //! # Custom Libraries
 //!
-//! Register your own libraries with [`Runtime::register_library`](crate::Runtime::register_library):
+//! Register your own libraries with [`Runtime::register_library`](crate::api::Runtime::register_library):
 //!
 //! ```rust,ignore
-//! use ngpu::ShaderLibrary;
+//! use ngpu::api::ShaderLibrary;
 //!
 //! device.register_library(ShaderLibrary::from_source("myutils", r#"
 //!     module myutils;
@@ -41,10 +41,10 @@
 //! // Now your shaders can use: import myutils;
 //! ```
 
-use crate::OptimizationLevel;
 use crate::backend::{ShaderHandle, SharedBackend};
 use crate::runtime::Runtime;
 use crate::slang::{GpuType, LayoutCheck, OwnedLayoutCheck};
+use crate::types::OptimizationLevel;
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
@@ -140,7 +140,7 @@ impl ShaderModule {
     /// # Example
     ///
     /// ```rust,ignore
-    /// use ngpu::ShaderModule;
+    /// use ngpu::api::ShaderModule;
     ///
     /// let shader = ShaderModule::from_slang(&device, r#"
     ///     import ngpu;
@@ -211,7 +211,7 @@ impl ShaderModule {
     /// # Example
     ///
     /// ```rust,ignore
-    /// use ngpu::ShaderModule;
+    /// use ngpu::api::ShaderModule;
     ///
     /// // Shader can import from both registered libraries AND the "my_project" directory
     /// let shader = ShaderModule::from_slang_with_paths(
@@ -263,7 +263,7 @@ impl ShaderModule {
     /// Create a shader module with full control over compilation options.
     ///
     /// `layout_checks` declares Rust struct layouts to validate against Slang reflection.
-    /// Validation only runs when the runtime's [`crate::Validation`] enables layout checks
+    /// Validation only runs when the runtime's [`crate::validation_env::Validation`] enables layout checks
     /// (by default `NGPU_VALIDATE_LAYOUTS` or `NGPU_VALIDATION=layout`); otherwise the
     /// checks are ignored (zero cost). Pass `&[]` when no validation is needed.
     ///
@@ -298,7 +298,7 @@ impl ShaderModule {
     /// Compile `source` and always validate `gpu_types` without injecting their declarations.
     ///
     /// Use this when the types already exist in `source` or an imported shader library
-    /// (for example after [`crate::ShaderLibrary::from_source_with_gpu_types`]).
+    /// (for example after [`crate::api::ShaderLibrary::from_source_with_gpu_types`]).
     ///
     /// # Errors
     /// Returns an error if the operation fails.
@@ -374,8 +374,10 @@ impl ShaderModule {
             effective_source.as_str()
         };
 
-        let validate_authored =
-            device.validation().contains(crate::Validation::LAYOUT) && !layout_checks.is_empty();
+        let validate_authored = device
+            .validation()
+            .contains(crate::validation_env::Validation::LAYOUT)
+            && !layout_checks.is_empty();
         let validate = validate_authored || !generated_checks.is_empty();
 
         tracing::debug!(
@@ -731,6 +733,6 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[0] = 1; }
         let device = mock_runtime();
         let shader = ShaderModule::from_slang(&device, "void main() {}").expect("shader");
         assert!(device.inner.backend.compute_shader_target().is_none());
-        ComputePipeline::new(&device, &shader).expect("mock compute pipeline");
+        ComputePipeline::new_with_label(&device, &shader, None).expect("mock compute pipeline");
     }
 }

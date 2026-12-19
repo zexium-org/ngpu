@@ -1,6 +1,6 @@
 //! Lock-free per-context submit session (Phase 5b-iv).
 //!
-//! Cloned at [`crate::Context::new`] under a brief global lock; recording + queue
+//! Cloned at [`crate::context::Context::new`] under a brief global lock; recording + queue
 //! submit never touch the global backend mutex.
 
 use super::compute;
@@ -34,7 +34,7 @@ pub struct Dx12RecordState<'a> {
     #[expect(dead_code)]
     pub samplers: &'a SharedSamplerTable,
     pub accels: &'a super::types::SharedAccelTable,
-    pub validation: crate::Validation,
+    pub validation: crate::validation_env::Validation,
 }
 
 /// Cloned handles for one partition submit — no global backend lock required.
@@ -201,7 +201,7 @@ pub struct Dx12SubmitSession {
     accels: super::types::SharedAccelTable,
     device_owner_handle: Option<ContextHandle>,
     ctx_fence: ID3D12Fence,
-    validation: crate::Validation,
+    validation: crate::validation_env::Validation,
 }
 
 impl Dx12SubmitSession {

@@ -11,11 +11,11 @@ use ngpu::api::{
     ComputePipelineDesc, Device, Maintain, Queue, ResourceBarrier, ShaderDesc, Stage,
     SubmissionIndex, Texture, TextureDesc, Usage,
 };
-use ngpu::types::{BufferFlags, ResourceAccess, TextureFlags, TextureKind};
-use ngpu::{
+use ngpu::api::{
     AccelInstance, AccelerationStructure, BufferKind, Instance, RequestAdapterOptions,
     RuntimeDescriptor,
 };
+use ngpu::api::{BufferFlags, ResourceAccess, TextureFlags, TextureKind};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
     report_average_fps, reveal_window,
@@ -151,7 +151,7 @@ impl App {
         if !runtime
             .capabilities()
             .features
-            .contains(ngpu::RuntimeFeatures::RAY_QUERY)
+            .contains(ngpu::api::RuntimeFeatures::RAY_QUERY)
         {
             println!("skip: RuntimeFeatures::RAY_QUERY is clear on this adapter");
             std::process::exit(0);

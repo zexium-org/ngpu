@@ -73,7 +73,7 @@ pub const TARGET: &str = "ngpu";
 macro_rules! ngpu_span {
     ($name:expr $(, $($rest:tt)*)?) => {
         tracing::span!(
-            target: $crate::instrumentation::TARGET,
+            target: $crate::api::instrumentation::TARGET,
             tracing::Level::DEBUG,
             $name
             $(, $($rest)*)?
@@ -86,7 +86,7 @@ macro_rules! ngpu_span {
 #[macro_export]
 macro_rules! ngpu_span {
     ($name:expr $(, $($rest:tt)*)?) => {
-        $crate::instrumentation::NoopSpan
+        $crate::api::instrumentation::NoopSpan
     };
 }
 
@@ -109,7 +109,7 @@ macro_rules! ngpu_span {
 macro_rules! ngpu_event {
     ($name:expr $(, $($rest:tt)*)?) => {
         tracing::event!(
-            target: $crate::instrumentation::TARGET,
+            target: $crate::api::instrumentation::TARGET,
             tracing::Level::DEBUG,
             name = $name
             $(, $($rest)*)?
@@ -145,7 +145,7 @@ impl NoopSpan {
 /// # Example
 ///
 /// ```rust,ignore
-/// use ngpu::instrumentation::install_json_logger;
+/// use ngpu::api::instrumentation::install_json_logger;
 ///
 /// // At application startup
 /// install_json_logger("/tmp/ngpu-debug.json")?;
