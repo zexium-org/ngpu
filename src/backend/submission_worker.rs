@@ -204,9 +204,10 @@ impl SubmissionWorker {
                 Ok(())
             }
             Err(e) => {
-                advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
+                // Latch before advancing: a waiter released by the epoch must
+                // already be able to observe this error.
                 self.latched_error.store(e, true);
-                notify_waiters(&self.wait_notify);
+                advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
                 self.check_error()
             }
         }
@@ -351,6 +352,12 @@ fn wait_for_submitted_epoch(
         }
         drop(guard);
     }
+    // The epoch is reached, but the job that reached it may have failed.
+    // Because errors are latched before the epoch advances, a set latch here
+    // belongs to a job at or before tv; deliver it to this waiter.
+    if let Some(err) = latched_error.take() {
+        return Err(err);
+    }
     Ok(true)
 }
 
@@ -380,19 +387,22 @@ fn worker_loop(
                         advance_submitted_epoch(submitted_epoch, wait_notify, tv);
                     }
                     Err(e) => {
-                        advance_submitted_epoch(submitted_epoch, wait_notify, tv);
+                        // Latch before advancing (see execute_immediately):
+                        // otherwise a waiter on exactly this tv can observe the
+                        // epoch, miss the not-yet-stored error, and return Ok.
+                        let error = e;
                         if tracing::enabled!(target: "ngpu::submit", tracing::Level::WARN)
                             && !latched_error.is_set()
                         {
                             tracing::warn!(
                                 target: "ngpu::submit",
                                 timeline = tv,
-                                error = %format_args!("{:#}", e),
+                                error = %format_args!("{:#}", error),
                                 "submit worker job failed"
                             );
                         }
-                        latched_error.store(e, false);
-                        notify_waiters(wait_notify);
+                        latched_error.store(error, false);
+                        advance_submitted_epoch(submitted_epoch, wait_notify, tv);
                     }
                 }
                 pending.fetch_sub(1, Ordering::Release);
@@ -596,6 +606,28 @@ mod tests {
             .expect("waiter panicked")
             .expect_err("waiter receives the latched error");
         assert_eq!(error.to_string(), "device lost");
+    }
+
+    #[test]
+    fn a_waiter_on_the_failing_epoch_itself_receives_the_error() {
+        // Regression: the error used to be latched after the epoch advanced,
+        // so a waiter on exactly the failing tv could return Ok.
+        for _ in 0..50 {
+            let worker = worker();
+            let waiter = {
+                let worker = Arc::clone(&worker);
+                thread::spawn(move || worker.wait_submitted(1))
+            };
+            thread::sleep(Duration::from_millis(2));
+            worker
+                .enqueue(1, job(|| Err(anyhow::anyhow!("boom"))))
+                .expect("enqueue");
+            let error = waiter
+                .join()
+                .expect("waiter panicked")
+                .expect_err("waiter on the failing epoch receives the error");
+            assert_eq!(error.to_string(), "boom");
+        }
     }
 
     #[test]
