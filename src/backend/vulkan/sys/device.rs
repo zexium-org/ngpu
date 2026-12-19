@@ -2,6 +2,7 @@
 
 use core::ptr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use vulkane::raw::bindings::VkDeviceDispatchTable;
 
@@ -16,6 +17,60 @@ pub(super) struct DeviceShared {
     library: Library,
     table: VkDeviceDispatchTable,
     fns: DeviceFns,
+    memory: MemoryAllocationCounter,
+}
+
+/// `vkAllocateMemory` calls of one device. The Vulkan guarantee for
+/// `maxMemoryAllocationCount` is only 4096, so the live count is the figure to watch.
+#[derive(Debug, Default)]
+pub(super) struct MemoryAllocationCounter {
+    total: AtomicU64,
+    live: AtomicU64,
+}
+
+/// Counter values right after one update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MemoryAllocationCount {
+    /// Successful allocations since device creation.
+    total: u64,
+    /// Allocations not yet freed.
+    live: u64,
+}
+
+impl MemoryAllocationCounter {
+    fn record_allocate(&self) -> MemoryAllocationCount {
+        MemoryAllocationCount {
+            total: self.total.fetch_add(1, Ordering::Relaxed).saturating_add(1),
+            live: self.live.fetch_add(1, Ordering::Relaxed).saturating_add(1),
+        }
+    }
+
+    /// Every memory freed through [`Device::free_memory`] was allocated through
+    /// [`Device::allocate_memory`], so `live` never underflows.
+    fn record_free(&self) -> MemoryAllocationCount {
+        MemoryAllocationCount {
+            total: self.total.load(Ordering::Relaxed),
+            live: self.live.fetch_sub(1, Ordering::Relaxed).saturating_sub(1),
+        }
+    }
+}
+
+impl MemoryAllocationCount {
+    /// Emits a trace event and, with the `tracy` feature, plots both counters.
+    fn report(self, event: &'static str) {
+        tracing::trace!(
+            event,
+            total = self.total,
+            live = self.live,
+            "vulkan memory allocation count"
+        );
+        #[cfg(feature = "tracy")]
+        {
+            let plot_value = |value: u64| f64::from(u32::try_from(value).unwrap_or(u32::MAX));
+            crate::tracy_plot!("vk.allocate_memory.total", plot_value(self.total));
+            crate::tracy_plot!("vk.allocate_memory.live", plot_value(self.live));
+        }
+    }
 }
 
 /// Device with its dispatch tables. Clones share the tables (`ash::Device` equivalent).
@@ -57,6 +112,7 @@ impl Device {
                 library,
                 table,
                 fns,
+                memory: MemoryAllocationCounter::default(),
             }),
         })
     }
@@ -71,5 +127,44 @@ impl Device {
 
     pub(super) fn table(&self) -> &VkDeviceDispatchTable {
         &self.shared.table
+    }
+
+    /// Counts a successful `vkAllocateMemory`.
+    pub(super) fn note_memory_allocated(&self) {
+        self.shared
+            .memory
+            .record_allocate()
+            .report("vkAllocateMemory");
+    }
+
+    /// Counts a `vkFreeMemory`.
+    pub(super) fn note_memory_freed(&self) {
+        self.shared.memory.record_free().report("vkFreeMemory");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counter_tracks_total_and_live() {
+        let counter = MemoryAllocationCounter::default();
+        assert_eq!(
+            counter.record_allocate(),
+            MemoryAllocationCount { total: 1, live: 1 }
+        );
+        assert_eq!(
+            counter.record_allocate(),
+            MemoryAllocationCount { total: 2, live: 2 }
+        );
+        assert_eq!(
+            counter.record_free(),
+            MemoryAllocationCount { total: 2, live: 1 }
+        );
+        assert_eq!(
+            counter.record_allocate(),
+            MemoryAllocationCount { total: 3, live: 2 }
+        );
     }
 }

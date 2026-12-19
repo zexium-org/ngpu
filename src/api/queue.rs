@@ -10,6 +10,7 @@ use crate::error::NgpuError;
 use crate::frame_table::FrameTableStaging;
 use crate::signal::Signal;
 use crate::timeline::TimelineValue;
+use crate::use_stamp::StampGuard;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -106,6 +107,7 @@ impl Queue {
     ) -> Result<SubmissionIndex> {
         let mut commands = Vec::new();
         let mut leases = Vec::new();
+        let mut stamps: Vec<StampGuard> = Vec::new();
         for buffer in buffers {
             if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
                 return Err(NgpuError::Validation(
@@ -119,6 +121,11 @@ impl Queue {
                     .any(|held: &Arc<super::resource::TextureLease>| Arc::ptr_eq(held, &lease))
                 {
                     leases.push(lease);
+                }
+            }
+            for guard in buffer.stamps {
+                if !stamps.iter().any(|held| held.same_stamp(&guard)) {
+                    stamps.push(guard);
                 }
             }
         }
@@ -140,6 +147,9 @@ impl Queue {
                 .submit_graph(self.context.backend_handle(), &commands, None)
                 .map_err(|error| self.context.classify(error))?;
             self.context.advance_high_water_timeline(value);
+            for guard in &stamps {
+                guard.mark(value);
+            }
             value
         };
         Ok(SubmissionIndex::new(self.context.id(), value))

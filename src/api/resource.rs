@@ -10,6 +10,7 @@ use crate::types::{
     BufferFlags, BufferKind, ExternalTextureDesc, ResourceAccess, TextureFlags, TextureFormat,
     TextureKind,
 };
+use crate::use_stamp::{StampGuard, UseStamp};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 /// ランタイムの共有バックエンドを返す。
@@ -363,6 +364,8 @@ struct TextureShared {
     _parent: Option<super::encoder::Keepalive>,
     /// サーフェス画像だけが持つ失効可能な有効期間。
     lease: Option<Arc<TextureLease>>,
+    /// プール管理のテクスチャだけが持つ再利用判定用の使用記録。
+    stamp: Option<Arc<UseStamp>>,
 }
 
 /// GPU テクスチャ。複製は同一資源への参照。
@@ -373,6 +376,23 @@ pub struct Texture {
 
 impl Texture {
     pub(super) fn create(runtime: &Runtime, desc: &TextureDesc<'_>) -> Result<Self> {
+        Self::create_with(runtime, desc, None)
+    }
+
+    /// プール用。`stamp` が提出と記録の使用を追跡する。
+    pub(super) fn create_stamped(
+        runtime: &Runtime,
+        desc: &TextureDesc<'_>,
+        stamp: Arc<UseStamp>,
+    ) -> Result<Self> {
+        Self::create_with(runtime, desc, Some(stamp))
+    }
+
+    fn create_with(
+        runtime: &Runtime,
+        desc: &TextureDesc<'_>,
+        stamp: Option<Arc<UseStamp>>,
+    ) -> Result<Self> {
         if desc.width == 0 || desc.height == 0 {
             return Err(NgpuError::Validation(
                 "texture extent must be non-zero".to_owned(),
@@ -423,6 +443,7 @@ impl Texture {
                 slots,
                 _parent: None,
                 lease: None,
+                stamp,
             }),
         })
     }
@@ -484,6 +505,7 @@ impl Texture {
                     slots: TextureSlots::query(&**backend, handle, TextureKind::Interpolated, 1),
                     _parent: None,
                     lease: None,
+                    stamp: None,
                 }),
             })
             .collect())
@@ -514,6 +536,7 @@ impl Texture {
                 slots,
                 _parent: parent,
                 lease,
+                stamp: None,
             }),
         }
     }
@@ -532,6 +555,11 @@ impl Texture {
 
     pub(super) fn lease(&self) -> Option<Arc<TextureLease>> {
         self.shared.lease.clone()
+    }
+
+    /// プール管理のテクスチャなら、この記録が使用中であることを示す保持票を返す。
+    pub(super) fn stamp_guard(&self) -> Option<StampGuard> {
+        self.shared.stamp.as_ref().map(UseStamp::acquire)
     }
 
     pub(super) fn lock_lease(&self) -> Result<Option<RwLockReadGuard<'_, bool>>> {

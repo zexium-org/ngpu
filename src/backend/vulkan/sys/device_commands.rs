@@ -186,10 +186,12 @@ impl Device {
 
     /// Creates an object from `info`; allocator is null.
     pub unsafe fn allocate_memory(&self, info: &VkMemoryAllocateInfo) -> Result<DeviceMemory> {
+        let _zone = crate::tracy_zone!("vk.allocate_memory");
         let mut raw = 0u64;
         check(unsafe {
             (self.f().allocate_memory)(self.handle.raw(), info, ptr::null(), &raw mut raw)
         })?;
+        self.note_memory_allocated();
         Ok(DeviceMemory::from_raw(raw))
     }
 
@@ -286,7 +288,9 @@ impl Device {
 
     /// Destroys `memory`; allocator is null.
     pub unsafe fn free_memory(&self, memory: DeviceMemory) {
+        let _zone = crate::tracy_zone!("vk.free_memory");
         unsafe { (self.f().free_memory)(self.handle.raw(), memory.raw(), ptr::null()) };
+        self.note_memory_freed();
     }
 
     /// Destroys `swapchain`; allocator is null.

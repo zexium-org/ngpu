@@ -11,7 +11,9 @@
 
 mod device;
 mod encoder;
+mod frame;
 mod pipeline;
+mod pool;
 mod queue;
 mod resource;
 #[cfg(feature = "graphics")]
@@ -71,12 +73,14 @@ pub use encoder::{
 };
 #[cfg(feature = "graphics")]
 pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};
+pub use frame::{ArenaUsage, FrameArena, FrameArenaDesc, FrameScope, FrameSlice};
 pub use pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 #[cfg(feature = "graphics")]
 pub use pipeline::{
     MeshPipeline, MeshPipelineDesc, RenderPipeline, RenderPipelineDesc, RenderTarget,
     RenderTargetDesc,
 };
+pub use pool::{PooledTexture, TexturePool, TexturePoolStats};
 pub use queue::{Maintain, Queue, SubmissionIndex};
 pub(crate) use resource::backend_of;
 pub use resource::{

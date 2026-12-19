@@ -39,6 +39,7 @@ pub(crate) mod checked;
 pub(crate) mod compute;
 pub(crate) mod context;
 pub(crate) mod error;
+pub(crate) mod frame_arena;
 pub(crate) mod frame_table;
 pub(crate) mod gpu_profiler;
 pub(crate) mod handle_map;
@@ -56,8 +57,10 @@ pub(crate) mod shader_timing;
 pub(crate) mod signal;
 pub(crate) mod sync;
 pub(crate) mod texture;
+pub(crate) mod texture_pool;
 pub(crate) mod timeline;
 pub(crate) mod types;
+pub(crate) mod use_stamp;
 pub(crate) mod validation_env;
 
 #[doc(hidden)]

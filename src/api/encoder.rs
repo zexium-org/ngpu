@@ -4,6 +4,7 @@
 //! [`CommandEncoder::finish`] で返す。
 
 use super::Result;
+use super::frame::FrameSlice;
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout, TextureLease};
 use crate::backend::{BarrierResource, GpuCommand, GraphCommand, TextureRegion};
@@ -11,6 +12,7 @@ pub use crate::barrier::{Access, Stage, Usage};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::types::{ResourceAccess, TextureKind};
+use crate::use_stamp::StampGuard;
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
@@ -70,6 +72,7 @@ pub struct CommandEncoder {
     commands: Vec<GraphCommand>,
     keepalive: Vec<Keepalive>,
     leases: Vec<Arc<TextureLease>>,
+    stamps: Vec<StampGuard>,
     error: Option<NgpuError>,
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
 }
@@ -79,6 +82,7 @@ pub struct CommandBuffer {
     pub(super) runtime: Runtime,
     pub(super) commands: Vec<GraphCommand>,
     pub(super) leases: Vec<Arc<TextureLease>>,
+    pub(super) stamps: Vec<StampGuard>,
     _keepalive: Vec<Keepalive>,
 }
 
@@ -94,6 +98,7 @@ impl CommandEncoder {
             commands: Vec::new(),
             keepalive: Vec::new(),
             leases: Vec::new(),
+            stamps: Vec::new(),
             error: None,
             mip_pipeline,
         }
@@ -142,7 +147,27 @@ impl CommandEncoder {
         {
             self.leases.push(lease);
         }
+        if let Some(guard) = texture.stamp_guard() {
+            self.add_stamp(guard);
+        }
         true
+    }
+
+    fn add_stamp(&mut self, guard: StampGuard) {
+        if !self.stamps.iter().any(|held| held.same_stamp(&guard)) {
+            self.stamps.push(guard);
+        }
+    }
+
+    /// フレーム領域をこの記録で参照することを宣言する。
+    ///
+    /// 宣言した記録は、提出の完了まで（提出も破棄もされない間も）フレーム領域の再利用を
+    /// 抑止する。宣言のない参照は保護されない。
+    pub fn use_frame_slice(&mut self, slice: &FrameSlice<'_>) {
+        if self.check_buffer(slice.buffer()) {
+            self.hold(slice.buffer().keepalive());
+            self.add_stamp(slice.stamp_guard());
+        }
     }
 
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
@@ -500,6 +525,7 @@ impl CommandEncoder {
             runtime: self.runtime,
             commands: self.commands,
             leases: self.leases,
+            stamps: self.stamps,
             _keepalive: self.keepalive,
         })
     }
