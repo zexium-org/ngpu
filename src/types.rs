@@ -131,7 +131,7 @@ bitflags! {
 
 /// Per-format multisample support of an adapter.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SampleSupport([(TextureFormat, SampleCounts); 8]);
+pub struct SampleSupport([(TextureFormat, SampleCounts); 8]);
 
 impl Default for SampleSupport {
     fn default() -> Self {
@@ -323,7 +323,7 @@ pub enum ResourceAccess {
 /// one compiles but reads zeros on WARP (and may misbehave on hardware).
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum BindlessSlotKind {
+pub enum BindlessSlotKind {
     /// `StorageBuffer<T>` / `RWStructuredBuffer` (UAV).
     StorageUav,
     /// `BufRO<T>` / read-only `StructuredBuffer` (SRV).

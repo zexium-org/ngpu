@@ -97,7 +97,7 @@ fn vk_pipeline_cache_survives_reload() {
         "second device backend mismatch"
     );
     let shader2 = ShaderModule::from_slang(&device2, CACHE_TEST_COMPUTE).expect("compile phase 2");
-    let (api_device2, _queue2) = Device::new(device2.clone()).expect("api device 2");
+    let (api_device2, _queue2) = Device::new(device2).expect("api device 2");
     let _pipeline2 = api_device2
         .create_compute_pipeline(&ComputePipelineDesc {
             label: None,

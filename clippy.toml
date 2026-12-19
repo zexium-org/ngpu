@@ -29,5 +29,5 @@ allowed-duplicate-crates = [
     "objc2",
     "objc2-foundation",
     "objc2-metal",
-    "block2"
+    "block2",
 ]

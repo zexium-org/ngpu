@@ -9,7 +9,6 @@ Cargo.lock
 !docs/src/assets/ngpu.png
 !docs/src/favicon.png
 
-
 # no idea
 .DS_Store
 project_context_*

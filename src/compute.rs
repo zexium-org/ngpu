@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 /// Native compute PSO lifetime. [`ComputePipeline`] and recorded commands share this
 /// so dropping the caller's pipeline does not destroy a handle a command buffer still references.
-pub(crate) struct ComputePipelineGpu {
+pub struct ComputePipelineGpu {
     backend: SharedBackend,
     handle: ComputePipelineHandle,
 }

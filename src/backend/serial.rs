@@ -554,7 +554,8 @@ impl GpuBackend for SerialBackend {
     fn with_any_mut(&self, f: &mut dyn FnMut(&mut dyn std::any::Any)) {
         let mut guard = self.lock();
         f(guard.as_any_mut());
-        drop(self.drain_deferred_destroys(guard));
+        drop(guard);
+        self.try_drain_deferred_destroys();
     }
 
     fn backend_type(&self) -> BackendType {

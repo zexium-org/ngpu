@@ -134,11 +134,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
     event_loop.set_control_flow(ControlFlow::Poll);
 
     let mut app = App::default();
-    event_loop.run_app(&mut app)?;
+    event_loop
+        .run_app(&mut app)
+        .map_err(std::io::Error::other)?;
 
     Ok(())
 }

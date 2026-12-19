@@ -61,12 +61,12 @@ fn generated_levels_match_box_filter() -> Result<()> {
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
         mip_levels: 0,
     })?;
-    if !(texture.mip_levels() == 4) {
+    if texture.mip_levels() != 4 {
         return Err(ngpu::api::NgpuError::Validation(format!(
             "expected 4 levels, got {}",
             texture.mip_levels()
         )));
-    };
+    }
     queue.write_texture(
         &texture,
         &base_pixels(),
@@ -98,18 +98,18 @@ fn generated_levels_match_box_filter() -> Result<()> {
             return Err(ngpu::api::NgpuError::Validation(
                 "readback not ready".to_string(),
             ));
-        };
-        if !(actual.len() == expected.len()) {
+        }
+        if actual.len() != expected.len() {
             return Err(ngpu::api::NgpuError::Validation(format!(
                 "level {level}: size mismatch"
             )));
-        };
+        }
         for (offset, (&got, &want)) in actual.iter().zip(&expected).enumerate() {
-            if !((i32::from(got) - i32::from(want)).abs() <= TOLERANCE) {
+            if (i32::from(got) - i32::from(want)).abs() > TOLERANCE {
                 return Err(ngpu::api::NgpuError::Validation(format!(
                     "level {level} byte {offset}: got {got}, expected {want}"
                 )));
-            };
+            }
         }
         expected = reduce(&expected, size);
         size = (size / 2).max(1);

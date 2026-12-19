@@ -73,7 +73,7 @@ pub enum NgpuError {
 pub struct BackendErrorSource(anyhow::Error);
 
 impl BackendErrorSource {
-    pub(crate) fn from_anyhow(error: anyhow::Error) -> Self {
+    pub(crate) const fn from_anyhow(error: anyhow::Error) -> Self {
         Self(error)
     }
 }
@@ -208,7 +208,7 @@ impl From<std::ffi::NulError> for NgpuError {
 /// Typed internal marker for backends that can identify a failure class
 /// before it crosses the public boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum BackendFailure {
+pub enum BackendFailure {
     #[error("GPU device lost")]
     DeviceLost,
     #[error("GPU out of memory")]

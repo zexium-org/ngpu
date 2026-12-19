@@ -108,14 +108,14 @@ impl CaptureDump {
         let expected = (self.width as usize)
             .saturating_mul(self.height as usize)
             .saturating_mul(BYTES_PER_PIXEL);
-        if !(pixels.len() == expected) {
+        if pixels.len() != expected {
             return Err(ngpu::api::NgpuError::Validation(format!(
                 "capture frame is {} bytes, expected {expected} ({}x{} rgba)",
                 pixels.len(),
                 self.width,
                 self.height
             )));
-        };
+        }
         self.writer.write_all(pixels)?;
         self.written += 1;
         self.time += self.frame_dt;

@@ -93,13 +93,13 @@ impl App {
         z: f32,
         color: [f32; 3],
     ) -> ngpu::api::Result<Buffer> {
-        Ok(device.create_buffer_init(&BufferInitDesc {
+        device.create_buffer_init(&BufferInitDesc {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
             kind: BufferKind::Scattered,
             element_stride: u32::try_from(DepthVertex::gpu_element_stride()).ok(),
             flags: BufferFlags::empty(),
-        })?)
+        })
     }
 
     fn init_gpu(&mut self, window: Option<&Window>) -> ngpu::api::Result<()> {
@@ -300,8 +300,10 @@ fn main() -> ngpu::api::Result<()> {
     println!("Ngpu Depth Quads Example");
     println!("Press Escape or close window to exit.\n");
 
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut App::new()?)?;
+    event_loop
+        .run_app(&mut App::new()?)
+        .map_err(std::io::Error::other)?;
     Ok(())
 }

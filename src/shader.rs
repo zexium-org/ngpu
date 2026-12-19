@@ -53,16 +53,16 @@ use std::sync::{Arc, OnceLock};
 /// Internal compile marker for a kernel whose dispatch boundaries are observable
 /// floating-point rounding points.
 #[cfg(any(test, all(target_os = "macos", feature = "metal")))]
-pub(crate) const PRECISE_MATH_DEFINE: &str = "_NGPU_PRECISE_MATH";
+pub const PRECISE_MATH_DEFINE: &str = "_NGPU_PRECISE_MATH";
 
 /// Define carrying the device subgroup width, unless the caller already set it.
-pub(crate) const SUBGROUP_WIDTH_DEFINE: &str = "NGPU_SUBGROUP_WIDTH";
+pub const SUBGROUP_WIDTH_DEFINE: &str = "NGPU_SUBGROUP_WIDTH";
 
 /// The compile inputs a [`ShaderModule`] was built from.
 ///
 /// Retained by every module so ngpu can compile *variants* of a shader after the fact.
 /// Cheap to share: every field is an `Arc`.
-pub(crate) struct ShaderProvenance {
+pub struct ShaderProvenance {
     /// Author-facing Slang after optional `GpuType` preamble (before virtual-main rewrite).
     pub(crate) source: Arc<str>,
     /// Library + extra search paths recorded at construction (not re-merged on variants).

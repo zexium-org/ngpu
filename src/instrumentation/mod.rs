@@ -152,6 +152,9 @@ impl NoopSpan {
 ///
 /// // Now all ngpu_span!/ngpu_event! calls will be logged to the file
 /// ```
+///
+/// # Errors
+/// Returns an error if the log file cannot be opened.
 #[cfg(feature = "instrumentation")]
 pub fn install_json_logger(path: &str) -> std::io::Result<()> {
     use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};

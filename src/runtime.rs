@@ -156,11 +156,11 @@ impl Instance {
 
         tracing::info!(?opts.power_preference, "Requesting GPU adapter");
         let adapters = self.enumerate_adapters();
-        if !(!adapters.is_empty()) {
+        if adapters.is_empty() {
             return Err(crate::error::NgpuError::Validation(
                 "No GPU adapters available".to_string(),
             ));
-        };
+        }
 
         let adapter = match opts.power_preference {
             PowerPreference::HighPerformance => adapters
@@ -204,7 +204,8 @@ impl Instance {
             .enumerate_adapters()
             .into_iter()
             .find(|a| a.id == adapter_id)
-            .with_context(|| format!("Invalid adapter ID: {adapter_id}"))?;
+            .with_context(|| format!("Invalid adapter ID: {adapter_id}"))
+            .map_err(crate::error::NgpuError::from_backend)?;
         Ok(self.adapter_from_info(info))
     }
 
@@ -273,7 +274,7 @@ pub struct RuntimeDescriptor {
 /// The smallest [`RuntimeDescriptor::storage_binding_range`].
 const MIN_STORAGE_BINDING_RANGE: u64 = 4096;
 
-pub(crate) struct AdapterInner {
+pub struct AdapterInner {
     backend: SharedBackend,
     info: AdapterInfo,
     caps: RuntimeCapabilities,
@@ -649,7 +650,7 @@ pub struct Runtime {
     pub(crate) inner: Arc<DeviceInner>,
 }
 
-pub(crate) struct DeviceInner {
+pub struct DeviceInner {
     pub(crate) backend: SharedBackend,
     pub(crate) handle: DeviceHandle,
     adapter: Adapter,

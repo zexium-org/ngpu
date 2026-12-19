@@ -246,7 +246,7 @@ impl Output {
                     return Err(ngpu::api::NgpuError::Validation(
                         "capture readback not ready".to_string(),
                     ));
-                };
+                }
                 capture.dump.write_rgba(&capture.pixels)?;
                 index
             }

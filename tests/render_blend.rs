@@ -174,7 +174,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
         return Err(ngpu::api::NgpuError::Validation(
             "readback not ready".to_string(),
         ));
-    };
+    }
     Ok(pixels)
 }
 
@@ -185,12 +185,12 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
     let pixels = render_and_read(&gpu, blend, SampleCount::X1)?;
     let columns = expected_columns(reference);
     let row_bytes = SIZE as usize * CHANNELS;
-    if !(pixels.len() == row_bytes * SIZE as usize) {
+    if pixels.len() != row_bytes * SIZE as usize {
         return Err(ngpu::api::NgpuError::Validation(format!(
             "unexpected readback size {}",
             pixels.len()
         )));
-    };
+    }
 
     for (y, row) in pixels.chunks_exact(row_bytes).enumerate() {
         let (texels, _) = row.as_chunks::<CHANNELS>();
@@ -204,7 +204,7 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
                     return Err(ngpu::api::NgpuError::Validation(format!(
                         "pixel ({x}, {y}) channel {channel}: got {got}, expected {want:.1}"
                     )));
-                };
+                }
             }
         }
     }
@@ -229,10 +229,10 @@ fn msaa_resolve_matches_single_sample() -> Result<()> {
     };
     let single = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X1)?;
     let resolved = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X4)?;
-    if !(single == resolved) {
+    if single != resolved {
         return Err(ngpu::api::NgpuError::Validation(
             "4x resolve differs from single sample".to_string(),
         ));
-    };
+    }
     Ok(())
 }

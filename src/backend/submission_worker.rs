@@ -360,13 +360,11 @@ fn execute_catching_panic(work: Box<dyn PendingSubmit>) -> Result<()> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.execute())) {
         Ok(result) => result,
         Err(payload) => {
-            let message = if let Some(message) = payload.downcast_ref::<&str>() {
-                (*message).to_owned()
-            } else if let Some(message) = payload.downcast_ref::<String>() {
-                message.clone()
-            } else {
-                "unknown panic payload".to_owned()
-            };
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic payload".to_owned());
             Err(anyhow::anyhow!("submission job panicked: {message}"))
         }
     }

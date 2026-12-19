@@ -1238,7 +1238,7 @@ pub(super) fn submit(
 /// everything into one `VkCommandBuffer` and performing a single
 /// `queue_submit2` with a timeline semaphore signal at the end.
 #[cfg_attr(
-    not(test),
+    not(any(test, target_os = "macos", target_os = "ios")),
     expect(
         dead_code,
         reason = "legacy GpuBackendMut::submit_graph entry point retained for backend parity"

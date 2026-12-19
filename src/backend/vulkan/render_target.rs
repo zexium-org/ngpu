@@ -738,7 +738,7 @@ where
 
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    not(test),
+    not(any(test, target_os = "macos", target_os = "ios")),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
@@ -754,7 +754,7 @@ pub(super) struct RenderToResources<'a> {
 }
 
 #[cfg_attr(
-    not(test),
+    not(any(test, target_os = "macos", target_os = "ios")),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"

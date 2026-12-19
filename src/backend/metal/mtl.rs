@@ -64,7 +64,10 @@ pub type TextureRef = ProtocolObject<dyn MTLTexture>;
 pub type VertexDescriptor = Retained<MTLVertexDescriptor>;
 
 mod sealed {
-    use super::*;
+    use super::{
+        MTLAccelerationStructure, MTLArgumentEncoder, MTLBuffer, MTLCommandBuffer, MTLHeap,
+        MTLTexture, ProtocolObject,
+    };
 
     pub trait Sealed {}
 
@@ -133,7 +136,7 @@ impl<P: Message> Owned<P> {
         }
     }
 
-    fn get(&self) -> &P {
+    const fn get(&self) -> &P {
         unsafe { self.ptr.as_ref() }
     }
 }

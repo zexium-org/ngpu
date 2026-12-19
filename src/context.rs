@@ -48,7 +48,7 @@ struct GpuTimingState {
 }
 
 #[derive(Default)]
-pub(crate) struct GpuTimingAccumulator {
+pub struct GpuTimingAccumulator {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     state: Mutex<GpuTimingState>,
 }
@@ -121,7 +121,7 @@ pub struct Context {
     pub(crate) inner: Arc<ContextInner>,
 }
 
-pub(crate) struct ContextInner {
+pub struct ContextInner {
     id: u64,
     device: Runtime,
     handle: ContextHandle,

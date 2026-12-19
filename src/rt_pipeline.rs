@@ -72,7 +72,7 @@ impl RayTracingPipeline {
              or DXR. Query device.capabilities().features."
                     .to_string(),
             ));
-        };
+        }
         tracing::debug!(?label, "Creating ray tracing pipeline");
         let backend = &device.inner.backend;
         let handle = backend

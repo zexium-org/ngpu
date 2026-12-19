@@ -13,6 +13,7 @@
 #![allow(clippy::uninlined_format_args)]
 
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -194,7 +195,7 @@ impl Sha256 {
         0xc671_78f2,
     ];
 
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             state: [
                 0x6a09_e667,
@@ -216,68 +217,73 @@ impl Sha256 {
         self.total_len = self.total_len.wrapping_add(input.len() as u64);
         if self.buffer_len > 0 {
             let take = (64 - self.buffer_len).min(input.len());
-            self.buffer[self.buffer_len..self.buffer_len + take].copy_from_slice(&input[..take]);
+            let (head, rest) = input.split_at(take);
+            for (dst, &src) in self.buffer.iter_mut().skip(self.buffer_len).zip(head) {
+                *dst = src;
+            }
             self.buffer_len += take;
-            input = &input[take..];
+            input = rest;
             if self.buffer_len == 64 {
                 let block = self.buffer;
                 self.compress(&block);
                 self.buffer_len = 0;
             }
         }
-        while input.len() >= 64 {
-            let mut block = [0; 64];
-            block.copy_from_slice(&input[..64]);
-            self.compress(&block);
-            input = &input[64..];
+        while let Some((block, rest)) = input.split_first_chunk::<64>() {
+            self.compress(block);
+            input = rest;
         }
         if !input.is_empty() {
-            self.buffer[..input.len()].copy_from_slice(input);
+            for (dst, &src) in self.buffer.iter_mut().zip(input) {
+                *dst = src;
+            }
             self.buffer_len = input.len();
         }
     }
 
+    /// One SHA-256 round. `state` holds the working variables `a..h` in order.
+    const fn round(state: &mut [u32; 8], constant: u32, word: u32) {
+        let sigma1 =
+            state[4].rotate_right(6) ^ state[4].rotate_right(11) ^ state[4].rotate_right(25);
+        let choose = (state[4] & state[5]) ^ ((!state[4]) & state[6]);
+        let temp1 = state[7]
+            .wrapping_add(sigma1)
+            .wrapping_add(choose)
+            .wrapping_add(constant)
+            .wrapping_add(word);
+        let sigma0 =
+            state[0].rotate_right(2) ^ state[0].rotate_right(13) ^ state[0].rotate_right(22);
+        let majority = (state[0] & state[1]) ^ (state[0] & state[2]) ^ (state[1] & state[2]);
+        let temp2 = sigma0.wrapping_add(majority);
+        state.rotate_right(1);
+        state[0] = temp1.wrapping_add(temp2);
+        state[4] = state[4].wrapping_add(temp1);
+    }
+
     fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
+        let mut window = [0u32; 16];
+        let (chunks, _) = block.as_chunks::<4>();
+        for (word, &bytes) in window.iter_mut().zip(chunks) {
+            *word = u32::from_be_bytes(bytes);
         }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
+        let mut state = self.state;
+        for (&constant, &word) in Self::K.iter().zip(&window) {
+            Self::round(&mut state, constant, word);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for (k, word) in Self::K.into_iter().zip(w) {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(k)
-                .wrapping_add(word);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
+        for &constant in Self::K.iter().skip(16) {
+            let small0 = window[1].rotate_right(7) ^ window[1].rotate_right(18) ^ (window[1] >> 3);
+            let small1 =
+                window[14].rotate_right(17) ^ window[14].rotate_right(19) ^ (window[14] >> 10);
+            let word = window[0]
+                .wrapping_add(small0)
+                .wrapping_add(window[9])
+                .wrapping_add(small1);
+            window.rotate_left(1);
+            window[15] = word;
+            Self::round(&mut state, constant, word);
         }
-        for (state, value) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-            *state = state.wrapping_add(value);
+        for (target, value) in self.state.iter_mut().zip(state) {
+            *target = target.wrapping_add(value);
         }
     }
 
@@ -293,21 +299,26 @@ impl Sha256 {
         self.compress(&block);
         self.state
             .iter()
-            .map(|word| format!("{word:08x}"))
-            .collect()
+            .fold(String::with_capacity(64), |mut out, word| {
+                let _ = write!(out, "{word:08x}");
+                out
+            })
     }
 }
 
 fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     loop {
-        let read = file.read(&mut buffer)?;
+        let read = file.read(buffer.as_mut_slice())?;
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        let chunk = buffer
+            .get(..read)
+            .ok_or_else(|| io::Error::other("read returned more bytes than the buffer holds"))?;
+        hasher.update(chunk);
     }
     Ok(hasher.finalize())
 }
@@ -393,9 +404,14 @@ fn force_rerun_every_build() -> io::Result<()> {
 
 fn expand_template(template: &str, platform: &str, tag: &str, version: &str) -> String {
     template
-        .replace("{platform}", platform)
-        .replace("{tag}", tag)
-        .replace("{version}", version)
+        .replace(&placeholder("platform"), platform)
+        .replace(&placeholder("tag"), tag)
+        .replace(&placeholder("version"), version)
+}
+
+/// Template placeholder token `{name}`.
+fn placeholder(name: &str) -> String {
+    format!("{{{name}}}")
 }
 
 fn resolve_platform(
@@ -478,8 +494,8 @@ fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
     }
 }
 
-fn cache_candidates(manifest_dir: &Path, platform_dir: &str) -> io::Result<Vec<PathBuf>> {
-    Ok(vec![
+fn cache_candidates(manifest_dir: &Path, platform_dir: &str) -> io::Result<[PathBuf; 2]> {
+    Ok([
         manifest_dir.join("slang").join("bin").join(platform_dir),
         cargo_dir("OUT_DIR")?.join("slang_bin").join(platform_dir),
     ])
@@ -509,12 +525,11 @@ fn resolve_slang_bin_dir(
     release: &ReleaseAsset,
     resolved: &ResolvedPlatform,
 ) -> io::Result<(PathBuf, CacheMetadata)> {
-    let candidates = cache_candidates(manifest_dir, platform_dir)?;
-    for dir in &candidates {
+    let [vendored_dir, fallback_dir] = cache_candidates(manifest_dir, platform_dir)?;
+    for dir in [&vendored_dir, &fallback_dir] {
         if let Ok(metadata) = read_cache_metadata(dir)
-            && metadata.tag == release.tag
-            && metadata.asset == release.name
-            && metadata.digest == release.digest
+            && (&metadata.tag, &metadata.asset, &metadata.digest)
+                == (&release.tag, &release.name, &release.digest)
             && verify_slang_dir(dir, &resolved.files, &metadata.file_sha256).is_ok()
         {
             println!(
@@ -527,7 +542,6 @@ fn resolve_slang_bin_dir(
         }
     }
 
-    let vendored_dir = candidates[0].clone();
     let destination = if dir_is_writable(&vendored_dir) {
         vendored_dir
     } else {
@@ -536,7 +550,7 @@ fn resolve_slang_bin_dir(
             vendored_dir.display(),
             release.tag
         );
-        candidates[1].clone()
+        fallback_dir
     };
     println!(
         "cargo:warning=Downloading latest Slang {} ({}) for {} into {}",
@@ -613,7 +627,7 @@ fn extract_json_object(input: &str) -> Option<&str> {
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
-    for (offset, ch) in input[start..].char_indices() {
+    for (offset, ch) in input.get(start..)?.char_indices() {
         if in_string {
             if escaped {
                 escaped = false;
@@ -630,7 +644,7 @@ fn extract_json_object(input: &str) -> Option<&str> {
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(&input[start..start + offset + 1]);
+                    return input.get(start..=start + offset);
                 }
             }
             _ => {}
@@ -658,10 +672,10 @@ fn extract_json_string_pairs(json: &str) -> Vec<(String, String)> {
 fn take_json_string(input: &str) -> Option<(String, &str)> {
     let start = input.find('"')? + 1;
     let mut value = String::new();
-    let mut chars = input[start..].char_indices();
+    let mut chars = input.get(start..)?.char_indices();
     while let Some((offset, ch)) = chars.next() {
         match ch {
-            '"' => return Some((value, &input[start + offset + 1..])),
+            '"' => return input.get(start + offset + 1..).map(|rest| (value, rest)),
             '\\' => {
                 let (_, escaped) = chars.next()?;
                 value.push(match escaped {
@@ -744,11 +758,13 @@ fn parse_latest_release(
                 info.repository
             ))
         })?;
-    let asset_section = &json[asset_start..];
-    let asset_section = match asset_section[1..].find("\"name\":") {
-        Some(next) => &asset_section[..next + 1],
-        None => asset_section,
-    };
+    let asset_section = json.get(asset_start..).unwrap_or_default();
+    let asset_section = asset_section
+        .get(1..)
+        .and_then(|tail| tail.find("\"name\":"))
+        .map_or(asset_section, |next| {
+            asset_section.get(..=next).unwrap_or(asset_section)
+        });
     let url = extract_json_string(asset_section, "browser_download_url").ok_or_else(|| {
         invalid_data(format!(
             "GitHub asset {asset_name} has no browser_download_url"

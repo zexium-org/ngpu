@@ -219,12 +219,14 @@ impl SlangLibrary {
         tracing::info!("Loading Slang library from: {}", lib_path.display());
 
         #[cfg(windows)]
-        set_dll_directory_for_slang_dependencies(&lib_path).with_context(|| {
-            format!(
-                "SetDllDirectoryW failed for Slang dependency search ({})",
-                lib_path.display()
-            )
-        })?;
+        set_dll_directory_for_slang_dependencies(&lib_path)
+            .with_context(|| {
+                format!(
+                    "SetDllDirectoryW failed for Slang dependency search ({})",
+                    lib_path.display()
+                )
+            })
+            .map_err(crate::error::NgpuError::from_backend)?;
 
         // Safety: We're loading a known library with a stable C ABI
         let library = unsafe { Library::new(&lib_path) }

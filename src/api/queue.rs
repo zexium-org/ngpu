@@ -122,23 +122,26 @@ impl Queue {
                 }
             }
         }
-        let mut lease_guards = Vec::with_capacity(leases.len());
-        for lease in &leases {
-            lease_guards.push(lease.lock_valid()?);
-        }
-        if commands.is_empty() {
-            return Ok(SubmissionIndex::new(
-                self.context.id(),
-                self.context.high_water_timeline(),
-            ));
-        }
-        lower_compute_bindings(&mut commands)?;
-        let value = self
-            .context
-            .submit_session()?
-            .submit_graph(self.context.backend_handle(), &commands, None)
-            .map_err(|error| self.context.classify(error))?;
-        self.context.advance_high_water_timeline(value);
+        let value = {
+            let _lease_guards = leases
+                .iter()
+                .map(|lease| lease.lock_valid())
+                .collect::<Result<Vec<_>>>()?;
+            if commands.is_empty() {
+                return Ok(SubmissionIndex::new(
+                    self.context.id(),
+                    self.context.high_water_timeline(),
+                ));
+            }
+            lower_compute_bindings(&mut commands)?;
+            let value = self
+                .context
+                .submit_session()?
+                .submit_graph(self.context.backend_handle(), &commands, None)
+                .map_err(|error| self.context.classify(error))?;
+            self.context.advance_high_water_timeline(value);
+            value
+        };
         Ok(SubmissionIndex::new(self.context.id(), value))
     }
 
@@ -299,7 +302,7 @@ impl Queue {
                         "submission index belongs to a different queue".to_owned(),
                     ));
                 }
-                self.context.wait_until(index.value())?
+                self.context.wait_until(index.value())?;
             }
             Maintain::WaitForSubmissionTimeout { index, timeout } => {
                 if !index.belongs_to(self.context.id()) {
@@ -307,7 +310,7 @@ impl Queue {
                         "submission index belongs to a different queue".to_owned(),
                     ));
                 }
-                self.context.wait_until_timeout(index.value(), timeout)?
+                self.context.wait_until_timeout(index.value(), timeout)?;
             }
             Maintain::Wait => self.context.wait_until_idle()?,
         }

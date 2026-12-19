@@ -275,8 +275,10 @@ fn main() -> ngpu::api::Result<()> {
     );
     println!("Press Escape or close window to exit early.\n");
 
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut App::new()?)?;
+    event_loop
+        .run_app(&mut App::new()?)
+        .map_err(std::io::Error::other)?;
     Ok(())
 }

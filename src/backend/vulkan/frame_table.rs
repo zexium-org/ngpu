@@ -131,7 +131,7 @@ pub fn init_context(
 
 /// Lazy-init the device-owned frame table used by legacy `render_to_target`.
 #[cfg_attr(
-    not(test),
+    not(any(test, target_os = "macos", target_os = "ios")),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
@@ -596,7 +596,7 @@ fn reserve_row_with_backpressure(
 
 /// Legacy path has no timeline; prior users must [`record_submission`](`0`) after `queue_wait_idle`.
 #[cfg_attr(
-    not(test),
+    not(any(test, target_os = "macos", target_os = "ios")),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
@@ -667,7 +667,7 @@ fn write_staging_for_submission(
 
 /// CPU staging write for legacy standalone render (no context eviction).
 #[cfg_attr(
-    not(test),
+    not(any(test, target_os = "macos", target_os = "ios")),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
@@ -687,7 +687,7 @@ fn write_staging_standalone(
 
 /// CPU staging write + GPU copy prologue for legacy `render_to_target`.
 #[cfg_attr(
-    not(test),
+    not(any(test, target_os = "macos", target_os = "ios")),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"

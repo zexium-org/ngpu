@@ -524,10 +524,10 @@ impl Texture {
 
     pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
         self.shared.owned.check_runtime(runtime, "texture")?;
-        match &self.shared.lease {
-            Some(lease) => lease.check(),
-            None => Ok(()),
-        }
+        self.shared
+            .lease
+            .as_ref()
+            .map_or_else(|| Ok(()), |lease| lease.check())
     }
 
     pub(super) fn lease(&self) -> Option<Arc<TextureLease>> {
@@ -535,10 +535,10 @@ impl Texture {
     }
 
     pub(super) fn lock_lease(&self) -> Result<Option<RwLockReadGuard<'_, bool>>> {
-        match &self.shared.lease {
-            Some(lease) => lease.lock_valid().map(Some),
-            None => Ok(None),
-        }
+        self.shared
+            .lease
+            .as_ref()
+            .map_or_else(|| Ok(None), |lease| lease.lock_valid().map(Some))
     }
 
     pub(super) fn keepalive(&self) -> super::encoder::Keepalive {

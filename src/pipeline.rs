@@ -205,7 +205,7 @@ impl<'a> RenderPipelineBuilder<'a> {
                 "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
                 desc.targets.len()
             )));
-        };
+        }
 
         let capabilities = self.device.capabilities();
         for target in &desc.targets {
@@ -217,7 +217,7 @@ impl<'a> RenderPipelineBuilder<'a> {
                     "{:?} is not supported for {:?}",
                     desc.sample_count, target.format
                 )));
-            };
+            }
         }
 
         tracing::debug!(
@@ -421,19 +421,8 @@ impl<'a> MeshPipelineBuilder<'a> {
         self
     }
 
-    /// # Errors
-    /// Returns an error if the operation fails.
-    pub fn build(self) -> Result<MeshPipeline> {
-        let mesh = self.mesh.ok_or_else(|| {
-            crate::error::NgpuError::Validation(
-                "MeshPipeline::builder requires .mesh(&shader)".to_owned(),
-            )
-        })?;
-        let fragment = self.fragment.ok_or_else(|| {
-            crate::error::NgpuError::Validation(
-                "MeshPipeline::builder requires .fragment(&shader)".to_owned(),
-            )
-        })?;
+    /// Rejects adapters lacking the mesh (and, when requested, amplification) shader features.
+    fn check_features(&self) -> Result<()> {
         if !(self
             .device
             .capabilities()
@@ -444,7 +433,7 @@ impl<'a> MeshPipelineBuilder<'a> {
              hint: skip MeshPipeline::new, or pick an adapter with mesh shaders \
              (Vulkan VK_EXT_mesh_shader, DX12 mesh tier 1, Metal Apple7 / Mac2). \
              Query device.capabilities().features.".to_string()));
-        };
+        }
         if self.amplification.is_some()
             && !(self
                 .device
@@ -459,7 +448,24 @@ impl<'a> MeshPipelineBuilder<'a> {
                  sets AMPLIFICATION_SHADERS."
                     .to_string(),
             ));
-        };
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns an error if the operation fails.
+    pub fn build(self) -> Result<MeshPipeline> {
+        let mesh = self.mesh.ok_or_else(|| {
+            crate::error::NgpuError::Validation(
+                "MeshPipeline::builder requires .mesh(&shader)".to_owned(),
+            )
+        })?;
+        let fragment = self.fragment.ok_or_else(|| {
+            crate::error::NgpuError::Validation(
+                "MeshPipeline::builder requires .fragment(&shader)".to_owned(),
+            )
+        })?;
+        self.check_features()?;
         tracing::debug!(?self.label, "Creating mesh pipeline");
 
         let mut linked = crate::slang::graphics_link::link_mesh_pipeline(

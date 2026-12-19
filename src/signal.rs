@@ -39,7 +39,7 @@ pub enum Signal {
 
 /// Internal + client signals carried on the backend queue before filtering.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum QueuedSignal {
+pub enum QueuedSignal {
     /// GPU completion handler advanced the monotonic timeline to `epoch`.
     #[cfg_attr(
         all(
@@ -147,7 +147,7 @@ fn drain_sync_signals() -> Vec<Signal> {
 /// [`crate::api::Queue::poll_signals`] filters them from the client-facing result.
 /// `Oversubscribed` always trails because it fires on the calling thread after
 /// the async queue snapshot is already taken.
-pub(crate) fn drain_all_queued_signals(queue: &SignalQueue) -> Vec<QueuedSignal> {
+pub fn drain_all_queued_signals(queue: &SignalQueue) -> Vec<QueuedSignal> {
     let mut out = queue.drain_queued();
     out.extend(drain_sync_signals().into_iter().map(QueuedSignal::Client));
     out

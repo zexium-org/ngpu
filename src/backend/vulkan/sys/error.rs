@@ -20,14 +20,14 @@ impl Error {
     pub const NOT_READY: Self = Self(1);
     pub const SUBOPTIMAL_KHR: Self = Self(1_000_001_003);
     pub const ERROR_INITIALIZATION_FAILED: Self = Self(-3);
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ERROR_OUT_OF_HOST_MEMORY: Self = Self(-1);
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ERROR_OUT_OF_DEVICE_MEMORY: Self = Self(-2);
     pub const ERROR_DEVICE_LOST: Self = Self(-4);
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ERROR_OUT_OF_POOL_MEMORY: Self = Self(-1_000_069_000);
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ERROR_FRAGMENTATION: Self = Self(-1_000_161_000);
     pub const ERROR_EXTENSION_NOT_PRESENT: Self = Self(-7);
     pub const ERROR_FEATURE_NOT_PRESENT: Self = Self(-8);

@@ -93,10 +93,12 @@ fn main() -> Result<()> {
     println!("=========================");
     println!("Press Escape to exit\n");
 
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::default();
-    event_loop.run_app(&mut app)?;
+    event_loop
+        .run_app(&mut app)
+        .map_err(std::io::Error::other)?;
     Ok(())
 }
 
@@ -132,7 +134,7 @@ const fn usage(access: Access, stage: Stage) -> Usage {
 /// Storage texture the compute pass writes before it is copied to the output.
 fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
     let (width, height) = output.size();
-    Ok(device.create_texture(&TextureDesc {
+    device.create_texture(&TextureDesc {
         label: Some("ray_query_output"),
         width,
         height,
@@ -140,7 +142,7 @@ fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
         kind: TextureKind::Direct,
         flags: TextureFlags::COPY_SRC,
         mip_levels: 1,
-    })?)
+    })
 }
 
 impl App {

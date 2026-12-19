@@ -8,7 +8,7 @@ use crate::sync::MutexExt;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
 use mtl::MTLTextureUsage;
-use mtl::{MTLCommandBuffer as _, MTLDevice as _, MTLTexture as _};
+use mtl::{MTLDevice as _, MTLTexture as _};
 use std::sync::Arc;
 use std::time::Duration;
 

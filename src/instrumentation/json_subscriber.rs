@@ -33,6 +33,9 @@ impl JsonFileLayer {
     /// Create a new JSON file layer that writes to the specified path.
     ///
     /// The file is created if it doesn't exist, or truncated if it does.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be opened.
     pub fn new(path: &str) -> std::io::Result<Self> {
         let file = OpenOptions::new()
             .create(true)
@@ -48,6 +51,9 @@ impl JsonFileLayer {
     /// Create a new JSON file layer that appends to the specified path.
     ///
     /// The file is created if it doesn't exist.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be opened.
     pub fn new_append(path: &str) -> std::io::Result<Self> {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
 

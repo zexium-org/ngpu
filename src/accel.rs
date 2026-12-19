@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct AccelerationStructureInner {
-    _device: Runtime,
+    device: Runtime,
     backend: SharedBackend,
     handle: AccelerationStructureHandle,
     bindless: Option<u32>,
@@ -70,7 +70,7 @@ pub struct AccelInstance<'a> {
 
 impl AccelerationStructure {
     pub(crate) fn runtime(&self) -> &Runtime {
-        &self.inner._device
+        &self.inner.device
     }
 
     /// Allocate an empty triangle BLAS sized for `max_triangles` (indexed or not).
@@ -92,12 +92,12 @@ impl AccelerationStructure {
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
              Query device.capabilities().features.".to_string()));
-        };
+        }
         if !(max_triangles > 0 && max_vertices > 0 && vertex_stride >= 12) {
             return Err(crate::error::NgpuError::Validation(
                 "invalid BLAS sizing".to_string(),
             ));
-        };
+        }
         let (handle, bindless) = {
             let backend = &device.inner.backend;
             let handle = backend
@@ -115,7 +115,7 @@ impl AccelerationStructure {
         };
         Ok(Self {
             inner: Arc::new(AccelerationStructureInner {
-                _device: device.clone(),
+                device: device.clone(),
                 backend: Arc::clone(&device.inner.backend),
                 handle,
                 bindless,
@@ -141,12 +141,12 @@ impl AccelerationStructure {
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
              Query device.capabilities().features.".to_string()));
-        };
-        if !(max_instances > 0) {
+        }
+        if max_instances == 0 {
             return Err(crate::error::NgpuError::Validation(
                 "TLAS max_instances must be > 0".to_string(),
             ));
-        };
+        }
         let (handle, bindless) = {
             let backend = &device.inner.backend;
             let handle = backend
@@ -160,7 +160,7 @@ impl AccelerationStructure {
         };
         Ok(Self {
             inner: Arc::new(AccelerationStructureInner {
-                _device: device.clone(),
+                device: device.clone(),
                 backend: Arc::clone(&device.inner.backend),
                 handle,
                 bindless,

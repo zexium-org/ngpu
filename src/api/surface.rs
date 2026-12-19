@@ -124,6 +124,7 @@ impl Surface {
         let format = backend.surface_format(self.inner.handle);
         let lease = TextureLease::new();
         state.active_lease = Some(Arc::downgrade(&lease));
+        drop(state);
         let texture = Texture::borrowed(
             &self.inner.runtime,
             texture_handle,
@@ -162,9 +163,11 @@ impl Surface {
             return Ok(());
         }
         let backend = backend_of(&self.inner.runtime);
-        backend
+        let result = backend
             .surface_resize(self.inner.handle, width, height)
-            .map_err(crate::error::NgpuError::from_backend)
+            .map_err(crate::error::NgpuError::from_backend);
+        drop(state);
+        result
     }
 
     /// 現在のピクセル寸法。
@@ -206,9 +209,11 @@ impl Surface {
         }
         SurfaceInner::invalidate_active(&mut state);
         let backend = backend_of(&self.inner.runtime);
-        backend
+        let result = backend
             .surface_set_present_mode(self.inner.handle, mode)
-            .map_err(crate::error::NgpuError::from_backend)
+            .map_err(crate::error::NgpuError::from_backend);
+        drop(state);
+        result
     }
 }
 
@@ -217,6 +222,7 @@ impl Drop for Surface {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         state.destroyed = true;
         SurfaceInner::invalidate_active(&mut state);
+        drop(state);
     }
 }
 
@@ -292,6 +298,7 @@ impl SurfaceFrame {
         self.inner
             .context
             .advance_high_water_timeline(present_value);
+        drop(state);
         Ok(SubmissionIndex::new(self.inner.context.id(), present_value))
     }
 }

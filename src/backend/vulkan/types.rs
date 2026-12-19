@@ -1376,7 +1376,7 @@ pub struct RenderTargetState {
     pub depth_view: Option<sys::ImageView>,
     /// Command buffer for rendering (legacy `render_to_target` path).
     #[cfg_attr(
-        not(test),
+        not(any(test, target_os = "macos", target_os = "ios")),
         expect(dead_code, reason = "read by the legacy render_to_target path")
     )]
     pub command_buffer: sys::CommandBuffer,

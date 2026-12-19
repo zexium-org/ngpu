@@ -6,11 +6,8 @@ target_mac := "aarch64-apple-darwin"
 
 host_os := os()
 
-# pacman管理のRust用（build-std + zig cc）
 mac_env := if host_os != "macos" { "RUSTC_BOOTSTRAP=1 CC_aarch64_apple_darwin='zig cc -target aarch64-macos' CXX_aarch64_apple_darwin='zig c++ -target aarch64-macos' AR_aarch64_apple_darwin='zig ar'" } else { "" }
 
-# 非ネイティブ macOS の check / clippy は C コンパイラを実行しない（ビルドスクリプトが要求する .o / .a は空ファイルで代替）。
-# check はリンクも C 成果物の参照もしないため、Objective-C ヘッダ（macOS SDK）が不要になる。
 mac_stub_dir := justfile_directory() + "/target/mac-stub"
 
 mac_stub_env := if host_os != "macos" { "RUSTC_BOOTSTRAP=1 CC_aarch64_apple_darwin=" + mac_stub_dir + "/cc CXX_aarch64_apple_darwin=" + mac_stub_dir + "/cc AR_aarch64_apple_darwin=" + mac_stub_dir + "/ar" } else { "" }

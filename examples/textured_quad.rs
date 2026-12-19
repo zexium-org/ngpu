@@ -198,10 +198,10 @@ impl App {
 
         let texture_id = texture
             .bindless_id(ResourceAccess::Read, 0)
-            .ok_or_else(|| NgpuError::Validation(format!("texture has no read binding")))?;
+            .ok_or_else(|| NgpuError::Validation("texture has no read binding".to_owned()))?;
         let sampler_id = sampler
             .bindless_id()
-            .ok_or_else(|| NgpuError::Validation(format!("sampler has no binding")))?;
+            .ok_or_else(|| NgpuError::Validation("sampler has no binding".to_owned()))?;
 
         self.gpu = Some(Gpu {
             device,
@@ -346,8 +346,10 @@ fn main() -> ngpu::api::Result<()> {
 
     println!("Ngpu Textured Quad Example");
     println!("Press Escape to exit");
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut App::new()?)?;
+    event_loop
+        .run_app(&mut App::new()?)
+        .map_err(std::io::Error::other)?;
     Ok(())
 }
