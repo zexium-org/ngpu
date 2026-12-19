@@ -7,13 +7,13 @@
 //! Run with: `cargo run --example game_of_life`
 
 use anyhow::{Result, anyhow};
+use ngpu::api::ResourceAccess;
 use ngpu::api::{
     Access, BindlessId, Buffer, BufferInitDesc, ColorAttachment, ComputePipeline,
     ComputePipelineDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
     ResourceBarrier, ShaderDesc, Stage, Usage,
 };
-use ngpu::types::ResourceAccess;
-use ngpu::{
+use ngpu::api::{
     BufferFlags, BufferKind, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
     RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
@@ -217,7 +217,7 @@ impl RenderState {
                 ..Default::default()
             }],
             depth_stencil: None,
-            sample_count: ngpu::SampleCount::X1,
+            sample_count: ngpu::api::SampleCount::X1,
         })?;
 
         println!("Game of Life initialized: {GRID_WIDTH}x{GRID_HEIGHT} grid");

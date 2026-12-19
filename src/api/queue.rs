@@ -5,9 +5,10 @@ use super::encoder::{CommandBuffer, CommandEncoder};
 use super::resource::{Buffer, Texture, TextureDataLayout, backend_of};
 use crate::backend::{GpuCommand, GraphCommand};
 use crate::checked::sat_u32;
-use crate::context::Context;
+use crate::context::{Context, ContextGpuTiming};
 use crate::error::NgpuError;
 use crate::frame_table::FrameTableStaging;
+use crate::signal::Signal;
 use crate::timeline::TimelineValue;
 use std::sync::Arc;
 
@@ -96,7 +97,6 @@ impl Queue {
         buffers: impl IntoIterator<Item = CommandBuffer>,
     ) -> Result<SubmissionIndex> {
         let mut commands = Vec::new();
-        let mut leases = Vec::new();
         for buffer in buffers {
             if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
                 return Err(NgpuError::Validation(
@@ -104,21 +104,6 @@ impl Queue {
                 ));
             }
             commands.extend(buffer.commands);
-            for lease in buffer.leases {
-                if !leases
-                    .iter()
-                    .any(|held: &Arc<super::resource::TextureLease>| Arc::ptr_eq(held, &lease))
-                {
-                    leases.push(lease);
-                }
-            }
-        }
-        // Hold every surface-image lease through backend submission. Present,
-        // resize, and surface destruction invalidate under the write lock, so
-        // they cannot retire an image while this submit is being handed over.
-        let mut lease_guards = Vec::with_capacity(leases.len());
-        for lease in &leases {
-            lease_guards.push(lease.lock_valid()?);
         }
         if commands.is_empty() {
             return Ok(SubmissionIndex::new(
@@ -160,7 +145,6 @@ impl Queue {
         region: &TextureDataLayout,
     ) -> Result<()> {
         texture.check_runtime(self.context.runtime())?;
-        let _lease_guard = texture.lock_lease()?;
         texture.check_region(region)?;
         let expected = texture.region_bytes(region);
         let actual = u64::try_from(data.len()).map_err(|error| NgpuError::Backend(error.into()))?;
@@ -212,6 +196,25 @@ impl Queue {
         self.poll(Maintain::WaitForSubmission(index))?;
         let backend = backend_of(self.context.runtime());
         Ok(backend.read_readback_buffer(staging, out)?)
+    }
+
+    /// GPU実行時間の累積スナップショット。
+    #[must_use]
+    pub fn gpu_timing(&self) -> ContextGpuTiming {
+        self.context.gpu_timing()
+    }
+
+    /// バックエンドの保留シグナルを取り出し、境界到達分の回収も行う。
+    #[must_use]
+    pub fn poll_signals(&self) -> Vec<Signal> {
+        self.context.poll_signals_and_service()
+    }
+
+    /// 実行中または完了待ちのコマンドバッファ数（診断用）。
+    #[doc(hidden)]
+    #[must_use]
+    pub fn in_flight_command_buffer_count(&self) -> usize {
+        self.context.in_flight_command_buffer_count()
     }
 
     /// このキューのコンテキストが保持する遅延破棄の待ち件数（テスト用）。

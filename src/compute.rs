@@ -32,7 +32,7 @@ impl Drop for ComputePipelineGpu {
 ///
 /// ```rust,no_run
 /// use ngpu::api::{ComputePipelineDesc, Device, ShaderDesc};
-/// use ngpu::{Instance, RequestAdapterOptions, RuntimeDescriptor};
+/// use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let adapter = Instance::new()?.request_adapter(&RequestAdapterOptions::default())?;
@@ -67,14 +67,6 @@ pub struct ComputePipeline {
 }
 
 impl ComputePipeline {
-    /// Create a new compute pipeline.
-    ///
-    /// # Errors
-    /// Returns an error if the operation fails.
-    pub fn new(device: &Runtime, compute_shader: &ShaderModule) -> Result<Self> {
-        Self::new_with_label(device, compute_shader, None)
-    }
-
     /// Create a compute pipeline with an optional debug label for GPU tools.
     ///
     /// On Metal the label is applied to the `MTLFunction` and compute PSO so
@@ -178,7 +170,8 @@ fn compile_compute_stage_unlocked(
         .collect();
     let caps = device.capabilities();
     if caps.features.intersects(
-        crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES,
+        crate::runtime::RuntimeFeatures::RAY_QUERY
+            | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
     ) && extra_defines.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY")
     {
         extra_defines.push(("NGPU_RAY_QUERY", "1"));

@@ -10,8 +10,8 @@
 //! # Example
 //!
 //! ```rust,no_run
-//! use ngpu::slang::{SlangCompiler, ShaderTarget, SlangStage};
-//! use ngpu::types::OptimizationLevel;
+//! use ngpu::api::slang::{SlangCompiler, ShaderTarget, SlangStage};
+//! use ngpu::api::OptimizationLevel;
 //!
 //! let compiler = SlangCompiler::new().unwrap();
 //!

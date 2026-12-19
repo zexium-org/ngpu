@@ -1,7 +1,7 @@
 //! Shader library system for reusable Slang modules.
 //!
 //! Shader libraries provide a way to package and distribute reusable Slang shader code.
-//! Libraries are registered with a [`Runtime`](crate::Runtime) and are automatically available for
+//! Libraries are registered with a [`Runtime`](crate::api::Runtime) and are automatically available for
 //! `import` statements in shaders.
 //!
 //! # Built-in Library
@@ -22,7 +22,7 @@
 //! You can create and register your own libraries:
 //!
 //! ```rust,ignore
-//! use ngpu::ShaderLibrary;
+//! use ngpu::api::ShaderLibrary;
 //!
 //! let my_lib = ShaderLibrary::from_source("myutils", r#"
 //!     module myutils;
@@ -32,7 +32,7 @@
 //! device.register_library(my_lib)?;
 //! ```
 
-use crate::GpuType;
+use crate::slang::GpuType;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
@@ -45,7 +45,7 @@ use std::path::Path;
 /// # Example
 ///
 /// ```rust
-/// use ngpu::ShaderLibrary;
+/// use ngpu::api::ShaderLibrary;
 ///
 /// // Create a simple single-module library
 /// let lib = ShaderLibrary::from_source("mylib", r#"
@@ -75,7 +75,7 @@ impl ShaderLibrary {
     /// # Example
     ///
     /// ```rust
-    /// use ngpu::ShaderLibrary;
+    /// use ngpu::api::ShaderLibrary;
     ///
     /// let lib = ShaderLibrary::from_source("effects", r#"
     ///     module effects;
@@ -128,7 +128,7 @@ impl ShaderLibrary {
     /// # Example
     ///
     /// ```rust
-    /// use ngpu::ShaderLibrary;
+    /// use ngpu::api::ShaderLibrary;
     ///
     /// let lib = ShaderLibrary::from_embedded("mylib", &[
     ///     ("mylib", "module mylib; __include \"mylib/utils\";"),
@@ -165,7 +165,7 @@ impl ShaderLibrary {
     /// # Example
     ///
     /// ```rust,no_run
-    /// use ngpu::ShaderLibrary;
+    /// use ngpu::api::ShaderLibrary;
     /// use std::path::Path;
     ///
     /// let lib = ShaderLibrary::from_directory("mylib", Path::new("shaders/mylib"))?;

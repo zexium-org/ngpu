@@ -94,8 +94,6 @@ pub struct MockBackend {
     pub readback_alloc_count: usize,
     /// Withdraw staging buffers freed via [`GpuBackendMut::free_readback_buffer`].
     pub readback_free_count: usize,
-    /// Count of `create_buffer_view` calls (for verifying transient view cache hit rate)
-    pub buffer_view_create_count: usize,
     /// Default format for new surfaces (simulates GPU/display preference)
     #[cfg(feature = "graphics")]
     pub default_surface_format: TextureFormat,
@@ -105,7 +103,7 @@ pub struct MockBackend {
     /// When true, fresh/replay planners fuse upload partitions with the following compute
     /// partition (Metal submit path tests).
     pub fuse_upload_with_compute_partitions: bool,
-    /// Reported as [`crate::RuntimeCapabilities::subgroup_width`].
+    /// Reported as [`crate::runtime::RuntimeCapabilities::subgroup_width`].
     pub subgroup_width: Option<u32>,
     /// Runtime-global submission sequence (shared value space across contexts on one queue).
     device_retired_floor: HashMap<DeviceHandle, Arc<std::sync::atomic::AtomicU64>>,
@@ -339,7 +337,6 @@ impl MockBackend {
             wait_until_count: 0,
             readback_alloc_count: 0,
             readback_free_count: 0,
-            buffer_view_create_count: 0,
             #[cfg(feature = "graphics")]
             default_surface_format: TextureFormat::Bgra8UnormSrgb,
             #[cfg(feature = "graphics")]
@@ -352,18 +349,6 @@ impl MockBackend {
             contexts: HashMap::new(),
             next_context_id: 1,
         }
-    }
-
-    /// Live buffer count (destroy/deferral tests).
-    #[cfg(test)]
-    pub(crate) fn buffer_count(&self) -> usize {
-        self.buffers.len()
-    }
-
-    /// Live texture count (destroy/deferral tests).
-    #[cfg(test)]
-    pub(crate) fn texture_count(&self) -> usize {
-        self.textures.len()
     }
 
     fn context_state(
@@ -497,25 +482,6 @@ impl MockBackend {
             self.recorded_deferred_host_writes.push(Vec::new());
         }
         Ok(())
-    }
-
-    /// Reset recorded state for a new test.
-    pub fn reset_tracking(&mut self) {
-        self.recorded_commands.clear();
-        self.recorded_compute_commands.clear();
-        self.targets_created.clear();
-        self.targets_with_depth_created.clear();
-        self.target_format_lists_created.clear();
-        self.surface_present_count = 0;
-        self.textures_created = 0;
-        self.samplers_created = 0;
-        self.compute_dispatch_count = 0;
-        self.recorded_waits.clear();
-        self.recorded_host_observed_waits.clear();
-        self.recorded_deferred_host_writes.clear();
-        self.recorded_graph_syncs.clear();
-        self.wait_until_count = 0;
-        self.buffer_view_create_count = 0;
     }
 
     fn execute_copy_buffer(
@@ -731,6 +697,7 @@ impl crate::backend::GpuBackendSubmitSession for MockBackend {
 }
 
 impl GpuBackendMut for MockBackend {
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -739,8 +706,8 @@ impl GpuBackendMut for MockBackend {
         BackendType::Vulkan
     }
 
-    fn validation(&self) -> crate::Validation {
-        crate::Validation::from_env()
+    fn validation(&self) -> crate::validation_env::Validation {
+        crate::validation_env::Validation::from_env()
     }
 
     fn enumerate_adapters(&self) -> Vec<AdapterInfo> {

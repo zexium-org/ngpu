@@ -145,6 +145,18 @@ impl Device {
         super::pipeline::RenderPipeline::create(&self.runtime, desc)
     }
 
+    /// メッシュシェーダーパイプラインを作る。
+    ///
+    /// # Errors
+    /// アダプターが非対応、または作成に失敗した場合。
+    #[cfg(feature = "graphics")]
+    pub fn create_mesh_pipeline(
+        &self,
+        desc: &super::pipeline::MeshPipelineDesc<'_>,
+    ) -> Result<super::pipeline::MeshPipeline> {
+        super::pipeline::MeshPipeline::create(&self.runtime, desc)
+    }
+
     /// レイトレーシングパイプラインを作る。
     ///
     /// # Errors

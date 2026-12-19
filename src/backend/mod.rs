@@ -25,6 +25,7 @@ pub mod vulkan;
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 pub mod dx12;
 
+#[cfg(test)]
 pub mod mock;
 
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
@@ -83,6 +84,17 @@ pub struct TextureExtent {
     pub mip_levels: u32,
 }
 
+#[cfg_attr(
+    all(
+        not(test),
+        not(any(
+            feature = "vulkan",
+            all(feature = "dx12", target_os = "windows"),
+            all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+        ))
+    ),
+    expect(dead_code, reason = "texture extent helpers are used by GPU backends")
+)]
 impl TextureExtent {
     /// ミップ段が 1 枚だけの寸法。
     pub const fn single_level(width: u32, height: u32) -> Self {
@@ -114,6 +126,7 @@ impl TextureExtent {
     }
 
     /// `level` 段の寸法。段が存在しなければ `None`。
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the mock backend"))]
     pub fn level_size(&self, level: u32) -> Option<(u32, u32)> {
         (level < self.mip_levels)
             .then(|| ((self.width >> level).max(1), (self.height >> level).max(1)))
@@ -127,6 +140,20 @@ pub use serial::{GpuBackend, SerialBackend, SharedBackend};
 pub mod shared;
 
 /// Per-device FIFO worker for async GPU queue submission.
+#[cfg_attr(
+    all(
+        not(test),
+        not(any(
+            feature = "vulkan",
+            all(feature = "dx12", target_os = "windows"),
+            all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+        ))
+    ),
+    expect(
+        dead_code,
+        reason = "submission worker is used by GPU backends and unit tests"
+    )
+)]
 pub mod submission_worker;
 
 /// Helpers for relocating reuse waits and deferred host writes to the submission worker.
@@ -159,18 +186,18 @@ use crate::types::BindlessSlotKind;
 ///
 /// Pure validators ([`validate_raw_binding_strides`], etc.) contain the check logic.
 /// Unit tests call those directly; backends call them through this wrapper with the
-/// [`crate::Validation`] they were created with.
+/// [`crate::validation_env::Validation`] they were created with.
 #[cfg(any(
     feature = "vulkan",
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
 ))]
 #[inline]
-pub fn with_layout_validation<F>(validation: crate::Validation, f: F) -> Result<()>
+pub fn with_layout_validation<F>(validation: crate::validation_env::Validation, f: F) -> Result<()>
 where
     F: FnOnce() -> Result<()>,
 {
-    if validation.contains(crate::Validation::LAYOUT) {
+    if validation.contains(crate::validation_env::Validation::LAYOUT) {
         f()
     } else {
         Ok(())
@@ -453,6 +480,10 @@ pub struct FrameToken {
 
 /// Render command for command buffer recording.
 #[derive(Debug, Clone)]
+#[expect(
+    dead_code,
+    reason = "legacy command variants are handled by backends but no longer constructed by the public API"
+)]
 pub enum RenderCommand {
     /// Clear the depth buffer.
     ClearDepth(f32),
@@ -589,6 +620,10 @@ pub struct ResourceBarrier {
 /// Includes compute dispatches, buffer upload/clear, texture uploads, and
 /// scheduling barriers — not compute-only despite historical naming in call sites.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    dead_code,
+    reason = "legacy command variants are handled by backends but no longer constructed by the public API"
+)]
 pub enum GpuCommand {
     /// Set the active compute pipeline.
     SetPipeline(ComputePipelineHandle),
@@ -865,6 +900,13 @@ pub fn destroy_context_mut(backend: &mut dyn GpuBackendMut, ctx: ContextHandle) 
         run_context_destroy(handle);
     }
 }
+/// Destroy `ctx` without holding the global backend lock across blocking GPU work.
+pub fn destroy_context(backend: &SharedBackend, ctx: ContextHandle) {
+    if let Some(handle) = backend.detach_context_for_destroy(ctx) {
+        run_context_destroy(handle);
+    }
+}
+
 /// Per-context deferred GPU deletion flush cloned out of the backend so
 /// [`Context::boundary_crossed`](crate::Context::boundary_crossed) does not need the global
 /// backend mutex for `flush_deferred_deletions`.
@@ -895,6 +937,7 @@ impl ContextReclamationScope for NoOpReclamationScope {
     fn set_epoch(&self, _epoch: Option<crate::timeline::TimelineValue>) {}
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the mock backend"))]
 pub struct NoOpDeferredDeletionFlush;
 
 impl ContextDeferredDeletionFlush for NoOpDeferredDeletionFlush {
@@ -955,11 +998,25 @@ pub trait GpuBackendSubmitSession {
 }
 
 /// Per-context submit session that acquires the global backend mutex around every
-/// submit call. Used by Metal (until lock-free recording lands) and [`mock::MockBackend`].
+/// submit call. Used by Metal (until lock-free recording lands) and the mock backend.
+#[cfg_attr(
+    not(any(
+        test,
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    )),
+    expect(dead_code, reason = "used by the Metal backend and the mock")
+)]
 pub struct LockedSubmitSession {
     backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
 }
 
+#[cfg_attr(
+    not(any(
+        test,
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    )),
+    expect(dead_code, reason = "used by the Metal backend and the mock")
+)]
 impl LockedSubmitSession {
     /// Build a session while the global backend lock is already held (must not re-lock).
     pub fn shared(
@@ -1045,19 +1102,26 @@ pub trait GpuBackendTimelineWait {
 pub type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::Any + Send>> + Send>;
 
 /// GPU backend trait - implemented by Vulkan, Metal, DX12.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "legacy backend entry points are retained for backend implementations; the public API submits through ContextSubmitSession"
+    )
+)]
 #[expect(private_bounds)]
 pub trait GpuBackendMut:
     Send + Sync + GpuBackendTimelineWait + GpuBackendGraphics + GpuBackendSubmitSession
 {
     /// Downcast to `&mut dyn std::any::Any` for test introspection.
-    #[doc(hidden)]
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 
     /// Get the backend type.
     fn backend_type(&self) -> BackendType;
 
     /// The validation this backend was created with.
-    fn validation(&self) -> crate::Validation;
+    fn validation(&self) -> crate::validation_env::Validation;
 
     /// Enumerate available adapters.
     fn enumerate_adapters(&self) -> Vec<AdapterInfo>;
@@ -1752,7 +1816,9 @@ pub trait GpuBackendMut:
 /// - macOS: Metal
 /// - Windows: DX12
 /// - Linux: Vulkan
-pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn GpuBackendMut>> {
+pub fn create_default_backend(
+    validation: crate::validation_env::Validation,
+) -> Result<Box<dyn GpuBackendMut>> {
     if let Ok(backend_str) = std::env::var("NGPU_BACKEND") {
         let backend_type = match backend_str.to_lowercase().as_str() {
             "vulkan" | "vk" => BackendType::Vulkan,
@@ -1811,7 +1877,9 @@ pub fn create_default_backend(validation: crate::Validation) -> Result<Box<dyn G
 ///
 /// For DX12, each [`crate::Instance`] gets its own backend with independent mutable state;
 /// DXGI factory/adapters are shared process-wide. Other backends create a fresh instance.
-pub fn create_shared_backend(validation: crate::Validation) -> Result<SharedBackend> {
+pub fn create_shared_backend(
+    validation: crate::validation_env::Validation,
+) -> Result<SharedBackend> {
     #[cfg(all(feature = "dx12", target_os = "windows"))]
     {
         let wants_dx12 = std::env::var("NGPU_BACKEND").map_or(true, |v| {
@@ -1840,7 +1908,7 @@ pub fn create_backend(
             reason = "no backend is compiled in this configuration"
         )
     )]
-    validation: crate::Validation,
+    validation: crate::validation_env::Validation,
 ) -> Result<Box<dyn GpuBackendMut>> {
     match backend_type {
         #[cfg(feature = "vulkan")]

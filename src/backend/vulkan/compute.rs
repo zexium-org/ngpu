@@ -1237,6 +1237,13 @@ pub(super) fn submit(
 /// Eliminates CPU waits between compute and render segments by recording
 /// everything into one `VkCommandBuffer` and performing a single
 /// `queue_submit2` with a timeline semaphore signal at the end.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "legacy GpuBackendMut::submit_graph entry point retained for backend parity"
+    )
+)]
 pub(super) fn submit_graph(
     state: &super::types::VulkanState,
     ctx: super::ContextHandle,

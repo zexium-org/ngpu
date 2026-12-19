@@ -8,10 +8,9 @@ use ngpu::api::{
     Buffer, BufferDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
     RenderPipelineDesc, ShaderDesc,
 };
-use ngpu::{
+use ngpu::api::{
     BufferFlags, BufferKind, Color, ColorTargetState, IndexFormat, Instance, LoadOp,
-    PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D,
-    shader::builtins,
+    PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, builtins,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
@@ -214,7 +213,7 @@ impl App {
                 ..Default::default()
             }],
             depth_stencil: None,
-            sample_count: ngpu::SampleCount::X1,
+            sample_count: ngpu::api::SampleCount::X1,
         })?;
 
         let vertex_buffer = device.create_buffer(&BufferDesc {

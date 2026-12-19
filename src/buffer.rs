@@ -13,7 +13,7 @@ use std::borrow::Cow;
 ///
 /// Unit type `()` is included so empty slices type-check.
 ///
-/// [`GpuType`](struct@crate::GpuType) types pack into the Slang structured-buffer ABI in
+/// [`GpuType`](struct@crate::slang::GpuType) types pack into the Slang structured-buffer ABI in
 /// [`Self::gpu_encode_slice`] / [`Self::gpu_element_stride`]. Other types memcpy as `repr(C)`.
 pub trait StructuredBufferElement: bytemuck::Pod {
     /// Element stride used for structured-buffer views.

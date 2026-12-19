@@ -28,7 +28,7 @@ pub struct RayTracingPipeline {
     pub(crate) handle: RayTracingPipelineHandle,
 }
 
-/// Shader modules for [`RayTracingPipeline::new`].
+/// Shader modules for [`crate::api::Device::create_ray_tracing_pipeline`].
 ///
 /// All three modules may be the same [`ShaderModule`] when raygen, miss, and
 /// closest-hit live in one Slang source.
@@ -42,7 +42,7 @@ pub struct RayTracingPipelineDesc<'a> {
 }
 
 impl RayTracingPipeline {
-    /// Create an RT pipeline when [`crate::RuntimeFeatures::RAY_TRACING_PIPELINES`] is set.
+    /// Create an RT pipeline when [`crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES`] is set.
     ///
     /// # Errors
     /// Returns an error if the operation fails.
@@ -63,7 +63,7 @@ impl RayTracingPipeline {
             device
                 .capabilities()
                 .features
-                .contains(crate::RuntimeFeatures::RAY_TRACING_PIPELINES),
+                .contains(crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES),
             "this adapter does not support ray tracing pipelines \
              (RuntimeFeatures::RAY_TRACING_PIPELINES is clear). \
              hint: use inline RayQuery in a [ngpu_compute] kernel when RAY_QUERY is set \

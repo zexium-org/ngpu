@@ -7,17 +7,14 @@
 
 use anyhow::{Result, anyhow};
 use ngpu::api::{
+    AddressMode, BufferFlags, BufferKind, Color, ColorTargetState, FilterMode, Instance, LoadOp,
+    PrimitiveTopology, RequestAdapterOptions, ResourceAccess, RuntimeDescriptor, SamplerDesc,
+    StoreOp, TextureFlags, TextureFormat, TextureKind, Vertex2DUv,
+};
+use ngpu::api::{
     BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc,
     RenderPipeline, RenderPipelineDesc, Sampler, ShaderDesc, Texture, TextureDataLayout,
     TextureDesc,
-};
-use ngpu::{
-    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2DUv,
-    types::{
-        AddressMode, FilterMode, ResourceAccess, SamplerDesc, TextureFlags, TextureFormat,
-        TextureKind,
-    },
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
@@ -188,7 +185,7 @@ impl App {
                 ..Default::default()
             }],
             depth_stencil: None,
-            sample_count: ngpu::SampleCount::X1,
+            sample_count: ngpu::api::SampleCount::X1,
         })?;
 
         let vertex_buffer = device.create_buffer_init(&BufferInitDesc {

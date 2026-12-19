@@ -591,9 +591,9 @@ pub enum TextureKind {
     /// access on the same underlying texture resource.
     ///
     /// The primary resource handle (returned by
-    /// [`crate::Texture::handle`](ResourceAccess::Write)) is the storage slot;
+    /// `Texture::bindless_id(ResourceAccess::Write, mip)`) is the storage slot;
     /// the secondary sampled handle is returned by
-    /// [`crate::Texture::handle`](ResourceAccess::Read).
+    /// `Texture::bindless_id(ResourceAccess::Read, mip)`.
     DirectInterpolated,
 }
 
@@ -712,7 +712,7 @@ impl VertexBufferLayout {
     /// # Example
     ///
     /// ```rust
-    /// use ngpu::types::{VertexBufferLayout, VertexFormat};
+    /// use ngpu::api::{VertexBufferLayout, VertexFormat};
     ///
     /// #[repr(C)]
     /// struct MyVertex {
@@ -997,7 +997,7 @@ pub struct BlendComponent {
 
 /// Blend equations for the color and alpha channels of the render target.
 ///
-/// `None` in [`crate::RenderPipelineDesc::blend`] writes the fragment output unmodified.
+/// `None` in `ColorTargetState::blend` writes the fragment output unmodified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlendState {
     /// RGB equation.

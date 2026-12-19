@@ -85,7 +85,8 @@ impl AccelerationStructure {
     ) -> Result<Self> {
         anyhow::ensure!(
             device.capabilities().features.intersects(
-                crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES
+                crate::runtime::RuntimeFeatures::RAY_QUERY
+                    | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES
             ),
             "this adapter does not support acceleration structures \
              (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
@@ -131,7 +132,8 @@ impl AccelerationStructure {
     pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
         anyhow::ensure!(
             device.capabilities().features.intersects(
-                crate::RuntimeFeatures::RAY_QUERY | crate::RuntimeFeatures::RAY_TRACING_PIPELINES
+                crate::runtime::RuntimeFeatures::RAY_QUERY
+                    | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES
             ),
             "this adapter does not support acceleration structures \
              (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \

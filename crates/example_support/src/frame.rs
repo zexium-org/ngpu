@@ -2,12 +2,12 @@
 
 use crate::recording::CaptureDump;
 use anyhow::ensure;
+use ngpu::api::readback::ReadbackRing;
 use ngpu::api::{
     CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex,
     Surface, Texture, TextureCopyRegion, TextureDesc,
 };
-use ngpu::readback::ReadbackRing;
-use ngpu::{DepthFormat, SurfaceConfig, TextureFlags, TextureFormat, TextureKind};
+use ngpu::api::{DepthFormat, SurfaceConfig, TextureFlags, TextureFormat, TextureKind};
 use winit::window::Window;
 
 struct Capture {
@@ -47,7 +47,7 @@ impl Output {
             height: height.max(1),
             color_formats: vec![format],
             depth,
-            sample_count: ngpu::SampleCount::X1,
+            sample_count: ngpu::api::SampleCount::X1,
         })?)
     }
 

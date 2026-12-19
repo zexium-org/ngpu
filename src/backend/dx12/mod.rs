@@ -6,7 +6,7 @@
 //! ## WARP (software D3D12)
 //!
 //! Set **`NGPU_DX12_FORCE_WARP=1`** to run on the DX12 WARP software rasterizer.
-//! This registers WARP with DXGI and redirects [`Instance::request_adapter`](crate::Instance::request_adapter)
+//! This registers WARP with DXGI and redirects [`Instance::request_adapter`](crate::api::Instance::request_adapter)
 //! to it, even when hardware GPUs are present. Use on headless CI (no GPU) or locally to
 //! reproduce WARP-specific rendering bugs.
 //!
@@ -80,7 +80,7 @@ pub const WARP_ADAPTER_ID: u32 = u32::MAX;
 
 /// Whether `NGPU_DX12_FORCE_WARP=1` is set.
 ///
-/// Registers WARP with DXGI and redirects [`Instance::request_adapter`](crate::Instance::request_adapter)
+/// Registers WARP with DXGI and redirects [`Instance::request_adapter`](crate::api::Instance::request_adapter)
 /// to the WARP adapter regardless of what hardware GPUs are present.
 pub fn env_force_warp() -> bool {
     std::env::var("NGPU_DX12_FORCE_WARP").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -212,13 +212,13 @@ pub fn env_enable_dred() -> bool {
         || std::env::var("NGPU_DX12_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// Get or create a DX12 backend for one [`crate::Instance`].
+/// Get or create a DX12 backend for one [`crate::api::Instance`].
 ///
 /// Each instance owns independent `Dx12State` (resource tables, contexts, devices) so
 /// lock-free submit sessions never share mutable backend state across concurrent clients.
 /// DXGI factory + adapter enumeration are process-wide via `process_shared::process_shared`.
 pub fn shared_backend(
-    validation: crate::Validation,
+    validation: crate::validation_env::Validation,
 ) -> anyhow::Result<Arc<Mutex<Box<dyn super::GpuBackendMut>>>> {
     let backend = Dx12Backend::with_validation(validation)?;
     Ok(Arc::new(Mutex::new(
@@ -233,14 +233,14 @@ pub struct Dx12Backend {
 
 impl Dx12Backend {
     /// Create a new DX12 backend that runs the checks in `validation`.
-    pub fn with_validation(validation: crate::Validation) -> Result<Self> {
+    pub fn with_validation(validation: crate::validation_env::Validation) -> Result<Self> {
         tracing::info!("Initializing DX12 backend");
 
         api_log::init();
 
         let shared = process_shared::process_shared()?;
         install_debug_layer_exception_handler();
-        if validation.contains(crate::Validation::GPU_API) && !is_debug_mode() {
+        if validation.contains(crate::validation_env::Validation::GPU_API) && !is_debug_mode() {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(
@@ -553,6 +553,7 @@ impl crate::backend::GpuBackendPresentSplit for Dx12Backend {
 }
 
 impl GpuBackendMut for Dx12Backend {
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -561,7 +562,7 @@ impl GpuBackendMut for Dx12Backend {
         BackendType::Dx12
     }
 
-    fn validation(&self) -> crate::Validation {
+    fn validation(&self) -> crate::validation_env::Validation {
         self.state.validation
     }
 

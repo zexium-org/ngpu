@@ -5,13 +5,13 @@
 //! Run with: `cargo run --example compute_particles`
 
 use anyhow::{Result, anyhow};
+use ngpu::api::ResourceAccess;
 use ngpu::api::{
     Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ColorAttachment, ComputePipeline,
     ComputePipelineDesc, Device, Maintain, Queue, RenderPassDesc, RenderPipeline,
     RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, SubmissionIndex, Usage,
 };
-use ngpu::types::ResourceAccess;
-use ngpu::{
+use ngpu::api::{
     BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
     RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
@@ -174,7 +174,7 @@ impl RenderState {
                 ..Default::default()
             }],
             depth_stencil: None,
-            sample_count: ngpu::SampleCount::X1,
+            sample_count: ngpu::api::SampleCount::X1,
         })?;
 
         println!("Created compute particles example with {NUM_PARTICLES} particles");

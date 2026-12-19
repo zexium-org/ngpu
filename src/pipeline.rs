@@ -26,15 +26,8 @@ use std::sync::Arc;
 ///
 /// - For offscreen targets: use [`crate::api::RenderTargetDesc::color_formats`]
 ///
-/// # Example
-///
-/// ```rust,no_run
-/// # use ngpu::{ColorTargetState, RenderPipelineDesc, TextureFormat};
-/// let desc = RenderPipelineDesc {
-///     targets: vec![ColorTargetState { format: TextureFormat::Rgba8Unorm, ..Default::default() }],
-///     ..Default::default()
-/// };
-/// ```
+/// Constructed by `api::Device::create_render_pipeline` from
+/// [`crate::api::RenderPipelineDesc`].
 #[derive(Clone, Debug)]
 pub struct RenderPipelineDesc {
     /// Vertex buffer layout.
@@ -96,6 +89,7 @@ impl RenderPipeline {
     ///
     /// # Errors
     /// Returns an error if the operation fails.
+    #[cfg(test)]
     pub fn new(
         device: &Runtime,
         vertex_shader: &ShaderModule,
@@ -313,9 +307,11 @@ pub struct MeshPipeline {
     backend: SharedBackend,
     pub(crate) handle: PipelineHandle,
     interface: GraphicsPipelineInterface,
+    target_format: TextureFormat,
 }
 
 /// Shader modules and raster state for [`MeshPipeline::new`].
+#[cfg(test)]
 pub struct MeshPipelineDesc<'a> {
     /// `[ngpu_mesh]` / `mesh_main` module.
     pub mesh: &'a ShaderModule,
@@ -330,10 +326,11 @@ pub struct MeshPipelineDesc<'a> {
 }
 
 impl MeshPipeline {
-    /// Create a mesh pipeline when [`crate::RuntimeFeatures::MESH_SHADERS`] is set.
+    /// Create a mesh pipeline when [`crate::runtime::RuntimeFeatures::MESH_SHADERS`] is set.
     ///
     /// # Errors
     /// Returns an error if the operation fails.
+    #[cfg(test)]
     pub fn new(device: &Runtime, desc: &MeshPipelineDesc<'_>) -> Result<Self> {
         Self::builder(device)
             .mesh(desc.mesh)
@@ -358,28 +355,13 @@ impl MeshPipeline {
         }
     }
 
-    /// [`Self::new`] with an optional GPU-debugger label.
-    ///
-    /// # Errors
-    /// Returns an error if the operation fails.
-    pub fn new_with_label(
-        device: &Runtime,
-        desc: &MeshPipelineDesc<'_>,
-        label: Option<&str>,
-    ) -> Result<Self> {
-        Self::builder(device)
-            .mesh(desc.mesh)
-            .fragment(desc.fragment)
-            .amplification(desc.amplification)
-            .target_format(desc.target_format)
-            .depth_stencil(desc.depth_stencil.clone())
-            .label(label)
-            .build()
-    }
-
     #[must_use]
     pub const fn interface(&self) -> &GraphicsPipelineInterface {
         &self.interface
+    }
+
+    pub(crate) const fn target_format(&self) -> TextureFormat {
+        self.target_format
     }
 }
 
@@ -444,7 +426,7 @@ impl<'a> MeshPipelineBuilder<'a> {
             self.device
                 .capabilities()
                 .features
-                .contains(crate::RuntimeFeatures::MESH_SHADERS),
+                .contains(crate::runtime::RuntimeFeatures::MESH_SHADERS),
             "this adapter does not support mesh shaders (RuntimeFeatures::MESH_SHADERS is clear). \
              hint: skip MeshPipeline::new, or pick an adapter with mesh shaders \
              (Vulkan VK_EXT_mesh_shader, DX12 mesh tier 1, Metal Apple7 / Mac2). \
@@ -455,7 +437,7 @@ impl<'a> MeshPipelineBuilder<'a> {
                 self.device
                     .capabilities()
                     .features
-                    .contains(crate::RuntimeFeatures::AMPLIFICATION_SHADERS),
+                    .contains(crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS),
                 "this adapter does not support amplification/task shaders \
                  (RuntimeFeatures::AMPLIFICATION_SHADERS is clear). \
                  hint: set MeshPipelineDesc::amplification to None, or pick an adapter that \
@@ -532,6 +514,7 @@ impl<'a> MeshPipelineBuilder<'a> {
             backend: Arc::clone(&self.device.inner.backend),
             handle,
             interface,
+            target_format: self.target_format,
         })
     }
 }

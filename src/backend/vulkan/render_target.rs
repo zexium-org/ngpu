@@ -737,15 +737,29 @@ where
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "legacy render_to_target path retained for backend parity"
+    )
+)]
 pub(super) struct RenderToResources<'a> {
     pub(super) devices: &'a HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     pub(super) textures: &'a SharedTextureTable,
     pub(super) frame_table: &'a super::types::SharedContextFrameTable,
     pub(super) buffers: &'a super::types::SharedBufferTable,
     pub(super) pipelines: &'a super::types::SharedPipelineTable,
-    pub(super) validation: crate::Validation,
+    pub(super) validation: crate::validation_env::Validation,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "legacy render_to_target path retained for backend parity"
+    )
+)]
 pub(super) fn render_to<F>(
     resources: RenderToResources<'_>,
     render_targets: &SharedRenderTargetTable,

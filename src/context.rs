@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Cumulative GPU execution timing observed for completed submissions on a [`Context`].
+/// Cumulative GPU execution timing observed for completed submissions on a [`crate::api::Queue`].
 ///
 /// Backends with native command-buffer hardware timestamps (such as Metal)
 /// populate `busy_ns` as the interval union of `[gpu_start, gpu_end]` across
@@ -152,7 +152,7 @@ impl Drop for ContextInner {
         self.gpu_progress.take();
         self.reclamation_scope.take();
         self.submit_session.take();
-        self.device.inner.backend.destroy_context(self.handle);
+        crate::backend::destroy_context(&self.device.inner.backend, self.handle);
     }
 }
 
@@ -328,18 +328,6 @@ impl Context {
         let progress = self.gpu_progress();
         let backend = &self.inner.device.inner.backend;
         backend.poll_signals(self.inner.handle, progress)
-    }
-
-    /// Drain pending backend signals (swapchain, oversubscribed). Boundary-crossed is omitted.
-    #[must_use]
-    pub fn poll_signals(&self) -> Vec<crate::signal::Signal> {
-        self.poll_signals_queued()
-            .into_iter()
-            .filter_map(|s| match s {
-                crate::signal::QueuedSignal::Client(c) => Some(c),
-                crate::signal::QueuedSignal::BoundaryCrossed { .. } => None,
-            })
-            .collect()
     }
 
     /// Drain pending signals, service boundary-crossed reclamation, return client-visible signals.

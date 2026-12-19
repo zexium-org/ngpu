@@ -1,7 +1,7 @@
 //! 3 スロットのテクスチャ読み戻しリング。GPU 完了を待たずに次フレームを記録できる。
 //!
-//! 手順: [`ReadbackRing::record_copy`] → `Queue::submit` → [`ReadbackRing::commit`]
-//! → 後続フレームで [`ReadbackRing::try_read`]。
+//! 手順: `ReadbackRing::record_copy` → `Queue::submit` → `ReadbackRing::commit`
+//! → 後続フレームで `ReadbackRing::try_read`。
 
 use crate::api::{
     CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, backend_of,

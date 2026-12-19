@@ -135,7 +135,7 @@ impl MetalFrameTable {
                 unsafe {
                     argument_encoder
                         .setArgumentBuffer_offset(Some(argument_buffer), mtl::ns_uint(offset));
-                    argument_encoder.setBuffer_offset_atIndex(Some(&**buf), 0, 0);
+                    argument_encoder.setBuffer_offset_atIndex(Some(&***buf), 0, 0);
                 }
             }
         }
@@ -150,7 +150,7 @@ impl MetalFrameTable {
 
     #[expect(dead_code)]
     pub(super) fn staging_buffer(&self) -> Option<&mtl::BufferRef> {
-        self.staging.as_deref()
+        self.staging.as_ref().map(|buffer| &***buffer)
     }
 
     pub(super) fn table_buffer(&self) -> &mtl::BufferRef {
@@ -225,7 +225,7 @@ pub(super) fn extract_staging_from_graph(
 
 /// Lower render commands and build staging for standalone render passes.
 pub(super) fn prepare_render_commands(
-    validation: crate::Validation,
+    validation: crate::validation_env::Validation,
     buffers: &std::collections::HashMap<super::BufferHandle, super::types::BufferState>,
     pipelines: &std::collections::HashMap<super::PipelineHandle, super::types::PipelineState>,
     commands: &[crate::backend::RenderCommand],

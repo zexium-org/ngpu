@@ -29,9 +29,9 @@ bitflags! {
     /// Which of Ngpu's validation checks run.
     ///
     /// The default is [`Validation::from_env`], so `NGPU_VALIDATION` decides unless a program
-    /// passes its own value to [`crate::Instance::with_validation`] (or a backend constructor).
+    /// passes its own value to [`crate::api::Instance::with_validation`] (or a backend constructor).
     /// A backend keeps the value it was created with, and every runtime on it reports that value
-    /// through [`crate::Runtime::validation`].
+    /// through [`crate::api::Runtime::validation`].
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Validation: u8 {
         /// Rust/Slang layout and buffer-stride checks (`layout`, or `NGPU_VALIDATE_LAYOUTS`).

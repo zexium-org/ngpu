@@ -112,8 +112,8 @@ const VULKAN_TARGET_API: u32 = sys::vk_make_api_version(0, 1, 4, 0);
 
 /// Khronos instance validation when `validation` requests GPU API checks, or when the loader
 /// forces `VK_LAYER_KHRONOS_validation` via `VK_INSTANCE_LAYERS`.
-fn vulkan_instance_validation_enabled(validation: crate::Validation) -> bool {
-    if validation.contains(crate::Validation::GPU_API) {
+fn vulkan_instance_validation_enabled(validation: crate::validation_env::Validation) -> bool {
+    if validation.contains(crate::validation_env::Validation::GPU_API) {
         return true;
     }
     std::env::var("VK_INSTANCE_LAYERS")
@@ -269,7 +269,7 @@ fn warn_ambient_validation_layers() {
 /// `enable_validation` is set, the validation layer and debug messenger.
 fn create_vulkan_instance(
     entry: &sys::Library,
-    validation: crate::Validation,
+    validation: crate::validation_env::Validation,
     enable_validation: bool,
 ) -> Result<CreatedInstance> {
     let app_info = sys::vk_struct!(sys::VkApplicationInfo {
@@ -297,7 +297,7 @@ fn create_vulkan_instance(
 
     let validation_sink = enable_validation.then(|| {
         Arc::new(debug_utils::ValidationSink::new(
-            validation.contains(crate::Validation::FATAL),
+            validation.contains(crate::validation_env::Validation::FATAL),
         ))
     });
     let mut debug_ci = validation_sink
@@ -434,7 +434,7 @@ fn enumerate_compatible_physical_devices(
 
 impl VulkanBackend {
     /// Create a new Vulkan backend that runs the checks in `validation`.
-    pub fn with_validation(validation: crate::Validation) -> Result<Self> {
+    pub fn with_validation(validation: crate::validation_env::Validation) -> Result<Self> {
         tracing::info!("Initializing Vulkan backend");
 
         let entry = sys::Library::load().context("Failed to load Vulkan library")?;
@@ -448,7 +448,7 @@ impl VulkanBackend {
         tracing::info!("Vulkan loader version: {}.{}", major, minor);
 
         let enable_validation = vulkan_instance_validation_enabled(validation);
-        if enable_validation && !validation.contains(crate::Validation::GPU_API) {
+        if enable_validation && !validation.contains(crate::validation_env::Validation::GPU_API) {
             warn_ambient_validation_layers();
         }
 
@@ -645,6 +645,7 @@ impl crate::backend::GpuBackendPresentSplit for VulkanBackend {
 }
 
 impl GpuBackendMut for VulkanBackend {
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -653,7 +654,7 @@ impl GpuBackendMut for VulkanBackend {
         BackendType::Vulkan
     }
 
-    fn validation(&self) -> crate::Validation {
+    fn validation(&self) -> crate::validation_env::Validation {
         self.state.validation
     }
 
@@ -1814,13 +1815,14 @@ mod validation_fatal_tests {
             return;
         }
 
-        let mut backend = match VulkanBackend::with_validation(crate::Validation::from_env()) {
-            Ok(backend) => backend,
-            Err(e) => {
-                eprintln!("NGPU_SKIP_VK_VALIDATION_FATAL: {e:#}");
-                return;
-            }
-        };
+        let mut backend =
+            match VulkanBackend::with_validation(crate::validation_env::Validation::from_env()) {
+                Ok(backend) => backend,
+                Err(e) => {
+                    eprintln!("NGPU_SKIP_VK_VALIDATION_FATAL: {e:#}");
+                    return;
+                }
+            };
         assert!(
             backend.state.enable_validation,
             "subprocess should have enabled the debug messenger"

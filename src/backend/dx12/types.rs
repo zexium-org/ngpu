@@ -1591,7 +1591,7 @@ pub(super) struct Dx12State {
     /// Polled by [`GpuBackendMut::is_device_lost`] without holding any lock.
     pub device_removed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The validation this backend was created with.
-    pub validation: crate::Validation,
+    pub validation: crate::validation_env::Validation,
 }
 
 #[cfg(test)]

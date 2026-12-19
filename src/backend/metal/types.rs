@@ -695,8 +695,7 @@ pub struct MetalSubmissionContext {
     pub signal_queue: std::sync::Arc<crate::signal::SignalQueue>,
     /// Last device-global seq value submitted on this context.
     pub last_submitted_seq: u64,
-    pub in_flight_command_buffers:
-        VecDeque<(crate::timeline::TimelineValue, mtl::CommandBufferWait)>,
+    pub in_flight_command_buffers: VecDeque<(crate::timeline::TimelineValue, mtl::CommandBuffer)>,
     /// Thread-scoped reclamation epoch from [`ContextReclamationScope::set_epoch`].
     pub reclamation_context: Option<(std::thread::ThreadId, u64)>,
     /// Swapchain returns posted from completion handlers; drained on `poll_signals`.
@@ -1867,7 +1866,7 @@ pub(super) struct MetalState {
     /// `None` after release via [`crate::runtime::Runtime::release_idle_shader_compiler`].
     /// Re-created automatically on demand when a shader must be lazily compiled.
     pub slang_compiler: Option<crate::slang::SlangCompiler>,
-    pub validation: crate::Validation,
+    pub validation: crate::validation_env::Validation,
 }
 
 impl MetalState {

@@ -2,7 +2,7 @@
 //! for keeping derived runtime and backend caches coherent with resource-table mutations.
 //!
 //! Unlike [`crate::signal`], which queues asynchronous device/swapchain notifications for
-//! client polling via [`crate::Context::poll_signals`], this module wires internal state
+//! client polling via [`crate::api::Queue::poll_signals`], this module wires internal state
 //! tables directly to derived caches (residency lists, descriptor/argument tables, view caches)
 //! so mutations patch or invalidate subscribers at the point of change without global
 //! generation counters or full-table scans.

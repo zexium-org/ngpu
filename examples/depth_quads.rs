@@ -9,7 +9,7 @@ use ngpu::api::{
     Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
     RenderPipelineDesc, ShaderDesc,
 };
-use ngpu::{
+use ngpu::api::{
     BufferFlags, BufferKind, Color, ColorTargetState, CompareFunction, DepthFormat,
     DepthStencilState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
     RuntimeDescriptor, StoreOp, StructuredBufferElement,
@@ -133,7 +133,7 @@ impl App {
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
             }),
-            sample_count: ngpu::SampleCount::X1,
+            sample_count: ngpu::api::SampleCount::X1,
         })?;
 
         let warm = Self::quad_buffer(&device, "depth_quads_warm", 0.5, WARM)?;

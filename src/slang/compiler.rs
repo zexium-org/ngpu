@@ -229,7 +229,7 @@ impl StructLayout {
 
 /// Opt-in Rust vs Slang struct layout checks run during the same compile as GPU codegen.
 ///
-/// Pass a slice to [`ShaderModule::from_slang_with_options`](crate::ShaderModule::from_slang_with_options).
+/// Pass a slice to [`ShaderModule::from_slang_with_options`](crate::api::ShaderModule::from_slang_with_options).
 /// Checks only run when `NGPU_VALIDATE_LAYOUTS=1` is set.
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutCheck<'a> {
@@ -2408,11 +2408,11 @@ mod struct_layout_validate_tests {
         assert_eq!(ty.rust_size, 24);
         assert_eq!(ty.fields.len(), 3);
         assert_eq!(ty.fields[0].offset, 0);
-        assert_eq!(ty.fields[0].ty, crate::GpuFieldType::F32x3);
+        assert_eq!(ty.fields[0].ty, crate::slang::GpuFieldType::F32x3);
         assert_eq!(ty.fields[1].offset, 12);
-        assert_eq!(ty.fields[1].ty, crate::GpuFieldType::F32x2);
+        assert_eq!(ty.fields[1].ty, crate::slang::GpuFieldType::F32x2);
         assert_eq!(ty.fields[2].offset, 20);
-        assert_eq!(ty.fields[2].ty, crate::GpuFieldType::U32);
+        assert_eq!(ty.fields[2].ty, crate::slang::GpuFieldType::U32);
     }
 
     #[test]

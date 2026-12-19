@@ -1,125 +1,79 @@
-//! # Ngpu
+//! # ngpu
 //!
-//! A GPU library targeting Vulkan 1.4+, DX12, and Metal.
+//! Slang-native bindless GPU API for Vulkan 1.4+, DX12, and Metal.
 //!
-//! ## Quick Start
+//! [`api`] is the sole public API. Implementation modules are crate-private;
+//! canonical value types and entry points are re-exported from [`api`], with
+//! specialized functionality under [`api::readback`], [`api::video`],
+//! [`api::slang`], [`api::shader_cache`], [`api::instrumentation`], and
+//! [`api::tracy`]. The only root items besides [`api`] are macros, which Rust
+//! requires to be exported at the crate root.
+//!
+//! ## Quick start
 //!
 //! ```rust,no_run
-//! use ngpu::{Instance, DeviceType};
+//! use ngpu::api::{Device, Instance, RequestAdapterOptions, RuntimeDescriptor};
 //!
 //! let instance = Instance::new().unwrap();
-//! let adapter = instance.request_adapter(&Default::default()).unwrap();
-//! let runtime = adapter.request_runtime(&Default::default()).unwrap();
+//! let adapter = instance
+//!     .request_adapter(&RequestAdapterOptions::default())
+//!     .unwrap();
+//! let runtime = adapter
+//!     .request_runtime(&RuntimeDescriptor::default())
+//!     .unwrap();
+//! let (device, queue) = Device::new(runtime).unwrap();
+//! # let _ = (device, queue);
 //! ```
 
 extern crate self as ngpu;
 
-pub mod accel;
 pub mod api;
+
+// Internal aliases for canonical `api` submodules; these are not public paths.
+pub(crate) use api::{shader_cache, shaders, slang, video};
+
+pub(crate) mod accel;
 pub(crate) mod backend;
 pub(crate) mod barrier;
-pub mod buffer;
-pub mod compute;
-pub mod context;
-pub mod error;
+pub(crate) mod buffer;
+pub(crate) mod checked;
+pub(crate) mod compute;
+pub(crate) mod context;
+pub(crate) mod error;
 pub(crate) mod frame_table;
+pub(crate) mod gpu_profiler;
+pub(crate) mod handle_map;
 pub(crate) mod handles;
 pub(crate) mod observer;
 #[cfg(feature = "graphics")]
-pub mod pipeline;
-pub mod readback;
+pub(crate) mod pipeline;
 #[cfg(feature = "graphics")]
 pub(crate) mod render_target;
-pub mod runtime;
-pub mod shader;
-pub mod shader_library;
-pub mod shaders;
-pub mod texture;
-pub mod types;
-
-mod checked;
-mod handle_map;
-pub mod shader_cache;
+pub(crate) mod rt_pipeline;
+pub(crate) mod runtime;
+pub(crate) mod shader;
+pub(crate) mod shader_library;
 pub(crate) mod shader_timing;
-pub mod slang;
-mod sync;
-pub mod validation_env;
-pub mod video;
-
-pub(crate) mod gpu_profiler;
-pub(crate) mod instrumentation;
-pub mod tracy;
-
-#[cfg(feature = "tracy")]
-#[doc(hidden)]
-pub use tracy_client as _tracy_client;
-pub mod rt_pipeline;
-pub mod signal;
+pub(crate) mod signal;
+pub(crate) mod sync;
+pub(crate) mod texture;
 pub(crate) mod timeline;
-pub use context::ContextGpuTiming;
-pub use error::{NgpuError, SurfaceError};
-pub use shader_timing::{dump_totals, reset_totals};
-
-pub use accel::{AccelInstance, AccelKind, AccelerationStructure};
-pub use buffer::StructuredBufferElement;
-pub use compute::ComputePipeline;
-pub use context::Context;
-pub use runtime::{
-    Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, Instance, PowerPreference,
-    RequestAdapterOptions, Runtime, RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures,
-    TextureHeapStats, VideoMemoryInfo,
-};
+pub(crate) mod types;
+pub(crate) mod validation_env;
 
 #[doc(hidden)]
 pub mod __private {
     pub use bytemuck::{Pod, Zeroable};
 }
-#[cfg(feature = "graphics")]
-pub use pipeline::{
-    MeshPipeline, MeshPipelineBuilder, MeshPipelineDesc, RenderPipeline, RenderPipelineBuilder,
-    RenderPipelineDesc,
-};
-pub use rt_pipeline::{MAX_RAY_PAYLOAD_BYTES, RayTracingPipeline, RayTracingPipelineDesc};
-pub use shader::{ShaderModule, builtins};
-pub use shader_library::ShaderLibrary;
-pub use signal::{OversubscribedReason, Signal};
-pub use slang::{
-    GpuField, GpuFieldKind, GpuFieldType, GpuType, GraphicsPipelineInterface, InterpolationMode,
-    LayoutCheck, PackedGpuField, PackedGpuLayout, PipelineResource, PipelineResourceContract,
-    StageInterface, StageIoField, StructFieldLayout, StructLayout,
-};
-pub use texture::TextureCopyFootprint;
-pub use validation_env::Validation;
 
-pub use handles::{SamplerHandle, TextureHandle};
-pub use types::*;
-#[cfg(feature = "graphics")]
-pub use types::{PresentMode, SampleCount, SampleCounts, SurfaceConfig};
-
-#[cfg(feature = "graphics")]
-pub use raw_window_handle;
-
-#[cfg(all(feature = "dx12", target_os = "windows"))]
-pub use backend::dx12::WARP_ADAPTER_ID;
-
-/// Whether the DX12 backend is running with the D3D12 debug layer enabled.
-#[cfg(all(feature = "dx12", target_os = "windows"))]
-#[must_use]
-pub fn dx12_debug_mode() -> bool {
-    backend::dx12::is_debug_mode()
-}
-
-/// Whether the DX12 backend is running with the D3D12 debug layer enabled.
-#[cfg(not(all(feature = "dx12", target_os = "windows")))]
-#[must_use]
-pub const fn dx12_debug_mode() -> bool {
-    false
-}
+#[cfg(feature = "tracy")]
+#[doc(hidden)]
+pub use tracy_client as _tracy_client;
 
 /// Mock-backed runtime for unit tests.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use crate::Runtime;
+    use crate::api::Runtime;
     use crate::backend::mock::MockBackend;
     use std::sync::Arc;
 

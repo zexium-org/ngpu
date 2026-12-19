@@ -1,7 +1,7 @@
 //! レンダーパスの記録。`Drop` でパスを確定し、エンコーダへ 1 つの描画セグメントとして追加する。
 
 use super::CommandEncoder;
-use crate::api::{BindlessId, Buffer, RenderPipeline, RenderTarget};
+use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline, RenderTarget};
 use crate::backend::{GraphCommand, RenderCommand};
 use crate::types::{
     Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, SampleCount, StoreOp,
@@ -173,6 +173,35 @@ impl RenderPass<'_> {
         self.commands
             .push(RenderCommand::SetPipeline(pipeline.raw()));
         self.pipeline_bound = true;
+    }
+
+    /// メッシュシェーダーパイプラインを設定する。
+    pub fn set_mesh_pipeline(&mut self, pipeline: &MeshPipeline) {
+        let outcome = pipeline.check_runtime(&self.encoder.runtime);
+        if !self.encoder.check(outcome) {
+            return;
+        }
+        if self.valid
+            && self
+                .slot_formats
+                .first()
+                .is_none_or(|format| *format != pipeline.target_format())
+        {
+            self.encoder
+                .fail_validation("mesh pipeline target format does not match color attachment 0");
+        }
+        self.encoder.hold(pipeline.keepalive());
+        self.commands
+            .push(RenderCommand::SetMeshPipeline(pipeline.raw()));
+        self.pipeline_bound = true;
+    }
+
+    /// メッシュタスクを描画する。
+    pub fn draw_mesh_tasks(&mut self, x: u32, y: u32, z: u32) {
+        if !self.require_pipeline("draw_mesh_tasks") {
+            return;
+        }
+        self.commands.push(RenderCommand::DispatchMesh { x, y, z });
     }
 
     /// push constants（user words）を設定する。空スライスは何も記録しない。

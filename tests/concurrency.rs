@@ -6,9 +6,9 @@
 mod common;
 
 use common::Gpu;
-use ngpu::BufferKind;
+use ngpu::api::BufferFlags;
+use ngpu::api::BufferKind;
 use ngpu::api::{Buffer, BufferDesc, BufferInitDesc};
-use ngpu::types::BufferFlags;
 
 const THREADS: usize = 8;
 const BUFFERS_PER_THREAD: usize = 64;

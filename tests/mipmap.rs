@@ -4,9 +4,9 @@ mod common;
 
 use anyhow::{Result, ensure};
 use common::Gpu;
+use ngpu::api::readback::ReadbackRing;
 use ngpu::api::{Maintain, TextureDataLayout, TextureDesc};
-use ngpu::readback::ReadbackRing;
-use ngpu::{TextureFlags, TextureFormat, TextureKind};
+use ngpu::api::{TextureFlags, TextureFormat, TextureKind};
 
 const SIZE: u32 = 8;
 const CHANNELS: usize = 4;
