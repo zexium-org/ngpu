@@ -42,7 +42,7 @@ pub mod video;
 pub use crate::accel::{AccelInstance, AccelKind, AccelerationStructure};
 pub use crate::buffer::StructuredBufferElement;
 pub use crate::context::ContextGpuTiming;
-pub use crate::error::{NgpuError, SurfaceError};
+pub use crate::error::{BackendErrorSource, NgpuError, SurfaceError};
 pub use crate::rt_pipeline::{MAX_RAY_PAYLOAD_BYTES, RayTracingPipelineDesc};
 pub use crate::runtime::{
     Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, Instance, PowerPreference,

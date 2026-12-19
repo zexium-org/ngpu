@@ -5,11 +5,11 @@
 //! [`AccelerationStructure::bindless_id`].
 
 use crate::backend::{GpuAccelCreate, SharedBackend};
+use crate::error::Result;
 use crate::handles::AccelerationStructureHandle;
 use crate::runtime::Runtime;
 use crate::sync::MutexExt;
 use crate::types::{ResourceAccess, ResourceCategory, ResourceHandle};
-use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -83,31 +83,33 @@ impl AccelerationStructure {
         max_vertices: u32,
         vertex_stride: u32,
     ) -> Result<Self> {
-        anyhow::ensure!(
-            device.capabilities().features.intersects(
-                crate::runtime::RuntimeFeatures::RAY_QUERY
-                    | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES
-            ),
-            "this adapter does not support acceleration structures \
+        if !(device.capabilities().features.intersects(
+            crate::runtime::RuntimeFeatures::RAY_QUERY
+                | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
+        )) {
+            return Err(crate::error::NgpuError::Validation("this adapter does not support acceleration structures \
              (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
-             Query device.capabilities().features."
-        );
-        anyhow::ensure!(
-            max_triangles > 0 && max_vertices > 0 && vertex_stride >= 12,
-            "invalid BLAS sizing"
-        );
+             Query device.capabilities().features.".to_string()));
+        };
+        if !(max_triangles > 0 && max_vertices > 0 && vertex_stride >= 12) {
+            return Err(crate::error::NgpuError::Validation(
+                "invalid BLAS sizing".to_string(),
+            ));
+        };
         let (handle, bindless) = {
             let backend = &device.inner.backend;
-            let handle = backend.create_acceleration_structure(
-                device.inner.handle,
-                &GpuAccelCreate::BlasTriangles {
-                    max_triangles,
-                    max_vertices,
-                    vertex_stride,
-                },
-            )?;
+            let handle = backend
+                .create_acceleration_structure(
+                    device.inner.handle,
+                    &GpuAccelCreate::BlasTriangles {
+                        max_triangles,
+                        max_vertices,
+                        vertex_stride,
+                    },
+                )
+                .map_err(crate::error::NgpuError::from_backend)?;
             let bindless = backend.accel_bindless_index(handle);
             (handle, bindless)
         };
@@ -130,24 +132,29 @@ impl AccelerationStructure {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
-        anyhow::ensure!(
-            device.capabilities().features.intersects(
-                crate::runtime::RuntimeFeatures::RAY_QUERY
-                    | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES
-            ),
-            "this adapter does not support acceleration structures \
+        if !(device.capabilities().features.intersects(
+            crate::runtime::RuntimeFeatures::RAY_QUERY
+                | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
+        )) {
+            return Err(crate::error::NgpuError::Validation("this adapter does not support acceleration structures \
              (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
              hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
-             Query device.capabilities().features."
-        );
-        anyhow::ensure!(max_instances > 0, "TLAS max_instances must be > 0");
+             Query device.capabilities().features.".to_string()));
+        };
+        if !(max_instances > 0) {
+            return Err(crate::error::NgpuError::Validation(
+                "TLAS max_instances must be > 0".to_string(),
+            ));
+        };
         let (handle, bindless) = {
             let backend = &device.inner.backend;
-            let handle = backend.create_acceleration_structure(
-                device.inner.handle,
-                &GpuAccelCreate::Tlas { max_instances },
-            )?;
+            let handle = backend
+                .create_acceleration_structure(
+                    device.inner.handle,
+                    &GpuAccelCreate::Tlas { max_instances },
+                )
+                .map_err(crate::error::NgpuError::from_backend)?;
             let bindless = backend.accel_bindless_index(handle);
             (handle, bindless)
         };

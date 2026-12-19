@@ -39,6 +39,7 @@
 //! ```
 
 use crate::checked::{CheckedAt, CheckedSpan, sat_u32};
+use crate::error::NgpuError;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -502,6 +503,13 @@ impl WgpuComputeLayout {
 pub fn extract_webgpu_compute_layout(
     source: &str,
     defines: &[(&str, &str)],
+) -> crate::error::Result<WgpuComputeLayout> {
+    extract_webgpu_compute_layout_inner(source, defines).map_err(NgpuError::Validation)
+}
+
+fn extract_webgpu_compute_layout_inner(
+    source: &str,
+    defines: &[(&str, &str)],
 ) -> Result<WgpuComputeLayout, String> {
     fn resource_kind(param: &Param) -> Result<WgpuComputeResourceKind, String> {
         let ty = param.ty.trim();
@@ -573,7 +581,7 @@ pub fn extract_webgpu_compute_layout(
 ///
 /// # Errors
 /// Returns an error if the operation fails.
-pub fn extract_webgpu_graphics_layout(source: &str) -> Result<WgpuComputeLayout, String> {
+pub fn extract_webgpu_graphics_layout(source: &str) -> crate::error::Result<WgpuComputeLayout> {
     extract_webgpu_graphics_layout_with_remaps(source, None)
 }
 
@@ -582,6 +590,13 @@ pub fn extract_webgpu_graphics_layout(source: &str) -> Result<WgpuComputeLayout,
 /// # Errors
 /// Returns an error if the operation fails.
 pub fn extract_webgpu_graphics_layout_with_remaps(
+    source: &str,
+    remaps: Option<&StageRemaps>,
+) -> crate::error::Result<WgpuComputeLayout> {
+    extract_webgpu_graphics_layout_with_remaps_inner(source, remaps).map_err(NgpuError::Validation)
+}
+
+fn extract_webgpu_graphics_layout_with_remaps_inner(
     source: &str,
     remaps: Option<&StageRemaps>,
 ) -> Result<WgpuComputeLayout, String> {
@@ -1270,6 +1285,13 @@ impl<'a> CudaEntryLowering<'a> {
 pub fn transform_virtual_main_webgpu_compute(
     source: &str,
     defines: &[(&str, &str)],
+) -> crate::error::Result<String> {
+    transform_virtual_main_webgpu_compute_inner(source, defines).map_err(NgpuError::Validation)
+}
+
+fn transform_virtual_main_webgpu_compute_inner(
+    source: &str,
+    defines: &[(&str, &str)],
 ) -> Result<String, String> {
     let entries = find_all_entries(source);
     if entries.is_empty() {
@@ -1308,7 +1330,7 @@ pub fn transform_virtual_main_webgpu_compute(
 ///
 /// # Errors
 /// Returns an error if the operation fails.
-pub fn transform_virtual_main_webgpu_graphics(source: &str) -> Result<String, String> {
+pub fn transform_virtual_main_webgpu_graphics(source: &str) -> crate::error::Result<String> {
     transform_virtual_main_webgpu_graphics_with_remaps(source, None)
 }
 
@@ -1317,6 +1339,14 @@ pub fn transform_virtual_main_webgpu_graphics(source: &str) -> Result<String, St
 /// # Errors
 /// Returns an error if the operation fails.
 pub fn transform_virtual_main_webgpu_graphics_with_remaps(
+    source: &str,
+    remaps: Option<&StageRemaps>,
+) -> crate::error::Result<String> {
+    transform_virtual_main_webgpu_graphics_with_remaps_inner(source, remaps)
+        .map_err(NgpuError::Validation)
+}
+
+fn transform_virtual_main_webgpu_graphics_with_remaps_inner(
     source: &str,
     remaps: Option<&StageRemaps>,
 ) -> Result<String, String> {
@@ -1459,6 +1489,13 @@ impl CudaStorageTextureSpec {
 pub fn derive_cuda_storage_texture_specs(
     layout: &[CudaLaunchArgKind],
     storage_formats: &[crate::types::TextureFormat],
+) -> crate::error::Result<Vec<CudaStorageTextureSpec>> {
+    derive_cuda_storage_texture_specs_inner(layout, storage_formats).map_err(NgpuError::Validation)
+}
+
+fn derive_cuda_storage_texture_specs_inner(
+    layout: &[CudaLaunchArgKind],
+    storage_formats: &[crate::types::TextureFormat],
 ) -> Result<Vec<CudaStorageTextureSpec>, String> {
     let mut specs = Vec::new();
     let mut format_i = 0usize;
@@ -1540,6 +1577,13 @@ fn resolve_cuda_params(params: &[ParamItem], defines: &[(&str, &str)]) -> Vec<Pa
 /// # Errors
 /// Returns an error if the operation fails.
 pub fn extract_cuda_compute_launch_layout(
+    source: &str,
+    defines: &[(&str, &str)],
+) -> crate::error::Result<Vec<CudaLaunchArgKind>> {
+    extract_cuda_compute_launch_layout_inner(source, defines).map_err(NgpuError::Validation)
+}
+
+fn extract_cuda_compute_launch_layout_inner(
     source: &str,
     defines: &[(&str, &str)],
 ) -> Result<Vec<CudaLaunchArgKind>, String> {
@@ -1634,7 +1678,7 @@ fn hlsl_scalar_from_uint_word(ty: &str, word: &str) -> Result<String, String> {
 pub fn transform_virtual_main_cuda_compute(
     source: &str,
     defines: &[(&str, &str)],
-) -> Result<String, String> {
+) -> crate::error::Result<String> {
     transform_virtual_main_cuda_compute_specialized(source, defines, &[])
 }
 
@@ -1646,6 +1690,15 @@ pub fn transform_virtual_main_cuda_compute(
 /// # Errors
 /// Returns an error if the operation fails.
 pub fn transform_virtual_main_cuda_compute_specialized(
+    source: &str,
+    defines: &[(&str, &str)],
+    storage_specs: &[CudaStorageTextureSpec],
+) -> crate::error::Result<String> {
+    transform_virtual_main_cuda_compute_specialized_inner(source, defines, storage_specs)
+        .map_err(NgpuError::Validation)
+}
+
+fn transform_virtual_main_cuda_compute_specialized_inner(
     source: &str,
     defines: &[(&str, &str)],
     storage_specs: &[CudaStorageTextureSpec],
@@ -5005,7 +5058,7 @@ void cs_main(Scattered<uint> values, uint3 base, ThreadId id) {}
             &[],
         )
         .unwrap_err();
-        assert!(err.contains("single-word"), "{err}");
+        assert!(err.to_string().contains("single-word"), "{err}");
     }
 
     #[test]
@@ -5339,7 +5392,7 @@ void cs_main(Scattered<float> out, float value, ThreadId id) {
 void cs_main(Scattered<uint> values, uint3 base, ThreadId id) {}
 ";
         let err = transform_virtual_main_cuda_compute(vector, &[]).unwrap_err();
-        assert!(err.contains("single-word"), "{err}");
+        assert!(err.to_string().contains("single-word"), "{err}");
     }
 
     #[test]

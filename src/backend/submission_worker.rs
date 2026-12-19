@@ -56,6 +56,20 @@ impl SubmissionEpochWait {
             .wait_submitted_if_scheduled(self.tv, self.horizon)?;
         self.worker.check_error()
     }
+
+    /// Like [`Self::wait`], but returns `Ok(false)` when `deadline` passes
+    /// before the epoch is submitted. A latched submission failure is still
+    /// returned as an error rather than reported as a timeout.
+    pub fn wait_timeout(self, deadline: Instant) -> Result<bool> {
+        if !self
+            .worker
+            .wait_submitted_if_scheduled_timeout(self.tv, self.horizon, deadline)?
+        {
+            return Ok(false);
+        }
+        self.worker.check_error()?;
+        Ok(true)
+    }
 }
 
 /// First worker error, consumed by exactly one caller through [`Self::take`].
@@ -287,6 +301,26 @@ impl SubmissionWorker {
             return Ok(());
         }
         self.wait_submitted(tv)
+    }
+
+    /// Like [`wait_submitted_if_scheduled`](Self::wait_submitted_if_scheduled),
+    /// but returns `Ok(false)` when `deadline` passes first.
+    pub fn wait_submitted_if_scheduled_timeout(
+        &self,
+        tv: u64,
+        scheduled_horizon: u64,
+        deadline: Instant,
+    ) -> Result<bool> {
+        if tv == 0 || tv > scheduled_horizon {
+            return Ok(true);
+        }
+        wait_for_submitted_epoch(
+            &self.submitted_epoch,
+            &self.wait_notify,
+            &self.latched_error,
+            tv,
+            Some(deadline),
+        )
     }
 
     pub fn flush(&self) -> Result<()> {

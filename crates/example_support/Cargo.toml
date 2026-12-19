@@ -6,7 +6,6 @@ publish = false
 description = "Shared output, capture and window helpers for the ngpu examples"
 
 [dependencies]
-anyhow = "1.0"
 ngpu = { path = "../..", default-features = false, features = ["graphics"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
