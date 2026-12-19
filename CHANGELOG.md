@@ -55,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Legacy duplicate public API.** The crate root no longer exposes implementation
   modules or duplicate pipeline/context types; `ngpu::api` is the sole public API
   (specialized functionality under `ngpu::api::{readback, video, slang,
-  shader_cache, shaders, instrumentation, tracy}`, macros remain at the crate
+shader_cache, shaders, instrumentation, tracy}`, macros remain at the crate
   root). Mesh pipelines are created with `Device::create_mesh_pipeline` and
   recorded with `RenderPass::set_mesh_pipeline` / `draw_mesh_tasks`; context
   diagnostics and signal polling live on `Queue`.
@@ -292,6 +292,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Push ABI 6** (breaking) — native push/root constants shrink from 96 to 44 bytes
+  (8 user words + 3 frame-table routing words). The 13 tensor launch words and the
+  `_ngpu_tensor_meta` entry parameter are removed, along with `CudaLaunchArgKind::LaunchWord`,
+  `LAUNCH_WORD_BASE`, `MAX_LAUNCH_WORDS` and `split_bind_words`. `PushLayout::reserved` is now
+  `PushLayout::routing`; `DISPATCH_BATCH_STRIDE` is 56.
 - **No waiting on background compiles** (breaking, test support) —
   `test_support::wait_for_specialization_compiles` and
   `test_support::wait_for_fusion_compiles` are removed. Submits never wait for

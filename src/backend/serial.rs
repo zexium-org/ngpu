@@ -503,17 +503,12 @@ impl SerialBackend {
         mut guard: MutexGuard<'a, Box<dyn GpuBackendMut>>,
     ) -> MutexGuard<'a, Box<dyn GpuBackendMut>> {
         loop {
-            // Pop one at a time without holding the queue lock across backend code:
-            // a destroy may drop further resources, whose destroys enqueue (and fail
-            // to re-take the backend mutex) and are then picked up by this loop.
             let Some(destroy) = self.deferred_destroys.lock_unpoisoned().pop_front() else {
                 return guard;
             };
             match destroy {
                 DeferredDestroy::Device(device) => guard.destroy_device(device),
                 DeferredDestroy::Context(ctx) => {
-                    // Match `destroy_context`: detach under the lock, then wait/finish
-                    // without holding it, then re-acquire and keep draining.
                     let handle = guard.detach_context_for_destroy(ctx);
                     drop(guard);
                     if let Some(handle) = handle {
@@ -548,9 +543,6 @@ impl SerialBackend {
 
 impl Drop for SerialBackend {
     fn drop(&mut self) {
-        // Shutdown must not leak queued destroys. Blocking here is safe: any backend
-        // call in progress holds an `Arc` to this backend, so the last reference
-        // cannot be dropped from inside such a call in safe code.
         if !self.deferred_destroys.lock_unpoisoned().is_empty() {
             drop(self.drain_deferred_destroys(self.inner.lock_unpoisoned()));
         }
@@ -562,8 +554,6 @@ impl GpuBackend for SerialBackend {
     fn with_any_mut(&self, f: &mut dyn FnMut(&mut dyn std::any::Any)) {
         let mut guard = self.lock();
         f(guard.as_any_mut());
-        // Resources dropped by the callback queued their destroys instead of
-        // deadlocking on the lock this call holds; run them before returning.
         drop(self.drain_deferred_destroys(guard));
     }
 

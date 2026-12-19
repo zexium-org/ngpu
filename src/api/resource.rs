@@ -753,8 +753,6 @@ mod tests {
             assert_eq!(mock.texture_count(), 1);
             drop(buffer);
             drop(texture);
-            // Still alive in the backend: destroy is queued, not lost and
-            // not executed re-entrantly under the lock.
             assert_eq!(mock.buffer_count(), 1);
             assert_eq!(mock.texture_count(), 1);
         })?;
@@ -784,7 +782,6 @@ mod tests {
             })
         };
         entered_rx.recv().expect("lock holder entered");
-        // Would deadlock/block until release if Drop took the backend lock.
         drop(buffer);
         release_tx.send(()).expect("release lock holder");
         holder.join().expect("lock holder panicked")?;

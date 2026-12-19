@@ -41,10 +41,6 @@ impl SurfaceInner {
 
 impl Drop for SurfaceInner {
     fn drop(&mut self) {
-        // Cloned frame textures keep this alive, so backend destruction is
-        // deferred until the surface, frame, and every clone are gone. The
-        // lease was already invalidated when the `Surface` wrapper dropped,
-        // so deferred destruction does not make a stale texture usable.
         self.runtime.inner.backend.destroy_surface(self.handle);
     }
 }
@@ -159,9 +155,6 @@ impl Surface {
                 "surface has been destroyed".to_owned(),
             ));
         }
-        // Even a zero-area resize retires the acquired image: after the
-        // window returns, callers must acquire a fresh frame rather than
-        // submit work recorded against the old extent/swapchain.
         SurfaceInner::invalidate_active(&mut state);
         let zero_area = width == 0 || height == 0;
         state.occluded = zero_area;
@@ -211,7 +204,6 @@ impl Surface {
                 "surface has been destroyed".to_owned(),
             ));
         }
-        // Some backends recreate the swapchain for a present-mode change.
         SurfaceInner::invalidate_active(&mut state);
         let backend = backend_of(&self.inner.runtime);
         backend
@@ -274,10 +266,6 @@ impl SurfaceFrame {
                 "surface frame is no longer valid after resize or surface destruction".to_owned(),
             ));
         }
-        // Retire the image before handing it to present. Work already
-        // submitted is ordered by `after`; work merely recorded against a
-        // clone will now fail at finish/submit instead of using a recycled
-        // swapchain image.
         self.lease.invalidate();
         if state
             .active_lease

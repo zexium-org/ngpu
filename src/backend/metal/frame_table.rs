@@ -160,7 +160,7 @@ impl MetalFrameTable {
     /// CPU prologue: pick ring row, wait if needed, memcpy row payload into the table.
     ///
     /// The row number is returned so the record path can embed the absolute table
-    /// offset (`row * ROW_STRIDE + dispatch_base`) directly into `reserved[0]`.
+    /// offset (`row * ROW_STRIDE + dispatch_base`) directly into `routing[0]`.
     /// The selector buffer (slot 0) is intentionally left unwritten on Metal:
     /// `ngpu_frame_table_index` on Metal bypasses the selector read entirely and
     /// uses `dispatch_base` as the absolute offset, avoiding the shared-mutable-
@@ -580,12 +580,12 @@ mod tests {
     #[test]
     fn dispatch_batch_patch_row_zero_is_noop() {
         let mut layout = crate::backend::shared::PushLayout::default();
-        layout.reserved[0] = 7;
-        let before = layout.reserved[0];
+        layout.routing[0] = 7;
+        let before = layout.routing[0];
         let row_offset: u32 = 0;
-        layout.reserved[0] = layout.reserved[0].wrapping_add(row_offset);
+        layout.routing[0] = layout.routing[0].wrapping_add(row_offset);
         assert_eq!(
-            layout.reserved[0], before,
+            layout.routing[0], before,
             "patching row 0 (offset 0) must be a no-op"
         );
     }
@@ -598,14 +598,14 @@ mod tests {
         for row in 1u32..FRAME_TABLE_ROWS {
             let mut layout = crate::backend::shared::PushLayout::default();
             let within_row_base: u32 = 3;
-            layout.reserved[0] = within_row_base;
+            layout.routing[0] = within_row_base;
 
             let row_offset = row * FRAME_TABLE_ROW_STRIDE;
-            layout.reserved[0] = layout.reserved[0].wrapping_add(row_offset);
+            layout.routing[0] = layout.routing[0].wrapping_add(row_offset);
 
             let expected = within_row_base + row * FRAME_TABLE_ROW_STRIDE;
             assert_eq!(
-                layout.reserved[0], expected,
+                layout.routing[0], expected,
                 "row {row}: absolute table index should be {expected}"
             );
         }

@@ -122,9 +122,6 @@ impl Queue {
                 }
             }
         }
-        // Hold every surface-image lease through backend submission. Present,
-        // resize, and surface destruction invalidate under the write lock, so
-        // they cannot retire an image while this submit is being handed over.
         let mut lease_guards = Vec::with_capacity(leases.len());
         for lease in &leases {
             lease_guards.push(lease.lock_valid()?);

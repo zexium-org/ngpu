@@ -29,7 +29,6 @@ extern crate self as ngpu;
 
 pub mod api;
 
-// Internal aliases for canonical `api` submodules; these are not public paths.
 pub(crate) use api::{shader_cache, shaders, slang, video};
 
 pub(crate) mod accel;

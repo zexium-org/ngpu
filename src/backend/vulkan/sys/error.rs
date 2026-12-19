@@ -132,7 +132,6 @@ mod tests {
 
     #[test]
     fn oom_and_device_lost_codes_render_their_vk_names() {
-        // `NgpuError::from_backend` classifies on these names in the chain.
         assert_eq!(
             Error::ERROR_OUT_OF_HOST_MEMORY.to_string(),
             "ERROR_OUT_OF_HOST_MEMORY"

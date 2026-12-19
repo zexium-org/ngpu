@@ -95,7 +95,7 @@ pub fn staging_row_payload_byte_offset(row: u32) -> u64 {
         * 4
 }
 
-/// `PushLayout` `reserved[0]` carries the dispatch's base offset within its row.
+/// `PushLayout` `routing[0]` carries the dispatch's base offset within its row.
 #[inline]
 pub const fn dispatch_table_base_word_index() -> usize {
     0

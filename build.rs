@@ -287,7 +287,6 @@ impl Sha256 {
         while self.buffer_len != 56 {
             self.update(&[0]);
         }
-        // Append length without counting it in total_len.
         let len_bytes = bit_len.to_be_bytes();
         self.buffer[56..64].copy_from_slice(&len_bytes);
         let block = self.buffer;
@@ -384,9 +383,6 @@ fn main() -> io::Result<()> {
 }
 
 fn force_rerun_every_build() -> io::Result<()> {
-    // Updating a declared rerun-if-changed file on every run makes Cargo rerun
-    // this script on the next invocation, so the latest-release check below
-    // really happens on every build rather than only after source changes.
     let stamp = cargo_dir("OUT_DIR")?.join("ngpu-slang-latest-check.stamp");
     println!("cargo:rerun-if-changed={}", stamp.display());
     let nanos = std::time::SystemTime::now()
@@ -454,8 +450,6 @@ fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
             Ok(release.version)
         }
         Err(error) => {
-            // Offline / rate-limited builds may reuse a previously verified
-            // cache, but never an unverified vendored directory.
             if let Some((dir, metadata)) = find_verified_cache(manifest_dir, &platform_dir) {
                 let version = metadata
                     .tag
@@ -573,8 +567,6 @@ fn read_cache_metadata(dir: &Path) -> io::Result<CacheMetadata> {
     let (_, files_section) = content
         .split_once("\"files\"")
         .ok_or_else(|| invalid_data(format!("{} has no files", path.display())))?;
-    // Limit parsing to the files object itself; metadata written by
-    // download.sh sorts keys, so other fields may follow it.
     let files_section = extract_json_object(files_section)
         .ok_or_else(|| invalid_data(format!("{} has a malformed files object", path.display())))?;
     let mut file_sha256 = std::collections::HashMap::new();
@@ -741,8 +733,6 @@ fn parse_latest_release(
     let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
     let asset_name = expand_template(&info.asset_template, platform_dir, &tag, &version);
 
-    // Exact asset-name match: similarly named debug-info/glibc assets must not
-    // be selected. Fields for this asset follow its name in the API response.
     let name_marker = format!("\"name\": \"{asset_name}\"");
     let name_marker_compact = format!("\"name\":\"{asset_name}\"");
     let asset_start = json
@@ -918,8 +908,6 @@ fn extract_json_string(json: &str, key: &str) -> Option<String> {
 
 fn extract_platform_info(json: &str, platform: &str) -> Option<PlatformInfo> {
     let (_, section) = json.split_once(&format!("\"{platform}\""))?;
-    // Fields are read by first occurrence after the platform key, so later
-    // platforms in the manifest cannot leak into this platform.
     let repository = extract_json_string(section, "repository")?;
     let asset_template = extract_json_string(section, "asset")?;
     let (_, after_files) = section.split_once("\"files\"")?;
@@ -1062,8 +1050,6 @@ fn download_slang(
         };
         write_cache_metadata(destination, &metadata)?;
 
-        // Remove versioned libraries from a previous release that are no
-        // longer part of the current file list.
         if let Some(previous) = &previous_metadata {
             for old_file in previous.file_sha256.keys() {
                 if !resolved.files.contains(old_file) {

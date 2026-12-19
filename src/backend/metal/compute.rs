@@ -1306,7 +1306,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             if self.prologue_row.is_some() {
                 let mut patched = PushLayout::default();
                 bytemuck::bytes_of_mut(&mut patched).copy_from_slice(layout_slice);
-                patched.reserved[0] = patched.reserved[0].wrapping_add(row_offset);
+                patched.routing[0] = patched.routing[0].wrapping_add(row_offset);
                 shared::set_frame_table_slots(
                     &mut patched,
                     crate::frame_table::FRAME_TABLE_SELECTOR_SLOT,

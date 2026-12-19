@@ -266,9 +266,6 @@ impl Context {
         let Some(deadline) = Instant::now().checked_add(timeout) else {
             return self.wait_until(value);
         };
-        // Surface a latched submission failure instead of masking it as a
-        // timeout: wait for the worker epoch (bounded by the same deadline)
-        // before polling GPU progress.
         if self.gpu_progress() < value {
             let backend = &self.inner.device.inner.backend;
             let submission_wait = backend

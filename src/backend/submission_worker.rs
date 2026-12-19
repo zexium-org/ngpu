@@ -240,9 +240,6 @@ impl SubmissionWorker {
     /// FIFO present-at-submit still uses [`Self::enqueue`] so ordering matches real backends.
     pub fn execute_immediately(&self, tv: u64, work: Box<dyn PendingSubmit>) -> Result<()> {
         self.check_error()?;
-        // Claim the idle state atomically. If another submit is already
-        // pending, enqueue behind it instead of racing it; the execution gate
-        // also prevents work enqueued after this claim from overtaking us.
         if self
             .pending
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
@@ -259,8 +256,6 @@ impl SubmissionWorker {
                 Ok(())
             }
             Err(e) => {
-                // Latch before advancing: a waiter released by the epoch must
-                // already be able to observe this error.
                 self.latched_error.store(tv, e, true);
                 advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
                 self.check_error()
@@ -449,9 +444,6 @@ fn wait_for_submitted_epoch(
         }
         drop(guard);
     }
-    // The epoch is reached, but a job at or before tv may have failed. The
-    // retained failure record lets every waiter observe that failure even if
-    // another caller already consumed the latched error.
     if let Some(err) = latched_error.failure_for(tv) {
         return Err(err);
     }
@@ -487,9 +479,6 @@ fn worker_loop(
                         advance_submitted_epoch(submitted_epoch, wait_notify, tv);
                     }
                     Err(e) => {
-                        // Latch before advancing (see execute_immediately):
-                        // otherwise a waiter on exactly this tv can observe the
-                        // epoch, miss the not-yet-stored error, and return Ok.
                         let error = e;
                         if tracing::enabled!(target: "ngpu::submit", tracing::Level::WARN)
                             && !latched_error.is_set()
@@ -508,7 +497,6 @@ fn worker_loop(
             }
             WorkerMessage::Flush { done } => {
                 let _flush = crate::tracy_zone!("ngpu.submit_worker.flush");
-                // Wait for an immediate submit claimed before this flush.
                 let _gate = execution_gate.lock_unpoisoned();
                 let res = latched_error.take().map_or(Ok(()), Err);
                 let _ = done.send(res);
@@ -711,8 +699,6 @@ mod tests {
 
     #[test]
     fn a_waiter_on_the_failing_epoch_itself_receives_the_error() {
-        // Regression: the error used to be latched after the epoch advanced,
-        // so a waiter on exactly the failing tv could return Ok.
         for _ in 0..50 {
             let worker = worker();
             let waiter = {

@@ -86,22 +86,9 @@ mod sealed {
 /// sealed so new resource kinds need an explicit audit here.
 pub unsafe trait ThreadSafeResource: Message + sealed::Sealed {}
 
-// SAFETY: `MTLBuffer` is a resource handle; retaining/releasing and encoding
-// references to it may happen from multiple threads. Buffer contents are not
-// synchronized by this claim and remain governed by Metal hazard ordering.
 unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLBuffer> {}
-// SAFETY: `MTLTexture` is a resource handle; retaining/releasing and encoding
-// references to it may happen from multiple threads. Texture contents are not
-// synchronized by this claim and remain governed by Metal hazard ordering.
 unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLTexture> {}
-// SAFETY: `MTLAccelerationStructure` is a resource handle; retaining/releasing
-// and encoding references to it may happen from multiple threads. Its contents
-// are not synchronized by this claim and remain governed by Metal hazard ordering.
 unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLAccelerationStructure> {}
-// SAFETY: `MTLHeap` is a resource handle; retaining/releasing it and querying
-// its identity from multiple threads is sound. Heap allocation policy and the
-// contents of resources allocated from it are synchronized by callers/backends,
-// not by this claim.
 unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLHeap> {}
 
 /// Protocol objects that may move between threads but must be used by one at a time.
@@ -114,13 +101,7 @@ unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLHeap> {}
 /// Objective-C objects.
 pub unsafe trait ExclusiveResource: Message + sealed::Sealed {}
 
-// SAFETY: A command buffer may be encoded/committed on one thread and released
-// on another after ownership transfer. Concurrent encoding/commit is prevented
-// by `Exclusive` being `!Sync` and not `Clone`; wait-only aliases are separate.
 unsafe impl ExclusiveResource for ProtocolObject<dyn MTLCommandBuffer> {}
-// SAFETY: An argument encoder may move between threads and be released after
-// ownership transfer. Concurrent encoding is prevented by `Exclusive` being
-// `!Sync` and not `Clone`; shared access goes through `SyncArgumentEncoder`.
 unsafe impl ExclusiveResource for ProtocolObject<dyn MTLArgumentEncoder> {}
 
 /// Owned retain count of an Objective-C object, stored as the object pointer.
@@ -139,11 +120,6 @@ struct Owned<P: Message> {
     _not_unwind_safe: PhantomData<&'static mut ()>,
 }
 
-// SAFETY: `Owned` is private and only instantiated through the sealed
-// `Shared`/`Exclusive`/`CommandBufferWait` wrappers below. Objective-C
-// retain/release is atomic, and each wrapper's trait bound records why moving
-// the owning handle to another thread is sound. `Owned` remains `!Sync`, so
-// this does not permit concurrent use through shared references.
 unsafe impl<P: Message> Send for Owned<P> {}
 
 impl<P: Message> Owned<P> {
@@ -158,8 +134,6 @@ impl<P: Message> Owned<P> {
     }
 
     fn get(&self) -> &P {
-        // SAFETY: `ptr` is non-null and this value owns a retain count, so the
-        // object is alive for the duration of `&self`.
         unsafe { self.ptr.as_ref() }
     }
 }
@@ -172,7 +146,6 @@ impl<P: Message> Clone for Owned<P> {
 
 impl<P: Message> Drop for Owned<P> {
     fn drop(&mut self) {
-        // SAFETY: `ptr` owns exactly one retain count, released here once.
         drop(unsafe { Retained::from_raw(self.ptr.as_ptr()) });
     }
 }
@@ -185,9 +158,6 @@ impl<P: Message> Drop for Owned<P> {
 /// `Send` follows from [`Owned`]; `Sync` is declared below.
 pub struct Shared<P: ThreadSafeResource>(Owned<P>);
 
-// SAFETY: The sealed `ThreadSafeResource` bound is the audit point for
-// concurrent shared access to the handle. Resource contents remain subject to
-// Metal synchronization rules, as documented on the trait.
 unsafe impl<P: ThreadSafeResource> Sync for Shared<P> {}
 
 impl<P: ThreadSafeResource> From<Retained<P>> for Shared<P> {
@@ -306,9 +276,6 @@ impl SyncArgumentEncoder {
 
     pub fn encode_buffer(&self, argument_buffer: &BufferRef, offset: u64, buffer: &BufferRef) {
         let encoder = self.lock();
-        // SAFETY: The caller supplies the argument buffer/offset pair for this
-        // encoder, as at the previous direct call sites; the lock is held for
-        // both setter calls.
         unsafe {
             encoder.setArgumentBuffer_offset(Some(argument_buffer), ns_uint(offset));
             encoder.setBuffer_offset_atIndex(Some(buffer), 0, 0);
@@ -317,9 +284,6 @@ impl SyncArgumentEncoder {
 
     pub fn encode_texture(&self, argument_buffer: &BufferRef, offset: u64, texture: &TextureRef) {
         let encoder = self.lock();
-        // SAFETY: The caller supplies the argument buffer/offset pair for this
-        // encoder, as at the previous direct call sites; the lock is held for
-        // both setter calls.
         unsafe {
             encoder.setArgumentBuffer_offset(Some(argument_buffer), ns_uint(offset));
             encoder.setTexture_atIndex(Some(texture), 0);
@@ -333,9 +297,6 @@ impl SyncArgumentEncoder {
         sampler: &SamplerStateRef,
     ) {
         let encoder = self.lock();
-        // SAFETY: The caller supplies the argument buffer/offset pair for this
-        // encoder, as at the previous direct call sites; the lock is held for
-        // both setter calls.
         unsafe {
             encoder.setArgumentBuffer_offset(Some(argument_buffer), ns_uint(offset));
             encoder.setSamplerState_atIndex(Some(sampler), 0);
@@ -349,9 +310,6 @@ impl SyncArgumentEncoder {
         accel: &AccelerationStructureRef,
     ) {
         let encoder = self.lock();
-        // SAFETY: The caller supplies the argument buffer/offset pair for this
-        // encoder, as at the previous direct call sites; the lock is held for
-        // both setter calls.
         unsafe {
             encoder.setArgumentBuffer_offset(Some(argument_buffer), ns_uint(offset));
             encoder.setAccelerationStructure_atIndex(Some(accel), 0);

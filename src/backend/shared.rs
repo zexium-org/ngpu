@@ -34,31 +34,34 @@ use super::ShaderHandle;
 pub const MAX_DISPATCH_RESOURCES: usize = 24;
 /// Maximum number of `u32` user parameters in [`PushLayout`].
 pub const MAX_USER_SLOTS: usize = 8;
-/// Total size of [`PushLayout`] in bytes (must match the Slang `PushLayout` struct).
-pub const TOTAL_PUSH_BYTES: usize = 96;
+/// Frame-table routing words in [`PushLayout`]: dispatch base, selector slot, table slot.
+pub const ROUTING_WORDS: usize = 3;
+/// Total size of [`PushLayout`] in bytes (must match the generated wrapper words
+/// `_uw0.._uw7`, `_rs0.._rs2`).
+pub const TOTAL_PUSH_BYTES: usize = (MAX_USER_SLOTS + ROUTING_WORDS) * 4;
 /// Byte stride of one entry in a `DispatchBatch` argument buffer.
 ///
 /// Layout per entry: `[PushLayout (TOTAL_PUSH_BYTES)] [wg_x u32] [wg_y u32] [wg_z u32]`
 pub const DISPATCH_BATCH_STRIDE: usize = TOTAL_PUSH_BYTES + 3 * 4;
 
-/// Packed 96-byte push-constant / root-constant / `set_bytes` layout shared by
+/// Packed 44-byte push-constant / root-constant / `set_bytes` layout shared by
 /// all three GPU backends.
 ///
 /// ```text
-/// Bytes  0–31:  8 × u32  user parameters
-/// Bytes 32–95: 16 × u32  routing, launch words, and reserved
+/// Bytes  0–31: 8 × u32  user parameters
+/// Bytes 32–43: 3 × u32  frame-table routing
 /// ```
 ///
 /// - `user`: per-dispatch scalar params (`uint`, `float`, `int` …).
-/// - `reserved`: words 0–2 route the frame table; words from [`LAUNCH_WORD_BASE`] carry
-///   launch words (tensor element offsets); the rest are zero.
+/// - `routing`: word 0 is the dispatch base offset within the frame-table row, word 1 the
+///   selector slot, word 2 the table slot.
 ///
 /// Resource descriptor indices live in the frame table and are not duplicated here.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct PushLayout {
     pub user: [u32; MAX_USER_SLOTS],
-    pub reserved: [u32; 16],
+    pub routing: [u32; ROUTING_WORDS],
 }
 
 const _: () = assert!(std::mem::size_of::<PushLayout>() == TOTAL_PUSH_BYTES);
@@ -78,48 +81,27 @@ impl PushLayout {
     }
 }
 
-/// First `PushLayout.reserved` word carrying a launch word (`_rs3` in generated wrappers).
-pub const LAUNCH_WORD_BASE: usize = 3;
-/// Launch words a dispatch can carry after the three frame-table routing words.
-pub const MAX_LAUNCH_WORDS: usize = 16 - LAUNCH_WORD_BASE;
-
-/// `(user words, launch words)` of a user words padded to [`MAX_USER_SLOTS`] followed by launch words.
-///
-/// When launch words are present the user slice is padded to [`MAX_USER_SLOTS`].
-pub const fn split_bind_words(words: &[u32]) -> (&[u32], &[u32]) {
-    if words.len() > MAX_USER_SLOTS {
-        words.split_at(MAX_USER_SLOTS)
-    } else {
-        (words, &[])
-    }
-}
-
 /// Fill push layout for frame-table routing: indices live in the staging/table;
-/// `reserved[0]` carries the dispatch base offset within the row.
+/// `routing[0]` carries the dispatch base offset within the row.
 ///
-/// `user` follows the [`split_bind_words`] layout; its launch words land after routing.
+/// Words of `user` beyond [`MAX_USER_SLOTS`] are dropped.
 #[inline]
 pub fn fill_frame_table_dispatch(layout: &mut PushLayout, dispatch_base: u32, user: &[u32]) {
     if let Some(word) = layout
-        .reserved
+        .routing
         .get_mut(crate::frame_table::dispatch_table_base_word_index())
     {
         *word = dispatch_base;
     }
-    let (scalars, launch) = split_bind_words(user);
-    for (slot, &val) in layout.user.iter_mut().zip(scalars) {
+    for (slot, &val) in layout.user.iter_mut().zip(user) {
         *slot = val;
-    }
-    let launch_words = layout.reserved.iter_mut().skip(LAUNCH_WORD_BASE);
-    for (word, &val) in launch_words.zip(launch.iter().take(MAX_LAUNCH_WORDS)) {
-        *word = val;
     }
 }
 
-/// `PushLayout.reserved` word carrying the submitting context's selector
+/// `PushLayout.routing` word carrying the submitting context's selector
 /// bindless slot (`_rs1` in generated shader wrappers).
 pub const FRAME_TABLE_SELECTOR_SLOT_WORD: usize = 1;
-/// `PushLayout.reserved` word carrying the submitting context's table
+/// `PushLayout.routing` word carrying the submitting context's table
 /// bindless slot (`_rs2` in generated shader wrappers).
 pub const FRAME_TABLE_TABLE_SLOT_WORD: usize = 2;
 
@@ -131,8 +113,8 @@ pub const FRAME_TABLE_TABLE_SLOT_WORD: usize = 2;
 /// contexts on one device never share mutable descriptor slots.
 #[inline]
 pub const fn set_frame_table_slots(layout: &mut PushLayout, selector_slot: u32, table_slot: u32) {
-    layout.reserved[FRAME_TABLE_SELECTOR_SLOT_WORD] = selector_slot;
-    layout.reserved[FRAME_TABLE_TABLE_SLOT_WORD] = table_slot;
+    layout.routing[FRAME_TABLE_SELECTOR_SLOT_WORD] = selector_slot;
+    layout.routing[FRAME_TABLE_TABLE_SLOT_WORD] = table_slot;
 }
 
 /// Patch the frame-table slot words of every entry in a `DispatchBatch`
@@ -624,9 +606,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compact_push_layout_keeps_user_routing_and_launch_words_disjoint() {
-        assert_eq!(std::mem::size_of::<PushLayout>(), 96);
-        assert_eq!(DISPATCH_BATCH_STRIDE, 108);
+    fn compact_push_layout_keeps_user_and_routing_words_disjoint() {
+        assert_eq!(std::mem::size_of::<PushLayout>(), 44);
+        assert_eq!(TOTAL_PUSH_BYTES, 44);
+        assert_eq!(DISPATCH_BATCH_STRIDE, 56);
 
         let mut layout = PushLayout::default();
         let mut words = vec![0u32; MAX_USER_SLOTS];
@@ -635,7 +618,7 @@ mod tests {
         fill_frame_table_dispatch(&mut layout, 7, &words);
         set_frame_table_slots(&mut layout, 8, 9);
         assert_eq!(&layout.user[..2], &[11, 12]);
-        assert_eq!(&layout.reserved[..5], &[7, 8, 9, 21, 22]);
+        assert_eq!(layout.routing, [7, 8, 9]);
 
         let mut batch = vec![0u8; DISPATCH_BATCH_STRIDE * 2];
         for entry in 0..2 {
@@ -646,8 +629,8 @@ mod tests {
         for entry in 0..2 {
             let base = entry * DISPATCH_BATCH_STRIDE;
             let patched: &PushLayout = bytemuck::from_bytes(&batch[base..base + TOTAL_PUSH_BYTES]);
-            assert_eq!(patched.reserved[FRAME_TABLE_SELECTOR_SLOT_WORD], 31);
-            assert_eq!(patched.reserved[FRAME_TABLE_TABLE_SLOT_WORD], 32);
+            assert_eq!(patched.routing[FRAME_TABLE_SELECTOR_SLOT_WORD], 31);
+            assert_eq!(patched.routing[FRAME_TABLE_TABLE_SLOT_WORD], 32);
         }
     }
 

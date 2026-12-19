@@ -4,13 +4,13 @@
 //! `[ngpu_vertex]`, or `[ngpu_fragment]` using ergonomic typed parameters
 //! (`Scattered<T>`, `ThreadId`, etc.).  This module transforms those into
 //! standard `[shader("...")]` entry points that the Slang compiler accepts,
-//! with fixed word offsets mapping to the 96-byte `PushLayout`.
+//! with fixed word offsets mapping to the 44-byte `PushLayout`.
 //!
 //! # Push constant layout
 //!
 //! ```text
 //! Words  0– 7: _uw0.._uw7  (8 × u32 user scalar params full-precision, bytes 0–31)
-//! Words  8–23: _rs0.._rs15 (frame-table routing and launch words, bytes 32–95)
+//! Words  8–10: _rs0.._rs2  (frame-table routing, bytes 32–43)
 //! ```
 //!
 //! # Before / After (compute example)
@@ -38,21 +38,12 @@
 //! }
 //! ```
 
-use crate::checked::{CheckedAt, CheckedSpan, sat_u32};
+use crate::checked::{CheckedAt, CheckedSpan};
 use crate::error::NgpuError;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
-
-/// Launch words a dispatch carries after the three frame-table routing words.
-const TENSOR_LAUNCH_WORDS: usize = 13;
-/// Metadata parameter name that supplies tensor layouts.
-const TENSOR_META_PARAM: &str = "_ngpu_tensor_meta";
-
-fn tensor_offset_macro(slot: u32) -> String {
-    format!("_NGPU_TENSOR_OFF{slot}")
-}
 
 fn specialization_macro_stem(entry: &str) -> String {
     entry
@@ -1086,7 +1077,6 @@ struct CudaEntryLowering<'a> {
     scalar_macros: Vec<(String, String)>,
     /// `(user_fn_name, param_name, new_type)` — rewrite user helper signatures after rename.
     user_param_rewrites: Vec<(String, String, String)>,
-    has_launch_words: bool,
 }
 
 impl<'a> CudaEntryLowering<'a> {
@@ -1105,7 +1095,6 @@ impl<'a> CudaEntryLowering<'a> {
             storage_spec_index: 0,
             scalar_macros: Vec::new(),
             user_param_rewrites: Vec::new(),
-            has_launch_words: has_tensor_meta(entry),
         };
         for param in resolve_cuda_params(&entry.params, defines) {
             match &param.kind {
@@ -1121,7 +1110,6 @@ impl<'a> CudaEntryLowering<'a> {
             }
         }
         lowering.check_storage_spec_count()?;
-        lowering.push_launch_words();
         Ok(lowering)
     }
 
@@ -1244,27 +1232,12 @@ impl<'a> CudaEntryLowering<'a> {
         Ok(())
     }
 
-    /// Trailing arguments, matching `CudaLaunchArgKind::LaunchWord` at the end of the launch layout.
-    fn push_launch_words(&mut self) {
-        if !self.has_launch_words {
-            return;
-        }
-        for k in 0..TENSOR_LAUNCH_WORDS {
-            let word = format!("_ngpu_cuda_launch_{k}");
-            self.parts.signature.push(format!("uniform uint {word}"));
-            let _ = writeln!(self.parts.body, "    {} = {word};", launch_word_static(k));
-        }
-    }
-
     fn write_to(&self, generated: &mut String) {
         for (macro_name, default_expr) in &self.scalar_macros {
             let _ = writeln!(
                 generated,
                 "#ifndef {macro_name}\n#define {macro_name} {default_expr}\n#endif"
             );
-        }
-        if self.has_launch_words {
-            generated.push_str(&launch_word_prelude());
         }
         write_stage_attribute(generated, self.entry);
         write_numthreads_attribute(generated, self.entry);
@@ -1404,15 +1377,13 @@ pub enum CudaLaunchArgKind {
     Sampler,
     /// Consumes the next `BindResourcesRaw.user` u32 word.
     Scalar,
-    /// Launch word `index` of the dispatch (a tensor element offset), zero when not sent.
-    LaunchWord { index: usize },
 }
 
 impl CudaLaunchArgKind {
     /// True when this kind consumes one entry from `BindResourcesRaw.indices`.
     #[must_use]
     pub const fn consumes_registry_index(&self) -> bool {
-        !matches!(self, Self::Scalar | Self::LaunchWord { .. })
+        !matches!(self, Self::Scalar)
     }
 }
 
@@ -1632,10 +1603,6 @@ fn extract_cuda_compute_launch_layout_inner(
                 ));
             }
         }
-    }
-    if has_tensor_meta(entry) {
-        layout
-            .extend((0..TENSOR_LAUNCH_WORDS).map(|index| CudaLaunchArgKind::LaunchWord { index }));
     }
     Ok(layout)
 }
@@ -3063,8 +3030,8 @@ fn emit_entry_attributes(out: &mut String, entry: &EntryDef) {
 }
 
 /// Push-constant words every wrapper reads: user words `_uw0.._uw7`, the frame-table dispatch base
-/// (`_rs0` = `PushLayout.reserved[0]`) and the per-context frame-table slots
-/// (`_rs1`/`_rs2` = `reserved[1]`/`reserved[2]`), so push constant offsets are fixed regardless
+/// (`_rs0` = `PushLayout.routing[0]`) and the per-context frame-table slots
+/// (`_rs1`/`_rs2` = `routing[1]`/`routing[2]`), so push constant offsets are fixed regardless
 /// of how many params are used.
 fn wrapper_word_names() -> Vec<String> {
     (0..8u32)
@@ -3073,16 +3040,11 @@ fn wrapper_word_names() -> Vec<String> {
         .collect()
 }
 
-/// Adds the fixed push-constant words (and tensor launch words) to the wrapper.
+/// Adds the fixed push-constant words to the wrapper.
 ///
 /// Slang places ray-tracing entry `uniform` parameters in the SBT shader record, not in
 /// push constants. On SPIR-V those stages read the same words from `ngpu_rt_push` instead.
-fn push_wrapper_words(
-    wb: &mut WrapperBuilder,
-    word_names: &[String],
-    rt_entry: bool,
-    launch_words: bool,
-) {
+fn push_wrapper_words(wb: &mut WrapperBuilder, word_names: &[String], rt_entry: bool) {
     if rt_entry {
         let mut locals = String::from("#ifdef __SPIRV__\n");
         for name in word_names {
@@ -3093,13 +3055,6 @@ fn push_wrapper_words(
     } else {
         for name in word_names {
             wb.push_sig(&format!("uniform uint {name}"));
-        }
-    }
-    if launch_words {
-        for k in 0..TENSOR_LAUNCH_WORDS {
-            let word = crate::backend::shared::LAUNCH_WORD_BASE + k;
-            wb.push_sig(&format!("uniform uint _rs{word}"));
-            wb.push_body_stmt(&format!("    {} = _rs{word};", launch_word_static(k)));
         }
     }
 }
@@ -3127,7 +3082,6 @@ fn wrapper_prelude(
     wb: &WrapperBuilder,
     word_names: &[String],
     rt_entry: bool,
-    launch_words: bool,
 ) -> String {
     let mut prelude = String::new();
     for slot in &wb.scalar_slots {
@@ -3136,9 +3090,6 @@ fn wrapper_prelude(
             prelude,
             "#ifndef {macro_name}\n#define {macro_name} _uw{slot}\n#endif"
         );
-    }
-    if launch_words {
-        prelude.push_str(&launch_word_prelude());
     }
     if rt_entry {
         prelude.push_str(&rt_push_prelude(word_names));
@@ -3163,9 +3114,8 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
     wb.entry_name.clone_from(&entry.fn_name);
 
     let rt_entry = entry.stage == Stage::RayGeneration || entry.stage.payload_inout();
-    let launch_words = has_tensor_meta(entry);
     let word_names = wrapper_word_names();
-    push_wrapper_words(&mut wb, &word_names, rt_entry, launch_words);
+    push_wrapper_words(&mut wb, &word_names, rt_entry);
 
     for item in &entry.params {
         match item {
@@ -3224,10 +3174,7 @@ fn emit_wrapper(entry: &EntryDef, remap: Option<&HashMap<String, u32>>) -> Strin
 
     out.push('}');
 
-    out.insert_str(
-        0,
-        &wrapper_prelude(entry, &wb, &word_names, rt_entry, launch_words),
-    );
+    out.insert_str(0, &wrapper_prelude(entry, &wb, &word_names, rt_entry));
     out
 }
 
@@ -3244,36 +3191,6 @@ fn rt_push_prelude(word_names: &[String]) -> String {
     format!(
         "#ifdef __SPIRV__\n#ifndef _NGPU_RT_PUSH\n#define _NGPU_RT_PUSH\nstruct NgpuRtPush {{{fields} }};\n[[vk::push_constant]] ConstantBuffer<NgpuRtPush> ngpu_rt_push;\n#endif\n#endif\n"
     )
-}
-
-/// Whether `entry` binds packed tensor layouts, whose offsets the host also sends as launch words.
-fn has_tensor_meta(entry: &EntryDef) -> bool {
-    entry.stage == Stage::Compute
-        && entry
-            .params
-            .iter()
-            .any(|item| matches!(item, ParamItem::Single(p) if p.name == TENSOR_META_PARAM))
-}
-
-/// Per-invocation copy of launch word `k`, which the entry wrapper writes before calling the user function.
-fn launch_word_static(k: usize) -> String {
-    format!("_ngpu_lw{k}")
-}
-
-/// Declares the launch-word statics and points each tensor offset macro at one.
-///
-/// Guarded so several entries of one source share the declarations; each entry writes
-/// the statics from its own launch words.
-fn launch_word_prelude() -> String {
-    let mut out =
-        String::from("#ifndef _NGPU_TENSOR_LAUNCH_WORDS\n#define _NGPU_TENSOR_LAUNCH_WORDS\n");
-    for k in 0..TENSOR_LAUNCH_WORDS {
-        let name = launch_word_static(k);
-        let _ = writeln!(out, "static uint {name};");
-        let _ = writeln!(out, "#define {} {name}", tensor_offset_macro(sat_u32(k)));
-    }
-    out.push_str("#endif\n");
-    out
 }
 
 /// Name of the preprocessor macro that supplies scalar user slot `slot` of `entry_fn_name`.
@@ -4117,73 +4034,6 @@ void second(Scattered<uint> data, ThreadId id, uint base) {
         // The stage attribute has to stay adjacent to the function it decorates.
         assert!(!result.contains("#endif\nvoid first"));
         assert!(result.contains("#endif\n[shader(\"compute\")]"));
-    }
-
-    const TENSOR_KERNEL_SRC: &str = r"import ngpu_std;
-struct NgpuTensorLayout { uint off; uint rank; uint numel; uint d0; uint d1; uint d2; uint d3; uint s0; uint s1; uint s2; uint s3; uint flags; };
-#ifndef _NGPU_TENSOR_OFF0
-#define _NGPU_TENSOR_OFF0 _ngpu_tensor_meta[0u].off
-#endif
-
-[ngpu_compute]
-[numthreads(64, 1, 1)]
-void copy(BufRW<float> dst, ThreadId id, uint n, BufRO<NgpuTensorLayout> _ngpu_tensor_meta) {
-    dst[_NGPU_TENSOR_OFF0 + id.x] = (float)n;
-}
-";
-
-    #[test]
-    fn tensor_offsets_ride_push_launch_words() {
-        let result = transform_virtual_main(TENSOR_KERNEL_SRC);
-        let first = crate::backend::shared::LAUNCH_WORD_BASE;
-        let last = first + TENSOR_LAUNCH_WORDS - 1;
-        assert!(result.contains(&format!("uniform uint _rs{first}")));
-        assert!(result.contains(&format!("uniform uint _rs{last}")));
-        assert!(!result.contains(&format!("_rs{}", last + 1)));
-        assert!(result.contains(&format!("_ngpu_lw0 = _rs{first};")));
-        // The launch-word define has to precede the canonical source's default.
-        let define = result
-            .find("#define _NGPU_TENSOR_OFF0 _ngpu_lw0")
-            .expect("launch-word define");
-        let default = result
-            .find("#ifndef _NGPU_TENSOR_OFF0")
-            .expect("canonical default");
-        assert!(define < default);
-        // Kernels without tensors keep routing words 3.. free.
-        let plain = transform_virtual_main(
-            "import ngpu_std;\n[ngpu_compute]\n[numthreads(1,1,1)]\nvoid k(BufRW<uint> d, ThreadId id) { d[id.x] = 1; }\n",
-        );
-        assert!(!plain.contains("_ngpu_lw0"));
-        assert!(!plain.contains(&format!("_rs{first}")));
-    }
-
-    #[test]
-    fn tensor_offsets_ride_trailing_cuda_kernel_args() {
-        let layout = extract_cuda_compute_launch_layout(TENSOR_KERNEL_SRC, &[]).unwrap();
-        let words: Vec<_> = layout
-            .iter()
-            .filter_map(|k| match k {
-                CudaLaunchArgKind::LaunchWord { index } => Some(*index),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(words, (0..TENSOR_LAUNCH_WORDS).collect::<Vec<_>>());
-        assert!(
-            layout[layout.len() - TENSOR_LAUNCH_WORDS..]
-                .iter()
-                .all(|k| matches!(k, CudaLaunchArgKind::LaunchWord { .. }))
-        );
-        let cuda = transform_virtual_main_cuda_compute(TENSOR_KERNEL_SRC, &[]).unwrap();
-        let last = TENSOR_LAUNCH_WORDS - 1;
-        assert!(cuda.contains(&format!("uniform uint _ngpu_cuda_launch_{last}")));
-        assert!(cuda.contains("_ngpu_lw0 = _ngpu_cuda_launch_0;"));
-        let define = cuda
-            .find("#define _NGPU_TENSOR_OFF0 _ngpu_lw0")
-            .expect("launch-word define");
-        let default = cuda
-            .find("#ifndef _NGPU_TENSOR_OFF0")
-            .expect("canonical default");
-        assert!(define < default);
     }
 
     #[test]
