@@ -58,18 +58,25 @@ impl SubmissionEpochWait {
     }
 }
 
-/// First worker error, consumed by exactly one caller.
+/// First worker error, consumed by exactly one caller through [`Self::take`].
 ///
-/// `set` mirrors the slot's occupancy and is only written while `slot` is locked, so
-/// it never disagrees with the slot. The error-free hot path
-/// ([`Self::is_set`], [`Self::take`]) is one atomic load; `slot` is locked only when an
-/// error is stored or consumed.
+/// A separate failure record is retained for epoch waiters: consuming the
+/// latched error must not leave other waiters on the failing timeline value
+/// believing that the submission succeeded. The error-free hot path
+/// ([`Self::is_set`], [`Self::take`]) is one atomic load; locks are taken only
+/// when an error is stored, consumed, or observed by a waiter.
 ///
-/// Lock order: `slot` is a leaf. No other lock is taken while it is held.
+/// Lock order: both locks are leaves. No other lock is taken while either is held.
 #[derive(Default)]
 struct ErrorLatch {
     set: AtomicBool,
     slot: Mutex<Option<anyhow::Error>>,
+    failure: Mutex<Option<Failure>>,
+}
+
+struct Failure {
+    tv: u64,
+    message: Arc<str>,
 }
 
 impl ErrorLatch {
@@ -80,13 +87,29 @@ impl ErrorLatch {
     /// Store `error`, replacing any earlier one only when `replace`.
     ///
     /// The flag is written while `slot` is locked, before the slot changes.
-    fn store(&self, error: anyhow::Error, replace: bool) {
+    fn store(&self, tv: u64, error: anyhow::Error, replace: bool) {
+        let message: Arc<str> = format!("{error:#}").into();
         let mut slot = self.slot.lock_unpoisoned();
         if slot.is_some() && !replace {
             return;
         }
+        {
+            let mut failure = self.failure.lock_unpoisoned();
+            if failure.is_none() || replace {
+                *failure = Some(Failure { tv, message });
+            }
+        }
         self.set.store(true, Ordering::Release);
         *slot = Some(error);
+    }
+
+    /// Error observed by a waiter for `tv`, without consuming the latch.
+    fn failure_for(&self, tv: u64) -> Option<anyhow::Error> {
+        let failure = self.failure.lock_unpoisoned();
+        failure
+            .as_ref()
+            .filter(|failure| failure.tv <= tv)
+            .map(|failure| anyhow::anyhow!("{}", failure.message))
     }
 
     /// Consume the stored error. The flag is cleared while `slot` is locked, so a
@@ -113,6 +136,7 @@ pub struct SubmissionWorker {
     pending: Arc<AtomicU64>,
     latched_error: Arc<ErrorLatch>,
     wait_notify: Arc<(Mutex<()>, Condvar)>,
+    execution_gate: Arc<Mutex<()>>,
     sender: std::sync::mpsc::SyncSender<WorkerMessage>,
     thread: Option<JoinHandle<()>>,
 }
@@ -130,6 +154,8 @@ impl SubmissionWorker {
         let pending_worker = Arc::clone(&pending);
         let err_worker = Arc::clone(&latched_error);
         let notify_worker = Arc::clone(&wait_notify);
+        let execution_gate = Arc::new(Mutex::new(()));
+        let gate_worker = Arc::clone(&execution_gate);
         let thread = thread::Builder::new()
             .name("ngpu-submit".into())
             .spawn(move || {
@@ -139,6 +165,7 @@ impl SubmissionWorker {
                     &pending_worker,
                     &err_worker,
                     &notify_worker,
+                    &gate_worker,
                 );
             })
             .context("spawn ngpu submission worker")?;
@@ -147,6 +174,7 @@ impl SubmissionWorker {
             pending,
             latched_error,
             wait_notify,
+            execution_gate,
             sender,
             thread: Some(thread),
         })
@@ -198,7 +226,20 @@ impl SubmissionWorker {
     /// FIFO present-at-submit still uses [`Self::enqueue`] so ordering matches real backends.
     pub fn execute_immediately(&self, tv: u64, work: Box<dyn PendingSubmit>) -> Result<()> {
         self.check_error()?;
-        match work.execute() {
+        // Claim the idle state atomically. If another submit is already
+        // pending, enqueue behind it instead of racing it; the execution gate
+        // also prevents work enqueued after this claim from overtaking us.
+        if self
+            .pending
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.enqueue(tv, work)?;
+            return self.wait_submitted(tv);
+        }
+        let _pending = PendingGuard(&self.pending);
+        let _gate = self.execution_gate.lock_unpoisoned();
+        match execute_catching_panic(work) {
             Ok(()) => {
                 advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
                 Ok(())
@@ -206,7 +247,7 @@ impl SubmissionWorker {
             Err(e) => {
                 // Latch before advancing: a waiter released by the epoch must
                 // already be able to observe this error.
-                self.latched_error.store(e, true);
+                self.latched_error.store(tv, e, true);
                 advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
                 self.check_error()
             }
@@ -227,9 +268,8 @@ impl SubmissionWorker {
     }
 
     pub fn wait_submitted(&self, tv: u64) -> Result<()> {
-        self.check_error()?;
         if tv == 0 {
-            return Ok(());
+            return self.check_error();
         }
         wait_for_submitted_epoch(
             &self.submitted_epoch,
@@ -253,7 +293,6 @@ impl SubmissionWorker {
         if self.is_idle() {
             return self.check_error();
         }
-        self.check_error()?;
         let (tx, rx) = std::sync::mpsc::channel();
         self.sender
             .send(WorkerMessage::Flush { done: tx })
@@ -280,6 +319,30 @@ impl Drop for SubmissionWorker {
     }
 }
 
+struct PendingGuard<'a>(&'a AtomicU64);
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn execute_catching_panic(work: Box<dyn PendingSubmit>) -> Result<()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.execute())) {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = if let Some(message) = payload.downcast_ref::<&str>() {
+                (*message).to_owned()
+            } else if let Some(message) = payload.downcast_ref::<String>() {
+                message.clone()
+            } else {
+                "unknown panic payload".to_owned()
+            };
+            Err(anyhow::anyhow!("submission job panicked: {message}"))
+        }
+    }
+}
+
 fn advance_submitted_epoch(
     submitted_epoch: &AtomicU64,
     wait_notify: &Arc<(Mutex<()>, Condvar)>,
@@ -303,7 +366,7 @@ fn wait_for_submitted_epoch(
     deadline: Option<Instant>,
 ) -> Result<bool> {
     'wait: while submitted_epoch.load(Ordering::Acquire) < tv {
-        if let Some(err) = latched_error.take() {
+        if let Some(err) = latched_error.failure_for(tv) {
             return Err(err);
         }
         if let Some(d) = deadline
@@ -315,7 +378,7 @@ fn wait_for_submitted_epoch(
         while submitted_epoch.load(Ordering::Acquire) < tv {
             if latched_error.is_set() {
                 drop(guard);
-                if let Some(err) = latched_error.take() {
+                if let Some(err) = latched_error.failure_for(tv) {
                     return Err(err);
                 }
                 continue 'wait;
@@ -352,10 +415,10 @@ fn wait_for_submitted_epoch(
         }
         drop(guard);
     }
-    // The epoch is reached, but the job that reached it may have failed.
-    // Because errors are latched before the epoch advances, a set latch here
-    // belongs to a job at or before tv; deliver it to this waiter.
-    if let Some(err) = latched_error.take() {
+    // The epoch is reached, but a job at or before tv may have failed. The
+    // retained failure record lets every waiter observe that failure even if
+    // another caller already consumed the latched error.
+    if let Some(err) = latched_error.failure_for(tv) {
         return Err(err);
     }
     Ok(true)
@@ -367,6 +430,7 @@ fn worker_loop(
     pending: &Arc<AtomicU64>,
     latched_error: &ErrorLatch,
     wait_notify: &Arc<(Mutex<()>, Condvar)>,
+    execution_gate: &Mutex<()>,
 ) {
     #[cfg(feature = "tracy")]
     crate::_tracy_client::set_thread_name!("ngpu-submit");
@@ -382,7 +446,9 @@ fn worker_loop(
         match msg {
             WorkerMessage::Submit { tv, work } => {
                 let _exec = crate::tracy_zone!("ngpu.submit_worker.execute");
-                match work.execute() {
+                let _pending = PendingGuard(pending);
+                let _gate = execution_gate.lock_unpoisoned();
+                match execute_catching_panic(work) {
                     Ok(()) => {
                         advance_submitted_epoch(submitted_epoch, wait_notify, tv);
                     }
@@ -401,14 +467,15 @@ fn worker_loop(
                                 "submit worker job failed"
                             );
                         }
-                        latched_error.store(error, false);
+                        latched_error.store(tv, error, false);
                         advance_submitted_epoch(submitted_epoch, wait_notify, tv);
                     }
                 }
-                pending.fetch_sub(1, Ordering::Release);
             }
             WorkerMessage::Flush { done } => {
                 let _flush = crate::tracy_zone!("ngpu.submit_worker.flush");
+                // Wait for an immediate submit claimed before this flush.
+                let _gate = execution_gate.lock_unpoisoned();
                 let res = latched_error.take().map_or(Ok(()), Err);
                 let _ = done.send(res);
             }
@@ -628,6 +695,128 @@ mod tests {
                 .expect_err("waiter on the failing epoch receives the error");
             assert_eq!(error.to_string(), "boom");
         }
+    }
+
+    #[test]
+    fn a_panicking_job_is_latched_and_wakes_waiters() {
+        let worker = worker();
+        let waiter = {
+            let worker = Arc::clone(&worker);
+            thread::spawn(move || worker.wait_submitted(1))
+        };
+        worker
+            .enqueue(1, job(|| panic!("kaboom")))
+            .expect("enqueue");
+        let error = waiter
+            .join()
+            .expect("waiter panicked")
+            .expect_err("panic becomes a submission error");
+        assert!(error.to_string().contains("kaboom"), "{error}");
+        assert!(worker.is_idle());
+    }
+
+    #[test]
+    fn every_waiter_observes_the_failure_even_after_the_latch_is_consumed() {
+        let worker = worker();
+        worker
+            .enqueue(1, job(|| Err(anyhow::anyhow!("boom"))))
+            .expect("enqueue");
+        while !worker.is_idle() {
+            thread::yield_now();
+        }
+        worker.check_error().expect_err("consume latched error");
+        for _ in 0..THREADS {
+            let error = worker
+                .wait_submitted(1)
+                .expect_err("waiter still observes failure");
+            assert_eq!(error.to_string(), "boom");
+        }
+    }
+
+    #[test]
+    fn flush_drains_jobs_after_an_error() {
+        let worker = worker();
+        let executed = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicBool::new(false));
+        let hold = Arc::clone(&release);
+        worker
+            .enqueue(
+                1,
+                job(move || {
+                    while !hold.load(Ordering::Acquire) {
+                        thread::yield_now();
+                    }
+                    Err(anyhow::anyhow!("boom"))
+                }),
+            )
+            .expect("enqueue");
+        for tv in 2..=7 {
+            let executed = Arc::clone(&executed);
+            worker
+                .enqueue(
+                    tv,
+                    job(move || {
+                        executed.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    }),
+                )
+                .expect("enqueue");
+        }
+        release.store(true, Ordering::Release);
+        let error = worker.flush().expect_err("flush reports latched error");
+        assert_eq!(error.to_string(), "boom");
+        assert_eq!(executed.load(Ordering::SeqCst), 6);
+        assert!(worker.is_idle());
+    }
+
+    #[test]
+    fn immediate_submit_is_pending_and_cannot_be_overtaken() {
+        let worker = worker();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let immediate = {
+            let worker = Arc::clone(&worker);
+            let seen = Arc::clone(&seen);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            thread::spawn(move || {
+                worker.execute_immediately(
+                    1,
+                    job(move || {
+                        started.store(true, Ordering::Release);
+                        while !release.load(Ordering::Acquire) {
+                            thread::yield_now();
+                        }
+                        seen.lock_unpoisoned().push(1);
+                        Ok(())
+                    }),
+                )
+            })
+        };
+        while !started.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        assert!(!worker.is_idle());
+        let seen2 = Arc::clone(&seen);
+        worker
+            .enqueue(
+                2,
+                job(move || {
+                    seen2.lock_unpoisoned().push(2);
+                    Ok(())
+                }),
+            )
+            .expect("enqueue");
+        thread::sleep(Duration::from_millis(20));
+        assert!(seen.lock_unpoisoned().is_empty());
+        release.store(true, Ordering::Release);
+        immediate
+            .join()
+            .expect("immediate panicked")
+            .expect("immediate submit");
+        worker.flush().expect("flush");
+        assert_eq!(*seen.lock_unpoisoned(), vec![1, 2]);
     }
 
     #[test]
