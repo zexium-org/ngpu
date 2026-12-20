@@ -327,12 +327,28 @@ pub(super) fn create(
     );
 
     let initial_layout = if is_storage_image {
-        transition_image_layout(
+        if let Err(error) = transition_image_layout(
             logical_device,
             image,
             sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
             sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
-        )?;
+        ) {
+            // テクスチャはまだテーブル未挿入でハンドル未公開。bindless スロットを
+            // 回収してから view → image → メモリ（ヒープスロット含む）の順に破棄し、
+            // views 生成失敗時と同じく何も残さない。
+            logical_device
+                .descriptors
+                .lock_unpoisoned()
+                .reclaim_texture_slots(handle);
+            unsafe {
+                views.destroy_all(&logical_device.device);
+                logical_device.device.destroy_image(image);
+            }
+            logical_device
+                .image_heaps
+                .release_memory(&logical_device.device, memory, heap_slot);
+            return Err(error);
+        }
         sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
     } else {
         sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
