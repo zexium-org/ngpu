@@ -22,7 +22,7 @@ use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, RwLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicI32, AtomicU64, Ordering},
 };
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::{Direct3D12, Dxgi};
@@ -1297,8 +1297,28 @@ pub struct RenderTargetState {
     pub depth_format: Option<DepthFormat>,
     pub depth_texture: Option<Direct3D12::ID3D12Resource>,
     pub dsv_offset: Option<u32>,
+    /// Layout the depth buffer rests in between passes, as the raw
+    /// `D3D12_BARRIER_LAYOUT` value. Starts at `COMMON` (its creation state,
+    /// contents undefined); a recorded pass leaves it in
+    /// `DEPTH_STENCIL_WRITE`, and the graph path then moves it to
+    /// `DEPTH_STENCIL_READ`. Atomic because recording updates it while
+    /// holding only a read lock on the render-target table.
+    pub depth_last_layout: AtomicI32,
     /// Command list for rendering
     pub command_list: Direct3D12::ID3D12GraphicsCommandList7,
+}
+
+impl RenderTargetState {
+    /// Layout the depth buffer currently rests in (see
+    /// [`Self::depth_last_layout`]).
+    pub fn depth_layout(&self) -> Direct3D12::D3D12_BARRIER_LAYOUT {
+        Direct3D12::D3D12_BARRIER_LAYOUT(self.depth_last_layout.load(Ordering::Relaxed))
+    }
+
+    /// Record the layout a just-recorded barrier leaves the depth buffer in.
+    pub fn set_depth_layout(&self, layout: Direct3D12::D3D12_BARRIER_LAYOUT) {
+        self.depth_last_layout.store(layout.0, Ordering::Relaxed);
+    }
 }
 
 /// GPU texture state.
