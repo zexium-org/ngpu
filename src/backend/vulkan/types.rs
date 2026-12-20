@@ -1376,6 +1376,11 @@ pub struct RenderTargetState {
     pub depth_image: Option<sys::Image>,
     pub depth_memory: Option<sys::DeviceMemory>,
     pub depth_view: Option<sys::ImageView>,
+    /// Whether a recorded pass has left the depth image in
+    /// `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` with defined contents. `false` while
+    /// the image still rests in its creation layout (`UNDEFINED`), so a
+    /// load-style pass must transition from `UNDEFINED` instead.
+    pub depth_initialized: std::sync::atomic::AtomicBool,
     /// Command buffer for rendering (legacy `render_to_target` path).
     #[cfg_attr(
         not(any(test, target_os = "macos", target_os = "ios")),

@@ -228,6 +228,7 @@ pub(super) fn create_with_depth(
             depth_image,
             depth_memory,
             depth_view,
+            depth_initialized: std::sync::atomic::AtomicBool::new(false),
             command_buffer,
         },
     );
@@ -345,6 +346,29 @@ const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (sys::VkAttachmentL
     }
 }
 
+/// Depth attachment load op for a pass: clear only when the pass recorded a
+/// clear value; `None` (`depth_clear: None`) loads the previous depth.
+const fn depth_load_op(clear_depth: Option<f32>) -> sys::VkAttachmentLoadOp {
+    match clear_depth {
+        Some(_) => sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_CLEAR,
+        None => sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_LOAD,
+    }
+}
+
+/// Layout the depth image transitions from at pass start.
+///
+/// Contents are discarded (`UNDEFINED`) when the pass clears, or when no
+/// earlier pass has written the image yet. A load-style pass over an
+/// initialized image starts from the layout the previous pass left it in,
+/// `DEPTH_STENCIL_ATTACHMENT_OPTIMAL`, so its contents survive.
+const fn depth_old_layout(clear_depth: Option<f32>, initialized: bool) -> sys::VkImageLayout {
+    if clear_depth.is_none() && initialized {
+        sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+    } else {
+        sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
+    }
+}
+
 /// Snapshot the multisampled images, marking those used by `ops` as initialized.
 fn color_ops_msaa(
     msaa: &[MsaaAttachment],
@@ -414,11 +438,13 @@ fn resolve_colors(
 }
 
 /// Barriers moving every color (and the depth image) into attachment layouts.
+/// `depth` carries the layout the depth image currently rests in (see
+/// [`depth_old_layout`]).
 fn record_pre_pass_barriers(
     ld: &LogicalDevice,
     cmd: sys::CommandBuffer,
     colors: &[ResolvedColor],
-    depth: Option<(sys::Image, crate::types::DepthFormat)>,
+    depth: Option<(sys::Image, crate::types::DepthFormat, sys::VkImageLayout)>,
 ) {
     let mut barriers: Vec<sys::VkImageMemoryBarrier2> = colors
         .iter()
@@ -463,17 +489,32 @@ fn record_pre_pass_barriers(
             subresourceRange: TextureState::full_range()
         })
     }));
-    if let Some((depth_image, depth_format)) = depth {
+    if let Some((depth_image, depth_format, old_layout)) = depth {
+        // Discarding contents needs no synchronization with earlier work;
+        // preserving them must wait for the previous pass's depth accesses.
+        let (src_stage, src_access) = if old_layout == sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED {
+            (
+                sys::PipelineStageFlags2::TOP_OF_PIPE,
+                sys::AccessFlags2::NONE,
+            )
+        } else {
+            (
+                sys::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                    | sys::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                    | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            )
+        };
         barriers.push(sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-            srcStageMask: sys::PipelineStageFlags2::TOP_OF_PIPE.bits(),
-            srcAccessMask: sys::AccessFlags2::NONE.bits(),
+            srcStageMask: src_stage.bits(),
+            srcAccessMask: src_access.bits(),
             dstStageMask: (sys::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
                 | sys::PipelineStageFlags2::LATE_FRAGMENT_TESTS)
                 .bits(),
             dstAccessMask: (sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
                 | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
                 .bits(),
-            oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
+            oldLayout: old_layout,
             newLayout: sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             image: depth_image.raw(),
             subresourceRange: sys::VkImageSubresourceRange {
@@ -494,13 +535,14 @@ fn record_pre_pass_barriers(
     };
 }
 
-/// 動的レンダリングを開始する。深度は `(view, clear_depth)` 指定時のみ有効。
+/// 動的レンダリングを開始する。深度は `(view, clear_depth)` 指定時のみ有効で、
+/// `clear_depth` が `None` なら前回の深度をロードする。
 fn begin_rendering(
     ld: &LogicalDevice,
     cmd: sys::CommandBuffer,
     (width, height): (u32, u32),
     colors: &[ResolvedColor],
-    depth: Option<(sys::ImageView, f32)>,
+    depth: Option<(sys::ImageView, Option<f32>)>,
 ) {
     let color_attachments: Vec<sys::VkRenderingAttachmentInfo> = colors
         .iter()
@@ -540,11 +582,12 @@ fn begin_rendering(
         sys::vk_struct!(sys::VkRenderingAttachmentInfo {
             imageView: view.raw(),
             imageLayout: sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-            loadOp: sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_CLEAR,
+            loadOp: depth_load_op(clear_depth),
             storeOp: sys::VkAttachmentStoreOp::ATTACHMENT_STORE_OP_STORE,
             clearValue: sys::VkClearValue {
                 depthStencil: sys::vk_plain!(sys::VkClearDepthStencilValue {
-                    depth: clear_depth,
+                    // Ignored unless `loadOp` is `CLEAR`.
+                    depth: clear_depth.unwrap_or(1.0),
                     stencil: 0
                 })
             }
@@ -672,7 +715,17 @@ where
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let (owner, width, height, color_textures, msaa, depth_image, depth_view, depth_format) = {
+    let (
+        owner,
+        width,
+        height,
+        color_textures,
+        msaa,
+        depth_image,
+        depth_view,
+        depth_format,
+        depth_initialized,
+    ) = {
         let table = render_targets.read_unpoisoned();
         let rt = table
             .entries
@@ -687,6 +740,8 @@ where
             rt.depth_image,
             rt.depth_view,
             rt.depth_format,
+            rt.depth_initialized
+                .load(std::sync::atomic::Ordering::Relaxed),
         );
         drop(table);
         snapshot
@@ -696,16 +751,21 @@ where
         anyhow::bail!("Render target belongs to a different device");
     }
 
-    let clear_depth = commands
-        .iter()
-        .find_map(|c| match c {
-            RenderCommand::ClearDepth(depth) => Some(*depth),
-            _ => None,
-        })
-        .unwrap_or(1.0);
+    let clear_depth = crate::backend::clear_depth(commands);
     let colors = resolve_colors(textures, &color_textures, &msaa, color_ops)?;
 
-    record_pre_pass_barriers(logical_device, cmd, &colors, depth_image.zip(depth_format));
+    record_pre_pass_barriers(
+        logical_device,
+        cmd,
+        &colors,
+        depth_image.zip(depth_format).map(|(image, format)| {
+            (
+                image,
+                format,
+                depth_old_layout(clear_depth, depth_initialized),
+            )
+        }),
+    );
     begin_rendering(
         logical_device,
         cmd,
@@ -734,6 +794,18 @@ where
             .and_then(|handle| textures.entries.get(handle))
             .context("Render target color texture missing")?;
         texture.set_image_layout(texture.settled_shader_read_layout());
+    }
+    drop(textures);
+
+    // The recorded pass leaves the depth image in
+    // `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` with defined contents, so a later
+    // load-style pass can preserve them. Only mark it once recording has
+    // succeeded; a discarded command buffer must not claim the transition.
+    if depth_view.is_some()
+        && let Some(rt) = render_targets.read_unpoisoned().entries.get(&target)
+    {
+        rt.depth_initialized
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     Ok(())
@@ -851,4 +923,44 @@ where
     row_guard.commit(0);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod depth_pass_tests {
+    use super::{depth_load_op, depth_old_layout};
+    use crate::backend::vulkan::sys;
+
+    #[test]
+    fn clear_value_clears_and_discards_previous_layout() {
+        assert_eq!(
+            depth_load_op(Some(0.5)),
+            sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_CLEAR
+        );
+        for initialized in [false, true] {
+            assert_eq!(
+                depth_old_layout(Some(0.5), initialized),
+                sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
+            );
+        }
+    }
+
+    #[test]
+    fn no_clear_value_loads_previous_depth() {
+        assert_eq!(
+            depth_load_op(None),
+            sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_LOAD
+        );
+        // Written by an earlier pass: transition from the resting layout so
+        // the contents survive.
+        assert_eq!(
+            depth_old_layout(None, true),
+            sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        );
+        // Never written: contents are undefined and the image still rests in
+        // its creation layout.
+        assert_eq!(
+            depth_old_layout(None, false),
+            sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
+        );
+    }
 }

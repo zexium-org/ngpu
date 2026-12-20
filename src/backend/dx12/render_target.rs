@@ -17,18 +17,19 @@ use windows::{
         Foundation::RECT,
         Graphics::{
             Direct3D12::{
-                D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
+                D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON,
+                D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
                 D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_RENDER_TARGET,
                 D3D12_BARRIER_ACCESS_RESOLVE_DEST, D3D12_BARRIER_ACCESS_RESOLVE_SOURCE,
                 D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_LAYOUT,
-                D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
-                D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RESOLVE_DEST,
-                D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE, D3D12_BARRIER_LAYOUT_UNDEFINED,
-                D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_ALL_SHADING,
-                D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_SYNC_NONE,
-                D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_RESOLVE,
-                D3D12_CLEAR_FLAG_DEPTH, D3D12_CLEAR_VALUE, D3D12_CLEAR_VALUE_0,
-                D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE,
+                D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
+                D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+                D3D12_BARRIER_LAYOUT_RESOLVE_DEST, D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE,
+                D3D12_BARRIER_LAYOUT_UNDEFINED, D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+                D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_RENDER_TARGET,
+                D3D12_BARRIER_SYNC_RESOLVE, D3D12_CLEAR_FLAG_DEPTH, D3D12_CLEAR_VALUE,
+                D3D12_CLEAR_VALUE_0, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE,
                 D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_DEPTH_STENCIL_VALUE, D3D12_HEAP_FLAG_NONE,
                 D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_MEMORY_POOL_UNKNOWN,
                 D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -360,6 +361,7 @@ pub(super) fn create_with_depth(
                 depth_format,
                 depth_texture,
                 dsv_offset,
+                depth_last_layout: std::sync::atomic::AtomicI32::new(D3D12_BARRIER_LAYOUT_COMMON.0),
                 command_list,
             },
         );
@@ -396,9 +398,56 @@ pub(super) fn destroy(state: &Dx12State, target: RenderTargetHandle) {
     }
 }
 
-/// Records COMMON -> `RENDER_TARGET` barriers, clear, viewport/scissor, descriptor heap
-/// binding, draw commands, and `RENDER_TARGET` -> `COPY_SOURCE` barrier into `cmd_list`.
-/// Does NOT close/execute/signal.
+/// Barrier "before" state for the depth buffer at pass start:
+/// `(sync, access, layout)` transitioning into `DEPTH_STENCIL_WRITE`.
+///
+/// Contents are discarded (`UNDEFINED`, no synchronization) when the pass
+/// clears, or when the buffer still rests in its creation layout (`COMMON`,
+/// never written). A load-style pass (`depth_clear: None`) over a written
+/// buffer transitions from the layout it actually rests in —
+/// `DEPTH_STENCIL_WRITE` after a standalone pass, `DEPTH_STENCIL_READ` after
+/// a graph pass — so the previous depth survives and the barrier's
+/// layout-before matches reality.
+fn depth_barrier_before(
+    clear_depth: Option<f32>,
+    last_layout: D3D12_BARRIER_LAYOUT,
+) -> (
+    D3D12_BARRIER_SYNC,
+    D3D12_BARRIER_ACCESS,
+    D3D12_BARRIER_LAYOUT,
+) {
+    let discard = (
+        D3D12_BARRIER_SYNC_NONE,
+        D3D12_BARRIER_ACCESS_NO_ACCESS,
+        D3D12_BARRIER_LAYOUT_UNDEFINED,
+    );
+    if clear_depth.is_some() {
+        return discard;
+    }
+    match last_layout {
+        D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE => (
+            D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+            D3D12_BARRIER_ACCESS(
+                D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0
+                    | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE.0,
+            ),
+            last_layout,
+        ),
+        D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ => (
+            D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+            D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+            last_layout,
+        ),
+        // `COMMON` (never written) or any layout no path should leave the
+        // depth buffer in: contents cannot be preserved from there.
+        _ => discard,
+    }
+}
+
+/// Records color/depth barriers into attachment layouts, clears, viewport/scissor,
+/// descriptor heap binding, draw commands, and the color barrier into the sampled
+/// layout into `cmd_list`. Does NOT close/execute/signal. Leaves the depth buffer
+/// in `DEPTH_STENCIL_WRITE`.
 #[expect(clippy::too_many_lines)]
 #[expect(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_list_with_record(
@@ -475,13 +524,7 @@ pub(super) fn record_render_pass_to_list_with_record(
     let rtv_handles: Vec<D3D12_CPU_DESCRIPTOR_HANDLE> = attachments.iter().map(|a| a.rtv).collect();
     let rtv_count = u32::try_from(rtv_handles.len()).context("too many color attachments")?;
 
-    let clear_depth = commands
-        .iter()
-        .find_map(|c| match c {
-            RenderCommand::ClearDepth(d) => Some(*d),
-            _ => None,
-        })
-        .unwrap_or(1.0);
+    let clear_depth = crate::backend::clear_depth(commands);
 
     let mut initial_tex_barriers: Vec<_> = attachments
         .iter()
@@ -517,13 +560,15 @@ pub(super) fn record_render_pass_to_list_with_record(
         })
         .collect();
     if let Some(ref depth_res) = render_target.depth_texture {
+        let (sync_before, access_before, layout_before) =
+            depth_barrier_before(clear_depth, render_target.depth_layout());
         initial_tex_barriers.push(barriers::texture_barrier_full(
             depth_res,
-            D3D12_BARRIER_SYNC_NONE,
+            sync_before,
             D3D12_BARRIER_SYNC_DEPTH_STENCIL,
-            D3D12_BARRIER_ACCESS_NO_ACCESS,
+            access_before,
             D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
-            D3D12_BARRIER_LAYOUT_COMMON,
+            layout_before,
             D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
         ));
     }
@@ -561,7 +606,16 @@ pub(super) fn record_render_pass_to_list_with_record(
             handle
         };
         unsafe {
-            cmd_gfx.ClearDepthStencilView(dsv_handle, D3D12_CLEAR_FLAG_DEPTH, clear_depth, 0, None);
+            // `depth_clear: None` keeps the previous depth: no clear call.
+            if let Some(clear_depth) = clear_depth {
+                cmd_gfx.ClearDepthStencilView(
+                    dsv_handle,
+                    D3D12_CLEAR_FLAG_DEPTH,
+                    clear_depth,
+                    0,
+                    None,
+                );
+            }
             cmd_gfx.OMSetRenderTargets(
                 rtv_count,
                 Some(rtv_handles.as_ptr()),
@@ -664,6 +718,16 @@ pub(super) fn record_render_pass_to_list_with_record(
             ts.last_layout = sampled_layout;
         }
     }
+    drop(textures);
+
+    // The recorded pass leaves the depth buffer in `DEPTH_STENCIL_WRITE`;
+    // the next pass's barrier must start from there (or from
+    // `DEPTH_STENCIL_READ` if the graph path moves it after this returns).
+    // Only record it once recording has succeeded, so a discarded command
+    // list does not claim a transition that never executes.
+    if render_target.depth_texture.is_some() {
+        render_target.set_depth_layout(D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
+    }
 
     drop(render_targets_read);
     Ok((has_bindings, prologue_row))
@@ -760,4 +824,69 @@ pub(super) fn render(
     wait_for_fence(&logical_device.fence, fence_value)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod depth_barrier_before_tests {
+    use super::depth_barrier_before;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+        D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE, D3D12_BARRIER_ACCESS_NO_ACCESS,
+        D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
+        D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, D3D12_BARRIER_LAYOUT_UNDEFINED,
+        D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_SYNC_NONE,
+    };
+
+    #[test]
+    fn clear_discards_from_any_layout() {
+        for last_layout in [
+            D3D12_BARRIER_LAYOUT_COMMON,
+            D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
+            D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
+        ] {
+            assert!(
+                depth_barrier_before(Some(1.0), last_layout)
+                    == (
+                        D3D12_BARRIER_SYNC_NONE,
+                        D3D12_BARRIER_ACCESS_NO_ACCESS,
+                        D3D12_BARRIER_LAYOUT_UNDEFINED,
+                    )
+            );
+        }
+    }
+
+    #[test]
+    fn no_clear_preserves_written_depth() {
+        assert!(
+            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)
+                == (
+                    D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+                    D3D12_BARRIER_ACCESS(
+                        D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0
+                            | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE.0,
+                    ),
+                    D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
+                )
+        );
+        assert!(
+            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ)
+                == (
+                    D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+                    D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+                    D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
+                )
+        );
+    }
+
+    #[test]
+    fn no_clear_before_first_write_discards_undefined_contents() {
+        assert!(
+            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_COMMON)
+                == (
+                    D3D12_BARRIER_SYNC_NONE,
+                    D3D12_BARRIER_ACCESS_NO_ACCESS,
+                    D3D12_BARRIER_LAYOUT_UNDEFINED,
+                )
+        );
+    }
 }

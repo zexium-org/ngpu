@@ -559,6 +559,46 @@ pub enum RenderCommand {
     DispatchMesh { x: u32, y: u32, z: u32 },
 }
 
+/// Depth clear value recorded for a render pass, or `None` to keep the depth
+/// buffer's previous contents (the public API's `depth_clear: None`).
+///
+/// Backends must not substitute a default clear value for `None`: a pass
+/// without [`RenderCommand::ClearDepth`] loads the existing depth.
+#[cfg_attr(
+    not(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows"))),
+    allow(dead_code)
+)]
+pub fn clear_depth(commands: &[RenderCommand]) -> Option<f32> {
+    commands.iter().find_map(|command| match command {
+        RenderCommand::ClearDepth(depth) => Some(*depth),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod clear_depth_tests {
+    use super::{RenderCommand, clear_depth};
+
+    #[test]
+    fn absent_clear_depth_means_load() {
+        assert_eq!(clear_depth(&[]), None);
+        assert_eq!(
+            clear_depth(&[RenderCommand::Draw {
+                vertex_count: 3,
+                instance_count: 1,
+                first_vertex: 0,
+                first_instance: 0,
+            }]),
+            None
+        );
+    }
+
+    #[test]
+    fn recorded_clear_depth_is_returned() {
+        assert_eq!(clear_depth(&[RenderCommand::ClearDepth(0.25)]), Some(0.25));
+    }
+}
+
 /// CPU-side write deferred to the submission worker, after [`SubmitSync::host_observed_waits`]
 /// retire on the host.
 ///

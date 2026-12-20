@@ -2911,6 +2911,8 @@ fn record_graph_command(
                     unsafe {
                         barriers::barrier_textures(list7, &[depth_after]);
                     }
+                    // The next pass's depth barrier starts from here.
+                    rt.set_depth_layout(D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ);
                 }
             }
         }
