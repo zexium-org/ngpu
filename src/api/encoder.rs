@@ -125,7 +125,11 @@ pub struct CommandBuffer {
     pub(super) commands: Vec<GraphCommand>,
     pub(super) leases: Vec<Arc<TextureLease>>,
     pub(super) stamps: Vec<StampGuard>,
-    _keepalive: Vec<Keepalive>,
+    /// Retained by `Queue::submit` until barrier derivation and backend
+    /// submission finish, so a resource whose last user reference was
+    /// dropped cannot be destroy-requested (and tracker-forgotten) before
+    /// the submission that references it has been derived.
+    pub(super) keepalive: Vec<Keepalive>,
 }
 
 impl CommandEncoder {
@@ -650,7 +654,7 @@ impl CommandEncoder {
             commands: self.commands,
             leases: self.leases,
             stamps: self.stamps,
-            _keepalive: self.keepalive,
+            keepalive: self.keepalive,
         })
     }
 }

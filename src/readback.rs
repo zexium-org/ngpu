@@ -6,6 +6,7 @@
 use crate::api::{
     CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, backend_of,
 };
+use crate::backend::BarrierResource;
 use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;
 use crate::types::TextureFormat;
@@ -217,8 +218,16 @@ impl Drop for ReadbackRing {
                 );
             }
         }
+        // Staging buffers entered the tracker as implicit copy writes;
+        // forget each before freeing so reused handles start clean. (While
+        // the ring lives, slot reuse keeps its state: it is the same
+        // physical buffer, like a pooled texture.)
+        let runtime = self.queue.context().runtime();
+        for slot in &self.slots {
+            runtime.forget_barrier_resource(BarrierResource::Buffer(slot.staging));
+        }
         {
-            let backend = &self.queue.context().runtime().inner.backend;
+            let backend = &runtime.inner.backend;
             for slot in &self.slots {
                 backend.free_readback_buffer(slot.staging);
             }

@@ -410,6 +410,30 @@ impl MockBackend {
         self.shared.log.lock_unpoisoned()
     }
 
+    /// Retire a surface's current frame image: remove its texture and forget
+    /// its barrier state, mirroring present. Resize, present-mode change,
+    /// surface destruction, and a fresh acquire all retire the previous
+    /// image; without this the mock leaked the texture and kept stale
+    /// synced usage for a handle a real backend would reuse.
+    #[cfg(feature = "graphics")]
+    fn retire_surface_texture(&mut self, surface: SurfaceHandle) {
+        let texture = {
+            let mut tables = self.tables_mut();
+            let texture = tables
+                .surfaces
+                .get_mut(&surface)
+                .and_then(|surf| surf.current_texture_handle.take());
+            if let Some(texture) = texture {
+                tables.textures.remove(&texture);
+            }
+            texture
+        };
+        if let Some(texture) = texture {
+            self.shared
+                .forget_resource(BarrierResource::Texture(texture));
+        }
+    }
+
     /// Push [`Self::barrier_validation`] into the shared state sessions read.
     fn sync_barrier_validation(&self) {
         self.shared
@@ -2538,6 +2562,7 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_surface(&mut self, surface: SurfaceHandle) {
+        self.retire_surface_texture(surface);
         self.tables_mut().surfaces.remove(&surface);
         self.tables_mut().surface_pending_acquire.remove(&surface);
     }
@@ -2551,6 +2576,8 @@ impl GpuBackendMut for MockBackend {
         if let Some(error) = self.next_acquire_error.take() {
             anyhow::bail!(error);
         }
+        // A fresh acquire retires any previous unpresented image.
+        self.retire_surface_texture(surface);
         let (frame_slot, tex_handle, device_handle) = {
             let mut tables = self.tables_mut();
             let (frame_slot, width, height, format, device_handle) = {
@@ -2612,6 +2639,7 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn surface_resize(&mut self, surface: SurfaceHandle, width: u32, height: u32) -> Result<()> {
+        self.retire_surface_texture(surface);
         let mut tables = self.tables_mut();
         let surf = tables
             .surfaces
@@ -2622,6 +2650,18 @@ impl GpuBackendMut for MockBackend {
         if let Some(count) = tables.surface_pending_acquire.get_mut(&surface) {
             *count = 0;
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "graphics")]
+    fn surface_set_present_mode(
+        &mut self,
+        surface: SurfaceHandle,
+        _mode: crate::types::PresentMode,
+    ) -> Result<()> {
+        // The frontend invalidates the active frame on a present-mode
+        // change; retire its image the same way resize does.
+        self.retire_surface_texture(surface);
         Ok(())
     }
 
@@ -4471,6 +4511,69 @@ mod tests {
         backend
             .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
             .expect("host write forgets the synced write");
+    }
+
+    /// Destroy forgets barrier state, so a handle reused by a new resource
+    /// starts clean: its first read needs no barrier against the old
+    /// incarnation's synced write, and validation still catches the missing
+    /// barrier for the new incarnation's own read->write transition. (Mock
+    /// handles are monotonic, so reuse is simulated by resubmitting against
+    /// the destroyed handle, which declared-use validation accepts.)
+    #[test]
+    fn barrier_destroy_forgets_state_for_reused_buffer_handle() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend
+            .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+            .unwrap();
+        backend.destroy_buffer(buffer);
+        backend
+            .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+            .expect("reused handle starts clean: read after old write");
+        let err = backend
+            .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+            .expect_err("new incarnation read->write without barrier must fail");
+        assert!(err.to_string().contains("SyncedMismatch"), "{err}");
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    barrier_cmd(buffer, READ, WRITE),
+                    declared(buffer, WRITE),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("barrier for the new incarnation's transition");
+    }
+
+    #[test]
+    fn barrier_destroy_forgets_state_for_reused_texture_handle() {
+        let (mut backend, device, ctx, _buffer) = barrier_setup();
+        let texture = backend
+            .create_texture(
+                device,
+                crate::backend::TextureExtent::single_level(4, 4),
+                crate::types::TextureFormat::Rgba8Unorm,
+                TextureKind::Direct,
+                TextureFlags::empty(),
+            )
+            .unwrap();
+        let declared_tex = |usage: Usage| {
+            GpuCommand::DeclaredUses(vec![crate::backend::DeclaredUse {
+                resource: BarrierResource::Texture(texture),
+                usage,
+            }])
+        };
+        backend
+            .submit_standalone(ctx, &[declared_tex(WRITE), dispatch()], None)
+            .unwrap();
+        backend.destroy_texture(texture);
+        backend
+            .submit_standalone(ctx, &[declared_tex(READ), dispatch()], None)
+            .expect("reused handle starts clean: read after old write");
+        backend
+            .submit_standalone(ctx, &[declared_tex(WRITE), dispatch()], None)
+            .expect_err("new incarnation read->write without barrier must fail");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Offscreen render target backing [`crate::api::RenderTarget`].
 
-use crate::backend::{RenderTargetHandle, TextureHandle};
+use crate::backend::{BarrierResource, RenderTargetHandle, TextureHandle};
 use crate::runtime::Runtime;
 use crate::types::{DepthFormat, MAX_COLOR_TARGETS, RenderTargetSpec, SampleCount, TextureFormat};
 use anyhow::{Context, Result};
@@ -119,6 +119,17 @@ impl RenderTarget {
 
 impl Drop for RenderTarget {
     fn drop(&mut self) {
+        // Color textures are borrowed by API clones (which keep this target
+        // alive), so this drop is their destroy request: forget each color
+        // handle in every context tracker before the backend destroys them,
+        // or a reused texture handle would inherit the attachment's synced
+        // usage. Handles must be queried while the target still exists.
+        for index in 0..self.formats.len() {
+            if let Some(texture) = self.color_texture(index) {
+                self.device
+                    .forget_barrier_resource(BarrierResource::Texture(texture));
+            }
+        }
         {
             let backend = &self.device.inner.backend;
             backend.destroy_render_target(self.handle);

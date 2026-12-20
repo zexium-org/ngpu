@@ -509,6 +509,20 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
     pub fn forget(&mut self, resource: &K) {
         self.entries.remove(resource);
     }
+
+    /// 記録中の資源数（診断とテスト用）。
+    #[allow(dead_code, reason = "diagnostics and tests")]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// 記録が空か（診断とテスト用）。
+    #[allow(dead_code, reason = "diagnostics and tests")]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 use super::queue::{Queue, SubmissionIndex};
 use super::resource::{Texture, TextureLease, backend_of};
 use super::{Device, Result};
-use crate::backend::FrameToken;
+use crate::backend::{BarrierResource, FrameToken};
 use crate::context::Context;
 use crate::error::{NgpuError, SurfaceError};
 use crate::runtime::Runtime;
@@ -29,12 +29,29 @@ struct SurfaceState {
     occluded: bool,
     destroyed: bool,
     active_lease: Option<Weak<TextureLease>>,
+    /// Backend handle of the active frame's image, so retiring the frame
+    /// (present / resize / present-mode change / surface drop) can forget it
+    /// from the usage trackers before the swapchain reuses the handle.
+    active_texture: Option<u64>,
 }
 
 impl SurfaceInner {
-    fn invalidate_active(state: &mut SurfaceState) {
+    /// Invalidate the active frame lease and forget its image handle.
+    ///
+    /// Lease invalidation comes first and releases the lease lock before the
+    /// tracker locks are taken: a concurrent submit either derived already
+    /// (forgetting afterwards is harmless) or fails its lease check, and no
+    /// lock ordering cycle with `Queue::submit` (lease read -> tracker) is
+    /// created. After this, no new use of the image can be recorded or
+    /// submitted, so forgetting cannot skip a needed barrier, and the next
+    /// frame reusing the handle starts from a clean tracker state.
+    fn invalidate_active(&self, state: &mut SurfaceState) {
         if let Some(lease) = state.active_lease.take().and_then(|lease| lease.upgrade()) {
             lease.invalidate();
+        }
+        if let Some(texture) = state.active_texture.take() {
+            self.runtime
+                .forget_barrier_resource(BarrierResource::Texture(texture));
         }
     }
 }
@@ -124,6 +141,7 @@ impl Surface {
         let format = backend.surface_format(self.inner.handle);
         let lease = TextureLease::new();
         state.active_lease = Some(Arc::downgrade(&lease));
+        state.active_texture = Some(texture_handle);
         drop(state);
         let texture = Texture::borrowed(
             &self.inner.runtime,
@@ -156,7 +174,7 @@ impl Surface {
                 "surface has been destroyed".to_owned(),
             ));
         }
-        SurfaceInner::invalidate_active(&mut state);
+        self.inner.invalidate_active(&mut state);
         let zero_area = width == 0 || height == 0;
         state.occluded = zero_area;
         if zero_area {
@@ -207,7 +225,7 @@ impl Surface {
                 "surface has been destroyed".to_owned(),
             ));
         }
-        SurfaceInner::invalidate_active(&mut state);
+        self.inner.invalidate_active(&mut state);
         let backend = backend_of(&self.inner.runtime);
         let result = backend
             .surface_set_present_mode(self.inner.handle, mode)
@@ -221,7 +239,7 @@ impl Drop for Surface {
     fn drop(&mut self) {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         state.destroyed = true;
-        SurfaceInner::invalidate_active(&mut state);
+        self.inner.invalidate_active(&mut state);
         drop(state);
     }
 }
@@ -280,7 +298,15 @@ impl SurfaceFrame {
             .is_some_and(|lease| Arc::ptr_eq(&lease, &self.lease))
         {
             state.active_lease = None;
+            state.active_texture = None;
         }
+        // Present retires this swapchain image; forget its handle before the
+        // backend present work so the next frame reusing it cannot inherit
+        // this frame's synced usage. The lease is already invalid, so no
+        // recorded use can still be derived against the forgotten state.
+        self.inner
+            .runtime
+            .forget_barrier_resource(BarrierResource::Texture(self.texture.raw()));
         let runtime = &self.inner.runtime;
         let submit_value = match after {
             Some(index) => index.value(),
@@ -316,7 +342,9 @@ impl Drop for SurfaceFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{Access, Device, ResourceBarrier, Stage, TextureDataLayout, Usage};
+    use crate::api::{
+        Access, Device, ResourceBarrier, ResourceUse, Stage, TextureDataLayout, Usage,
+    };
     use crate::types::ResourceAccess;
 
     struct MockWindow;
@@ -465,6 +493,57 @@ mod tests {
 
         drop(surface);
         assert_clone_expired(&device, &queue, &clone);
+        assert!(frame.present(None).is_err());
+        Ok(())
+    }
+
+    /// Present and resize retire the swapchain image: its handle is
+    /// forgotten from the queue tracker so the next frame reusing the
+    /// handle cannot inherit this frame's synced usage.
+    #[test]
+    fn present_and_resize_forget_frame_texture() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let surface = Surface::new(&device, &queue, &MockWindow, &SurfaceConfig::default())?;
+        let shader = device.create_shader(&crate::api::ShaderDesc {
+            label: None,
+            source: crate::shaders::GENERATE_MIPMAP,
+            gpu_types: &[],
+        })?;
+        let pipeline = device.create_compute_pipeline(&crate::api::ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })?;
+        let submit_write = |texture: &Texture| -> Result<()> {
+            let mut encoder = device.create_command_encoder(None);
+            {
+                let mut pass = encoder.begin_compute_pass(None);
+                pass.set_pipeline(&pipeline);
+                pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            queue.submit([encoder.finish()?])?;
+            Ok(())
+        };
+        let tracked = |raw: u64| {
+            queue
+                .context()
+                .lock_usage_tracker()
+                .synced_usage(&BarrierResource::Texture(raw))
+        };
+
+        let frame = surface.begin_frame()?;
+        let raw = frame.texture().raw();
+        submit_write(frame.texture())?;
+        assert!(tracked(raw).is_some());
+        frame.present(None)?;
+        assert_eq!(tracked(raw), None, "present must forget the image");
+
+        let frame = surface.begin_frame()?;
+        let raw = frame.texture().raw();
+        submit_write(frame.texture())?;
+        assert!(tracked(raw).is_some());
+        surface.resize(640, 480)?;
+        assert_eq!(tracked(raw), None, "resize must forget the image");
         assert!(frame.present(None).is_err());
         Ok(())
     }

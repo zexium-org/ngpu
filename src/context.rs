@@ -130,7 +130,10 @@ pub struct ContextInner {
     submit_session: Option<Arc<dyn crate::backend::ContextSubmitSession>>,
     high_water_timeline: AtomicU64,
     /// Per-context resource usage state for barrier derivation at submit.
-    usage_tracker: Mutex<UsageTracker<BarrierResource>>,
+    /// Shared with the runtime's tracker registry (weakly) so resource
+    /// destruction can forget the handle in every context, not just the
+    /// queue that last used it.
+    usage_tracker: Arc<Mutex<UsageTracker<BarrierResource>>>,
 }
 
 impl Clone for Context {
@@ -185,6 +188,8 @@ impl Context {
                 backend.clone_context_gpu_timing(handle),
             )
         };
+        let usage_tracker = Arc::new(Mutex::new(UsageTracker::new()));
+        device.register_usage_tracker(&usage_tracker);
         Ok(Self {
             inner: Arc::new(ContextInner {
                 id: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -196,7 +201,7 @@ impl Context {
                 reclamation_scope: Some(reclamation_scope),
                 submit_session: Some(submit_session),
                 high_water_timeline: AtomicU64::new(0),
-                usage_tracker: Mutex::new(UsageTracker::new()),
+                usage_tracker,
             }),
         })
     }
