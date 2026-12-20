@@ -6,7 +6,8 @@
 //! - Recording with [`crate::api::CommandEncoder`] does not lock the backend.
 //! - Resource creation and [`crate::api::Queue::submit`] call [`crate::backend::GpuBackend`] (`&self`); each backend owns its synchronization.
 
-use crate::backend::{self, SharedBackend};
+use crate::backend::{self, BarrierResource, SharedBackend};
+use crate::barrier::UsageTracker;
 use crate::error::NgpuError;
 use crate::error::Result;
 use crate::handles::DeviceHandle;
@@ -20,7 +21,7 @@ use bitflags::bitflags;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Unique ID generator for temp directories
 static REGISTRY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -367,6 +368,7 @@ impl Adapter {
                 validation,
                 compute_partition_split,
                 storage_binding_range,
+                usage_trackers: Mutex::new(Vec::new()),
             }),
         })
     }
@@ -663,6 +665,12 @@ pub struct DeviceInner {
     compute_partition_split: ComputePartitionSplit,
     /// Bytes one storage binding addresses on this runtime. See [`Runtime::storage_binding_range`].
     storage_binding_range: u64,
+    /// Weak refs to every live context's barrier-derivation tracker on this
+    /// runtime. Resources are runtime-scoped while trackers are per-context,
+    /// so destroying a resource must forget it in *all* of them; otherwise a
+    /// later resource reusing the handle on another queue would inherit the
+    /// destroyed resource's synced usage. Dead contexts are pruned lazily.
+    usage_trackers: Mutex<Vec<Weak<Mutex<UsageTracker<BarrierResource>>>>>,
 }
 
 impl Clone for Runtime {
@@ -829,6 +837,44 @@ impl Runtime {
     /// Create the submission context owned by an [`api::Queue`](crate::api::Queue).
     pub(crate) fn create_context(&self) -> Result<crate::context::Context> {
         crate::context::Context::new(self.clone())
+    }
+
+    /// Register a context's usage tracker for destroy-time forgetting.
+    pub(crate) fn register_usage_tracker(
+        &self,
+        tracker: &Arc<Mutex<UsageTracker<BarrierResource>>>,
+    ) {
+        let mut trackers = self.inner.usage_trackers.lock_unpoisoned();
+        trackers.retain(|weak| weak.strong_count() > 0);
+        trackers.push(Arc::downgrade(tracker));
+    }
+
+    /// Forget `resource` in every live context tracker on this runtime.
+    ///
+    /// Called at destroy *request* time (last API reference dropped, present,
+    /// resize, readback free), before the backend destroy runs. That timing
+    /// is the safe side of deferred destruction: the backend may only hand
+    /// the handle out again after it executes the deferred destroy, by which
+    /// point the forget has already happened, so no new incarnation can race
+    /// ahead of it and inherit stale synced state. Conversely no legitimate
+    /// use of the old incarnation can still be derived after this point:
+    /// recorded-but-unsubmitted uses hold a keepalive that keeps the resource
+    /// alive, and `Queue::submit` retains those keepalives until derivation
+    /// and backend submission are done. Waiting for deferred-destroy
+    /// execution instead would need a backend callback and would open exactly
+    /// the reuse-before-forget race this avoids.
+    ///
+    /// Lock order: registry lock, then each tracker lock in turn. Submission
+    /// takes only its own tracker lock, so there is no reverse ordering.
+    pub(crate) fn forget_barrier_resource(&self, resource: BarrierResource) {
+        let trackers: Vec<_> = {
+            let mut trackers = self.inner.usage_trackers.lock_unpoisoned();
+            trackers.retain(|weak| weak.strong_count() > 0);
+            trackers.iter().filter_map(Weak::upgrade).collect()
+        };
+        for tracker in trackers {
+            tracker.lock_unpoisoned().forget(&resource);
+        }
     }
 
     /// GPU progress for a live context on this device.
@@ -1189,6 +1235,7 @@ impl Runtime {
                 validation,
                 compute_partition_split,
                 storage_binding_range,
+                usage_trackers: Mutex::new(Vec::new()),
             }),
         })
     }

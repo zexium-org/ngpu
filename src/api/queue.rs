@@ -250,6 +250,12 @@ impl Queue {
         let mut commands = Vec::new();
         let mut leases = Vec::new();
         let mut stamps: Vec<StampGuard> = Vec::new();
+        // Hold every recorded resource until derivation + backend submission
+        // are done. Dropping the keepalives with each `CommandBuffer` would
+        // destroy-request (and tracker-forget) a resource whose last user
+        // reference is gone *before* its own submission is derived, skipping
+        // barriers that submission still needs.
+        let mut keepalive = Vec::new();
         for buffer in buffers {
             if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
                 return Err(NgpuError::Validation(
@@ -257,6 +263,7 @@ impl Queue {
                 ));
             }
             commands.extend(buffer.commands);
+            keepalive.extend(buffer.keepalive);
             for lease in buffer.leases {
                 if !leases
                     .iter()
@@ -306,6 +313,7 @@ impl Queue {
             }
             value
         };
+        drop(keepalive);
         Ok(SubmissionIndex::new(self.context.id(), value))
     }
 
@@ -322,9 +330,12 @@ impl Queue {
         backend
             .write_buffer(buffer.raw(), offset, data)
             .map_err(crate::error::NgpuError::from_backend)?;
+        // Host writes synchronize outside the barrier model; forget in every
+        // context, not just this queue, or another queue's tracker would
+        // derive a barrier with a stale `before` for the next use.
         self.context
-            .lock_usage_tracker()
-            .forget(&BarrierResource::Buffer(buffer.raw()));
+            .runtime()
+            .forget_barrier_resource(BarrierResource::Buffer(buffer.raw()));
         Ok(())
     }
 
@@ -355,8 +366,8 @@ impl Queue {
             .write_texture_region(texture.raw(), region.into(), data)
             .map_err(crate::error::NgpuError::from_backend)?;
         self.context
-            .lock_usage_tracker()
-            .forget(&BarrierResource::Texture(texture.raw()));
+            .runtime()
+            .forget_barrier_resource(BarrierResource::Texture(texture.raw()));
         Ok(())
     }
 
@@ -380,6 +391,9 @@ impl Queue {
             .alloc_readback_buffer(runtime.inner.handle, size)
             .map_err(crate::error::NgpuError::from_backend)?;
         let read = self.copy_and_read(buffer, offset, staging, out);
+        // The staging buffer entered the tracker as an implicit copy write;
+        // forget before freeing so a reused staging handle starts clean.
+        runtime.forget_barrier_resource(BarrierResource::Buffer(staging));
         {
             let backend = backend_of(runtime);
             backend.free_readback_buffer(staging);
@@ -494,7 +508,229 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::Device;
+    use crate::api::{
+        Access, BufferDesc, ComputePipeline, ComputePipelineDesc, Device, ResourceUse, ShaderDesc,
+        TextureDesc,
+    };
+    use crate::backend::DeclaredUse;
+    use crate::types::{BufferFlags, BufferKind, TextureFlags, TextureFormat, TextureKind};
+
+    fn buffer(device: &Device) -> Result<Buffer> {
+        device.create_buffer(&BufferDesc {
+            label: None,
+            size: 64,
+            kind: BufferKind::Scattered,
+            element_stride: Some(4),
+            flags: BufferFlags::empty(),
+        })
+    }
+
+    fn pipeline(device: &Device) -> Result<ComputePipeline> {
+        let shader = device.create_shader(&ShaderDesc {
+            label: None,
+            source: crate::shaders::GENERATE_MIPMAP,
+            gpu_types: &[],
+        })?;
+        device.create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })
+    }
+
+    fn submit_declared_buffer(
+        device: &Device,
+        queue: &Queue,
+        buffer: &Buffer,
+        access: Access,
+    ) -> Result<()> {
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_compute_pass(None);
+            pass.set_pipeline(&pipeline(device)?);
+            pass.declare_uses(&[ResourceUse::buffer(buffer, access)]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        queue.submit([encoder.finish()?])?;
+        Ok(())
+    }
+
+    fn submit_declared_texture(
+        device: &Device,
+        queue: &Queue,
+        texture: &Texture,
+        access: Access,
+    ) -> Result<()> {
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_compute_pass(None);
+            pass.set_pipeline(&pipeline(device)?);
+            pass.declare_uses(&[ResourceUse::texture(texture, access)]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        queue.submit([encoder.finish()?])?;
+        Ok(())
+    }
+
+    /// Same-handle reuse at the derivation level: after destroy-time forget,
+    /// the recreated resource's first use derives no spurious barrier with a
+    /// stale `before`, and the barrier its *own* write->read transition needs
+    /// is still derived (not skipped).
+    #[test]
+    fn derive_after_forget_treats_reused_handle_as_fresh() -> Result<()> {
+        let resource = BarrierResource::Buffer(7);
+        let declared = |usage| {
+            vec![GraphCommand::Compute(GpuCommand::DeclaredUses(vec![
+                DeclaredUse { resource, usage },
+            ]))]
+        };
+        let barriers = |commands: &[GraphCommand]| match commands {
+            [GraphCommand::Compute(GpuCommand::ResourceBarrier(list)), ..] => list.clone(),
+            _ => Vec::new(),
+        };
+        let mut tracker = UsageTracker::new();
+        tracker.record_implicit_use(resource, Usage::COMPUTE_STORAGE_WRITE);
+        tracker.submit_boundary();
+        // Destroy request forgets; the handle is then reused.
+        tracker.forget(&resource);
+        let derived = derive_barriers(declared(Usage::COMPUTE_STORAGE_READ), &mut tracker)?;
+        assert!(
+            barriers(&derived).is_empty(),
+            "fresh incarnation must not get a stale-before barrier: {derived:?}"
+        );
+        tracker.submit_boundary();
+        let derived = derive_barriers(declared(Usage::COMPUTE_STORAGE_WRITE), &mut tracker)?;
+        let list = barriers(&derived);
+        assert_eq!(list.len(), 1, "own read->write barrier must be derived");
+        assert_eq!(list[0].before, Usage::COMPUTE_STORAGE_READ);
+        assert_eq!(list[0].after, Usage::COMPUTE_STORAGE_WRITE);
+        Ok(())
+    }
+
+    /// Dropping the last reference forgets the handle in *every* context
+    /// tracker on the runtime, for buffers and textures alike, so whichever
+    /// queue a reused handle is submitted on it starts clean.
+    #[test]
+    fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
+        let runtime = (*crate::test_support::mock_runtime()).clone();
+        let (device, queue) = Device::new(runtime.clone())?;
+        let (_device2, queue2) = Device::new(runtime)?;
+        let target = buffer(&device)?;
+        let raw = BarrierResource::Buffer(target.raw());
+        submit_declared_buffer(&device, &queue, &target, Access::Write)?;
+        submit_declared_buffer(&device, &queue2, &target, Access::Write)?;
+        assert_eq!(
+            queue.context.lock_usage_tracker().synced_usage(&raw),
+            Some(Usage::COMPUTE_STORAGE_WRITE)
+        );
+        assert_eq!(
+            queue2.context.lock_usage_tracker().synced_usage(&raw),
+            Some(Usage::COMPUTE_STORAGE_WRITE)
+        );
+        drop(target);
+        assert_eq!(queue.context.lock_usage_tracker().synced_usage(&raw), None);
+        assert_eq!(queue2.context.lock_usage_tracker().synced_usage(&raw), None);
+
+        let texture = device.create_texture(&TextureDesc {
+            label: None,
+            width: 4,
+            height: 4,
+            format: TextureFormat::Rgba8Unorm,
+            kind: TextureKind::Direct,
+            flags: TextureFlags::empty(),
+            mip_levels: 1,
+        })?;
+        let raw = BarrierResource::Texture(texture.raw());
+        submit_declared_texture(&device, &queue, &texture, Access::Write)?;
+        assert!(
+            queue
+                .context
+                .lock_usage_tracker()
+                .synced_usage(&raw)
+                .is_some()
+        );
+        drop(texture);
+        assert_eq!(queue.context.lock_usage_tracker().synced_usage(&raw), None);
+        Ok(())
+    }
+
+    /// A recorded-but-unsubmitted use keeps the resource alive, and submit
+    /// retains that keepalive through derivation: dropping the user's last
+    /// reference before submit must not forget the state the submission's
+    /// own barrier derivation depends on.
+    #[test]
+    fn submit_after_user_drop_still_derives_needed_barrier() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let target = buffer(&device)?;
+        submit_declared_buffer(&device, &queue, &target, Access::Write)?;
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_compute_pass(None);
+            pass.set_pipeline(&pipeline(&device)?);
+            pass.declare_uses(&[ResourceUse::buffer(&target, Access::Read)]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        let recorded = encoder.finish()?;
+        drop(target);
+        // Mock validation would reject the read if derivation skipped the
+        // write->read barrier because the drop forgot the synced write.
+        queue.submit([recorded])?;
+        Ok(())
+    }
+
+    /// `read_buffer`'s staging buffer is forgotten when freed; only the
+    /// source buffer's implicit copy-read remains tracked.
+    #[test]
+    fn read_buffer_forgets_freed_staging() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let source = buffer(&device)?;
+        let mut out = [0u8; 16];
+        queue.read_buffer(&source, 0, &mut out)?;
+        let tracker = queue.context.lock_usage_tracker();
+        assert_eq!(
+            tracker.synced_usage(&BarrierResource::Buffer(source.raw())),
+            Some(Usage::COPY_READ)
+        );
+        assert_eq!(tracker.len(), 1, "freed staging handle still tracked");
+        Ok(())
+    }
+
+    /// Render-target color textures are borrowed: dropping a borrowed clone
+    /// must not forget (the handle is still live), dropping the target must.
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn render_target_destroy_forgets_color_texture() -> Result<()> {
+        use crate::api::RenderTargetDesc;
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let target = device.create_render_target(&RenderTargetDesc {
+            width: 4,
+            height: 4,
+            color_formats: vec![TextureFormat::Rgba8Unorm],
+            depth: None,
+            sample_count: crate::types::SampleCount::X1,
+        })?;
+        let texture = target.texture(0)?;
+        let raw = BarrierResource::Texture(texture.raw());
+        submit_declared_texture(&device, &queue, &texture, Access::Read)?;
+        assert!(
+            queue
+                .context
+                .lock_usage_tracker()
+                .synced_usage(&raw)
+                .is_some()
+        );
+        drop(texture);
+        assert!(
+            queue
+                .context
+                .lock_usage_tracker()
+                .synced_usage(&raw)
+                .is_some(),
+            "borrowed clone drop must not forget a live handle"
+        );
+        drop(target);
+        assert_eq!(queue.context.lock_usage_tracker().synced_usage(&raw), None);
+        Ok(())
+    }
 
     #[test]
     fn wait_timeout_returns_submit_timeout_for_incomplete_submission() -> Result<()> {

@@ -1,7 +1,7 @@
 //! 参照カウント式 GPU 資源。最後の参照が落ちた時点でバックエンド資源を破棄する。
 
 use super::Result;
-use crate::backend::{GpuBackend, SharedBackend, TextureExtent, TextureRegion};
+use crate::backend::{BarrierResource, GpuBackend, SharedBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::runtime::RuntimeFeatures;
@@ -112,6 +112,15 @@ struct Owned {
     runtime: Runtime,
     handle: u64,
     destroy: fn(&dyn GpuBackend, u64),
+    /// `Some` for owning buffers/textures: forgotten from every context's
+    /// usage tracker at destroy-request time, before the backend destroy
+    /// runs, so a reused handle cannot inherit stale synced usage (see
+    /// `Runtime::forget_barrier_resource`). `None` for borrowed textures
+    /// (render-target colors, surface images), whose owner retires them
+    /// (target destroy / present / resize): forgetting on a borrowed clone's
+    /// drop would make the next use of the still-live handle skip a needed
+    /// barrier. Samplers carry no barrier state.
+    barrier: Option<BarrierResource>,
 }
 
 impl Owned {
@@ -119,17 +128,26 @@ impl Owned {
         check_same_runtime(runtime, &self.runtime, what)
     }
 
-    fn new(runtime: &Runtime, handle: u64, destroy: fn(&dyn GpuBackend, u64)) -> Self {
+    fn new(
+        runtime: &Runtime,
+        handle: u64,
+        destroy: fn(&dyn GpuBackend, u64),
+        barrier: Option<BarrierResource>,
+    ) -> Self {
         Self {
             runtime: runtime.clone(),
             handle,
             destroy,
+            barrier,
         }
     }
 }
 
 impl Drop for Owned {
     fn drop(&mut self) {
+        if let Some(resource) = self.barrier {
+            self.runtime.forget_barrier_resource(resource);
+        }
         (self.destroy)(&*self.runtime.inner.backend, self.handle);
     }
 }
@@ -208,9 +226,12 @@ impl Buffer {
         };
         Ok(Self {
             shared: Arc::new(BufferShared {
-                owned: Owned::new(runtime, handle, |backend, handle| {
-                    backend.destroy_buffer(handle);
-                }),
+                owned: Owned::new(
+                    runtime,
+                    handle,
+                    |backend, handle| backend.destroy_buffer(handle),
+                    Some(BarrierResource::Buffer(handle)),
+                ),
                 size: desc.size,
                 kind: desc.kind,
                 flags: desc.flags,
@@ -441,9 +462,12 @@ impl Texture {
         let slots = TextureSlots::query(&**backend, handle, desc.kind, mip_levels);
         Ok(Self {
             shared: Arc::new(TextureShared {
-                owned: Owned::new(runtime, handle, |backend, handle| {
-                    backend.destroy_texture(handle);
-                }),
+                owned: Owned::new(
+                    runtime,
+                    handle,
+                    |backend, handle| backend.destroy_texture(handle),
+                    Some(BarrierResource::Texture(handle)),
+                ),
                 width: desc.width,
                 height: desc.height,
                 mip_levels,
@@ -487,9 +511,12 @@ impl Texture {
             .import_external_texture(runtime.inner.handle, desc)
             .map_err(NgpuError::from_backend)?;
         let owned = |handle: u64| {
-            Owned::new(runtime, handle, |backend, handle| {
-                backend.destroy_texture(handle);
-            })
+            Owned::new(
+                runtime,
+                handle,
+                |backend, handle| backend.destroy_texture(handle),
+                Some(BarrierResource::Texture(handle)),
+            )
         };
         if handles.len() != desc.planes.len() {
             for handle in handles {
@@ -536,7 +563,7 @@ impl Texture {
         let slots = TextureSlots::query(&**backend, handle, kind, 1);
         Self {
             shared: Arc::new(TextureShared {
-                owned: Owned::new(runtime, handle, |_backend, _handle| {}),
+                owned: Owned::new(runtime, handle, |_backend, _handle| {}, None),
                 width,
                 height,
                 mip_levels: 1,
@@ -727,9 +754,12 @@ impl Sampler {
         let id = backend.sampler_bindless_index(handle);
         Ok(Self {
             shared: Arc::new(SamplerShared {
-                _owned: Owned::new(runtime, handle, |backend, handle| {
-                    backend.destroy_sampler(handle);
-                }),
+                _owned: Owned::new(
+                    runtime,
+                    handle,
+                    |backend, handle| backend.destroy_sampler(handle),
+                    None,
+                ),
                 id,
             }),
         })

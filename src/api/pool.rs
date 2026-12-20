@@ -87,6 +87,10 @@ impl TexturePool {
     /// `desc` と全フィールドが一致する再利用可能なテクスチャを貸し出す。無ければ作る。
     ///
     /// 再利用したテクスチャの内容は未定義。`label` は作成時の値のまま。
+    /// 物理テクスチャ自体は同一なので、使用トラッカーの同期済み使用は
+    /// 貸し出し・返却で忘れさせない。前回の書き込みから今回の読み取りへの
+    /// バリア導出にその状態が必要になる。忘却はプールから追い出されて
+    /// テクスチャが実際に破棄される時点で起きる。
     ///
     /// # Errors
     /// 記述子が不正（寸法 0、全段数を超える `mip_levels` など）、貸し出し中だけで
@@ -214,6 +218,47 @@ mod tests {
         drop(first);
         let second = pool.acquire(&desc(8)).unwrap();
         assert_eq!(second.texture().raw(), first_raw);
+    }
+
+    /// Pooled reuse is the same physical texture, so tracker state must
+    /// survive checkout: write in one checkout, read in the next, and the
+    /// queue must still derive the write->read barrier (mock validation
+    /// rejects the submit if checkout forgot the synced write).
+    #[test]
+    fn pooled_reuse_keeps_tracker_state_for_barrier_derivation() {
+        use crate::api::{Access, ComputePipelineDesc, ResourceUse, ShaderDesc};
+        let (device, queue) = fixture();
+        let pool = TexturePool::new(&device, &queue, 1 << 20);
+        let shader = device
+            .create_shader(&ShaderDesc {
+                label: None,
+                source: crate::shaders::GENERATE_MIPMAP,
+                gpu_types: &[],
+            })
+            .unwrap();
+        let pipeline = device
+            .create_compute_pipeline(&ComputePipelineDesc {
+                label: None,
+                shader: &shader,
+            })
+            .unwrap();
+        let submit = |texture: &Texture, access: Access| {
+            let mut encoder = device.create_command_encoder(None);
+            {
+                let mut pass = encoder.begin_compute_pass(None);
+                pass.set_pipeline(&pipeline);
+                pass.declare_uses(&[ResourceUse::texture(texture, access)]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            queue.submit([encoder.finish().unwrap()]).unwrap();
+        };
+        let first = pool.acquire(&desc(8)).unwrap();
+        let raw = first.texture().raw();
+        submit(first.texture(), Access::Write);
+        drop(first);
+        let second = pool.acquire(&desc(8)).unwrap();
+        assert_eq!(second.texture().raw(), raw);
+        submit(second.texture(), Access::Read);
     }
 
     #[test]
