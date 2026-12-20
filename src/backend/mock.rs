@@ -919,12 +919,16 @@ fn merge_uses(uses: Vec<(BarrierKey, Usage)>) -> Vec<(BarrierKey, Usage)> {
 /// Inference rules:
 /// - `DeclaredUses` is authoritative for the next dispatch/trace: its uses
 ///   are checked as-is and bindless inference for that dispatch is skipped.
+///   A marker immediately before a render segment is authoritative for the
+///   whole segment's draws the same way (the queue derives its barriers
+///   before the pass begins, so the declared uses are checked before the
+///   segment's attachment writes).
 /// - Copies/clears/batched writes are implicit-sync uses (`COPY_READ` /
 ///   `COPY_WRITE` pending afterwards), mirroring the queue's tracker.
 /// - `DispatchIndirect` reads its argument buffer (`INDIRECT_READ`).
 /// - Render color attachments are implicit `COLOR_ATTACHMENT_WRITE`s;
 ///   vertex/index buffers are read at draw; bound resources are inferred
-///   at draw like at dispatch.
+///   at draw like at dispatch, unless the segment declared its uses.
 /// - Bindless indices reverse-map through the snapshot: textures keep
 ///   their sampled/storage (and mip) identity, buffers are conservatively
 ///   storage writes, unknown indices are ignored.
@@ -937,6 +941,9 @@ struct BarrierStreamBuilder {
     events: Vec<BarrierEvent>,
     bindings: Vec<BoundRef>,
     declared_for_next_dispatch: bool,
+    /// The current render segment declared its uses (marker right before
+    /// it): draw/mesh bound-resource inference is skipped for the segment.
+    declared_for_draws: bool,
     vertex_buffers: Vec<Option<BufferHandle>>,
     index_buffer: Option<BufferHandle>,
 }
@@ -948,6 +955,7 @@ impl BarrierStreamBuilder {
             events: Vec::new(),
             bindings: Vec::new(),
             declared_for_next_dispatch: false,
+            declared_for_draws: false,
             vertex_buffers: Vec::new(),
             index_buffer: None,
         }
@@ -964,10 +972,11 @@ impl BarrierStreamBuilder {
     }
 
     /// Inferred bound-resource uses at a dispatch/draw, unless the dispatch
-    /// declared its uses. Bindings are consumed either way.
+    /// (or the enclosing render segment) declared its uses. Bindings are
+    /// consumed either way.
     fn dispatch_uses(&mut self, stage: UseStage) {
         let bindings = std::mem::take(&mut self.bindings);
-        if !std::mem::take(&mut self.declared_for_next_dispatch) {
+        if !std::mem::take(&mut self.declared_for_next_dispatch) && !self.declared_for_draws {
             self.push_uses(
                 bindings
                     .into_iter()
@@ -1123,42 +1132,28 @@ impl BarrierStreamBuilder {
     }
 
     /// One render segment: attachments are implicit writes, then the
-    /// segment's commands are walked with fresh binding state.
+    /// segment's commands are walked with fresh binding state. A
+    /// `DeclaredUses` marker immediately before the segment makes the
+    /// declared uses authoritative for its draws.
     #[cfg(feature = "graphics")]
-    fn render_segment(
-        &mut self,
-        target: RenderTargetHandle,
-        colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
-    ) {
+    fn render_segment(&mut self, attachments: &[TextureHandle], commands: &[RenderCommand]) {
         self.bindings.clear();
-        self.declared_for_next_dispatch = false;
+        self.declared_for_draws = std::mem::take(&mut self.declared_for_next_dispatch);
         self.vertex_buffers.clear();
         self.index_buffer = None;
-        let attachments: Vec<TextureHandle> = self
-            .snapshot
-            .render_targets
-            .get(&target)
-            .map(|textures| {
-                colors
-                    .iter()
-                    .filter_map(|ops| {
-                        usize::try_from(ops.index)
-                            .ok()
-                            .and_then(|index| textures.get(index).copied())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         for attachment in attachments {
             self.push_implicit(
-                (BarrierResource::Texture(attachment), None),
+                (BarrierResource::Texture(*attachment), None),
                 Usage::COLOR_ATTACHMENT_WRITE,
             );
         }
         for command in commands {
             self.render_command(command);
         }
+        self.declared_for_draws = false;
+        self.bindings.clear();
+        self.vertex_buffers.clear();
+        self.index_buffer = None;
     }
 
     #[cfg(feature = "graphics")]
@@ -1237,11 +1232,13 @@ impl BarrierStreamBuilder {
             ));
         }
         let bindings = std::mem::take(&mut self.bindings);
-        uses.extend(
-            bindings
-                .into_iter()
-                .map(|bound| (bound.key(), bound.usage(UseStage::Fragment))),
-        );
+        if !self.declared_for_draws {
+            uses.extend(
+                bindings
+                    .into_iter()
+                    .map(|bound| (bound.key(), bound.usage(UseStage::Fragment))),
+            );
+        }
         self.push_uses(uses);
     }
 }
@@ -1663,7 +1660,22 @@ impl MockShared {
             anyhow::bail!("Invalid render target handle");
         }
         let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
-        builder.render_segment(target, colors, commands);
+        let attachments: Vec<TextureHandle> = builder
+            .snapshot
+            .render_targets
+            .get(&target)
+            .map(|textures| {
+                colors
+                    .iter()
+                    .filter_map(|ops| {
+                        usize::try_from(ops.index)
+                            .ok()
+                            .and_then(|index| textures.get(index).copied())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        builder.render_segment(&attachments, commands);
         self.validate_events(&builder.events)?;
         self.render_to_target_execute(device, target, colors, commands)
     }
@@ -1754,14 +1766,14 @@ impl MockShared {
             match command {
                 GraphCommand::Compute(gpu) => builder.gpu_command(gpu),
                 GraphCommand::Render {
-                    target,
-                    colors,
+                    attachments,
                     commands: render_commands,
+                    ..
                 } => {
                     #[cfg(feature = "graphics")]
-                    builder.render_segment(*target, colors, render_commands);
+                    builder.render_segment(attachments, render_commands);
                     #[cfg(not(feature = "graphics"))]
-                    let _ = (target, colors, render_commands);
+                    let _ = (attachments, render_commands);
                 }
             }
         }
@@ -1780,6 +1792,7 @@ impl MockShared {
                     target,
                     colors,
                     commands: render_commands,
+                    ..
                 } => {
                     #[cfg(feature = "graphics")]
                     {
@@ -3978,6 +3991,7 @@ mod tests {
             GraphCommand::Render {
                 target,
                 colors: clear0(Color::RED).to_vec(),
+                attachments: vec![backend.render_target_texture(target, 0).unwrap()],
                 commands: vec![],
             },
             GraphCommand::Compute(GpuCommand::SetPipeline(0)),
@@ -4565,6 +4579,221 @@ mod tests {
         backend
             .submit_standalone(ctx, &[declared_tex(WRITE), dispatch()], None)
             .expect_err("new incarnation read->write without barrier must fail");
+    }
+
+    #[cfg(feature = "graphics")]
+    fn declared_texture(texture: TextureHandle, usage: Usage) -> GpuCommand {
+        GpuCommand::DeclaredUses(vec![crate::backend::DeclaredUse {
+            resource: BarrierResource::Texture(texture),
+            usage,
+        }])
+    }
+
+    #[cfg(feature = "graphics")]
+    fn barrier_texture_cmd(texture: TextureHandle, before: Usage, after: Usage) -> GpuCommand {
+        GpuCommand::ResourceBarrier(vec![crate::backend::ResourceBarrier {
+            resource: BarrierResource::Texture(texture),
+            before,
+            after,
+        }])
+    }
+
+    #[cfg(feature = "graphics")]
+    fn render_segment_cmd(
+        target: RenderTargetHandle,
+        attachment: TextureHandle,
+        commands: Vec<RenderCommand>,
+    ) -> GraphCommand {
+        GraphCommand::Render {
+            target,
+            colors: clear0(Color::RED).to_vec(),
+            attachments: vec![attachment],
+            commands,
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    fn draw_cmd() -> RenderCommand {
+        RenderCommand::Draw {
+            vertex_count: 3,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        }
+    }
+
+    /// Render attachment write -> compute sampled read: the derived stream
+    /// (attachment write, barrier, declared read) is accepted; without the
+    /// barrier/declaration the hazard is rejected.
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn barrier_render_attachment_then_compute_sampled_read() {
+        let (mut backend, device, ctx, _buffer) = barrier_setup();
+        let target = backend
+            .create_render_target_with_depth(device, &rgba_target(8, 8))
+            .unwrap();
+        let attachment = backend.render_target_texture(target, 0).unwrap();
+        let segment = || render_segment_cmd(target, attachment, vec![draw_cmd()]);
+
+        // No barrier before the declared sampled read: rejected, and the
+        // tracker is not committed, so the corrected stream succeeds.
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    segment(),
+                    GraphCommand::Compute(declared_texture(
+                        attachment,
+                        Usage::COMPUTE_SAMPLED_READ,
+                    )),
+                    GraphCommand::Compute(dispatch()),
+                ],
+                None,
+            )
+            .expect_err("attachment write -> sampled read without barrier must fail");
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    segment(),
+                    GraphCommand::Compute(barrier_texture_cmd(
+                        attachment,
+                        Usage::COLOR_ATTACHMENT_WRITE,
+                        Usage::COMPUTE_SAMPLED_READ,
+                    )),
+                    GraphCommand::Compute(declared_texture(
+                        attachment,
+                        Usage::COMPUTE_SAMPLED_READ,
+                    )),
+                    GraphCommand::Compute(dispatch()),
+                ],
+                None,
+            )
+            .expect("attachment write -> barrier -> declared sampled read");
+
+        // Missing declaration: binding the attachment sampled in a dispatch
+        // with neither declaration nor barrier is inferred and rejected.
+        let sampled = backend.texture_bindless_sampled_index(attachment).unwrap();
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    segment(),
+                    GraphCommand::Compute(GpuCommand::BindResourcesRaw {
+                        indices: vec![sampled],
+                        user: Vec::new(),
+                        frame_table_base: 0,
+                    }),
+                    GraphCommand::Compute(dispatch()),
+                ],
+                None,
+            )
+            .expect_err("undeclared sampled read after attachment write must fail");
+    }
+
+    /// Compute storage write -> render declared sampled read: the marker
+    /// before the segment plus its derived barrier is accepted; a draw
+    /// binding the texture without declaring is rejected. Declared uses are
+    /// authoritative: bound-resource inference is skipped for the segment.
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn barrier_compute_write_then_render_declared_read() {
+        let (mut backend, device, ctx, buffer) = barrier_setup();
+        let target = backend
+            .create_render_target_with_depth(device, &rgba_target(8, 8))
+            .unwrap();
+        let attachment = backend.render_target_texture(target, 0).unwrap();
+        let texture = backend
+            .create_texture(
+                device,
+                crate::backend::TextureExtent::single_level(8, 8),
+                TextureFormat::Rgba8Unorm,
+                TextureKind::DirectInterpolated,
+                TextureFlags::empty(),
+            )
+            .unwrap();
+        let render_read = Usage {
+            access: Access::READ | Access::SAMPLED,
+            stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+        };
+        let sampled = backend.texture_bindless_sampled_index(texture).unwrap();
+        let segment = |indices: Vec<u32>| {
+            render_segment_cmd(
+                target,
+                attachment,
+                vec![
+                    RenderCommand::BindResourcesRaw {
+                        indices,
+                        user: Vec::new(),
+                        frame_table_base: 0,
+                    },
+                    draw_cmd(),
+                ],
+            )
+        };
+
+        // Draw binds the texture sampled but declares nothing: inferred
+        // fragment sampled read against the pending compute write fails.
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    GraphCommand::Compute(declared_texture(texture, Usage::COMPUTE_STORAGE_WRITE)),
+                    GraphCommand::Compute(dispatch()),
+                    segment(vec![sampled]),
+                ],
+                None,
+            )
+            .expect_err("undeclared draw read after compute write must fail");
+
+        // Declared read with the derived barrier before the segment passes.
+        // The segment also binds `buffer` while declaring it read: if
+        // bindless inference (conservative storage write) ran on top of the
+        // declared read, it would violate, so this also proves declared
+        // uses are authoritative for the segment.
+        let buffer_index = backend.buffer_bindless_index(buffer).unwrap();
+        let render_buffer_read = Usage {
+            access: Access::READ | Access::STORAGE | Access::UNIFORM,
+            stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+        };
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    GraphCommand::Compute(declared_texture(texture, Usage::COMPUTE_STORAGE_WRITE)),
+                    GraphCommand::Compute(dispatch()),
+                    GraphCommand::Compute(barrier_texture_cmd(
+                        texture,
+                        Usage::COMPUTE_STORAGE_WRITE,
+                        render_read,
+                    )),
+                    GraphCommand::Compute(GpuCommand::DeclaredUses(vec![
+                        crate::backend::DeclaredUse {
+                            resource: BarrierResource::Texture(texture),
+                            usage: render_read,
+                        },
+                        crate::backend::DeclaredUse {
+                            resource: BarrierResource::Buffer(buffer),
+                            usage: render_buffer_read,
+                        },
+                    ])),
+                    segment(vec![sampled, buffer_index]),
+                ],
+                None,
+            )
+            .expect("compute write -> barrier -> render declared read");
+
+        // Read -> read across the segment boundary needs no barrier.
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    GraphCommand::Compute(declared_texture(texture, Usage::COMPUTE_SAMPLED_READ)),
+                    GraphCommand::Compute(dispatch()),
+                ],
+                None,
+            )
+            .expect("sampled read after render declared read");
     }
 
     #[test]

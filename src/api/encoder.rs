@@ -51,13 +51,15 @@ pub enum ResourceBarrier<'a> {
     },
 }
 
-/// ディスパッチ／トレースが触る資源の宣言。
+/// ディスパッチ／トレース／描画が触る資源の宣言。
 ///
-/// [`ComputePass::declare_uses`] / [`RayTracingPass::declare_uses`] で渡すと、
-/// 提出時にキューが必要なバリアを自動で導出して直前に挿入する。
+/// [`ComputePass::declare_uses`] / [`RayTracingPass::declare_uses`] /
+/// `RenderPass::declare_uses` で渡すと、提出時にキューが必要なバリアを
+/// 自動で導出して直前に挿入する（レンダーパスではパス開始前）。
 /// `access` は方向（[`Access::Read`] / [`Access::Write`]）だけでもよく、
-/// 種別は段（コンピュート／レイトレーシング）と資源種別から補完される。
-/// 種別まで指定したい場合は `Access::READ | Access::SAMPLED` のように渡す。
+/// 種別は段（コンピュート／レイトレーシング／グラフィックスシェーダ）と
+/// 資源種別から補完される。種別まで指定したい場合は
+/// `Access::READ | Access::SAMPLED` のように渡す。
 pub enum ResourceUse<'a> {
     /// バッファ。
     Buffer {
@@ -329,6 +331,19 @@ impl CommandEncoder {
 
     /// 宣言使用を次のディスパッチ／トレース向けに積む。段はパス種別から決まる。
     fn stage_declared_uses(&mut self, uses: &[ResourceUse<'_>], stage: Stage) {
+        let mut staged = std::mem::take(&mut self.declared_uses);
+        self.stage_declared_uses_into(&mut staged, uses, stage);
+        self.declared_uses = staged;
+    }
+
+    /// 宣言使用を検証・解決して `out` へ積む。レンダーパスはパス内に積み、
+    /// 確定時にパス開始前のマーカーとしてまとめて出す。
+    pub(super) fn stage_declared_uses_into(
+        &mut self,
+        out: &mut Vec<DeclaredUse>,
+        uses: &[ResourceUse<'_>],
+        stage: Stage,
+    ) {
         for declared in uses {
             let (resource, keepalive, access) = match *declared {
                 ResourceUse::Buffer { buffer, access } => {
@@ -358,7 +373,7 @@ impl CommandEncoder {
                 return;
             }
             self.hold(keepalive);
-            self.declared_uses.push(DeclaredUse {
+            out.push(DeclaredUse {
                 resource,
                 usage: usage.resolved(resource.is_texture()),
             });
@@ -643,7 +658,7 @@ impl CommandEncoder {
         }
         if !self.declared_uses.is_empty() {
             return Err(NgpuError::Validation(
-                "declared uses were not consumed by a dispatch or trace".to_owned(),
+                "declared uses were not consumed by a dispatch, trace, or draw".to_owned(),
             ));
         }
         for lease in &self.leases {
