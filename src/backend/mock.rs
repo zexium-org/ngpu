@@ -15,7 +15,7 @@ use crate::barrier::{Access, BarrierViolation, BarrierViolationKind, Stage, Usag
 use crate::checked::CheckedSpan;
 #[cfg(feature = "graphics")]
 use crate::checked::unorm8;
-use crate::sync::{MutexExt, RwLockExt};
+use crate::sync::{MutexExt, SharedState};
 #[cfg(feature = "graphics")]
 use crate::types::DepthStencilState;
 use crate::types::{
@@ -26,7 +26,7 @@ use anyhow::{Context as _, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
-    Arc, Barrier as ThreadBarrier, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    Arc, Barrier as ThreadBarrier, Mutex, MutexGuard, RwLockReadGuard, RwLockWriteGuard,
 };
 
 /// Mock GPU backend for testing.
@@ -63,7 +63,7 @@ pub struct MockBackend {
 
 /// Resource tables shared between [`MockBackend`] and submit sessions.
 ///
-/// Guarded by an `RwLock`: submits take it briefly (snapshot for barrier
+/// Guarded by a [`SharedState`]: submits take it briefly (snapshot for barrier
 /// validation, then per-copy execution), never across a whole submit.
 struct MockTables {
     adapters: Vec<AdapterInfo>,
@@ -151,7 +151,7 @@ struct MockLog {
 
 /// State shared between [`MockBackend`] and every [`MockSubmitSession`].
 struct MockShared {
-    tables: RwLock<MockTables>,
+    tables: SharedState<MockTables>,
     log: Mutex<MockLog>,
     /// Barrier state machine. Locked only to clone-validate-commit a
     /// submit stream, never across recording/execution.
@@ -342,7 +342,7 @@ impl MockBackend {
     pub fn new() -> Self {
         Self {
             shared: Arc::new(MockShared {
-                tables: RwLock::new(MockTables {
+                tables: SharedState::new(MockTables {
                     adapters: vec![AdapterInfo {
                         id: 0,
                         name: "Mock GPU".to_string(),
@@ -399,15 +399,39 @@ impl MockBackend {
     }
 
     fn tables(&self) -> RwLockReadGuard<'_, MockTables> {
-        self.shared.tables.read_unpoisoned()
+        self.shared.tables.read()
     }
 
     fn tables_mut(&self) -> RwLockWriteGuard<'_, MockTables> {
-        self.shared.tables.write_unpoisoned()
+        self.shared.tables.write()
     }
 
     fn log_mut(&self) -> MutexGuard<'_, MockLog> {
         self.shared.log.lock_unpoisoned()
+    }
+
+    /// Retire a surface's current frame image: remove its texture and forget
+    /// its barrier state, mirroring present. Resize, present-mode change,
+    /// surface destruction, and a fresh acquire all retire the previous
+    /// image; without this the mock leaked the texture and kept stale
+    /// synced usage for a handle a real backend would reuse.
+    #[cfg(feature = "graphics")]
+    fn retire_surface_texture(&mut self, surface: SurfaceHandle) {
+        let texture = {
+            let mut tables = self.tables_mut();
+            let texture = tables
+                .surfaces
+                .get_mut(&surface)
+                .and_then(|surf| surf.current_texture_handle.take());
+            if let Some(texture) = texture {
+                tables.textures.remove(&texture);
+            }
+            texture
+        };
+        if let Some(texture) = texture {
+            self.shared
+                .forget_resource(BarrierResource::Texture(texture));
+        }
     }
 
     /// Push [`Self::barrier_validation`] into the shared state sessions read.
@@ -1222,7 +1246,7 @@ impl BarrierStreamBuilder {
 impl MockShared {
     fn context_arc(&self, ctx: ContextHandle) -> Result<Arc<Mutex<MockContextState>>> {
         self.tables
-            .read_unpoisoned()
+            .read()
             .contexts
             .get(&ctx)
             .map(Arc::clone)
@@ -1245,7 +1269,7 @@ impl MockShared {
         Arc<std::sync::atomic::AtomicU64>,
         Arc<crate::backend::submission_worker::SubmissionWorker>,
     )> {
-        let tables = self.tables.read_unpoisoned();
+        let tables = self.tables.read();
         let dev = tables
             .devices
             .get(&device)
@@ -1257,7 +1281,7 @@ impl MockShared {
     }
 
     fn check_device(&self, device: DeviceHandle) -> Result<()> {
-        if self.tables.read_unpoisoned().devices.contains_key(&device) {
+        if self.tables.read().devices.contains_key(&device) {
             Ok(())
         } else {
             anyhow::bail!("Invalid device handle")
@@ -1265,20 +1289,16 @@ impl MockShared {
     }
 
     fn scheduled_horizon(&self, device: DeviceHandle) -> u64 {
-        self.tables
-            .read_unpoisoned()
-            .devices
-            .get(&device)
-            .map_or(0, |dev| {
-                dev.timeline_next.load(Ordering::Acquire).saturating_sub(1)
-            })
+        self.tables.read().devices.get(&device).map_or(0, |dev| {
+            dev.timeline_next.load(Ordering::Acquire).saturating_sub(1)
+        })
     }
 
     /// Runtime-scoped idle: advance every context on `device` to the scheduled horizon.
     fn complete_device_seq_on_all_contexts(&self, device: DeviceHandle, seq: u64) {
         let contexts: Vec<_> = self
             .tables
-            .read_unpoisoned()
+            .read()
             .contexts
             .values()
             .map(Arc::clone)
@@ -1352,7 +1372,7 @@ impl MockShared {
     }
 
     fn barrier_snapshot(&self) -> BarrierSnapshot {
-        let tables = self.tables.read_unpoisoned();
+        let tables = self.tables.read();
         let mut bindless = HashMap::new();
         for (handle, buffer) in &tables.buffers {
             if buffer.bindless_index != 0 {
@@ -1402,7 +1422,7 @@ impl MockShared {
 
     fn write_buffer(&self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
         {
-            let mut tables = self.tables.write_unpoisoned();
+            let mut tables = self.tables.write();
             let buf = tables
                 .buffers
                 .get_mut(&buffer)
@@ -1426,7 +1446,7 @@ impl MockShared {
         data: &[u8],
     ) -> Result<()> {
         {
-            let mut tables = self.tables.write_unpoisoned();
+            let mut tables = self.tables.write();
             let tex = tables
                 .textures
                 .get_mut(&texture)
@@ -1498,7 +1518,7 @@ impl MockShared {
         dst_offset: u64,
         size: u64,
     ) -> Result<()> {
-        let mut tables = self.tables.write_unpoisoned();
+        let mut tables = self.tables.write();
         let copy_len = usize::try_from(size)?;
         let src_data = {
             let src_buf = tables
@@ -1532,7 +1552,7 @@ impl MockShared {
         dst: BufferHandle,
         layout: crate::backend::TextureCopyFootprint,
     ) -> Result<()> {
-        let mut guard = self.tables.write_unpoisoned();
+        let mut guard = self.tables.write();
         let tables = &mut *guard;
         let tex = tables
             .textures
@@ -1576,7 +1596,7 @@ impl MockShared {
     ) -> Result<()> {
         self.check_device(device)?;
         let attachments = {
-            let tables = self.tables.read_unpoisoned();
+            let tables = self.tables.read();
             let render_target = tables
                 .render_targets
                 .get(&target)
@@ -1601,7 +1621,7 @@ impl MockShared {
             .lock_unpoisoned()
             .recorded_commands
             .push(commands.to_vec());
-        let mut tables = self.tables.write_unpoisoned();
+        let mut tables = self.tables.write();
         for (texture, load) in attachments {
             let crate::types::LoadOp::Clear(clear_color) = load else {
                 continue;
@@ -1636,12 +1656,7 @@ impl MockShared {
         commands: &[RenderCommand],
     ) -> Result<()> {
         self.check_device(device)?;
-        if !self
-            .tables
-            .read_unpoisoned()
-            .render_targets
-            .contains_key(&target)
-        {
+        if !self.tables.read().render_targets.contains_key(&target) {
             anyhow::bail!("Invalid render target handle");
         }
         let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
@@ -2551,6 +2566,7 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_surface(&mut self, surface: SurfaceHandle) {
+        self.retire_surface_texture(surface);
         self.tables_mut().surfaces.remove(&surface);
         self.tables_mut().surface_pending_acquire.remove(&surface);
     }
@@ -2564,6 +2580,8 @@ impl GpuBackendMut for MockBackend {
         if let Some(error) = self.next_acquire_error.take() {
             anyhow::bail!(error);
         }
+        // A fresh acquire retires any previous unpresented image.
+        self.retire_surface_texture(surface);
         let (frame_slot, tex_handle, device_handle) = {
             let mut tables = self.tables_mut();
             let (frame_slot, width, height, format, device_handle) = {
@@ -2625,6 +2643,7 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn surface_resize(&mut self, surface: SurfaceHandle, width: u32, height: u32) -> Result<()> {
+        self.retire_surface_texture(surface);
         let mut tables = self.tables_mut();
         let surf = tables
             .surfaces
@@ -2635,6 +2654,18 @@ impl GpuBackendMut for MockBackend {
         if let Some(count) = tables.surface_pending_acquire.get_mut(&surface) {
             *count = 0;
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "graphics")]
+    fn surface_set_present_mode(
+        &mut self,
+        surface: SurfaceHandle,
+        _mode: crate::types::PresentMode,
+    ) -> Result<()> {
+        // The frontend invalidates the active frame on a present-mode
+        // change; retire its image the same way resize does.
+        self.retire_surface_texture(surface);
         Ok(())
     }
 
@@ -3038,7 +3069,7 @@ mod tests {
         backend
             .shared
             .tables
-            .read_unpoisoned()
+            .read()
             .surface_pending_acquire
             .get(&surface)
             .copied()
@@ -4200,7 +4231,7 @@ mod tests {
         backend
             .shared
             .tables
-            .read_unpoisoned()
+            .read()
             .devices
             .get(&device)
             .unwrap()
@@ -4485,6 +4516,69 @@ mod tests {
         backend
             .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
             .expect("host write forgets the synced write");
+    }
+
+    /// Destroy forgets barrier state, so a handle reused by a new resource
+    /// starts clean: its first read needs no barrier against the old
+    /// incarnation's synced write, and validation still catches the missing
+    /// barrier for the new incarnation's own read->write transition. (Mock
+    /// handles are monotonic, so reuse is simulated by resubmitting against
+    /// the destroyed handle, which declared-use validation accepts.)
+    #[test]
+    fn barrier_destroy_forgets_state_for_reused_buffer_handle() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend
+            .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+            .unwrap();
+        backend.destroy_buffer(buffer);
+        backend
+            .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+            .expect("reused handle starts clean: read after old write");
+        let err = backend
+            .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+            .expect_err("new incarnation read->write without barrier must fail");
+        assert!(err.to_string().contains("SyncedMismatch"), "{err}");
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    barrier_cmd(buffer, READ, WRITE),
+                    declared(buffer, WRITE),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("barrier for the new incarnation's transition");
+    }
+
+    #[test]
+    fn barrier_destroy_forgets_state_for_reused_texture_handle() {
+        let (mut backend, device, ctx, _buffer) = barrier_setup();
+        let texture = backend
+            .create_texture(
+                device,
+                crate::backend::TextureExtent::single_level(4, 4),
+                crate::types::TextureFormat::Rgba8Unorm,
+                TextureKind::Direct,
+                TextureFlags::empty(),
+            )
+            .unwrap();
+        let declared_tex = |usage: Usage| {
+            GpuCommand::DeclaredUses(vec![crate::backend::DeclaredUse {
+                resource: BarrierResource::Texture(texture),
+                usage,
+            }])
+        };
+        backend
+            .submit_standalone(ctx, &[declared_tex(WRITE), dispatch()], None)
+            .unwrap();
+        backend.destroy_texture(texture);
+        backend
+            .submit_standalone(ctx, &[declared_tex(READ), dispatch()], None)
+            .expect("reused handle starts clean: read after old write");
+        backend
+            .submit_standalone(ctx, &[declared_tex(WRITE), dispatch()], None)
+            .expect_err("new incarnation read->write without barrier must fail");
     }
 
     #[cfg(feature = "graphics")]

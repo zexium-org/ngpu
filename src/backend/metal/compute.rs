@@ -1914,31 +1914,45 @@ fn commit_submission(
         (sc.timeline_waiter.clone(), sc.timeline_event.clone())
     };
 
-    let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
-    ld.descriptors
-        .lock_unpoisoned()
-        .record_slot_usage(ctx, signal_value, used_slots);
+    // Resolve before allocating so a bad sync descriptor does not burn a
+    // timeline value, then hold the commit-order lock across allocation +
+    // enqueue: parallel recordings must reach the single command queue (and
+    // signal their shared events) in timeline order. See
+    // `LogicalDevice::commit_order_lock`.
     let host_sidecar = resolve_host_sidecar(state, request.sync)?;
-    super::pending_submit::enqueue_metal_commit(
-        &ld,
-        request.command_buffer,
-        signal_value,
-        timeline_event,
-        waiter,
-        host_sidecar,
-        Some(&sc_arc),
-        request.log_kind,
-        request.api_log_commit,
-        request.commit_instant,
-    )?;
+    let signal_value = {
+        let _commit_order = ld.commit_order_lock.lock_unpoisoned();
+        let signal_value = super::pending_submit::preallocate_device_timeline(&ld);
+        ld.descriptors
+            .lock_unpoisoned()
+            .record_slot_usage(ctx, signal_value, used_slots);
+        super::pending_submit::enqueue_metal_commit(
+            &ld,
+            request.command_buffer,
+            signal_value,
+            timeline_event,
+            waiter,
+            host_sidecar,
+            Some(&sc_arc),
+            request.log_kind,
+            request.api_log_commit,
+            request.commit_instant,
+        )?;
+        signal_value
+    };
 
     {
         let mut sc = sc_arc.lock_unpoisoned();
         sc.staging_belt.finish(signal_value);
         sc.texture_staging_pool
             .release(signal_value, request.texture_scratches);
-        sc.last_committed_timeline = Some(signal_value);
-        sc.last_submitted_seq = signal_value;
+        // Parallel submissions on one context can reach this tail out of
+        // allocation order; never move the watermarks backwards.
+        sc.last_committed_timeline = Some(
+            sc.last_committed_timeline
+                .map_or(signal_value, |last| last.max(signal_value)),
+        );
+        sc.last_submitted_seq = sc.last_submitted_seq.max(signal_value);
         for buffer in request.accel_uploads {
             sc.deletion_queue.queue(
                 signal_value,
