@@ -15,7 +15,7 @@ use crate::barrier::{Access, BarrierViolation, BarrierViolationKind, Stage, Usag
 use crate::checked::CheckedSpan;
 #[cfg(feature = "graphics")]
 use crate::checked::unorm8;
-use crate::sync::{MutexExt, RwLockExt};
+use crate::sync::{MutexExt, SharedState};
 #[cfg(feature = "graphics")]
 use crate::types::DepthStencilState;
 use crate::types::{
@@ -26,7 +26,7 @@ use anyhow::{Context as _, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
-    Arc, Barrier as ThreadBarrier, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    Arc, Barrier as ThreadBarrier, Mutex, MutexGuard, RwLockReadGuard, RwLockWriteGuard,
 };
 
 /// Mock GPU backend for testing.
@@ -63,7 +63,7 @@ pub struct MockBackend {
 
 /// Resource tables shared between [`MockBackend`] and submit sessions.
 ///
-/// Guarded by an `RwLock`: submits take it briefly (snapshot for barrier
+/// Guarded by a [`SharedState`]: submits take it briefly (snapshot for barrier
 /// validation, then per-copy execution), never across a whole submit.
 struct MockTables {
     adapters: Vec<AdapterInfo>,
@@ -151,7 +151,7 @@ struct MockLog {
 
 /// State shared between [`MockBackend`] and every [`MockSubmitSession`].
 struct MockShared {
-    tables: RwLock<MockTables>,
+    tables: SharedState<MockTables>,
     log: Mutex<MockLog>,
     /// Barrier state machine. Locked only to clone-validate-commit a
     /// submit stream, never across recording/execution.
@@ -342,7 +342,7 @@ impl MockBackend {
     pub fn new() -> Self {
         Self {
             shared: Arc::new(MockShared {
-                tables: RwLock::new(MockTables {
+                tables: SharedState::new(MockTables {
                     adapters: vec![AdapterInfo {
                         id: 0,
                         name: "Mock GPU".to_string(),
@@ -399,11 +399,11 @@ impl MockBackend {
     }
 
     fn tables(&self) -> RwLockReadGuard<'_, MockTables> {
-        self.shared.tables.read_unpoisoned()
+        self.shared.tables.read()
     }
 
     fn tables_mut(&self) -> RwLockWriteGuard<'_, MockTables> {
-        self.shared.tables.write_unpoisoned()
+        self.shared.tables.write()
     }
 
     fn log_mut(&self) -> MutexGuard<'_, MockLog> {
@@ -1225,7 +1225,7 @@ impl BarrierStreamBuilder {
 impl MockShared {
     fn context_arc(&self, ctx: ContextHandle) -> Result<Arc<Mutex<MockContextState>>> {
         self.tables
-            .read_unpoisoned()
+            .read()
             .contexts
             .get(&ctx)
             .map(Arc::clone)
@@ -1248,7 +1248,7 @@ impl MockShared {
         Arc<std::sync::atomic::AtomicU64>,
         Arc<crate::backend::submission_worker::SubmissionWorker>,
     )> {
-        let tables = self.tables.read_unpoisoned();
+        let tables = self.tables.read();
         let dev = tables
             .devices
             .get(&device)
@@ -1260,7 +1260,7 @@ impl MockShared {
     }
 
     fn check_device(&self, device: DeviceHandle) -> Result<()> {
-        if self.tables.read_unpoisoned().devices.contains_key(&device) {
+        if self.tables.read().devices.contains_key(&device) {
             Ok(())
         } else {
             anyhow::bail!("Invalid device handle")
@@ -1268,20 +1268,16 @@ impl MockShared {
     }
 
     fn scheduled_horizon(&self, device: DeviceHandle) -> u64 {
-        self.tables
-            .read_unpoisoned()
-            .devices
-            .get(&device)
-            .map_or(0, |dev| {
-                dev.timeline_next.load(Ordering::Acquire).saturating_sub(1)
-            })
+        self.tables.read().devices.get(&device).map_or(0, |dev| {
+            dev.timeline_next.load(Ordering::Acquire).saturating_sub(1)
+        })
     }
 
     /// Runtime-scoped idle: advance every context on `device` to the scheduled horizon.
     fn complete_device_seq_on_all_contexts(&self, device: DeviceHandle, seq: u64) {
         let contexts: Vec<_> = self
             .tables
-            .read_unpoisoned()
+            .read()
             .contexts
             .values()
             .map(Arc::clone)
@@ -1355,7 +1351,7 @@ impl MockShared {
     }
 
     fn barrier_snapshot(&self) -> BarrierSnapshot {
-        let tables = self.tables.read_unpoisoned();
+        let tables = self.tables.read();
         let mut bindless = HashMap::new();
         for (handle, buffer) in &tables.buffers {
             if buffer.bindless_index != 0 {
@@ -1405,7 +1401,7 @@ impl MockShared {
 
     fn write_buffer(&self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
         {
-            let mut tables = self.tables.write_unpoisoned();
+            let mut tables = self.tables.write();
             let buf = tables
                 .buffers
                 .get_mut(&buffer)
@@ -1429,7 +1425,7 @@ impl MockShared {
         data: &[u8],
     ) -> Result<()> {
         {
-            let mut tables = self.tables.write_unpoisoned();
+            let mut tables = self.tables.write();
             let tex = tables
                 .textures
                 .get_mut(&texture)
@@ -1501,7 +1497,7 @@ impl MockShared {
         dst_offset: u64,
         size: u64,
     ) -> Result<()> {
-        let mut tables = self.tables.write_unpoisoned();
+        let mut tables = self.tables.write();
         let copy_len = usize::try_from(size)?;
         let src_data = {
             let src_buf = tables
@@ -1535,7 +1531,7 @@ impl MockShared {
         dst: BufferHandle,
         layout: crate::backend::TextureCopyFootprint,
     ) -> Result<()> {
-        let mut guard = self.tables.write_unpoisoned();
+        let mut guard = self.tables.write();
         let tables = &mut *guard;
         let tex = tables
             .textures
@@ -1579,7 +1575,7 @@ impl MockShared {
     ) -> Result<()> {
         self.check_device(device)?;
         let attachments = {
-            let tables = self.tables.read_unpoisoned();
+            let tables = self.tables.read();
             let render_target = tables
                 .render_targets
                 .get(&target)
@@ -1604,7 +1600,7 @@ impl MockShared {
             .lock_unpoisoned()
             .recorded_commands
             .push(commands.to_vec());
-        let mut tables = self.tables.write_unpoisoned();
+        let mut tables = self.tables.write();
         for (texture, load) in attachments {
             let crate::types::LoadOp::Clear(clear_color) = load else {
                 continue;
@@ -1639,12 +1635,7 @@ impl MockShared {
         commands: &[RenderCommand],
     ) -> Result<()> {
         self.check_device(device)?;
-        if !self
-            .tables
-            .read_unpoisoned()
-            .render_targets
-            .contains_key(&target)
-        {
+        if !self.tables.read().render_targets.contains_key(&target) {
             anyhow::bail!("Invalid render target handle");
         }
         let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
@@ -3025,7 +3016,7 @@ mod tests {
         backend
             .shared
             .tables
-            .read_unpoisoned()
+            .read()
             .surface_pending_acquire
             .get(&surface)
             .copied()
@@ -4186,7 +4177,7 @@ mod tests {
         backend
             .shared
             .tables
-            .read_unpoisoned()
+            .read()
             .devices
             .get(&device)
             .unwrap()

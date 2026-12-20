@@ -254,6 +254,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         retired_floor: AtomicU64::new(0),
         deletion_queue: Mutex::new(DeletionQueue::new()),
         queue_lock: Arc::new(Mutex::new(())),
+        commit_order_lock: Mutex::new(()),
         submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
             crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
         )?),

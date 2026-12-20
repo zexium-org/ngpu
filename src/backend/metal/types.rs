@@ -819,6 +819,22 @@ pub struct LogicalDevice {
     /// serialising the queue-enqueue moment.  Cloned out of `LogicalDevice` before
     /// recording begins so the global backend lock can be dropped before commit.
     pub queue_lock: Arc<Mutex<()>>,
+    /// Serialises timeline allocation with submission-worker enqueue.
+    ///
+    /// Recording runs in parallel (see [`MetalShared`]), so two submissions
+    /// can finish encoding in either order. Holding this lock across
+    /// `preallocate_device_timeline` + enqueue keeps allocation order,
+    /// worker FIFO order, and the per-context shared-event signal order
+    /// identical on the single command queue: a later-allocated value can
+    /// never be committed (and signaled) before an earlier one. It is held
+    /// only for the commit tail, never across recording, and is distinct
+    /// from [`Self::queue_lock`] because the inline-commit path executes
+    /// the pending submit (which takes `queue_lock`) on the calling thread
+    /// while this lock is held.
+    ///
+    /// Lock order: `commit_order_lock` → `descriptors` / per-context mutex
+    /// / `queue_lock`. No path takes it while holding any of those.
+    pub commit_order_lock: Mutex<()>,
     /// Async FIFO worker for `command_buffer.commit()` (render thread enqueues, worker runs).
     pub submission_worker: Arc<crate::backend::submission_worker::SubmissionWorker>,
     /// Incrementally maintained `useResources:count:usage:` sets subscribed to resource tables.
@@ -1859,6 +1875,22 @@ impl ContextState {
         }
     }
 }
+
+/// Backend tables shared between [`super::MetalBackend`] and every
+/// per-context submit session (mirrors the mock backend's `MockShared`).
+///
+/// Sessions clone this handle at context creation and record under a read
+/// guard, so submissions encode in parallel without the global backend
+/// mutex. Table mutation (resource create/destroy, surface state, shader
+/// compilation) takes the write guard through `MetalBackend` and therefore
+/// still excludes in-flight recording, as the global mutex did before.
+/// Per-device and per-context state reached through the tables already has
+/// its own interior synchronisation (`Arc<LogicalDevice>` fields,
+/// `Arc<Mutex<MetalSubmissionContext>>`, [`super::mtl::SyncArgumentEncoder`]);
+/// the `Exclusive` command buffer of a submission is created, encoded, and
+/// handed to the submission worker on the recording thread and is never
+/// shared. See [`crate::sync::SharedState`] for the lock contract.
+pub(super) type MetalShared = crate::sync::SharedState<MetalState>;
 
 /// Consolidated Metal backend state.
 pub(super) struct MetalState {
