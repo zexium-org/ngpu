@@ -413,10 +413,14 @@ impl CommandEncoder {
                 );
                 return;
             };
+            // Both mip operands are storage (src ReadWrite, dst Write) and the
+            // barrier is whole-texture, so the after side must stay Write:
+            // Compute/Read would transition the texture to a sampled-read layout
+            // (DX12 SRV) immediately before the UAV dispatch writes dst.
             self.barrier(&[ResourceBarrier::Texture {
                 texture,
                 before: compute(Access::Write),
-                after: compute(Access::Read),
+                after: compute(Access::Write),
             }]);
             let mut pass = self.begin_compute_pass(Some("generate_mipmaps"));
             pass.set_pipeline(&pipeline);
@@ -776,6 +780,26 @@ mod tests {
         };
         assert_eq!(count(|c| matches!(c, GpuCommand::Dispatch { .. })), 3);
         assert_eq!(count(|c| matches!(c, GpuCommand::ResourceBarrier(_))), 3);
+        // Each barrier must keep the texture in storage-write state for the
+        // dispatch that follows: src and dst mips are both UAV operands, so a
+        // Compute/Read after side would move dst to a sampled layout (DX12 SRV)
+        // right before it is written.
+        let compute_write = Usage {
+            access: Access::Write,
+            stage: Stage::Compute,
+        };
+        let mut barriers = 0;
+        for command in &recorded.commands {
+            let GraphCommand::Compute(GpuCommand::ResourceBarrier(list)) = command else {
+                continue;
+            };
+            for barrier in list {
+                assert_eq!(barrier.before, compute_write);
+                assert_eq!(barrier.after, compute_write);
+                barriers += 1;
+            }
+        }
+        assert_eq!(barriers, 3);
         Ok(())
     }
 
