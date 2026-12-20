@@ -21,7 +21,7 @@ impl ImageHeaps {
     pub(super) fn acquire(
         &self,
         key: ClassKey,
-        allocate: impl FnOnce(u64) -> Result<sys::DeviceMemory>,
+        allocate: impl FnMut(u64) -> Result<sys::DeviceMemory>,
     ) -> Result<Placement<sys::DeviceMemory>> {
         self.heaps.lock_unpoisoned().acquire(key, allocate)
     }
