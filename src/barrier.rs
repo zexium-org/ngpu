@@ -496,15 +496,6 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         }
     }
 
-    /// 未同期使用だけを消す（同期済みは保持）。
-    ///
-    /// レンダーパスの暗黙同期など、提出途中で未同期状態が解消される場合に使う。
-    pub fn clear_pending(&mut self) {
-        for entry in self.entries.values_mut() {
-            entry.pending = None;
-        }
-    }
-
     /// 資源の記録を忘れる（ホスト書き込みや破棄の後など）。
     pub fn forget(&mut self, resource: &K) {
         self.entries.remove(resource);

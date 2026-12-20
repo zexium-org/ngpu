@@ -308,6 +308,14 @@ impl RenderTarget {
         self.inner.formats()
     }
 
+    /// カラーアタッチメント `index` のバックエンドテクスチャハンドル。
+    /// バリア導出がアタッチメント書き込みを記録するために使う。
+    pub(super) fn color_texture_raw(&self, index: u32) -> Option<u64> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.inner.color_texture(index))
+    }
+
     /// カラーアタッチメント `index` をコピーなしでサンプル可能なテクスチャとして返す。
     ///
     /// 返したテクスチャはレンダーターゲットが所有する資源を参照し、生存中はレンダーターゲットを保持する。

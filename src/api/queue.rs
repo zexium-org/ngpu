@@ -99,8 +99,13 @@ fn push_barriers(commands: &mut Vec<GraphCommand>, barriers: Vec<ResourceBarrier
 ///
 /// 明示的バリアとコピー（暗黙同期）はトラッカーを更新するだけであり、
 /// 明示的バリアの `before` 不一致は提出を失敗させない（バリア自体は実行され、
-/// トラッカーは `after` へ進む）。レンダー区間は未同期使用を消す
-/// （アタッチメントの暗黙同期）が、同期済み使用は保持する。
+/// トラッカーは `after` へ進む）。レンダー区間の宣言使用は区間直前の
+/// マーカーとして現れるため、導出バリアはパス開始前に置かれる。
+/// カラーアタッチメントは暗黙同期のアタッチメント書き込みとして記録され
+/// （パス自体が遷移を行い、終了後はサンプリングレイアウトで休む）、
+/// 後続の宣言読み取りにはアタッチメント書き込みからのバリアが導出される。
+/// 区間を跨いでも他の資源の未同期使用は保持されるので、描画側の宣言
+/// 書き込みの後の宣言読み取りにもバリアが導出される。
 fn derive_barriers(
     commands: Vec<GraphCommand>,
     tracker: &mut UsageTracker<BarrierResource>,
@@ -152,8 +157,15 @@ fn derive_barriers(
                 record_implicit_uses(gpu, tracker);
                 derived.push(command);
             }
-            GraphCommand::Render { .. } => {
-                tracker.clear_pending();
+            GraphCommand::Render {
+                ref attachments, ..
+            } => {
+                for attachment in attachments {
+                    tracker.record_implicit_use(
+                        BarrierResource::Texture(*attachment),
+                        Usage::COLOR_ATTACHMENT_WRITE,
+                    );
+                }
                 derived.push(command);
             }
         }
@@ -495,6 +507,168 @@ impl Queue {
 mod tests {
     use super::*;
     use crate::api::Device;
+    use crate::backend::DeclaredUse;
+    use crate::barrier::{Access, Stage};
+
+    /// テクスチャ読み取りをレンダーパスで宣言したときの解決済み使用
+    /// （`RenderPass::declare_uses` が積む形）。
+    const RENDER_SAMPLED_READ: Usage = Usage {
+        access: Access::READ.union(Access::SAMPLED),
+        stage: Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
+    };
+    /// バッファ書き込みをレンダーパスで宣言したときの解決済み使用。
+    const RENDER_STORAGE_WRITE: Usage = Usage {
+        access: Access::READ.union(Access::WRITE).union(Access::STORAGE),
+        stage: Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
+    };
+
+    fn declared(resource: BarrierResource, usage: Usage) -> GraphCommand {
+        GraphCommand::Compute(GpuCommand::DeclaredUses(vec![DeclaredUse {
+            resource,
+            usage,
+        }]))
+    }
+
+    fn dispatch() -> GraphCommand {
+        GraphCommand::Compute(GpuCommand::Dispatch {
+            label: None,
+            workgroups_x: 1,
+            workgroups_y: 1,
+            workgroups_z: 1,
+        })
+    }
+
+    fn render_segment(attachments: Vec<u64>) -> GraphCommand {
+        GraphCommand::Render {
+            target: 1,
+            colors: Vec::new(),
+            attachments,
+            commands: Vec::new(),
+        }
+    }
+
+    fn barriers(commands: &[GraphCommand]) -> Vec<ResourceBarrier> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                GraphCommand::Compute(GpuCommand::ResourceBarrier(list)) => Some(list.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn derive_render_attachment_then_compute_sampled_read() -> Result<()> {
+        let attachment = BarrierResource::Texture(10);
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                render_segment(vec![10]),
+                declared(attachment, Usage::COMPUTE_SAMPLED_READ),
+                dispatch(),
+            ],
+            &mut tracker,
+        )?;
+        // アタッチメント書き込み -> コンピュートのサンプリング読み取りの
+        // バリアが宣言マーカー直前（ディスパッチ前）へ導出される。
+        assert!(matches!(
+            derived.as_slice(),
+            [
+                GraphCommand::Render { .. },
+                GraphCommand::Compute(GpuCommand::ResourceBarrier(_)),
+                GraphCommand::Compute(GpuCommand::DeclaredUses(_)),
+                GraphCommand::Compute(GpuCommand::Dispatch { .. }),
+            ]
+        ));
+        assert_eq!(
+            barriers(&derived),
+            vec![ResourceBarrier {
+                resource: attachment,
+                before: Usage::COLOR_ATTACHMENT_WRITE,
+                after: Usage::COMPUTE_SAMPLED_READ,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn derive_compute_write_then_render_declared_read() -> Result<()> {
+        let texture = BarrierResource::Texture(11);
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                declared(texture, Usage::COMPUTE_STORAGE_WRITE),
+                dispatch(),
+                declared(texture, RENDER_SAMPLED_READ),
+                render_segment(vec![10]),
+            ],
+            &mut tracker,
+        )?;
+        // バリアはレンダー区間直前の宣言マーカーの前（パス開始前）に入る。
+        assert!(matches!(
+            derived.as_slice(),
+            [
+                GraphCommand::Compute(GpuCommand::DeclaredUses(_)),
+                GraphCommand::Compute(GpuCommand::Dispatch { .. }),
+                GraphCommand::Compute(GpuCommand::ResourceBarrier(_)),
+                GraphCommand::Compute(GpuCommand::DeclaredUses(_)),
+                GraphCommand::Render { .. },
+            ]
+        ));
+        assert_eq!(
+            barriers(&derived),
+            vec![ResourceBarrier {
+                resource: texture,
+                before: Usage::COMPUTE_STORAGE_WRITE,
+                after: RENDER_SAMPLED_READ,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn derive_render_read_then_compute_read_needs_no_barrier() -> Result<()> {
+        let texture = BarrierResource::Texture(11);
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                declared(texture, RENDER_SAMPLED_READ),
+                render_segment(vec![10]),
+                declared(texture, Usage::COMPUTE_SAMPLED_READ),
+                dispatch(),
+            ],
+            &mut tracker,
+        )?;
+        assert!(barriers(&derived).is_empty(), "{derived:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn derive_render_declared_write_then_compute_read() -> Result<()> {
+        // 描画側の宣言書き込みはレンダー区間を跨いでも保持され、
+        // 後続の宣言読み取りへバリアが導出される。
+        let buffer = BarrierResource::Buffer(20);
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                declared(buffer, RENDER_STORAGE_WRITE),
+                render_segment(vec![10]),
+                declared(buffer, Usage::COMPUTE_STORAGE_READ),
+                dispatch(),
+            ],
+            &mut tracker,
+        )?;
+        assert_eq!(
+            barriers(&derived),
+            vec![ResourceBarrier {
+                resource: buffer,
+                before: RENDER_STORAGE_WRITE,
+                after: Usage::COMPUTE_STORAGE_READ,
+            }]
+        );
+        Ok(())
+    }
 
     #[test]
     fn wait_timeout_returns_submit_timeout_for_incomplete_submission() -> Result<()> {

@@ -1581,6 +1581,7 @@ pub(super) fn submit_graph_with_scope(
                 target,
                 colors,
                 commands: render_cmds,
+                ..
             } => recorder.record_render_pass(
                 commands,
                 (target, colors.as_slice(), render_cmds.as_slice()),

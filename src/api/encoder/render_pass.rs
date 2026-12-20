@@ -1,8 +1,8 @@
 //! レンダーパスの記録。`Drop` でパスを確定し、エンコーダへ 1 つの描画セグメントとして追加する。
 
-use super::CommandEncoder;
+use super::{CommandEncoder, ResourceUse, Stage};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline, RenderTarget};
-use crate::backend::{GraphCommand, RenderCommand};
+use crate::backend::{DeclaredUse, GpuCommand, GraphCommand, RenderCommand};
 use crate::types::{
     Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, SampleCount, StoreOp,
     TextureFormat,
@@ -36,9 +36,16 @@ pub struct RenderPass<'a> {
     encoder: &'a mut CommandEncoder,
     target: u64,
     colors: Vec<ColorPassOps>,
+    /// カラーアタッチメントのテクスチャハンドル（`colors` と同順）。
+    /// 提出時のバリア導出がアタッチメント書き込みとして記録する。
+    attachments: Vec<u64>,
     slot_formats: Vec<TextureFormat>,
     sample_count: SampleCount,
     commands: Vec<RenderCommand>,
+    /// 次の描画で消費される宣言使用。
+    staged_uses: Vec<DeclaredUse>,
+    /// 描画で消費済みの宣言使用。Drop でパス開始前のマーカーとして出す。
+    declared_uses: Vec<DeclaredUse>,
     pipeline_bound: bool,
     valid: bool,
 }
@@ -88,16 +95,32 @@ impl CommandEncoder {
             }
         }
         let validated = validate_colors(desc.colors);
-        let (target, slot_formats, valid) = match validated {
+        let (target, slot_formats, attachments, valid) = match validated {
             Ok((target, formats)) => {
                 if let Some(first) = desc.colors.first() {
                     self.hold(first.target.keepalive());
                 }
-                (target, formats, true)
+                // アタッチメント書き込みをバリア導出へ渡すため、テクスチャ
+                // ハンドルを解決しておく。解決できないアタッチメントがあると
+                // 後続の宣言読み取りへバリアを導出できないので検証エラーにする。
+                let attachments: Option<Vec<u64>> = desc
+                    .colors
+                    .iter()
+                    .map(|attachment| attachment.target.color_texture_raw(attachment.index))
+                    .collect();
+                match attachments {
+                    Some(attachments) => (target, formats, attachments, true),
+                    None => {
+                        self.fail_validation(
+                            "render target color attachment has no texture for barrier tracking",
+                        );
+                        (target, formats, Vec::new(), false)
+                    }
+                }
             }
             Err(message) => {
                 self.fail_validation(&message);
-                (0, Vec::new(), false)
+                (0, Vec::new(), Vec::new(), false)
             }
         };
         let commands = desc
@@ -123,8 +146,11 @@ impl CommandEncoder {
             encoder: self,
             target,
             colors,
+            attachments,
             slot_formats,
             commands,
+            staged_uses: Vec::new(),
+            declared_uses: Vec::new(),
             pipeline_bound: false,
             valid,
         }
@@ -132,6 +158,36 @@ impl CommandEncoder {
 }
 
 impl RenderPass<'_> {
+    /// 次の描画が触る資源を宣言する。
+    ///
+    /// 提出時にキューが必要なバリアを導出してパス開始前に挿入する。
+    /// 宣言は次の描画（[`Self::draw`] / [`Self::draw_indexed`] /
+    /// [`Self::draw_mesh_tasks`]）で消費され、消費されずにパスが終わると
+    /// [`CommandEncoder::finish`] で検証エラーになる。パス内の全宣言は
+    /// パス開始前へ繰り上げられ、同一資源は和集合として扱われるため、
+    /// パス内の描画同士のハザードはバリアで解消できない（パスを分けること）。
+    /// カラーアタッチメント自体は宣言不要（アタッチメント書き込みとして
+    /// 自動で記録され、後続パス／ディスパッチの宣言読み取りへバリアが導出される）。
+    ///
+    /// 段はグラフィックスシェーダ（頂点／フラグメント／メッシュ）として
+    /// 解決される。テクスチャ読み取りはサンプリング、書き込みはストレージ、
+    /// バッファ読み取りはストレージ／ユニフォームとして補完される。
+    /// 頂点／インデックスバッファを宣言する場合は
+    /// `Access::READ | Access::VERTEX_FETCH` のように種別を指定すること。
+    pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
+        let staged = &mut self.staged_uses;
+        self.encoder.stage_declared_uses_into(
+            staged,
+            uses,
+            Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+        );
+    }
+
+    /// 積まれた宣言使用を描画で消費する。
+    fn consume_declared_uses(&mut self) {
+        self.declared_uses.append(&mut self.staged_uses);
+    }
+
     fn require_pipeline(&mut self, operation: &str) -> bool {
         if !self.pipeline_bound {
             self.encoder
@@ -201,6 +257,7 @@ impl RenderPass<'_> {
         if !self.require_pipeline("draw_mesh_tasks") {
             return;
         }
+        self.consume_declared_uses();
         self.commands.push(RenderCommand::DispatchMesh { x, y, z });
     }
 
@@ -273,6 +330,7 @@ impl RenderPass<'_> {
             self.count(&vertices, "vertex"),
             self.count(&instances, "instance"),
         ) {
+            self.consume_declared_uses();
             self.commands.push(RenderCommand::Draw {
                 vertex_count,
                 instance_count,
@@ -291,6 +349,7 @@ impl RenderPass<'_> {
             self.count(&indices, "index"),
             self.count(&instances, "instance"),
         ) {
+            self.consume_declared_uses();
             self.commands.push(RenderCommand::DrawIndexed {
                 index_count,
                 instance_count,
@@ -304,14 +363,265 @@ impl RenderPass<'_> {
 
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
+        if !self.staged_uses.is_empty() {
+            self.encoder
+                .fail_validation("declared uses were not consumed by a draw");
+        }
         if !self.valid {
             return;
+        }
+        // 宣言使用はパス開始前のマーカーとして出し、提出時の導出バリアが
+        // パス開始前に置かれるようにする。
+        if !self.declared_uses.is_empty() {
+            let uses = std::mem::take(&mut self.declared_uses);
+            self.encoder
+                .commands
+                .push(GraphCommand::Compute(GpuCommand::DeclaredUses(uses)));
         }
         let commands = std::mem::take(&mut self.commands);
         self.encoder.commands.push(GraphCommand::Render {
             target: self.target,
             colors: std::mem::take(&mut self.colors),
+            attachments: std::mem::take(&mut self.attachments),
             commands,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Access, Usage};
+    use super::*;
+    use crate::api::{
+        ComputePipeline, ComputePipelineDesc, Device, Queue, RenderPipelineDesc, RenderTargetDesc,
+        Result, ShaderDesc, Texture, TextureDesc,
+    };
+    use crate::backend::BarrierResource;
+    use crate::types::{
+        Color, ColorTargetState, PrimitiveTopology, ResourceAccess, SampleCount, TextureFlags,
+        TextureFormat, TextureKind, VertexBufferLayout,
+    };
+
+    struct Fixture {
+        device: Device,
+        queue: Queue,
+        target: RenderTarget,
+        render_pipeline: RenderPipeline,
+        compute_pipeline: ComputePipeline,
+    }
+
+    fn make_fixture() -> Result<Fixture> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let target = device.create_render_target(&RenderTargetDesc {
+            width: 8,
+            height: 8,
+            color_formats: vec![TextureFormat::Rgba8Unorm],
+            depth: None,
+            sample_count: SampleCount::X1,
+        })?;
+        let shader = device.create_shader(&ShaderDesc {
+            label: None,
+            source: crate::shaders::TRIANGLE,
+            gpu_types: &[],
+        })?;
+        let render_pipeline = device.create_render_pipeline(&RenderPipelineDesc {
+            vertex: &shader,
+            fragment: &shader,
+            vertex_layout: VertexBufferLayout::empty(),
+            topology: PrimitiveTopology::TriangleList,
+            targets: &[ColorTargetState {
+                format: TextureFormat::Rgba8Unorm,
+                ..Default::default()
+            }],
+            depth_stencil: None,
+            sample_count: SampleCount::X1,
+        })?;
+        let compute_shader = device.create_shader(&ShaderDesc {
+            label: None,
+            source: crate::shaders::GENERATE_MIPMAP,
+            gpu_types: &[],
+        })?;
+        let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &compute_shader,
+        })?;
+        Ok(Fixture {
+            device,
+            queue,
+            target,
+            render_pipeline,
+            compute_pipeline,
+        })
+    }
+
+    fn texture(device: &Device) -> Result<Texture> {
+        device.create_texture(&TextureDesc {
+            label: None,
+            width: 8,
+            height: 8,
+            format: TextureFormat::Rgba8Unorm,
+            kind: TextureKind::DirectInterpolated,
+            flags: TextureFlags::empty(),
+            mip_levels: 1,
+        })
+    }
+
+    impl Fixture {
+        /// 描画 1 回のレンダーパスを記録する。`declared` があれば宣言し、
+        /// `bound` があればサンプリング束縛する。
+        fn record_draw(
+            &self,
+            encoder: &mut CommandEncoder,
+            declared: Option<&Texture>,
+            bound: Option<&Texture>,
+        ) {
+            let colors = [ColorAttachment {
+                target: &self.target,
+                index: 0,
+                load: LoadOp::Clear(Color::BLACK),
+                store: StoreOp::Store,
+            }];
+            let desc = RenderPassDesc {
+                label: None,
+                colors: &colors,
+                depth_clear: None,
+            };
+            let mut pass = encoder.begin_render_pass(&desc);
+            pass.set_pipeline(&self.render_pipeline);
+            if let Some(texture) = declared {
+                pass.declare_uses(&[ResourceUse::texture(texture, Access::Read)]);
+            }
+            if let Some(texture) = bound {
+                let id = texture
+                    .bindless_id(ResourceAccess::Read, 0)
+                    .expect("sampled bindless id");
+                pass.set_bindings(&[id], &[]);
+            }
+            pass.draw(0..3, 0..1);
+        }
+
+        fn record_dispatch(
+            &self,
+            encoder: &mut CommandEncoder,
+            declared: Option<(&Texture, Access)>,
+            bound: Option<&Texture>,
+        ) {
+            let mut pass = encoder.begin_compute_pass(None);
+            pass.set_pipeline(&self.compute_pipeline);
+            if let Some((texture, access)) = declared {
+                pass.declare_uses(&[ResourceUse::texture(texture, access)]);
+            }
+            if let Some(texture) = bound {
+                let id = texture
+                    .bindless_id(ResourceAccess::Read, 0)
+                    .expect("sampled bindless id");
+                pass.set_bindings(&[id], &[]);
+            }
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+    }
+
+    #[test]
+    fn declare_uses_emits_marker_before_segment_with_attachments() -> Result<()> {
+        let fixture = make_fixture()?;
+        let sampled = texture(&fixture.device)?;
+        let attachment = fixture.target.texture(0)?;
+
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_draw(&mut encoder, Some(&sampled), Some(&sampled));
+        let recorded = encoder.finish()?;
+        assert!(matches!(
+            recorded.commands.as_slice(),
+            [
+                GraphCommand::Compute(GpuCommand::DeclaredUses(uses)),
+                GraphCommand::Render { attachments, .. },
+            ] if uses.len() == 1
+                && uses[0].resource == BarrierResource::Texture(sampled.raw())
+                && uses[0].usage
+                    == (Usage {
+                        access: Access::READ | Access::SAMPLED,
+                        stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+                    })
+                && attachments.as_slice() == [attachment.raw()]
+        ));
+
+        // 消費されない宣言は finish でエラー。
+        let mut encoder = fixture.device.create_command_encoder(None);
+        {
+            let colors = [ColorAttachment {
+                target: &fixture.target,
+                index: 0,
+                load: LoadOp::Clear(Color::BLACK),
+                store: StoreOp::Store,
+            }];
+            let desc = RenderPassDesc {
+                label: None,
+                colors: &colors,
+                depth_clear: None,
+            };
+            let mut pass = encoder.begin_render_pass(&desc);
+            pass.set_pipeline(&fixture.render_pipeline);
+            pass.declare_uses(&[ResourceUse::texture(&sampled, Access::Read)]);
+        }
+        assert!(encoder.finish().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn submit_render_then_compute_sampled_read_derives_barrier() -> Result<()> {
+        let fixture = make_fixture()?;
+        let attachment = fixture.target.texture(0)?;
+
+        // アタッチメント書き込みの後、明示バリアなしで宣言読み取りできる。
+        // mock のバリア検証が導出済みストリームを受け付けることまで含む。
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_draw(&mut encoder, None, None);
+        fixture.record_dispatch(
+            &mut encoder,
+            Some((&attachment, Access::READ | Access::SAMPLED)),
+            Some(&attachment),
+        );
+        fixture.queue.submit([encoder.finish()?])?;
+        Ok(())
+    }
+
+    #[test]
+    fn submit_compute_write_then_render_declared_read_derives_barrier() -> Result<()> {
+        let fixture = make_fixture()?;
+        let sampled = texture(&fixture.device)?;
+
+        // コンピュート書き込み -> レンダー宣言読み取り -> コンピュート
+        // 宣言読み取り（読み取り -> 読み取りはバリア不要）を通しで提出する。
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_dispatch(&mut encoder, Some((&sampled, Access::Write)), None);
+        fixture.record_draw(&mut encoder, Some(&sampled), Some(&sampled));
+        fixture.record_dispatch(
+            &mut encoder,
+            Some((&sampled, Access::READ | Access::SAMPLED)),
+            Some(&sampled),
+        );
+        fixture.queue.submit([encoder.finish()?])?;
+        Ok(())
+    }
+
+    #[test]
+    fn submit_missing_declaration_is_rejected_by_mock_validation() -> Result<()> {
+        // レンダー -> コンピュート: 宣言もバリアもなくアタッチメントを
+        // サンプリング束縛すると mock 検証が弾く。
+        let fixture = make_fixture()?;
+        let attachment = fixture.target.texture(0)?;
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_draw(&mut encoder, None, None);
+        fixture.record_dispatch(&mut encoder, None, Some(&attachment));
+        assert!(fixture.queue.submit([encoder.finish()?]).is_err());
+
+        // コンピュート書き込み -> レンダー: 宣言なく束縛した描画も弾く。
+        let fixture = make_fixture()?;
+        let sampled = texture(&fixture.device)?;
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_dispatch(&mut encoder, Some((&sampled, Access::Write)), None);
+        fixture.record_draw(&mut encoder, None, Some(&sampled));
+        assert!(fixture.queue.submit([encoder.finish()?]).is_err());
+        Ok(())
     }
 }

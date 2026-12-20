@@ -678,13 +678,16 @@ pub struct ResourceBarrier {
     pub after: crate::barrier::Usage,
 }
 
-/// One use declared ahead of a dispatch / trace via
-/// `ComputePass::declare_uses` / `RayTracingPass::declare_uses`.
+/// One use declared ahead of a dispatch / trace / draw via
+/// `ComputePass::declare_uses` / `RayTracingPass::declare_uses` /
+/// `RenderPass::declare_uses`.
 ///
 /// `usage` is already resolved (kind bits filled). At submit time the queue
 /// derives and inserts any needed [`ResourceBarrier`] before the
 /// [`GpuCommand::DeclaredUses`] marker; backends may ignore the marker or use
-/// it for layout tracking.
+/// it for layout tracking. Render-pass declarations are hoisted into one
+/// marker immediately before the [`GraphCommand::Render`] segment, so the
+/// derived barriers land before the pass begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeclaredUse {
     pub resource: BarrierResource,
@@ -871,9 +874,10 @@ pub enum GpuCommand {
     FrameTableStaging { data: std::sync::Arc<[u32]> },
     /// Explicit per-resource barriers recorded by [`crate::api::CommandEncoder::barrier`].
     ResourceBarrier(Vec<ResourceBarrier>),
-    /// Declared uses for the next dispatch / trace. Marker only: the queue
-    /// inserts derived [`Self::ResourceBarrier`] commands before it at submit
-    /// time, so backends may ignore it or use it for layout tracking.
+    /// Declared uses for the next dispatch / trace, or for the render
+    /// segment that immediately follows. Marker only: the queue inserts
+    /// derived [`Self::ResourceBarrier`] commands before it at submit time,
+    /// so backends may ignore it or use it for layout tracking.
     DeclaredUses(Vec<DeclaredUse>),
     /// GPU build of a BLAS or TLAS. The backend inserts an AS-build → shader-read barrier.
     BuildAccelerationStructure(AccelBuildCommand),
@@ -970,6 +974,11 @@ pub enum GraphCommand {
     Render {
         target: RenderTargetHandle,
         colors: Vec<crate::types::ColorPassOps>,
+        /// Color attachment textures, in `colors` order. Barrier derivation
+        /// (queue) and validation (mock) record each as an attachment write;
+        /// recording backends may ignore them (the pass itself transitions
+        /// the attachments and leaves them in the sampled layout).
+        attachments: Vec<TextureHandle>,
         commands: Vec<RenderCommand>,
     },
 }
@@ -1640,6 +1649,7 @@ pub trait GpuBackendMut:
                     target,
                     colors,
                     commands: render_cmds,
+                    ..
                 } => {
                     #[cfg(feature = "graphics")]
                     {

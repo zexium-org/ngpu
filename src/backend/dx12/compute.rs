@@ -3265,6 +3265,7 @@ fn record_graph_command(
             target,
             colors,
             commands: render_cmds,
+            ..
         } => {
             let _tz = tracy_zone!("dx12.render_pass");
             let compute_to_render = compute_to_render_barrier();

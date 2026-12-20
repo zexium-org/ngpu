@@ -2066,6 +2066,7 @@ impl<'a> GraphRecording<'a> {
                 target,
                 colors,
                 commands,
+                ..
             } => {
                 self.flush_compute()?;
                 self.record_render(*target, colors, commands)
