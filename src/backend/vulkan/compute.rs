@@ -221,24 +221,113 @@ fn collect_slot_keys_from_graph_commands(
     slots
 }
 
-/// Pipeline stages of one barrier side.
+/// Merge same-resource entries of one barrier vec: `before` and `after` both
+/// become the union, so the single recorded barrier synchronizes the widest
+/// declared scope. First-occurrence order is preserved.
+fn dedupe_resource_barriers(barriers: &[ResourceBarrier]) -> Vec<ResourceBarrier> {
+    let mut merged: Vec<ResourceBarrier> = Vec::with_capacity(barriers.len());
+    for barrier in barriers {
+        if let Some(held) = merged
+            .iter_mut()
+            .find(|held| held.resource == barrier.resource)
+        {
+            held.before = held.before.union(barrier.before);
+            held.after = held.after.union(barrier.after);
+        } else {
+            merged.push(*barrier);
+        }
+    }
+    merged
+}
+
+/// Pipeline stages of one barrier side, OR-ed bit by bit from the declared
+/// [`Stage`] bits plus the stages the declared access kinds imply (an access
+/// bit is only valid with a supporting stage in the mask).
 ///
 /// When `on_graphics_queue` is false (dedicated async-compute family), graphics
-/// stages must not appear — VUID-vkCmdPipelineBarrier2-*-09673/09674.
+/// stages must not appear — VUID-vkCmdPipelineBarrier2-*-09673/09674 — so they
+/// are masked out and an otherwise-empty mask falls back to `COMPUTE_SHADER`
+/// (the old `Stage::Render` behaviour on a compute queue).
 fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> sys::PipelineStageFlags2 {
-    match usage.stage {
-        Stage::Compute => {
-            sys::PipelineStageFlags2::COMPUTE_SHADER
-                | sys::PipelineStageFlags2::DRAW_INDIRECT
-                | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
-        }
-        Stage::Transfer => {
-            sys::PipelineStageFlags2::TRANSFER
-                | sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
-        }
-        Stage::Render if on_graphics_queue => sys::PipelineStageFlags2::ALL_GRAPHICS,
-        Stage::Render => sys::PipelineStageFlags2::COMPUTE_SHADER,
+    use sys::PipelineStageFlags2 as VkStage;
+    let stage = usage.stage;
+    let access = usage.access;
+    let mut out = VkStage::empty();
+    if stage.contains(Stage::COMPUTE) {
+        out |= VkStage::COMPUTE_SHADER;
     }
+    if stage.contains(Stage::TRANSFER) {
+        out |= VkStage::TRANSFER;
+    }
+    if stage.contains(Stage::VERTEX) {
+        out |= VkStage::VERTEX_SHADER;
+    }
+    if stage.contains(Stage::FRAGMENT) {
+        out |= VkStage::FRAGMENT_SHADER;
+    }
+    if stage.contains(Stage::MESH) {
+        // No dedicated mesh/task stage constant in `sys::flags`; ALL_GRAPHICS
+        // includes the mesh and task stages.
+        out |= VkStage::ALL_GRAPHICS;
+    }
+    if stage.contains(Stage::RAY_TRACING) {
+        out |= VkStage::RAY_TRACING_SHADER_KHR;
+    }
+    if stage.contains(Stage::INDIRECT) {
+        out |= VkStage::DRAW_INDIRECT;
+    }
+    if stage.contains(Stage::VERTEX_INPUT) {
+        out |= VkStage::VERTEX_INPUT;
+    }
+    if stage.contains(Stage::COLOR_OUTPUT) {
+        out |= VkStage::COLOR_ATTACHMENT_OUTPUT;
+    }
+    if stage.contains(Stage::DEPTH_STENCIL) {
+        out |= VkStage::EARLY_FRAGMENT_TESTS | VkStage::LATE_FRAGMENT_TESTS;
+    }
+    if stage.contains(Stage::PRESENT) {
+        // Present has no pipeline stage; COLOR_ATTACHMENT_OUTPUT is the
+        // conventional stage to synchronize against before presenting.
+        out |= VkStage::COLOR_ATTACHMENT_OUTPUT;
+    }
+    if stage.contains(Stage::ACCEL_BUILD) {
+        out |= VkStage::ACCELERATION_STRUCTURE_BUILD_KHR;
+    }
+    // Stages implied by access kinds, so every access bit emitted by
+    // `usage_to_vk_access` has a supporting stage.
+    if access.contains(Access::INDIRECT) {
+        out |= VkStage::DRAW_INDIRECT;
+    }
+    if access.intersects(Access::VERTEX_FETCH | Access::INDEX_FETCH) {
+        out |= VkStage::VERTEX_INPUT;
+    }
+    if access.contains(Access::COPY) {
+        out |= VkStage::TRANSFER;
+    }
+    if access.contains(Access::ATTACHMENT) {
+        out |= VkStage::COLOR_ATTACHMENT_OUTPUT
+            | VkStage::EARLY_FRAGMENT_TESTS
+            | VkStage::LATE_FRAGMENT_TESTS;
+    }
+    if access.intersects(Access::SAMPLED | Access::STORAGE | Access::UNIFORM)
+        && !stage.intersects(Stage::SHADER | Stage::PRESENT)
+    {
+        // Shader access declared without a shader stage (e.g. kind-only
+        // usage): assume compute, the queue family every submission has.
+        out |= VkStage::COMPUTE_SHADER;
+    }
+    if !on_graphics_queue {
+        out = out
+            & (VkStage::COMPUTE_SHADER
+                | VkStage::TRANSFER
+                | VkStage::DRAW_INDIRECT
+                | VkStage::RAY_TRACING_SHADER_KHR
+                | VkStage::ACCELERATION_STRUCTURE_BUILD_KHR);
+        if out.is_empty() {
+            out = VkStage::COMPUTE_SHADER;
+        }
+    }
+    out
 }
 
 fn record_legacy_acquire_barrier(
@@ -258,6 +347,7 @@ fn record_legacy_acquire_barrier(
             | sys::AccessFlags2::TRANSFER_READ
             | sys::AccessFlags2::INDIRECT_COMMAND_READ
             | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ
+            | sys::AccessFlags2::INDEX_READ
     } else {
         sys::AccessFlags2::SHADER_READ
             | sys::AccessFlags2::TRANSFER_READ
@@ -292,6 +382,9 @@ fn record_legacy_release_barrier(
 ) {
     let dst_graphics = if on_graphics_queue {
         sys::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+            | sys::PipelineStageFlags2::VERTEX_SHADER
+            | sys::PipelineStageFlags2::FRAGMENT_SHADER
+            | sys::PipelineStageFlags2::VERTEX_INPUT
     } else {
         sys::PipelineStageFlags2::empty()
     };
@@ -301,6 +394,8 @@ fn record_legacy_release_barrier(
             | sys::AccessFlags2::TRANSFER_READ
             | sys::AccessFlags2::INDIRECT_COMMAND_READ
             | sys::AccessFlags2::COLOR_ATTACHMENT_READ
+            | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ
+            | sys::AccessFlags2::INDEX_READ
     } else {
         sys::AccessFlags2::SHADER_READ
             | sys::AccessFlags2::SHADER_WRITE
@@ -329,39 +424,220 @@ fn record_legacy_release_barrier(
     }
 }
 
-/// Access mask of one barrier side.
+/// Access mask of one barrier side, OR-ed bit by bit over the resolved usage.
 ///
-/// Color and depth-stencil access is valid only on image barriers
-/// (`for_buffer == false`) recorded on a graphics queue
-/// (VUID-VkImageMemoryBarrier2-srcAccessMask-03911/03913).
+/// Every bit is gated on a supporting stage in [`usage_to_vk_stage`]'s mask,
+/// so graphics-only access (attachment, vertex/index fetch) drops out on a
+/// compute queue instead of producing an invalid mask
+/// (VUID-VkImageMemoryBarrier2-srcAccessMask-03911/03913). A side whose bits
+/// all gate out (e.g. present reads) falls back to `MEMORY_READ` /
+/// `MEMORY_WRITE`, which are valid in any stage.
 fn usage_to_vk_access(
     usage: Usage,
     for_buffer: bool,
     on_graphics_queue: bool,
 ) -> sys::AccessFlags2 {
-    let writes = usage.access == Access::Write;
-    let shader = if writes {
-        sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ
+    use sys::AccessFlags2 as VkAccess;
+    use sys::PipelineStageFlags2 as VkStage;
+    let resolved = usage.resolved(!for_buffer);
+    let access = resolved.access;
+    let vk_stage = usage_to_vk_stage(resolved, on_graphics_queue);
+    let writes = resolved.writes();
+    let shader_stage = vk_stage.intersects(
+        VkStage::COMPUTE_SHADER
+            | VkStage::VERTEX_SHADER
+            | VkStage::FRAGMENT_SHADER
+            | VkStage::ALL_GRAPHICS
+            | VkStage::RAY_TRACING_SHADER_KHR,
+    );
+    let mut out = VkAccess::empty();
+    if access.contains(Access::SAMPLED) && shader_stage {
+        out |= VkAccess::SHADER_READ | VkAccess::SHADER_SAMPLED_READ;
+    }
+    if access.contains(Access::STORAGE) && shader_stage {
+        out |= VkAccess::SHADER_READ;
+        if writes {
+            out |= VkAccess::SHADER_WRITE;
+        }
+    }
+    if access.contains(Access::UNIFORM) && shader_stage {
+        out |= VkAccess::UNIFORM_READ;
+    }
+    if access.contains(Access::COPY) && vk_stage.contains(VkStage::TRANSFER) {
+        // A copy destination is written, not read, even though the legacy
+        // `Access::Write` direction includes READ.
+        out |= if writes {
+            VkAccess::TRANSFER_WRITE
+        } else {
+            VkAccess::TRANSFER_READ
+        };
+    }
+    if access.contains(Access::ATTACHMENT) && !for_buffer {
+        // Color unless depth-only was declared, depth unless color-only was
+        // declared; neither or both declared means both.
+        let color = !resolved.stage.contains(Stage::DEPTH_STENCIL)
+            || resolved.stage.contains(Stage::COLOR_OUTPUT);
+        let depth = !resolved.stage.contains(Stage::COLOR_OUTPUT)
+            || resolved.stage.contains(Stage::DEPTH_STENCIL);
+        if color && vk_stage.contains(VkStage::COLOR_ATTACHMENT_OUTPUT) {
+            if access.contains(Access::READ) {
+                out |= VkAccess::COLOR_ATTACHMENT_READ;
+            }
+            if writes {
+                out |= VkAccess::COLOR_ATTACHMENT_WRITE;
+            }
+        }
+        if depth
+            && vk_stage.intersects(VkStage::EARLY_FRAGMENT_TESTS | VkStage::LATE_FRAGMENT_TESTS)
+        {
+            if access.contains(Access::READ) {
+                out |= VkAccess::DEPTH_STENCIL_ATTACHMENT_READ;
+            }
+            if writes {
+                out |= VkAccess::DEPTH_STENCIL_ATTACHMENT_WRITE;
+            }
+        }
+    }
+    if access.contains(Access::INDIRECT) && vk_stage.contains(VkStage::DRAW_INDIRECT) {
+        out |= VkAccess::INDIRECT_COMMAND_READ;
+    }
+    if access.contains(Access::VERTEX_FETCH) && vk_stage.contains(VkStage::VERTEX_INPUT) {
+        out |= VkAccess::VERTEX_ATTRIBUTE_READ;
+    }
+    if access.contains(Access::INDEX_FETCH) && vk_stage.contains(VkStage::VERTEX_INPUT) {
+        out |= VkAccess::INDEX_READ;
+    }
+    if resolved.stage.contains(Stage::ACCEL_BUILD)
+        && vk_stage.contains(VkStage::ACCELERATION_STRUCTURE_BUILD_KHR)
+    {
+        out |= if writes {
+            VkAccess::ACCELERATION_STRUCTURE_WRITE_KHR
+        } else {
+            VkAccess::ACCELERATION_STRUCTURE_READ_KHR
+        };
+    }
+    // No AS-read bit for the RAY_TRACING stage alone: the legacy Compute
+    // composite includes RAY_TRACING, and acceleration-structure access on a
+    // plain buffer is a validation error. Declared ACCEL_BUILD usage above
+    // covers acceleration-structure buffers.
+    if access.contains(Access::READ) && shader_stage {
+        // Legacy render/compute reads may reach the resource through a shader
+        // even when the resolved kind is fetch/indirect; the old lowering
+        // always included SHADER_READ for shader-stage reads (its absence for
+        // render-stage texture reads was a bug).
+        out |= VkAccess::SHADER_READ;
+    }
+    if out.is_empty() {
+        out = VkAccess::MEMORY_READ;
+        if writes {
+            out |= VkAccess::MEMORY_WRITE;
+        }
+    }
+    out
+}
+
+/// Image layout a texture rests in for the `after` side of a barrier.
+///
+/// A single declared kind gets its optimal layout; mixed kinds (e.g. the
+/// legacy compute read resolving to `SAMPLED | STORAGE`) rest in `GENERAL`,
+/// the only layout supporting all of them. `settled_read_layout` is the
+/// texture's sampled-read layout: `SHADER_READ_ONLY_OPTIMAL` for sampled-only
+/// images, `GENERAL` for storage / dual-access images whose sampled
+/// descriptor is registered as `GENERAL` (see
+/// `TextureState::settled_shader_read_layout`).
+fn usage_to_vk_layout(usage: Usage, settled_read_layout: sys::VkImageLayout) -> sys::VkImageLayout {
+    let resolved = usage.resolved(true);
+    if resolved.stage.contains(Stage::PRESENT) {
+        return sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    }
+    let kind = resolved.kind();
+    let layout_kinds = [
+        Access::SAMPLED,
+        Access::STORAGE,
+        Access::ATTACHMENT,
+        Access::COPY,
+    ]
+    .into_iter()
+    .filter(|bit| kind.contains(*bit))
+    .count();
+    if layout_kinds != 1 {
+        return sys::VkImageLayout::IMAGE_LAYOUT_GENERAL;
+    }
+    if kind.contains(Access::STORAGE) {
+        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
+    } else if kind.contains(Access::SAMPLED) {
+        settled_read_layout
+    } else if kind.contains(Access::ATTACHMENT) {
+        if resolved.stage.contains(Stage::DEPTH_STENCIL)
+            && !resolved.stage.contains(Stage::COLOR_OUTPUT)
+        {
+            sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        } else {
+            sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        }
+    } else if resolved.writes() {
+        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
     } else {
-        sys::AccessFlags2::SHADER_READ
-    };
-    match usage.stage {
-        Stage::Compute => shader | sys::AccessFlags2::INDIRECT_COMMAND_READ,
-        Stage::Transfer if writes => {
-            sys::AccessFlags2::TRANSFER_WRITE | sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR
+        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+    }
+}
+
+/// Global barrier making prior transfer writes visible to the broad set of
+/// subsequent uses (compute / vertex / fragment shader, indirect arguments,
+/// vertex / index fetch, and — for textures — attachment access).
+///
+/// This is the post-barrier for internal copies and clears, whose destination
+/// may next be consumed by any of those paths; it matches the texture-copy
+/// post-barrier scope without using `ALL_COMMANDS`, which is invalid on an
+/// async-compute queue.
+pub(super) fn record_transfer_write_visible_barrier(
+    device: &sys::Device,
+    cmd: sys::CommandBuffer,
+    on_graphics_queue: bool,
+    include_attachment: bool,
+) {
+    use sys::AccessFlags2 as VkAccess;
+    use sys::PipelineStageFlags2 as VkStage;
+    let mut dst_stage = VkStage::COMPUTE_SHADER | VkStage::DRAW_INDIRECT;
+    let mut dst_access =
+        VkAccess::SHADER_READ | VkAccess::SHADER_WRITE | VkAccess::INDIRECT_COMMAND_READ;
+    if on_graphics_queue {
+        dst_stage |= VkStage::VERTEX_SHADER | VkStage::FRAGMENT_SHADER | VkStage::VERTEX_INPUT;
+        dst_access |= VkAccess::VERTEX_ATTRIBUTE_READ | VkAccess::INDEX_READ;
+        if include_attachment {
+            dst_stage |= VkStage::COLOR_ATTACHMENT_OUTPUT
+                | VkStage::EARLY_FRAGMENT_TESTS
+                | VkStage::LATE_FRAGMENT_TESTS;
+            dst_access |= VkAccess::COLOR_ATTACHMENT_READ
+                | VkAccess::COLOR_ATTACHMENT_WRITE
+                | VkAccess::DEPTH_STENCIL_ATTACHMENT_READ
+                | VkAccess::DEPTH_STENCIL_ATTACHMENT_WRITE;
         }
-        Stage::Transfer => {
-            sys::AccessFlags2::TRANSFER_READ | sys::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
-        }
-        Stage::Render if for_buffer || !on_graphics_queue => shader,
-        Stage::Render => {
-            sys::AccessFlags2::COLOR_ATTACHMENT_WRITE
-                | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
-        }
+    }
+    let barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        srcStageMask: VkStage::TRANSFER.bits(),
+        srcAccessMask: VkAccess::TRANSFER_WRITE.bits(),
+        dstStageMask: dst_stage.bits(),
+        dstAccessMask: dst_access.bits()
+    });
+    let dep = sys::vk_struct!(sys::VkDependencyInfo {
+        memoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+        pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+    });
+    unsafe {
+        crate::backend::vulkan::utils::log_failed(
+            device.cmd_pipeline_barrier2(cmd, &dep),
+            "cmd_pipeline_barrier2",
+        );
     }
 }
 
 /// Record explicit barriers as one `vkCmdPipelineBarrier2`.
+///
+/// Same-resource entries are deduped first (union of both sides), so each
+/// resource appears at most once in the single batched call. Texture barriers
+/// transition from the tracked layout to the layout the `after` usage rests
+/// in ([`usage_to_vk_layout`]) and update the tracked layout to match.
 fn record_resource_barriers(
     device: &sys::Device,
     cmd: sys::CommandBuffer,
@@ -369,13 +645,20 @@ fn record_resource_barriers(
     barriers: &[ResourceBarrier],
     on_graphics_queue: bool,
 ) {
+    let merged = dedupe_resource_barriers(barriers);
+    if merged.is_empty() {
+        return;
+    }
     let buffers = view.buffers.read_unpoisoned();
     let textures = view.textures.read_unpoisoned();
     let mut buffer_barriers = Vec::new();
     let mut image_barriers = Vec::new();
-    for barrier in barriers {
-        let src_stage = usage_to_vk_stage(barrier.before, on_graphics_queue);
-        let dst_stage = usage_to_vk_stage(barrier.after, on_graphics_queue);
+    for barrier in &merged {
+        // Resolve first so the stage mask includes stages implied by the
+        // filled-in access kinds, matching `usage_to_vk_access`.
+        let is_texture = barrier.resource.is_texture();
+        let src_stage = usage_to_vk_stage(barrier.before.resolved(is_texture), on_graphics_queue);
+        let dst_stage = usage_to_vk_stage(barrier.after.resolved(is_texture), on_graphics_queue);
         match barrier.resource {
             BarrierResource::Buffer(handle) => {
                 buffer_barriers.extend(buffers.entries.get(&handle).map(|state| {
@@ -399,7 +682,9 @@ fn record_resource_barriers(
             BarrierResource::Texture(handle) => {
                 image_barriers.extend(textures.entries.get(&handle).map(|state| {
                     let old_layout = state.image_layout();
-                    state.set_image_layout(sys::VkImageLayout::IMAGE_LAYOUT_GENERAL);
+                    let new_layout =
+                        usage_to_vk_layout(barrier.after, state.settled_shader_read_layout());
+                    state.set_image_layout(new_layout);
                     sys::vk_struct!(sys::VkImageMemoryBarrier2 {
                         srcStageMask: src_stage.bits(),
                         srcAccessMask: (usage_to_vk_access(
@@ -416,7 +701,7 @@ fn record_resource_barriers(
                         ))
                         .bits(),
                         oldLayout: old_layout,
-                        newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                        newLayout: new_layout,
                         srcQueueFamilyIndex: sys::VK_QUEUE_FAMILY_IGNORED,
                         dstQueueFamilyIndex: sys::VK_QUEUE_FAMILY_IGNORED,
                         image: state.image.raw(),
@@ -1402,5 +1687,122 @@ mod profile_query_tests {
         assert_eq!((n, labels.len()), (3, 3));
         let (n, labels) = collect_dispatch_labels_graph(&[GraphCommand::Compute(batch)]);
         assert_eq!((n, labels.len()), (3, 3));
+    }
+}
+
+#[cfg(test)]
+mod barrier_lowering_tests {
+    use super::{
+        dedupe_resource_barriers, sys, usage_to_vk_access, usage_to_vk_layout, usage_to_vk_stage,
+    };
+    use crate::backend::{BarrierResource, ResourceBarrier};
+    use crate::barrier::{Access, Stage, Usage};
+
+    fn usage(access: Access, stage: Stage) -> Usage {
+        Usage { access, stage }
+    }
+
+    #[test]
+    fn dedupe_unions_same_resource_entries() {
+        let barriers = [
+            ResourceBarrier {
+                resource: BarrierResource::Buffer(1),
+                before: Usage::COMPUTE_STORAGE_WRITE,
+                after: Usage::FRAGMENT_SAMPLED_READ,
+            },
+            ResourceBarrier {
+                resource: BarrierResource::Texture(2),
+                before: Usage::COPY_WRITE,
+                after: Usage::COMPUTE_SAMPLED_READ,
+            },
+            ResourceBarrier {
+                resource: BarrierResource::Buffer(1),
+                before: Usage::COPY_WRITE,
+                after: Usage::INDIRECT_READ,
+            },
+        ];
+        let merged = dedupe_resource_barriers(&barriers);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            merged[0].before,
+            Usage::COMPUTE_STORAGE_WRITE.union(Usage::COPY_WRITE)
+        );
+        assert_eq!(
+            merged[0].after,
+            Usage::FRAGMENT_SAMPLED_READ.union(Usage::INDIRECT_READ)
+        );
+        assert_eq!(merged[1], barriers[1]);
+    }
+
+    #[test]
+    fn render_read_texture_includes_shader_read() {
+        // Regression: the old lowering emitted only attachment-write access
+        // for render-stage textures, even for reads.
+        let access = usage_to_vk_access(usage(Access::Read, Stage::Render), false, true);
+        assert!(access.contains(sys::AccessFlags2::SHADER_READ));
+        assert!(access.contains(sys::AccessFlags2::SHADER_SAMPLED_READ));
+        assert!(!access.contains(sys::AccessFlags2::COLOR_ATTACHMENT_WRITE));
+    }
+
+    #[test]
+    fn fetch_and_indirect_access_bits() {
+        let vertex = usage_to_vk_access(Usage::VERTEX_FETCH, true, true);
+        assert!(vertex.contains(sys::AccessFlags2::VERTEX_ATTRIBUTE_READ));
+        let index = usage_to_vk_access(Usage::INDEX_FETCH, true, true);
+        assert!(index.contains(sys::AccessFlags2::INDEX_READ));
+        let indirect = usage_to_vk_access(Usage::INDIRECT_READ, true, true);
+        assert!(indirect.contains(sys::AccessFlags2::INDIRECT_COMMAND_READ));
+        let stage = usage_to_vk_stage(Usage::INDEX_FETCH, true);
+        assert!(stage.contains(sys::PipelineStageFlags2::VERTEX_INPUT));
+    }
+
+    #[test]
+    fn compute_queue_masks_graphics_stages() {
+        let stage = usage_to_vk_stage(usage(Access::Read, Stage::Render), false);
+        assert_eq!(stage, sys::PipelineStageFlags2::COMPUTE_SHADER);
+        let access = usage_to_vk_access(Usage::COLOR_ATTACHMENT_WRITE, false, false);
+        assert!(!access.contains(sys::AccessFlags2::COLOR_ATTACHMENT_WRITE));
+    }
+
+    #[test]
+    fn layout_follows_after_usage_kind() {
+        let sampled_only = sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        let storage = sys::VkImageLayout::IMAGE_LAYOUT_GENERAL;
+        assert_eq!(
+            usage_to_vk_layout(Usage::FRAGMENT_SAMPLED_READ, sampled_only),
+            sampled_only
+        );
+        // Dual-access / storage images keep GENERAL for sampled reads because
+        // their sampled descriptor is registered with that layout.
+        assert_eq!(
+            usage_to_vk_layout(Usage::FRAGMENT_SAMPLED_READ, storage),
+            storage
+        );
+        assert_eq!(
+            usage_to_vk_layout(Usage::COMPUTE_STORAGE_WRITE, sampled_only),
+            storage
+        );
+        assert_eq!(
+            usage_to_vk_layout(Usage::COLOR_ATTACHMENT_WRITE, sampled_only),
+            sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(
+            usage_to_vk_layout(Usage::COPY_READ, sampled_only),
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+        );
+        assert_eq!(
+            usage_to_vk_layout(Usage::COPY_WRITE, sampled_only),
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+        );
+        assert_eq!(
+            usage_to_vk_layout(Usage::PRESENT_READ, sampled_only),
+            sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR
+        );
+        // Legacy compute read resolves to SAMPLED | STORAGE: mixed kinds rest
+        // in GENERAL, as before.
+        assert_eq!(
+            usage_to_vk_layout(usage(Access::Read, Stage::Compute), sampled_only),
+            storage
+        );
     }
 }

@@ -656,10 +656,18 @@ mod submit_sync_tests {
 }
 
 /// Resource targeted by a [`ResourceBarrier`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BarrierResource {
     Buffer(BufferHandle),
     Texture(TextureHandle),
+}
+
+impl BarrierResource {
+    /// Whether this resource is a texture (for [`crate::barrier::Usage::resolved`]).
+    #[must_use]
+    pub const fn is_texture(self) -> bool {
+        matches!(self, Self::Texture(_))
+    }
 }
 
 /// One explicit barrier: `before` completes and is made visible to `after`.
@@ -668,6 +676,49 @@ pub struct ResourceBarrier {
     pub resource: BarrierResource,
     pub before: crate::barrier::Usage,
     pub after: crate::barrier::Usage,
+}
+
+/// One use declared ahead of a dispatch / trace via
+/// `ComputePass::declare_uses` / `RayTracingPass::declare_uses`.
+///
+/// `usage` is already resolved (kind bits filled). At submit time the queue
+/// derives and inserts any needed [`ResourceBarrier`] before the
+/// [`GpuCommand::DeclaredUses`] marker; backends may ignore the marker or use
+/// it for layout tracking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DeclaredUse {
+    pub resource: BarrierResource,
+    pub usage: crate::barrier::Usage,
+}
+
+/// Coalesce `incoming` barriers into `existing` (one batched barrier command).
+///
+/// Barriers for a resource already present merge: `before` keeps the earliest
+/// value, `after` becomes the union. A read-to-read barrier whose resolved
+/// kind does not change is dropped as a no-op (unless it merges into an
+/// existing entry, where its stage still contributes to the union).
+pub(crate) fn coalesce_barriers(
+    existing: &mut Vec<ResourceBarrier>,
+    incoming: impl IntoIterator<Item = ResourceBarrier>,
+) {
+    for barrier in incoming {
+        if let Some(held) = existing
+            .iter_mut()
+            .find(|held| held.resource == barrier.resource)
+        {
+            held.after = held.after.union(barrier.after);
+            continue;
+        }
+        let is_texture = barrier.resource.is_texture();
+        if !barrier.before.writes()
+            && !barrier.after.writes()
+            && barrier.before.resolved(is_texture).kind()
+                == barrier.after.resolved(is_texture).kind()
+        {
+            continue;
+        }
+        existing.push(barrier);
+    }
 }
 
 /// GPU command recorded into a command buffer / task-graph submission.
@@ -820,6 +871,10 @@ pub enum GpuCommand {
     FrameTableStaging { data: std::sync::Arc<[u32]> },
     /// Explicit per-resource barriers recorded by [`crate::api::CommandEncoder::barrier`].
     ResourceBarrier(Vec<ResourceBarrier>),
+    /// Declared uses for the next dispatch / trace. Marker only: the queue
+    /// inserts derived [`Self::ResourceBarrier`] commands before it at submit
+    /// time, so backends may ignore it or use it for layout tracking.
+    DeclaredUses(Vec<DeclaredUse>),
     /// GPU build of a BLAS or TLAS. The backend inserts an AS-build → shader-read barrier.
     BuildAccelerationStructure(AccelBuildCommand),
     /// Bind a ray-tracing pipeline (SBT is owned by the pipeline).
@@ -1036,7 +1091,7 @@ pub trait ContextSubmitSession: Send + Sync {
 
 /// Clone a per-context submit session at [`crate::Context::new`].
 ///
-/// Real GPU backends return lock-free sessions; Metal and mock use [`LockedSubmitSession`].
+/// Vulkan/DX12/mock return lock-free sessions; Metal uses [`LockedSubmitSession`].
 pub trait GpuBackendSubmitSession {
     fn clone_context_submit_session(
         &self,
@@ -1046,24 +1101,18 @@ pub trait GpuBackendSubmitSession {
 }
 
 /// Per-context submit session that acquires the global backend mutex around every
-/// submit call. Used by Metal (until lock-free recording lands) and the mock backend.
+/// submit call. Used by Metal until lock-free recording lands there.
 #[cfg_attr(
-    not(any(
-        test,
-        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
-    )),
-    expect(dead_code, reason = "used by the Metal backend and the mock")
+    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    expect(dead_code, reason = "used by the Metal backend")
 )]
 pub struct LockedSubmitSession {
     backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
 }
 
 #[cfg_attr(
-    not(any(
-        test,
-        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
-    )),
-    expect(dead_code, reason = "used by the Metal backend and the mock")
+    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    expect(dead_code, reason = "used by the Metal backend")
 )]
 impl LockedSubmitSession {
     /// Build a session while the global backend lock is already held (must not re-lock).

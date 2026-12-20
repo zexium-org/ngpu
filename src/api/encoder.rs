@@ -7,7 +7,9 @@ use super::Result;
 use super::frame::FrameSlice;
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout, TextureLease};
-use crate::backend::{BarrierResource, GpuCommand, GraphCommand, TextureRegion};
+use crate::backend::{
+    BarrierResource, DeclaredUse, GpuCommand, GraphCommand, TextureRegion, coalesce_barriers,
+};
 pub use crate::barrier::{Access, Stage, Usage};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
@@ -49,6 +51,44 @@ pub enum ResourceBarrier<'a> {
     },
 }
 
+/// ディスパッチ／トレースが触る資源の宣言。
+///
+/// [`ComputePass::declare_uses`] / [`RayTracingPass::declare_uses`] で渡すと、
+/// 提出時にキューが必要なバリアを自動で導出して直前に挿入する。
+/// `access` は方向（[`Access::Read`] / [`Access::Write`]）だけでもよく、
+/// 種別は段（コンピュート／レイトレーシング）と資源種別から補完される。
+/// 種別まで指定したい場合は `Access::READ | Access::SAMPLED` のように渡す。
+pub enum ResourceUse<'a> {
+    /// バッファ。
+    Buffer {
+        /// 対象。
+        buffer: &'a Buffer,
+        /// アクセス方向（と任意で種別）。
+        access: Access,
+    },
+    /// テクスチャ。
+    Texture {
+        /// 対象。
+        texture: &'a Texture,
+        /// アクセス方向（と任意で種別）。
+        access: Access,
+    },
+}
+
+impl<'a> ResourceUse<'a> {
+    /// バッファ使用の宣言。
+    #[must_use]
+    pub const fn buffer(buffer: &'a Buffer, access: Access) -> Self {
+        Self::Buffer { buffer, access }
+    }
+
+    /// テクスチャ使用の宣言。
+    #[must_use]
+    pub const fn texture(texture: &'a Texture, access: Access) -> Self {
+        Self::Texture { texture, access }
+    }
+}
+
 /// テクスチャ間コピーの矩形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureCopyRegion {
@@ -75,6 +115,8 @@ pub struct CommandEncoder {
     stamps: Vec<StampGuard>,
     error: Option<NgpuError>,
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
+    /// 次のディスパッチ／トレースで消費される宣言使用。
+    declared_uses: Vec<DeclaredUse>,
 }
 
 /// 提出可能な記録済みコマンド。
@@ -101,6 +143,7 @@ impl CommandEncoder {
             stamps: Vec::new(),
             error: None,
             mip_pipeline,
+            declared_uses: Vec::new(),
         }
     }
 
@@ -199,24 +242,53 @@ impl CommandEncoder {
     }
 
     /// 明示的バリアを挿入する。
+    ///
+    /// 使用状況は検証され、種別が未指定なら資源種別から補完される。
+    /// 直前のコマンドもバリアなら 1 つに結合される（同一資源は
+    /// `before` = 最も古いもの、`after` = 和集合）。種別が変わらない
+    /// 読み取り → 読み取りのバリアは無操作として落とされる。
     pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_>]) {
         if barriers.is_empty() {
             return;
         }
         for barrier in barriers {
-            let valid = match barrier {
-                ResourceBarrier::Buffer { buffer, .. } => self.check_buffer(buffer),
-                ResourceBarrier::Texture { texture, .. } => self.check_texture(texture),
+            let (valid, before, after) = match barrier {
+                ResourceBarrier::Buffer {
+                    buffer,
+                    before,
+                    after,
+                } => (self.check_buffer(buffer), *before, *after),
+                ResourceBarrier::Texture {
+                    texture,
+                    before,
+                    after,
+                } => (self.check_texture(texture), *before, *after),
             };
             if !valid {
                 return;
             }
+            for usage in [before, after] {
+                if let Err(reason) = usage.validate() {
+                    self.fail_validation(reason);
+                    return;
+                }
+            }
         }
-        let lowered = barriers
+        let lowered: Vec<_> = barriers
             .iter()
             .map(|barrier| self.lower_barrier(barrier))
             .collect();
-        self.push(GpuCommand::ResourceBarrier(lowered));
+        if let Some(GraphCommand::Compute(GpuCommand::ResourceBarrier(existing))) =
+            self.commands.last_mut()
+        {
+            coalesce_barriers(existing, lowered);
+            return;
+        }
+        let mut batched = Vec::new();
+        coalesce_barriers(&mut batched, lowered);
+        if !batched.is_empty() {
+            self.push(GpuCommand::ResourceBarrier(batched));
+        }
     }
 
     fn lower_barrier(&mut self, barrier: &ResourceBarrier<'_>) -> crate::backend::ResourceBarrier {
@@ -243,10 +315,57 @@ impl CommandEncoder {
             ),
         };
         self.hold(keepalive);
+        let is_texture = resource.is_texture();
         crate::backend::ResourceBarrier {
             resource,
-            before,
-            after,
+            before: before.resolved(is_texture),
+            after: after.resolved(is_texture),
+        }
+    }
+
+    /// 宣言使用を次のディスパッチ／トレース向けに積む。段はパス種別から決まる。
+    fn stage_declared_uses(&mut self, uses: &[ResourceUse<'_>], stage: Stage) {
+        for declared in uses {
+            let (resource, keepalive, access) = match *declared {
+                ResourceUse::Buffer { buffer, access } => {
+                    if !self.check_buffer(buffer) {
+                        return;
+                    }
+                    (
+                        BarrierResource::Buffer(buffer.raw()),
+                        buffer.keepalive(),
+                        access,
+                    )
+                }
+                ResourceUse::Texture { texture, access } => {
+                    if !self.check_texture(texture) {
+                        return;
+                    }
+                    (
+                        BarrierResource::Texture(texture.raw()),
+                        texture.keepalive(),
+                        access,
+                    )
+                }
+            };
+            let usage = Usage { access, stage };
+            if let Err(reason) = usage.validate() {
+                self.fail_validation(reason);
+                return;
+            }
+            self.hold(keepalive);
+            self.declared_uses.push(DeclaredUse {
+                resource,
+                usage: usage.resolved(resource.is_texture()),
+            });
+        }
+    }
+
+    /// 積まれた宣言使用をマーカーとして記録する（ディスパッチ／トレース直前）。
+    fn flush_declared_uses(&mut self) {
+        if !self.declared_uses.is_empty() {
+            let uses = std::mem::take(&mut self.declared_uses);
+            self.push(GpuCommand::DeclaredUses(uses));
         }
     }
 
@@ -397,10 +516,6 @@ impl CommandEncoder {
             }
         };
         self.hold(texture.keepalive());
-        let compute = |access| Usage {
-            access,
-            stage: Stage::Compute,
-        };
         for level in 1..texture.mip_levels() {
             let slots = (
                 texture.bindless_id(ResourceAccess::ReadWrite, level - 1),
@@ -419,8 +534,8 @@ impl CommandEncoder {
             // (DX12 SRV) immediately before the UAV dispatch writes dst.
             self.barrier(&[ResourceBarrier::Texture {
                 texture,
-                before: compute(Access::Write),
-                after: compute(Access::Write),
+                before: Usage::COMPUTE_STORAGE_WRITE,
+                after: Usage::COMPUTE_STORAGE_WRITE,
             }]);
             let mut pass = self.begin_compute_pass(Some("generate_mipmaps"));
             pass.set_pipeline(&pipeline);
@@ -522,6 +637,11 @@ impl CommandEncoder {
         if let Some(error) = self.error {
             return Err(error);
         }
+        if !self.declared_uses.is_empty() {
+            return Err(NgpuError::Validation(
+                "declared uses were not consumed by a dispatch or trace".to_owned(),
+            ));
+        }
         for lease in &self.leases {
             lease.check()?;
         }
@@ -542,6 +662,15 @@ pub struct ComputePass<'a> {
 }
 
 impl ComputePass<'_> {
+    /// 次のディスパッチが触る資源を宣言する。
+    ///
+    /// 提出時にキューが必要なバリアを導出してディスパッチ直前に挿入する。
+    /// 宣言は次のディスパッチ（間接含む）で消費され、消費されずに
+    /// [`CommandEncoder::finish`] すると検証エラーになる。
+    pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
+        self.encoder.stage_declared_uses(uses, Stage::COMPUTE);
+    }
+
     /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
@@ -586,6 +715,7 @@ impl ComputePass<'_> {
                 .fail_validation("dispatch_workgroups before set_pipeline");
             return;
         }
+        self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::Dispatch {
             label: None,
             workgroups_x: x,
@@ -609,6 +739,7 @@ impl ComputePass<'_> {
             return;
         }
         self.encoder.hold(buffer.keepalive());
+        self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::DispatchIndirect {
             label: None,
             buffer: buffer.raw(),
@@ -624,6 +755,15 @@ pub struct RayTracingPass<'a> {
 }
 
 impl RayTracingPass<'_> {
+    /// 次のトレースが触る資源を宣言する。
+    ///
+    /// 提出時にキューが必要なバリアを導出してトレース直前に挿入する。
+    /// 宣言は次の [`Self::trace_rays`] で消費され、消費されずに
+    /// [`CommandEncoder::finish`] すると検証エラーになる。
+    pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
+        self.encoder.stage_declared_uses(uses, Stage::RAY_TRACING);
+    }
+
     /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &RayTracingPipeline) {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
@@ -667,6 +807,7 @@ impl RayTracingPass<'_> {
                 .fail_validation("trace_rays before set_pipeline");
             return;
         }
+        self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::TraceRays {
             label: None,
             width,
@@ -751,6 +892,106 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
+        let device = device()?;
+        let (a, b) = (buffer(&device, 64)?, buffer(&device, 64)?);
+        let mut encoder = device.create_command_encoder(None);
+        // 読み取り→読み取り（種別不変）は落とされる。
+        encoder.barrier(&[ResourceBarrier::Buffer {
+            buffer: &a,
+            before: Usage::COMPUTE_STORAGE_READ,
+            after: Usage::VERTEX_STORAGE_READ,
+        }]);
+        encoder.barrier(&[ResourceBarrier::Buffer {
+            buffer: &a,
+            before: Usage::COPY_WRITE,
+            after: Usage::COMPUTE_STORAGE_READ,
+        }]);
+        // 隣接バリアは結合され、同一資源は before 最古・after 和集合になる。
+        encoder.barrier(&[
+            ResourceBarrier::Buffer {
+                buffer: &a,
+                before: Usage::COMPUTE_STORAGE_READ,
+                after: Usage::VERTEX_STORAGE_READ,
+            },
+            ResourceBarrier::Buffer {
+                buffer: &b,
+                before: Usage::COPY_WRITE,
+                after: Usage::COMPUTE_STORAGE_WRITE,
+            },
+        ]);
+        let recorded = encoder.finish()?;
+        let [GraphCommand::Compute(GpuCommand::ResourceBarrier(barriers))] =
+            recorded.commands.as_slice()
+        else {
+            panic!(
+                "expected one coalesced barrier command: {:?}",
+                recorded.commands.len()
+            );
+        };
+        assert_eq!(barriers.len(), 2);
+        assert_eq!(barriers[0].before, Usage::COPY_WRITE);
+        assert_eq!(
+            barriers[0].after,
+            Usage::COMPUTE_STORAGE_READ.union(Usage::VERTEX_STORAGE_READ)
+        );
+        assert_eq!(barriers[1].after, Usage::COMPUTE_STORAGE_WRITE);
+
+        // 不正な使用状況は検証エラー。
+        let mut invalid = device.create_command_encoder(None);
+        invalid.barrier(&[ResourceBarrier::Buffer {
+            buffer: &a,
+            before: Usage {
+                access: Access::READ | Access::WRITE | Access::SAMPLED,
+                stage: Stage::COMPUTE,
+            },
+            after: Usage::COMPUTE_STORAGE_READ,
+        }]);
+        assert!(invalid.finish().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
+        let device = device()?;
+        let target = buffer(&device, 64)?;
+        let shader = device.create_shader(&crate::api::ShaderDesc {
+            label: None,
+            source: crate::shaders::GENERATE_MIPMAP,
+            gpu_types: &[],
+        })?;
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })?;
+
+        let mut encoder = device.create_command_encoder(None);
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.set_pipeline(&pipeline);
+        pass.declare_uses(&[ResourceUse::buffer(&target, Access::Write)]);
+        pass.dispatch_workgroups(1, 1, 1);
+        let _ = &pass;
+        let recorded = encoder.finish()?;
+        assert!(matches!(
+            recorded.commands.as_slice(),
+            [
+                GraphCommand::Compute(GpuCommand::SetPipeline(_)),
+                GraphCommand::Compute(GpuCommand::DeclaredUses(uses)),
+                GraphCommand::Compute(GpuCommand::Dispatch { .. }),
+            ] if uses.len() == 1
+                && uses[0].usage == Usage::COMPUTE_STORAGE_WRITE
+        ));
+
+        // 消費されない宣言は finish でエラー。
+        let mut encoder = device.create_command_encoder(None);
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.declare_uses(&[ResourceUse::buffer(&target, Access::Read)]);
+        let _ = &pass;
+        assert!(encoder.finish().is_err());
+        Ok(())
+    }
+
     fn mip_texture(device: &Device, kind: TextureKind, mip_levels: u32) -> Result<Texture> {
         device.create_texture(&crate::api::TextureDesc {
             label: None,
@@ -784,10 +1025,7 @@ mod tests {
         // dispatch that follows: src and dst mips are both UAV operands, so a
         // Compute/Read after side would move dst to a sampled layout (DX12 SRV)
         // right before it is written.
-        let compute_write = Usage {
-            access: Access::Write,
-            stage: Stage::Compute,
-        };
+        let compute_write = Usage::COMPUTE_STORAGE_WRITE;
         let mut barriers = 0;
         for command in &recorded.commands {
             let GraphCommand::Compute(GpuCommand::ResourceBarrier(list)) = command else {
