@@ -976,6 +976,8 @@ pub struct LogicalDevice {
     /// Deferred deletion queue for bindless-tracked buffer/texture destroys that may
     /// span more than one context. Keyed by per-context requirement snapshots.
     pub deletion_queue: Mutex<DeviceDeletionQueue>,
+    /// Shared memory blocks of pooled textures.
+    pub image_heaps: super::image_heap::ImageHeaps,
     /// Deferred Vk buffer frees, run after the descriptor registry lock is dropped.
     pub pending_buffer_gpu_releases: Mutex<Vec<PendingBufferGpuRelease>>,
     /// Runtime-global submission sequence (shared value space; contexts signal their own semaphores).
@@ -1436,8 +1438,8 @@ pub struct TextureState {
     /// (VUID-VkImageMemoryBarrier2-oldLayout-01211); their settled read layout is
     /// `GENERAL`. Pure-sampled (`Interpolated`) images settle to `SHADER_READ_ONLY_OPTIMAL`.
     pub is_storage_image: bool,
-    /// Sub-allocated from a transient heap; `memory` is shared with the heap.
-    pub transient_heap_suballoc: bool,
+    /// Slot of a shared image heap; `memory` is then the heap's block, shared with other images.
+    pub heap_slot: Option<super::image_heap::Slot>,
     /// 外部画像の共有所有者。`Some` のとき `image` / `memory` は本状態が破棄しない。
     pub external_owner: Option<std::sync::Arc<ExternalImageOwner>>,
     /// Human-readable name from [`Texture::set_debug_name`], for layout diagnostics.
@@ -1784,6 +1786,7 @@ pub enum PendingDeletion {
         image: sys::Image,
         views: TextureViews,
         memory: sys::DeviceMemory,
+        heap_slot: Option<super::image_heap::Slot>,
         staging_buffer: Option<sys::Buffer>,
         staging_memory: Option<sys::DeviceMemory>,
     },
@@ -1994,12 +1997,13 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 image,
                 views,
                 memory,
+                heap_slot,
                 staging_buffer,
                 staging_memory,
             } => {
                 views.destroy_all(device);
                 device.destroy_image(image);
-                device.free_memory(memory);
+                ld.image_heaps.release_memory(device, memory, heap_slot);
                 destroy_staging(device, staging_buffer, staging_memory);
             }
             PendingDeletion::Sampler { sampler } => {

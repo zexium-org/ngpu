@@ -1342,6 +1342,19 @@ pub trait GpuBackendMut:
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle>;
+    /// Create a texture that a pool recycles: textures of equal descriptors are created and
+    /// destroyed repeatedly. Backends may place them in shared memory heaps; the default
+    /// creates a regular texture.
+    fn create_texture_pooled(
+        &mut self,
+        device: DeviceHandle,
+        extent: TextureExtent,
+        format: TextureFormat,
+        access: TextureKind,
+        flags: TextureFlags,
+    ) -> Result<TextureHandle> {
+        self.create_texture(device, extent, format, access, flags)
+    }
     /// Write pixel data to a subregion of one texture mip level.
     /// The data must match `region.width * region.height * bpp` for the texture's format.
     fn write_texture_region(

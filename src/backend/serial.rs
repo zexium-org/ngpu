@@ -191,6 +191,15 @@ pub trait GpuBackend: Send + Sync {
         flags: TextureFlags,
     ) -> Result<TextureHandle>;
 
+    fn create_texture_pooled(
+        &self,
+        device: DeviceHandle,
+        extent: TextureExtent,
+        format: TextureFormat,
+        access: TextureKind,
+        flags: TextureFlags,
+    ) -> Result<TextureHandle>;
+
     fn write_texture_region(
         &self,
         texture: TextureHandle,
@@ -800,6 +809,18 @@ impl GpuBackend for SerialBackend {
     ) -> Result<TextureHandle> {
         self.lock()
             .create_texture(device, extent, format, access, flags)
+    }
+
+    fn create_texture_pooled(
+        &self,
+        device: DeviceHandle,
+        extent: TextureExtent,
+        format: TextureFormat,
+        access: TextureKind,
+        flags: TextureFlags,
+    ) -> Result<TextureHandle> {
+        self.lock()
+            .create_texture_pooled(device, extent, format, access, flags)
     }
 
     fn write_texture_region(

@@ -1887,7 +1887,7 @@ fn register_surface_texture(
                 sys::VkImageLayout::IMAGE_LAYOUT_GENERAL.to_raw(),
             ),
             is_storage_image: true,
-            transient_heap_suballoc: false,
+            heap_slot: None,
             external_owner: None,
             debug_name: std::sync::Mutex::new(None),
         },

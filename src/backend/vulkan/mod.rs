@@ -23,6 +23,7 @@ mod debug_utils;
 mod device;
 mod external;
 mod frame_table;
+mod image_heap;
 mod pending_submit;
 mod pipeline;
 mod present_split;
@@ -1290,7 +1291,27 @@ impl GpuBackendMut for VulkanBackend {
             extent,
             format,
             access,
-            flags,
+            (flags, texture::Placement::Dedicated),
+        )
+    }
+
+    fn create_texture_pooled(
+        &mut self,
+        device_handle: DeviceHandle,
+        extent: crate::backend::TextureExtent,
+        format: TextureFormat,
+        access: TextureKind,
+        flags: TextureFlags,
+    ) -> Result<TextureHandle> {
+        texture::create(
+            &self.state.instance,
+            &self.state.devices.logical,
+            &self.state.resources.textures,
+            device_handle,
+            extent,
+            format,
+            access,
+            (flags, texture::Placement::Heap),
         )
     }
 

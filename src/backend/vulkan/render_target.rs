@@ -94,7 +94,10 @@ fn create_color_textures(
             crate::backend::TextureExtent::single_level(spec.width, spec.height),
             format,
             TextureKind::Interpolated,
-            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+            (
+                TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+                super::texture::Placement::Dedicated,
+            ),
         );
         match created {
             Ok(handle) => colors.push(handle),

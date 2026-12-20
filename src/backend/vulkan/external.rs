@@ -509,7 +509,7 @@ mod dma_buf {
                             sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.to_raw(),
                         ),
                         is_storage_image: false,
-                        transient_heap_suballoc: false,
+                        heap_slot: None,
                         external_owner: Some(std::sync::Arc::clone(owner)),
                         debug_name: std::sync::Mutex::new(desc.label.map(str::to_owned)),
                     },

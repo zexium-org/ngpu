@@ -1,10 +1,14 @@
 //! Build script for Ngpu.
 //!
 //! Embeds Slang compiler binaries into the library using `include_bytes`!.
-//! Every build queries the latest GitHub release and downloads it when the
-//! verified cache does not already match that release. The archive SHA-256 is
-//! verified against the digest returned by the GitHub Releases API; no Slang
-//! version or hash is pinned in this repository.
+//! Each script run queries the latest GitHub release and downloads it when the
+//! cache does not already match that release. The script reruns only when an
+//! input changes (environment variables, `slang/manifest.json`, `ngpu_std`
+//! sources); touch `slang/manifest.json` to check for a newer release. The
+//! archive SHA-256 is verified against the digest returned by the GitHub
+//! Releases API; no Slang version or hash is pinned in this repository.
+//! Cache hits compare release metadata and library file sizes; library
+//! SHA-256 values are verified once, at download.
 //!
 //! Missing, incomplete, or mismatched Slang binaries fail the build. Set
 //! `NGPU_ALLOW_MISSING_SLANG=1` only for builds that intentionally embed no
@@ -48,11 +52,19 @@ struct ReleaseAsset {
 }
 
 #[derive(Debug, Clone)]
+struct FileRecord {
+    sha256: String,
+    size: u64,
+}
+
+type FileRecords = std::collections::HashMap<String, FileRecord>;
+
+#[derive(Debug, Clone)]
 struct CacheMetadata {
     tag: String,
     asset: String,
     digest: String,
-    file_sha256: std::collections::HashMap<String, String>,
+    files: FileRecords,
 }
 
 const CACHE_METADATA_FILE: &str = ".ngpu-slang-cache.json";
@@ -339,16 +351,38 @@ fn verify_sha256(path: &Path, expected: &str, description: &str) -> io::Result<(
     Ok(())
 }
 
-fn verify_slang_dir(
-    dir: &Path,
-    files: &[String],
-    file_sha256: &std::collections::HashMap<String, String>,
-) -> io::Result<()> {
+fn verify_slang_dir(dir: &Path, files: &[String], records: &FileRecords) -> io::Result<()> {
     for file in files {
-        let expected = file_sha256.get(file).ok_or_else(|| {
+        let record = records.get(file).ok_or_else(|| {
             invalid_data(format!("Slang cache metadata has no SHA-256 for {file}"))
         })?;
-        verify_sha256(&dir.join(file), expected, "Slang library")?;
+        verify_sha256(&dir.join(file), &record.sha256, "Slang library")?;
+    }
+    Ok(())
+}
+
+/// Compares each library's size with the size recorded at download. Reads file metadata only.
+fn check_slang_dir_sizes(dir: &Path, files: &[String], records: &FileRecords) -> io::Result<()> {
+    for file in files {
+        let record = records
+            .get(file)
+            .ok_or_else(|| invalid_data(format!("Slang cache metadata has no size for {file}")))?;
+        let path = dir.join(file);
+        let actual = fs::metadata(&path)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("cannot stat Slang library {}: {e}", path.display()),
+                )
+            })?
+            .len();
+        if actual != record.size {
+            return Err(invalid_data(format!(
+                "size mismatch for Slang library {}: expected {} bytes, got {actual}",
+                path.display(),
+                record.size
+            )));
+        }
     }
     Ok(())
 }
@@ -368,7 +402,6 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-env-changed=GH_TOKEN");
     println!("cargo:rerun-if-env-changed={ALLOW_MISSING_SLANG_ENV}");
     println!("cargo:rerun-if-changed=slang/manifest.json");
-    force_rerun_every_build()?;
 
     let manifest_dir = cargo_dir("CARGO_MANIFEST_DIR")?;
     emit_ngpu_std_hash(&manifest_dir);
@@ -391,15 +424,6 @@ fn main() -> io::Result<()> {
             "{error}\nSet {ALLOW_MISSING_SLANG_ENV}=1 only if this build intentionally embeds no Slang compiler."
         ))),
     }
-}
-
-fn force_rerun_every_build() -> io::Result<()> {
-    let stamp = cargo_dir("OUT_DIR")?.join("ngpu-slang-latest-check.stamp");
-    println!("cargo:rerun-if-changed={}", stamp.display());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    fs::write(&stamp, format!("{nanos}\n"))
 }
 
 fn expand_template(template: &str, platform: &str, tag: &str, version: &str) -> String {
@@ -454,15 +478,9 @@ fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
                     resolved.primary
                 )));
             }
-            let (slang_bin_dir, metadata) =
+            let slang_bin_dir =
                 resolve_slang_bin_dir(manifest_dir, &platform_dir, &release, &resolved)?;
-            generate_embedded_module(
-                &release.version,
-                &slang_bin_dir,
-                &resolved,
-                &metadata.file_sha256,
-                &platform_dir,
-            )?;
+            generate_embedded_module(&release.version, &slang_bin_dir, &resolved, &platform_dir)?;
             Ok(release.version)
         }
         Err(error) => {
@@ -479,13 +497,7 @@ fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
                     metadata.tag,
                     dir.display()
                 );
-                generate_embedded_module(
-                    &version,
-                    &dir,
-                    &resolved,
-                    &metadata.file_sha256,
-                    &platform_dir,
-                )?;
+                generate_embedded_module(&version, &dir, &resolved, &platform_dir)?;
                 Ok(version)
             } else {
                 Err(error)
@@ -507,8 +519,8 @@ fn find_verified_cache(
 ) -> Option<(PathBuf, CacheMetadata)> {
     for dir in cache_candidates(manifest_dir, platform_dir).ok()? {
         if let Ok(metadata) = read_cache_metadata(&dir) {
-            let files: Vec<String> = metadata.file_sha256.keys().cloned().collect();
-            if !files.is_empty() && verify_slang_dir(&dir, &files, &metadata.file_sha256).is_ok() {
+            let files: Vec<String> = metadata.files.keys().cloned().collect();
+            if !files.is_empty() && check_slang_dir_sizes(&dir, &files, &metadata.files).is_ok() {
                 return Some((dir, metadata));
             }
         }
@@ -524,13 +536,13 @@ fn resolve_slang_bin_dir(
     platform_dir: &str,
     release: &ReleaseAsset,
     resolved: &ResolvedPlatform,
-) -> io::Result<(PathBuf, CacheMetadata)> {
+) -> io::Result<PathBuf> {
     let [vendored_dir, fallback_dir] = cache_candidates(manifest_dir, platform_dir)?;
     for dir in [&vendored_dir, &fallback_dir] {
         if let Ok(metadata) = read_cache_metadata(dir)
             && (&metadata.tag, &metadata.asset, &metadata.digest)
                 == (&release.tag, &release.name, &release.digest)
-            && verify_slang_dir(dir, &resolved.files, &metadata.file_sha256).is_ok()
+            && check_slang_dir_sizes(dir, &resolved.files, &metadata.files).is_ok()
         {
             println!(
                 "cargo:warning=Using cached latest Slang {} ({}) from {}",
@@ -538,7 +550,7 @@ fn resolve_slang_bin_dir(
                 release.name,
                 dir.display()
             );
-            return Ok((dir.clone(), metadata));
+            return Ok(dir.clone());
         }
     }
 
@@ -559,8 +571,8 @@ fn resolve_slang_bin_dir(
         platform_dir,
         destination.display()
     );
-    let metadata = download_slang(&destination, release, resolved)?;
-    Ok((destination, metadata))
+    download_slang(&destination, release, resolved)?;
+    Ok(destination)
 }
 
 fn read_cache_metadata(dir: &Path) -> io::Result<CacheMetadata> {
@@ -578,43 +590,69 @@ fn read_cache_metadata(dir: &Path) -> io::Result<CacheMetadata> {
             path.display()
         )));
     }
-    let (_, files_section) = content
-        .split_once("\"files\"")
-        .ok_or_else(|| invalid_data(format!("{} has no files", path.display())))?;
-    let files_section = extract_json_object(files_section)
-        .ok_or_else(|| invalid_data(format!("{} has a malformed files object", path.display())))?;
-    let mut file_sha256 = std::collections::HashMap::new();
-    for (file, hash) in extract_json_string_pairs(files_section) {
-        if file.contains(['/', '\\']) || !is_sha256(&hash) {
+    let sizes = read_string_map(&content, "sizes", &path)?
+        .into_iter()
+        .map(|(file, size)| {
+            size.parse::<u64>()
+                .map(|size| (file.clone(), size))
+                .map_err(|e| {
+                    invalid_data(format!(
+                        "{} has an invalid size for {file}: {e}",
+                        path.display()
+                    ))
+                })
+        })
+        .collect::<io::Result<std::collections::HashMap<String, u64>>>()?;
+    let mut files = FileRecords::new();
+    for (file, sha256) in read_string_map(&content, "files", &path)? {
+        if file.contains(['/', '\\']) || !is_sha256(&sha256) {
             return Err(invalid_data(format!(
                 "{} has an invalid file entry {file}",
                 path.display()
             )));
         }
-        file_sha256.insert(file, hash);
+        let size = sizes
+            .get(&file)
+            .copied()
+            .ok_or_else(|| invalid_data(format!("{} has no size for {file}", path.display())))?;
+        files.insert(file, FileRecord { sha256, size });
     }
-    if file_sha256.is_empty() {
+    if files.is_empty() {
         return Err(invalid_data(format!("{} lists no files", path.display())));
     }
     Ok(CacheMetadata {
         tag,
         asset,
         digest,
-        file_sha256,
+        files,
     })
 }
 
+/// String-valued JSON object stored under `key` in the cache metadata `content`.
+fn read_string_map(content: &str, key: &str, path: &Path) -> io::Result<Vec<(String, String)>> {
+    let (_, section) = content
+        .split_once(&format!("\"{key}\""))
+        .ok_or_else(|| invalid_data(format!("{} has no {key}", path.display())))?;
+    let object = extract_json_object(section)
+        .ok_or_else(|| invalid_data(format!("{} has a malformed {key} object", path.display())))?;
+    Ok(extract_json_string_pairs(object))
+}
+
 fn write_cache_metadata(dir: &Path, metadata: &CacheMetadata) -> io::Result<()> {
-    let mut files: Vec<(&String, &String)> = metadata.file_sha256.iter().collect();
-    files.sort();
-    let files_json = files
-        .iter()
-        .map(|(file, hash)| format!("    \"{file}\": \"{hash}\""))
-        .collect::<Vec<_>>()
-        .join(",\n");
+    let mut files: Vec<(&String, &FileRecord)> = metadata.files.iter().collect();
+    files.sort_by_key(|&(file, _)| file);
+    let object_body = |value: fn(&FileRecord) -> String| {
+        files
+            .iter()
+            .map(|(file, record)| format!("    \"{file}\": \"{}\"", value(record)))
+            .collect::<Vec<_>>()
+            .join(",\n")
+    };
+    let hashes_json = object_body(|record| record.sha256.clone());
+    let sizes_json = object_body(|record| record.size.to_string());
     let content = format!(
-        "{{\n  \"tag\": \"{}\",\n  \"asset\": \"{}\",\n  \"digest\": \"{}\",\n  \"files\": {{\n{}\n  }}\n}}\n",
-        metadata.tag, metadata.asset, metadata.digest, files_json
+        "{{\n  \"tag\": \"{}\",\n  \"asset\": \"{}\",\n  \"digest\": \"{}\",\n  \"files\": {{\n{}\n  }},\n  \"sizes\": {{\n{}\n  }}\n}}\n",
+        metadata.tag, metadata.asset, metadata.digest, hashes_json, sizes_json
     );
     let path = dir.join(CACHE_METADATA_FILE);
     let temp = unique_temp_path(dir, "ngpu-slang-cache");
@@ -845,10 +883,8 @@ fn generate_embedded_module(
     version: &str,
     vendored_dir: &Path,
     resolved: &ResolvedPlatform,
-    file_sha256: &std::collections::HashMap<String, String>,
     platform_dir: &str,
 ) -> io::Result<()> {
-    verify_slang_dir(vendored_dir, &resolved.files, file_sha256)?;
     let embedded_path = cargo_dir("OUT_DIR")?.join("slang_embedded.rs");
 
     let mut parts = vec![
@@ -990,7 +1026,7 @@ fn download_slang(
     destination: &Path,
     release: &ReleaseAsset,
     resolved: &ResolvedPlatform,
-) -> io::Result<CacheMetadata> {
+) -> io::Result<()> {
     fs::create_dir_all(destination)?;
     let out_dir = cargo_dir("OUT_DIR")?;
     fs::create_dir_all(&out_dir)?;
@@ -1036,7 +1072,7 @@ fn download_slang(
         extract_archive(&zip_part, &extract_dir)?;
         fs::create_dir_all(&stage_dir)?;
 
-        let mut file_sha256 = std::collections::HashMap::new();
+        let mut files = FileRecords::new();
         for file_name in &resolved.files {
             let src_path = find_file_recursive(&extract_dir, file_name).ok_or_else(|| {
                 io::Error::new(
@@ -1049,25 +1085,31 @@ fn download_slang(
             })?;
             let staged = stage_dir.join(file_name);
             fs::copy(&src_path, &staged)?;
-            file_sha256.insert(file_name.clone(), sha256_file(&staged)?);
+            files.insert(
+                file_name.clone(),
+                FileRecord {
+                    sha256: sha256_file(&staged)?,
+                    size: fs::metadata(&staged)?.len(),
+                },
+            );
         }
-        verify_slang_dir(&stage_dir, &resolved.files, &file_sha256)?;
+        verify_slang_dir(&stage_dir, &resolved.files, &files)?;
 
         for file_name in &resolved.files {
             fs::rename(stage_dir.join(file_name), destination.join(file_name))?;
         }
-        verify_slang_dir(destination, &resolved.files, &file_sha256)?;
+        verify_slang_dir(destination, &resolved.files, &files)?;
 
         let metadata = CacheMetadata {
             tag: release.tag.clone(),
             asset: release.name.clone(),
             digest: release.digest.clone(),
-            file_sha256,
+            files,
         };
         write_cache_metadata(destination, &metadata)?;
 
         if let Some(previous) = &previous_metadata {
-            for old_file in previous.file_sha256.keys() {
+            for old_file in previous.files.keys() {
                 if !resolved.files.contains(old_file) {
                     let _ = fs::remove_file(destination.join(old_file));
                 }
@@ -1080,7 +1122,7 @@ fn download_slang(
             release.tag,
             destination.display()
         );
-        Ok(metadata)
+        Ok(())
     })();
 
     let _ = fs::remove_file(&zip_part);

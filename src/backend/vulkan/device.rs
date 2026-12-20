@@ -937,6 +937,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             )))),
             resource_registry,
             deletion_queue: Mutex::new(types::DeviceDeletionQueue::new()),
+            image_heaps: super::image_heap::ImageHeaps::default(),
             pending_buffer_gpu_releases: Mutex::new(Vec::new()),
             timeline_next: Arc::new(AtomicU64::new(1)),
             retired_floor: AtomicU64::new(0),
@@ -1113,6 +1114,9 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                     .map
                     .write_unpoisoned()
                     .retain(|_, sc| sc.lock_unpoisoned().device != device_handle);
+                logical_device
+                    .image_heaps
+                    .destroy_all(&logical_device.device);
                 logical_device.device.destroy_device();
                 return;
             }
@@ -1348,7 +1352,11 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 if let Some(texture) = value {
                     texture.views.destroy_all(&logical_device.device);
                     logical_device.device.destroy_image(texture.image);
-                    logical_device.device.free_memory(texture.memory);
+                    logical_device.image_heaps.release_memory(
+                        &logical_device.device,
+                        texture.memory,
+                        texture.heap_slot,
+                    );
                     if let Some(staging_buffer) = texture.staging_buffer {
                         logical_device.device.destroy_buffer(staging_buffer);
                     }
@@ -1444,6 +1452,9 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
                 .device
                 .destroy_command_pool(logical_device.command_pool);
 
+            logical_device
+                .image_heaps
+                .destroy_all(&logical_device.device);
             logical_device.device.destroy_device();
         }
         tracing::info!(%device_handle, "destroyed Vulkan device");

@@ -412,19 +412,29 @@ impl Texture {
         }
         tracing::trace!(label = ?desc.label, mip_levels, "creating texture");
         let backend = backend_of(runtime);
-        let handle = backend
-            .create_texture(
+        let extent = TextureExtent {
+            width: desc.width,
+            height: desc.height,
+            mip_levels,
+        };
+        let created = if stamp.is_some() {
+            backend.create_texture_pooled(
                 runtime.inner.handle,
-                TextureExtent {
-                    width: desc.width,
-                    height: desc.height,
-                    mip_levels,
-                },
+                extent,
                 desc.format,
                 desc.kind,
                 desc.flags,
             )
-            .map_err(crate::error::NgpuError::from_backend)?;
+        } else {
+            backend.create_texture(
+                runtime.inner.handle,
+                extent,
+                desc.format,
+                desc.kind,
+                desc.flags,
+            )
+        };
+        let handle = created.map_err(crate::error::NgpuError::from_backend)?;
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }

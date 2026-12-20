@@ -1,5 +1,6 @@
 //! Texture management logic.
 
+use super::image_heap::{ClassKey, Slot};
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{
     create_view_2d_mips, find_memory_type, format_to_vk, with_buffer_sharing, with_image_sharing,
@@ -31,14 +32,84 @@ fn image_usage(access: TextureKind, flags: TextureFlags) -> sys::ImageUsage {
     usage
 }
 
-/// 2D 画像を生成し `DEVICE_LOCAL` メモリへ束縛する。確保失敗時は `Oversubscribed` を発行する。
+/// 画像のメモリ置き場。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// 画像ごとに専用の `VkDeviceMemory` を確保する。
+    Dedicated,
+    /// 要件が等しい画像で共有するヒープのスロットへ配置する（[`super::image_heap`]）。
+    Heap,
+}
+
+/// `DEVICE_LOCAL` メモリを確保する。失敗時は `Oversubscribed` を発行する。
+fn allocate_texture_memory(
+    ld: &types::LogicalDevice,
+    size: u64,
+    memory_type: u32,
+) -> Result<sys::DeviceMemory> {
+    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+        allocationSize: size,
+        memoryTypeIndex: memory_type
+    });
+    unsafe { ld.device.allocate_memory(&alloc_info) }
+        .inspect_err(|_e| {
+            crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
+                reason: crate::signal::OversubscribedReason::TextureHeap,
+                size_hint: size,
+            });
+        })
+        .context("Failed to allocate texture memory")
+}
+
+/// `image` を `placement` に従ってメモリへ束縛する。戻り値の `Slot` は `Heap` のときだけ `Some`。
+fn bind_image_memory(
+    instance: &sys::Instance,
+    ld: &types::LogicalDevice,
+    image: sys::Image,
+    placement: Placement,
+) -> Result<(sys::DeviceMemory, Option<Slot>)> {
+    let mem_reqs = unsafe { ld.device.get_image_memory_requirements(image) };
+    let memory_type = find_memory_type(
+        instance,
+        ld.physical_device,
+        mem_reqs.memoryTypeBits,
+        sys::MemoryProperty::DEVICE_LOCAL,
+    )
+    .context("Failed to find memory type for texture")?;
+    match placement {
+        Placement::Dedicated => {
+            let memory = allocate_texture_memory(ld, mem_reqs.size, memory_type)?;
+            if let Err(error) = unsafe { ld.device.bind_image_memory(image, memory, 0) } {
+                ld.image_heaps.release_memory(&ld.device, memory, None);
+                return Err(anyhow::Error::from(error).context("Failed to bind texture memory"));
+            }
+            Ok((memory, None))
+        }
+        Placement::Heap => {
+            let key = ClassKey::new(memory_type, mem_reqs.size, mem_reqs.alignment);
+            let placed = ld
+                .image_heaps
+                .acquire(key, |bytes| allocate_texture_memory(ld, bytes, memory_type))?;
+            if let Err(error) = unsafe {
+                ld.device
+                    .bind_image_memory(image, placed.memory, placed.offset)
+            } {
+                ld.image_heaps
+                    .release_memory(&ld.device, placed.memory, Some(placed.slot));
+                return Err(anyhow::Error::from(error).context("Failed to bind texture memory"));
+            }
+            Ok((placed.memory, Some(placed.slot)))
+        }
+    }
+}
+
+/// 2D 画像を生成し `DEVICE_LOCAL` メモリへ束縛する。束縛に失敗した場合は画像を破棄する。
 fn create_image_with_memory(
     instance: &sys::Instance,
     ld: &types::LogicalDevice,
-    extent: TextureExtent,
-    format: TextureFormat,
-    usage: sys::ImageUsage,
-) -> Result<(sys::Image, sys::DeviceMemory)> {
+    (extent, format, usage): (TextureExtent, TextureFormat, sys::ImageUsage),
+    placement: Placement,
+) -> Result<(sys::Image, sys::DeviceMemory, Option<Slot>)> {
     let qf = ld.concurrent_queue_families();
     let image_info = with_image_sharing(
         sys::vk_struct!(sys::VkImageCreateInfo {
@@ -60,29 +131,13 @@ fn create_image_with_memory(
     );
     let image =
         unsafe { ld.device.create_image(&image_info) }.context("Failed to create texture image")?;
-    let mem_reqs = unsafe { ld.device.get_image_memory_requirements(image) };
-    let memory_type = find_memory_type(
-        instance,
-        ld.physical_device,
-        mem_reqs.memoryTypeBits,
-        sys::MemoryProperty::DEVICE_LOCAL,
-    )
-    .context("Failed to find memory type for texture")?;
-    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: mem_reqs.size,
-        memoryTypeIndex: memory_type
-    });
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
-        .inspect_err(|_e| {
-            crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
-                reason: crate::signal::OversubscribedReason::TextureHeap,
-                size_hint: mem_reqs.size,
-            });
-        })
-        .context("Failed to allocate texture memory")?;
-    unsafe { ld.device.bind_image_memory(image, memory, 0) }
-        .context("Failed to bind texture memory")?;
-    Ok((image, memory))
+    match bind_image_memory(instance, ld, image, placement) {
+        Ok((memory, slot)) => Ok((image, memory, slot)),
+        Err(error) => {
+            unsafe { ld.device.destroy_image(image) };
+            Err(error)
+        }
+    }
 }
 
 /// bindless テーブルの `index` スロットへ画像ビューを書き込む。
@@ -215,7 +270,8 @@ pub(super) fn register_bindless(
     slots
 }
 
-/// Create a texture with the given extent (including mip levels), format, access pattern, and flags.
+/// Create a texture with the given extent (including mip levels), format, access pattern, and
+/// `(flags, memory placement)`.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     instance: &sys::Instance,
@@ -225,18 +281,17 @@ pub(super) fn create(
     extent: TextureExtent,
     format: TextureFormat,
     access: TextureKind,
-    flags: TextureFlags,
+    (flags, placement): (TextureFlags, Placement),
 ) -> Result<TextureHandle> {
     extent.validate()?;
     let logical_device = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
-    let (image, memory) = create_image_with_memory(
+    let (image, memory, heap_slot) = create_image_with_memory(
         instance,
         logical_device,
-        extent,
-        format,
-        image_usage(access, flags),
+        (extent, format, image_usage(access, flags)),
+        placement,
     )?;
 
     let is_storage_image = matches!(
@@ -245,13 +300,22 @@ pub(super) fn create(
     );
     let is_dual_access = matches!(access, TextureKind::DirectInterpolated);
 
-    let views = create_texture_views(
+    let views = match create_texture_views(
         &logical_device.device,
         image,
         format_to_vk(format),
         (extent.mip_levels, is_storage_image),
         "texture",
-    )?;
+    ) {
+        Ok(views) => views,
+        Err(error) => {
+            unsafe { logical_device.device.destroy_image(image) };
+            logical_device
+                .image_heaps
+                .release_memory(&logical_device.device, memory, heap_slot);
+            return Err(error);
+        }
+    };
 
     let handle = textures.write_unpoisoned().alloc_handle();
 
@@ -290,7 +354,7 @@ pub(super) fn create(
             sampled_bindless_index: slots.sampled,
             current_layout: std::sync::atomic::AtomicI32::new(initial_layout.to_raw()),
             is_storage_image,
-            transient_heap_suballoc: false,
+            heap_slot,
             external_owner: None,
             debug_name: Mutex::new(None),
         },
@@ -706,18 +770,6 @@ pub(super) fn destroy(
     if let Some(mut texture) = texture
         && let Some(logical_device) = devices.get(&texture.device_handle)
     {
-        if texture.transient_heap_suballoc {
-            logical_device
-                .descriptors
-                .lock_unpoisoned()
-                .reclaim_texture_slots(texture_handle);
-            unsafe {
-                texture.views.destroy_all(&logical_device.device);
-                logical_device.device.destroy_image(texture.image);
-            }
-            return;
-        }
-
         let ctx_h = super::context::destroy_attribution_context(state, texture.device_handle);
         let base = super::context::reclamation_requirements(state, texture.device_handle, ctx_h);
         let requirements = {
@@ -744,6 +796,7 @@ pub(super) fn destroy(
                 image: texture.image,
                 views: texture.views,
                 memory: texture.memory,
+                heap_slot: texture.heap_slot,
                 staging_buffer: texture.staging_buffer,
                 staging_memory: texture.staging_memory,
             },
