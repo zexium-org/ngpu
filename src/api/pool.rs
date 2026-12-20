@@ -12,10 +12,15 @@ use crate::texture_pool::{PoolError, PoolKey, TexturePoolCore};
 use crate::use_stamp::UseStamp;
 use std::sync::{Arc, Mutex};
 
-impl From<&TextureDesc<'_>> for PoolKey {
+impl TryFrom<&TextureDesc<'_>> for PoolKey {
+    type Error = NgpuError;
+
     /// 記述子の全フィールドをキーにする（`label` を除く）。フィールド追加は分解パターンの
     /// コンパイルエラーで検出される。
-    fn from(desc: &TextureDesc<'_>) -> Self {
+    ///
+    /// バイト推定や予算確保より前に、テクスチャ作成と同じ検証を行う。特に全段数を超える
+    /// `mip_levels`（`u32::MAX` など）をここで弾かないと、推定のループが段数分回ってしまう。
+    fn try_from(desc: &TextureDesc<'_>) -> Result<Self> {
         let TextureDesc {
             label: _,
             width,
@@ -25,12 +30,28 @@ impl From<&TextureDesc<'_>> for PoolKey {
             flags,
             mip_levels,
         } = *desc;
+        if width == 0 || height == 0 {
+            return Err(NgpuError::Validation(
+                "texture extent must be non-zero".to_owned(),
+            ));
+        }
+        let full_chain = crate::texture::full_mip_chain_len(width, height);
         let resolved_mips = if mip_levels == 0 {
-            crate::texture::full_mip_chain_len(width, height)
+            full_chain
         } else {
             mip_levels
         };
-        Self::new((width, height, resolved_mips), format, kind, flags)
+        if resolved_mips > full_chain {
+            return Err(NgpuError::Validation(format!(
+                "mip_levels {resolved_mips} exceeds the full chain of {full_chain} for {width}x{height}"
+            )));
+        }
+        Ok(Self::new(
+            (width, height, resolved_mips),
+            format,
+            kind,
+            flags,
+        ))
     }
 }
 
@@ -68,9 +89,10 @@ impl TexturePool {
     /// 再利用したテクスチャの内容は未定義。`label` は作成時の値のまま。
     ///
     /// # Errors
-    /// 貸し出し中だけで予算を超える、またはテクスチャ作成に失敗した場合。
+    /// 記述子が不正（寸法 0、全段数を超える `mip_levels` など）、貸し出し中だけで
+    /// 予算を超える、またはテクスチャ作成に失敗した場合。
     pub fn acquire(&self, desc: &TextureDesc<'_>) -> Result<PooledTexture> {
-        let key = PoolKey::from(desc);
+        let key = PoolKey::try_from(desc)?;
         let completed = self.queue.context().gpu_progress();
         let hit = self.core.lock_unpoisoned().take(&key, completed);
         if let Some(entry) = hit {
@@ -216,6 +238,51 @@ mod tests {
         drop(pooled);
         let other = pool.acquire(&desc(8)).unwrap();
         assert_ne!(other.texture().raw(), raw, "unsubmitted recording holds it");
+    }
+
+    #[test]
+    fn oversized_mip_levels_are_rejected_before_budget_check() {
+        let (device, queue) = fixture();
+        // A budget no estimate could fit: an oversized mip count must still
+        // surface as a validation error, not pool exhaustion (and the
+        // `u32::MAX` case must return instead of looping over the estimate).
+        let pool = TexturePool::new(&device, &queue, 1);
+        for mip_levels in [5, u32::MAX] {
+            let mut invalid = desc(8);
+            invalid.mip_levels = mip_levels;
+            let Err(error) = pool.acquire(&invalid) else {
+                panic!("mip_levels {mip_levels} must be rejected");
+            };
+            assert!(
+                matches!(&error, NgpuError::Validation(message)
+                    if message.contains("exceeds the full chain of 4 for 8x8")),
+                "mip_levels {mip_levels}: {error:?}"
+            );
+        }
+        assert_eq!(
+            pool.stats(),
+            TexturePoolStats {
+                live_bytes: 0,
+                pooled_bytes: 0
+            }
+        );
+    }
+
+    #[test]
+    fn zero_mip_levels_resolve_to_full_chain() {
+        let (device, queue) = fixture();
+        let pool = TexturePool::new(&device, &queue, 1 << 20);
+        let mut automatic = desc(8);
+        automatic.mip_levels = 0;
+        let pooled = pool.acquire(&automatic).unwrap();
+        assert_eq!(pooled.texture().mip_levels(), 4);
+        let raw = pooled.texture().raw();
+        drop(pooled);
+        // The explicit full-chain count keys identically to the automatic 0.
+        let mut explicit = desc(8);
+        explicit.mip_levels = 4;
+        let reused = pool.acquire(&explicit).unwrap();
+        assert_eq!(reused.texture().raw(), raw);
     }
 
     #[test]

@@ -47,7 +47,14 @@ impl PoolKey {
     /// Bytes of the full mip chain at the format's pixel size (driver padding excluded).
     pub(crate) fn estimated_bytes(&self) -> u64 {
         let bytes_per_pixel = u64::from(self.format.bytes_per_pixel());
-        (0..self.mip_levels)
+        // Bound the loop by the full chain even if an invalid key slips through:
+        // levels past 1x1 do not exist, and an unchecked count (e.g. `u32::MAX`)
+        // would otherwise iterate billions of times. Callers validate first, so
+        // this only caps already-invalid keys.
+        let levels = self
+            .mip_levels
+            .min(crate::texture::full_mip_chain_len(self.width, self.height));
+        (0..levels)
             .map(|level| {
                 let extent = |size: u32| u64::from(size.checked_shr(level).unwrap_or(0).max(1));
                 extent(self.width)
@@ -260,6 +267,18 @@ mod tests {
             TextureFlags::empty(),
         );
         assert_eq!(full.estimated_bytes(), 16 + 4 + 1);
+    }
+
+    #[test]
+    fn estimated_bytes_is_bounded_by_full_mip_chain() {
+        // An invalid key must not make the estimate loop over `u32::MAX` levels.
+        let oversized = PoolKey::new(
+            (4, 4, u32::MAX),
+            TextureFormat::R8Unorm,
+            TextureKind::default(),
+            TextureFlags::empty(),
+        );
+        assert_eq!(oversized.estimated_bytes(), 16 + 4 + 1);
     }
 
     #[test]
