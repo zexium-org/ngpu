@@ -5,14 +5,16 @@
 //!
 //! Slot reuse rule: a slot is recycled only when its [`UseStamp`] is [`UseState::Idle`], that
 //! is, every recording that referenced the previous frame was submitted (or dropped) and the GPU
-//! timeline passed the last such submission.
+//! timeline passed the last such submission. The open [`RingFrame`] itself holds a stamp guard,
+//! so a slot also stays [`UseState::Pending`] while its frame is alive, even after
+//! [`FrameRing::close`]: wrapping around cannot reset the cursor under a live frame.
 //!
 //! Lock order: `FrameRing::state`, then `RingSlot::stamp`.
 
 use crate::backend::shared::align_up;
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
-use crate::use_stamp::{UseStamp, UseState};
+use crate::use_stamp::{StampGuard, UseStamp, UseState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -141,10 +143,15 @@ pub enum RingError {
 }
 
 /// Borrowed view of the slot opened by [`FrameRing::begin`].
+///
+/// Holds a [`StampGuard`] on `stamp` for its whole lifetime: until the frame is dropped the
+/// slot reads [`UseState::Pending`], so [`FrameRing::close`] plus wrapping back to this slot
+/// cannot reset the cursor while this frame can still allocate from it.
 pub struct RingFrame<'r, S> {
     pub(crate) resource: &'r S,
     pub(crate) cursor: &'r ArenaCursor,
     pub(crate) stamp: Arc<UseStamp>,
+    pub(crate) guard: StampGuard,
 }
 
 /// Ring of frame slots; one frame is open at a time.
@@ -196,6 +203,9 @@ impl<S> FrameRing<S> {
         let stamp = UseStamp::new();
         *slot_stamp = Arc::clone(&stamp);
         drop(slot_stamp);
+        // Acquire only after the idle check above, on the fresh stamp, while `state` is still
+        // held: the frame must block reuse of its own slot, never its own opening.
+        let guard = stamp.acquire();
         slot.cursor.reset();
         state.sequence = state.sequence.saturating_add(1);
         state.open = true;
@@ -204,6 +214,7 @@ impl<S> FrameRing<S> {
             resource: &slot.resource,
             cursor: &slot.cursor,
             stamp,
+            guard,
         })
     }
 
@@ -322,11 +333,27 @@ mod tests {
         let first = ring.begin(0).unwrap();
         first.cursor.alloc(8, ArenaAlign::A4).unwrap();
         ring.close();
+        drop(first);
         ring.begin(0).unwrap();
         ring.close();
         let again = ring.begin(0).unwrap();
         assert_eq!(*again.resource, 0);
         assert_eq!(again.cursor.alloc(4, ArenaAlign::A4).unwrap().offset, 0);
+    }
+
+    #[test]
+    fn live_frame_blocks_slot_reuse_after_close() {
+        let ring = FrameRing::new(vec![0_u8], 16).unwrap();
+        let frame = ring.begin(0).unwrap();
+        assert_eq!(frame.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 0);
+        ring.close();
+        // The frame is still alive and allocatable, so wrapping to its only slot must not
+        // reset the cursor and hand out overlapping ranges.
+        assert_eq!(ring.begin(0).err(), Some(RingError::Pending));
+        assert_eq!(frame.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 8);
+        drop(frame);
+        let reused = ring.begin(0).unwrap();
+        assert_eq!(reused.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 0);
     }
 
     #[test]

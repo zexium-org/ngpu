@@ -128,6 +128,7 @@ impl FrameArena {
             buffer: frame.resource,
             cursor: frame.cursor,
             stamp: frame.stamp,
+            guard: Some(frame.guard),
         })
     }
 }
@@ -139,6 +140,8 @@ pub struct FrameScope<'a> {
     buffer: &'a Buffer,
     cursor: &'a ArenaCursor,
     stamp: Arc<UseStamp>,
+    /// フレーム自身の使用ガード。生きている間スロット再利用を止める。
+    guard: Option<StampGuard>,
 }
 
 impl FrameScope<'_> {
@@ -178,6 +181,10 @@ impl FrameScope<'_> {
 
 impl Drop for FrameScope<'_> {
     fn drop(&mut self) {
+        // 自分のガードを先に外してから閉じる。閉じた後に自フレーム起因の Pending を
+        // 見せないため（記録側のガードが残っていればそちらで Pending になる）。
+        // 閉じるまでは AlreadyOpen なので、この間に再利用が始まることもない。
+        drop(self.guard.take());
         self.arena.ring.close();
     }
 }
