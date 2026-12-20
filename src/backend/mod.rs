@@ -176,7 +176,7 @@ pub mod submission_worker;
 #[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub mod signal_fence;
 
-use crate::sync::MutexExt;
+pub(crate) use crate::sync::MutexExt;
 #[cfg(feature = "graphics")]
 use crate::types::PresentMode;
 use crate::types::{
@@ -999,12 +999,7 @@ pub fn run_context_destroy(handle: Box<dyn ContextDestroyHandle>) {
 }
 
 /// Like [`destroy_context`] for an already-unlocked concrete backend (tests, `destroy_device`).
-#[cfg(any(
-    test,
-    feature = "vulkan",
-    all(feature = "dx12", target_os = "windows"),
-    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-))]
+#[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub fn destroy_context_mut(backend: &mut dyn GpuBackendMut, ctx: ContextHandle) {
     if let Some(handle) = backend.detach_context_for_destroy(ctx) {
         run_context_destroy(handle);
@@ -1079,7 +1074,9 @@ pub trait PresentGpuWork: Send {
 ///
 /// Holds `Arc` handles to per-context submission state, device descriptor registry, and resource
 /// tables so IR lowering + command recording + queue submit can run without the global
-/// backend mutex. Resource create/destroy still takes the global lock (write access).
+/// backend mutex. Resource create/destroy still takes the global lock (write access);
+/// on Metal it additionally takes the shared tables' write guard, which waits for
+/// in-flight session recordings (sessions record under the read guard).
 pub trait ContextSubmitSession: Send + Sync {
     fn submit_graph(
         &self,
@@ -1091,52 +1088,14 @@ pub trait ContextSubmitSession: Send + Sync {
 
 /// Clone a per-context submit session at [`crate::Context::new`].
 ///
-/// Vulkan/DX12/mock return lock-free sessions; Metal uses [`LockedSubmitSession`].
+/// Every backend returns a lock-free session; none may reacquire the global
+/// backend mutex inside `submit_graph`.
 pub trait GpuBackendSubmitSession {
     fn clone_context_submit_session(
         &self,
         ctx: ContextHandle,
         backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
     ) -> Result<std::sync::Arc<dyn ContextSubmitSession>>;
-}
-
-/// Per-context submit session that acquires the global backend mutex around every
-/// submit call. Used by Metal until lock-free recording lands there.
-#[cfg_attr(
-    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    expect(dead_code, reason = "used by the Metal backend")
-)]
-pub struct LockedSubmitSession {
-    backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
-}
-
-#[cfg_attr(
-    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    expect(dead_code, reason = "used by the Metal backend")
-)]
-impl LockedSubmitSession {
-    /// Build a session while the global backend lock is already held (must not re-lock).
-    pub fn shared(
-        backend: std::sync::Arc<std::sync::Mutex<Box<dyn GpuBackendMut>>>,
-    ) -> std::sync::Arc<dyn ContextSubmitSession> {
-        std::sync::Arc::new(Self { backend })
-    }
-}
-
-impl ContextSubmitSession for LockedSubmitSession {
-    fn submit_graph(
-        &self,
-        ctx: ContextHandle,
-        commands: &[GraphCommand],
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        let mut guard = {
-            let _tz = crate::tracy_zone!("ngpu.submit_session.lock");
-            self.backend.lock_unpoisoned()
-        };
-        let _tz = crate::tracy_zone!("ngpu.submit_session.submit_graph");
-        guard.submit_graph(ctx, commands, sync)
-    }
 }
 
 /// Split present hooks used by [`crate::surface::Frame::present`] to drop the

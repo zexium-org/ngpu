@@ -759,6 +759,10 @@ impl PresentGpuWork for MetalPresentGpuWork {
                 .map(mtl::CommandBuffer::from)
                 .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))
         })?;
+        // Same allocation/enqueue ordering as compute commits: a present
+        // must not signal the context event ahead of an earlier-allocated
+        // submission still enqueueing. See `LogicalDevice::commit_order_lock`.
+        let _commit_order = self.logical_device.commit_order_lock.lock_unpoisoned();
         let signal_value = super::pending_submit::preallocate_device_timeline(&self.logical_device);
         super::pending_submit::enqueue_metal_present(
             &self.logical_device,
