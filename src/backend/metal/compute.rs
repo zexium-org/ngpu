@@ -40,6 +40,7 @@ fn submission_has_gpu_encoder_work<C: Borrow<GpuCommand>>(commands: &[C]) -> boo
             GpuCommand::WriteBuffer { .. }
                 | GpuCommand::FrameTableStaging { .. }
                 | GpuCommand::ResourceBarrier(_)
+                | GpuCommand::DeclaredUses(_)
         )
     })
 }
@@ -873,10 +874,10 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             GpuCommand::SetRayTracingPipeline(_) | GpuCommand::TraceRays { .. } => {
                 anyhow::bail!("Metal backend does not support ray tracing pipelines")
             }
-            GpuCommand::ResourceBarrier(barriers) => {
-                self.resource_barrier(barriers);
-                Ok(())
-            }
+            GpuCommand::ResourceBarrier(barriers) => self.resource_barrier(barriers),
+            // Declaration marker only; the queue inserts any needed explicit
+            // barriers ahead of it, so there is nothing to record.
+            GpuCommand::DeclaredUses(_) => Ok(()),
         }
     }
 
@@ -1558,15 +1559,23 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(())
     }
 
-    /// Emits a memory barrier on the open compute encoder; barriers carry no work when no
-    /// compute encoder is open because encoder boundaries already order resource access.
-    fn resource_barrier(&self, barriers: &[ResourceBarrier]) {
-        let ActiveEncoder::Compute(encoder) = &self.active else {
-            return;
-        };
+    /// Emits one `memoryBarrierWithResources` for the whole barrier vec.
+    ///
+    /// The barrier is never dropped: when no compute encoder is open (idle,
+    /// or a blit encoder is active after copies/clears), a compute encoder is
+    /// opened first — ending the blit encoder — so the barrier is recorded
+    /// between the prior work and whatever follows. Same-resource entries
+    /// are deduped; Metal barriers carry no per-resource usage, so the
+    /// before/after sides need no merging beyond that.
+    fn resource_barrier(&mut self, barriers: &[ResourceBarrier]) -> Result<()> {
         let state = self.cx.state;
+        let mut seen: Vec<BarrierResource> = Vec::new();
         let mut resources: Vec<&mtl::ResourceRef> = Vec::new();
         for barrier in barriers {
+            if seen.contains(&barrier.resource) {
+                continue;
+            }
+            seen.push(barrier.resource);
             match barrier.resource {
                 BarrierResource::Buffer(handle) => {
                     if let Some(buf_state) = state.resources.buffers.get(&handle) {
@@ -1583,18 +1592,21 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             }
         }
         if resources.is_empty() {
-            return;
+            return Ok(());
         }
         if super::api_log::enabled() {
-            let buffer_count = barriers
+            let buffer_count = seen
                 .iter()
-                .filter(|b| matches!(b.resource, BarrierResource::Buffer(_)))
+                .filter(|r| matches!(r, BarrierResource::Buffer(_)))
                 .count();
-            super::api_log::log_resource_barrier(buffer_count, barriers.len() - buffer_count);
+            super::api_log::log_resource_barrier(buffer_count, seen.len() - buffer_count);
         }
+        let encoder = self.compute_encoder()?;
+        let encoder = &encoder;
         let count: mtl::NSUInteger = resources.len() as mtl::NSUInteger;
         let ptr = resources.as_ptr();
         let () = unsafe { msg_send![encoder, memoryBarrierWithResources: ptr, count: count] };
+        Ok(())
     }
 }
 
@@ -1762,6 +1774,7 @@ impl UploadStager<'_> {
             }
             GpuCommand::FrameTableStaging { .. }
             | GpuCommand::ResourceBarrier(_)
+            | GpuCommand::DeclaredUses(_)
             | GpuCommand::SetRayTracingPipeline(_)
             | GpuCommand::TraceRays { .. } => Ok(()),
         }

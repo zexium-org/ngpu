@@ -4,16 +4,18 @@
 //! enabling unit tests to run in CI environments.
 
 use super::{
-    AccelerationStructureHandle, AdapterInfo, BufferHandle, ComputePipelineHandle,
-    ContextDestroyHandle, ContextHandle, DeviceHandle, GpuAccelCreate, GpuBackendMut, GpuCommand,
-    GraphCommand, RenderCommand, SamplerHandle, ShaderHandle, SubmitSync, TextureHandle,
+    AccelBuildCommand, AccelerationStructureHandle, AdapterInfo, BarrierResource, BufferHandle,
+    ComputePipelineHandle, ContextDestroyHandle, ContextHandle, DeviceHandle, GpuAccelCreate,
+    GpuBackendMut, GpuCommand, GraphCommand, RenderCommand, SamplerHandle, ShaderHandle,
+    SubmitSync, TextureHandle,
 };
 #[cfg(feature = "graphics")]
 use super::{FrameToken, PipelineHandle, RenderTargetHandle, SurfaceHandle, SwapchainImageHandle};
+use crate::barrier::{Access, BarrierViolation, BarrierViolationKind, Stage, Usage, UsageTracker};
 use crate::checked::CheckedSpan;
 #[cfg(feature = "graphics")]
 use crate::checked::unorm8;
-use crate::sync::MutexExt;
+use crate::sync::{MutexExt, RwLockExt};
 #[cfg(feature = "graphics")]
 use crate::types::DepthStencilState;
 use crate::types::{
@@ -21,14 +23,49 @@ use crate::types::{
     TextureFormat, TextureKind,
 };
 use anyhow::{Context as _, Result};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Barrier as ThreadBarrier, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
 /// Mock GPU backend for testing.
 ///
 /// Tracks resource creation/destruction and command recording
 /// without actually performing GPU operations.
+///
+/// All mutable state lives in [`MockShared`] so a per-context
+/// [`MockSubmitSession`] can submit without the global backend mutex
+/// (mirroring the Vulkan/DX12 sessions). `MockBackend` itself only holds
+/// test-configuration knobs read on the `GpuBackendMut` path.
 pub struct MockBackend {
+    shared: Arc<MockShared>,
+    /// Barrier state-machine validation on submit (default `true`).
+    ///
+    /// Synced into the shared state when a submit session is cloned and on
+    /// every `GpuBackendMut` submit, so toggling it before context creation
+    /// (or before a direct backend submit) takes effect. Toggling it after
+    /// a session was cloned, without an intervening backend submit, does
+    /// not affect that session.
+    pub barrier_validation: bool,
+    /// Default format for new surfaces (simulates GPU/display preference)
+    #[cfg(feature = "graphics")]
+    pub default_surface_format: TextureFormat,
+    /// Error returned by the next `begin_frame` call, then cleared.
+    #[cfg(feature = "graphics")]
+    pub next_acquire_error: Option<crate::error::SurfaceError>,
+    /// When true, fresh/replay planners fuse upload partitions with the following compute
+    /// partition (Metal submit path tests).
+    pub fuse_upload_with_compute_partitions: bool,
+    /// Reported as [`crate::runtime::RuntimeCapabilities::subgroup_width`].
+    pub subgroup_width: Option<u32>,
+}
+
+/// Resource tables shared between [`MockBackend`] and submit sessions.
+///
+/// Guarded by an `RwLock`: submits take it briefly (snapshot for barrier
+/// validation, then per-copy execution), never across a whole submit.
+struct MockTables {
     adapters: Vec<AdapterInfo>,
     devices: HashMap<DeviceHandle, MockDevice>,
     next_device_handle: DeviceHandle,
@@ -59,58 +96,75 @@ pub struct MockBackend {
     /// Next bindless index to assign (shared across buffers, textures, samplers).
     /// Starts at 1: 0 is reserved (`video::UNUSED_PLANE_WORD`).
     next_bindless_index: u32,
-    /// Render commands recorded during render operations
-    pub recorded_commands: Vec<Vec<RenderCommand>>,
-    /// Compute commands recorded during dispatch operations
-    pub recorded_compute_commands: Vec<Vec<GpuCommand>>,
-    /// Targets that were created (for verification)
-    pub targets_created: Vec<(u32, u32, TextureFormat)>,
-    /// Targets with depth buffer that were created (for verification)
-    pub targets_with_depth_created: Vec<(u32, u32, TextureFormat, Option<DepthFormat>)>,
-    /// Color format list of every render target created, in creation order.
-    pub target_format_lists_created: Vec<Vec<TextureFormat>>,
-    /// Count of surface presents performed
-    pub surface_present_count: usize,
-    /// Count of textures created
-    pub textures_created: usize,
-    /// Count of samplers created
-    pub samplers_created: usize,
-    /// Count of compute/graph submits performed
-    pub compute_dispatch_count: usize,
-    /// Cross-context epoch waits recorded per standalone/graph submit (mock tests).
-    pub recorded_waits: Vec<Vec<crate::timeline::Epoch>>,
-    /// Host-observed epochs recorded per submit (mock tests / deferred host writes).
-    pub recorded_host_observed_waits: Vec<Vec<crate::timeline::Epoch>>,
-    /// Deferred host writes recorded per submit (mock tests).
-    pub recorded_deferred_host_writes: Vec<Vec<crate::backend::DeferredHostWrite>>,
-    /// Whether each `submit_graph` call received `sync = Some(...)`.
-    ///
-    /// When `Some`, the backend knows to suppress its legacy blanket-acquire barrier and
-    /// rely on the scoped prologue that was folded into the command list.
-    pub recorded_graph_syncs: Vec<bool>,
-    /// Count of `wait_until` calls (for verifying no CPU waits in unified paths)
-    pub wait_until_count: usize,
-    /// Count of withdraw staging staging buffer allocations
-    pub readback_alloc_count: usize,
-    /// Withdraw staging buffers freed via [`GpuBackendMut::free_readback_buffer`].
-    pub readback_free_count: usize,
-    /// Default format for new surfaces (simulates GPU/display preference)
-    #[cfg(feature = "graphics")]
-    pub default_surface_format: TextureFormat,
-    /// Error returned by the next `begin_frame` call, then cleared.
-    #[cfg(feature = "graphics")]
-    pub next_acquire_error: Option<crate::error::SurfaceError>,
-    /// When true, fresh/replay planners fuse upload partitions with the following compute
-    /// partition (Metal submit path tests).
-    pub fuse_upload_with_compute_partitions: bool,
-    /// Reported as [`crate::runtime::RuntimeCapabilities::subgroup_width`].
-    pub subgroup_width: Option<u32>,
     /// Runtime-global submission sequence (shared value space across contexts on one queue).
     device_retired_floor: HashMap<DeviceHandle, Arc<std::sync::atomic::AtomicU64>>,
     #[cfg(feature = "graphics")]
     surface_pending_acquire: HashMap<SurfaceHandle, u32>,
     contexts: HashMap<ContextHandle, Arc<Mutex<MockContextState>>>,
     next_context_id: ContextHandle,
+}
+
+/// Recorded command log + counters, for test verification.
+///
+/// Behind its own `Mutex`, separate from the tables, so recording a submit
+/// never needs the tables lock. Read back through the `MockBackend`
+/// accessors (`recorded_commands()`, `compute_dispatch_count()`, ...),
+/// which clone out of the lock.
+#[derive(Default)]
+struct MockLog {
+    /// Render commands recorded during render operations
+    recorded_commands: Vec<Vec<RenderCommand>>,
+    /// Compute commands recorded during dispatch operations
+    recorded_compute_commands: Vec<Vec<GpuCommand>>,
+    /// Targets that were created (for verification)
+    targets_created: Vec<(u32, u32, TextureFormat)>,
+    /// Targets with depth buffer that were created (for verification)
+    targets_with_depth_created: Vec<(u32, u32, TextureFormat, Option<DepthFormat>)>,
+    /// Color format list of every render target created, in creation order.
+    target_format_lists_created: Vec<Vec<TextureFormat>>,
+    /// Count of surface presents performed
+    surface_present_count: usize,
+    /// Count of textures created
+    textures_created: usize,
+    /// Count of samplers created
+    samplers_created: usize,
+    /// Count of compute/graph submits performed
+    compute_dispatch_count: usize,
+    /// Cross-context epoch waits recorded per standalone/graph submit (mock tests).
+    recorded_waits: Vec<Vec<crate::timeline::Epoch>>,
+    /// Host-observed epochs recorded per submit (mock tests / deferred host writes).
+    recorded_host_observed_waits: Vec<Vec<crate::timeline::Epoch>>,
+    /// Deferred host writes recorded per submit (mock tests).
+    recorded_deferred_host_writes: Vec<Vec<crate::backend::DeferredHostWrite>>,
+    /// Whether each `submit_graph` call received `sync = Some(...)`.
+    ///
+    /// When `Some`, the backend knows to suppress its legacy blanket-acquire barrier and
+    /// rely on the scoped prologue that was folded into the command list.
+    recorded_graph_syncs: Vec<bool>,
+    /// Count of `wait_until` calls (for verifying no CPU waits in unified paths)
+    wait_until_count: usize,
+    /// Count of withdraw staging staging buffer allocations
+    readback_alloc_count: usize,
+    /// Withdraw staging buffers freed via [`GpuBackendMut::free_readback_buffer`].
+    readback_free_count: usize,
+}
+
+/// State shared between [`MockBackend`] and every [`MockSubmitSession`].
+struct MockShared {
+    tables: RwLock<MockTables>,
+    log: Mutex<MockLog>,
+    /// Barrier state machine. Locked only to clone-validate-commit a
+    /// submit stream, never across recording/execution.
+    barrier: Mutex<MockBarrierState>,
+    /// Mirror of [`MockBackend::barrier_validation`] for sessions.
+    barrier_validation: AtomicBool,
+    /// Test hook: when set, every top-level submit waits on this rendezvous
+    /// after barrier validation and before recording/execution, holding no
+    /// locks. Two concurrent submits must both reach it; under the old
+    /// `LockedSubmitSession` design (global backend mutex held across the
+    /// whole submit) the second submit could never arrive and the first
+    /// would wait forever.
+    submit_rendezvous: Mutex<Option<Arc<ThreadBarrier>>>,
 }
 
 #[expect(dead_code)]
@@ -129,7 +183,7 @@ impl crate::backend::submission_worker::PendingSubmit for MockPendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.mock");
         let mut state = self.context_state.lock_unpoisoned();
-        state.completed = self.tv;
+        state.completed = state.completed.max(self.tv);
         state.signal_queue.push_boundary_crossed(self.tv);
         drop(state);
         Ok(())
@@ -287,110 +341,216 @@ impl MockBackend {
     /// Create a new mock backend with one simulated adapter.
     pub fn new() -> Self {
         Self {
-            adapters: vec![AdapterInfo {
-                id: 0,
-                name: "Mock GPU".to_string(),
-                vendor: "Ngpu Test".to_string(),
-                backend: BackendType::Vulkan,
-                device_type: DeviceType::DiscreteGpu,
-            }],
-            devices: HashMap::new(),
-            next_device_handle: 1,
-            buffers: HashMap::new(),
-            next_buffer_handle: 1,
-            shaders: HashMap::new(),
-            next_shader_handle: 1,
-            #[cfg(feature = "graphics")]
-            pipelines: HashMap::new(),
-            #[cfg(feature = "graphics")]
-            next_pipeline_handle: 1,
-            compute_pipelines: HashMap::new(),
-            next_compute_pipeline_handle: 1,
-            #[cfg(feature = "graphics")]
-            render_targets: HashMap::new(),
-            #[cfg(feature = "graphics")]
-            next_render_target_handle: 1,
-            #[cfg(feature = "graphics")]
-            surfaces: HashMap::new(),
-            #[cfg(feature = "graphics")]
-            next_surface_handle: 1,
-            textures: HashMap::new(),
-            next_texture_handle: 1,
-            samplers: HashMap::new(),
-            next_sampler_handle: 1,
-            accels: HashMap::new(),
-            next_accel_handle: 1,
-            next_bindless_index: 1,
-            recorded_commands: Vec::new(),
-            recorded_compute_commands: Vec::new(),
-            targets_created: Vec::new(),
-            targets_with_depth_created: Vec::new(),
-            target_format_lists_created: Vec::new(),
-            surface_present_count: 0,
-            textures_created: 0,
-            samplers_created: 0,
-            compute_dispatch_count: 0,
-            recorded_waits: Vec::new(),
-            recorded_host_observed_waits: Vec::new(),
-            recorded_deferred_host_writes: Vec::new(),
-            recorded_graph_syncs: Vec::new(),
-            wait_until_count: 0,
-            readback_alloc_count: 0,
-            readback_free_count: 0,
+            shared: Arc::new(MockShared {
+                tables: RwLock::new(MockTables {
+                    adapters: vec![AdapterInfo {
+                        id: 0,
+                        name: "Mock GPU".to_string(),
+                        vendor: "Ngpu Test".to_string(),
+                        backend: BackendType::Vulkan,
+                        device_type: DeviceType::DiscreteGpu,
+                    }],
+                    devices: HashMap::new(),
+                    next_device_handle: 1,
+                    buffers: HashMap::new(),
+                    next_buffer_handle: 1,
+                    shaders: HashMap::new(),
+                    next_shader_handle: 1,
+                    #[cfg(feature = "graphics")]
+                    pipelines: HashMap::new(),
+                    #[cfg(feature = "graphics")]
+                    next_pipeline_handle: 1,
+                    compute_pipelines: HashMap::new(),
+                    next_compute_pipeline_handle: 1,
+                    #[cfg(feature = "graphics")]
+                    render_targets: HashMap::new(),
+                    #[cfg(feature = "graphics")]
+                    next_render_target_handle: 1,
+                    #[cfg(feature = "graphics")]
+                    surfaces: HashMap::new(),
+                    #[cfg(feature = "graphics")]
+                    next_surface_handle: 1,
+                    textures: HashMap::new(),
+                    next_texture_handle: 1,
+                    samplers: HashMap::new(),
+                    next_sampler_handle: 1,
+                    accels: HashMap::new(),
+                    next_accel_handle: 1,
+                    next_bindless_index: 1,
+                    device_retired_floor: HashMap::new(),
+                    #[cfg(feature = "graphics")]
+                    surface_pending_acquire: HashMap::new(),
+                    contexts: HashMap::new(),
+                    next_context_id: 1,
+                }),
+                log: Mutex::new(MockLog::default()),
+                barrier: Mutex::new(MockBarrierState::default()),
+                barrier_validation: AtomicBool::new(true),
+                submit_rendezvous: Mutex::new(None),
+            }),
+            barrier_validation: true,
             #[cfg(feature = "graphics")]
             default_surface_format: TextureFormat::Bgra8UnormSrgb,
             #[cfg(feature = "graphics")]
             next_acquire_error: None,
             fuse_upload_with_compute_partitions: false,
             subgroup_width: None,
-            device_retired_floor: HashMap::new(),
-            #[cfg(feature = "graphics")]
-            surface_pending_acquire: HashMap::new(),
-            contexts: HashMap::new(),
-            next_context_id: 1,
         }
+    }
+
+    fn tables(&self) -> RwLockReadGuard<'_, MockTables> {
+        self.shared.tables.read_unpoisoned()
+    }
+
+    fn tables_mut(&self) -> RwLockWriteGuard<'_, MockTables> {
+        self.shared.tables.write_unpoisoned()
+    }
+
+    fn log_mut(&self) -> MutexGuard<'_, MockLog> {
+        self.shared.log.lock_unpoisoned()
+    }
+
+    /// Push [`Self::barrier_validation`] into the shared state sessions read.
+    fn sync_barrier_validation(&self) {
+        self.shared
+            .barrier_validation
+            .store(self.barrier_validation, Ordering::Relaxed);
+    }
+
+    /// Install (or clear) the submit rendezvous test hook. See
+    /// `MockShared::submit_rendezvous`.
+    #[cfg_attr(not(test), allow(dead_code, reason = "test hook"))]
+    pub(crate) fn set_submit_rendezvous(&self, rendezvous: Option<Arc<ThreadBarrier>>) {
+        *self.shared.submit_rendezvous.lock_unpoisoned() = rendezvous;
+    }
+
+    /// Render commands recorded during render operations (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn recorded_commands(&self) -> Vec<Vec<RenderCommand>> {
+        self.log_mut().recorded_commands.clone()
+    }
+
+    /// Compute commands recorded during dispatch operations (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn recorded_compute_commands(&self) -> Vec<Vec<GpuCommand>> {
+        self.log_mut().recorded_compute_commands.clone()
+    }
+
+    /// Targets that were created (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn targets_created(&self) -> Vec<(u32, u32, TextureFormat)> {
+        self.log_mut().targets_created.clone()
+    }
+
+    /// Targets with depth buffer that were created (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn targets_with_depth_created(
+        &self,
+    ) -> Vec<(u32, u32, TextureFormat, Option<DepthFormat>)> {
+        self.log_mut().targets_with_depth_created.clone()
+    }
+
+    /// Color format list of every render target created (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn target_format_lists_created(&self) -> Vec<Vec<TextureFormat>> {
+        self.log_mut().target_format_lists_created.clone()
+    }
+
+    /// Count of surface presents performed.
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn surface_present_count(&self) -> usize {
+        self.log_mut().surface_present_count
+    }
+
+    /// Count of textures created.
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn textures_created(&self) -> usize {
+        self.log_mut().textures_created
+    }
+
+    /// Count of samplers created.
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn samplers_created(&self) -> usize {
+        self.log_mut().samplers_created
+    }
+
+    /// Count of compute/graph submits performed.
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn compute_dispatch_count(&self) -> usize {
+        self.log_mut().compute_dispatch_count
+    }
+
+    /// Cross-context epoch waits recorded per submit (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn recorded_waits(&self) -> Vec<Vec<crate::timeline::Epoch>> {
+        self.log_mut().recorded_waits.clone()
+    }
+
+    /// Host-observed epochs recorded per submit (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn recorded_host_observed_waits(&self) -> Vec<Vec<crate::timeline::Epoch>> {
+        self.log_mut().recorded_host_observed_waits.clone()
+    }
+
+    /// Deferred host writes recorded per submit (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn recorded_deferred_host_writes(&self) -> Vec<Vec<crate::backend::DeferredHostWrite>> {
+        self.log_mut().recorded_deferred_host_writes.clone()
+    }
+
+    /// Whether each `submit_graph` call received `sync = Some(...)` (clone).
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn recorded_graph_syncs(&self) -> Vec<bool> {
+        self.log_mut().recorded_graph_syncs.clone()
+    }
+
+    /// Count of `wait_until` calls.
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn wait_until_count(&self) -> usize {
+        self.log_mut().wait_until_count
+    }
+
+    /// Count of withdraw staging buffer allocations.
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn readback_alloc_count(&self) -> usize {
+        self.log_mut().readback_alloc_count
+    }
+
+    /// Withdraw staging buffers freed via `free_readback_buffer`.
+    #[allow(dead_code, reason = "test verification accessor")]
+    pub fn readback_free_count(&self) -> usize {
+        self.log_mut().readback_free_count
     }
 
     /// Live buffer count (destroy/deferral tests).
     #[cfg(test)]
     pub(crate) fn buffer_count(&self) -> usize {
-        self.buffers.len()
+        self.tables().buffers.len()
     }
 
     /// Live texture count (destroy/deferral tests).
     #[cfg(test)]
     pub(crate) fn texture_count(&self) -> usize {
-        self.textures.len()
+        self.tables().textures.len()
     }
 
-    fn context_state(
-        &self,
-        ctx: ContextHandle,
-    ) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
-        Ok(self
-            .contexts
-            .get(&ctx)
-            .context("invalid context handle")?
-            .lock_unpoisoned())
-    }
-
-    fn context_state_mut(
-        &self,
-        ctx: ContextHandle,
-    ) -> Result<std::sync::MutexGuard<'_, MockContextState>> {
-        self.context_state(ctx)
+    #[cfg(test)]
+    fn context_arc(&self, ctx: ContextHandle) -> Result<Arc<Mutex<MockContextState>>> {
+        self.shared.context_arc(ctx)
     }
 
     /// Max completed over live contexts on `device`, floored by `retired_floor`.
     #[cfg(test)]
     fn device_retired(&self, device: DeviceHandle) -> u64 {
-        let floor = self
+        let tables = self.tables();
+        let floor = tables
             .device_retired_floor
             .get(&device)
-            .map_or(0, |f| f.load(std::sync::atomic::Ordering::Relaxed));
-        let max_ctx = self
-            .contexts
-            .values()
+            .map_or(0, |f| f.load(Ordering::Relaxed));
+        let contexts: Vec<_> = tables.contexts.values().map(Arc::clone).collect();
+        drop(tables);
+        let max_ctx = contexts
+            .iter()
             .filter(|c| c.lock_unpoisoned().device == device)
             .map(|c| c.lock_unpoisoned().completed)
             .max()
@@ -398,115 +558,953 @@ impl MockBackend {
         floor.max(max_ctx)
     }
 
+    /// Pixel data of one mip level (test verification).
+    #[cfg(test)]
+    fn texture_level_data(&self, texture: TextureHandle, mip_level: u32) -> Vec<u8> {
+        let tables = self.tables();
+        tables
+            .textures
+            .get(&texture)
+            .and_then(|tex| tex.levels.get(mip_level as usize))
+            .map(|level| level.data.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether a texture handle is live (test verification).
+    #[cfg(test)]
+    fn has_texture(&self, texture: TextureHandle) -> bool {
+        self.tables().textures.contains_key(&texture)
+    }
+
+    #[cfg(test)]
+    fn execute_copy_texture_to_readback(
+        &mut self,
+        src: TextureHandle,
+        dst: BufferHandle,
+        layout: crate::backend::TextureCopyFootprint,
+    ) -> Result<()> {
+        self.shared
+            .execute_copy_texture_to_readback(src, dst, layout)
+    }
+}
+
+/// Barrier tracker key: resource plus optional mip level.
+///
+/// `None` is the whole resource (declared uses, explicit barriers, whole
+/// copies); `Some(mip)` is a single mip (region copies/writes, storage-image
+/// bindless slots). Whole-resource and per-mip state cross-check each other
+/// in [`MockBarrierState`], so a whole-texture write still blocks a
+/// single-mip read and vice versa.
+type BarrierKey = (BarrierResource, Option<u32>);
+
+/// Barrier state machine: a [`UsageTracker`] plus the set of mip levels
+/// seen per texture (needed to expand whole-resource checks to mips).
+#[derive(Clone, Default)]
+struct MockBarrierState {
+    tracker: UsageTracker<BarrierKey>,
+    known_mips: HashMap<BarrierResource, BTreeSet<u32>>,
+}
+
+impl MockBarrierState {
+    fn mip_keys(&self, resource: BarrierResource) -> Vec<BarrierKey> {
+        self.known_mips
+            .get(&resource)
+            .map(|mips| mips.iter().map(|&mip| (resource, Some(mip))).collect())
+            .unwrap_or_default()
+    }
+
+    fn register_mip(&mut self, key: BarrierKey) {
+        if let (resource, Some(mip)) = key {
+            self.known_mips.entry(resource).or_default().insert(mip);
+        }
+    }
+
+    /// Record a use, checking whole-resource state against per-mip uses and
+    /// per-mip state against whole-resource uses. On violation every key is
+    /// still applied (the caller discards the clone when enforcing, or
+    /// records an implicit use when not), and the first violation wins.
+    fn check_use(
+        &mut self,
+        key: BarrierKey,
+        usage: Usage,
+    ) -> Result<(), BarrierViolation<BarrierKey>> {
+        let (resource, mip) = key;
+        let mut first_err = None;
+        if mip.is_some() {
+            let whole = (resource, None);
+            if self.tracker.needed_barrier(&whole, usage).is_some() {
+                let pending = self.tracker.pending_usage(&whole);
+                let kind = match pending {
+                    Some(pending) if pending.writes() => BarrierViolationKind::PendingWrite,
+                    Some(_) => BarrierViolationKind::PendingReadBlocksWrite,
+                    None => BarrierViolationKind::SyncedMismatch,
+                };
+                first_err = Some(BarrierViolation {
+                    resource: key,
+                    kind,
+                    expected: pending.or_else(|| self.tracker.synced_usage(&whole)),
+                    actual: usage,
+                });
+            }
+            self.register_mip(key);
+            if let Err(err) = self.tracker.check_use(key, usage) {
+                first_err.get_or_insert(err);
+            }
+        } else {
+            for mip_key in self.mip_keys(resource) {
+                if let Err(err) = self.tracker.check_use(mip_key, usage) {
+                    first_err.get_or_insert(err);
+                }
+            }
+            if let Err(err) = self.tracker.check_use(key, usage) {
+                first_err.get_or_insert(err);
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+
+    /// Record an explicit barrier. Barriers name the whole resource, so
+    /// they also advance every known mip.
+    fn check_barrier(
+        &mut self,
+        resource: BarrierResource,
+        before: Usage,
+        after: Usage,
+    ) -> Result<(), BarrierViolation<BarrierKey>> {
+        let mut first_err = None;
+        for mip_key in self.mip_keys(resource) {
+            if let Err(err) = self.tracker.check_barrier(mip_key, before, after) {
+                first_err.get_or_insert(err);
+            }
+        }
+        if let Err(err) = self.tracker.check_barrier((resource, None), before, after) {
+            first_err.get_or_insert(err);
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+
+    /// Implicit-sync use (copies, clears, batched writes, render
+    /// attachments): prior state is treated as synced, this use becomes
+    /// both synced and pending, so the next use is judged normally.
+    fn record_implicit(&mut self, key: BarrierKey, usage: Usage) {
+        let (resource, mip) = key;
+        if mip.is_some() {
+            self.register_mip(key);
+            self.tracker.record_implicit_use(key, usage);
+        } else {
+            for mip_key in self.mip_keys(resource) {
+                self.tracker.record_implicit_use(mip_key, usage);
+            }
+            self.tracker.record_implicit_use(key, usage);
+        }
+    }
+
+    /// Forget all state for a resource (host write, destroy).
+    fn forget(&mut self, resource: BarrierResource) {
+        for mip_key in self.mip_keys(resource) {
+            self.tracker.forget(&mip_key);
+        }
+        self.tracker.forget(&(resource, None));
+        self.known_mips.remove(&resource);
+    }
+
+    fn submit_boundary(&mut self) {
+        self.tracker.submit_boundary();
+    }
+
+    /// Apply one submit stream. When `enforce` is false, violations are
+    /// absorbed as implicit uses so the tracker stays roughly current and
+    /// re-enabling validation does not start from stale state.
+    fn apply(&mut self, events: &[BarrierEvent], enforce: bool) -> Result<()> {
+        for event in events {
+            let outcome = match *event {
+                BarrierEvent::Use(key, usage) => self.check_use(key, usage),
+                BarrierEvent::ImplicitUse(key, usage) => {
+                    self.record_implicit(key, usage);
+                    Ok(())
+                }
+                BarrierEvent::Barrier {
+                    resource,
+                    before,
+                    after,
+                } => self.check_barrier(resource, before, after),
+            };
+            if let Err(violation) = outcome {
+                if enforce {
+                    return Err(anyhow::anyhow!("{violation}"));
+                }
+                if let BarrierEvent::Use(key, usage) = *event {
+                    self.record_implicit(key, usage);
+                }
+                // Barrier violations already advanced the tracker to `after`.
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One barrier-relevant step of a submit stream, in stream order.
+#[derive(Debug, Clone, Copy)]
+enum BarrierEvent {
+    /// A use that must be hazard-free against prior state.
+    Use(BarrierKey, Usage),
+    /// A use with implicit synchronization before it (copy/clear/write).
+    ImplicitUse(BarrierKey, Usage),
+    /// An explicit `ResourceBarrier` (whole resource).
+    Barrier {
+        resource: BarrierResource,
+        before: Usage,
+        after: Usage,
+    },
+}
+
+/// What a bindless index refers to, for reverse-mapping bound indices to
+/// resources during barrier inference. Samplers/accels are omitted (no
+/// barrier state); unknown indices are ignored by the builder.
+#[derive(Debug, Clone, Copy)]
+enum BindlessRef {
+    Buffer(BufferHandle),
+    TextureStorage(TextureHandle, u32),
+    TextureSampled(TextureHandle),
+}
+
+/// Tables snapshot taken under a brief read lock before validation, so the
+/// stream walk itself holds no locks.
+struct BarrierSnapshot {
+    bindless: HashMap<u32, BindlessRef>,
+    #[cfg(feature = "graphics")]
+    render_targets: HashMap<RenderTargetHandle, Vec<TextureHandle>>,
+}
+
+/// Shader stage a bound resource is inferred to be used from.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "graphics"),
+    allow(dead_code, reason = "fragment/mesh stages need render commands")
+)]
+enum UseStage {
+    Compute,
+    Fragment,
+    Mesh,
+    RayTracing,
+}
+
+impl UseStage {
+    fn stage(self) -> Stage {
+        match self {
+            Self::Compute => Stage::COMPUTE,
+            Self::Fragment => Stage::FRAGMENT,
+            Self::Mesh => Stage::MESH,
+            Self::RayTracing => Stage::RAY_TRACING,
+        }
+    }
+
+    /// Conservative storage write (bindless buffers/storage images: the
+    /// mock cannot tell read from write, so assume write).
+    fn storage_write(self) -> Usage {
+        match self {
+            Self::Compute => Usage::COMPUTE_STORAGE_WRITE,
+            Self::Fragment => Usage::FRAGMENT_STORAGE_WRITE,
+            Self::Mesh | Self::RayTracing => Usage {
+                access: Access::READ | Access::WRITE | Access::STORAGE,
+                stage: self.stage(),
+            },
+        }
+    }
+
+    fn sampled_read(self) -> Usage {
+        match self {
+            Self::Compute => Usage::COMPUTE_SAMPLED_READ,
+            Self::Fragment => Usage::FRAGMENT_SAMPLED_READ,
+            Self::Mesh | Self::RayTracing => Usage {
+                access: Access::READ | Access::SAMPLED,
+                stage: self.stage(),
+            },
+        }
+    }
+
+    fn uniform_read(self) -> Usage {
+        Usage {
+            access: Access::READ | Access::UNIFORM,
+            stage: self.stage(),
+        }
+    }
+}
+
+/// A resource bound for the next dispatch/draw, before stage is known.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "graphics"),
+    allow(
+        dead_code,
+        reason = "uniform bindings are only typed in render commands"
+    )
+)]
+enum BoundRef {
+    Buffer(BufferHandle),
+    BufferUniform(BufferHandle),
+    TextureStorage(TextureHandle, u32),
+    TextureSampled(TextureHandle),
+}
+
+impl BoundRef {
+    fn from_bindless(bindless: BindlessRef) -> Self {
+        match bindless {
+            BindlessRef::Buffer(buffer) => Self::Buffer(buffer),
+            BindlessRef::TextureStorage(texture, mip) => Self::TextureStorage(texture, mip),
+            BindlessRef::TextureSampled(texture) => Self::TextureSampled(texture),
+        }
+    }
+
+    fn key(self) -> BarrierKey {
+        match self {
+            Self::Buffer(buffer) | Self::BufferUniform(buffer) => {
+                (BarrierResource::Buffer(buffer), None)
+            }
+            Self::TextureStorage(texture, mip) => (BarrierResource::Texture(texture), Some(mip)),
+            Self::TextureSampled(texture) => (BarrierResource::Texture(texture), None),
+        }
+    }
+
+    fn usage(self, stage: UseStage) -> Usage {
+        match self {
+            Self::Buffer(_) | Self::TextureStorage(..) => stage.storage_write(),
+            Self::BufferUniform(_) => stage.uniform_read(),
+            Self::TextureSampled(_) => stage.sampled_read(),
+        }
+    }
+}
+
+/// Merge uses of the same key into their union (one dispatch may bind a
+/// texture as both storage and sampled; that is one use, not a hazard
+/// against itself).
+fn merge_uses(uses: Vec<(BarrierKey, Usage)>) -> Vec<(BarrierKey, Usage)> {
+    let mut merged: Vec<(BarrierKey, Usage)> = Vec::with_capacity(uses.len());
+    for (key, usage) in uses {
+        if let Some((_, held)) = merged.iter_mut().find(|(held, _)| *held == key) {
+            *held = held.union(usage);
+        } else {
+            merged.push((key, usage));
+        }
+    }
+    merged
+}
+
+/// Walks a command stream and derives the barrier events it implies.
+///
+/// Inference rules:
+/// - `DeclaredUses` is authoritative for the next dispatch/trace: its uses
+///   are checked as-is and bindless inference for that dispatch is skipped.
+/// - Copies/clears/batched writes are implicit-sync uses (`COPY_READ` /
+///   `COPY_WRITE` pending afterwards), mirroring the queue's tracker.
+/// - `DispatchIndirect` reads its argument buffer (`INDIRECT_READ`).
+/// - Render color attachments are implicit `COLOR_ATTACHMENT_WRITE`s;
+///   vertex/index buffers are read at draw; bound resources are inferred
+///   at draw like at dispatch.
+/// - Bindless indices reverse-map through the snapshot: textures keep
+///   their sampled/storage (and mip) identity, buffers are conservatively
+///   storage writes, unknown indices are ignored.
+#[cfg_attr(
+    not(feature = "graphics"),
+    allow(dead_code, reason = "vertex/index state needs render commands")
+)]
+struct BarrierStreamBuilder {
+    snapshot: BarrierSnapshot,
+    events: Vec<BarrierEvent>,
+    bindings: Vec<BoundRef>,
+    declared_for_next_dispatch: bool,
+    vertex_buffers: Vec<Option<BufferHandle>>,
+    index_buffer: Option<BufferHandle>,
+}
+
+impl BarrierStreamBuilder {
+    fn new(snapshot: BarrierSnapshot) -> Self {
+        Self {
+            snapshot,
+            events: Vec::new(),
+            bindings: Vec::new(),
+            declared_for_next_dispatch: false,
+            vertex_buffers: Vec::new(),
+            index_buffer: None,
+        }
+    }
+
+    fn push_uses(&mut self, uses: Vec<(BarrierKey, Usage)>) {
+        for (key, usage) in merge_uses(uses) {
+            self.events.push(BarrierEvent::Use(key, usage));
+        }
+    }
+
+    fn push_implicit(&mut self, key: BarrierKey, usage: Usage) {
+        self.events.push(BarrierEvent::ImplicitUse(key, usage));
+    }
+
+    /// Inferred bound-resource uses at a dispatch/draw, unless the dispatch
+    /// declared its uses. Bindings are consumed either way.
+    fn dispatch_uses(&mut self, stage: UseStage) {
+        let bindings = std::mem::take(&mut self.bindings);
+        if !std::mem::take(&mut self.declared_for_next_dispatch) {
+            self.push_uses(
+                bindings
+                    .into_iter()
+                    .map(|bound| (bound.key(), bound.usage(stage)))
+                    .collect(),
+            );
+        }
+    }
+
+    fn bind_indices(&mut self, indices: &[u32]) {
+        self.bindings.extend(
+            indices
+                .iter()
+                .filter_map(|index| self.snapshot.bindless.get(index))
+                .map(|bindless| BoundRef::from_bindless(*bindless)),
+        );
+    }
+
+    fn gpu_command(&mut self, command: &GpuCommand) {
+        let buffer = |handle| (BarrierResource::Buffer(handle), None);
+        let texture = |handle| (BarrierResource::Texture(handle), None);
+        match command {
+            GpuCommand::SetPipeline(_)
+            | GpuCommand::SetRayTracingPipeline(_)
+            | GpuCommand::FrameTableStaging { .. } => {}
+            GpuCommand::BindResourcesRaw { indices, .. } => self.bind_indices(indices),
+            GpuCommand::DeclaredUses(uses) => {
+                self.push_uses(
+                    uses.iter()
+                        .map(|declared| {
+                            (
+                                (declared.resource, None),
+                                declared.usage.resolved(declared.resource.is_texture()),
+                            )
+                        })
+                        .collect(),
+                );
+                self.declared_for_next_dispatch = true;
+            }
+            GpuCommand::ResourceBarrier(barriers) => {
+                for barrier in barriers {
+                    let is_texture = barrier.resource.is_texture();
+                    self.events.push(BarrierEvent::Barrier {
+                        resource: barrier.resource,
+                        before: barrier.before.resolved(is_texture),
+                        after: barrier.after.resolved(is_texture),
+                    });
+                }
+            }
+            GpuCommand::Dispatch { .. } | GpuCommand::DispatchBatch { .. } => {
+                self.dispatch_uses(UseStage::Compute);
+            }
+            GpuCommand::DispatchIndirect { buffer: args, .. } => {
+                self.push_uses(vec![(buffer(*args), Usage::INDIRECT_READ)]);
+                self.dispatch_uses(UseStage::Compute);
+            }
+            GpuCommand::TraceRays { .. } => self.dispatch_uses(UseStage::RayTracing),
+            GpuCommand::ClearBuffer { buffer: target, .. }
+            | GpuCommand::WriteBuffer { buffer: target, .. } => {
+                self.push_implicit(buffer(*target), Usage::COPY_WRITE);
+            }
+            GpuCommand::WriteTexture {
+                texture: target, ..
+            } => {
+                self.push_implicit(texture(*target), Usage::COPY_WRITE);
+            }
+            GpuCommand::WriteTextureRegion {
+                texture: target,
+                region,
+                ..
+            } => {
+                self.push_implicit(
+                    (BarrierResource::Texture(*target), Some(region.mip_level)),
+                    Usage::COPY_WRITE,
+                );
+            }
+            GpuCommand::CopyBuffer { src, dst, .. } => {
+                self.push_implicit(buffer(*src), Usage::COPY_READ);
+                self.push_implicit(buffer(*dst), Usage::COPY_WRITE);
+            }
+            GpuCommand::CopyTexture { src, dst } => {
+                self.push_implicit(texture(*src), Usage::COPY_READ);
+                self.push_implicit(texture(*dst), Usage::COPY_WRITE);
+            }
+            GpuCommand::CopyTextureRegion {
+                src,
+                src_region,
+                dst,
+                dst_region,
+            } => {
+                self.push_implicit(
+                    (BarrierResource::Texture(*src), Some(src_region.mip_level)),
+                    Usage::COPY_READ,
+                );
+                self.push_implicit(
+                    (BarrierResource::Texture(*dst), Some(dst_region.mip_level)),
+                    Usage::COPY_WRITE,
+                );
+            }
+            GpuCommand::CopyRenderTarget { src, dst } => {
+                #[cfg(feature = "graphics")]
+                if let Some(attachment) = self
+                    .snapshot
+                    .render_targets
+                    .get(src)
+                    .and_then(|textures| textures.first())
+                {
+                    self.push_implicit(texture(*attachment), Usage::COPY_READ);
+                }
+                #[cfg(not(feature = "graphics"))]
+                let _ = src;
+                self.push_implicit(texture(*dst), Usage::COPY_WRITE);
+            }
+            GpuCommand::CopyBufferToTexture {
+                src, dst, region, ..
+            } => {
+                self.push_implicit(buffer(*src), Usage::COPY_READ);
+                self.push_implicit(
+                    (BarrierResource::Texture(*dst), Some(region.mip_level)),
+                    Usage::COPY_WRITE,
+                );
+            }
+            GpuCommand::CopyTextureToReadback { src, dst, layout } => {
+                self.push_implicit(
+                    (BarrierResource::Texture(*src), Some(layout.mip_level)),
+                    Usage::COPY_READ,
+                );
+                self.push_implicit(buffer(*dst), Usage::COPY_WRITE);
+            }
+            GpuCommand::CopyToCpuReadableTwin { src, .. } => {
+                self.push_implicit(buffer(*src), Usage::COPY_READ);
+            }
+            GpuCommand::BuildAccelerationStructure(accel) => {
+                if let AccelBuildCommand::BlasTriangles {
+                    vertex_buffer,
+                    index_buffer,
+                    ..
+                } = accel
+                {
+                    // Mirror the queue tracker's implicit AS-build read.
+                    let read = Usage {
+                        access: Access::Read,
+                        stage: Stage::ACCEL_BUILD,
+                    }
+                    .resolved(false);
+                    self.push_implicit(buffer(*vertex_buffer), read);
+                    if let Some(index_buffer) = index_buffer {
+                        self.push_implicit(buffer(*index_buffer), read);
+                    }
+                }
+            }
+        }
+    }
+
+    /// One render segment: attachments are implicit writes, then the
+    /// segment's commands are walked with fresh binding state.
+    #[cfg(feature = "graphics")]
+    fn render_segment(
+        &mut self,
+        target: RenderTargetHandle,
+        colors: &[crate::types::ColorPassOps],
+        commands: &[RenderCommand],
+    ) {
+        self.bindings.clear();
+        self.declared_for_next_dispatch = false;
+        self.vertex_buffers.clear();
+        self.index_buffer = None;
+        let attachments: Vec<TextureHandle> = self
+            .snapshot
+            .render_targets
+            .get(&target)
+            .map(|textures| {
+                colors
+                    .iter()
+                    .filter_map(|ops| {
+                        usize::try_from(ops.index)
+                            .ok()
+                            .and_then(|index| textures.get(index).copied())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for attachment in attachments {
+            self.push_implicit(
+                (BarrierResource::Texture(attachment), None),
+                Usage::COLOR_ATTACHMENT_WRITE,
+            );
+        }
+        for command in commands {
+            self.render_command(command);
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    fn render_command(&mut self, command: &RenderCommand) {
+        match command {
+            RenderCommand::ClearDepth(_)
+            | RenderCommand::SetPipeline(_)
+            | RenderCommand::SetMeshPipeline(_) => {}
+            RenderCommand::SetVertexBuffer { slot, buffer, .. } => {
+                let slot = *slot as usize;
+                if self.vertex_buffers.len() <= slot {
+                    self.vertex_buffers.resize(slot + 1, None);
+                }
+                self.vertex_buffers[slot] = Some(*buffer);
+            }
+            RenderCommand::SetIndexBuffer { buffer, .. } => {
+                self.index_buffer = Some(*buffer);
+            }
+            RenderCommand::BindResources { buffers } => {
+                self.bindings
+                    .extend(buffers.iter().map(|buffer| BoundRef::Buffer(*buffer)));
+            }
+            RenderCommand::BindResourcesRaw { indices, .. } => self.bind_indices(indices),
+            RenderCommand::BindResourcesTyped { handles } => {
+                use crate::types::ResourceCategory;
+                for handle in handles {
+                    let bound = match (
+                        handle.category(),
+                        self.snapshot.bindless.get(&handle.index()),
+                    ) {
+                        (ResourceCategory::Scattered, Some(BindlessRef::Buffer(buffer))) => {
+                            Some(BoundRef::Buffer(*buffer))
+                        }
+                        (ResourceCategory::Broadcast, Some(BindlessRef::Buffer(buffer))) => {
+                            Some(BoundRef::BufferUniform(*buffer))
+                        }
+                        (
+                            ResourceCategory::StorageImage,
+                            Some(BindlessRef::TextureStorage(texture, mip)),
+                        ) => Some(BoundRef::TextureStorage(*texture, *mip)),
+                        (ResourceCategory::Texture, Some(BindlessRef::TextureSampled(texture))) => {
+                            Some(BoundRef::TextureSampled(*texture))
+                        }
+                        _ => None,
+                    };
+                    if let Some(bound) = bound {
+                        self.bindings.push(bound);
+                    }
+                }
+            }
+            RenderCommand::Draw { .. } => self.draw_uses(false),
+            RenderCommand::DrawIndexed { .. } => self.draw_uses(true),
+            RenderCommand::DispatchMesh { .. } => self.dispatch_uses(UseStage::Mesh),
+        }
+    }
+
+    /// Vertex (and optionally index) buffer reads plus inferred bound
+    /// uses at a draw, merged so one buffer bound both ways is one use.
+    #[cfg(feature = "graphics")]
+    fn draw_uses(&mut self, indexed: bool) {
+        let mut uses: Vec<(BarrierKey, Usage)> = self
+            .vertex_buffers
+            .iter()
+            .flatten()
+            .map(|buffer| {
+                (
+                    (BarrierResource::Buffer(*buffer), None),
+                    Usage::VERTEX_FETCH,
+                )
+            })
+            .collect();
+        if indexed && let Some(index_buffer) = self.index_buffer {
+            uses.push((
+                (BarrierResource::Buffer(index_buffer), None),
+                Usage::INDEX_FETCH,
+            ));
+        }
+        let bindings = std::mem::take(&mut self.bindings);
+        uses.extend(
+            bindings
+                .into_iter()
+                .map(|bound| (bound.key(), bound.usage(UseStage::Fragment))),
+        );
+        self.push_uses(uses);
+    }
+}
+
+impl MockShared {
+    fn context_arc(&self, ctx: ContextHandle) -> Result<Arc<Mutex<MockContextState>>> {
+        self.tables
+            .read_unpoisoned()
+            .contexts
+            .get(&ctx)
+            .map(Arc::clone)
+            .context("invalid context handle")
+    }
+
+    fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle> {
+        Ok(self.context_arc(ctx)?.lock_unpoisoned().device)
+    }
+
+    fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
+        self.context_arc(ctx)
+            .map_or(0, |state| state.lock_unpoisoned().completed)
+    }
+
+    fn device_parts(
+        &self,
+        device: DeviceHandle,
+    ) -> Result<(
+        Arc<std::sync::atomic::AtomicU64>,
+        Arc<crate::backend::submission_worker::SubmissionWorker>,
+    )> {
+        let tables = self.tables.read_unpoisoned();
+        let dev = tables
+            .devices
+            .get(&device)
+            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
+        Ok((
+            Arc::clone(&dev.timeline_next),
+            Arc::clone(&dev.submission_worker),
+        ))
+    }
+
+    fn check_device(&self, device: DeviceHandle) -> Result<()> {
+        if self.tables.read_unpoisoned().devices.contains_key(&device) {
+            Ok(())
+        } else {
+            anyhow::bail!("Invalid device handle")
+        }
+    }
+
+    fn scheduled_horizon(&self, device: DeviceHandle) -> u64 {
+        self.tables
+            .read_unpoisoned()
+            .devices
+            .get(&device)
+            .map_or(0, |dev| {
+                dev.timeline_next.load(Ordering::Acquire).saturating_sub(1)
+            })
+    }
+
     /// Runtime-scoped idle: advance every context on `device` to the scheduled horizon.
     fn complete_device_seq_on_all_contexts(&self, device: DeviceHandle, seq: u64) {
-        for ctx in self.contexts.values() {
+        let contexts: Vec<_> = self
+            .tables
+            .read_unpoisoned()
+            .contexts
+            .values()
+            .map(Arc::clone)
+            .collect();
+        for ctx in contexts {
             let mut state = ctx.lock_unpoisoned();
             if state.device == device {
-                state.completed = seq;
-                state.last_submitted_seq = seq;
+                state.completed = state.completed.max(seq);
+                state.last_submitted_seq = state.last_submitted_seq.max(seq);
             }
         }
     }
 
     #[cfg(feature = "graphics")]
     fn push_context_signal(&self, ctx: ContextHandle, signal: crate::signal::Signal) {
-        if let Ok(state) = self.context_state(ctx) {
-            state.signal_queue.push(signal);
+        if let Ok(state) = self.context_arc(ctx) {
+            state.lock_unpoisoned().signal_queue.push(signal);
         }
     }
 
-    fn mock_pending_submit(
-        ctx: ContextHandle,
-        tv: u64,
-        backend: &Self,
-    ) -> Result<MockPendingSubmit> {
-        let context_state = Arc::clone(
-            backend
-                .contexts
-                .get(&ctx)
-                .ok_or_else(|| anyhow::anyhow!("Invalid context handle"))?,
-        );
-        Ok(MockPendingSubmit { tv, context_state })
+    fn pending_submit(&self, ctx: ContextHandle, tv: u64) -> Result<MockPendingSubmit> {
+        Ok(MockPendingSubmit {
+            tv,
+            context_state: self.context_arc(ctx)?,
+        })
     }
 
     /// Present-at-submit path: enqueue on the FIFO worker so ordering matches real backends.
     #[cfg(feature = "graphics")]
-    fn enqueue_mock_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
+    fn enqueue_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
         let device = self.context_device(ctx)?;
-        let dev = self
-            .devices
-            .get(&device)
-            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        dev.submission_worker.check_error()?;
-        dev.submission_worker
-            .enqueue(tv, Box::new(Self::mock_pending_submit(ctx, tv, self)?))
+        let (_, worker) = self.device_parts(device)?;
+        worker.check_error()?;
+        worker.enqueue(tv, Box::new(self.pending_submit(ctx, tv)?))
     }
 
     /// Compute/transfer path: run synchronously on the caller thread (no worker mutex wait).
-    fn execute_mock_submit_immediately(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
+    fn execute_submit_immediately(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
         let device = self.context_device(ctx)?;
-        let dev = self
-            .devices
-            .get(&device)
-            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        dev.submission_worker
-            .execute_immediately(tv, Box::new(Self::mock_pending_submit(ctx, tv, self)?))
+        let (_, worker) = self.device_parts(device)?;
+        worker.execute_immediately(tv, Box::new(self.pending_submit(ctx, tv)?))
     }
 
     /// Block until the worker has executed a mock submit (uses condvar, not spin-wait).
-    fn await_mock_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
+    fn await_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
         let device = self.context_device(ctx)?;
-        let dev = self
-            .devices
-            .get(&device)
-            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        dev.submission_worker.wait_submitted(tv)
+        let (_, worker) = self.device_parts(device)?;
+        worker.wait_submitted(tv)
     }
 
-    fn mock_scheduled_horizon(&self, device: DeviceHandle) -> u64 {
-        self.devices.get(&device).map_or(0, |d| {
-            d.timeline_next
-                .load(std::sync::atomic::Ordering::Acquire)
-                .saturating_sub(1)
-        })
+    fn finish_timeline_wait(
+        &self,
+        ctx: ContextHandle,
+        value: crate::timeline::TimelineValue,
+    ) -> Result<()> {
+        let device = self.context_device(ctx)?;
+        if let Ok((_, worker)) = self.device_parts(device) {
+            worker.flush()?;
+            let horizon = self.scheduled_horizon(device);
+            worker.wait_submitted_if_scheduled(value, horizon)?;
+        }
+        self.log.lock_unpoisoned().wait_until_count += 1;
+        let state = self.context_arc(ctx)?;
+        let mut state = state.lock_unpoisoned();
+        state.completed = state.completed.max(value);
+        Ok(())
     }
 
-    fn record_submit_sync(&mut self, sync: Option<&SubmitSync>) -> Result<()> {
-        if let Some(s) = sync {
-            self.recorded_waits.push(s.waits.clone());
-            self.recorded_host_observed_waits
-                .push(s.host_observed_waits.clone());
-            self.recorded_deferred_host_writes
-                .push(s.deferred_host_writes.clone());
-            for epoch in &s.waits {
-                self.wait_until(epoch.context, epoch.value)?;
+    fn forget_resource(&self, resource: BarrierResource) {
+        self.barrier.lock_unpoisoned().forget(resource);
+    }
+
+    fn barrier_snapshot(&self) -> BarrierSnapshot {
+        let tables = self.tables.read_unpoisoned();
+        let mut bindless = HashMap::new();
+        for (handle, buffer) in &tables.buffers {
+            if buffer.bindless_index != 0 {
+                bindless.insert(buffer.bindless_index, BindlessRef::Buffer(*handle));
             }
-            for epoch in &s.host_observed_waits {
-                self.wait_until(epoch.context, epoch.value)?;
+        }
+        for (handle, texture) in &tables.textures {
+            for (mip, index) in texture.storage_indices.iter().enumerate() {
+                bindless.insert(*index, BindlessRef::TextureStorage(*handle, mip as u32));
             }
-            for write in &s.deferred_host_writes {
+            if let Some(index) = texture.sampled_bindless_index {
+                bindless.insert(index, BindlessRef::TextureSampled(*handle));
+            }
+        }
+        BarrierSnapshot {
+            bindless,
+            #[cfg(feature = "graphics")]
+            render_targets: tables
+                .render_targets
+                .iter()
+                .map(|(handle, target)| (*handle, target.textures.clone()))
+                .collect(),
+        }
+    }
+
+    /// Validate a whole submit stream against a clone of the barrier
+    /// state; commit the clone (with the submit boundary applied) only on
+    /// success. Nothing is recorded before this returns `Ok`.
+    fn validate_events(&self, events: &[BarrierEvent]) -> Result<()> {
+        let enforce = self.barrier_validation.load(Ordering::Relaxed);
+        let mut guard = self.barrier.lock_unpoisoned();
+        let mut next = guard.clone();
+        next.apply(events, enforce)?;
+        next.submit_boundary();
+        *guard = next;
+        Ok(())
+    }
+
+    /// Test-hook rendezvous, reached with no locks held. See
+    /// `MockShared::submit_rendezvous`.
+    fn await_rendezvous(&self) {
+        let hook = self.submit_rendezvous.lock_unpoisoned().clone();
+        if let Some(hook) = hook {
+            hook.wait();
+        }
+    }
+
+    fn write_buffer(&self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
+        {
+            let mut tables = self.tables.write_unpoisoned();
+            let buf = tables
+                .buffers
+                .get_mut(&buffer)
+                .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
+            let start = usize::try_from(offset)?;
+            let end = start + data.len();
+            if end > usize::try_from(buf.size)? {
+                anyhow::bail!("Write exceeds buffer size");
+            }
+            buf.data.span_mut(start..end)?.copy_from_slice(data);
+        }
+        // Host writes synchronize outside the barrier model.
+        self.forget_resource(BarrierResource::Buffer(buffer));
+        Ok(())
+    }
+
+    fn write_texture_region(
+        &self,
+        texture: TextureHandle,
+        region: crate::backend::TextureRegion,
+        data: &[u8],
+    ) -> Result<()> {
+        {
+            let mut tables = self.tables.write_unpoisoned();
+            let tex = tables
+                .textures
+                .get_mut(&texture)
+                .ok_or_else(|| anyhow::anyhow!("Invalid texture handle"))?;
+            let bpp = tex.format.bytes_per_pixel() as usize;
+            let level = tex.level_mut(region.mip_level)?;
+            let (x, y, width, height) = (region.x, region.y, region.width, region.height);
+            if x + width > level.width || y + height > level.height {
+                anyhow::bail!(
+                    "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {}x{} mip {}",
+                    level.width,
+                    level.height,
+                    region.mip_level
+                );
+            }
+            let expected_size = (width * height) as usize * bpp;
+            if data.len() != expected_size {
+                anyhow::bail!(
+                    "Data size mismatch: expected {}, got {}",
+                    expected_size,
+                    data.len()
+                );
+            }
+            let tex_row_bytes = level.width as usize * bpp;
+            for row in 0..(height as usize) {
+                let src_offset = row * (width as usize) * bpp;
+                let dst_offset = ((y as usize + row) * tex_row_bytes) + (x as usize * bpp);
+                let row_bytes = (width as usize) * bpp;
+                level
+                    .data
+                    .span_mut(dst_offset..dst_offset + row_bytes)?
+                    .copy_from_slice(data.span(src_offset..src_offset + row_bytes)?);
+            }
+        }
+        self.forget_resource(BarrierResource::Texture(texture));
+        Ok(())
+    }
+
+    fn record_submit_sync(&self, sync: Option<&SubmitSync>) -> Result<()> {
+        if let Some(sync) = sync {
+            {
+                let mut log = self.log.lock_unpoisoned();
+                log.recorded_waits.push(sync.waits.clone());
+                log.recorded_host_observed_waits
+                    .push(sync.host_observed_waits.clone());
+                log.recorded_deferred_host_writes
+                    .push(sync.deferred_host_writes.clone());
+            }
+            for epoch in sync.waits.iter().chain(&sync.host_observed_waits) {
+                self.finish_timeline_wait(epoch.context, epoch.value)?;
+            }
+            for write in &sync.deferred_host_writes {
                 self.write_buffer(write.buffer, write.offset, &write.data)?;
             }
         } else {
-            self.recorded_waits.push(Vec::new());
-            self.recorded_host_observed_waits.push(Vec::new());
-            self.recorded_deferred_host_writes.push(Vec::new());
+            let mut log = self.log.lock_unpoisoned();
+            log.recorded_waits.push(Vec::new());
+            log.recorded_host_observed_waits.push(Vec::new());
+            log.recorded_deferred_host_writes.push(Vec::new());
         }
         Ok(())
     }
 
     fn execute_copy_buffer(
-        &mut self,
+        &self,
         src: BufferHandle,
         src_offset: u64,
         dst: BufferHandle,
         dst_offset: u64,
         size: u64,
     ) -> Result<()> {
+        let mut tables = self.tables.write_unpoisoned();
         let copy_len = usize::try_from(size)?;
         let src_data = {
-            let src_buf = self
+            let src_buf = tables
                 .buffers
                 .get(&src)
                 .ok_or_else(|| anyhow::anyhow!("CopyBuffer: invalid src"))?;
@@ -516,7 +1514,7 @@ impl MockBackend {
             let start = usize::try_from(src_offset)?;
             src_buf.data.span(start..start + copy_len)?.to_vec()
         };
-        let dst_buf = self
+        let dst_buf = tables
             .buffers
             .get_mut(&dst)
             .ok_or_else(|| anyhow::anyhow!("CopyBuffer: invalid dst"))?;
@@ -532,34 +1530,293 @@ impl MockBackend {
     }
 
     fn execute_copy_texture_to_readback(
-        &mut self,
+        &self,
         src: TextureHandle,
         dst: BufferHandle,
         layout: crate::backend::TextureCopyFootprint,
     ) -> Result<()> {
-        let tex = self
+        let mut guard = self.tables.write_unpoisoned();
+        let tables = &mut *guard;
+        let tex = tables
             .textures
             .get_mut(&src)
             .ok_or_else(|| anyhow::anyhow!("CopyTextureToReadback: invalid src"))?;
         let level = tex.level_mut(layout.mip_level)?;
         let row_bytes = layout.tight_row_bytes() as usize;
         let pitch = layout.row_pitch as usize;
-        let dst_buf = self
+        let dst_buf = tables
             .buffers
             .get_mut(&dst)
             .ok_or_else(|| anyhow::anyhow!("CopyTextureToReadback: invalid dst"))?;
         if dst_buf.size < layout.staging_bytes {
             anyhow::bail!("CopyTextureToReadback: dst too small");
         }
+        // `level` and `dst_buf` borrow disjoint tables; stage through a
+        // temporary so the row loop needs no split-borrow gymnastics.
+        let mut src_data = Vec::with_capacity(row_bytes * layout.height as usize);
         for row in 0..layout.height as usize {
             let src_off = row * row_bytes;
+            src_data.extend_from_slice(level.data.span(src_off..src_off + row_bytes)?);
+        }
+        for row in 0..layout.height as usize {
             let dst_off = usize::try_from(layout.footprint_offset)? + row * pitch;
             dst_buf
                 .data
                 .span_mut(dst_off..dst_off + row_bytes)?
-                .copy_from_slice(level.data.span(src_off..src_off + row_bytes)?);
+                .copy_from_slice(src_data.span(row * row_bytes..(row + 1) * row_bytes)?);
         }
         Ok(())
+    }
+
+    /// Execute a render segment (already barrier-validated by the caller).
+    #[cfg(feature = "graphics")]
+    fn render_to_target_execute(
+        &self,
+        device: DeviceHandle,
+        target: RenderTargetHandle,
+        colors: &[crate::types::ColorPassOps],
+        commands: &[RenderCommand],
+    ) -> Result<()> {
+        self.check_device(device)?;
+        let attachments = {
+            let tables = self.tables.read_unpoisoned();
+            let render_target = tables
+                .render_targets
+                .get(&target)
+                .ok_or_else(|| anyhow::anyhow!("Invalid render target handle"))?;
+            if render_target.device_handle != device {
+                anyhow::bail!("Render target belongs to a different device");
+            }
+            colors
+                .iter()
+                .map(|ops| {
+                    let texture = usize::try_from(ops.index)
+                        .ok()
+                        .and_then(|index| render_target.textures.get(index).copied())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("Color attachment {} out of range", ops.index)
+                        })?;
+                    Ok((texture, ops.load))
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        self.log
+            .lock_unpoisoned()
+            .recorded_commands
+            .push(commands.to_vec());
+        let mut tables = self.tables.write_unpoisoned();
+        for (texture, load) in attachments {
+            let crate::types::LoadOp::Clear(clear_color) = load else {
+                continue;
+            };
+            let pixel = [
+                unorm8(clear_color.r),
+                unorm8(clear_color.g),
+                unorm8(clear_color.b),
+                unorm8(clear_color.a),
+            ];
+            let data = &mut tables
+                .textures
+                .get_mut(&texture)
+                .context("Render target texture missing")?
+                .level_mut(0)?
+                .data;
+            let (chunks, _) = data.as_chunks_mut::<4>();
+            for chunk in chunks {
+                *chunk = pixel;
+            }
+        }
+        Ok(())
+    }
+
+    /// Standalone render: validate its own stream, then execute.
+    #[cfg(feature = "graphics")]
+    fn render_to_target(
+        &self,
+        device: DeviceHandle,
+        target: RenderTargetHandle,
+        colors: &[crate::types::ColorPassOps],
+        commands: &[RenderCommand],
+    ) -> Result<()> {
+        self.check_device(device)?;
+        if !self
+            .tables
+            .read_unpoisoned()
+            .render_targets
+            .contains_key(&target)
+        {
+            anyhow::bail!("Invalid render target handle");
+        }
+        let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
+        builder.render_segment(target, colors, commands);
+        self.validate_events(&builder.events)?;
+        self.render_to_target_execute(device, target, colors, commands)
+    }
+
+    /// Execute one compute batch (already barrier-validated as part of its
+    /// submit stream) and advance the context timeline.
+    fn submit_standalone_execute(
+        &self,
+        ctx: ContextHandle,
+        commands: &[GpuCommand],
+        sync: Option<&SubmitSync>,
+    ) -> Result<crate::timeline::TimelineValue> {
+        let device = self.context_device(ctx)?;
+        self.check_device(device)?;
+        self.record_submit_sync(sync)?;
+        {
+            let mut log = self.log.lock_unpoisoned();
+            log.recorded_compute_commands.push(commands.to_vec());
+            log.compute_dispatch_count += 1;
+        }
+        for command in commands {
+            match command {
+                GpuCommand::CopyBuffer {
+                    src,
+                    src_offset,
+                    dst,
+                    dst_offset,
+                    size,
+                } => self.execute_copy_buffer(*src, *src_offset, *dst, *dst_offset, *size)?,
+                GpuCommand::CopyTextureToReadback { src, dst, layout } => {
+                    self.execute_copy_texture_to_readback(*src, *dst, *layout)?;
+                }
+                _ => {}
+            }
+        }
+        let (timeline_next, _) = self.device_parts(device)?;
+        let tv = crate::backend::submission_worker::allocate_timeline_value(&timeline_next);
+        {
+            let state = self.context_arc(ctx)?;
+            let mut state = state.lock_unpoisoned();
+            state.last_submitted_seq = state.last_submitted_seq.max(tv);
+        }
+        self.execute_submit_immediately(ctx, tv)?;
+        self.await_submit(ctx, tv)?;
+        Ok(tv)
+    }
+
+    /// Top-level standalone submit: validate the stream once, rendezvous
+    /// (test hook, lock-free), then record + execute.
+    fn submit_standalone(
+        &self,
+        ctx: ContextHandle,
+        commands: &[GpuCommand],
+        sync: Option<&SubmitSync>,
+    ) -> Result<crate::timeline::TimelineValue> {
+        let device = self.context_device(ctx)?;
+        self.check_device(device)?;
+        let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
+        for command in commands {
+            builder.gpu_command(command);
+        }
+        self.validate_events(&builder.events)?;
+        self.await_rendezvous();
+        self.submit_standalone_execute(ctx, commands, sync)
+    }
+
+    /// Top-level graph submit: validate the whole stream once before any
+    /// batch executes, rendezvous (test hook, lock-free), then execute
+    /// batches. Shared by the `GpuBackendMut` path and submit sessions, so
+    /// neither needs the global backend mutex.
+    fn submit_graph(
+        &self,
+        ctx: ContextHandle,
+        commands: &[GraphCommand],
+        sync: Option<&SubmitSync>,
+    ) -> Result<crate::timeline::TimelineValue> {
+        let device = self.context_device(ctx)?;
+        self.check_device(device)?;
+        #[cfg(not(feature = "graphics"))]
+        if commands
+            .iter()
+            .any(|command| matches!(command, GraphCommand::Render { .. }))
+        {
+            anyhow::bail!("render graph commands require the `graphics` feature");
+        }
+        let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
+        for command in commands {
+            match command {
+                GraphCommand::Compute(gpu) => builder.gpu_command(gpu),
+                GraphCommand::Render {
+                    target,
+                    colors,
+                    commands: render_commands,
+                } => {
+                    #[cfg(feature = "graphics")]
+                    builder.render_segment(*target, colors, render_commands);
+                    #[cfg(not(feature = "graphics"))]
+                    let _ = (target, colors, render_commands);
+                }
+            }
+        }
+        self.validate_events(&builder.events)?;
+        self.await_rendezvous();
+        self.log
+            .lock_unpoisoned()
+            .recorded_graph_syncs
+            .push(sync.is_some());
+        let mut batch: Vec<GpuCommand> = Vec::new();
+        let mut last_tv = self.gpu_progress(ctx);
+        for command in commands {
+            match command {
+                GraphCommand::Compute(gpu) => batch.push(gpu.clone()),
+                GraphCommand::Render {
+                    target,
+                    colors,
+                    commands: render_commands,
+                } => {
+                    #[cfg(feature = "graphics")]
+                    {
+                        if !batch.is_empty() {
+                            #[expect(
+                                unused_assignments,
+                                reason = "timeline advances again after the render segment"
+                            )]
+                            {
+                                last_tv = self.submit_standalone_execute(ctx, &batch, sync)?;
+                            }
+                            batch.clear();
+                        }
+                        self.render_to_target_execute(device, *target, colors, render_commands)?;
+                        last_tv = self.submit_standalone_execute(ctx, &[], sync)?;
+                    }
+                    #[cfg(not(feature = "graphics"))]
+                    {
+                        let _ = (target, colors, render_commands);
+                        unreachable!("render graph commands rejected above");
+                    }
+                }
+            }
+        }
+        if !batch.is_empty() {
+            last_tv = self.submit_standalone_execute(ctx, &batch, sync)?;
+        }
+        Ok(last_tv)
+    }
+}
+
+/// Per-context submit session cloned at context creation, like the
+/// Vulkan/DX12 sessions: submits run on shared state without the global
+/// backend mutex, so concurrent submits from different threads (or Queue
+/// clones of different contexts) overlap.
+struct MockSubmitSession {
+    shared: Arc<MockShared>,
+    ctx: ContextHandle,
+}
+
+impl crate::backend::ContextSubmitSession for MockSubmitSession {
+    fn submit_graph(
+        &self,
+        ctx: ContextHandle,
+        commands: &[GraphCommand],
+        sync: Option<&SubmitSync>,
+    ) -> Result<crate::timeline::TimelineValue> {
+        debug_assert_eq!(
+            ctx, self.ctx,
+            "ContextSubmitSession invoked with wrong context handle"
+        );
+        self.shared.submit_graph(ctx, commands, sync)
     }
 }
 
@@ -575,23 +1832,19 @@ impl crate::backend::GpuBackendTimelineWait for MockBackend {
         ctx: ContextHandle,
         value: crate::timeline::TimelineValue,
     ) -> Result<Option<crate::backend::submission_worker::SubmissionEpochWait>> {
-        if self.gpu_progress(ctx) >= value {
+        if self.shared.gpu_progress(ctx) >= value {
             return Ok(None);
         }
-        let device = self.context_device(ctx)?;
-        let Some(dev) = self.devices.get(&device) else {
+        let device = self.shared.context_device(ctx)?;
+        let Ok((_, worker)) = self.shared.device_parts(device) else {
             return Ok(None);
         };
-        let horizon = self.mock_scheduled_horizon(device);
+        let horizon = self.shared.scheduled_horizon(device);
         if value == 0 || value > horizon {
             return Ok(None);
         }
         Ok(Some(
-            crate::backend::submission_worker::SubmissionEpochWait::new(
-                std::sync::Arc::clone(&dev.submission_worker),
-                value,
-                horizon,
-            ),
+            crate::backend::submission_worker::SubmissionEpochWait::new(worker, value, horizon),
         ))
     }
 
@@ -608,19 +1861,7 @@ impl crate::backend::GpuBackendTimelineWait for MockBackend {
         ctx: ContextHandle,
         value: crate::timeline::TimelineValue,
     ) -> Result<()> {
-        let device = self.context_device(ctx)?;
-        if let Some(dev) = self.devices.get(&device) {
-            dev.submission_worker.flush()?;
-            let horizon = self.mock_scheduled_horizon(device);
-            dev.submission_worker
-                .wait_submitted_if_scheduled(value, horizon)?;
-        }
-        self.wait_until_count += 1;
-        let cur = self.gpu_progress(ctx);
-        if value > cur {
-            self.context_state_mut(ctx)?.completed = value;
-        }
-        Ok(())
+        self.shared.finish_timeline_wait(ctx, value)
     }
 }
 
@@ -631,14 +1872,18 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
         frame: FrameToken,
         _submit_tv: crate::timeline::TimelineValue,
     ) -> Result<Box<dyn crate::backend::PresentGpuWork>> {
-        if let Some(tex_handle) = self
-            .surfaces
-            .get_mut(&frame.surface)
-            .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?
-            .current_texture_handle
-            .take()
-        {
-            self.textures.remove(&tex_handle);
+        let tex_handle = {
+            let mut tables = self.tables_mut();
+            let surface = tables
+                .surfaces
+                .get_mut(&frame.surface)
+                .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
+            surface.current_texture_handle.take()
+        };
+        if let Some(tex_handle) = tex_handle {
+            self.tables_mut().textures.remove(&tex_handle);
+            self.shared
+                .forget_resource(BarrierResource::Texture(tex_handle));
         }
         Ok(Box::new(MockPresentGpuWork { frame }))
     }
@@ -649,28 +1894,33 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
         _submit_tv: crate::timeline::TimelineValue,
     ) -> Result<crate::timeline::TimelineValue> {
         let device = self
+            .tables()
             .surfaces
             .get(&finish.frame.surface)
-            .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?
-            .device_handle;
-        self.surface_present_count += 1;
+            .map(|surface| surface.device_handle)
+            .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
+        self.log_mut().surface_present_count += 1;
         let image_index = u32::try_from(finish.frame.image)?;
-        self.push_context_signal(
+        self.shared.push_context_signal(
             finish.frame.context,
             crate::signal::Signal::SwapchainReturned { image_index },
         );
-        if let Some(count) = self.surface_pending_acquire.get_mut(&finish.frame.surface) {
+        if let Some(count) = self
+            .tables_mut()
+            .surface_pending_acquire
+            .get_mut(&finish.frame.surface)
+        {
             *count = count.saturating_sub(1);
         }
-        let dev = self
-            .devices
-            .get(&device)
-            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        let tv = crate::backend::submission_worker::allocate_timeline_value(&dev.timeline_next);
-        self.context_state_mut(finish.frame.context)?
-            .last_submitted_seq = tv;
-        self.enqueue_mock_submit(finish.frame.context, tv)?;
-        self.await_mock_submit(finish.frame.context, tv)?;
+        let (timeline_next, _) = self.shared.device_parts(device)?;
+        let tv = crate::backend::submission_worker::allocate_timeline_value(&timeline_next);
+        {
+            let state = self.shared.context_arc(finish.frame.context)?;
+            let mut state = state.lock_unpoisoned();
+            state.last_submitted_seq = state.last_submitted_seq.max(tv);
+        }
+        self.shared.enqueue_submit(finish.frame.context, tv)?;
+        self.shared.await_submit(finish.frame.context, tv)?;
         Ok(tv)
     }
 }
@@ -701,10 +1951,16 @@ impl crate::backend::PresentGpuWork for MockPresentGpuWork {
 impl crate::backend::GpuBackendSubmitSession for MockBackend {
     fn clone_context_submit_session(
         &self,
-        _ctx: ContextHandle,
-        backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
+        ctx: ContextHandle,
+        _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
     ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
-        Ok(crate::backend::LockedSubmitSession::shared(backend))
+        self.sync_barrier_validation();
+        // Fail early on a bogus context, like the Vulkan/DX12 sessions.
+        self.shared.context_arc(ctx)?;
+        Ok(std::sync::Arc::new(MockSubmitSession {
+            shared: Arc::clone(&self.shared),
+            ctx,
+        }))
     }
 }
 
@@ -723,7 +1979,7 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn enumerate_adapters(&self) -> Vec<AdapterInfo> {
-        self.adapters.clone()
+        self.tables_mut().adapters.clone()
     }
 
     fn adapter_capabilities(&self, _adapter_id: u32) -> crate::runtime::RuntimeCapabilities {
@@ -746,14 +2002,14 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle> {
-        if adapter_id as usize >= self.adapters.len() {
+        if adapter_id as usize >= self.tables_mut().adapters.len() {
             anyhow::bail!("Invalid adapter id: {adapter_id}");
         }
 
-        let handle = self.next_device_handle;
-        self.next_device_handle += 1;
+        let handle = self.tables_mut().next_device_handle;
+        self.tables_mut().next_device_handle += 1;
 
-        self.devices.insert(
+        self.tables_mut().devices.insert(
             handle,
             MockDevice {
                 adapter_id,
@@ -765,57 +2021,84 @@ impl GpuBackendMut for MockBackend {
                 ),
             },
         );
-        self.device_retired_floor
+        self.tables_mut()
+            .device_retired_floor
             .insert(handle, Arc::new(std::sync::atomic::AtomicU64::new(0)));
         Ok(handle)
     }
 
     fn destroy_device(&mut self, device: DeviceHandle) {
-        if let Some(dev) = self.devices.remove(&device) {
-            let _ = dev.submission_worker.flush();
+        let (worker, forgotten) = {
+            let mut tables = self.tables_mut();
+            let worker = tables
+                .devices
+                .remove(&device)
+                .map(|dev| Arc::clone(&dev.submission_worker));
+            tables
+                .contexts
+                .retain(|_, c| c.lock_unpoisoned().device != device);
+            tables.device_retired_floor.remove(&device);
+            let mut forgotten: Vec<BarrierResource> = Vec::new();
+            tables.buffers.retain(|handle, b| {
+                let keep = b.device_handle != device;
+                if !keep {
+                    forgotten.push(BarrierResource::Buffer(*handle));
+                }
+                keep
+            });
+            tables.shaders.retain(|_, s| s.device_handle != device);
+            #[cfg(feature = "graphics")]
+            tables.pipelines.retain(|_, p| p.device_handle != device);
+            tables
+                .compute_pipelines
+                .retain(|_, p| p.device_handle != device);
+            #[cfg(feature = "graphics")]
+            tables
+                .render_targets
+                .retain(|_, t| t.device_handle != device);
+            tables.textures.retain(|handle, t| {
+                let keep = t.device_handle != device;
+                if !keep {
+                    forgotten.push(BarrierResource::Texture(*handle));
+                }
+                keep
+            });
+            tables.samplers.retain(|_, s| s.device_handle != device);
+            (worker, forgotten)
+        };
+        if let Some(worker) = worker {
+            let _ = worker.flush();
         }
-        self.contexts
-            .retain(|_, c| c.lock_unpoisoned().device != device);
-        self.device_retired_floor.remove(&device);
-
-        self.buffers.retain(|_, b| b.device_handle != device);
-        self.shaders.retain(|_, s| s.device_handle != device);
-        #[cfg(feature = "graphics")]
-        self.pipelines.retain(|_, p| p.device_handle != device);
-        self.compute_pipelines
-            .retain(|_, p| p.device_handle != device);
-        #[cfg(feature = "graphics")]
-        self.render_targets.retain(|_, t| t.device_handle != device);
-        self.textures.retain(|_, t| t.device_handle != device);
-        self.samplers.retain(|_, s| s.device_handle != device);
+        for resource in forgotten {
+            self.shared.forget_resource(resource);
+        }
     }
 
     fn is_device_valid(&self, device: DeviceHandle) -> bool {
-        self.devices.contains_key(&device)
+        self.tables_mut().devices.contains_key(&device)
     }
 
     fn device_wait_idle(&mut self, device: DeviceHandle) -> Result<()> {
-        if !self.devices.contains_key(&device) {
-            anyhow::bail!("Invalid device handle");
-        }
-        let scheduled = self.mock_scheduled_horizon(device);
+        self.shared.check_device(device)?;
+        let scheduled = self.shared.scheduled_horizon(device);
         if scheduled > 0 {
-            if let Some(dev) = self.devices.get(&device) {
-                dev.submission_worker.flush()?;
-                dev.submission_worker.wait_submitted(scheduled)?;
-            }
-            self.complete_device_seq_on_all_contexts(device, scheduled);
+            let (_, worker) = self.shared.device_parts(device)?;
+            worker.flush()?;
+            worker.wait_submitted(scheduled)?;
+            self.shared
+                .complete_device_seq_on_all_contexts(device, scheduled);
         }
         Ok(())
     }
 
     fn create_context(&mut self, device: DeviceHandle) -> Result<ContextHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
-        let id = self.next_context_id;
-        self.next_context_id = self.next_context_id.saturating_add(1);
-        self.contexts.insert(
+        let mut tables = self.tables_mut();
+        let id = tables.next_context_id;
+        tables.next_context_id = tables.next_context_id.saturating_add(1);
+        tables.contexts.insert(
             id,
             Arc::new(Mutex::new(MockContextState {
                 device,
@@ -831,17 +2114,15 @@ impl GpuBackendMut for MockBackend {
         &mut self,
         ctx: ContextHandle,
     ) -> Option<Box<dyn crate::backend::ContextDestroyHandle>> {
-        if let Some(state) = self.contexts.remove(&ctx) {
+        let state = self.tables_mut().contexts.remove(&ctx)?;
+        let (device, retired_horizon) = {
             let state = state.lock_unpoisoned();
-            let retired_horizon = state.completed.max(state.last_submitted_seq);
-            if let Some(floor) = self.device_retired_floor.get(&state.device) {
-                floor.fetch_max(retired_horizon, std::sync::atomic::Ordering::Relaxed);
-            }
-            drop(state);
-            Some(Box::new(MockContextDestroyHandle) as Box<dyn crate::backend::ContextDestroyHandle>)
-        } else {
-            None
+            (state.device, state.completed.max(state.last_submitted_seq))
+        };
+        if let Some(floor) = self.tables().device_retired_floor.get(&device) {
+            floor.fetch_max(retired_horizon, Ordering::Relaxed);
         }
+        Some(Box::new(MockContextDestroyHandle) as Box<dyn crate::backend::ContextDestroyHandle>)
     }
 
     fn clone_context_deletion_flush(
@@ -859,12 +2140,12 @@ impl GpuBackendMut for MockBackend {
         ctx: ContextHandle,
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextGpuProgress>> {
         Some(std::sync::Arc::new(MockContextGpuProgress {
-            state: std::sync::Arc::clone(self.contexts.get(&ctx)?),
+            state: self.shared.context_arc(ctx).ok()?,
         }))
     }
 
     fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle> {
-        Ok(self.context_state(ctx)?.device)
+        self.shared.context_device(ctx)
     }
 
     fn create_buffer(
@@ -875,17 +2156,17 @@ impl GpuBackendMut for MockBackend {
         _element_stride: Option<u32>,
         flags: BufferFlags,
     ) -> Result<BufferHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.next_buffer_handle;
-        self.next_buffer_handle += 1;
+        let handle = self.tables_mut().next_buffer_handle;
+        self.tables_mut().next_buffer_handle += 1;
 
-        let bindless_index = self.next_bindless_index;
-        self.next_bindless_index += 1;
+        let bindless_index = self.tables_mut().next_bindless_index;
+        self.tables_mut().next_bindless_index += 1;
 
-        self.buffers.insert(
+        self.tables_mut().buffers.insert(
             handle,
             MockBuffer {
                 device_handle: device,
@@ -903,41 +2184,36 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn destroy_buffer(&mut self, buffer: BufferHandle) {
-        self.buffers.remove(&buffer);
+        self.tables_mut().buffers.remove(&buffer);
+        self.shared.forget_resource(BarrierResource::Buffer(buffer));
     }
 
     fn write_buffer(&mut self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
-        let buf = self
-            .buffers
-            .get_mut(&buffer)
-            .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
-
-        let start = usize::try_from(offset)?;
-        let end = start + data.len();
-        if end > usize::try_from(buf.size)? {
-            anyhow::bail!("Write exceeds buffer size");
-        }
-
-        buf.data.span_mut(start..end)?.copy_from_slice(data);
-        Ok(())
+        self.shared.write_buffer(buffer, offset, data)
     }
 
     fn buffer_bindless_index(&self, buffer: BufferHandle) -> Option<u32> {
-        self.buffers.get(&buffer).map(|b| b.bindless_index)
+        self.tables_mut()
+            .buffers
+            .get(&buffer)
+            .map(|b| b.bindless_index)
     }
 
     fn buffer_bindless_srv_index(&self, buffer: BufferHandle) -> Option<u32> {
-        self.buffers.get(&buffer).map(|b| b.bindless_index)
+        self.tables_mut()
+            .buffers
+            .get(&buffer)
+            .map(|b| b.bindless_index)
     }
 
     fn alloc_readback_buffer(&mut self, device: DeviceHandle, size: u64) -> Result<BufferHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
-        let handle = self.next_buffer_handle;
-        self.next_buffer_handle += 1;
-        self.readback_alloc_count += 1;
-        self.buffers.insert(
+        let handle = self.tables_mut().next_buffer_handle;
+        self.tables_mut().next_buffer_handle += 1;
+        self.log_mut().readback_alloc_count += 1;
+        self.tables_mut().buffers.insert(
             handle,
             MockBuffer {
                 device_handle: device,
@@ -979,13 +2255,13 @@ impl GpuBackendMut for MockBackend {
         device: DeviceHandle,
         layout: crate::backend::TextureCopyFootprint,
     ) -> Result<BufferHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
-        let handle = self.next_buffer_handle;
-        self.next_buffer_handle += 1;
-        self.readback_alloc_count += 1;
-        self.buffers.insert(
+        let handle = self.tables_mut().next_buffer_handle;
+        self.tables_mut().next_buffer_handle += 1;
+        self.log_mut().readback_alloc_count += 1;
+        self.tables_mut().buffers.insert(
             handle,
             MockBuffer {
                 device_handle: device,
@@ -1014,7 +2290,8 @@ impl GpuBackendMut for MockBackend {
                 output.len()
             );
         }
-        let buf = self
+        let tables = self.tables();
+        let buf = tables
             .buffers
             .get(&buffer)
             .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
@@ -1034,7 +2311,8 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn read_readback_buffer(&self, buffer: BufferHandle, output: &mut [u8]) -> Result<()> {
-        let buf = self
+        let tables = self.tables();
+        let buf = tables
             .buffers
             .get(&buffer)
             .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
@@ -1049,8 +2327,9 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn free_readback_buffer(&mut self, buffer: BufferHandle) {
-        self.buffers.remove(&buffer);
-        self.readback_free_count += 1;
+        self.tables_mut().buffers.remove(&buffer);
+        self.log_mut().readback_free_count += 1;
+        self.shared.forget_resource(BarrierResource::Buffer(buffer));
     }
 
     fn create_shader_with_paths(
@@ -1061,14 +2340,14 @@ impl GpuBackendMut for MockBackend {
         _defines: &[(&str, &str)],
         _optimization_level: crate::types::OptimizationLevel,
     ) -> Result<ShaderHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.next_shader_handle;
-        self.next_shader_handle += 1;
+        let handle = self.tables_mut().next_shader_handle;
+        self.tables_mut().next_shader_handle += 1;
 
-        self.shaders.insert(
+        self.tables_mut().shaders.insert(
             handle,
             MockShader {
                 device_handle: device,
@@ -1080,7 +2359,7 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn destroy_shader(&mut self, shader: ShaderHandle) {
-        self.shaders.remove(&shader);
+        self.tables_mut().shaders.remove(&shader);
     }
 
     #[cfg(feature = "graphics")]
@@ -1091,14 +2370,14 @@ impl GpuBackendMut for MockBackend {
         _fragment_shader: ShaderHandle,
         _raster: &crate::backend::shared::PipelineDesc<'_>,
     ) -> Result<PipelineHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.next_pipeline_handle;
-        self.next_pipeline_handle += 1;
+        let handle = self.tables_mut().next_pipeline_handle;
+        self.tables_mut().next_pipeline_handle += 1;
 
-        self.pipelines.insert(
+        self.tables_mut().pipelines.insert(
             handle,
             MockPipeline {
                 device_handle: device,
@@ -1110,7 +2389,7 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_pipeline(&mut self, pipeline: PipelineHandle) {
-        self.pipelines.remove(&pipeline);
+        self.tables_mut().pipelines.remove(&pipeline);
     }
 
     #[cfg(feature = "graphics")]
@@ -1131,7 +2410,7 @@ impl GpuBackendMut for MockBackend {
         device: DeviceHandle,
         spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
         let (width, height) = (spec.width, spec.height);
@@ -1151,9 +2430,9 @@ impl GpuBackendMut for MockBackend {
             )?);
         }
 
-        let handle = self.next_render_target_handle;
-        self.next_render_target_handle += 1;
-        self.render_targets.insert(
+        let handle = self.tables_mut().next_render_target_handle;
+        self.tables_mut().next_render_target_handle += 1;
+        self.tables_mut().render_targets.insert(
             handle,
             MockRenderTarget {
                 device_handle: device,
@@ -1165,10 +2444,14 @@ impl GpuBackendMut for MockBackend {
             },
         );
 
-        self.targets_created.push((width, height, first_format));
-        self.targets_with_depth_created
+        self.log_mut()
+            .targets_created
+            .push((width, height, first_format));
+        self.log_mut()
+            .targets_with_depth_created
             .push((width, height, first_format, spec.depth));
-        self.target_format_lists_created
+        self.log_mut()
+            .target_format_lists_created
             .push(spec.color_formats.to_vec());
 
         Ok(handle)
@@ -1181,7 +2464,8 @@ impl GpuBackendMut for MockBackend {
         index: u32,
     ) -> Option<TextureHandle> {
         let index = usize::try_from(index).ok()?;
-        self.render_targets
+        self.tables_mut()
+            .render_targets
             .get(&target)?
             .textures
             .get(index)
@@ -1190,9 +2474,19 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
-        if let Some(render_target) = self.render_targets.remove(&target) {
-            for texture in render_target.textures {
-                self.textures.remove(&texture);
+        let textures = {
+            let mut tables = self.tables_mut();
+            tables.render_targets.remove(&target).map(|render_target| {
+                for texture in &render_target.textures {
+                    tables.textures.remove(texture);
+                }
+                render_target.textures
+            })
+        };
+        if let Some(textures) = textures {
+            for texture in textures {
+                self.shared
+                    .forget_resource(BarrierResource::Texture(texture));
             }
         }
     }
@@ -1205,57 +2499,9 @@ impl GpuBackendMut for MockBackend {
         colors: &[crate::types::ColorPassOps],
         commands: &[RenderCommand],
     ) -> Result<()> {
-        if !self.devices.contains_key(&device) {
-            anyhow::bail!("Invalid device handle");
-        }
-
-        let render_target = self
-            .render_targets
-            .get(&target)
-            .ok_or_else(|| anyhow::anyhow!("Invalid render target handle"))?;
-
-        if render_target.device_handle != device {
-            anyhow::bail!("Render target belongs to a different device");
-        }
-
-        let attachments = colors
-            .iter()
-            .map(|ops| {
-                let texture = usize::try_from(ops.index)
-                    .ok()
-                    .and_then(|index| render_target.textures.get(index).copied())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("Color attachment {} out of range", ops.index)
-                    })?;
-                Ok((texture, ops.load))
-            })
-            .collect::<Result<Vec<_>>>()?;
-
-        self.recorded_commands.push(commands.to_vec());
-
-        for (texture, load) in attachments {
-            let crate::types::LoadOp::Clear(clear_color) = load else {
-                continue;
-            };
-            let pixel = [
-                unorm8(clear_color.r),
-                unorm8(clear_color.g),
-                unorm8(clear_color.b),
-                unorm8(clear_color.a),
-            ];
-            let data = &mut self
-                .textures
-                .get_mut(&texture)
-                .context("Render target texture missing")?
-                .level_mut(0)?
-                .data;
-            let (chunks, _) = data.as_chunks_mut::<4>();
-            for chunk in chunks {
-                *chunk = pixel;
-            }
-        }
-
-        Ok(())
+        self.sync_barrier_validation();
+        self.shared
+            .render_to_target(device, target, colors, commands)
     }
 
     #[cfg(feature = "graphics")]
@@ -1266,14 +2512,14 @@ impl GpuBackendMut for MockBackend {
         _display: &dyn raw_window_handle::HasDisplayHandle,
         _config: &crate::types::SurfaceConfig,
     ) -> Result<SurfaceHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.next_surface_handle;
-        self.next_surface_handle += 1;
+        let handle = self.tables_mut().next_surface_handle;
+        self.tables_mut().next_surface_handle += 1;
 
-        self.surfaces.insert(
+        self.tables_mut().surfaces.insert(
             handle,
             MockSurface {
                 device_handle: device,
@@ -1285,15 +2531,15 @@ impl GpuBackendMut for MockBackend {
                 pending_frame_compute: Vec::new(),
             },
         );
-        self.surface_pending_acquire.insert(handle, 0);
+        self.tables_mut().surface_pending_acquire.insert(handle, 0);
 
         Ok(handle)
     }
 
     #[cfg(feature = "graphics")]
     fn destroy_surface(&mut self, surface: SurfaceHandle) {
-        self.surfaces.remove(&surface);
-        self.surface_pending_acquire.remove(&surface);
+        self.tables_mut().surfaces.remove(&surface);
+        self.tables_mut().surface_pending_acquire.remove(&surface);
     }
 
     #[cfg(feature = "graphics")]
@@ -1305,45 +2551,53 @@ impl GpuBackendMut for MockBackend {
         if let Some(error) = self.next_acquire_error.take() {
             anyhow::bail!(error);
         }
-        let surf = self
-            .surfaces
-            .get_mut(&surface)
-            .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
-
-        let frame_slot = u32::try_from(surf.next_image)?;
-        surf.next_image = ((frame_slot + 1) % MOCK_SWAPCHAIN_IMAGES) as SwapchainImageHandle;
-        surf.pending_frame_compute.clear();
-
-        let tex_handle = self.next_texture_handle;
-        self.next_texture_handle += 1;
-        let bindless_index = self.next_bindless_index;
-        self.next_bindless_index += 1;
-        let width = surf.width;
-        let height = surf.height;
-        let format = surf.format;
-        let device_handle = surf.device_handle;
-        surf.current_texture_handle = Some(tex_handle);
-
-        self.textures.insert(
-            tex_handle,
-            MockTexture::new(
-                device_handle,
+        let (frame_slot, tex_handle, device_handle) = {
+            let mut tables = self.tables_mut();
+            let (frame_slot, width, height, format, device_handle) = {
+                let surf = tables
+                    .surfaces
+                    .get_mut(&surface)
+                    .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
+                let frame_slot = u32::try_from(surf.next_image)?;
+                surf.next_image =
+                    ((frame_slot + 1) % MOCK_SWAPCHAIN_IMAGES) as SwapchainImageHandle;
+                surf.pending_frame_compute.clear();
                 (
-                    crate::backend::TextureExtent::single_level(width, height),
-                    format,
+                    frame_slot,
+                    surf.width,
+                    surf.height,
+                    surf.format,
+                    surf.device_handle,
+                )
+            };
+            let tex_handle = tables.next_texture_handle;
+            tables.next_texture_handle += 1;
+            let bindless_index = tables.next_bindless_index;
+            tables.next_bindless_index += 1;
+            if let Some(surf) = tables.surfaces.get_mut(&surface) {
+                surf.current_texture_handle = Some(tex_handle);
+            }
+            tables.textures.insert(
+                tex_handle,
+                MockTexture::new(
+                    device_handle,
+                    (
+                        crate::backend::TextureExtent::single_level(width, height),
+                        format,
+                    ),
+                    (vec![bindless_index], None),
                 ),
-                (vec![bindless_index], None),
-            ),
-        );
-
-        *self.surface_pending_acquire.entry(surface).or_insert(0) += 1;
-        self.push_context_signal(
+            );
+            *tables.surface_pending_acquire.entry(surface).or_insert(0) += 1;
+            (frame_slot, tex_handle, device_handle)
+        };
+        let _ = device_handle;
+        self.shared.push_context_signal(
             ctx,
             crate::signal::Signal::SwapchainAcquired {
                 image_index: frame_slot,
             },
         );
-
         Ok((
             FrameToken {
                 surface,
@@ -1358,14 +2612,14 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn surface_resize(&mut self, surface: SurfaceHandle, width: u32, height: u32) -> Result<()> {
-        let surf = self
+        let mut tables = self.tables_mut();
+        let surf = tables
             .surfaces
             .get_mut(&surface)
             .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
-
         surf.width = width;
         surf.height = height;
-        if let Some(count) = self.surface_pending_acquire.get_mut(&surface) {
+        if let Some(count) = tables.surface_pending_acquire.get_mut(&surface) {
             *count = 0;
         }
         Ok(())
@@ -1373,7 +2627,8 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn surface_size(&self, surface: SurfaceHandle) -> (u32, u32) {
-        self.surfaces
+        self.tables_mut()
+            .surfaces
             .get(&surface)
             .map_or((0, 0), |s| (s.width, s.height))
     }
@@ -1383,12 +2638,14 @@ impl GpuBackendMut for MockBackend {
         &self,
         surface: SurfaceHandle,
     ) -> Result<crate::types::SurfaceCapabilities> {
-        let surf = self
+        let format = self
+            .tables()
             .surfaces
             .get(&surface)
+            .map(|surf| surf.format)
             .context("Invalid surface handle")?;
         Ok(crate::types::SurfaceCapabilities {
-            formats: vec![surf.format],
+            formats: vec![format],
             present_modes: vec![crate::types::PresentMode::Fifo],
             alpha_modes: vec![crate::types::SurfaceAlphaMode::Opaque],
         })
@@ -1396,7 +2653,8 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn surface_format(&self, surface: SurfaceHandle) -> TextureFormat {
-        self.surfaces
+        self.tables_mut()
+            .surfaces
             .get(&surface)
             .map_or(TextureFormat::Bgra8UnormSrgb, |s| s.format)
     }
@@ -1409,17 +2667,17 @@ impl GpuBackendMut for MockBackend {
         access: TextureKind,
         _flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
         extent.validate()?;
 
-        let handle = self.next_texture_handle;
-        self.next_texture_handle += 1;
+        let handle = self.tables_mut().next_texture_handle;
+        self.tables_mut().next_texture_handle += 1;
 
         let mut next_slot = || {
-            let slot = self.next_bindless_index;
-            self.next_bindless_index += 1;
+            let slot = self.tables_mut().next_bindless_index;
+            self.tables_mut().next_bindless_index += 1;
             slot
         };
         let has_storage = matches!(
@@ -1437,7 +2695,7 @@ impl GpuBackendMut for MockBackend {
         };
         let sampled_bindless_index = has_sampled.then(&mut next_slot);
 
-        self.textures.insert(
+        self.tables_mut().textures.insert(
             handle,
             MockTexture::new(
                 device,
@@ -1446,7 +2704,7 @@ impl GpuBackendMut for MockBackend {
             ),
         );
 
-        self.textures_created += 1;
+        self.log_mut().textures_created += 1;
         Ok(handle)
     }
 
@@ -1456,47 +2714,13 @@ impl GpuBackendMut for MockBackend {
         region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
-        let tex = self
-            .textures
-            .get_mut(&texture)
-            .ok_or_else(|| anyhow::anyhow!("Invalid texture handle"))?;
-        let bpp = tex.format.bytes_per_pixel() as usize;
-        let level = tex.level_mut(region.mip_level)?;
-        let (x, y, width, height) = (region.x, region.y, region.width, region.height);
-
-        if x + width > level.width || y + height > level.height {
-            anyhow::bail!(
-                "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {}x{} mip {}",
-                level.width,
-                level.height,
-                region.mip_level
-            );
-        }
-
-        let expected_size = (width * height) as usize * bpp;
-        if data.len() != expected_size {
-            anyhow::bail!(
-                "Data size mismatch: expected {}, got {}",
-                expected_size,
-                data.len()
-            );
-        }
-
-        let tex_row_bytes = level.width as usize * bpp;
-        for row in 0..(height as usize) {
-            let src_offset = row * (width as usize) * bpp;
-            let dst_offset = ((y as usize + row) * tex_row_bytes) + (x as usize * bpp);
-            let row_bytes = (width as usize) * bpp;
-            level
-                .data
-                .span_mut(dst_offset..dst_offset + row_bytes)?
-                .copy_from_slice(data.span(src_offset..src_offset + row_bytes)?);
-        }
-        Ok(())
+        self.shared.write_texture_region(texture, region, data)
     }
 
     fn destroy_texture(&mut self, texture: TextureHandle) {
-        self.textures.remove(&texture);
+        self.tables_mut().textures.remove(&texture);
+        self.shared
+            .forget_resource(BarrierResource::Texture(texture));
     }
 
     fn import_external_texture(
@@ -1504,7 +2728,7 @@ impl GpuBackendMut for MockBackend {
         device: DeviceHandle,
         desc: &crate::types::ExternalTextureDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
         #[cfg(unix)]
@@ -1528,7 +2752,8 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32> {
-        let tex = self.textures.get(&texture)?;
+        let tables = self.tables();
+        let tex = tables.textures.get(&texture)?;
         let storage = usize::try_from(mip_level)
             .ok()
             .and_then(|level| tex.storage_indices.get(level).copied());
@@ -1540,7 +2765,8 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32> {
-        self.textures
+        self.tables_mut()
+            .textures
             .get(&texture)
             .and_then(|t| t.sampled_bindless_index)
     }
@@ -1550,17 +2776,17 @@ impl GpuBackendMut for MockBackend {
         device: DeviceHandle,
         desc: &SamplerDesc,
     ) -> Result<SamplerHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.next_sampler_handle;
-        self.next_sampler_handle += 1;
+        let handle = self.tables_mut().next_sampler_handle;
+        self.tables_mut().next_sampler_handle += 1;
 
-        let bindless_index = self.next_bindless_index;
-        self.next_bindless_index += 1;
+        let bindless_index = self.tables_mut().next_bindless_index;
+        self.tables_mut().next_bindless_index += 1;
 
-        self.samplers.insert(
+        self.tables_mut().samplers.insert(
             handle,
             MockSampler {
                 device_handle: device,
@@ -1569,16 +2795,19 @@ impl GpuBackendMut for MockBackend {
             },
         );
 
-        self.samplers_created += 1;
+        self.log_mut().samplers_created += 1;
         Ok(handle)
     }
 
     fn destroy_sampler(&mut self, sampler: SamplerHandle) {
-        self.samplers.remove(&sampler);
+        self.tables_mut().samplers.remove(&sampler);
     }
 
     fn sampler_bindless_index(&self, sampler: SamplerHandle) -> Option<u32> {
-        self.samplers.get(&sampler).map(|s| s.bindless_index)
+        self.tables_mut()
+            .samplers
+            .get(&sampler)
+            .map(|s| s.bindless_index)
     }
 
     fn create_acceleration_structure(
@@ -1586,27 +2815,27 @@ impl GpuBackendMut for MockBackend {
         device: DeviceHandle,
         _desc: &GpuAccelCreate,
     ) -> Result<AccelerationStructureHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
-        let handle = self.next_accel_handle;
-        self.next_accel_handle += 1;
-        let bindless = self.next_bindless_index;
-        self.next_bindless_index += 1;
-        self.accels.insert(handle, bindless);
+        let handle = self.tables_mut().next_accel_handle;
+        self.tables_mut().next_accel_handle += 1;
+        let bindless = self.tables_mut().next_bindless_index;
+        self.tables_mut().next_bindless_index += 1;
+        self.tables_mut().accels.insert(handle, bindless);
         Ok(handle)
     }
 
     fn destroy_acceleration_structure(&mut self, accel: AccelerationStructureHandle) {
-        self.accels.remove(&accel);
+        self.tables_mut().accels.remove(&accel);
     }
 
     fn accel_bindless_index(&self, accel: AccelerationStructureHandle) -> Option<u32> {
-        self.accels.get(&accel).copied()
+        self.tables_mut().accels.get(&accel).copied()
     }
 
     fn gpu_progress(&self, ctx: ContextHandle) -> crate::timeline::TimelineValue {
-        self.context_state(ctx).map_or(0, |state| state.completed)
+        self.shared.gpu_progress(ctx)
     }
 
     fn poll_signals(
@@ -1614,9 +2843,9 @@ impl GpuBackendMut for MockBackend {
         ctx: ContextHandle,
         _progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
-        self.context_state(ctx).map_or_else(
+        self.shared.context_arc(ctx).map_or_else(
             |_| Vec::new(),
-            |state| crate::signal::drain_all_queued_signals(&state.signal_queue),
+            |state| crate::signal::drain_all_queued_signals(&state.lock_unpoisoned().signal_queue),
         )
     }
 
@@ -1626,47 +2855,8 @@ impl GpuBackendMut for MockBackend {
         commands: &[GpuCommand],
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        let device = self.context_device(ctx)?;
-        if !self.devices.contains_key(&device) {
-            anyhow::bail!("Invalid device handle");
-        }
-
-        self.record_submit_sync(sync)?;
-
-        let effective = commands;
-        self.recorded_compute_commands.push(effective.to_vec());
-        self.compute_dispatch_count += 1;
-
-        for cmd in effective {
-            match cmd {
-                GpuCommand::CopyBuffer {
-                    src,
-                    src_offset,
-                    dst,
-                    dst_offset,
-                    size,
-                } => {
-                    self.execute_copy_buffer(*src, *src_offset, *dst, *dst_offset, *size)?;
-                }
-                GpuCommand::CopyTextureToReadback { src, dst, layout } => {
-                    self.execute_copy_texture_to_readback(*src, *dst, *layout)?;
-                }
-                _ => {}
-            }
-        }
-
-        let dev = self
-            .devices
-            .get(&device)
-            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        let tv = crate::backend::submission_worker::allocate_timeline_value(&dev.timeline_next);
-        {
-            let mut state = self.context_state_mut(ctx)?;
-            state.last_submitted_seq = tv;
-        }
-        self.execute_mock_submit_immediately(ctx, tv)?;
-        self.await_mock_submit(ctx, tv)?;
-        Ok(tv)
+        self.sync_barrier_validation();
+        self.shared.submit_standalone(ctx, commands, sync)
     }
 
     fn submit_graph(
@@ -1675,78 +2865,43 @@ impl GpuBackendMut for MockBackend {
         commands: &[GraphCommand],
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        let device = self.context_device(ctx)?;
-        if !self.devices.contains_key(&device) {
-            anyhow::bail!("Invalid device handle");
-        }
-
-        self.recorded_graph_syncs.push(sync.is_some());
-
-        let mut batch: Vec<GpuCommand> = Vec::new();
-        let mut last_tv;
-        last_tv = self.gpu_progress(ctx);
-        for cmd in commands {
-            match cmd {
-                GraphCommand::Compute(c) => batch.push(c.clone()),
-                GraphCommand::Render {
-                    target,
-                    colors,
-                    commands: render_cmds,
-                } => {
-                    #[cfg(feature = "graphics")]
-                    {
-                        if !batch.is_empty() {
-                            #[expect(unused_assignments)]
-                            {
-                                last_tv = self.submit_standalone(ctx, &batch, sync)?;
-                            }
-                            batch.clear();
-                        }
-                        self.render_to_target(device, *target, colors, render_cmds)?;
-                        last_tv = self.submit_standalone(ctx, &[], sync)?;
-                    }
-                    #[cfg(not(feature = "graphics"))]
-                    {
-                        let _ = (target, colors, render_cmds);
-                        anyhow::bail!("render graph commands require the `graphics` feature");
-                    }
-                }
-            }
-        }
-        if !batch.is_empty() {
-            last_tv = self.submit_standalone(ctx, &batch, sync)?;
-        }
-        Ok(last_tv)
+        self.sync_barrier_validation();
+        self.shared.submit_graph(ctx, commands, sync)
     }
 
     #[cfg(feature = "graphics")]
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
-        let device = self
-            .surfaces
-            .get(&frame.surface)
-            .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?
-            .device_handle;
-
-        let pending = {
-            let surf = self
+        self.sync_barrier_validation();
+        let (device, pending) = {
+            let mut tables = self.tables_mut();
+            let surf = tables
                 .surfaces
                 .get_mut(&frame.surface)
                 .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
-            std::mem::take(&mut surf.pending_frame_compute)
+            (
+                surf.device_handle,
+                std::mem::take(&mut surf.pending_frame_compute),
+            )
         };
         if !pending.is_empty() {
-            self.recorded_compute_commands.push(pending);
-            self.compute_dispatch_count += 1;
+            let mut builder = BarrierStreamBuilder::new(self.shared.barrier_snapshot());
+            for command in &pending {
+                builder.gpu_command(command);
+            }
+            self.shared.validate_events(&builder.events)?;
+            let mut log = self.log_mut();
+            log.recorded_compute_commands.push(pending);
+            log.compute_dispatch_count += 1;
         }
-
-        let dev = self
-            .devices
-            .get(&device)
-            .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        let tv = crate::backend::submission_worker::allocate_timeline_value(&dev.timeline_next);
-        self.context_state_mut(frame.context)?.last_submitted_seq = tv;
-        self.enqueue_mock_submit(frame.context, tv)?;
-        self.await_mock_submit(frame.context, tv)?;
+        let (timeline_next, _) = self.shared.device_parts(device)?;
+        let tv = crate::backend::submission_worker::allocate_timeline_value(&timeline_next);
+        {
+            let state = self.shared.context_arc(frame.context)?;
+            let mut state = state.lock_unpoisoned();
+            state.last_submitted_seq = state.last_submitted_seq.max(tv);
+        }
+        self.shared.enqueue_submit(frame.context, tv)?;
+        self.shared.await_submit(frame.context, tv)?;
         Ok(tv)
     }
 
@@ -1756,14 +2911,14 @@ impl GpuBackendMut for MockBackend {
         _compute_shader: ShaderHandle,
         _debug_name: Option<&str>,
     ) -> Result<ComputePipelineHandle> {
-        if !self.devices.contains_key(&device) {
+        if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.next_compute_pipeline_handle;
-        self.next_compute_pipeline_handle += 1;
+        let handle = self.tables_mut().next_compute_pipeline_handle;
+        self.tables_mut().next_compute_pipeline_handle += 1;
 
-        self.compute_pipelines.insert(
+        self.tables_mut().compute_pipelines.insert(
             handle,
             MockComputePipeline {
                 device_handle: device,
@@ -1774,7 +2929,7 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn destroy_compute_pipeline(&mut self, pipeline: ComputePipelineHandle) {
-        self.compute_pipelines.remove(&pipeline);
+        self.tables_mut().compute_pipelines.remove(&pipeline);
     }
 }
 
@@ -1832,7 +2987,10 @@ mod tests {
             backend.texture_bindless_index(second, 0)
         );
         assert!(backend.render_target_texture(target, 2).is_none());
-        assert_eq!(backend.target_format_lists_created, vec![formats.to_vec()]);
+        assert_eq!(
+            backend.target_format_lists_created(),
+            vec![formats.to_vec()]
+        );
 
         let ops = [ColorPassOps {
             index: 1,
@@ -1841,13 +2999,13 @@ mod tests {
         }];
         backend.render_to_target(device, target, &ops, &[]).unwrap();
         assert!(
-            backend.textures[&first].levels[0]
-                .data
+            backend
+                .texture_level_data(first, 0)
                 .iter()
                 .all(|&byte| byte == 0)
         );
         assert_eq!(
-            &backend.textures[&second].levels[0].data[..4],
+            &backend.texture_level_data(second, 0)[..4],
             &[255, 0, 0, 255]
         );
 
@@ -1859,12 +3017,15 @@ mod tests {
         );
 
         backend.destroy_render_target(target);
-        assert!(!backend.textures.contains_key(&first));
+        assert!(!backend.has_texture(first));
     }
 
     #[cfg(feature = "graphics")]
     fn mock_pending_acquire(backend: &MockBackend, surface: SurfaceHandle) -> u32 {
         backend
+            .shared
+            .tables
+            .read_unpoisoned()
             .surface_pending_acquire
             .get(&surface)
             .copied()
@@ -1905,9 +3066,9 @@ mod tests {
             .create_render_target_with_depth(device, &rgba_target(800, 600))
             .unwrap();
 
-        assert_eq!(backend.targets_created.len(), 1);
+        assert_eq!(backend.targets_created().len(), 1);
         assert_eq!(
-            backend.targets_created[0],
+            backend.targets_created()[0],
             (800, 600, TextureFormat::Rgba8Unorm)
         );
     }
@@ -1926,7 +3087,7 @@ mod tests {
             .render_to_target(device, target, &clear0(Color::RED), &commands)
             .unwrap();
 
-        assert_eq!(backend.recorded_commands.len(), 1);
+        assert_eq!(backend.recorded_commands().len(), 1);
     }
 
     #[cfg(feature = "graphics")]
@@ -1948,9 +3109,9 @@ mod tests {
             .render_to_target(device, target, &clear0(Color::BLUE), &[])
             .unwrap();
 
-        assert_eq!(backend.recorded_commands.len(), 3);
+        assert_eq!(backend.recorded_commands().len(), 3);
 
-        assert_eq!(backend.targets_created.len(), 1);
+        assert_eq!(backend.targets_created().len(), 1);
     }
 
     #[cfg(feature = "graphics")]
@@ -1998,10 +3159,10 @@ mod tests {
             .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
-        assert_eq!(backend.recorded_commands.len(), 1);
-        assert_eq!(backend.recorded_commands[0].len(), 2);
+        assert_eq!(backend.recorded_commands().len(), 1);
+        assert_eq!(backend.recorded_commands()[0].len(), 2);
 
-        match &backend.recorded_commands[0][0] {
+        match &backend.recorded_commands()[0][0] {
             RenderCommand::SetIndexBuffer {
                 buffer,
                 offset,
@@ -2014,7 +3175,7 @@ mod tests {
             _ => panic!("Expected SetIndexBuffer command"),
         }
 
-        match &backend.recorded_commands[0][1] {
+        match &backend.recorded_commands()[0][1] {
             RenderCommand::DrawIndexed {
                 index_count,
                 instance_count,
@@ -2071,7 +3232,7 @@ mod tests {
             .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
-        match &backend.recorded_commands[0][0] {
+        match &backend.recorded_commands()[0][0] {
             RenderCommand::SetIndexBuffer { offset, format, .. } => {
                 assert_eq!(*offset, 12);
                 assert_eq!(*format, IndexFormat::Uint32);
@@ -2079,7 +3240,7 @@ mod tests {
             _ => panic!("Expected SetIndexBuffer command"),
         }
 
-        match &backend.recorded_commands[0][1] {
+        match &backend.recorded_commands()[0][1] {
             RenderCommand::DrawIndexed {
                 base_vertex,
                 first_instance,
@@ -2498,10 +3659,24 @@ mod tests {
         backend
             .write_texture_region(texture, region(1, 4, 2), &[7u8; 4 * 2 * 4])
             .unwrap();
-        let levels = &backend.textures[&texture].levels;
-        assert!(levels[0].data.iter().all(|&byte| byte == 0));
-        assert!(levels[1].data.iter().all(|&byte| byte == 7));
-        assert!(levels[2].data.iter().all(|&byte| byte == 0));
+        assert!(
+            backend
+                .texture_level_data(texture, 0)
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+        assert!(
+            backend
+                .texture_level_data(texture, 1)
+                .iter()
+                .all(|&byte| byte == 7)
+        );
+        assert!(
+            backend
+                .texture_level_data(texture, 2)
+                .iter()
+                .all(|&byte| byte == 0)
+        );
 
         assert!(
             backend
@@ -2654,10 +3829,10 @@ mod tests {
             .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
-        assert_eq!(backend.recorded_commands.len(), 1);
-        assert_eq!(backend.recorded_commands[0].len(), 1);
+        assert_eq!(backend.recorded_commands().len(), 1);
+        assert_eq!(backend.recorded_commands()[0].len(), 1);
 
-        match &backend.recorded_commands[0][0] {
+        match &backend.recorded_commands()[0][0] {
             RenderCommand::BindResources { buffers } => {
                 assert_eq!(buffers.len(), 2);
                 assert_eq!(buffers[0], buffer1);
@@ -2686,10 +3861,10 @@ mod tests {
             .render_to_target(device, target, &clear0(Color::BLACK), &commands)
             .unwrap();
 
-        assert_eq!(backend.recorded_commands.len(), 1);
-        assert_eq!(backend.recorded_commands[0].len(), 1);
+        assert_eq!(backend.recorded_commands().len(), 1);
+        assert_eq!(backend.recorded_commands()[0].len(), 1);
 
-        match &backend.recorded_commands[0][0] {
+        match &backend.recorded_commands()[0][0] {
             RenderCommand::BindResourcesRaw { indices, .. } => {
                 assert_eq!(*indices, vec![0, 1, 2, 3]);
             }
@@ -2741,10 +3916,10 @@ mod tests {
         let tv = backend.submit_standalone(ctx, &commands, None).unwrap();
         backend.wait_until(ctx, tv).unwrap();
 
-        assert_eq!(backend.recorded_compute_commands.len(), 1);
-        assert_eq!(backend.recorded_compute_commands[0].len(), 2);
+        assert_eq!(backend.recorded_compute_commands().len(), 1);
+        assert_eq!(backend.recorded_compute_commands()[0].len(), 2);
 
-        match &backend.recorded_compute_commands[0][0] {
+        match &backend.recorded_compute_commands()[0][0] {
             GpuCommand::BindResourcesRaw { indices, .. } => {
                 assert_eq!(indices.as_slice(), &[idx1, idx2]);
             }
@@ -2783,11 +3958,12 @@ mod tests {
             }),
         ];
 
-        assert_eq!(backend.wait_until_count, 0);
+        assert_eq!(backend.wait_until_count(), 0);
         let ctx = backend.create_context(device).unwrap();
         backend.submit_graph(ctx, &commands, None).unwrap();
         assert_eq!(
-            backend.wait_until_count, 0,
+            backend.wait_until_count(),
+            0,
             "submit_graph should not call wait_until (no CPU waits)"
         );
     }
@@ -3002,11 +4178,15 @@ mod tests {
         let device = backend.create_device(0).unwrap();
         let ctx = backend.create_context(device).unwrap();
         {
-            let mut state = backend.context_state_mut(ctx).expect("context exists");
+            let state = backend.context_arc(ctx).expect("context exists");
+            let mut state = state.lock_unpoisoned();
             state.completed = 7;
             state.last_submitted_seq = 10;
         }
         backend
+            .shared
+            .tables
+            .read_unpoisoned()
             .devices
             .get(&device)
             .unwrap()
@@ -3020,5 +4200,344 @@ mod tests {
             10,
             "retired floor must include last_submitted_seq after destroy removes the context"
         );
+    }
+
+    // ---- Barrier state machine + parallel submit session ----
+
+    fn barrier_setup() -> (MockBackend, DeviceHandle, ContextHandle, BufferHandle) {
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        let ctx = backend.create_context(device).unwrap();
+        let buffer = backend
+            .create_buffer(
+                device,
+                64,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
+            .unwrap();
+        (backend, device, ctx, buffer)
+    }
+
+    fn declared(buffer: BufferHandle, usage: Usage) -> GpuCommand {
+        GpuCommand::DeclaredUses(vec![crate::backend::DeclaredUse {
+            resource: BarrierResource::Buffer(buffer),
+            usage,
+        }])
+    }
+
+    fn barrier_cmd(buffer: BufferHandle, before: Usage, after: Usage) -> GpuCommand {
+        GpuCommand::ResourceBarrier(vec![crate::backend::ResourceBarrier {
+            resource: BarrierResource::Buffer(buffer),
+            before,
+            after,
+        }])
+    }
+
+    fn dispatch() -> GpuCommand {
+        GpuCommand::Dispatch {
+            label: None,
+            workgroups_x: 1,
+            workgroups_y: 1,
+            workgroups_z: 1,
+        }
+    }
+
+    const WRITE: Usage = Usage::COMPUTE_STORAGE_WRITE;
+    const READ: Usage = Usage::COMPUTE_STORAGE_READ;
+
+    #[test]
+    fn barrier_write_then_read_needs_barrier() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        let err = backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, WRITE),
+                    dispatch(),
+                    declared(buffer, READ),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect_err("write -> read without barrier must fail");
+        assert!(err.to_string().contains("barrier violation"), "{err}");
+        // Nothing recorded, tracker not committed: the corrected stream
+        // (same uses plus a barrier) succeeds on the same backend.
+        assert!(backend.recorded_compute_commands().is_empty());
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, WRITE),
+                    dispatch(),
+                    barrier_cmd(buffer, WRITE, READ),
+                    declared(buffer, READ),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("write -> barrier -> read");
+    }
+
+    #[test]
+    fn barrier_write_then_write_needs_barrier() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, WRITE),
+                    dispatch(),
+                    declared(buffer, WRITE),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect_err("write -> write without barrier must fail");
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, WRITE),
+                    dispatch(),
+                    barrier_cmd(buffer, WRITE, WRITE),
+                    declared(buffer, WRITE),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("write -> barrier -> write");
+    }
+
+    #[test]
+    fn barrier_read_then_write_needs_barrier() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, READ),
+                    dispatch(),
+                    declared(buffer, WRITE),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect_err("read -> write without barrier must fail");
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, READ),
+                    dispatch(),
+                    barrier_cmd(buffer, READ, WRITE),
+                    declared(buffer, WRITE),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("read -> barrier -> write");
+    }
+
+    #[test]
+    fn barrier_read_then_read_is_ok() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, READ),
+                    dispatch(),
+                    declared(buffer, READ),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("read -> read in one submit");
+        backend
+            .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+            .expect("read -> read across submits");
+    }
+
+    #[test]
+    fn barrier_before_mismatch_fails() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        let err = backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, WRITE),
+                    dispatch(),
+                    // `before` claims the prior use was a copy write; it was not.
+                    barrier_cmd(buffer, Usage::COPY_WRITE, READ),
+                    declared(buffer, READ),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect_err("barrier before mismatch must fail");
+        assert!(err.to_string().contains("BarrierBeforeMismatch"), "{err}");
+    }
+
+    #[test]
+    fn barrier_copy_then_declared_read_needs_barrier() {
+        let (mut backend, device, ctx, dst) = barrier_setup();
+        let src = backend
+            .create_buffer(
+                device,
+                64,
+                BufferKind::Scattered,
+                None,
+                BufferFlags::empty(),
+            )
+            .unwrap();
+        let copy = GpuCommand::CopyBuffer {
+            src,
+            src_offset: 0,
+            dst,
+            dst_offset: 0,
+            size: 64,
+        };
+        backend
+            .submit_standalone(ctx, &[copy.clone(), declared(dst, READ), dispatch()], None)
+            .expect_err("copy write -> declared read without barrier must fail");
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    copy,
+                    barrier_cmd(dst, Usage::COPY_WRITE, READ),
+                    declared(dst, READ),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("copy -> barrier -> declared read");
+    }
+
+    #[test]
+    fn barrier_cross_submit_synced_mismatch_fails() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend
+            .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+            .expect("first submit writes");
+        // The submit boundary syncs the write, but a differing next use
+        // still needs a barrier.
+        let err = backend
+            .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+            .expect_err("synced write -> read without barrier must fail");
+        assert!(err.to_string().contains("SyncedMismatch"), "{err}");
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    barrier_cmd(buffer, WRITE, READ),
+                    declared(buffer, READ),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("barrier at the start of the next submit");
+        backend
+            .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+            .expect_err("synced read -> write without barrier must fail");
+    }
+
+    #[test]
+    fn barrier_bindless_inference_is_conservative_for_buffers() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        let index = backend.buffer_bindless_index(buffer).unwrap();
+        let bind = GpuCommand::BindResourcesRaw {
+            indices: vec![index],
+            user: Vec::new(),
+            frame_table_base: 0,
+        };
+        // No DeclaredUses: the bound buffer is inferred as a storage
+        // write, so a second dispatch binding it needs a barrier.
+        backend
+            .submit_standalone(ctx, &[bind.clone(), dispatch(), bind, dispatch()], None)
+            .expect_err("inferred write -> inferred write must fail");
+    }
+
+    #[test]
+    fn barrier_host_write_forgets_state() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend
+            .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+            .unwrap();
+        backend.write_buffer(buffer, 0, &[1, 2, 3, 4]).unwrap();
+        backend
+            .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+            .expect("host write forgets the synced write");
+    }
+
+    #[test]
+    fn barrier_validation_can_be_disabled() {
+        let (mut backend, _device, ctx, buffer) = barrier_setup();
+        backend.barrier_validation = false;
+        backend
+            .submit_standalone(
+                ctx,
+                &[
+                    declared(buffer, WRITE),
+                    dispatch(),
+                    declared(buffer, READ),
+                    dispatch(),
+                ],
+                None,
+            )
+            .expect("validation disabled absorbs the hazard");
+    }
+
+    /// Two submits on separate threads must overlap inside the submit path.
+    ///
+    /// The rendezvous hook sits after barrier validation, holding no locks:
+    /// both submits have to arrive before either proceeds. Under the old
+    /// `LockedSubmitSession` design the global backend mutex was held for
+    /// the whole submit, so the second thread could never reach the hook
+    /// and this test would time out by construction.
+    #[test]
+    fn parallel_submit_sessions_rendezvous() {
+        use crate::backend::GpuBackendSubmitSession;
+        let mut backend = MockBackend::new();
+        let device = backend.create_device(0).unwrap();
+        let ctx_a = backend.create_context(device).unwrap();
+        let ctx_b = backend.create_context(device).unwrap();
+        let dummy = || {
+            Arc::new(Mutex::new(
+                Box::new(MockBackend::new()) as Box<dyn GpuBackendMut>
+            ))
+        };
+        let session_a = backend
+            .clone_context_submit_session(ctx_a, dummy())
+            .unwrap();
+        let session_b = backend
+            .clone_context_submit_session(ctx_b, dummy())
+            .unwrap();
+        backend.set_submit_rendezvous(Some(Arc::new(ThreadBarrier::new(2))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (session, ctx) in [(session_a, ctx_a), (session_b, ctx_b)] {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let commands = [GraphCommand::Compute(dispatch())];
+                let result: Result<crate::timeline::TimelineValue, String> = session
+                    .submit_graph(ctx, &commands, None)
+                    .map_err(|err| err.to_string());
+                let _ = tx.send(result);
+            });
+        }
+        drop(tx);
+        let first = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("first submit must complete (rendezvous reached by both)")
+            .expect("first submit ok");
+        let second = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("second submit must complete (rendezvous reached by both)")
+            .expect("second submit ok");
+        backend.set_submit_rendezvous(None);
+        assert_ne!(first, second, "timeline values must be distinct");
     }
 }

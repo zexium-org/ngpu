@@ -108,6 +108,8 @@ define_flags! {
         DEPTH_STENCIL_ATTACHMENT_WRITE = 0x400;
         /// `VK_ACCESS_2_HOST_WRITE_BIT`
         HOST_WRITE = 0x4000;
+        /// `VK_ACCESS_2_INDEX_READ_BIT`
+        INDEX_READ = 2;
         /// `VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT`
         INDIRECT_COMMAND_READ = 1;
         /// `VK_ACCESS_2_MEMORY_READ_BIT`
@@ -126,6 +128,8 @@ define_flags! {
         TRANSFER_READ = 0x800;
         /// `VK_ACCESS_2_TRANSFER_WRITE_BIT`
         TRANSFER_WRITE = 0x1000;
+        /// `VK_ACCESS_2_UNIFORM_READ_BIT`
+        UNIFORM_READ = 8;
         /// `VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT`
         VERTEX_ATTRIBUTE_READ = 4;
     }

@@ -69,7 +69,7 @@ pub use crate::validation_env::Validation;
 pub use device::Device;
 pub use encoder::{
     AccelBuild, Access, CommandBuffer, CommandEncoder, ComputePass, RayTracingPass,
-    ResourceBarrier, Stage, TextureCopyRegion, Usage,
+    ResourceBarrier, ResourceUse, Stage, TextureCopyRegion, Usage,
 };
 #[cfg(feature = "graphics")]
 pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};

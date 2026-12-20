@@ -8,7 +8,7 @@ use super::{
     MutexExt, PushLayout, RenderCommand, ResourceBarrier, Result, RwLockExt, SubmitSync,
     VulkanGpuProfilePool, VulkanSubmitScope, buffer_stride_for_bindless_index, read_u32_ne,
     record_legacy_acquire_barrier, record_legacy_release_barrier, record_resource_barriers,
-    sat_u32, shared, tracy_zone,
+    record_transfer_write_visible_barrier, sat_u32, shared, tracy_zone,
 };
 use crate::backend::vulkan::sys;
 use crate::backend::{AccelBuildCommand, TextureCopyFootprint, TextureRegion};
@@ -56,12 +56,33 @@ const COLOR_LAYERS: sys::VkImageSubresourceLayers = sys::VkImageSubresourceLayer
     layerCount: 1,
 };
 
+/// Layout to record an image copy source in: the tracked layout when it is
+/// copy-valid, else `GENERAL` (the historical assumption).
+const fn copy_src_layout(tracked: sys::VkImageLayout) -> sys::VkImageLayout {
+    match tracked {
+        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
+        | sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => tracked,
+        _ => sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+    }
+}
+
+/// Layout to record an image copy destination in (see [`copy_src_layout`]).
+const fn copy_dst_layout(tracked: sys::VkImageLayout) -> sys::VkImageLayout {
+    match tracked {
+        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
+        | sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => tracked,
+        _ => sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+    }
+}
+
 /// Vulkan objects of a render-target color copy, resolved from the resource tables.
 struct RenderTargetCopy {
     src_image: sys::Image,
     /// Layout the source rests in outside the copy; restored afterwards.
     src_layout: sys::VkImageLayout,
     dst_image: sys::Image,
+    /// Layout to record the destination copy in (tracked, copy-valid).
+    dst_layout: sys::VkImageLayout,
     extent: sys::VkExtent3D,
 }
 
@@ -246,6 +267,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 ..
             } => self.trace_rays((width, height, depth))?,
             GpuCommand::ResourceBarrier(barriers) => self.resource_barrier(barriers),
+            // Declaration marker only; the queue inserts any needed explicit
+            // barriers ahead of it, so there is nothing to record.
+            GpuCommand::DeclaredUses(_) => {}
             GpuCommand::ClearBuffer {
                 buffer,
                 offset,
@@ -638,23 +662,16 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 logical_device
                     .device
                     .cmd_fill_buffer(cmd, vk_buf, *offset, clear_size, 0);
-
-                let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                    srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-                    srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-                    dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
-                    dstAccessMask: (sys::AccessFlags2::SHADER_READ
-                        | sys::AccessFlags2::SHADER_WRITE)
-                        .bits()
-                });
-                let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-                    memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
-                    pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
-                });
-                logical_device
-                    .device
-                    .cmd_pipeline_barrier2(cmd, &dep_info)?;
             }
+            // Broad post-barrier: the cleared buffer may next be read by
+            // compute / vertex / fragment shaders or as indirect / vertex /
+            // index input, not only by compute.
+            record_transfer_write_visible_barrier(
+                &logical_device.device,
+                cmd,
+                self.on_graphics_queue,
+                false,
+            );
         }
         Ok(())
     }
@@ -699,23 +716,14 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                     vk_buf,
                     std::slice::from_ref(&region),
                 );
-
-                let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                    srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-                    srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-                    dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
-                    dstAccessMask: (sys::AccessFlags2::SHADER_READ
-                        | sys::AccessFlags2::SHADER_WRITE)
-                        .bits()
-                });
-                let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-                    memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
-                    pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
-                });
-                logical_device
-                    .device
-                    .cmd_pipeline_barrier2(cmd, &dep_info)?;
             }
+            // Broad post-barrier, as in `clear_buffer`.
+            record_transfer_write_visible_barrier(
+                &logical_device.device,
+                cmd,
+                self.on_graphics_queue,
+                false,
+            );
         }
         Ok(())
     }
@@ -743,18 +751,29 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         let _tz = tracy_zone!("vk.copy_texture");
-        let (src_image, width, height, dst_image) = {
+        let (src_image, width, height, dst_image, src_layout, dst_layout) = {
             let textures_read = view.textures.read_unpoisoned();
             let ts = textures_read
                 .entries
                 .get(src)
                 .context("CopyTexture: src texture not found")?;
-            let dst_image = textures_read
+            let dst_state = textures_read
                 .entries
                 .get(dst)
-                .context("CopyTexture: dst texture not found")?
-                .image;
-            let copied = (ts.image, ts.width, ts.height, dst_image);
+                .context("CopyTexture: dst texture not found")?;
+            // Copy in the tracked layout when it is copy-valid (an explicit
+            // barrier may have moved the image to TRANSFER_SRC/DST_OPTIMAL);
+            // otherwise keep the historical GENERAL assumption.
+            let src_layout = copy_src_layout(ts.image_layout());
+            let dst_layout = copy_dst_layout(dst_state.image_layout());
+            let copied = (
+                ts.image,
+                ts.width,
+                ts.height,
+                dst_state.image,
+                src_layout,
+                dst_layout,
+            );
             drop(textures_read);
             copied
         };
@@ -802,29 +821,18 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             logical_device.device.cmd_copy_image(
                 cmd,
                 src_image,
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                src_layout,
                 dst_image,
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                dst_layout,
                 std::slice::from_ref(&region),
             );
-
-            let mem_barrier2 = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-                srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-                dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
-                    | sys::PipelineStageFlags2::ALL_COMMANDS)
-                    .bits(),
-                dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE)
-                    .bits()
-            });
-            let dep_info2 = sys::vk_struct!(sys::VkDependencyInfo {
-                memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier2)),
-                pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier2))
-            });
-            logical_device
-                .device
-                .cmd_pipeline_barrier2(cmd, &dep_info2)?;
         }
+        record_transfer_write_visible_barrier(
+            &logical_device.device,
+            cmd,
+            self.on_graphics_queue,
+            true,
+        );
         Ok(())
     }
 
@@ -845,7 +853,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             src_region.width == dst_region.width && src_region.height == dst_region.height,
             "CopyTextureRegion: src and dst extents differ"
         );
-        let (src_image, dst_image) = {
+        let (src_image, dst_image, src_layout, dst_layout) = {
             let textures_read = view.textures.read_unpoisoned();
             let ts = textures_read
                 .entries
@@ -860,7 +868,12 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             dst_state
                 .mip_extent(dst_region.mip_level)
                 .context("CopyTextureRegion: dst mip_level out of range")?;
-            let copied = (ts.image, dst_state.image);
+            let copied = (
+                ts.image,
+                dst_state.image,
+                copy_src_layout(ts.image_layout()),
+                copy_dst_layout(dst_state.image_layout()),
+            );
             drop(textures_read);
             copied
         };
@@ -912,29 +925,18 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             logical_device.device.cmd_copy_image(
                 cmd,
                 src_image,
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                src_layout,
                 dst_image,
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                dst_layout,
                 std::slice::from_ref(&region),
             );
-
-            let mem_barrier2 = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-                srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-                dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
-                    | sys::PipelineStageFlags2::ALL_COMMANDS)
-                    .bits(),
-                dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE)
-                    .bits()
-            });
-            let dep_info2 = sys::vk_struct!(sys::VkDependencyInfo {
-                memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier2)),
-                pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier2))
-            });
-            logical_device
-                .device
-                .cmd_pipeline_barrier2(cmd, &dep_info2)?;
         }
+        record_transfer_write_visible_barrier(
+            &logical_device.device,
+            cmd,
+            self.on_graphics_queue,
+            true,
+        );
         Ok(())
     }
 
@@ -995,6 +997,15 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 std::slice::from_ref(&region),
             );
         }
+        // Post-barrier (previously missing): without it the copy destination
+        // writes were not made visible to subsequent shader / indirect /
+        // vertex / index reads in the same submission.
+        record_transfer_write_visible_barrier(
+            &logical_device.device,
+            cmd,
+            self.on_graphics_queue,
+            false,
+        );
         Ok(())
     }
 
@@ -1070,6 +1081,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             src_image: src_state.image,
             src_layout: src_state.image_layout(),
             dst_image: dst_state.image,
+            dst_layout: copy_dst_layout(dst_state.image_layout()),
             extent,
         };
         drop(textures);
@@ -1093,15 +1105,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
             dstAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits()
         });
-        let write_before_use = sys::vk_struct!(sys::VkMemoryBarrier2 {
-            srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-            srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-            dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
-                | sys::PipelineStageFlags2::ALL_COMMANDS)
-                .bits(),
-            dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE)
-                .bits()
-        });
         let region = copy.region();
 
         self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
@@ -1118,14 +1121,16 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 copy.src_image,
                 sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 copy.dst_image,
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                copy.dst_layout,
                 std::slice::from_ref(&region),
             );
         }
-        self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
-            memoryBarrierCount: sys::slice_len(std::slice::from_ref(&write_before_use)),
-            pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&write_before_use))
-        }));
+        record_transfer_write_visible_barrier(
+            &self.logical_device.device,
+            self.cmd,
+            self.on_graphics_queue,
+            true,
+        );
         self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&from_src)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&from_src))
@@ -1158,12 +1163,17 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                     | sys::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
                     | sys::PipelineStageFlags2::LATE_FRAGMENT_TESTS
                     | sys::PipelineStageFlags2::VERTEX_SHADER
-                    | sys::PipelineStageFlags2::FRAGMENT_SHADER)
+                    | sys::PipelineStageFlags2::FRAGMENT_SHADER
+                    | sys::PipelineStageFlags2::VERTEX_INPUT
+                    | sys::PipelineStageFlags2::DRAW_INDIRECT)
                     .bits(),
                 dstAccessMask: (sys::AccessFlags2::COLOR_ATTACHMENT_WRITE
                     | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
                     | sys::AccessFlags2::SHADER_READ
-                    | sys::AccessFlags2::MEMORY_READ)
+                    | sys::AccessFlags2::MEMORY_READ
+                    | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ
+                    | sys::AccessFlags2::INDEX_READ
+                    | sys::AccessFlags2::INDIRECT_COMMAND_READ)
                     .bits()
             });
             let dep = sys::vk_struct!(sys::VkDependencyInfo {
@@ -1239,20 +1249,32 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         unsafe {
+            // Src includes shader writes: a render pass may write storage
+            // buffers/images from vertex/fragment shaders, not only
+            // attachments. Dst includes indirect / vertex / index fetch for
+            // a following render or indirect dispatch.
             let barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
                 srcStageMask: (sys::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
-                    | sys::PipelineStageFlags2::LATE_FRAGMENT_TESTS)
+                    | sys::PipelineStageFlags2::LATE_FRAGMENT_TESTS
+                    | sys::PipelineStageFlags2::VERTEX_SHADER
+                    | sys::PipelineStageFlags2::FRAGMENT_SHADER)
                     .bits(),
                 srcAccessMask: (sys::AccessFlags2::COLOR_ATTACHMENT_WRITE
-                    | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                    | sys::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+                    | sys::AccessFlags2::SHADER_WRITE)
                     .bits(),
                 dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
-                    | sys::PipelineStageFlags2::TRANSFER)
+                    | sys::PipelineStageFlags2::TRANSFER
+                    | sys::PipelineStageFlags2::DRAW_INDIRECT
+                    | sys::PipelineStageFlags2::VERTEX_INPUT)
                     .bits(),
                 dstAccessMask: (sys::AccessFlags2::SHADER_READ
                     | sys::AccessFlags2::SHADER_WRITE
                     | sys::AccessFlags2::TRANSFER_READ
-                    | sys::AccessFlags2::TRANSFER_WRITE)
+                    | sys::AccessFlags2::TRANSFER_WRITE
+                    | sys::AccessFlags2::INDIRECT_COMMAND_READ
+                    | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ
+                    | sys::AccessFlags2::INDEX_READ)
                     .bits()
             });
             let dep = sys::vk_struct!(sys::VkDependencyInfo {

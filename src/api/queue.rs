@@ -3,7 +3,11 @@
 use super::Result;
 use super::encoder::{CommandBuffer, CommandEncoder};
 use super::resource::{Buffer, Texture, TextureDataLayout, backend_of};
-use crate::backend::{GpuCommand, GraphCommand};
+use crate::backend::{
+    AccelBuildCommand, BarrierResource, GpuCommand, GraphCommand, ResourceBarrier,
+    coalesce_barriers,
+};
+use crate::barrier::{Usage, UsageTracker};
 use crate::checked::sat_u32;
 use crate::context::{Context, ContextGpuTiming};
 use crate::error::NgpuError;
@@ -74,6 +78,144 @@ fn lower_compute_bindings(commands: &mut Vec<GraphCommand>) -> Result<()> {
     Ok(())
 }
 
+/// バリア群を出力へ追加する。直前もバリアなら 1 コマンドへ結合する。
+fn push_barriers(commands: &mut Vec<GraphCommand>, barriers: Vec<ResourceBarrier>) {
+    if barriers.is_empty() {
+        return;
+    }
+    if let Some(GraphCommand::Compute(GpuCommand::ResourceBarrier(existing))) = commands.last_mut()
+    {
+        coalesce_barriers(existing, barriers);
+        return;
+    }
+    let mut batched = Vec::new();
+    coalesce_barriers(&mut batched, barriers);
+    if !batched.is_empty() {
+        commands.push(GraphCommand::Compute(GpuCommand::ResourceBarrier(batched)));
+    }
+}
+
+/// 提出コマンド列を走査し、宣言使用に対するバリアを導出して挿入する。
+///
+/// 明示的バリアとコピー（暗黙同期）はトラッカーを更新するだけであり、
+/// 明示的バリアの `before` 不一致は提出を失敗させない（バリア自体は実行され、
+/// トラッカーは `after` へ進む）。レンダー区間は未同期使用を消す
+/// （アタッチメントの暗黙同期）が、同期済み使用は保持する。
+fn derive_barriers(
+    commands: Vec<GraphCommand>,
+    tracker: &mut UsageTracker<BarrierResource>,
+) -> Result<Vec<GraphCommand>> {
+    let mut derived = Vec::with_capacity(commands.len());
+    for command in commands {
+        match command {
+            GraphCommand::Compute(GpuCommand::ResourceBarrier(barriers)) => {
+                for barrier in &barriers {
+                    if let Err(violation) =
+                        tracker.check_barrier(barrier.resource, barrier.before, barrier.after)
+                    {
+                        tracing::debug!(%violation, "explicit barrier before mismatch");
+                    }
+                }
+                push_barriers(&mut derived, barriers);
+            }
+            GraphCommand::Compute(GpuCommand::DeclaredUses(uses)) => {
+                // 同一資源の宣言は和集合にまとめてから 1 回だけ判定する。
+                let mut merged: Vec<(BarrierResource, Usage)> = Vec::new();
+                for declared in &uses {
+                    if let Some((_, usage)) = merged
+                        .iter_mut()
+                        .find(|(resource, _)| *resource == declared.resource)
+                    {
+                        *usage = usage.union(declared.usage);
+                    } else {
+                        merged.push((declared.resource, declared.usage));
+                    }
+                }
+                let mut barriers = Vec::new();
+                for (resource, usage) in merged {
+                    if let Some((before, after)) = tracker.needed_barrier(&resource, usage) {
+                        barriers.push(ResourceBarrier {
+                            resource,
+                            before,
+                            after,
+                        });
+                        let _ = tracker.check_barrier(resource, before, after);
+                    }
+                    tracker
+                        .check_use(resource, usage)
+                        .map_err(|violation| NgpuError::Validation(violation.to_string()))?;
+                }
+                push_barriers(&mut derived, barriers);
+                derived.push(GraphCommand::Compute(GpuCommand::DeclaredUses(uses)));
+            }
+            GraphCommand::Compute(ref gpu) => {
+                record_implicit_uses(gpu, tracker);
+                derived.push(command);
+            }
+            GraphCommand::Render { .. } => {
+                tracker.clear_pending();
+                derived.push(command);
+            }
+        }
+    }
+    Ok(derived)
+}
+
+/// コピー等の暗黙同期を伴うコマンドの使用をトラッカーへ記録する。
+fn record_implicit_uses(command: &GpuCommand, tracker: &mut UsageTracker<BarrierResource>) {
+    let buffer = BarrierResource::Buffer;
+    let texture = BarrierResource::Texture;
+    match *command {
+        GpuCommand::CopyBuffer { src, dst, .. } => {
+            tracker.record_implicit_use(buffer(src), Usage::COPY_READ);
+            tracker.record_implicit_use(buffer(dst), Usage::COPY_WRITE);
+        }
+        GpuCommand::CopyTexture { src, dst } | GpuCommand::CopyTextureRegion { src, dst, .. } => {
+            tracker.record_implicit_use(texture(src), Usage::COPY_READ);
+            tracker.record_implicit_use(texture(dst), Usage::COPY_WRITE);
+        }
+        GpuCommand::CopyBufferToTexture { src, dst, .. } => {
+            tracker.record_implicit_use(buffer(src), Usage::COPY_READ);
+            tracker.record_implicit_use(texture(dst), Usage::COPY_WRITE);
+        }
+        GpuCommand::CopyTextureToReadback { src, dst, .. } => {
+            tracker.record_implicit_use(texture(src), Usage::COPY_READ);
+            tracker.record_implicit_use(buffer(dst), Usage::COPY_WRITE);
+        }
+        GpuCommand::CopyRenderTarget { dst, .. } => {
+            tracker.record_implicit_use(texture(dst), Usage::COPY_WRITE);
+        }
+        GpuCommand::WriteBuffer { buffer: target, .. }
+        | GpuCommand::ClearBuffer { buffer: target, .. } => {
+            tracker.record_implicit_use(buffer(target), Usage::COPY_WRITE);
+        }
+        GpuCommand::WriteTexture {
+            texture: target, ..
+        }
+        | GpuCommand::WriteTextureRegion {
+            texture: target, ..
+        } => {
+            tracker.record_implicit_use(texture(target), Usage::COPY_WRITE);
+        }
+        GpuCommand::BuildAccelerationStructure(AccelBuildCommand::BlasTriangles {
+            vertex_buffer,
+            index_buffer,
+            ..
+        }) => {
+            let read = Usage {
+                access: crate::barrier::Access::Read,
+                stage: crate::barrier::Stage::ACCEL_BUILD,
+            }
+            .resolved(false);
+            tracker.record_implicit_use(buffer(vertex_buffer), read);
+            if let Some(index_buffer) = index_buffer {
+                tracker.record_implicit_use(buffer(index_buffer), read);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl SubmissionIndex {
     pub(crate) const fn new(context_id: u64, value: TimelineValue) -> Self {
         Self { value, context_id }
@@ -141,6 +283,18 @@ impl Queue {
                 ));
             }
             lower_compute_bindings(&mut commands)?;
+            // 導出と確定は短いロック区間で済ませ、提出（記録）はロック外で
+            // 並行に走らせる。導出順が提出順の前提になるため、確定を先に
+            // 行う。提出が失敗した場合トラッカーは進んだままになるが、
+            // 導出は保守的（余分なバリア）方向にしかずれない。
+            let commands = {
+                let mut tracker_guard = self.context.lock_usage_tracker();
+                let mut tracker = tracker_guard.clone();
+                let commands = derive_barriers(commands, &mut tracker)?;
+                tracker.submit_boundary();
+                *tracker_guard = tracker;
+                commands
+            };
             let value = self
                 .context
                 .submit_session()?
@@ -167,7 +321,11 @@ impl Queue {
         let backend = backend_of(self.context.runtime());
         backend
             .write_buffer(buffer.raw(), offset, data)
-            .map_err(crate::error::NgpuError::from_backend)
+            .map_err(crate::error::NgpuError::from_backend)?;
+        self.context
+            .lock_usage_tracker()
+            .forget(&BarrierResource::Buffer(buffer.raw()));
+        Ok(())
     }
 
     /// テクスチャの 1 ミップ段の矩形へ密詰めのホストデータを書き込む。
@@ -195,7 +353,11 @@ impl Queue {
         let backend = backend_of(self.context.runtime());
         backend
             .write_texture_region(texture.raw(), region.into(), data)
-            .map_err(crate::error::NgpuError::from_backend)
+            .map_err(crate::error::NgpuError::from_backend)?;
+        self.context
+            .lock_usage_tracker()
+            .forget(&BarrierResource::Texture(texture.raw()));
+        Ok(())
     }
 
     /// `offset` から `out.len()` バイトを読み戻す。提出の完了まで待つブロッキング呼び出し。

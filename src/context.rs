@@ -3,16 +3,14 @@
 //! A [`Context`] holds an `Arc` clone of the device substrate so the device
 //! outlives every context. Submit, wait, signal, and reclamation APIs live here.
 
-use crate::backend::ContextHandle;
+use crate::backend::{BarrierResource, ContextHandle};
+use crate::barrier::UsageTracker;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
-#[cfg(all(feature = "metal", target_os = "macos"))]
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
-use std::sync::Arc;
-#[cfg(all(feature = "metal", target_os = "macos"))]
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -131,6 +129,8 @@ pub struct ContextInner {
     reclamation_scope: Option<Arc<dyn crate::backend::ContextReclamationScope>>,
     submit_session: Option<Arc<dyn crate::backend::ContextSubmitSession>>,
     high_water_timeline: AtomicU64,
+    /// Per-context resource usage state for barrier derivation at submit.
+    usage_tracker: Mutex<UsageTracker<BarrierResource>>,
 }
 
 impl Clone for Context {
@@ -196,6 +196,7 @@ impl Context {
                 reclamation_scope: Some(reclamation_scope),
                 submit_session: Some(submit_session),
                 high_water_timeline: AtomicU64::new(0),
+                usage_tracker: Mutex::new(UsageTracker::new()),
             }),
         })
     }
@@ -222,6 +223,11 @@ impl Context {
 
     pub(crate) fn backend_handle(&self) -> ContextHandle {
         self.inner.handle
+    }
+
+    /// Lock the per-context usage tracker (barrier derivation state).
+    pub(crate) fn lock_usage_tracker(&self) -> MutexGuard<'_, UsageTracker<BarrierResource>> {
+        self.inner.usage_tracker.lock_unpoisoned()
     }
 
     pub(crate) fn submit_session(
