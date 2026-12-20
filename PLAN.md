@@ -68,6 +68,13 @@ Goldy の履歴では Push Constants が 128 バイト → 96 バイトに縮小
 - 動画フレーム用の固定サイズ・リングプール:
 	- 4K / 1080p といった決まった解像度のレンダーターゲットや中間バッファは、サイズごとの専用プール（バケット）で使い回し、VRAM の断片化を防ぐ。
 
+### 実装状況（動画フレーム用サイズ別プール）
+
+- 共有: `src/backend/slot_heaps.rs`（サイズクラス `ClassKey`、等分スロット、`2^n` 成長、空ブロック解放）。
+- Vulkan: `vulkan/image_heap.rs`（`VkDeviceMemory` ブロック）。
+- DX12: `dx12/texture_heap.rs`（`ID3D12Heap` ブロック + `CreatePlacedResource`）。対象は `texture::create`（レンダーターゲットの色テクスチャを含む）。MSAA 色と深度は委託リソースのまま。
+- Metal: `metal/texture_class_heap.rs`（クラス別 `MTLHeap`）。収まらない場合は従来の primary / overflow ヒープへ退避。
+
 ## Q4: バリア（同期）のバッチ結合と最適配置
 
 Goldy では Scheme が裏側で自動的にバリアを挿入していたが、ngpu ではコマンド記録時に明示的な状態遷移を行う。

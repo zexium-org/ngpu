@@ -7,10 +7,11 @@ use super::cast::saturating_u32;
 use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_GROUP,
-    D3D12_BARRIER_GROUP_0, D3D12_BARRIER_LAYOUT, D3D12_BARRIER_SUBRESOURCE_RANGE,
-    D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_TYPE_BUFFER,
-    D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE, D3D12_BUFFER_BARRIER,
-    D3D12_GLOBAL_BARRIER, D3D12_TEXTURE_BARRIER, D3D12_TEXTURE_BARRIER_FLAG_NONE,
+    D3D12_BARRIER_GROUP_0, D3D12_BARRIER_LAYOUT, D3D12_BARRIER_LAYOUT_UNDEFINED,
+    D3D12_BARRIER_SUBRESOURCE_RANGE, D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_NONE,
+    D3D12_BARRIER_TYPE_BUFFER, D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE,
+    D3D12_BUFFER_BARRIER, D3D12_GLOBAL_BARRIER, D3D12_TEXTURE_BARRIER,
+    D3D12_TEXTURE_BARRIER_FLAG_DISCARD, D3D12_TEXTURE_BARRIER_FLAG_NONE,
     ID3D12GraphicsCommandList7, ID3D12Resource,
 };
 
@@ -184,6 +185,25 @@ pub fn buffer_barrier_full(
         pResource: ManuallyDrop::new(Some(resource.clone())),
         Offset: 0,
         Size: BUFFER_BARRIER_FULL_SIZE,
+    }
+}
+
+/// Initializes a freshly placed render-target or depth-stencil texture: discards the contents
+/// of the former resource that occupied the memory and moves the texture to `layout_after`.
+pub fn texture_barrier_discard(
+    resource: &ID3D12Resource,
+    layout_after: D3D12_BARRIER_LAYOUT,
+) -> D3D12_TEXTURE_BARRIER {
+    D3D12_TEXTURE_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC_NONE,
+        SyncAfter: D3D12_BARRIER_SYNC_NONE,
+        AccessBefore: D3D12_BARRIER_ACCESS_NO_ACCESS,
+        AccessAfter: D3D12_BARRIER_ACCESS_NO_ACCESS,
+        LayoutBefore: D3D12_BARRIER_LAYOUT_UNDEFINED,
+        LayoutAfter: layout_after,
+        pResource: ManuallyDrop::new(Some(resource.clone())),
+        Subresources: texture_subresource_all(),
+        Flags: D3D12_TEXTURE_BARRIER_FLAG_DISCARD,
     }
 }
 

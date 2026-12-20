@@ -561,6 +561,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             } else {
                 None
             }),
+            texture_heaps: super::texture_heap::TextureHeaps::default(),
             bindless_root_signature,
             compute_dispatch_indirect_signature,
             compute_batch_dispatch_signature,

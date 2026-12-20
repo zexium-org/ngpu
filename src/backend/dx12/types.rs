@@ -429,6 +429,8 @@ pub enum PendingDeletion {
     Texture {
         texture_handle: TextureHandle,
         resource: Direct3D12::ID3D12Resource,
+        /// Heap slot returned to [`LogicalDevice::texture_heaps`] after `resource` is released.
+        heap_slot: Option<crate::backend::slot_heaps::Slot>,
     },
     /// An ad-hoc GPU resource (e.g. a `DispatchBatch` argument buffer) that is not
     /// tracked in any resource map.  Dropping it releases the COM reference and
@@ -820,6 +822,8 @@ pub struct LogicalDevice {
     /// `true` when adapter reports tiled resources tier >= 1 (buffer reserved resources).
     pub supports_reserved_buffers: bool,
     pub tile_heap_pool: Mutex<Option<super::tiles::TileHeapPool>>,
+    /// Size-class heap blocks holding the device's placed textures.
+    pub texture_heaps: super::texture_heap::TextureHeaps,
     /// Shared root signature for all bindless pipelines (graphics and compute)
     pub bindless_root_signature: Option<Direct3D12::ID3D12RootSignature>,
     /// Command signature for indirect compute dispatch (`ExecuteIndirect`, dispatch-only)
@@ -1092,10 +1096,12 @@ pub fn destroy_pending_deletion(
         PendingDeletion::Texture {
             texture_handle,
             resource,
+            heap_slot,
         } => {
             let _ = queue_requirements;
             registry.reclaim_texture_slots(texture_handle);
             drop(resource);
+            ld.texture_heaps.release(heap_slot);
         }
         PendingDeletion::StandaloneResource(resource) => {
             let _ = queue_requirements;
@@ -1329,6 +1335,8 @@ pub struct TextureState {
     pub is_storage: bool,
     /// Placed resource from a transient DX12 heap (`place_texture_in_transient_heap`).
     pub transient_placed: bool,
+    /// Slot of [`LogicalDevice::texture_heaps`] backing `resource`; `None` for imported resources.
+    pub heap_slot: Option<crate::backend::slot_heaps::Slot>,
 }
 
 /// GPU sampler state.

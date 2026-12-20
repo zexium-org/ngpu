@@ -34,6 +34,7 @@ mod shader;
 pub(super) mod staging;
 mod surface;
 mod texture;
+mod texture_class_heap;
 mod types;
 mod utils;
 

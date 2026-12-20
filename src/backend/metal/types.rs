@@ -371,10 +371,13 @@ impl HeapAllocator {
 
 /// Multi-heap allocator for Metal texture allocations.
 ///
-/// Mirrors `HeapAllocator` for buffers: a long-lived primary heap plus
-/// ephemeral overflow heaps created on demand when the primary fills up.
+/// Textures come from size-class blocks first ([`super::texture_class_heap`]), so equal-size
+/// render targets and intermediates reuse each other's memory without fragmentation. A texture
+/// the class blocks cannot hold falls back to the buffer-style hierarchy: a long-lived primary
+/// heap plus ephemeral overflow heaps created on demand when the primary fills up.
 pub struct TextureHeapAllocator {
     device: mtl::Device,
+    classes: super::texture_class_heap::TextureClassHeaps,
     primary: Heap,
     overflow: Vec<Heap>,
     /// Recorded for telemetry / future heap resize decisions.
@@ -386,9 +389,10 @@ pub struct TextureHeapAllocator {
 }
 
 impl TextureHeapAllocator {
-    pub const fn new(device: mtl::Device, primary: Heap, primary_size: u64) -> Self {
+    pub fn new(device: mtl::Device, primary: Heap, primary_size: u64) -> Self {
         Self {
             device,
+            classes: super::texture_class_heap::TextureClassHeaps::default(),
             primary,
             overflow: Vec::new(),
             primary_size,
@@ -401,8 +405,13 @@ impl TextureHeapAllocator {
     /// Tries primary, then all overflow heaps (newest first), then creates a
     /// new overflow. Overflow heap creation is capped to prevent runaway growth.
     pub fn allocate(&mut self, descriptor: &mtl::TextureDescriptorRef) -> Option<mtl::Texture> {
-        if descriptor.storageMode() != self.primary.storageMode() {
+        let storage = self.primary.storageMode();
+        if descriptor.storageMode() != storage {
             return None;
+        }
+        if let Some(tex) = self.classes.allocate(&self.device, descriptor, storage) {
+            self.texture_count += 1;
+            return Some(tex);
         }
         if let Some(tex) = self
             .primary
@@ -451,13 +460,13 @@ impl TextureHeapAllocator {
         tex
     }
 
-    /// Drop overflow heaps that are completely empty (all textures freed).
+    /// Drop overflow and class heaps that are completely empty (all textures freed).
     /// Called during frame cleanup when the GPU has retired old work.
     pub fn compact_overflow(&mut self) {
         let before = self.overflow.len();
         self.overflow
             .retain(|heap| mtl::u64_from_ns(heap.usedSize()) > 0);
-        let dropped = before - self.overflow.len();
+        let dropped = before - self.overflow.len() + self.classes.compact();
         if dropped > 0 {
             tracing::debug!(
                 "Compacted {} empty overflow texture heaps ({} remaining)",
@@ -487,7 +496,7 @@ impl TextureHeapAllocator {
             return;
         }
         encoder.useHeap(&self.primary);
-        for heap in &self.overflow {
+        for heap in self.overflow.iter().chain(self.classes.heaps()) {
             encoder.useHeap(heap);
         }
     }
@@ -502,7 +511,7 @@ impl TextureHeapAllocator {
             return;
         }
         encoder.useHeap_stages(&self.primary, stages);
-        for heap in &self.overflow {
+        for heap in self.overflow.iter().chain(self.classes.heaps()) {
             encoder.useHeap_stages(heap, stages);
         }
     }

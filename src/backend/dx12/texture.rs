@@ -1,9 +1,11 @@
 //! Texture management operations.
 
 use super::barriers;
+use super::texture_heap::HeapKind;
 use super::types::{Dx12State, PendingDeletion, TextureState};
 use super::utils::{execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence};
 use super::{BufferHandle, DeviceHandle, TextureHandle};
+use crate::backend::slot_heaps::Slot;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
 use anyhow::{Context, Result};
@@ -19,19 +21,17 @@ use windows::Win32::Graphics::{
         D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
         D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COPY,
         D3D12_BARRIER_SYNC_NONE, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE,
-        D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
-        D3D12_MEMORY_POOL_UNKNOWN, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_DESC,
-        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
-        D3D12_RESOURCE_STATE_COMMON, D3D12_SHADER_RESOURCE_VIEW_DESC,
+        D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+        D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_SHADER_RESOURCE_VIEW_DESC,
         D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D,
-        D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEX2D_UAV, D3D12_TEXTURE_COPY_LOCATION,
-        D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_LAYOUT_UNKNOWN,
-        D3D12_UAV_DIMENSION_TEXTURE2D, D3D12_UNORDERED_ACCESS_VIEW_DESC,
-        D3D12_UNORDERED_ACCESS_VIEW_DESC_0, ID3D12CommandList, ID3D12Fence,
-        ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
+        D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEX2D_UAV, D3D12_TEXTURE_BARRIER,
+        D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+        D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_UAV_DIMENSION_TEXTURE2D,
+        D3D12_UNORDERED_ACCESS_VIEW_DESC, D3D12_UNORDERED_ACCESS_VIEW_DESC_0, ID3D12CommandList,
+        ID3D12Fence, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
     },
     Dxgi::Common::DXGI_SAMPLE_DESC,
 };
@@ -136,19 +136,11 @@ const fn post_copy_texture_state(
     }
 }
 
-/// Initial enhanced barrier for a storage 2D texture in COMMON → UAV layout (shared by committed + placed creates).
-pub(super) fn init_storage_texture_uav_layout(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
-    resource: &ID3D12Resource,
-) -> Result<D3D12_BARRIER_LAYOUT> {
-    let last_layout = D3D12_BARRIER_LAYOUT_COMMON;
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle for storage texture initial barrier")?;
-
+/// Records `barrier` on a one-shot DIRECT command list, submits it and waits for completion.
+fn submit_init_barrier(
+    logical_device: &super::types::LogicalDevice,
+    barrier: D3D12_TEXTURE_BARRIER,
+) -> Result<()> {
     unsafe { logical_device.command_allocator.Reset() }
         .context("Failed to reset command allocator for texture init barrier")?;
     let init_cmd: ID3D12GraphicsCommandList = unsafe {
@@ -162,19 +154,8 @@ pub(super) fn init_storage_texture_uav_layout(
     .context("Failed to create init barrier command list")?;
     let init_cmd7: ID3D12GraphicsCommandList7 =
         init_cmd.cast().context("ID3D12GraphicsCommandList7")?;
-
-    let after_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
-    let b = barriers::texture_barrier_full(
-        resource,
-        D3D12_BARRIER_SYNC_NONE,
-        D3D12_BARRIER_SYNC_NONE,
-        D3D12_BARRIER_ACCESS_NO_ACCESS,
-        D3D12_BARRIER_ACCESS_NO_ACCESS,
-        last_layout,
-        after_layout,
-    );
     unsafe {
-        barriers::barrier_textures(&init_cmd7, &[b]);
+        barriers::barrier_textures(&init_cmd7, &[barrier]);
         init_cmd.Close()
     }
     .context("Failed to close init barrier command list")?;
@@ -183,9 +164,68 @@ pub(super) fn init_storage_texture_uav_layout(
         .cast()
         .context("Failed to cast init command list")?;
     let fence_value = execute_command_lists_and_signal_device(logical_device, &[Some(cmd_list)])?;
-    super::utils::wait_for_fence(&logical_device.fence, fence_value)?;
+    super::utils::wait_for_fence(&logical_device.fence, fence_value)
+}
 
+/// Initial enhanced barrier for a storage 2D texture in COMMON → UAV layout.
+pub(super) fn init_storage_texture_uav_layout(
+    state: &Dx12State,
+    device_handle: DeviceHandle,
+    resource: &ID3D12Resource,
+) -> Result<D3D12_BARRIER_LAYOUT> {
+    let logical_device = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle for storage texture initial barrier")?;
+    let after_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
+    let barrier = barriers::texture_barrier_full(
+        resource,
+        D3D12_BARRIER_SYNC_NONE,
+        D3D12_BARRIER_SYNC_NONE,
+        D3D12_BARRIER_ACCESS_NO_ACCESS,
+        D3D12_BARRIER_ACCESS_NO_ACCESS,
+        D3D12_BARRIER_LAYOUT_COMMON,
+        after_layout,
+    );
+    submit_init_barrier(logical_device, barrier)?;
     Ok(after_layout)
+}
+
+/// Initializes a freshly placed render-target texture. Its memory still holds a former resource,
+/// and D3D12 requires a clear, discard or copy before any other use of such a texture.
+fn discard_placed_render_target(
+    state: &Dx12State,
+    device_handle: DeviceHandle,
+    resource: &ID3D12Resource,
+) -> Result<()> {
+    let logical_device = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle for render target initial barrier")?;
+    submit_init_barrier(
+        logical_device,
+        barriers::texture_barrier_discard(resource, D3D12_BARRIER_LAYOUT_COMMON),
+    )
+}
+
+/// Initializes a freshly placed texture and returns its layout.
+fn initialize_placed_texture(
+    state: &Dx12State,
+    device_handle: DeviceHandle,
+    resource: &ID3D12Resource,
+    flags: TextureFlags,
+    is_storage: bool,
+) -> Result<D3D12_BARRIER_LAYOUT> {
+    if flags.contains(TextureFlags::RENDER_TARGET) {
+        discard_placed_render_target(state, device_handle, resource)?;
+    }
+    if is_storage {
+        init_storage_texture_uav_layout(state, device_handle, resource)
+    } else {
+        Ok(D3D12_BARRIER_LAYOUT_COMMON)
+    }
 }
 
 /// CPU descriptor handle for `offset` in the CBV/SRV/UAV heap.
@@ -387,6 +427,7 @@ pub(super) fn import_external(
                 last_layout: D3D12_BARRIER_LAYOUT_COMMON,
                 is_storage: false,
                 transient_placed: false,
+                heap_slot: None,
             },
         );
         handles.push(handle);
@@ -394,33 +435,30 @@ pub(super) fn import_external(
     Ok(handles)
 }
 
-/// Create the DEFAULT-heap committed 2D resource (all mips) in `COMMON` state.
+/// Create the 2D resource (all mips) in `COMMON` state, placed in a size-class heap block
+/// ([`super::texture_heap`]). The returned slot goes back to the pool when the resource is
+/// destroyed.
 ///
 /// Pushes [`crate::signal::Signal::Oversubscribed`] when the allocation fails.
-fn create_committed_resource(
+fn create_placed_resource(
     logical_device: &super::types::LogicalDevice,
     extent: crate::backend::TextureExtent,
     format: TextureFormat,
     is_storage: bool,
     flags: TextureFlags,
-) -> Result<ID3D12Resource> {
-    let heap_properties = D3D12_HEAP_PROPERTIES {
-        Type: D3D12_HEAP_TYPE_DEFAULT,
-        CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-        MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
-        CreationNodeMask: 0,
-        VisibleNodeMask: 0,
-    };
-
+) -> Result<(ID3D12Resource, Slot)> {
     let (width, height) = (extent.width, extent.height);
     let mut resource_flags = if is_storage {
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
     } else {
         D3D12_RESOURCE_FLAG_NONE
     };
-    if flags.contains(TextureFlags::RENDER_TARGET) {
+    let kind = if flags.contains(TextureFlags::RENDER_TARGET) {
         resource_flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    }
+        HeapKind::RenderTarget
+    } else {
+        HeapKind::Sampled
+    };
 
     let resource_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -438,25 +476,34 @@ fn create_committed_resource(
         Flags: resource_flags,
     };
 
+    let placed =
+        logical_device
+            .texture_heaps
+            .acquire(&logical_device.device, &resource_desc, kind)?;
     let mut resource: Option<ID3D12Resource> = None;
-    let hr = unsafe {
-        logical_device.device.CreateCommittedResource(
-            &raw const heap_properties,
-            D3D12_HEAP_FLAG_NONE,
+    let created = unsafe {
+        logical_device.device.CreatePlacedResource(
+            &placed.memory,
+            placed.offset,
             &raw const resource_desc,
             D3D12_RESOURCE_STATE_COMMON,
             None,
             &raw mut resource,
         )
     };
-    if hr.is_err() {
+    if let Err(error) = created {
+        logical_device.texture_heaps.release(Some(placed.slot));
         crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
             reason: crate::signal::OversubscribedReason::TextureHeap,
             size_hint: u64::from(width) * u64::from(height) * 4,
         });
+        return Err(anyhow::Error::from(error).context("Failed to create texture"));
     }
-    hr.context("Failed to create texture")?;
-    resource.context("CreateCommittedResource returned null")
+    let Some(resource) = resource else {
+        logical_device.texture_heaps.release(Some(placed.slot));
+        anyhow::bail!("CreatePlacedResource returned null");
+    };
+    Ok((resource, placed.slot))
 }
 
 /// Create a texture with `extent.mip_levels` mip levels.
@@ -484,7 +531,17 @@ pub(super) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let resource = create_committed_resource(logical_device, extent, format, is_storage, flags)?;
+    let (resource, heap_slot) =
+        create_placed_resource(logical_device, extent, format, is_storage, flags)?;
+    let last_layout =
+        match initialize_placed_texture(state, device_handle, &resource, flags, is_storage) {
+            Ok(layout) => layout,
+            Err(error) => {
+                drop(resource);
+                logical_device.texture_heaps.release(Some(heap_slot));
+                return Err(error);
+            }
+        };
 
     let handle = state.resources.textures.write_unpoisoned().alloc_handle();
 
@@ -501,12 +558,6 @@ pub(super) fn create(
         access,
     );
 
-    let last_layout = if is_storage {
-        init_storage_texture_uav_layout(state, device_handle, &resource)?
-    } else {
-        D3D12_BARRIER_LAYOUT_COMMON
-    };
-
     state.resources.textures.write_unpoisoned().entries.insert(
         handle,
         TextureState {
@@ -521,6 +572,7 @@ pub(super) fn create(
             last_layout,
             is_storage,
             transient_placed: false,
+            heap_slot: Some(heap_slot),
         },
     );
 
@@ -1323,6 +1375,7 @@ pub(super) fn destroy(state: &Dx12State, texture_handle: TextureHandle) {
             PendingDeletion::Texture {
                 texture_handle,
                 resource: tex.resource,
+                heap_slot: tex.heap_slot,
             },
         );
     }

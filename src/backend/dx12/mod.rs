@@ -57,6 +57,7 @@ mod staging;
 mod submit_session;
 mod surface;
 mod texture;
+mod texture_heap;
 mod types;
 mod utils;
 

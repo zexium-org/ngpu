@@ -41,6 +41,21 @@ pub mod metal;
 )]
 mod metal_storage;
 
+#[cfg(any(
+    test,
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows"))),
+    expect(
+        dead_code,
+        reason = "Metal uses only the size classes, not the slot blocks"
+    )
+)]
+mod slot_heaps;
+
 pub use crate::handles::{
     AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle,
     PipelineHandle, RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle,
