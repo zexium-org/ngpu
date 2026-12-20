@@ -47,18 +47,26 @@ fn allocate_texture_memory(
     size: u64,
     memory_type: u32,
 ) -> Result<sys::DeviceMemory> {
+    allocate_texture_memory_quiet(ld, size, memory_type).inspect_err(|_e| {
+        crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
+            reason: crate::signal::OversubscribedReason::TextureHeap,
+            size_hint: size,
+        });
+    })
+}
+
+/// シグナルを発行しない確保。ヒープ経路は失敗時に小さいブロックで再試行するため、
+/// `Oversubscribed` は最終的に失敗したときに呼び出し側が一度だけ発行する。
+fn allocate_texture_memory_quiet(
+    ld: &types::LogicalDevice,
+    size: u64,
+    memory_type: u32,
+) -> Result<sys::DeviceMemory> {
     let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
         allocationSize: size,
         memoryTypeIndex: memory_type
     });
-    unsafe { ld.device.allocate_memory(&alloc_info) }
-        .inspect_err(|_e| {
-            crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
-                reason: crate::signal::OversubscribedReason::TextureHeap,
-                size_hint: size,
-            });
-        })
-        .context("Failed to allocate texture memory")
+    unsafe { ld.device.allocate_memory(&alloc_info) }.context("Failed to allocate texture memory")
 }
 
 /// `image` を `placement` に従ってメモリへ束縛する。戻り値の `Slot` は `Heap` のときだけ `Some`。
@@ -89,7 +97,15 @@ fn bind_image_memory(
             let key = ClassKey::new(memory_type, mem_reqs.size, mem_reqs.alignment);
             let placed = ld
                 .image_heaps
-                .acquire(key, |bytes| allocate_texture_memory(ld, bytes, memory_type))?;
+                .acquire(key, |bytes| {
+                    allocate_texture_memory_quiet(ld, bytes, memory_type)
+                })
+                .inspect_err(|_e| {
+                    crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
+                        reason: crate::signal::OversubscribedReason::TextureHeap,
+                        size_hint: mem_reqs.size,
+                    });
+                })?;
             if let Err(error) = unsafe {
                 ld.device
                     .bind_image_memory(image, placed.memory, placed.offset)

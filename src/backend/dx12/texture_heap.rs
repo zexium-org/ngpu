@@ -64,9 +64,19 @@ impl TextureHeaps {
             "texture has no valid D3D12 allocation info"
         );
         let key = ClassKey::new(kind.class_id(), info.SizeInBytes, info.Alignment);
-        self.heaps.lock_unpoisoned().acquire(key, |bytes| {
-            create_heap(device, bytes, info.Alignment, kind)
-        })
+        // `acquire` retries a failed block creation with half as many slots, so the
+        // oversubscribed signal is raised here, once, only when even one slot fails.
+        self.heaps
+            .lock_unpoisoned()
+            .acquire(key, |bytes| {
+                create_heap(device, bytes, info.Alignment, kind)
+            })
+            .inspect_err(|_| {
+                crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
+                    reason: crate::signal::OversubscribedReason::TextureHeap,
+                    size_hint: info.SizeInBytes,
+                });
+            })
     }
 
     /// Gives back the slot of a texture whose resource was already released and whose GPU use
@@ -100,12 +110,6 @@ fn create_heap(
     };
     let mut heap: Option<ID3D12Heap> = None;
     unsafe { device.CreateHeap(&raw const desc, &raw mut heap) }
-        .inspect_err(|_| {
-            crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
-                reason: crate::signal::OversubscribedReason::TextureHeap,
-                size_hint: bytes,
-            });
-        })
         .context("Failed to create texture heap")?;
     heap.context("CreateHeap returned null")
 }
