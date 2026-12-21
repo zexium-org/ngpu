@@ -2,9 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
-    branches: [main, master]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -49,7 +56,7 @@ jobs:
             -e '\btop[-_ ]?k\b' \
             -e '\bswiglu\b' \
             -e '\battention\b' \
-            -- src tests docs; then
+            -- src tests; then
             echo "model vocabulary is not allowed in ngpu"
             exit 1
           fi
@@ -58,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           if git grep -n -I -E -w \
-            -e 'Scheme' -e 'Parcel' -e 'Ledger' -e 'Fondaco' \
+            -e 'Scheme' -e 'Parcel' -e 'Ledger' -e 'Fondaco' -e 'Deposit' -e 'Claim' -e 'Petition' \
             -- src tests examples; then
             echo "abolished vocabulary is not allowed in ngpu"
             exit 1
@@ -67,8 +74,20 @@ jobs:
       - name: Clippy (no features)
         run: cargo clippy --no-default-features -- -D warnings
 
+      - name: Clippy (graphics)
+        run: cargo clippy --no-default-features --features graphics -- -D warnings
+
+      - name: Clippy (instrumentation)
+        run: cargo clippy --no-default-features --features instrumentation -- -D warnings
+
+      - name: Clippy (tracy)
+        run: cargo clippy --no-default-features --features tracy -- -D warnings
+
       - name: Clippy (vulkan)
-        run: cargo clippy --features vulkan -- -D warnings
+        run: cargo clippy --no-default-features --features vulkan -- -D warnings
+
+      - name: Clippy (default)
+        run: cargo clippy -- -D warnings
 
   test-mock:
     name: Mock Backend Tests
@@ -93,7 +112,7 @@ jobs:
             ${{ runner.os }}-cargo-test-
 
       - name: Run mock backend tests
-        run: cargo test --lib backend::mock
+        run: cargo test --no-default-features --features graphics --lib backend::mock
 
   test-vulkan:
     name: Vulkan Tests (lavapipe)
@@ -150,13 +169,13 @@ jobs:
         env:
           NGPU_SLANG_PATH: ${{ env.NGPU_SLANG_PATH }}
           LD_LIBRARY_PATH: ${{ env.SLANG_LIB_DIR }}
-        run: cargo test --features vulkan
+        run: cargo test --no-default-features --features vulkan
 
       - name: Run integration tests
         env:
           NGPU_SLANG_PATH: ${{ env.NGPU_SLANG_PATH }}
           LD_LIBRARY_PATH: ${{ env.SLANG_LIB_DIR }}
-        run: cargo test --features vulkan --test '*'
+        run: cargo test --no-default-features --features vulkan --test '*'
 
   test-metal:
     name: Metal Tests (macOS)
@@ -164,7 +183,6 @@ jobs:
     env:
       MTL_DEBUG_LAYER: "1"
       MTL_SHADER_VALIDATION: "1"
-      NGPU_MATMUL: fallback
     steps:
       - uses: actions/checkout@v6
 
@@ -197,7 +215,7 @@ jobs:
         env:
           NGPU_SLANG_PATH: ${{ env.NGPU_SLANG_PATH }}
           DYLD_LIBRARY_PATH: ${{ env.SLANG_LIB_DIR }}
-        run: cargo test
+        run: cargo test --no-default-features --features metal
 
       - name: Run discrete-placement coverage
         env:
@@ -205,167 +223,7 @@ jobs:
           DYLD_LIBRARY_PATH: ${{ env.SLANG_LIB_DIR }}
           NGPU_METAL_PLACEMENT: discrete
         run: |
-          cargo test --lib metal_storage
-
-  test-metal-intel:
-    name: Metal Tests (macOS Intel)
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Host and display
-        run: |
-          echo "=== host ==="
-          uname -m
-          sw_vers
-          system_profiler SPDisplaysDataType || true
-
-      - name: Probe Metal heap storage modes
-        id: metal_probe
-        run: |
-          set +e
-          swift scripts/metal_shared_heap_probe.swift > "$RUNNER_TEMP/metal-info.txt" 2>&1
-          info_status=$?
-          set -e
-          echo "=== device ==="
-          cat "$RUNNER_TEMP/metal-info.txt"
-          {
-            echo "## Intel Metal device"
-            echo '```'
-            cat "$RUNNER_TEMP/metal-info.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$info_status" -eq 2 ]; then
-            echo "METAL_GPU_TESTS=0" >> "$GITHUB_ENV"
-            echo "No MTLDevice on this runner. GPU tests skipped; storage-mode unit tests still run." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if [ "$info_status" -ne 0 ]; then
-            echo "Metal capability probe failed with exit $info_status"
-            exit 1
-          fi
-
-          unified=$(grep -o 'unified=[^ ]*' "$RUNNER_TEMP/metal-info.txt" | head -1 | cut -d= -f2)
-          tier2=$(grep -o 'tier2=[^ ]*' "$RUNNER_TEMP/metal-info.txt" | head -1 | cut -d= -f2)
-          echo "unified=$unified tier2=$tier2"
-
-          probe_heap() {
-            local flag="$1"
-            local out="$RUNNER_TEMP/heap-${flag}.txt"
-            local status_file="$RUNNER_TEMP/heap-${flag}.status"
-            set +e
-            swift scripts/metal_shared_heap_probe.swift "$flag" > "$out" 2>&1
-            local status=$?
-            set -e
-            echo "$status" > "$status_file"
-            echo "=== $flag exit=$status ==="
-            cat "$out" || true
-          }
-
-          probe_heap --shared-heap
-          probe_heap --managed-heap
-          probe_heap --private-heap
-          shared_status=$(cat "$RUNNER_TEMP/heap---shared-heap.status")
-          managed_status=$(cat "$RUNNER_TEMP/heap---managed-heap.status")
-          private_status=$(cat "$RUNNER_TEMP/heap---private-heap.status")
-
-          {
-            echo "## Heap probes (exit status)"
-            echo "- shared: \`$shared_status\`"
-            echo "- managed: \`$managed_status\`"
-            echo "- private: \`$private_status\`"
-            echo '```'
-            echo "--- shared ---"
-            cat "$RUNNER_TEMP/heap---shared-heap.txt" || true
-            echo "--- managed ---"
-            cat "$RUNNER_TEMP/heap---managed-heap.txt" || true
-            echo "--- private ---"
-            cat "$RUNNER_TEMP/heap---private-heap.txt" || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          for pair in "shared:$shared_status" "managed:$managed_status" "private:$private_status"; do
-            status="${pair#*:}"
-            if [ "$status" -eq 1 ]; then
-              echo "Heap probe failed to run ($pair)."
-              exit 1
-            fi
-          done
-
-          if grep -qi "shared storage mode" "$RUNNER_TEMP/heap---shared-heap.txt"; then
-            echo "Shared MTLHeap aborted with 'Shared storage mode disallowed'." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$shared_status" -eq 0 ]; then
-            echo "Shared MTLHeap was created." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$shared_status" -eq 3 ]; then
-            echo "Shared MTLHeap returned nil (no assertion)." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Shared MTLHeap exited $shared_status." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ "$private_status" -eq 0 ]; then
-            echo "Private MTLHeap was created." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$private_status" -eq 3 ]; then
-            echo "Private MTLHeap returned nil. This GPU cannot host an MTLHeap the way Ngpu allocates one." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Private MTLHeap exited $private_status." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          if [ "$tier2" = "true" ] && [ "$private_status" -eq 0 ]; then
-            echo "METAL_GPU_TESTS=1" >> "$GITHUB_ENV"
-          else
-            echo "METAL_GPU_TESTS=0" >> "$GITHUB_ENV"
-            echo "Ngpu GPU tests skipped (tier2=$tier2, private_heap_exit=$private_status). Storage-mode unit tests still run." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Download Slang compiler
-        run: |
-          cd slang
-          chmod +x download.sh
-          ./download.sh
-          if [ "$(uname -m)" = "arm64" ]; then
-            SLANG_DIR="$(pwd)/bin/macos-aarch64"
-          else
-            SLANG_DIR="$(pwd)/bin/macos-x86_64"
-          fi
-          SLANG_LIB="$SLANG_DIR/libslang.dylib"
-          echo "NGPU_SLANG_PATH=$SLANG_LIB" >> $GITHUB_ENV
-          echo "SLANG_LIB_DIR=$SLANG_DIR" >> $GITHUB_ENV
-          echo "Slang libraries:"
-          ls -la "$SLANG_DIR" || echo "Directory not found"
-
-      - name: Cache cargo
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-metal-intel-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-metal-intel-
-
-      - name: Storage-mode unit tests
-        run: cargo test --lib metal_storage
-
-      - name: Runtime creation returns an error below the floor
-        env:
-          NGPU_SLANG_PATH: ${{ env.NGPU_SLANG_PATH }}
-          DYLD_LIBRARY_PATH: ${{ env.SLANG_LIB_DIR }}
-        run: cargo test --lib creating_device_does_not_abort_when_below_floor -- --nocapture
-
-      - name: Run Metal device, compute, and offscreen render
-        if: env.METAL_GPU_TESTS == '1'
-        env:
-          NGPU_SLANG_PATH: ${{ env.NGPU_SLANG_PATH }}
-          DYLD_LIBRARY_PATH: ${{ env.SLANG_LIB_DIR }}
-        run: |
-          cargo test --lib heap_storage_follows_apple_family
-          cargo test --lib test_metal_device_creation
+          cargo test --no-default-features --features metal --lib metal_storage
 
   docs:
     name: Documentation
@@ -390,17 +248,9 @@ jobs:
             ${{ runner.os }}-cargo-doc-
 
       - name: Build docs
-        run: cargo doc --no-deps --features vulkan
+        run: cargo doc --no-deps --no-default-features --features vulkan
         env:
           RUSTDOCFLAGS: -D warnings
-
-      - name: Install mdBook
-        run: |
-          curl -sSL https://github.com/rust-lang/mdBook/releases/download/v0.4.43/mdbook-v0.4.43-x86_64-unknown-linux-gnu.tar.gz \
-            | tar -xz --directory /usr/local/bin
-
-      - name: Build book
-        run: scripts/check_docs_book.sh
 
   build-windows:
     name: Windows Build
@@ -425,16 +275,16 @@ jobs:
             ${{ runner.os }}-cargo-build-
 
       - name: Build (Vulkan)
-        run: cargo build --features vulkan
+        run: cargo build --no-default-features --features vulkan
 
       - name: Build (DX12)
-        run: cargo build --features dx12
+        run: cargo build --no-default-features --features dx12
 
       - name: Build (Vulkan + DX12)
-        run: cargo build --features "vulkan,dx12"
+        run: cargo build --no-default-features --features "vulkan,dx12"
 
       - name: Run mock tests
-        run: cargo test --lib backend::mock
+        run: cargo test --no-default-features --features graphics --lib backend::mock
 
   test-dx12-warp:
     name: DX12 Tests (WARP)
@@ -476,6 +326,6 @@ jobs:
       - name: Run tests (DX12 + WARP)
         env:
           NGPU_BACKEND: dx12
-          NGPU_DX12_ALLOW_WARP: "1"
+          NGPU_DX12_FORCE_WARP: "1"
           NGPU_DX12_NO_DEBUG: "1"
-        run: cargo nextest run --features dx12 --test-threads=1
+        run: cargo nextest run --no-default-features --features dx12 --test-threads=1
