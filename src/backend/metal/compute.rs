@@ -1589,6 +1589,11 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                         resources.push(mtl::as_resource(tex_ref));
                     }
                 }
+                // Depth attachments are not exposed as sampled textures,
+                // so no public-API stream can carry this barrier yet; the
+                // render pass itself orders depth access. See
+                // `BarrierResource::DepthAttachment`.
+                BarrierResource::DepthAttachment(_) => {}
             }
         }
         if resources.is_empty() {

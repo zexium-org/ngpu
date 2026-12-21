@@ -709,6 +709,11 @@ fn record_resource_barriers(
                     })
                 }));
             }
+            // Depth attachments are not exposed as sampled textures, so no
+            // public-API stream can carry this barrier yet; the render pass
+            // itself transitions the depth image. See
+            // `BarrierResource::DepthAttachment`.
+            BarrierResource::DepthAttachment(_) => {}
         }
     }
     drop(buffers);

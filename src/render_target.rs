@@ -13,6 +13,7 @@ pub struct RenderTarget {
     height: u32,
     format: TextureFormat,
     formats: Vec<TextureFormat>,
+    depth_format: Option<DepthFormat>,
     samples: SampleCount,
 }
 
@@ -72,6 +73,7 @@ impl RenderTarget {
             height,
             format,
             formats: color_formats.to_vec(),
+            depth_format,
             samples,
         })
     }
@@ -115,6 +117,11 @@ impl RenderTarget {
     pub(crate) fn formats(&self) -> &[TextureFormat] {
         &self.formats
     }
+
+    /// Depth format, or `None` when the target has no depth buffer.
+    pub(crate) const fn depth_format(&self) -> Option<DepthFormat> {
+        self.depth_format
+    }
 }
 
 impl Drop for RenderTarget {
@@ -129,6 +136,12 @@ impl Drop for RenderTarget {
                 self.device
                     .forget_barrier_resource(BarrierResource::Texture(texture));
             }
+        }
+        // Same for the depth attachment, tracked under the target handle:
+        // a recycled target handle must not inherit this depth usage.
+        if self.depth_format.is_some() {
+            self.device
+                .forget_barrier_resource(BarrierResource::DepthAttachment(self.handle));
         }
         {
             let backend = &self.device.inner.backend;

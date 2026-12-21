@@ -79,6 +79,7 @@ pub struct RenderPipeline {
     interface: GraphicsPipelineInterface,
     targets: Vec<ColorTargetState>,
     sample_count: SampleCount,
+    depth_write_enabled: bool,
 }
 
 impl RenderPipeline {
@@ -132,6 +133,13 @@ impl RenderPipeline {
 
     pub(crate) const fn sample_count(&self) -> SampleCount {
         self.sample_count
+    }
+
+    /// Whether draws with this pipeline write depth (depth state present
+    /// and `depth_write_enabled`). Barrier derivation uses it to classify
+    /// the pass's implicit depth-attachment use.
+    pub(crate) const fn depth_write_enabled(&self) -> bool {
+        self.depth_write_enabled
     }
 }
 
@@ -292,6 +300,11 @@ impl<'a> RenderPipelineBuilder<'a> {
             interface,
             targets: self.desc.targets,
             sample_count: self.desc.sample_count,
+            depth_write_enabled: self
+                .desc
+                .depth_stencil
+                .as_ref()
+                .is_some_and(|state| state.depth_write_enabled),
         })
     }
 }
@@ -316,6 +329,7 @@ pub struct MeshPipeline {
     pub(crate) handle: PipelineHandle,
     interface: GraphicsPipelineInterface,
     target_format: TextureFormat,
+    depth_write_enabled: bool,
 }
 
 /// Shader modules and raster state for [`MeshPipeline::new`].
@@ -370,6 +384,12 @@ impl MeshPipeline {
 
     pub(crate) const fn target_format(&self) -> TextureFormat {
         self.target_format
+    }
+
+    /// Whether draws with this pipeline write depth. See
+    /// [`RenderPipeline::depth_write_enabled`].
+    pub(crate) const fn depth_write_enabled(&self) -> bool {
+        self.depth_write_enabled
     }
 }
 
@@ -539,6 +559,10 @@ impl<'a> MeshPipelineBuilder<'a> {
             handle,
             interface,
             target_format: self.target_format,
+            depth_write_enabled: self
+                .depth_stencil
+                .as_ref()
+                .is_some_and(|state| state.depth_write_enabled),
         })
     }
 }
