@@ -43,7 +43,7 @@ pub enum QueuedSignal {
     /// GPU completion handler advanced the monotonic timeline to `epoch`.
     #[cfg_attr(
         all(
-            not(test),
+            not(any(test, feature = "mock")),
             not(any(
                 feature = "vulkan",
                 all(feature = "dx12", target_os = "windows"),
@@ -91,7 +91,7 @@ impl SignalQueue {
 
     #[cfg_attr(
         all(
-            not(test),
+            not(any(test, feature = "mock")),
             not(any(
                 feature = "vulkan",
                 all(feature = "dx12", target_os = "windows"),

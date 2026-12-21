@@ -1188,7 +1188,7 @@ impl Runtime {
     }
 
     /// Create a device from a backend for testing purposes.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "mock"))]
     pub(crate) fn from_backend(
         backend: Box<dyn crate::backend::GpuBackendMut>,
     ) -> anyhow::Result<Self> {

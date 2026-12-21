@@ -89,6 +89,10 @@ metal = [
 ]
 instrumentation = ["dep:tracing-subscriber"]
 examples = ["graphics", "instrumentation"]
+# Headless mock backend, exposed only through the doc-hidden
+# `ngpu::__private::mock_device` entry point. Intended for benchmarks and
+# downstream tests that must run without a GPU; not a supported backend.
+mock = []
 tracy = [
     "dep:tracy-client",
     "tracy-client/enable",
@@ -97,6 +101,12 @@ tracy = [
     "tracy-client/system-tracing",
     "tracy-client/context-switch-tracing",
 ]
+
+[[bench]]
+name = "mock_encoding"
+path = "benches/mock_encoding.rs"
+harness = false
+required-features = ["mock"]
 
 [[example]]
 name = "triangle"
