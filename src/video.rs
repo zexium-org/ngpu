@@ -225,6 +225,10 @@ impl PlanarVideoFrame {
 
     /// push constants 用の固定長ワード列。未使用スロットは [`UNUSED_PLANE_WORD`]。
     ///
+    /// 生のスロット番号を返すため `set_bindings` の検証は通らない。ID は
+    /// 呼び出し時点で生きているプレーンから発行されるので、このフレームが
+    /// 生きている間だけ使うこと。
+    ///
     /// # Errors
     /// [`Self::bindless_ids`] と同じ。
     pub fn push_words(&self) -> Result<[u32; MAX_PLANES]> {

@@ -4,8 +4,8 @@ use super::{CommandEncoder, ResourceUse, Stage};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline, RenderTarget};
 use crate::backend::{DeclaredUse, GpuCommand, GraphCommand, RenderCommand};
 use crate::types::{
-    Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, SampleCount, StoreOp,
-    TextureFormat,
+    Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, ResourceCategory, SampleCount,
+    StoreOp, TextureFormat,
 };
 use std::ops::Range;
 
@@ -48,6 +48,8 @@ pub struct RenderPass<'a> {
     declared_uses: Vec<DeclaredUse>,
     pipeline_bound: bool,
     valid: bool,
+    /// 現在のパイプラインのスロットごとの期待種別。
+    expected: Vec<Option<ResourceCategory>>,
 }
 
 /// 記述子を検証し、共有ターゲットのハンドルと各スロットの形式を返す。
@@ -153,6 +155,7 @@ impl CommandEncoder {
             declared_uses: Vec::new(),
             pipeline_bound: false,
             valid,
+            expected: Vec::new(),
         }
     }
 }
@@ -229,6 +232,7 @@ impl RenderPass<'_> {
         self.commands
             .push(RenderCommand::SetPipeline(pipeline.raw()));
         self.pipeline_bound = true;
+        self.expected = pipeline.interface().resources.categories();
     }
 
     /// メッシュシェーダーパイプラインを設定する。
@@ -250,6 +254,7 @@ impl RenderPass<'_> {
         self.commands
             .push(RenderCommand::SetMeshPipeline(pipeline.raw()));
         self.pipeline_bound = true;
+        self.expected = pipeline.interface().resources.categories();
     }
 
     /// メッシュタスクを描画する。
@@ -270,6 +275,12 @@ impl RenderPass<'_> {
     }
 
     /// リソースと user words を設定する。`resources` はシェーダ宣言順のスロットに対応する。
+    ///
+    /// 別デバイスで発行された ID、スロットの種別と合わない ID、失効した
+    /// サーフェス画像の ID は検証エラーになり、[`CommandEncoder::finish`]
+    /// で返る。
+    ///
+    /// [`CommandEncoder::finish`]: super::CommandEncoder::finish
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.require_pipeline("set_bindings") {
             return;
@@ -278,6 +289,9 @@ impl RenderPass<'_> {
     }
 
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
+        if !self.encoder.validate_bindings(resources, &self.expected) {
+            return;
+        }
         if !resources.is_empty() || !words.is_empty() {
             self.commands.push(RenderCommand::BindResourcesRaw {
                 indices: resources.iter().map(|id| id.get()).collect(),
@@ -436,9 +450,13 @@ mod tests {
             depth_stencil: None,
             sample_count: SampleCount::X1,
         })?;
+        // 束縛するサンプリング ID の種別（Texture）と一致するパイプライン。
+        // 以前はミップ生成（StorageImage x2）を流用していたが、種別検証で
+        // 弾かれるようになったため、意図どおりサンプリング読み取りにする。
         let compute_shader = device.create_shader(&ShaderDesc {
             label: None,
-            source: crate::shaders::GENERATE_MIPMAP,
+            source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
+                     void cs_main(Interpolated<float4> tex, ThreadId id) {}",
             gpu_types: &[],
         })?;
         let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDesc {

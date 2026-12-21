@@ -26,6 +26,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 /// Unique ID generator for temp directories
 static REGISTRY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Process-unique identity for each logical device, stamped into every
+/// `BindlessId` the device issues so a recording on another device can
+/// reject it instead of silently binding whatever occupies the same slot
+/// there. Starts at 1; 0 means "no device" and is never issued.
+static NEXT_BINDLESS_DEVICE_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Information about a GPU adapter (physical device).
 #[derive(Debug, Clone)]
 pub struct AdapterInfo {
@@ -369,6 +375,8 @@ impl Adapter {
                 compute_partition_split,
                 storage_binding_range,
                 usage_trackers: Mutex::new(Vec::new()),
+                bindless_device_id: NEXT_BINDLESS_DEVICE_ID.fetch_add(1, Ordering::Relaxed),
+                bindless_leases: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -671,6 +679,17 @@ pub struct DeviceInner {
     /// later resource reusing the handle on another queue would inherit the
     /// destroyed resource's synced usage. Dead contexts are pruned lazily.
     usage_trackers: Mutex<Vec<Weak<Mutex<UsageTracker<BarrierResource>>>>>,
+    /// Identity stamped into bindless ids issued on this device; see
+    /// `NEXT_BINDLESS_DEVICE_ID`.
+    bindless_device_id: u64,
+    /// Weak refs to the expirable leases (surface frames) behind bindless
+    /// ids issued on this device, keyed by the lease token the id carries.
+    /// A `BindlessId` is `Copy` and cannot hold the lease itself, so
+    /// `set_bindings` resolves the token here and compares the lease
+    /// generation the id captured at issuance. The concrete lease type
+    /// lives in the API layer, hence the erasure; dead entries are pruned
+    /// on registration and lookup.
+    bindless_leases: Mutex<HashMap<u64, Weak<dyn std::any::Any + Send + Sync>>>,
 }
 
 impl Clone for Runtime {
@@ -847,6 +866,39 @@ impl Runtime {
         let mut trackers = self.inner.usage_trackers.lock_unpoisoned();
         trackers.retain(|weak| weak.strong_count() > 0);
         trackers.push(Arc::downgrade(tracker));
+    }
+
+    /// Identity stamped into bindless ids issued on this device.
+    pub(crate) fn bindless_device_id(&self) -> u64 {
+        self.inner.bindless_device_id
+    }
+
+    /// Register (or refresh) the expirable lease behind a bindless id so a
+    /// later recording can resolve the id's lease token. See
+    /// `DeviceInner::bindless_leases`.
+    pub(crate) fn register_bindless_lease(
+        &self,
+        token: u64,
+        lease: &Arc<dyn std::any::Any + Send + Sync>,
+    ) {
+        let mut leases = self.inner.bindless_leases.lock_unpoisoned();
+        leases.retain(|_, weak| weak.strong_count() > 0);
+        leases.insert(token, Arc::downgrade(lease));
+    }
+
+    /// Resolve a bindless id's lease token to the live lease, if it still
+    /// exists. `None` means the lease (and everything that held it) is
+    /// gone, so the id has expired.
+    pub(crate) fn bindless_lease(
+        &self,
+        token: u64,
+    ) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        let mut leases = self.inner.bindless_leases.lock_unpoisoned();
+        let lease = leases.get(&token).and_then(Weak::upgrade);
+        if lease.is_none() {
+            leases.remove(&token);
+        }
+        lease
     }
 
     /// Forget `resource` in every live context tracker on this runtime.
@@ -1236,6 +1288,8 @@ impl Runtime {
                 compute_partition_split,
                 storage_binding_range,
                 usage_trackers: Mutex::new(Vec::new()),
+                bindless_device_id: NEXT_BINDLESS_DEVICE_ID.fetch_add(1, Ordering::Relaxed),
+                bindless_leases: Mutex::new(HashMap::new()),
             }),
         })
     }

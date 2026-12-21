@@ -345,7 +345,7 @@ mod tests {
     use crate::api::{
         Access, Device, ResourceBarrier, ResourceUse, Stage, TextureDataLayout, Usage,
     };
-    use crate::types::ResourceAccess;
+    use crate::types::{ResourceAccess, ResourceCategory};
 
     struct MockWindow;
 
@@ -555,6 +555,78 @@ mod tests {
         let capabilities = surface.capabilities()?;
         assert!(capabilities.formats.contains(&surface.format()?));
         assert!(!capabilities.present_modes.contains(&PresentMode::Auto));
+        Ok(())
+    }
+
+    /// A bindless id taken from a surface texture carries the frame lease:
+    /// it binds and submits while the frame is live, a recording made while
+    /// live cannot submit after present, and the stale id is rejected at
+    /// record time even after the next frame reuses the slot.
+    #[test]
+    fn surface_bindless_id_expires_with_lease() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let surface = Surface::new(&device, &queue, &MockWindow, &SurfaceConfig::default())?;
+        let shader = device.create_shader(&crate::api::ShaderDesc {
+            label: None,
+            source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
+                     void cs_main(DirectSpatial<float4> out, ThreadId id) {}",
+            gpu_types: &[],
+        })?;
+        let pipeline = device.create_compute_pipeline(&crate::api::ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })?;
+        // `texture` があれば宣言使用も付ける。失効済み ID の記録では渡さず、
+        // 束縛検証だけで弾かれることを確かめる。
+        let record = |id: crate::api::BindlessId,
+                      texture: Option<&Texture>|
+         -> Result<crate::api::CommandBuffer> {
+            let mut encoder = device.create_command_encoder(None);
+            {
+                let mut pass = encoder.begin_compute_pass(None);
+                pass.set_pipeline(&pipeline);
+                pass.set_bindings(&[id], &[]);
+                if let Some(texture) = texture {
+                    pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);
+                }
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.finish()
+        };
+
+        let frame = surface.begin_frame()?;
+        let id = frame
+            .texture()
+            .bindless_id(ResourceAccess::Write, 0)
+            .expect("surface bindless id");
+        assert_eq!(id.category(), ResourceCategory::StorageImage);
+        queue.submit([record(id, Some(frame.texture()))?])?;
+
+        // 有効なうちに記録しても、present 後の提出はできない。
+        let recorded = record(id, Some(frame.texture()))?;
+        frame.present(None)?;
+        assert!(queue.submit([recorded]).is_err());
+
+        // 失効済み ID は記録時点で弾かれる。
+        let error = record(id, None)
+            .err()
+            .expect("expired surface bindless id must be rejected");
+        assert!(
+            error.to_string().contains("no longer valid"),
+            "unexpected error: {error}"
+        );
+
+        // 次のフレームがスロットを再利用しても、古い ID は世代不一致で
+        // 弾かれ続け、新しい ID は通る。
+        let frame = surface.begin_frame()?;
+        let fresh = frame
+            .texture()
+            .bindless_id(ResourceAccess::Write, 0)
+            .expect("fresh surface bindless id");
+        assert_ne!(fresh, id);
+        assert!(record(id, None).is_err());
+        queue.submit([record(fresh, Some(frame.texture()))?])?;
+        frame.present(None)?;
         Ok(())
     }
 }

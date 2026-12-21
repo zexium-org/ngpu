@@ -5,7 +5,9 @@
 
 use super::Result;
 use super::frame::FrameSlice;
-use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
+use super::pipeline::{
+    ComputePipeline, ComputePipelineDesc, ExpectedCategories, RayTracingPipeline,
+};
 use super::resource::{BindlessId, Buffer, Texture, TextureDataLayout, TextureLease};
 use crate::backend::{
     BarrierResource, DeclaredUse, GpuCommand, GraphCommand, TextureRegion, coalesce_barriers,
@@ -13,7 +15,7 @@ use crate::backend::{
 pub use crate::barrier::{Access, Stage, Usage};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
-use crate::types::{ResourceAccess, TextureKind};
+use crate::types::{ResourceAccess, ResourceCategory, TextureKind};
 use crate::use_stamp::StampGuard;
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
@@ -191,10 +193,8 @@ impl CommandEncoder {
         if !self.check(outcome) {
             return false;
         }
-        if let Some(lease) = texture.lease()
-            && !self.leases.iter().any(|held| Arc::ptr_eq(held, &lease))
-        {
-            self.leases.push(lease);
+        if let Some(lease) = texture.lease() {
+            self.hold_lease(lease);
         }
         if let Some(guard) = texture.stamp_guard() {
             self.add_stamp(guard);
@@ -219,7 +219,45 @@ impl CommandEncoder {
         }
     }
 
-    fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
+    /// リースを提出時再検証の対象に加える（重複は除く）。
+    pub(super) fn hold_lease(&mut self, lease: Arc<TextureLease>) {
+        if !self.leases.iter().any(|held| Arc::ptr_eq(held, &lease)) {
+            self.leases.push(lease);
+        }
+    }
+
+    /// `resources` を検証して束縛を記録する。別デバイス・種別不一致・
+    /// 失効したサーフェス ID は検証エラーになり、束縛は記録されない。
+    /// `expected` はスロットごとの期待種別で、判明しないスロットや
+    /// 範囲外のスロットは種別検証を省く（デバイスと失効は常に検証する）。
+    pub(super) fn validate_bindings(
+        &mut self,
+        resources: &[BindlessId],
+        expected: &[Option<ResourceCategory>],
+    ) -> bool {
+        for (slot, id) in resources.iter().enumerate() {
+            let expected = expected.get(slot).copied().flatten();
+            match id.validate(&self.runtime, slot, expected) {
+                Ok(Some(lease)) => self.hold_lease(lease),
+                Ok(None) => {}
+                Err(error) => {
+                    self.fail(error);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn bind(
+        &mut self,
+        resources: &[BindlessId],
+        words: &[u32],
+        expected: &[Option<ResourceCategory>],
+    ) {
+        if !self.validate_bindings(resources, expected) {
+            return;
+        }
         if !resources.is_empty() || !words.is_empty() {
             self.push(GpuCommand::BindResourcesRaw {
                 indices: resources.iter().map(|id| id.get()).collect(),
@@ -235,6 +273,7 @@ impl CommandEncoder {
         ComputePass {
             encoder: self,
             pipeline_bound: false,
+            expected: Arc::from([]),
         }
     }
 
@@ -244,6 +283,7 @@ impl CommandEncoder {
         RayTracingPass {
             encoder: self,
             pipeline_bound: false,
+            expected: Arc::from([]),
         }
     }
 
@@ -678,6 +718,8 @@ impl CommandEncoder {
 pub struct ComputePass<'a> {
     encoder: &'a mut CommandEncoder,
     pipeline_bound: bool,
+    /// 現在のパイプラインのスロットごとの期待種別。
+    expected: ExpectedCategories,
 }
 
 impl ComputePass<'_> {
@@ -699,6 +741,7 @@ impl ComputePass<'_> {
         self.encoder.hold(pipeline.keepalive());
         self.encoder.push(GpuCommand::SetPipeline(pipeline.raw()));
         self.pipeline_bound = true;
+        self.expected = pipeline.expected_categories();
     }
 
     /// push constants（user words）を設定する。`BindlessId::get` の値や即値を渡す。
@@ -710,7 +753,7 @@ impl ComputePass<'_> {
                 .fail_validation("set_push_constants before set_pipeline");
             return;
         }
-        self.encoder.bind(&[], words);
+        self.encoder.bind(&[], words, &[]);
     }
 
     /// リソースと user words を設定する。
@@ -718,13 +761,17 @@ impl ComputePass<'_> {
     /// `resources` はシェーダ宣言順のリソーススロット（`Scattered<T>` / `Broadcast` /
     /// テクスチャ / サンプラ）に対応する。frame table への配置は提出時に行う。
     /// 両方空なら何も記録しない。
+    ///
+    /// 別デバイスで発行された ID、スロットの種別と合わない ID、失効した
+    /// サーフェス画像の ID は検証エラーになり、[`CommandEncoder::finish`]
+    /// で返る。
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("set_bindings before set_pipeline");
             return;
         }
-        self.encoder.bind(resources, words);
+        self.encoder.bind(resources, words, &self.expected);
     }
 
     /// ワークグループ数を直接指定してディスパッチする。
@@ -771,6 +818,8 @@ impl ComputePass<'_> {
 pub struct RayTracingPass<'a> {
     encoder: &'a mut CommandEncoder,
     pipeline_bound: bool,
+    /// 現在のパイプラインのスロットごとの期待種別。
+    expected: ExpectedCategories,
 }
 
 impl RayTracingPass<'_> {
@@ -793,6 +842,7 @@ impl RayTracingPass<'_> {
         self.encoder
             .push(GpuCommand::SetRayTracingPipeline(pipeline.raw()));
         self.pipeline_bound = true;
+        self.expected = pipeline.expected_categories();
     }
 
     /// push constants（user words）を設定する。
@@ -802,7 +852,7 @@ impl RayTracingPass<'_> {
                 .fail_validation("set_push_constants before set_pipeline");
             return;
         }
-        self.encoder.bind(&[], words);
+        self.encoder.bind(&[], words, &[]);
     }
 
     /// リソースと user words を設定する。
@@ -810,13 +860,17 @@ impl RayTracingPass<'_> {
     /// `resources` はシェーダ宣言順のリソーススロット（`Scattered<T>` / `Broadcast` /
     /// テクスチャ / サンプラ）に対応する。frame table への配置は提出時に行う。
     /// 両方空なら何も記録しない。
+    ///
+    /// 別デバイスで発行された ID、スロットの種別と合わない ID、失効した
+    /// サーフェス画像の ID は検証エラーになり、[`CommandEncoder::finish`]
+    /// で返る。
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("set_bindings before set_pipeline");
             return;
         }
-        self.encoder.bind(resources, words);
+        self.encoder.bind(resources, words, &self.expected);
     }
 
     /// レイ数（ワークグループではない）を指定して `TraceRays` する。
@@ -1103,6 +1157,100 @@ mod tests {
         assert!(texture.check_region(&layout(1, 5)).is_err());
         assert!(texture.check_region(&layout(3, 1)).is_err());
         assert!(mip_texture(&device, TextureKind::Direct, 5).is_err());
+        Ok(())
+    }
+
+    fn scattered_pipeline(device: &Device) -> Result<ComputePipeline> {
+        let shader = device.create_shader(&crate::api::ShaderDesc {
+            label: None,
+            source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
+                     void cs_main(Scattered<uint> data, ThreadId id) {}",
+            gpu_types: &[],
+        })?;
+        device.create_compute_pipeline(&ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })
+    }
+
+    fn record_binding(
+        device: &Device,
+        pipeline: &ComputePipeline,
+        id: BindlessId,
+    ) -> Result<CommandBuffer> {
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_compute_pass(None);
+            pass.set_pipeline(pipeline);
+            pass.set_bindings(&[id], &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.finish()
+    }
+
+    #[test]
+    fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
+        let device = device()?;
+        let pipeline = scattered_pipeline(&device)?;
+        let scattered = buffer(&device, 64)?;
+        let id = scattered
+            .bindless_id(ResourceAccess::ReadWrite)
+            .expect("scattered bindless id");
+        assert_eq!(id.category(), ResourceCategory::Scattered);
+        record_binding(&device, &pipeline, id)?;
+
+        // Broadcast（CBV）を Scattered スロットへ渡すのは種別違い。
+        let broadcast = device.create_buffer(&BufferDesc {
+            label: None,
+            size: 64,
+            kind: BufferKind::Broadcast,
+            element_stride: None,
+            flags: BufferFlags::empty(),
+        })?;
+        let wrong = broadcast
+            .bindless_id(ResourceAccess::Read)
+            .expect("broadcast bindless id");
+        assert_eq!(wrong.category(), ResourceCategory::Broadcast);
+        let error = record_binding(&device, &pipeline, wrong)
+            .err()
+            .expect("wrong-kind bindless id must be rejected");
+        assert!(
+            error.to_string().contains("kind mismatch"),
+            "unexpected error: {error}"
+        );
+
+        // サンプラも同様。
+        let sampler = device.create_sampler(&crate::types::SamplerDesc::default())?;
+        let wrong = sampler.bindless_id().expect("sampler bindless id");
+        assert!(record_binding(&device, &pipeline, wrong).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn set_bindings_rejects_id_from_another_device() -> Result<()> {
+        let (device_a, _queue_a) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let (device_b, _queue_b) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let pipeline = scattered_pipeline(&device_a)?;
+
+        // 資源自体を落としても ID は残るが、別デバイスでは弾かれる。
+        let foreign = buffer(&device_b, 64)?
+            .bindless_id(ResourceAccess::ReadWrite)
+            .expect("foreign bindless id");
+        let error = record_binding(&device_a, &pipeline, foreign)
+            .err()
+            .expect("cross-device bindless id must be rejected");
+        assert!(
+            error.to_string().contains("different device"),
+            "unexpected error: {error}"
+        );
+
+        // 同じデバイスの ID は、生スロット番号が衝突しても通る。
+        let own_buffer = buffer(&device_a, 64)?;
+        let own = own_buffer
+            .bindless_id(ResourceAccess::ReadWrite)
+            .expect("own bindless id");
+        assert_ne!(own, foreign);
+        record_binding(&device_a, &pipeline, own)?;
         Ok(())
     }
 }
