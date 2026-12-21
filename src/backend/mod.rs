@@ -25,7 +25,7 @@ pub mod vulkan;
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 pub mod dx12;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "mock"))]
 pub mod mock;
 
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
@@ -101,7 +101,7 @@ pub struct TextureExtent {
 
 #[cfg_attr(
     all(
-        not(test),
+        not(any(test, feature = "mock")),
         not(any(
             feature = "vulkan",
             all(feature = "dx12", target_os = "windows"),
@@ -141,7 +141,10 @@ impl TextureExtent {
     }
 
     /// `level` 段の寸法。段が存在しなければ `None`。
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the mock backend"))]
+    #[cfg_attr(
+        not(any(test, feature = "mock")),
+        expect(dead_code, reason = "used by the mock backend")
+    )]
     pub fn level_size(&self, level: u32) -> Option<(u32, u32)> {
         (level < self.mip_levels)
             .then(|| ((self.width >> level).max(1), (self.height >> level).max(1)))
@@ -1044,7 +1047,10 @@ impl ContextReclamationScope for NoOpReclamationScope {
     fn set_epoch(&self, _epoch: Option<crate::timeline::TimelineValue>) {}
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the mock backend"))]
+#[cfg_attr(
+    not(any(test, feature = "mock")),
+    expect(dead_code, reason = "used by the mock backend")
+)]
 pub struct NoOpDeferredDeletionFlush;
 
 impl ContextDeferredDeletionFlush for NoOpDeferredDeletionFlush {

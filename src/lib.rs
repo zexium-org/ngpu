@@ -66,6 +66,23 @@ pub(crate) mod validation_env;
 #[doc(hidden)]
 pub mod __private {
     pub use bytemuck::{Pod, Zeroable};
+
+    /// Headless mock-backed device and queue (`mock` feature only).
+    ///
+    /// This is not part of the supported public API: it exists so benchmarks
+    /// and downstream tests can record and submit work without a GPU. The
+    /// mock executes nothing on hardware and validates barriers in software.
+    ///
+    /// # Errors
+    /// Mock device or submission-context creation fails.
+    #[cfg(feature = "mock")]
+    pub fn mock_device() -> crate::api::Result<(crate::api::Device, crate::api::Queue)> {
+        let runtime = crate::runtime::Runtime::from_backend(Box::new(
+            crate::backend::mock::MockBackend::new(),
+        ))
+        .map_err(crate::error::NgpuError::from_backend)?;
+        crate::api::Device::new(runtime)
+    }
 }
 
 #[cfg(feature = "tracy")]

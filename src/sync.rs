@@ -56,6 +56,7 @@ impl<T: ?Sized> RwLockExt<T> for RwLock<T> {
 #[cfg_attr(
     not(any(
         test,
+        feature = "mock",
         all(feature = "metal", any(target_os = "macos", target_os = "ios"))
     )),
     expect(dead_code, reason = "used by the Metal backend and mock tests")
@@ -67,6 +68,7 @@ pub struct SharedState<T> {
 #[cfg_attr(
     not(any(
         test,
+        feature = "mock",
         all(feature = "metal", any(target_os = "macos", target_os = "ios"))
     )),
     expect(dead_code, reason = "used by the Metal backend and mock tests")
