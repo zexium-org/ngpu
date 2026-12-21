@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 
 static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Post-derivation submit test hook; see `Context::set_submit_hook`.
+#[cfg(test)]
+pub(crate) type SubmitHook = Arc<dyn Fn(&[BarrierResource]) + Send + Sync>;
+
 /// Cumulative GPU execution timing observed for completed submissions on a [`crate::api::Queue`].
 ///
 /// Backends with native command-buffer hardware timestamps (such as Metal)
@@ -134,6 +138,11 @@ pub struct ContextInner {
     /// destruction can forget the handle in every context, not just the
     /// queue that last used it.
     usage_tracker: Arc<Mutex<UsageTracker<BarrierResource>>>,
+    /// Test hook run by `Queue::submit` after barrier derivation commits
+    /// and before the backend submit, with the submission's resources.
+    /// Lets tests force a derivation/backend ordering interleaving.
+    #[cfg(test)]
+    submit_hook: Mutex<Option<SubmitHook>>,
 }
 
 impl Clone for Context {
@@ -202,6 +211,8 @@ impl Context {
                 submit_session: Some(submit_session),
                 high_water_timeline: AtomicU64::new(0),
                 usage_tracker,
+                #[cfg(test)]
+                submit_hook: Mutex::new(None),
             }),
         })
     }
@@ -233,6 +244,22 @@ impl Context {
     /// Lock the per-context usage tracker (barrier derivation state).
     pub(crate) fn lock_usage_tracker(&self) -> MutexGuard<'_, UsageTracker<BarrierResource>> {
         self.inner.usage_tracker.lock_unpoisoned()
+    }
+
+    /// Install (or clear) the post-derivation submit test hook.
+    #[cfg(test)]
+    pub(crate) fn set_submit_hook(&self, hook: Option<SubmitHook>) {
+        *self.inner.submit_hook.lock_unpoisoned() = hook;
+    }
+
+    /// Run the post-derivation submit test hook, if installed. The hook
+    /// runs with no context locks held (it may block the submit).
+    #[cfg(test)]
+    pub(crate) fn run_submit_hook(&self, resources: &[BarrierResource]) {
+        let hook = self.inner.submit_hook.lock_unpoisoned().clone();
+        if let Some(hook) = hook {
+            hook(resources);
+        }
     }
 
     pub(crate) fn submit_session(

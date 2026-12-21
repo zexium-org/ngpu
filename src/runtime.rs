@@ -21,7 +21,7 @@ use bitflags::bitflags;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 /// Unique ID generator for temp directories
 static REGISTRY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -374,6 +374,7 @@ impl Adapter {
                 validation,
                 compute_partition_split,
                 storage_binding_range,
+                submit_locks: Mutex::new(HashMap::new()),
                 usage_trackers: Mutex::new(Vec::new()),
                 bindless_device_id: NEXT_BINDLESS_DEVICE_ID.fetch_add(1, Ordering::Relaxed),
                 bindless_leases: Mutex::new(HashMap::new()),
@@ -656,6 +657,75 @@ impl Default for RuntimeCapabilities {
 /// // Check if a library is registered
 /// assert!(runtime.has_library("ngpu"));
 /// ```
+/// One resource's submit lock plus how many submits hold or wait on it.
+/// The refcount (mutated only under the registry lock, incremented before
+/// blocking and decremented after unlocking) keeps the entry alive while
+/// anyone is queued on it, so a waiter can never end up on a different
+/// lock object than the holder it is waiting for.
+struct SubmitLockEntry {
+    lock: Arc<ResourceSubmitLock>,
+    refs: usize,
+}
+
+/// A plain exclusive lock whose guard can be owned (`Arc` + drop), unlike
+/// [`Mutex`]'s borrowing guard: a submission locks a whole set of these
+/// and holds them across derivation and the backend submit.
+struct ResourceSubmitLock {
+    locked: Mutex<bool>,
+    released: Condvar,
+}
+
+impl ResourceSubmitLock {
+    fn new() -> Self {
+        Self {
+            locked: Mutex::new(false),
+            released: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) {
+        let mut locked = self.locked.lock_unpoisoned();
+        while *locked {
+            locked = self
+                .released
+                .wait(locked)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *locked = true;
+    }
+
+    fn unlock(&self) {
+        *self.locked.lock_unpoisoned() = false;
+        self.released.notify_one();
+    }
+}
+
+/// Held per-resource submit locks; dropping unlocks and unregisters them.
+pub(crate) struct SubmitResourceGuards {
+    inner: Arc<DeviceInner>,
+    held: Vec<(BarrierResource, Arc<ResourceSubmitLock>)>,
+}
+
+impl Drop for SubmitResourceGuards {
+    fn drop(&mut self) {
+        for (_, lock) in self.held.iter().rev() {
+            lock.unlock();
+        }
+        if self.held.is_empty() {
+            return;
+        }
+        let mut registry = self.inner.submit_locks.lock_unpoisoned();
+        for (resource, _) in &self.held {
+            if let Some(entry) = registry.get_mut(resource) {
+                entry.refs -= 1;
+                if entry.refs == 0 {
+                    registry.remove(resource);
+                }
+            }
+        }
+    }
+}
+
 pub struct Runtime {
     pub(crate) inner: Arc<DeviceInner>,
 }
@@ -673,6 +743,9 @@ pub struct DeviceInner {
     compute_partition_split: ComputePartitionSplit,
     /// Bytes one storage binding addresses on this runtime. See [`Runtime::storage_binding_range`].
     storage_binding_range: u64,
+    /// Per-resource submit locks, created on demand and removed when the
+    /// last holder/waiter releases. See [`Runtime::lock_submit_resources`].
+    submit_locks: Mutex<HashMap<BarrierResource, SubmitLockEntry>>,
     /// Weak refs to every live context's barrier-derivation tracker on this
     /// runtime. Resources are runtime-scoped while trackers are per-context,
     /// so destroying a resource must forget it in *all* of them; otherwise a
@@ -926,6 +999,57 @@ impl Runtime {
         };
         for tracker in trackers {
             tracker.lock_unpoisoned().forget(&resource);
+        }
+    }
+
+    /// Lock every resource in `resources` for one submission, in a global
+    /// (kind, handle) order so overlapping submissions cannot deadlock.
+    ///
+    /// Barrier derivation commits to the per-context tracker before the
+    /// backend submit runs, so derivation order is only meaningful if
+    /// backend submission (recording included: Vulkan reads and stores
+    /// each texture's current layout while recording barriers) happens in
+    /// the same order for submissions that share a resource. Holding
+    /// these locks across derivation + backend submit makes the two
+    /// atomic with respect to other submissions touching any of the same
+    /// resources, on any queue of this runtime. Submissions over disjoint
+    /// resources never wait on each other and keep recording in parallel.
+    ///
+    /// Lock order: registry lock (briefly, to refcount entries), then the
+    /// per-resource locks in sorted order, then the context tracker lock
+    /// and backend locks. Nothing else takes a per-resource submit lock,
+    /// so there is no reverse ordering.
+    pub(crate) fn lock_submit_resources(
+        &self,
+        resources: &[BarrierResource],
+    ) -> SubmitResourceGuards {
+        let mut sorted: Vec<BarrierResource> = resources.to_vec();
+        sorted.sort_unstable_by_key(|resource| match resource {
+            BarrierResource::Buffer(handle) => (0, *handle),
+            BarrierResource::Texture(handle) => (1, *handle),
+            BarrierResource::DepthAttachment(handle) => (2, *handle),
+        });
+        sorted.dedup();
+        let held: Vec<(BarrierResource, Arc<ResourceSubmitLock>)> = {
+            let mut registry = self.inner.submit_locks.lock_unpoisoned();
+            sorted
+                .into_iter()
+                .map(|resource| {
+                    let entry = registry.entry(resource).or_insert_with(|| SubmitLockEntry {
+                        lock: Arc::new(ResourceSubmitLock::new()),
+                        refs: 0,
+                    });
+                    entry.refs += 1;
+                    (resource, Arc::clone(&entry.lock))
+                })
+                .collect()
+        };
+        for (_, lock) in &held {
+            lock.lock();
+        }
+        SubmitResourceGuards {
+            inner: Arc::clone(&self.inner),
+            held,
         }
     }
 
@@ -1287,6 +1411,7 @@ impl Runtime {
                 validation,
                 compute_partition_split,
                 storage_binding_range,
+                submit_locks: Mutex::new(HashMap::new()),
                 usage_trackers: Mutex::new(Vec::new()),
                 bindless_device_id: NEXT_BINDLESS_DEVICE_ID.fetch_add(1, Ordering::Relaxed),
                 bindless_leases: Mutex::new(HashMap::new()),
