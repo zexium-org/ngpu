@@ -7,6 +7,7 @@ use super::resource::check_same_runtime;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
+use crate::types::ResourceCategory;
 #[cfg(feature = "graphics")]
 use crate::types::{TextureFlags, TextureKind};
 use std::sync::Arc;
@@ -20,11 +21,22 @@ pub struct ComputePipelineDesc<'a> {
     pub shader: &'a ShaderModule,
 }
 
+/// スロットごとの期待種別。`None` はリフレクションで判明しないスロットで、
+/// `set_bindings` の種別検証を省く。
+pub(super) type ExpectedCategories = Arc<[Option<ResourceCategory>]>;
+
+/// シェーダーソースの `[ngpu_*]` 引数から期待種別を取り出す。バックエンドの
+/// push-constant 種別抽出と同じ規則で、宣言順のスロットに対応する。
+fn expected_categories(shader: &ShaderModule) -> ExpectedCategories {
+    crate::slang::virtual_main::extract_push_constant_categories(shader.source()).into()
+}
+
 /// コンピュートパイプライン。複製は同一パイプラインへの参照。
 #[derive(Clone)]
 pub struct ComputePipeline {
     runtime: Runtime,
     inner: Arc<crate::compute::ComputePipeline>,
+    expected: ExpectedCategories,
 }
 
 impl ComputePipeline {
@@ -34,7 +46,12 @@ impl ComputePipeline {
         Ok(Self {
             runtime: runtime.clone(),
             inner: Arc::new(inner),
+            expected: expected_categories(desc.shader),
         })
+    }
+
+    pub(super) fn expected_categories(&self) -> ExpectedCategories {
+        Arc::clone(&self.expected)
     }
 
     pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
@@ -55,6 +72,8 @@ impl ComputePipeline {
 pub struct RayTracingPipeline {
     runtime: Runtime,
     inner: Arc<crate::rt_pipeline::RayTracingPipeline>,
+    /// 束縛スロットは raygen の署名で決まる。
+    expected: ExpectedCategories,
 }
 
 impl RayTracingPipeline {
@@ -66,7 +85,12 @@ impl RayTracingPipeline {
         Ok(Self {
             runtime: runtime.clone(),
             inner: Arc::new(inner),
+            expected: expected_categories(desc.raygen),
         })
+    }
+
+    pub(super) fn expected_categories(&self) -> ExpectedCategories {
+        Arc::clone(&self.expected)
     }
 
     pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {

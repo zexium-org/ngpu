@@ -7,10 +7,11 @@ use crate::runtime::Runtime;
 use crate::runtime::RuntimeFeatures;
 use crate::sync::RwLockExt;
 use crate::types::{
-    BufferFlags, BufferKind, ExternalTextureDesc, ResourceAccess, TextureFlags, TextureFormat,
-    TextureKind,
+    BufferFlags, BufferKind, ExternalTextureDesc, ResourceAccess, ResourceCategory, TextureFlags,
+    TextureFormat, TextureKind,
 };
 use crate::use_stamp::{StampGuard, UseStamp};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 /// ランタイムの共有バックエンドを返す。
@@ -28,15 +29,114 @@ pub(super) fn check_same_runtime(expected: &Runtime, actual: &Runtime, what: &st
     }
 }
 
-/// 資源参照用バインドレス ID。push constants へ生の `u32` として渡す。
+/// 資源参照用バインドレス ID。
+///
+/// 生のスロット番号だけでなく、資源の種別（[`ResourceCategory`]）、発行した
+/// デバイス、サーフェス画像の場合はその有効期間（リースと世代）を保持する。
+/// `set_bindings` は記録時にこれらを検証し、別デバイスの ID、シェーダの
+/// スロット種別と合わない ID、present / resize / サーフェス破棄で失効した
+/// サーフェス ID を検証エラーにする（[`CommandEncoder::finish`] で返る）。
+/// 記録後に失効した場合も、提出時に再検証される。
+///
+/// [`CommandEncoder::finish`]: super::CommandEncoder::finish
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BindlessId(u32);
+pub struct BindlessId {
+    /// バックエンドのバインドレススロット番号。種別ごとに独立した空間。
+    index: u32,
+    /// この ID が指す記述子の種別。
+    category: ResourceCategory,
+    /// 発行したデバイスの識別子（`Runtime::bindless_device_id`）。
+    device: u64,
+    /// 失効可能なリースのトークン。0 は失効しない資源。
+    lease: u64,
+    /// 発行時点のリース世代。失効で世代が進むため、スロットが再利用されても
+    /// 古い ID は一致しない。
+    generation: u64,
+}
 
 impl BindlessId {
-    /// push constants に書き込む生の値。
+    /// 資源から ID を発行する。リースが既に失効していれば `None`。
+    pub(super) fn issue(
+        runtime: &Runtime,
+        category: ResourceCategory,
+        index: u32,
+        lease: Option<&Arc<TextureLease>>,
+    ) -> Option<Self> {
+        let (lease_token, generation) = match lease {
+            Some(lease) => {
+                if !lease.is_valid() {
+                    return None;
+                }
+                runtime.register_bindless_lease(
+                    lease.token,
+                    &(Arc::clone(lease) as Arc<dyn std::any::Any + Send + Sync>),
+                );
+                (lease.token, lease.generation())
+            }
+            None => (0, 0),
+        };
+        Some(Self {
+            index,
+            category,
+            device: runtime.bindless_device_id(),
+            lease: lease_token,
+            generation,
+        })
+    }
+
+    /// push constants に書き込む生のスロット番号。
+    ///
+    /// これは検証を迂回する明示的な逃げ道である。生の値だけでは種別・
+    /// デバイス・失効を判別できないため、別デバイスや失効後のサーフェス
+    /// 画像へ渡すと、同じスロットを占める別資源を黙って参照しうる。
+    /// 通常は ID そのものを `set_bindings` へ渡すこと。push constants へ
+    /// 直接書く場合は、発行したデバイスと資源の有効期間を呼び出し側で
+    /// 保証すること。
     #[must_use]
     pub const fn get(self) -> u32 {
-        self.0
+        self.index
+    }
+
+    /// この ID が指す記述子の種別。
+    #[must_use]
+    pub const fn category(self) -> ResourceCategory {
+        self.category
+    }
+
+    /// 記録先デバイス・スロット種別・リース世代を検証する。
+    ///
+    /// `expected` が `None` のスロット（リフレクションで種別が判明しない）
+    /// では種別検証だけを省く。リース付き ID は、記録が提出まで保持できる
+    /// ようリース自体を返す。
+    pub(super) fn validate(
+        self,
+        runtime: &Runtime,
+        slot: usize,
+        expected: Option<ResourceCategory>,
+    ) -> Result<Option<Arc<TextureLease>>> {
+        if self.device != runtime.bindless_device_id() {
+            return Err(NgpuError::Validation(
+                "bindless id was created on a different device".to_owned(),
+            ));
+        }
+        if let Some(expected) = expected
+            && expected != self.category
+        {
+            return Err(NgpuError::Validation(format!(
+                "bindless id kind mismatch at slot {slot}: shader expects {}, got {}",
+                expected.name(),
+                self.category.name()
+            )));
+        }
+        if self.lease == 0 {
+            return Ok(None);
+        }
+        let lease = runtime
+            .bindless_lease(self.lease)
+            .and_then(|lease| lease.downcast::<TextureLease>().ok())
+            .filter(|lease| lease.generation() == self.generation && lease.is_valid())
+            .ok_or_else(TextureLease::expired)?;
+        Ok(Some(lease))
     }
 }
 
@@ -47,7 +147,14 @@ impl BindlessId {
 /// `Queue::submit` が提出直前に再検証する。
 pub(super) struct TextureLease {
     valid: RwLock<bool>,
+    /// 登録簿のキー。プロセス内で一意で、0 は使わない。
+    token: u64,
+    /// 失効のたびに進む世代。発行済み ID は発行時点の世代を持つ。
+    generation: AtomicU64,
 }
+
+/// リース・トークンの採番。0 は「リースなし」用に空ける。
+static NEXT_LEASE_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 impl TextureLease {
     #[cfg_attr(
@@ -57,7 +164,13 @@ impl TextureLease {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             valid: RwLock::new(true),
+            token: NEXT_LEASE_TOKEN.fetch_add(1, Ordering::Relaxed),
+            generation: AtomicU64::new(0),
         })
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     #[cfg_attr(
@@ -69,6 +182,9 @@ impl TextureLease {
     )]
     pub(super) fn invalidate(&self) {
         *self.valid.write_unpoisoned() = false;
+        // 世代を進め、発行済み ID をすべて失効させる。スロットが次の
+        // フレームに再利用されても、古い ID は世代不一致で弾かれる。
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(super) fn is_valid(&self) -> bool {
@@ -287,15 +403,21 @@ impl Buffer {
     /// `Read` は SRV（`Broadcast` は CBV）、`Write` / `ReadWrite` は UAV。
     #[must_use]
     pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId> {
-        let index = match (self.shared.kind, access) {
-            (BufferKind::Broadcast, ResourceAccess::Read) => self.shared.cbv,
-            (BufferKind::Broadcast, ResourceAccess::Write | ResourceAccess::ReadWrite) => None,
-            (BufferKind::Scattered, ResourceAccess::Read) => self.shared.srv,
+        let (category, index) = match (self.shared.kind, access) {
+            (BufferKind::Broadcast, ResourceAccess::Read) => {
+                (ResourceCategory::Broadcast, self.shared.cbv)
+            }
+            (BufferKind::Broadcast, ResourceAccess::Write | ResourceAccess::ReadWrite) => {
+                return None;
+            }
+            (BufferKind::Scattered, ResourceAccess::Read) => {
+                (ResourceCategory::Scattered, self.shared.srv)
+            }
             (BufferKind::Scattered, ResourceAccess::Write | ResourceAccess::ReadWrite) => {
-                self.shared.uav
+                (ResourceCategory::Scattered, self.shared.uav)
             }
         };
-        index.map(BindlessId)
+        index.and_then(|index| BindlessId::issue(&self.shared.owned.runtime, category, index, None))
     }
 }
 
@@ -708,18 +830,27 @@ impl Texture {
                 .ok()
                 .and_then(|level| self.shared.slots.storage.get(level).copied())
         };
-        let index = match (self.shared.kind, access) {
+        // 種別はテクスチャの種類ではなく、返す記述子で決まる:
+        // サンプリング用 SRV は Texture、ストレージ UAV は StorageImage。
+        let (category, index) = match (self.shared.kind, access) {
             (TextureKind::Interpolated, ResourceAccess::Write | ResourceAccess::ReadWrite)
-            | (TextureKind::Direct, ResourceAccess::Read) => None,
+            | (TextureKind::Direct, ResourceAccess::Read) => return None,
             (TextureKind::Interpolated | TextureKind::DirectInterpolated, ResourceAccess::Read) => {
-                self.shared.slots.sampled
+                (ResourceCategory::Texture, self.shared.slots.sampled)
             }
             (
                 TextureKind::Direct | TextureKind::DirectInterpolated,
                 ResourceAccess::Write | ResourceAccess::ReadWrite,
-            ) => storage(),
+            ) => (ResourceCategory::StorageImage, storage()),
         };
-        index.map(BindlessId)
+        index.and_then(|index| {
+            BindlessId::issue(
+                &self.shared.owned.runtime,
+                category,
+                index,
+                self.shared.lease.as_ref(),
+            )
+        })
     }
 }
 
@@ -768,7 +899,14 @@ impl Sampler {
     /// バインドレス ID。
     #[must_use]
     pub fn bindless_id(&self) -> Option<BindlessId> {
-        self.shared.id.map(BindlessId)
+        self.shared.id.and_then(|index| {
+            BindlessId::issue(
+                &self.shared._owned.runtime,
+                ResourceCategory::Sampler,
+                index,
+                None,
+            )
+        })
     }
 }
 
@@ -776,8 +914,14 @@ impl crate::accel::AccelerationStructure {
     /// 加速構造のバインドレス ID。
     #[must_use]
     pub fn bindless_id(&self) -> Option<BindlessId> {
-        self.handle(ResourceAccess::Read)
-            .map(|handle| BindlessId(handle.index()))
+        self.handle(ResourceAccess::Read).and_then(|handle| {
+            BindlessId::issue(
+                self.runtime(),
+                ResourceCategory::Accel,
+                handle.index(),
+                None,
+            )
+        })
     }
 }
 
