@@ -1758,6 +1758,11 @@ fn record_gpu_command(
                             ts.last_layout = layout_after;
                         }
                     }
+                    // Depth attachments are not exposed as sampled
+                    // textures, so no public-API stream can carry this
+                    // barrier yet; the render pass itself transitions the
+                    // depth resource. See `BarrierResource::DepthAttachment`.
+                    BarrierResource::DepthAttachment(_) => {}
                 }
             }
 

@@ -184,6 +184,16 @@ impl Usage {
         access: Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
         stage: Stage::COLOR_OUTPUT,
     };
+    /// 深度アタッチメントへの書き込み（クリア、または深度書き込み有効な描画）。
+    pub const DEPTH_ATTACHMENT_WRITE: Self = Self {
+        access: Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
+        stage: Stage::DEPTH_STENCIL,
+    };
+    /// 深度アタッチメントの読み取りのみ（ロード＋深度テスト、書き込みなし）。
+    pub const DEPTH_ATTACHMENT_READ: Self = Self {
+        access: Access::READ.union(Access::ATTACHMENT),
+        stage: Stage::DEPTH_STENCIL,
+    };
     /// プレゼント用の読み取り。
     pub const PRESENT_READ: Self = Self {
         access: Access::READ.union(Access::SAMPLED),

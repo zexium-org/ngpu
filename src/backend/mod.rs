@@ -663,13 +663,25 @@ mod submit_sync_tests {
 pub enum BarrierResource {
     Buffer(BufferHandle),
     Texture(TextureHandle),
+    /// Depth attachment of the render target with this handle.
+    ///
+    /// The depth buffer is not exposed as a bindless texture (there is no
+    /// depth `TextureFormat`), so it has no [`TextureHandle`]; render-target
+    /// handles live in a different namespace and must not be conflated with
+    /// texture handles in the usage tracker. Render passes record their
+    /// implicit depth use under this key, so a later declared sampled read
+    /// of the depth attachment derives its barrier from the attachment
+    /// write/read exactly like a color attachment. Until depth sampling is
+    /// exposed, recording backends cannot be asked to transition it through
+    /// the public API and treat a barrier for it as a no-op.
+    DepthAttachment(RenderTargetHandle),
 }
 
 impl BarrierResource {
     /// Whether this resource is a texture (for [`crate::barrier::Usage::resolved`]).
     #[must_use]
     pub const fn is_texture(self) -> bool {
-        matches!(self, Self::Texture(_))
+        matches!(self, Self::Texture(_) | Self::DepthAttachment(_))
     }
 }
 
@@ -982,6 +994,17 @@ pub enum GraphCommand {
         /// recording backends may ignore them (the pass itself transitions
         /// the attachments and leaves them in the sampled layout).
         attachments: Vec<TextureHandle>,
+        /// Implicit depth-attachment use of this pass, or `None` when the
+        /// target has no depth buffer. Barrier derivation (queue) and
+        /// validation (mock) record it under
+        /// [`BarrierResource::DepthAttachment`]`(target)`; recording
+        /// backends may ignore it (the pass itself transitions the depth
+        /// attachment). The usage is
+        /// [`crate::barrier::Usage::DEPTH_ATTACHMENT_WRITE`] when the pass
+        /// clears depth or any bound pipeline writes depth, and
+        /// [`crate::barrier::Usage::DEPTH_ATTACHMENT_READ`] for a
+        /// load + depth-test-only pass (depth store is always `Store`).
+        depth_attachment: Option<crate::barrier::Usage>,
         commands: Vec<RenderCommand>,
     },
 }

@@ -7,7 +7,7 @@ use crate::backend::{
     AccelBuildCommand, BarrierResource, GpuCommand, GraphCommand, ResourceBarrier,
     coalesce_barriers,
 };
-use crate::barrier::{Usage, UsageTracker};
+use crate::barrier::{Access, Usage, UsageTracker};
 use crate::checked::sat_u32;
 use crate::context::{Context, ContextGpuTiming};
 use crate::error::NgpuError;
@@ -104,6 +104,12 @@ fn push_barriers(commands: &mut Vec<GraphCommand>, barriers: Vec<ResourceBarrier
 /// カラーアタッチメントは暗黙同期のアタッチメント書き込みとして記録され
 /// （パス自体が遷移を行い、終了後はサンプリングレイアウトで休む）、
 /// 後続の宣言読み取りにはアタッチメント書き込みからのバリアが導出される。
+/// 深度アタッチメントも区間の `depth_attachment` 使用（クリア／深度書き込みで
+/// 書き込み、ロード＋深度テストのみで読み取り）として同様に記録され、
+/// 後続のコンピュート／レンダーの宣言サンプリング読み取りへバリアが導出される。
+/// 区間直前のマーカーが自区間のカラー／深度アタッチメントをサンプリング／
+/// ストレージとして宣言していたらフィードバックループとして提出を失敗させる
+/// （`ATTACHMENT` 種別の宣言はパス開始前のバリア導出用として許す）。
 /// 区間を跨いでも他の資源の未同期使用は保持されるので、描画側の宣言
 /// 書き込みの後の宣言読み取りにもバリアが導出される。
 fn derive_barriers(
@@ -111,7 +117,8 @@ fn derive_barriers(
     tracker: &mut UsageTracker<BarrierResource>,
 ) -> Result<Vec<GraphCommand>> {
     let mut derived = Vec::with_capacity(commands.len());
-    for command in commands {
+    let mut commands = commands.into_iter().peekable();
+    while let Some(command) = commands.next() {
         match command {
             GraphCommand::Compute(GpuCommand::ResourceBarrier(barriers)) => {
                 for barrier in &barriers {
@@ -124,6 +131,36 @@ fn derive_barriers(
                 push_barriers(&mut derived, barriers);
             }
             GraphCommand::Compute(GpuCommand::DeclaredUses(uses)) => {
+                // フィードバックループ: 直後のレンダー区間の自アタッチメントを
+                // サンプリング／ストレージとして宣言していたら弾く。
+                if let Some(GraphCommand::Render {
+                    target,
+                    attachments,
+                    depth_attachment,
+                    ..
+                }) = commands.peek()
+                {
+                    for declared in &uses {
+                        let own_attachment = match declared.resource {
+                            BarrierResource::Texture(handle) => attachments.contains(&handle),
+                            BarrierResource::DepthAttachment(handle) => {
+                                handle == *target && depth_attachment.is_some()
+                            }
+                            BarrierResource::Buffer(_) => false,
+                        };
+                        if own_attachment
+                            && declared
+                                .usage
+                                .access
+                                .intersects(Access::SAMPLED | Access::STORAGE)
+                        {
+                            return Err(NgpuError::Validation(
+                                "render pass declares a sampled/storage use of its own attachment (feedback loop)"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                }
                 // 同一資源の宣言は和集合にまとめてから 1 回だけ判定する。
                 let mut merged: Vec<(BarrierResource, Usage)> = Vec::new();
                 for declared in &uses {
@@ -158,13 +195,19 @@ fn derive_barriers(
                 derived.push(command);
             }
             GraphCommand::Render {
-                ref attachments, ..
+                target,
+                ref attachments,
+                depth_attachment,
+                ..
             } => {
                 for attachment in attachments {
                     tracker.record_implicit_use(
                         BarrierResource::Texture(*attachment),
                         Usage::COLOR_ATTACHMENT_WRITE,
                     );
+                }
+                if let Some(usage) = depth_attachment {
+                    tracker.record_implicit_use(BarrierResource::DepthAttachment(target), usage);
                 }
                 derived.push(command);
             }
@@ -775,10 +818,18 @@ mod tests {
     }
 
     fn render_segment(attachments: Vec<u64>) -> GraphCommand {
+        render_segment_depth(attachments, None)
+    }
+
+    fn render_segment_depth(
+        attachments: Vec<u64>,
+        depth_attachment: Option<Usage>,
+    ) -> GraphCommand {
         GraphCommand::Render {
             target: 1,
             colors: Vec::new(),
             attachments,
+            depth_attachment,
             commands: Vec::new(),
         }
     }
@@ -904,6 +955,151 @@ mod tests {
             }]
         );
         Ok(())
+    }
+
+    #[test]
+    fn derive_depth_write_then_compute_sampled_read() -> Result<()> {
+        // 深度アタッチメント書き込み -> コンピュートのサンプリング読み取りの
+        // バリアが宣言マーカー直前へ導出される。
+        let depth = BarrierResource::DepthAttachment(1);
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_WRITE)),
+                declared(depth, Usage::COMPUTE_SAMPLED_READ),
+                dispatch(),
+            ],
+            &mut tracker,
+        )?;
+        assert!(matches!(
+            derived.as_slice(),
+            [
+                GraphCommand::Render { .. },
+                GraphCommand::Compute(GpuCommand::ResourceBarrier(_)),
+                GraphCommand::Compute(GpuCommand::DeclaredUses(_)),
+                GraphCommand::Compute(GpuCommand::Dispatch { .. }),
+            ]
+        ));
+        assert_eq!(
+            barriers(&derived),
+            vec![ResourceBarrier {
+                resource: depth,
+                before: Usage::DEPTH_ATTACHMENT_WRITE,
+                after: Usage::COMPUTE_SAMPLED_READ,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn derive_depth_write_then_render_sampled_read() -> Result<()> {
+        // 深度書き込み -> 次パスの宣言サンプリング読み取り: バリアは
+        // 次パス開始前（宣言マーカーの前）に入る。
+        let depth = BarrierResource::DepthAttachment(1);
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_WRITE)),
+                declared(depth, RENDER_SAMPLED_READ),
+                render_segment(vec![11]),
+            ],
+            &mut tracker,
+        )?;
+        assert!(matches!(
+            derived.as_slice(),
+            [
+                GraphCommand::Render { .. },
+                GraphCommand::Compute(GpuCommand::ResourceBarrier(_)),
+                GraphCommand::Compute(GpuCommand::DeclaredUses(_)),
+                GraphCommand::Render { .. },
+            ]
+        ));
+        assert_eq!(
+            barriers(&derived),
+            vec![ResourceBarrier {
+                resource: depth,
+                before: Usage::DEPTH_ATTACHMENT_WRITE,
+                after: RENDER_SAMPLED_READ,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn derive_depth_read_then_sampled_read_needs_no_barrier() -> Result<()> {
+        // ロード＋深度テストのみ（読み取り）-> サンプリング読み取りは
+        // 読み取り -> 読み取りでバリア不要。逆に深度読み取りの後の
+        // 宣言書き込みにはバリアが導出される。
+        let depth = BarrierResource::DepthAttachment(1);
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_READ)),
+                declared(depth, Usage::COMPUTE_SAMPLED_READ),
+                dispatch(),
+            ],
+            &mut tracker,
+        )?;
+        assert!(barriers(&derived).is_empty(), "{derived:?}");
+
+        let mut tracker = UsageTracker::new();
+        let derived = derive_barriers(
+            vec![
+                render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_READ)),
+                declared(depth, Usage::COMPUTE_STORAGE_WRITE),
+                dispatch(),
+            ],
+            &mut tracker,
+        )?;
+        assert_eq!(
+            barriers(&derived),
+            vec![ResourceBarrier {
+                resource: depth,
+                before: Usage::DEPTH_ATTACHMENT_READ,
+                after: Usage::COMPUTE_STORAGE_WRITE,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn derive_feedback_loop_declaration_is_rejected() {
+        // 自パスの深度／カラーアタッチメントのサンプリング宣言は弾く。
+        let depth = BarrierResource::DepthAttachment(1);
+        let mut tracker = UsageTracker::new();
+        assert!(
+            derive_barriers(
+                vec![
+                    declared(depth, RENDER_SAMPLED_READ),
+                    render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_WRITE)),
+                ],
+                &mut tracker,
+            )
+            .is_err()
+        );
+        let mut tracker = UsageTracker::new();
+        assert!(
+            derive_barriers(
+                vec![
+                    declared(BarrierResource::Texture(10), RENDER_SAMPLED_READ),
+                    render_segment(vec![10]),
+                ],
+                &mut tracker,
+            )
+            .is_err()
+        );
+        // ATTACHMENT 種別の宣言はパス開始前のバリア導出用として許す。
+        let mut tracker = UsageTracker::new();
+        assert!(
+            derive_barriers(
+                vec![
+                    declared(BarrierResource::Texture(10), Usage::COLOR_ATTACHMENT_WRITE),
+                    render_segment(vec![10]),
+                ],
+                &mut tracker,
+            )
+            .is_ok()
+        );
     }
 
     #[test]

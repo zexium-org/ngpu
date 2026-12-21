@@ -741,6 +741,14 @@ impl MockBarrierState {
     /// re-enabling validation does not start from stale state.
     fn apply(&mut self, events: &[BarrierEvent], enforce: bool) -> Result<()> {
         for event in events {
+            if let BarrierEvent::FeedbackLoop(resource) = *event {
+                if enforce {
+                    anyhow::bail!(
+                        "render pass declares a sampled/storage use of its own attachment {resource:?} (feedback loop)"
+                    );
+                }
+                continue;
+            }
             let outcome = match *event {
                 BarrierEvent::Use(key, usage) => self.check_use(key, usage),
                 BarrierEvent::ImplicitUse(key, usage) => {
@@ -752,6 +760,7 @@ impl MockBarrierState {
                     before,
                     after,
                 } => self.check_barrier(resource, before, after),
+                BarrierEvent::FeedbackLoop(_) => unreachable!("handled above"),
             };
             if let Err(violation) = outcome {
                 if enforce {
@@ -780,6 +789,9 @@ enum BarrierEvent {
         before: Usage,
         after: Usage,
     },
+    /// A render segment declared a sampled/storage use of its own
+    /// color/depth attachment (feedback loop).
+    FeedbackLoop(BarrierResource),
 }
 
 /// What a bindless index refers to, for reverse-mapping bound indices to
@@ -797,7 +809,8 @@ enum BindlessRef {
 struct BarrierSnapshot {
     bindless: HashMap<u32, BindlessRef>,
     #[cfg(feature = "graphics")]
-    render_targets: HashMap<RenderTargetHandle, Vec<TextureHandle>>,
+    /// Color attachment textures and whether the target has a depth buffer.
+    render_targets: HashMap<RenderTargetHandle, (Vec<TextureHandle>, bool)>,
 }
 
 /// Shader stage a bound resource is inferred to be used from.
@@ -926,8 +939,11 @@ fn merge_uses(uses: Vec<(BarrierKey, Usage)>) -> Vec<(BarrierKey, Usage)> {
 /// - Copies/clears/batched writes are implicit-sync uses (`COPY_READ` /
 ///   `COPY_WRITE` pending afterwards), mirroring the queue's tracker.
 /// - `DispatchIndirect` reads its argument buffer (`INDIRECT_READ`).
-/// - Render color attachments are implicit `COLOR_ATTACHMENT_WRITE`s;
-///   vertex/index buffers are read at draw; bound resources are inferred
+/// - Render color attachments are implicit `COLOR_ATTACHMENT_WRITE`s and
+///   the depth attachment is an implicit use with the segment's recorded
+///   usage; a marker declaring a sampled/storage use of the segment's own
+///   color/depth attachment is a feedback loop. Vertex/index buffers are
+///   read at draw; bound resources are inferred
 ///   at draw like at dispatch, unless the segment declared its uses.
 /// - Bindless indices reverse-map through the snapshot: textures keep
 ///   their sampled/storage (and mip) identity, buffers are conservatively
@@ -944,6 +960,10 @@ struct BarrierStreamBuilder {
     /// The current render segment declared its uses (marker right before
     /// it): draw/mesh bound-resource inference is skipped for the segment.
     declared_for_draws: bool,
+    /// Uses from the most recent `DeclaredUses` marker, for the feedback
+    /// loop check when the next command is a render segment. Cleared by
+    /// any other command.
+    last_declared: Vec<(BarrierResource, Usage)>,
     vertex_buffers: Vec<Option<BufferHandle>>,
     index_buffer: Option<BufferHandle>,
 }
@@ -956,6 +976,7 @@ impl BarrierStreamBuilder {
             bindings: Vec::new(),
             declared_for_next_dispatch: false,
             declared_for_draws: false,
+            last_declared: Vec::new(),
             vertex_buffers: Vec::new(),
             index_buffer: None,
         }
@@ -996,6 +1017,9 @@ impl BarrierStreamBuilder {
     }
 
     fn gpu_command(&mut self, command: &GpuCommand) {
+        if !matches!(command, GpuCommand::DeclaredUses(_)) {
+            self.last_declared.clear();
+        }
         let buffer = |handle| (BarrierResource::Buffer(handle), None);
         let texture = |handle| (BarrierResource::Texture(handle), None);
         match command {
@@ -1004,6 +1028,10 @@ impl BarrierStreamBuilder {
             | GpuCommand::FrameTableStaging { .. } => {}
             GpuCommand::BindResourcesRaw { indices, .. } => self.bind_indices(indices),
             GpuCommand::DeclaredUses(uses) => {
+                self.last_declared = uses
+                    .iter()
+                    .map(|declared| (declared.resource, declared.usage))
+                    .collect();
                 self.push_uses(
                     uses.iter()
                         .map(|declared| {
@@ -1082,7 +1110,7 @@ impl BarrierStreamBuilder {
                     .snapshot
                     .render_targets
                     .get(src)
-                    .and_then(|textures| textures.first())
+                    .and_then(|(textures, _)| textures.first())
                 {
                     self.push_implicit(texture(*attachment), Usage::COPY_READ);
                 }
@@ -1136,16 +1164,39 @@ impl BarrierStreamBuilder {
     /// `DeclaredUses` marker immediately before the segment makes the
     /// declared uses authoritative for its draws.
     #[cfg(feature = "graphics")]
-    fn render_segment(&mut self, attachments: &[TextureHandle], commands: &[RenderCommand]) {
+    fn render_segment(
+        &mut self,
+        target: RenderTargetHandle,
+        attachments: &[TextureHandle],
+        depth_attachment: Option<Usage>,
+        commands: &[RenderCommand],
+    ) {
         self.bindings.clear();
         self.declared_for_draws = std::mem::take(&mut self.declared_for_next_dispatch);
         self.vertex_buffers.clear();
         self.index_buffer = None;
+        // Feedback loop: the marker right before this segment must not
+        // declare a sampled/storage use of the segment's own attachments.
+        for (resource, usage) in std::mem::take(&mut self.last_declared) {
+            let own_attachment = match resource {
+                BarrierResource::Texture(handle) => attachments.contains(&handle),
+                BarrierResource::DepthAttachment(handle) => {
+                    handle == target && depth_attachment.is_some()
+                }
+                BarrierResource::Buffer(_) => false,
+            };
+            if own_attachment && usage.access.intersects(Access::SAMPLED | Access::STORAGE) {
+                self.events.push(BarrierEvent::FeedbackLoop(resource));
+            }
+        }
         for attachment in attachments {
             self.push_implicit(
                 (BarrierResource::Texture(*attachment), None),
                 Usage::COLOR_ATTACHMENT_WRITE,
             );
+        }
+        if let Some(usage) = depth_attachment {
+            self.push_implicit((BarrierResource::DepthAttachment(target), None), usage);
         }
         for command in commands {
             self.render_command(command);
@@ -1393,7 +1444,12 @@ impl MockShared {
             render_targets: tables
                 .render_targets
                 .iter()
-                .map(|(handle, target)| (*handle, target.textures.clone()))
+                .map(|(handle, target)| {
+                    (
+                        *handle,
+                        (target.textures.clone(), target.depth_format.is_some()),
+                    )
+                })
                 .collect(),
         }
     }
@@ -1660,22 +1716,29 @@ impl MockShared {
             anyhow::bail!("Invalid render target handle");
         }
         let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
-        let attachments: Vec<TextureHandle> = builder
+        let (attachments, has_depth): (Vec<TextureHandle>, bool) = builder
             .snapshot
             .render_targets
             .get(&target)
-            .map(|textures| {
-                colors
-                    .iter()
-                    .filter_map(|ops| {
-                        usize::try_from(ops.index)
-                            .ok()
-                            .and_then(|index| textures.get(index).copied())
-                    })
-                    .collect()
+            .map(|(textures, has_depth)| {
+                (
+                    colors
+                        .iter()
+                        .filter_map(|ops| {
+                            usize::try_from(ops.index)
+                                .ok()
+                                .and_then(|index| textures.get(index).copied())
+                        })
+                        .collect(),
+                    *has_depth,
+                )
             })
             .unwrap_or_default();
-        builder.render_segment(&attachments, commands);
+        // Standalone render carries no recorded depth usage and the bound
+        // pipelines' depth-write state is not resolved here, so record the
+        // conservative attachment write when the target has depth.
+        let depth_attachment = has_depth.then_some(Usage::DEPTH_ATTACHMENT_WRITE);
+        builder.render_segment(target, &attachments, depth_attachment, commands);
         self.validate_events(&builder.events)?;
         self.render_to_target_execute(device, target, colors, commands)
     }
@@ -1766,14 +1829,21 @@ impl MockShared {
             match command {
                 GraphCommand::Compute(gpu) => builder.gpu_command(gpu),
                 GraphCommand::Render {
+                    target,
                     attachments,
+                    depth_attachment,
                     commands: render_commands,
                     ..
                 } => {
                     #[cfg(feature = "graphics")]
-                    builder.render_segment(attachments, render_commands);
+                    builder.render_segment(
+                        *target,
+                        attachments,
+                        *depth_attachment,
+                        render_commands,
+                    );
                     #[cfg(not(feature = "graphics"))]
-                    let _ = (attachments, render_commands);
+                    let _ = (target, attachments, depth_attachment, render_commands);
                 }
             }
         }
@@ -2502,19 +2572,23 @@ impl GpuBackendMut for MockBackend {
 
     #[cfg(feature = "graphics")]
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
-        let textures = {
+        let removed = {
             let mut tables = self.tables_mut();
             tables.render_targets.remove(&target).map(|render_target| {
                 for texture in &render_target.textures {
                     tables.textures.remove(texture);
                 }
-                render_target.textures
+                (render_target.textures, render_target.depth_format.is_some())
             })
         };
-        if let Some(textures) = textures {
+        if let Some((textures, has_depth)) = removed {
             for texture in textures {
                 self.shared
                     .forget_resource(BarrierResource::Texture(texture));
+            }
+            if has_depth {
+                self.shared
+                    .forget_resource(BarrierResource::DepthAttachment(target));
             }
         }
     }
@@ -3992,6 +4066,7 @@ mod tests {
                 target,
                 colors: clear0(Color::RED).to_vec(),
                 attachments: vec![backend.render_target_texture(target, 0).unwrap()],
+                depth_attachment: None,
                 commands: vec![],
             },
             GraphCommand::Compute(GpuCommand::SetPipeline(0)),
@@ -4604,10 +4679,21 @@ mod tests {
         attachment: TextureHandle,
         commands: Vec<RenderCommand>,
     ) -> GraphCommand {
+        render_segment_depth_cmd(target, attachment, None, commands)
+    }
+
+    #[cfg(feature = "graphics")]
+    fn render_segment_depth_cmd(
+        target: RenderTargetHandle,
+        attachment: TextureHandle,
+        depth_attachment: Option<Usage>,
+        commands: Vec<RenderCommand>,
+    ) -> GraphCommand {
         GraphCommand::Render {
             target,
             colors: clear0(Color::RED).to_vec(),
             attachments: vec![attachment],
+            depth_attachment,
             commands,
         }
     }
@@ -4689,6 +4775,99 @@ mod tests {
                 None,
             )
             .expect_err("undeclared sampled read after attachment write must fail");
+    }
+
+    /// Depth attachment write -> compute sampled read: without the barrier
+    /// the hazard is rejected; with it the stream is accepted. A read-only
+    /// depth pass needs no barrier before a sampled read. Declaring a
+    /// sampled use of the segment's own depth attachment is a feedback
+    /// loop and is rejected.
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn barrier_depth_attachment_then_compute_sampled_read() {
+        let (mut backend, device, ctx, _buffer) = barrier_setup();
+        let target = backend
+            .create_render_target_with_depth(
+                device,
+                &RenderTargetSpec {
+                    depth: Some(DepthFormat::Depth32Float),
+                    ..rgba_target(8, 8)
+                },
+            )
+            .unwrap();
+        let attachment = backend.render_target_texture(target, 0).unwrap();
+        let depth = BarrierResource::DepthAttachment(target);
+        let segment =
+            |usage| render_segment_depth_cmd(target, attachment, Some(usage), vec![draw_cmd()]);
+        let declared_depth = |usage| {
+            GraphCommand::Compute(GpuCommand::DeclaredUses(vec![
+                crate::backend::DeclaredUse {
+                    resource: depth,
+                    usage,
+                },
+            ]))
+        };
+
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    segment(Usage::DEPTH_ATTACHMENT_WRITE),
+                    declared_depth(Usage::COMPUTE_SAMPLED_READ),
+                    GraphCommand::Compute(dispatch()),
+                ],
+                None,
+            )
+            .expect_err("depth write -> sampled read without barrier must fail");
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    segment(Usage::DEPTH_ATTACHMENT_WRITE),
+                    GraphCommand::Compute(GpuCommand::ResourceBarrier(vec![
+                        crate::backend::ResourceBarrier {
+                            resource: depth,
+                            before: Usage::DEPTH_ATTACHMENT_WRITE,
+                            after: Usage::COMPUTE_SAMPLED_READ,
+                        },
+                    ])),
+                    declared_depth(Usage::COMPUTE_SAMPLED_READ),
+                    GraphCommand::Compute(dispatch()),
+                ],
+                None,
+            )
+            .expect("depth write -> barrier -> declared sampled read");
+
+        // Read-only depth pass -> sampled read: no barrier needed. (The
+        // segment's implicit use also re-syncs the depth state left by the
+        // previous submit.)
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    segment(Usage::DEPTH_ATTACHMENT_READ),
+                    declared_depth(Usage::COMPUTE_SAMPLED_READ),
+                    GraphCommand::Compute(dispatch()),
+                ],
+                None,
+            )
+            .expect("depth read -> sampled read needs no barrier");
+
+        // Feedback loop: sampled declaration of the own depth attachment.
+        let render_read = Usage {
+            access: Access::READ | Access::SAMPLED,
+            stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+        };
+        backend
+            .submit_graph(
+                ctx,
+                &[
+                    declared_depth(render_read),
+                    segment(Usage::DEPTH_ATTACHMENT_WRITE),
+                ],
+                None,
+            )
+            .expect_err("declaring own depth attachment sampled must fail");
     }
 
     /// Compute storage write -> render declared sampled read: the marker

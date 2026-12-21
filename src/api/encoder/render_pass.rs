@@ -1,6 +1,6 @@
 //! レンダーパスの記録。`Drop` でパスを確定し、エンコーダへ 1 つの描画セグメントとして追加する。
 
-use super::{CommandEncoder, ResourceUse, Stage};
+use super::{Access, CommandEncoder, ResourceUse, Stage, Usage};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline, RenderTarget};
 use crate::backend::{DeclaredUse, GpuCommand, GraphCommand, RenderCommand};
 use crate::types::{
@@ -39,6 +39,13 @@ pub struct RenderPass<'a> {
     /// カラーアタッチメントのテクスチャハンドル（`colors` と同順）。
     /// 提出時のバリア導出がアタッチメント書き込みとして記録する。
     attachments: Vec<u64>,
+    /// ターゲットに深度バッファがあるか。提出時のバリア導出が深度
+    /// アタッチメントの暗黙使用として記録する。
+    has_depth: bool,
+    /// 深度クリアするか（`depth_clear` が `Some`）。クリアは書き込み。
+    depth_clear: bool,
+    /// 深度書き込み有効なパイプラインが 1 つでも束縛されたか。
+    depth_write: bool,
     slot_formats: Vec<TextureFormat>,
     sample_count: SampleCount,
     commands: Vec<RenderCommand>,
@@ -143,12 +150,21 @@ impl CommandEncoder {
             .colors
             .first()
             .map_or(SampleCount::X1, |first| first.target.sample_count());
+        // 深度バッファはターゲットに属し、パスでは常にアタッチされる
+        // （ロードはクリア／既存内容、ストアは常に Store）。
+        let has_depth = desc
+            .colors
+            .first()
+            .is_some_and(|first| first.target.depth_format().is_some());
         RenderPass {
             sample_count,
             encoder: self,
             target,
             colors,
             attachments,
+            has_depth,
+            depth_clear: desc.depth_clear.is_some(),
+            depth_write: false,
             slot_formats,
             commands,
             staged_uses: Vec::new(),
@@ -171,6 +187,10 @@ impl RenderPass<'_> {
     /// パス内の描画同士のハザードはバリアで解消できない（パスを分けること）。
     /// カラーアタッチメント自体は宣言不要（アタッチメント書き込みとして
     /// 自動で記録され、後続パス／ディスパッチの宣言読み取りへバリアが導出される）。
+    /// 深度アタッチメントも同様に自動で記録される（クリア／深度書き込みで
+    /// 書き込み、ロード＋深度テストのみで読み取り）。
+    /// 自パスのアタッチメントをサンプリング／ストレージとして宣言する
+    /// フィードバックループは [`CommandEncoder::finish`] で検証エラーになる。
     ///
     /// 段はグラフィックスシェーダ（頂点／フラグメント／メッシュ）として
     /// 解決される。テクスチャ読み取りはサンプリング、書き込みはストレージ、
@@ -178,6 +198,24 @@ impl RenderPass<'_> {
     /// 頂点／インデックスバッファを宣言する場合は
     /// `Access::READ | Access::VERTEX_FETCH` のように種別を指定すること。
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
+        // フィードバックループ: 自パスのカラーアタッチメントをシェーダから
+        // 読む／書く宣言は弾く。種別未指定の読み取りはサンプリング、書き込みは
+        // ストレージへ解決されるためどちらも対象。`ATTACHMENT` 種別の宣言は
+        // パス開始前のバリア導出用として許す。深度アタッチメントはテクスチャ
+        // として露出していないためここでは宣言できず、提出時の導出と mock
+        // 検証が同じ判定を持つ。
+        for declared in uses {
+            if let ResourceUse::Texture { texture, access } = *declared
+                && self.attachments.contains(&texture.raw())
+                && ((access & Access::KIND).is_empty()
+                    || access.intersects(Access::SAMPLED | Access::STORAGE))
+            {
+                self.encoder.fail_validation(
+                    "render pass declares a sampled/storage use of its own color attachment (feedback loop)",
+                );
+                return;
+            }
+        }
         let staged = &mut self.staged_uses;
         self.encoder.stage_declared_uses_into(
             staged,
@@ -229,6 +267,7 @@ impl RenderPass<'_> {
                 .fail_validation("pipeline color targets do not match the pass color attachments");
         }
         self.encoder.hold(pipeline.keepalive());
+        self.depth_write |= pipeline.depth_write_enabled();
         self.commands
             .push(RenderCommand::SetPipeline(pipeline.raw()));
         self.pipeline_bound = true;
@@ -251,6 +290,7 @@ impl RenderPass<'_> {
                 .fail_validation("mesh pipeline target format does not match color attachment 0");
         }
         self.encoder.hold(pipeline.keepalive());
+        self.depth_write |= pipeline.depth_write_enabled();
         self.commands
             .push(RenderCommand::SetMeshPipeline(pipeline.raw()));
         self.pipeline_bound = true;
@@ -393,10 +433,20 @@ impl Drop for RenderPass<'_> {
                 .push(GraphCommand::Compute(GpuCommand::DeclaredUses(uses)));
         }
         let commands = std::mem::take(&mut self.commands);
+        // 深度ストアは常に Store。クリアか深度書き込みがあれば書き込み、
+        // ロード＋深度テストのみなら読み取りとして記録する。
+        let depth_attachment = self
+            .has_depth
+            .then_some(if self.depth_clear || self.depth_write {
+                Usage::DEPTH_ATTACHMENT_WRITE
+            } else {
+                Usage::DEPTH_ATTACHMENT_READ
+            });
         self.encoder.commands.push(GraphCommand::Render {
             target: self.target,
             colors: std::mem::take(&mut self.colors),
             attachments: std::mem::take(&mut self.attachments),
+            depth_attachment,
             commands,
         });
     }
@@ -412,8 +462,8 @@ mod tests {
     };
     use crate::backend::BarrierResource;
     use crate::types::{
-        Color, ColorTargetState, PrimitiveTopology, ResourceAccess, SampleCount, TextureFlags,
-        TextureFormat, TextureKind, VertexBufferLayout,
+        Color, ColorTargetState, DepthFormat, DepthStencilState, PrimitiveTopology, ResourceAccess,
+        SampleCount, TextureFlags, TextureFormat, TextureKind, VertexBufferLayout,
     };
 
     struct Fixture {
@@ -640,6 +690,174 @@ mod tests {
         fixture.record_dispatch(&mut encoder, Some((&sampled, Access::Write)), None);
         fixture.record_draw(&mut encoder, None, Some(&sampled));
         assert!(fixture.queue.submit([encoder.finish()?]).is_err());
+        Ok(())
+    }
+
+    /// 深度付きターゲットと、深度書き込み有効／無効のパイプライン。
+    fn depth_fixture() -> Result<(Device, Queue, RenderTarget, RenderPipeline, RenderPipeline)> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let target = device.create_render_target(&RenderTargetDesc {
+            width: 8,
+            height: 8,
+            color_formats: vec![TextureFormat::Rgba8Unorm],
+            depth: Some(DepthFormat::Depth32Float),
+            sample_count: SampleCount::X1,
+        })?;
+        let shader = device.create_shader(&ShaderDesc {
+            label: None,
+            source: crate::shaders::TRIANGLE,
+            gpu_types: &[],
+        })?;
+        let pipeline = |depth_write_enabled: bool| {
+            device.create_render_pipeline(&RenderPipelineDesc {
+                vertex: &shader,
+                fragment: &shader,
+                vertex_layout: VertexBufferLayout::empty(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: &[ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    ..Default::default()
+                }],
+                depth_stencil: Some(DepthStencilState {
+                    format: DepthFormat::Depth32Float,
+                    depth_write_enabled,
+                    ..Default::default()
+                }),
+                sample_count: SampleCount::X1,
+            })
+        };
+        let writing = pipeline(true)?;
+        let read_only = pipeline(false)?;
+        Ok((device, queue, target, writing, read_only))
+    }
+
+    fn record_depth_pass(
+        device: &Device,
+        target: &RenderTarget,
+        pipeline: &RenderPipeline,
+        depth_clear: Option<f32>,
+    ) -> Result<Option<Usage>> {
+        let colors = [ColorAttachment {
+            target,
+            index: 0,
+            load: LoadOp::Clear(Color::BLACK),
+            store: StoreOp::Store,
+        }];
+        let desc = RenderPassDesc {
+            label: None,
+            colors: &colors,
+            depth_clear,
+        };
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_render_pass(&desc);
+            pass.set_pipeline(pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        let recorded = encoder.finish()?;
+        match recorded.commands.as_slice() {
+            [
+                GraphCommand::Render {
+                    depth_attachment, ..
+                },
+            ] => Ok(*depth_attachment),
+            other => panic!("expected one render segment, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn depth_attachment_usage_follows_clear_and_depth_write() -> Result<()> {
+        let (device, _queue, target, writing, read_only) = depth_fixture()?;
+        // クリア＋深度書き込み、ロード＋深度書き込み、クリアのみは書き込み。
+        assert_eq!(
+            record_depth_pass(&device, &target, &writing, Some(1.0))?,
+            Some(Usage::DEPTH_ATTACHMENT_WRITE)
+        );
+        assert_eq!(
+            record_depth_pass(&device, &target, &writing, None)?,
+            Some(Usage::DEPTH_ATTACHMENT_WRITE)
+        );
+        assert_eq!(
+            record_depth_pass(&device, &target, &read_only, Some(1.0))?,
+            Some(Usage::DEPTH_ATTACHMENT_WRITE)
+        );
+        // ロード＋深度テストのみは読み取り。
+        assert_eq!(
+            record_depth_pass(&device, &target, &read_only, None)?,
+            Some(Usage::DEPTH_ATTACHMENT_READ)
+        );
+        // 深度なしターゲットでは記録しない。
+        let fixture = make_fixture()?;
+        assert_eq!(
+            record_depth_pass(
+                &fixture.device,
+                &fixture.target,
+                &fixture.render_pipeline,
+                Some(1.0)
+            )?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn submit_depth_pass_tracks_and_forgets_on_target_drop() -> Result<()> {
+        let (device, queue, target, writing, _read_only) = depth_fixture()?;
+        let depth = BarrierResource::DepthAttachment(target.raw());
+        let colors = [ColorAttachment {
+            target: &target,
+            index: 0,
+            load: LoadOp::Clear(Color::BLACK),
+            store: StoreOp::Store,
+        }];
+        let desc = RenderPassDesc {
+            label: None,
+            colors: &colors,
+            depth_clear: Some(1.0),
+        };
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_render_pass(&desc);
+            pass.set_pipeline(&writing);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()?])?;
+        assert_eq!(
+            queue.context().lock_usage_tracker().synced_usage(&depth),
+            Some(Usage::DEPTH_ATTACHMENT_WRITE)
+        );
+        drop(target);
+        assert_eq!(
+            queue.context().lock_usage_tracker().synced_usage(&depth),
+            None,
+            "target drop must forget the depth attachment usage"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn declare_own_color_attachment_sampled_is_feedback_loop() -> Result<()> {
+        let fixture = make_fixture()?;
+        let attachment = fixture.target.texture(0)?;
+        let colors = [ColorAttachment {
+            target: &fixture.target,
+            index: 0,
+            load: LoadOp::Clear(Color::BLACK),
+            store: StoreOp::Store,
+        }];
+        let desc = RenderPassDesc {
+            label: None,
+            colors: &colors,
+            depth_clear: None,
+        };
+        let mut encoder = fixture.device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_render_pass(&desc);
+            pass.set_pipeline(&fixture.render_pipeline);
+            pass.declare_uses(&[ResourceUse::texture(&attachment, Access::Read)]);
+            pass.draw(0..3, 0..1);
+        }
+        assert!(encoder.finish().is_err());
         Ok(())
     }
 }

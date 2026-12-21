@@ -170,6 +170,12 @@ impl RenderPipeline {
         self.inner.targets()
     }
 
+    /// 深度書き込みが有効か。深度アタッチメントの暗黙使用（書き込み／
+    /// 読み取りのみ）の判定に使う。
+    pub(super) fn depth_write_enabled(&self) -> bool {
+        self.inner.depth_write_enabled()
+    }
+
     pub(super) fn raw(&self) -> u64 {
         self.inner.handle
     }
@@ -234,6 +240,12 @@ impl MeshPipeline {
 
     pub(super) fn target_format(&self) -> crate::types::TextureFormat {
         self.inner.target_format()
+    }
+
+    /// 深度書き込みが有効か。深度アタッチメントの暗黙使用（書き込み／
+    /// 読み取りのみ）の判定に使う。
+    pub(super) fn depth_write_enabled(&self) -> bool {
+        self.inner.depth_write_enabled()
     }
 
     pub(super) fn raw(&self) -> u64 {
@@ -330,6 +342,12 @@ impl RenderTarget {
 
     pub(super) fn formats(&self) -> &[crate::types::TextureFormat] {
         self.inner.formats()
+    }
+
+    /// 深度形式。`None` で深度バッファなし。バリア導出が深度アタッチメントの
+    /// 暗黙使用を記録するか判定するために使う。
+    pub(super) fn depth_format(&self) -> Option<crate::types::DepthFormat> {
+        self.inner.depth_format()
     }
 
     /// カラーアタッチメント `index` のバックエンドテクスチャハンドル。
