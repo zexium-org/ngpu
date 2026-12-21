@@ -4,7 +4,7 @@ use super::Result;
 use super::encoder::{CommandBuffer, CommandEncoder};
 use super::resource::{Buffer, Texture, TextureDataLayout, backend_of};
 use crate::backend::{
-    AccelBuildCommand, BarrierResource, GpuCommand, GraphCommand, ResourceBarrier,
+    AccelBuildCommand, BarrierResource, GpuCommand, GraphCommand, RenderCommand, ResourceBarrier,
     coalesce_barriers,
 };
 use crate::barrier::{Usage, UsageTracker};
@@ -173,6 +173,115 @@ fn derive_barriers(
     Ok(derived)
 }
 
+/// Every resource a submission names in a form barrier derivation (or the
+/// backend's layout/state tracking) can observe: declared uses, explicit
+/// barriers, implicit-sync copies/writes/clears, indirect and accel-build
+/// buffers, render attachments, and render vertex/index/bind buffers.
+/// Bindless slot indices (`BindResourcesRaw` / `BindResourcesTyped`) do not
+/// name a resource handle, so resources reached only through them are
+/// covered by their declared uses, exactly as derivation sees them.
+///
+/// Sorted and deduplicated, so callers can lock the set in a global order.
+fn submit_resources(commands: &[GraphCommand]) -> Vec<BarrierResource> {
+    let buffer = BarrierResource::Buffer;
+    let texture = BarrierResource::Texture;
+    let mut resources = Vec::new();
+    for command in commands {
+        match command {
+            GraphCommand::Compute(gpu) => match gpu {
+                GpuCommand::DeclaredUses(uses) => {
+                    resources.extend(uses.iter().map(|declared| declared.resource));
+                }
+                GpuCommand::ResourceBarrier(barriers) => {
+                    resources.extend(barriers.iter().map(|barrier| barrier.resource));
+                }
+                GpuCommand::DispatchIndirect {
+                    buffer: indirect, ..
+                } => {
+                    resources.push(buffer(*indirect));
+                }
+                GpuCommand::ClearBuffer { buffer: target, .. }
+                | GpuCommand::WriteBuffer { buffer: target, .. }
+                | GpuCommand::CopyToCpuReadableTwin { src: target, .. } => {
+                    resources.push(buffer(*target));
+                }
+                GpuCommand::WriteTexture {
+                    texture: target, ..
+                }
+                | GpuCommand::WriteTextureRegion {
+                    texture: target, ..
+                } => resources.push(texture(*target)),
+                GpuCommand::CopyTexture { src, dst }
+                | GpuCommand::CopyTextureRegion { src, dst, .. } => {
+                    resources.push(texture(*src));
+                    resources.push(texture(*dst));
+                }
+                GpuCommand::CopyRenderTarget { dst, .. } => resources.push(texture(*dst)),
+                GpuCommand::CopyBuffer { src, dst, .. } => {
+                    resources.push(buffer(*src));
+                    resources.push(buffer(*dst));
+                }
+                GpuCommand::CopyBufferToTexture { src, dst, .. } => {
+                    resources.push(buffer(*src));
+                    resources.push(texture(*dst));
+                }
+                GpuCommand::CopyTextureToReadback { src, dst, .. } => {
+                    resources.push(texture(*src));
+                    resources.push(buffer(*dst));
+                }
+                GpuCommand::BuildAccelerationStructure(AccelBuildCommand::BlasTriangles {
+                    vertex_buffer,
+                    index_buffer,
+                    ..
+                }) => {
+                    resources.push(buffer(*vertex_buffer));
+                    resources.extend(index_buffer.map(buffer));
+                }
+                GpuCommand::BuildAccelerationStructure(AccelBuildCommand::Tlas { .. })
+                | GpuCommand::SetPipeline(_)
+                | GpuCommand::BindResourcesRaw { .. }
+                | GpuCommand::Dispatch { .. }
+                | GpuCommand::DispatchBatch { .. }
+                | GpuCommand::FrameTableStaging { .. }
+                | GpuCommand::SetRayTracingPipeline(_)
+                | GpuCommand::TraceRays { .. } => {}
+            },
+            GraphCommand::Render {
+                attachments,
+                commands: render_commands,
+                ..
+            } => {
+                resources.extend(attachments.iter().copied().map(texture));
+                for render in render_commands {
+                    match render {
+                        RenderCommand::SetVertexBuffer { buffer: vertex, .. }
+                        | RenderCommand::SetIndexBuffer { buffer: vertex, .. } => {
+                            resources.push(buffer(*vertex));
+                        }
+                        RenderCommand::BindResources { buffers } => {
+                            resources.extend(buffers.iter().copied().map(buffer));
+                        }
+                        RenderCommand::ClearDepth(_)
+                        | RenderCommand::SetPipeline(_)
+                        | RenderCommand::SetMeshPipeline(_)
+                        | RenderCommand::BindResourcesRaw { .. }
+                        | RenderCommand::BindResourcesTyped { .. }
+                        | RenderCommand::Draw { .. }
+                        | RenderCommand::DrawIndexed { .. }
+                        | RenderCommand::DispatchMesh { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+    resources.sort_unstable_by_key(|resource| match resource {
+        BarrierResource::Buffer(handle) => (0, *handle),
+        BarrierResource::Texture(handle) => (1, *handle),
+    });
+    resources.dedup();
+    resources
+}
+
 /// コピー等の暗黙同期を伴うコマンドの使用をトラッカーへ記録する。
 fn record_implicit_uses(command: &GpuCommand, tracker: &mut UsageTracker<BarrierResource>) {
     let buffer = BarrierResource::Buffer;
@@ -301,11 +410,18 @@ impl Queue {
                     self.context.high_water_timeline(),
                 ));
             }
+            // 資源ごとの提出ロックを導出からバックエンド提出完了まで保持する。
+            // 導出は確定を先に行うため、同一資源に触れる提出同士では導出順と
+            // バックエンド提出（記録時のレイアウト読み書きを含む）順が一致
+            // しなければならない。一致しないと、後から導出された提出の
+            // バリアが先に実行され、遷移が失われる／oldLayout がずれる。
+            // 資源が重ならない提出は互いを待たず、記録は並行のまま。
+            let resources = submit_resources(&commands);
+            let _resource_guards = self.context.runtime().lock_submit_resources(&resources);
             lower_compute_bindings(&mut commands)?;
-            // 導出と確定は短いロック区間で済ませ、提出（記録）はロック外で
-            // 並行に走らせる。導出順が提出順の前提になるため、確定を先に
-            // 行う。提出が失敗した場合トラッカーは進んだままになるが、
-            // 導出は保守的（余分なバリア）方向にしかずれない。
+            // 導出と確定は短いトラッカーロック区間で済ませる。提出が失敗した
+            // 場合トラッカーは進んだままになるが、導出は保守的（余分な
+            // バリア）方向にしかずれない。
             let commands = {
                 let mut tracker_guard = self.context.lock_usage_tracker();
                 let mut tracker = tracker_guard.clone();
@@ -314,6 +430,8 @@ impl Queue {
                 *tracker_guard = tracker;
                 commands
             };
+            #[cfg(test)]
+            self.context.run_submit_hook(&resources);
             let value = self
                 .context
                 .submit_session()?
@@ -572,6 +690,15 @@ mod tests {
         texture: &Texture,
         access: Access,
     ) -> Result<()> {
+        queue.submit([record_declared_texture(device, texture, access)?])?;
+        Ok(())
+    }
+
+    fn record_declared_texture(
+        device: &Device,
+        texture: &Texture,
+        access: Access,
+    ) -> Result<CommandBuffer> {
         let mut encoder = device.create_command_encoder(None);
         {
             let mut pass = encoder.begin_compute_pass(None);
@@ -579,7 +706,183 @@ mod tests {
             pass.declare_uses(&[ResourceUse::texture(texture, access)]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        queue.submit([encoder.finish()?])?;
+        encoder.finish()
+    }
+
+    fn test_texture(device: &Device) -> Result<Texture> {
+        device.create_texture(&TextureDesc {
+            label: None,
+            width: 4,
+            height: 4,
+            format: TextureFormat::Rgba8Unorm,
+            kind: TextureKind::Direct,
+            flags: TextureFlags::empty(),
+            mip_levels: 1,
+        })
+    }
+
+    /// Post-derivation pause for one resource: the first submit touching
+    /// `target` signals `entered` and blocks until `release` is sent;
+    /// later submits pass through. Forces the interleaving where one
+    /// submit has derived+committed its barriers but not yet reached the
+    /// backend while a concurrent submit runs.
+    struct PauseFirstSubmit {
+        target: BarrierResource,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        paused: std::sync::atomic::AtomicBool,
+    }
+
+    impl PauseFirstSubmit {
+        fn install(
+            queue: &Queue,
+            target: BarrierResource,
+        ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let pause = Arc::new(Self {
+                target,
+                entered: entered_tx,
+                release: std::sync::Mutex::new(Some(release_rx)),
+                paused: std::sync::atomic::AtomicBool::new(false),
+            });
+            queue
+                .context
+                .set_submit_hook(Some(Arc::new(move |resources| {
+                    if resources.contains(&pause.target)
+                        && !pause.paused.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        let release = pause
+                            .release
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take();
+                        let _ = pause.entered.send(());
+                        if let Some(release) = release {
+                            let _ = release.recv();
+                        }
+                    }
+                })));
+            (entered_rx, release_tx)
+        }
+    }
+
+    /// Derivation order must match backend submission order for submits
+    /// touching the same resource. The write submit derives and commits
+    /// first, then pauses before the backend; the read submit (whose
+    /// derived barrier is write -> read) must not overtake it. If it did,
+    /// the backend would see the read first and then reject the write
+    /// (synced read -> write with no barrier: the lost transition), and on
+    /// Vulkan the recorded `oldLayout` chain would be wrong the same way.
+    #[test]
+    fn concurrent_same_texture_submits_keep_derivation_order() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let texture = test_texture(&device)?;
+        let write = record_declared_texture(&device, &texture, Access::Write)?;
+        let read = record_declared_texture(&device, &texture, Access::Read)?;
+        let (entered, release) =
+            PauseFirstSubmit::install(&queue, BarrierResource::Texture(texture.raw()));
+
+        let write_queue = queue.clone();
+        let (write_tx, write_rx) = std::sync::mpsc::channel();
+        let write_thread = std::thread::spawn(move || {
+            let _ = write_tx.send(
+                write_queue
+                    .submit([write])
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            );
+        });
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("write submit must reach the post-derivation pause");
+
+        let read_queue = queue.clone();
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let read_thread = std::thread::spawn(move || {
+            let _ = read_tx.send(
+                read_queue
+                    .submit([read])
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            );
+        });
+        // The read submit must wait behind the paused write submit. A
+        // completion here means it overtook (pre-fix behavior); the
+        // timeout only bounds how long we wait to observe that.
+        let overtook = read_rx.recv_timeout(Duration::from_millis(300)).ok();
+        let _ = release.send(());
+        let write_result = write_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("write submit must complete after release");
+        let did_overtake = overtook.is_some();
+        let read_result = match overtook {
+            Some(result) => result,
+            None => read_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("read submit must complete after the write submit"),
+        };
+        write_thread.join().expect("write thread");
+        read_thread.join().expect("read thread");
+        queue.context.set_submit_hook(None);
+        assert!(
+            !did_overtake,
+            "read submit overtook the earlier-derived write submit"
+        );
+        write_result.expect("write submit ok");
+        read_result.expect("read submit ok");
+        Ok(())
+    }
+
+    /// The same pause on one texture must not block a submit touching only
+    /// a different texture: serialization is per-resource, so disjoint
+    /// submits still record/submit in parallel.
+    #[test]
+    fn concurrent_disjoint_texture_submits_still_overlap() -> Result<()> {
+        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let paused_texture = test_texture(&device)?;
+        let other_texture = test_texture(&device)?;
+        let write = record_declared_texture(&device, &paused_texture, Access::Write)?;
+        let other = record_declared_texture(&device, &other_texture, Access::Write)?;
+        let (entered, release) =
+            PauseFirstSubmit::install(&queue, BarrierResource::Texture(paused_texture.raw()));
+
+        let write_queue = queue.clone();
+        let (write_tx, write_rx) = std::sync::mpsc::channel();
+        let write_thread = std::thread::spawn(move || {
+            let _ = write_tx.send(
+                write_queue
+                    .submit([write])
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            );
+        });
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("write submit must reach the post-derivation pause");
+
+        let other_queue = queue.clone();
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        let other_thread = std::thread::spawn(move || {
+            let _ = other_tx.send(
+                other_queue
+                    .submit([other])
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            );
+        });
+        let other_result = other_rx.recv_timeout(Duration::from_secs(10));
+        let _ = release.send(());
+        let write_result = write_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("paused submit must complete after release");
+        write_thread.join().expect("write thread");
+        other_thread.join().expect("other thread");
+        queue.context.set_submit_hook(None);
+        other_result
+            .expect("disjoint submit must complete while the first is paused")
+            .expect("disjoint submit ok");
+        write_result.expect("paused submit ok");
         Ok(())
     }
 
