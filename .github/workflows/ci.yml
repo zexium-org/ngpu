@@ -72,106 +72,22 @@ jobs:
           fi
 
       - name: Clippy (no features)
-        run: cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
       - name: Clippy (graphics)
-        run: cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
       - name: Clippy (instrumentation)
-        run: cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
       - name: Clippy (tracy)
-        run: cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
       - name: Clippy (vulkan)
-        run: cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
       - name: Clippy (default)
-        run: cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
   test-mock:
     name: Mock Backend Tests
@@ -301,21 +217,7 @@ jobs:
       - name: Clippy (metal)
         run: |
           rustup component add clippy
-          cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
+          cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
       - name: Run all tests
         env:
@@ -358,58 +260,6 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  build-windows:
-    name: Windows Build
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-build-
-
-      - name: Clippy (dx12)
-        run: |
-          rustup component add clippy
-          cargo clippy --all-targets --all-features --workspace -- \
-            -W clippy::all \
-            -W clippy::pedantic \
-            -W clippy::nursery \
-            -W clippy::cargo \
-            -W clippy::unwrap_used \
-            -W clippy::expect_used \
-            -W clippy::panic \
-            -W clippy::todo \
-            -W clippy::unimplemented \
-            -W clippy::allow_attributes \
-            -W clippy::string_slice \
-            -W clippy::unreachable \
-            -W clippy::indexing_slicing \
-            -D warnings
-
-      - name: Build (Vulkan)
-        run: cargo build --no-default-features --features vulkan
-
-      - name: Build (DX12)
-        run: cargo build --no-default-features --features dx12
-
-      - name: Build (Vulkan + DX12)
-        run: cargo build --no-default-features --features "vulkan,dx12"
-
-      - name: Run mock tests
-        run: cargo test --no-default-features --features graphics --lib backend::mock
 
   test-dx12-warp:
     name: DX12 Tests (WARP)
@@ -444,6 +294,14 @@ jobs:
           } else {
             Write-Host "WARNING: dxcompiler.dll not found in Windows SDK"
           }
+
+      - name: Clippy (dx12)
+        run: |
+          rustup component add clippy
+          cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
+
+      - name: Run mock tests
+        run: cargo test --no-default-features --features graphics --lib backend::mock
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
