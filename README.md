@@ -6,8 +6,8 @@ contixion / Zexium の GPU 基盤として開発中。公開 API はまだ安定
 
 - シェーダー: Slang → SPIR-V / DXIL / MSL
 - 資源参照: `BindlessId(u32)` を Push Constants で受け渡し
-- 同期: 自動推論ではなく明示的バリア
-- 公開 API: `ngpu::api`（専門機能は `ngpu::api::{readback, video, slang, shader_cache, instrumentation, tracy}`、マクロのみクレートルート）
+- 同期: 明示的バリア、または宣言使用（`declare_uses`）から提出時にキューがバリアを導出
+- 公開 API: `ngpu::api`（専門機能は `ngpu::api::{readback, video, slang, shader_cache, shaders, instrumentation, tracy}`、マクロのみクレートルート）
 - エラー: `ngpu::api::Result<T>` / `ngpu::api::NgpuError`
 - 設計指針: [CONTRIBUTING.md](CONTRIBUTING.md)
 - ロードマップ: [PLAN.md](PLAN.md)
