@@ -72,22 +72,106 @@ jobs:
           fi
 
       - name: Clippy (no features)
-        run: cargo clippy --no-default-features -- -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
 
       - name: Clippy (graphics)
-        run: cargo clippy --no-default-features --features graphics -- -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
 
       - name: Clippy (instrumentation)
-        run: cargo clippy --no-default-features --features instrumentation -- -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
 
       - name: Clippy (tracy)
-        run: cargo clippy --no-default-features --features tracy -- -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
 
       - name: Clippy (vulkan)
-        run: cargo clippy --no-default-features --features vulkan -- -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
 
       - name: Clippy (default)
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
 
   test-mock:
     name: Mock Backend Tests
@@ -113,6 +197,9 @@ jobs:
 
       - name: Run mock backend tests
         run: cargo test --no-default-features --features graphics --lib backend::mock
+
+      - name: Build mock benchmarks
+        run: cargo bench --no-run --no-default-features --features mock
 
   test-vulkan:
     name: Vulkan Tests (lavapipe)
@@ -211,6 +298,25 @@ jobs:
           shared-key: metal
           cache-bin: false
 
+      - name: Clippy (metal)
+        run: |
+          rustup component add clippy
+          cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
+
       - name: Run all tests
         env:
           NGPU_SLANG_PATH: ${{ env.NGPU_SLANG_PATH }}
@@ -273,6 +379,25 @@ jobs:
           key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-build-
+
+      - name: Clippy (dx12)
+        run: |
+          rustup component add clippy
+          cargo clippy --all-targets --all-features --workspace -- \
+            -W clippy::all \
+            -W clippy::pedantic \
+            -W clippy::nursery \
+            -W clippy::cargo \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic \
+            -W clippy::todo \
+            -W clippy::unimplemented \
+            -W clippy::allow_attributes \
+            -W clippy::string_slice \
+            -W clippy::unreachable \
+            -W clippy::indexing_slicing \
+            -D warnings
 
       - name: Build (Vulkan)
         run: cargo build --no-default-features --features vulkan
