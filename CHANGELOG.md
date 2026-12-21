@@ -696,7 +696,7 @@ YieldPoint)` binds a handler per continuation (`YieldPoint::cpu` closure over
   recorded as a single host-driven node that runs the yield/service/resume
   rounds as sub-schemes on the same context (double-buffered mailboxes, so a
   continuation may yield to itself). See
-  [Yielding Scripts](docs/src/programming-model/yielding-scripts.md).
+  Yielding Scripts.
 
 - **`Interlocked*` on the CPU backend** — `goldy_exp`'s `InterlockedAdd` /
   `Or` / `Xor` / `Min` / `Max` / `Exchange` compile for the host-callable
@@ -743,7 +743,7 @@ YieldPoint)` binds a handler per continuation (`YieldPoint::cpu` closure over
   layout: WebGPU derives bind group layouts from compiled WGSL usage, so baking
   every scalar of an entry point leaves the user-params uniform unreferenced and
   drops the binding. This is the primitive behind
-  [shader specialization prediction](docs/src/design/shader-specialization.md).
+  shader specialization prediction.
 
 - **Shader specialization prediction** — retained schemes now specialize their
   own compute dispatches. Every dispatch node with `with_param` scalars gets a
@@ -767,7 +767,7 @@ YieldPoint)` binds a handler per continuation (`YieldPoint::cpu` closure over
   new internal `GpuBackend::compute_pipeline_layout_follows_signature`: WebGPU
   (wgpu auto layouts drop bindings a baked variant stops reading) and CPU (no
   bake macros) return `false` and never see the predictor run. Design:
-  [shader specialization prediction](docs/src/design/shader-specialization.md).
+  shader specialization prediction.
 
 - **Shader provenance** — `ShaderModule` keeps its compile inputs (source,
   search paths, defines, optimization level, layout checks) in a shared
@@ -871,14 +871,14 @@ YieldPoint)` binds a handler per continuation (`YieldPoint::cpu` closure over
 - **CPU host-callable shaders (issue #292, initial debug path)** — `ShaderTarget::HostCallable`
   compiles the same Slang compute kernels via `getEntryPointHostCallable` and runs them
   on host buffers (`goldy::cpu_shaders`). Opt-in; not a production backend. See
-  [CPU host-callable shaders](docs/src/debugging/cpu-host-callable.md).
+  CPU host-callable shaders.
 - **CPU compute backend (`GOLDY_BACKEND=cpu`)** — compute-only device that JITs
   `[goldy_compute]` kernels and executes scheme submits on host parcels. Textures,
   samplers, and vertex/fragment shaders are rejected. Never a platform default.
 - Shared `KernelAbi` bridge for virtual-main: `try_kernel_def_from_source`,
   `emit_wrapper_from_kernel_def` so Rust and raw Slang paths share frame-table wrappers.
 - `goldy_buf_len` helper for portable buffer `.len()` lowering on SPIR-V/DX12.
-- Docs: [Rust Compute Kernels](docs/src/programming-model/rust-kernels.md);
+- Docs: Rust Compute Kernels;
   `GOLDY_DUMP_RUST_KERNELS` dump env var.
 - CUDA+DX12 present scratch is a depth-3 ring independent of the DXGI image, with
   separate ready (CUDA-produced) and recycle (DX12-produced) fences so compute N+1
