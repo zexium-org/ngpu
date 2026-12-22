@@ -1,5 +1,3 @@
-//! Texture management operations.
-
 use super::barriers;
 use super::texture_heap::HeapKind;
 use super::types::{Dx12State, PendingDeletion, TextureState};
@@ -37,13 +35,10 @@ use windows::Win32::Graphics::{
 };
 use windows::core::Interface;
 
-/// Which resource provides the pixel data for a staged texture upload.
 pub(super) enum TextureUploadSource {
-    /// Intermediate staging-pool entry holding repacked (pitch-aligned) pixel data.
-    /// Returned to the pool after the command list is executed.
+    /// Returned to the pool after execution.
     Pooled(super::staging::TextureStagingEntry),
-    /// Caller-supplied CPU-writable buffer whose data is already footprint-aligned.
-    /// No staging pool entry is needed; the resource is used directly in `CopyTextureRegion`.
+    /// Already footprint-aligned; used directly in `CopyTextureRegion`.
     Direct(windows::Win32::Graphics::Direct3D12::ID3D12Resource),
 }
 
@@ -56,16 +51,13 @@ impl TextureUploadSource {
     }
 }
 
-/// Staged texture upload (CPU-filled staging + copy footprint) before GPU copy.
 pub(super) struct StagedTextureUpload {
     pub source: TextureUploadSource,
     pub footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     pub texture_handle: TextureHandle,
     pub dst_x: u32,
     pub dst_y: u32,
-    /// Destination mip level (subresource index; the texture has a single array slice).
     pub mip_level: u32,
-    /// Texture layout at the time this copy was enqueued.
     pub layout_before: D3D12_BARRIER_LAYOUT,
 }
 
@@ -80,8 +72,6 @@ pub(super) struct TextureUploadRegion<'a> {
     pub data: &'a [u8],
 }
 
-/// Extent of `mip_level` in `texture`.
-///
 /// # Errors
 /// `mip_level` is not below `texture.mip_levels`.
 fn level_extent(texture: &TextureState, mip_level: u32) -> Result<(u32, u32)> {
@@ -96,7 +86,6 @@ fn level_extent(texture: &TextureState, mip_level: u32) -> Result<(u32, u32)> {
     ))
 }
 
-/// [`D3D12_BARRIER_ACCESS`] that matches `layout` for texture barriers.
 fn access_for_layout(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_ACCESS {
     if layout == D3D12_BARRIER_LAYOUT_COMMON {
         D3D12_BARRIER_ACCESS_COMMON
@@ -136,7 +125,6 @@ const fn post_copy_texture_state(
     }
 }
 
-/// Records `barrier` on a one-shot DIRECT command list, submits it and waits for completion.
 fn submit_init_barrier(
     logical_device: &super::types::LogicalDevice,
     barrier: D3D12_TEXTURE_BARRIER,
@@ -167,7 +155,6 @@ fn submit_init_barrier(
     super::utils::wait_for_fence(&logical_device.fence, fence_value)
 }
 
-/// Initial enhanced barrier for a storage 2D texture in COMMON → UAV layout.
 pub(super) fn init_storage_texture_uav_layout(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -192,8 +179,7 @@ pub(super) fn init_storage_texture_uav_layout(
     Ok(after_layout)
 }
 
-/// Initializes a freshly placed render-target texture. Its memory still holds a former resource,
-/// and D3D12 requires a clear, discard or copy before any other use of such a texture.
+/// D3D12 requires a clear, discard, or copy before other use of placed memory.
 fn discard_placed_render_target(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -210,7 +196,6 @@ fn discard_placed_render_target(
     )
 }
 
-/// Initializes a freshly placed texture and returns its layout.
 fn initialize_placed_texture(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -228,7 +213,6 @@ fn initialize_placed_texture(
     }
 }
 
-/// CPU descriptor handle for `offset` in the CBV/SRV/UAV heap.
 fn cbv_srv_uav_cpu_handle(
     logical_device: &super::types::LogicalDevice,
     offset: u32,
@@ -242,9 +226,7 @@ fn cbv_srv_uav_cpu_handle(
     cpu_handle
 }
 
-/// Register one SRV (all `mip_levels`) and one UAV per level (storage kinds) for `handle`.
-///
-/// Returns `(sampled, storage)` slots; `storage[mip]` addresses level `mip`.
+/// Returns `(sampled, storage)`; `storage[mip]` addresses level `mip`.
 fn create_texture_views(
     logical_device: &super::types::LogicalDevice,
     handle: TextureHandle,
@@ -322,12 +304,9 @@ fn create_texture_views(
     (sampled, storage)
 }
 
-/// Open a shared `ID3D12Resource` and register one SRV per plane (`PlaneSlice` = plane index).
-///
-/// Ownership: `OpenSharedHandle` takes its own COM reference; the caller keeps the `HANDLE`.
-/// Every plane state holds a clone of the resource, so the last released plane frees our
-/// reference. There is no release barrier: D3D12 shared resources are synchronized by the
-/// producer's shared fence, waited on here before the first GPU use.
+/// `OpenSharedHandle` takes its own COM reference (caller keeps the `HANDLE`);
+/// each plane holds a clone. No release barrier: the producer's shared fence is
+/// waited on before first GPU use.
 pub(super) fn import_external(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -435,11 +414,8 @@ pub(super) fn import_external(
     Ok(handles)
 }
 
-/// Create the 2D resource (all mips) in `COMMON` state, placed in a size-class heap block
-/// ([`super::texture_heap`]). The returned slot goes back to the pool when the resource is
-/// destroyed.
-///
-/// Pushes [`crate::signal::Signal::Oversubscribed`] when the allocation fails.
+/// Placed in a size-class heap block; slot returns to the pool on destroy.
+/// Pushes `Signal::Oversubscribed` when allocation fails.
 fn create_placed_resource(
     logical_device: &super::types::LogicalDevice,
     extent: crate::backend::TextureExtent,
@@ -506,10 +482,8 @@ fn create_placed_resource(
     Ok((resource, placed.slot))
 }
 
-/// Create a texture with `extent.mip_levels` mip levels.
-///
-/// Slot layout: `storage_offsets[mip]` is the UAV of level `mip`; `sampled_offset` is a single
-/// SRV over all levels. Layout tracking is whole-resource (all barriers cover every subresource).
+/// `storage_offsets[mip]` is that level's UAV; `sampled_offset` is one SRV over
+/// all levels. Layout tracking is whole-resource.
 pub(super) fn create(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -587,8 +561,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Build a staged full-texture upload (caller runs GPU copy via task graph or
-/// [`execute_staged_uploads_sync`]).
 pub(super) fn stage_texture_upload_full(
     devices: &std::collections::HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     textures: &std::collections::HashMap<TextureHandle, super::types::TextureState>,
@@ -662,7 +634,6 @@ pub(super) fn stage_texture_upload_full(
     })
 }
 
-/// Build a staged subregion texture upload.
 pub(super) fn stage_texture_upload_region(
     devices: &std::collections::HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     textures: &std::collections::HashMap<TextureHandle, super::types::TextureState>,
@@ -769,28 +740,18 @@ pub(super) fn stage_texture_upload_region(
     })
 }
 
-/// Source/destination of one buffer → texture copy command.
 #[derive(Clone, Copy)]
 pub(super) struct BufferToTextureCopy {
     pub src: super::super::BufferHandle,
     pub src_offset: u64,
-    /// Footprint-aligned source row pitch in bytes; `0` when the source is tightly packed.
+    /// `0` when tightly packed.
     pub src_row_pitch: u32,
     pub dst: TextureHandle,
     pub region: crate::backend::TextureRegion,
 }
 
-/// Stage a [`GpuCommand::CopyBufferToTexture`] upload.
-///
-/// When `src_row_pitch == 0` the source is tightly packed and an intermediate
-/// pooled staging buffer is allocated and populated by repacking rows to the
-/// D3D12 footprint pitch.
-///
-/// When `src_row_pitch > 0` the caller has already written data at footprint
-/// pitch into the source buffer starting at `src_offset`, so no repack is
-/// needed.  The source buffer's upload resource is used directly in
-/// [`D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT`], saving both the staging pool
-/// allocation and the per-row memcpy.
+/// `src_row_pitch == 0`: tightly packed, repacked into pooled staging.
+/// Otherwise the source is already footprint-pitched and used directly.
 pub(super) fn stage_copy_buffer_to_texture_upload(
     devices: &std::collections::HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     textures: &std::collections::HashMap<TextureHandle, super::types::TextureState>,
@@ -879,7 +840,6 @@ pub(super) fn stage_copy_buffer_to_texture_upload(
     }
 }
 
-/// Record one staged texture upload on an open command list (task graph / compute submit).
 pub(super) fn record_staged_texture_upload(
     command_list: &ID3D12GraphicsCommandList,
     command_list7: &ID3D12GraphicsCommandList7,
@@ -956,7 +916,6 @@ pub(super) fn record_staged_texture_upload(
     Ok(())
 }
 
-/// Write data to a subregion of one mip level of a texture (synchronous).
 pub(super) fn write_region(
     state: &Dx12State,
     texture_handle: TextureHandle,
@@ -992,7 +951,6 @@ pub(super) fn write_region(
     Ok(())
 }
 
-/// Group copy indices by destination texture, preserving first-seen texture order.
 fn group_copies_by_texture(
     copies: &[StagedTextureUpload],
 ) -> (
@@ -1014,8 +972,6 @@ fn group_copies_by_texture(
     (texture_order, groups)
 }
 
-/// Record the copies at `indices` into `tex_handle` (copy-dest barrier, copies, shader-resource
-/// barrier) and publish the resulting layout.
 fn record_texture_group(
     state: &Dx12State,
     command_list: &ID3D12GraphicsCommandList,
@@ -1111,7 +1067,6 @@ fn record_texture_group(
     Ok(())
 }
 
-/// Execute staged texture uploads on a dedicated command list and wait (sync path).
 pub(super) fn execute_staged_uploads_sync(
     state: &Dx12State,
     uploads: Vec<StagedTextureUpload>,
@@ -1189,7 +1144,6 @@ pub(super) fn execute_staged_uploads_sync(
     Ok(())
 }
 
-/// Query withdraw-staging staging layout for a 2D texture allocation.
 pub(super) fn query_texture_copy_footprint(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -1251,7 +1205,6 @@ pub(super) fn query_texture_copy_footprint(
     })
 }
 
-/// Record copy from a texture into a withdraw-staging staging buffer.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn record_copy_texture_to_readback(
     command_list: &ID3D12GraphicsCommandList,
@@ -1347,8 +1300,7 @@ pub(super) fn record_copy_texture_to_readback(
     Ok(())
 }
 
-/// Destroy a texture, queueing the D3D12 resource and bindless descriptor slots
-/// for deferred deletion after in-flight GPU work completes.
+/// Queues resource and descriptor slots for deferred deletion.
 pub(super) fn destroy(state: &Dx12State, texture_handle: TextureHandle) {
     if let Some(tex) = state
         .resources
@@ -1381,8 +1333,7 @@ pub(super) fn destroy(state: &Dx12State, texture_handle: TextureHandle) {
     }
 }
 
-/// Get the bindless index for a texture: the UAV of `mip_level`, or for a sampled-only
-/// texture the SRV when `mip_level` is 0.
+/// UAV of `mip_level`, or the SRV at mip 0 for sampled-only textures.
 pub(super) fn bindless_index(
     state: &Dx12State,
     texture_handle: TextureHandle,
@@ -1402,7 +1353,6 @@ pub(super) fn bindless_index(
     owned
 }
 
-/// Return the sampled-texture (SRV) slot covering all mip levels, if the texture has one.
 pub(super) fn bindless_sampled_index(
     state: &Dx12State,
     texture_handle: TextureHandle,

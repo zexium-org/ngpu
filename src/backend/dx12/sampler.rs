@@ -1,5 +1,3 @@
-//! Sampler management operations.
-
 use super::types::{Dx12State, SamplerState};
 use super::utils;
 use super::{DeviceHandle, SamplerHandle};
@@ -8,7 +6,6 @@ use crate::types::SamplerDesc;
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::Direct3D12::{D3D12_COMPARISON_FUNC_ALWAYS, D3D12_SAMPLER_DESC};
 
-/// Create a sampler.
 pub(super) fn create(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -66,7 +63,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a sampler.
 pub(super) fn destroy(state: &Dx12State, sampler_handle: SamplerHandle) {
     if let Some(sampler) = state
         .resources
@@ -82,7 +78,6 @@ pub(super) fn destroy(state: &Dx12State, sampler_handle: SamplerHandle) {
     }
 }
 
-/// Get the bindless index for a sampler.
 pub(super) fn bindless_index(state: &Dx12State, sampler_handle: SamplerHandle) -> Option<u32> {
     state
         .resources
@@ -93,7 +88,7 @@ pub(super) fn bindless_index(state: &Dx12State, sampler_handle: SamplerHandle) -
         .and_then(|s| s.bindless_offset)
 }
 
-/// Maps a requested anisotropy ratio to the D3D12 level `1..=16`, rounding down.
+/// Anisotropy level `1..=16`, rounding down.
 fn anisotropy_level(ratio: f32) -> u32 {
     (1..=16u8)
         .rev()

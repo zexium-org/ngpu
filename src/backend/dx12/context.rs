@@ -1,5 +1,3 @@
-//! Per-context submission stream lifecycle (DX12).
-
 use super::types::{Dx12State, Dx12SubmissionContext};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
@@ -106,14 +104,9 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
     Ok(id)
 }
 
-/// Context handles live on `device`, filtered via the lock-free `context_fences` map
-/// (keyed by `DeviceHandle` without requiring any `sc_arc` mutex acquisition).
-///
-/// Critical for avoiding cross-test/cross-device lock contention: `state.contexts.map` is a
-/// single global map shared by every `Runtime` in the process, so scanning it and locking
-/// every `sc_arc` just to filter by device would serialize buffer destroys against
-/// unrelated, concurrently-running tests' in-flight GPU waits (see issue: `cargo test`
-/// runs tests in parallel by default, each with its own `Runtime`/contexts).
+/// Contexts on `device` via the lock-free `context_fences` map: scanning the global
+/// context map and locking every `sc_arc` would serialize destroys against unrelated
+/// contexts' GPU waits.
 fn contexts_on_device(state: &Dx12State, device: DeviceHandle) -> Vec<ContextHandle> {
     let result: Vec<ContextHandle> = state
         .contexts
@@ -126,7 +119,6 @@ fn contexts_on_device(state: &Dx12State, device: DeviceHandle) -> Vec<ContextHan
     result
 }
 
-/// When exactly one live context exists on `device`, return it for destroy attribution.
 pub(super) fn sole_context_on_device(
     state: &Dx12State,
     device: DeviceHandle,
@@ -139,7 +131,6 @@ pub(super) fn sole_context_on_device(
     }
 }
 
-/// Context to receive a user-initiated buffer/texture destroy when attribution is unambiguous.
 pub(super) fn destroy_attribution_context(
     state: &Dx12State,
     device: DeviceHandle,
@@ -147,9 +138,7 @@ pub(super) fn destroy_attribution_context(
     sole_context_on_device(state, device)
 }
 
-/// Deferred-deletion requirement for a destroy attributed to a single context.
-///
-/// Reads `last_submitted_seq` from the lock-free `context_fences` index (no `sc` mutex).
+/// Reads `last_submitted_seq` lock-free (no `sc` mutex).
 pub(super) fn reclamation_barrier_for_context(state: &Dx12State, ctx: ContextHandle) -> u64 {
     state
         .contexts
@@ -161,10 +150,8 @@ pub(super) fn reclamation_barrier_for_context(state: &Dx12State, ctx: ContextHan
         })
 }
 
-/// Per-context requirement snapshot when destroy could not be attributed to one context.
-///
-/// Covers GPU uses that never update `slot_last_seen` (e.g. `CopyBuffer` / withdraw staging):
-/// every live context on the device must retire its last submit before the resource is freed.
+/// Covers uses that never update `slot_last_seen` (e.g. `CopyBuffer`): every live
+/// context on the device must retire its last submit first.
 pub(super) fn reclamation_requirements_all_contexts(
     state: &Dx12State,
     device: DeviceHandle,
@@ -179,7 +166,6 @@ pub(super) fn reclamation_requirements_all_contexts(
         .collect()
 }
 
-/// Full base requirement snapshot for a buffer/texture destroy (before merging `slot_last_seen`).
 pub(super) fn reclamation_requirements(
     state: &Dx12State,
     device: DeviceHandle,
@@ -191,7 +177,6 @@ pub(super) fn reclamation_requirements(
     )
 }
 
-/// Returns the `ContextHandle` whose reclamation context is installed on the current thread.
 #[expect(
     dead_code,
     reason = "reserved for thread-pinned reclamation scope (Metal parity)"
@@ -215,14 +200,8 @@ pub(super) fn context_handle_for_thread(
     })
 }
 
-/// Block until every live context on `device` has drained its own per-context command
-/// queue up to its last submitted value.
-///
-/// Each context now owns its own `ID3D12CommandQueue` (see `Dx12SubmissionContext`), so
-/// a device-level wait that only touches `LogicalDevice::command_queue`/`fence` no longer
-/// observes in-flight per-context GPU work. Callers that need a true "everything on this
-/// device has retired" barrier (device-wide idle wait, device teardown) must drain every
-/// context's own fence explicitly first.
+/// Drains every context's own queue/fence: the device queue alone does not observe
+/// per-context GPU work.
 pub(super) fn wait_for_all_contexts_on_device(state: &Dx12State, device: DeviceHandle) {
     for ctx in contexts_on_device(state, device) {
         let Some((fence, seq)) =
@@ -283,7 +262,6 @@ impl ContextDestroyHandle for Dx12ContextDestroyWork {
     }
 }
 
-/// Remove `ctx` from live lookup tables.
 pub(super) fn detach_for_destroy(
     state: &Dx12State,
     ctx: ContextHandle,
@@ -365,7 +343,6 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
     }
 }
 
-/// Drain per-context deferred deletions retired up to `completed` on the render/wait thread.
 pub(super) fn drain_context_deletion_queue_up_to(
     ld: &super::types::LogicalDevice,
     sc: &mut super::types::Dx12SubmissionContext,
@@ -381,7 +358,6 @@ pub(super) fn drain_context_deletion_queue_up_to(
     }
 }
 
-/// Read back deferred GPU profile results once `completed` covers each submit TV.
 pub(super) fn drain_pending_gpu_profiles_up_to(
     ld: &super::types::LogicalDevice,
     sc: &mut super::types::Dx12SubmissionContext,

@@ -56,7 +56,6 @@ impl StagingBelt {
         }
     }
 
-    /// Call at the beginning of [`super::compute::submit`].
     pub fn reclaim(&mut self, fence: &ID3D12Fence) {
         let completed = unsafe { fence.GetCompletedValue() };
         for (_, mut chunks) in self
@@ -71,7 +70,6 @@ impl StagingBelt {
         }
     }
 
-    /// Copy `data` into belt memory; return Upload resource + source offset for `CopyBufferRegion`.
     pub fn write(
         &mut self,
         logical_device: &LogicalDevice,
@@ -92,10 +90,7 @@ impl StagingBelt {
         self.core.finish(fence_token);
     }
 
-    /// Drop all free chunks whose capacity exceeds `chunk_size`.
-    ///
-    /// Safe to call at any time: `free_chunks` only holds chunks whose GPU fence has
-    /// already signaled, so no GPU wait is needed.
+    /// Safe anytime: `free_chunks` only holds fence-retired chunks.
     pub fn trim(&mut self) {
         self.core.trim_free(Dx12BeltChunk::destroy);
     }
@@ -157,26 +152,20 @@ fn allocate_chunk(logical_device: &LogicalDevice, size: u64) -> Result<Dx12BeltC
     })
 }
 
-/// A permanently-mapped, pre-allocated staging buffer for a single texture upload.
-///
-/// Unlike `StagingBelt` chunks (bump-allocated), each entry corresponds to one
-/// texture region and is returned to the pool as a whole unit.
+/// One permanently-mapped staging buffer per texture upload, pooled as a whole unit.
 pub(super) struct TextureStagingEntry {
     pub resource: ID3D12Resource,
-    /// Allocated byte capacity of this entry.
     pub capacity: u64,
-    /// Permanently-mapped CPU pointer into `resource`, stored as `usize` for `Send`.
+    /// Mapped pointer as `usize` for `Send`.
     mapped: usize,
 }
 
 impl TextureStagingEntry {
-    /// Returns the permanently-mapped write pointer for this entry.
     pub const fn mapped_ptr(&self) -> *mut u8 {
         self.mapped as *mut u8
     }
 
-    /// Destroy this entry's DX12 resources. Caller must ensure the GPU is idle
-    /// with respect to any in-flight copy commands that referenced this buffer.
+    /// Caller must ensure no in-flight copy references this buffer.
     pub(super) unsafe fn destroy(self) {
         unsafe { self.resource.Unmap(0, None) };
     }
@@ -185,10 +174,7 @@ impl TextureStagingEntry {
 unsafe impl Send for TextureStagingEntry {}
 unsafe impl Sync for TextureStagingEntry {}
 
-/// Timeline-gated free-list pool for texture-upload staging buffers.
-///
-/// Eliminates per-frame `CreateCommittedResource` / resource drop calls by recycling
-/// entries whose GPU copy timeline has advanced past their release point.
+/// Timeline-gated pool recycling texture-upload staging entries.
 pub(super) struct TextureStagingPool {
     free: Vec<TextureStagingEntry>,
     in_flight: Vec<(u64, Vec<TextureStagingEntry>)>,
@@ -202,10 +188,7 @@ impl TextureStagingPool {
         }
     }
 
-    /// Acquire a staging entry with at least `size` bytes of capacity.
-    ///
-    /// Returns a recycled free entry on a pool hit. On a miss, allocates a new
-    /// permanently-mapped entry. The entry's mapped memory is ready for `memcpy`.
+    /// Recycled entry on a hit, new permanently-mapped entry on a miss.
     pub fn acquire(
         &mut self,
         logical_device: &LogicalDevice,
@@ -219,10 +202,7 @@ impl TextureStagingPool {
         allocate_texture_staging_entry(logical_device, size)
     }
 
-    /// Tag `entries` with `fence_token` and move them to in-flight.
-    ///
-    /// Entries become available for reuse once `reclaim(completed)` is called
-    /// with `completed >= fence_token`.
+    /// Entries recycle once `reclaim(completed)` sees `completed >= fence_token`.
     pub fn release(&mut self, fence_token: u64, entries: Vec<TextureStagingEntry>) {
         if !entries.is_empty() {
             let _tz = tracy_zone!("dx12.texture_staging.release");
@@ -230,7 +210,6 @@ impl TextureStagingPool {
         }
     }
 
-    /// Move entries whose fence has completed back to the free list.
     pub fn reclaim(&mut self, completed_fence_value: u64) {
         let _tz = tracy_zone!("dx12.texture_staging.reclaim");
         for (_, entries) in self
@@ -241,11 +220,8 @@ impl TextureStagingPool {
         }
     }
 
-    /// Destroy all free and in-flight entries unconditionally.
-    ///
     /// # Safety
-    /// Must only be called when the device is idle — all GPU copy commands
-    /// referencing in-flight entries must have completed.
+    /// Device must be idle: no in-flight copy may reference these entries.
     pub unsafe fn destroy_all(&mut self) {
         for entry in self.free.drain(..) {
             unsafe { entry.destroy() };

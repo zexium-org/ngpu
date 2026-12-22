@@ -1,7 +1,4 @@
-//! Shared render command recording logic.
-//!
-//! This module contains `record` which is used by both
-//! `render_to_target` and `surface_render` to avoid code duplication.
+//! Render command recording shared by `render_to_target` and `surface_render`.
 
 use super::super::shared;
 use super::cast::saturating_u32;
@@ -16,8 +13,6 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
-/// Record render commands into a command list.
-/// This is shared between `render_to_target` and `surface_render` to avoid duplication.
 pub(super) fn record(
     cmd: &ID3D12GraphicsCommandList7,
     commands: &[RenderCommand],
@@ -36,7 +31,6 @@ pub(super) fn record(
         .try_for_each(|command| recorder.apply(command))
 }
 
-/// Recording state carried across the commands of one render pass.
 struct Recorder<'a> {
     cmd7: &'a ID3D12GraphicsCommandList7,
     device_handle: DeviceHandle,
@@ -116,7 +110,7 @@ impl Recorder<'_> {
         Ok(())
     }
 
-    /// Binds root signature, PSO and topology; unknown handles are ignored.
+    /// Unknown handles are ignored.
     fn set_pipeline(&mut self, handle: super::PipelineHandle) {
         let cmd: &ID3D12GraphicsCommandList = self.cmd7;
         let pipelines_read = self.record.pipelines.read_unpoisoned();
@@ -208,7 +202,6 @@ impl Recorder<'_> {
         Ok(())
     }
 
-    /// Validates typed handles against the bound pipeline's push-constant reflection.
     fn validate_typed_handles(
         &self,
         handles: &[crate::types::ResourceHandle],
@@ -227,7 +220,6 @@ impl Recorder<'_> {
         Ok(())
     }
 
-    /// Checks that each bindless index refers to the slot kind the pipeline expects.
     fn validate_slot_kinds(
         &self,
         pipeline: &types::PipelineState,

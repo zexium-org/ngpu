@@ -125,7 +125,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// True when the device's adapter reports DXR ray tracing pipeline support.
 fn supports_ray_tracing_pipelines(state: &Dx12State, device_handle: DeviceHandle) -> bool {
     state
         .devices
@@ -144,7 +143,6 @@ fn supports_ray_tracing_pipelines(state: &Dx12State, device_handle: DeviceHandle
         })
 }
 
-/// NUL-terminated UTF-16 export names of the fixed DXR pipeline layout.
 struct ExportNames {
     rgen: Vec<u16>,
     miss: Vec<u16>,
@@ -189,7 +187,6 @@ const fn subobject<T>(ty: D3D12_STATE_SUBOBJECT_TYPE, desc: &T) -> D3D12_STATE_S
     }
 }
 
-/// Builds the DXR state object from `[raygen, miss, closest_hit]` DXIL libraries.
 fn create_state_object(
     device: &ID3D12Device10,
     root_signature: &ID3D12RootSignature,
@@ -245,7 +242,6 @@ fn create_state_object(
     unsafe { device.CreateStateObject(&raw const desc) }.context("CreateStateObject (DXR pipeline)")
 }
 
-/// Copies the `id_size`-byte shader identifier of export `name`.
 fn copy_shader_identifier(
     props: &ID3D12StateObjectProperties,
     name: &[u16],
@@ -256,7 +252,6 @@ fn copy_shader_identifier(
     Ok(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), id_size) }.to_vec())
 }
 
-/// Creates an upload-heap shader binding table holding `ids` at `region`-byte strides.
 fn build_shader_table(
     device: &ID3D12Device10,
     ids: [&[u8]; 3],
@@ -278,7 +273,6 @@ fn build_shader_table(
     Ok(sbt)
 }
 
-/// Zeroes `bytes` and writes `ids[i]` at offset `i * region`.
 fn fill_shader_records(bytes: &mut [u8], ids: [&[u8]; 3], region: usize) -> Result<()> {
     bytes.fill(0);
     for (slot, id) in ids.into_iter().enumerate() {

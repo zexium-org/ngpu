@@ -1,8 +1,6 @@
-//! Size-class `ID3D12Heap` blocks for placed 2D textures.
-//!
-//! Slot bookkeeping lives in [`crate::backend::slot_heaps`]; this module backs its blocks with
-//! `DEFAULT` heaps. Resource heap tier 1 forbids mixing render-target/depth-stencil textures with
-//! other textures in one heap, so [`HeapKind`] is part of the size class.
+//! Size-class `ID3D12Heap` blocks for placed 2D textures (bookkeeping in
+//! [`crate::backend::slot_heaps`]). Heap tier 1 forbids mixing RT/DS textures with
+//! others in one heap, so [`HeapKind`] is part of the size class.
 
 use crate::backend::slot_heaps::{ClassKey, Placement, Slot, SlotHeaps};
 use crate::sync::MutexExt;
@@ -15,12 +13,9 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_DESC, ID3D12Device10, ID3D12Heap,
 };
 
-/// Texture class a heap block accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeapKind {
-    /// Textures without render-target or depth-stencil access.
     Sampled,
-    /// Render-target and depth-stencil textures.
     RenderTarget,
 }
 
@@ -40,18 +35,15 @@ impl HeapKind {
     }
 }
 
-/// Texture heap blocks of one logical device. Blocks are released with the device.
+/// Blocks are released with the device.
 #[derive(Default)]
 pub(super) struct TextureHeaps {
     heaps: Mutex<SlotHeaps<ID3D12Heap>>,
 }
 
 impl TextureHeaps {
-    /// Takes the slot for a texture described by `desc`, creating a block when the size class
-    /// has no free slot.
-    ///
     /// # Errors
-    /// `desc` has no valid allocation info or the heap block cannot be created.
+    /// No valid allocation info, or the heap block cannot be created.
     pub(super) fn acquire(
         &self,
         device: &ID3D12Device10,
@@ -64,8 +56,7 @@ impl TextureHeaps {
             "texture has no valid D3D12 allocation info"
         );
         let key = ClassKey::new(kind.class_id(), info.SizeInBytes, info.Alignment);
-        // `acquire` retries a failed block creation with half as many slots, so the
-        // oversubscribed signal is raised here, once, only when even one slot fails.
+        // Oversubscription is signalled only when even a one-slot block fails.
         self.heaps
             .lock_unpoisoned()
             .acquire(key, |bytes| {
@@ -79,8 +70,7 @@ impl TextureHeaps {
             })
     }
 
-    /// Gives back the slot of a texture whose resource was already released and whose GPU use
-    /// has retired. `None` (not pooled) does nothing.
+    /// Resource must already be released and GPU-retired; `None` does nothing.
     pub(super) fn release(&self, slot: Option<Slot>) {
         let Some(slot) = slot else {
             return;

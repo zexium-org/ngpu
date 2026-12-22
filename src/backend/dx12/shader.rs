@@ -1,5 +1,3 @@
-//! Shader management logic.
-
 use super::ShaderHandle;
 use super::types::{Dx12State, ShaderState};
 use crate::sync::RwLockExt;
@@ -51,7 +49,6 @@ pub(super) fn create_with_checks(
     Ok(handle)
 }
 
-/// Destroy a shader.
 pub(super) fn destroy(state: &Dx12State, shader_handle: ShaderHandle) {
     state
         .resources
@@ -61,13 +58,12 @@ pub(super) fn destroy(state: &Dx12State, shader_handle: ShaderHandle) {
         .remove(&shader_handle);
 }
 
-/// Result of probing the per-shader bytecode caches.
 enum CachedStage {
     Hit(Vec<u8>),
     Miss { remap_fp: u64 },
 }
 
-/// Inputs copied out of [`ShaderState`] so compilation runs without holding the table lock.
+/// Copied out of [`ShaderState`] so compilation runs without the table lock.
 struct CompileInputs {
     source: String,
     search_paths: Vec<String>,
@@ -76,8 +72,7 @@ struct CompileInputs {
     layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
 }
 
-/// Compile a shader for a specific stage on demand.
-/// Uses Slang to compile directly to DXIL (SM 6.6) for bindless support.
+/// Compiles to DXIL (SM 6.6) via Slang for bindless support.
 pub(super) fn ensure_stage_compiled(
     state: &Dx12State,
     shader_handle: ShaderHandle,
@@ -146,7 +141,6 @@ pub(super) fn ensure_stage_compiled(
     Ok(bytecode)
 }
 
-/// Returns cached bytecode for `shader_stage`, or the remap fingerprint needed to compile it.
 fn lookup_cached_stage(
     state: &Dx12State,
     shader_handle: ShaderHandle,
@@ -173,7 +167,6 @@ fn lookup_cached_stage(
     Ok(cached.map_or(CachedStage::Miss { remap_fp }, CachedStage::Hit))
 }
 
-/// Cached bytecode of a stage compiled without slot remapping.
 fn plain_cached_bytecode(
     shader: &ShaderState,
     shader_stage: crate::slang::SlangStage,
@@ -195,7 +188,6 @@ fn plain_cached_bytecode(
     })
 }
 
-/// Copies the compile inputs of `shader_handle`, applying the stage's slot remap to the source.
 fn snapshot_compile_inputs(
     state: &Dx12State,
     shader_handle: ShaderHandle,
@@ -223,7 +215,6 @@ fn snapshot_compile_inputs(
     Ok(inputs)
 }
 
-/// True when `NGPU_RAY_QUERY` is not user-defined and the shader's adapter supports DXR.
 fn ray_query_define_needed(
     state: &Dx12State,
     shader_handle: ShaderHandle,
@@ -248,7 +239,6 @@ fn ray_query_define_needed(
     supported
 }
 
-/// Fills empty push-constant metadata from the shader source.
 fn with_virtual_main_fallbacks(
     mut reflection: crate::slang::ShaderReflection,
     source: &str,
@@ -264,7 +254,7 @@ fn with_virtual_main_fallbacks(
     reflection
 }
 
-/// Writes the DXIL to `$NGPU_DUMP_SHADERS` when set; failures are ignored (debug aid).
+/// Debug aid: writes DXIL to `$NGPU_DUMP_SHADERS` when set; failures ignored.
 fn dump_dxil(entry_point_name: &str, shader_handle: ShaderHandle, bytecode: &[u8]) {
     use std::io::Write;
     let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") else {
@@ -279,7 +269,6 @@ fn dump_dxil(entry_point_name: &str, shader_handle: ShaderHandle, bytecode: &[u8
     }
 }
 
-/// Stores freshly compiled bytecode and merges its reflection into the shader entry.
 fn store_compiled_stage(
     state: &Dx12State,
     shader_handle: ShaderHandle,
@@ -306,7 +295,6 @@ fn store_compiled_stage(
     Ok(())
 }
 
-/// Inserts `bytecode` into the cache slot selected by `shader_stage` and `remap_fp`.
 fn cache_bytecode(
     shader: &mut ShaderState,
     shader_stage: crate::slang::SlangStage,
@@ -340,7 +328,6 @@ fn cache_bytecode(
     }
 }
 
-/// Adds the entries of `new` that `existing` lacks; fills empty metadata vectors.
 fn merge_reflection(
     existing: &mut crate::slang::ShaderReflection,
     new: crate::slang::ShaderReflection,
@@ -370,7 +357,6 @@ fn merge_reflection(
     }
 }
 
-/// Install DXIL compiled outside the backend mutex.
 pub(super) fn seed_compute_stage(
     state: &Dx12State,
     shader_handle: ShaderHandle,

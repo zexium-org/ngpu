@@ -1,31 +1,6 @@
-//! Surface (swapchain) management logic.
-//!
-//! ## Presentation strategy
-//!
-//! DXGI flip-model swapchain buffers cannot carry `DXGI_USAGE_UNORDERED_ACCESS`,
-//! so compute shaders cannot write to the backbuffer directly.  Instead:
-//!
-//! 1. **`acquire()`** — waits on DXGI's frame-latency waitable object (caps
-//!    CPU-ahead frames), waits on the per-slot fence (ensures the command
-//!    allocator and scratch texture are idle), then lazily creates a UAV-capable
-//!    "compute scratch" texture per backbuffer index.  `frame.texture()` returns
-//!    this scratch texture.
-//!
-//! 2. **Middle of frame** — compute dispatches write to the scratch texture via
-//!    `record_gpu_work`.  The task graph's `copy_texture_to_swapchain` node
-//!    produces a `GpuCommand::CopyTexture { src: out_image, dst: scratch }`.
-//!
-//! 3. **`end_frame()` → `present()`** — submits accumulated compute commands
-//!    (including the copy), then records a `CopyResource(scratch → backbuffer)`
-//!    in the same command list before presenting.  Both copies are GPU-side
-//!    blits within adjacent command lists on the same queue — no extra submit.
-//!
-//! This two-copy design (`out_image→scratch`, scratch→backbuffer) is ~10% faster
-//! than Vulkan's single-copy path because it avoids the occasional
-//! `vkAcquireNextImageKHR` stall; DXGI's waitable object provides smoother
-//! frame pacing.
-//!
-//! Handles window surface creation, presentation, and resize.
+//! Swapchain surfaces. Flip-model backbuffers cannot be UAVs, so compute writes a
+//! per-buffer scratch texture and `present` copies scratch to backbuffer on the
+//! same queue; `acquire` waits on DXGI's frame-latency object and the per-slot fence.
 
 use super::barriers;
 use super::cast::saturating_u32;
@@ -77,11 +52,8 @@ use windows::{
     core::Interface,
 };
 
-/// Create a surface from a window handle.
-/// When `config.depth_format` is `Some`, a depth buffer is created for 3D rendering.
-///
-/// The swapchain is `B8G8R8A8_UNORM` with an opaque alpha mode: other format preferences fall
-/// back to it, and `SurfaceAlphaMode::PreMultiplied` is rejected (it needs a composition swapchain).
+/// Swapchain is `B8G8R8A8_UNORM` opaque: other preferences fall back to it, and
+/// `PreMultiplied` alpha is rejected (needs a composition swapchain).
 #[expect(clippy::too_many_lines)]
 pub(super) fn create(
     state: &mut Dx12State,
@@ -326,7 +298,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a surface.
 pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
     let scratch_handles: Vec<TextureHandle> = state
         .resources
@@ -369,11 +340,8 @@ pub(super) fn destroy(state: &mut Dx12State, surface_handle: SurfaceHandle) {
     }
 }
 
-/// Acquire the next swapchain image.
-///
-/// Binds a per-buffer **compute scratch** texture (UAV-capable) for `frame.texture()`.
-/// Swapchain back buffers cannot be UAVs on D3D12; `present` copies scratch → back buffer
-/// when no graphics `surface_render` ran this frame.
+/// Binds the per-buffer UAV scratch texture for `frame.texture()`; backbuffers
+/// cannot be UAVs, so `present` copies scratch to backbuffer.
 pub(super) fn acquire(
     state: &mut Dx12State,
     surface_handle: SurfaceHandle,
@@ -521,7 +489,6 @@ pub(super) fn submit_frame(state: &mut Dx12State, frame: &FrameToken) -> Result<
         .saturating_sub(1))
 }
 
-/// Get the texture handle for the currently acquired surface frame.
 pub(super) fn frame_texture(
     state: &Dx12State,
     surface_handle: SurfaceHandle,
@@ -691,7 +658,6 @@ struct Dx12PresentGpuWork {
 }
 
 impl Dx12PresentGpuWork {
-    /// Record, close and submit the scratch → backbuffer copy; returns the signalled fence value.
     fn submit_backbuffer_copy(&self) -> Result<u64> {
         let _tz = crate::tracy_zone!("dx12.present.copy_to_backbuffer");
         unsafe { self.cmd_alloc.Reset() }
@@ -815,7 +781,6 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
     }
 }
 
-/// Resize a surface.
 #[expect(clippy::too_many_lines)]
 pub(super) fn resize(
     state: &mut Dx12State,
@@ -1042,7 +1007,6 @@ pub(super) fn resize(
     Ok(())
 }
 
-/// Ensure a UAV scratch texture exists for swapchain buffer index `idx`.
 fn ensure_compute_scratch_texture(
     state: &mut Dx12State,
     surface_handle: SurfaceHandle,
@@ -1108,7 +1072,6 @@ fn ensure_compute_scratch_texture(
     Ok(h)
 }
 
-/// Get surface dimensions.
 pub(super) fn size(state: &Dx12State, surface_handle: SurfaceHandle) -> (u32, u32) {
     state
         .resources
@@ -1117,7 +1080,6 @@ pub(super) fn size(state: &Dx12State, surface_handle: SurfaceHandle) -> (u32, u3
         .map_or((0, 0), |s| (s.width, s.height))
 }
 
-/// Get surface format.
 pub(super) fn format(state: &Dx12State, surface_handle: SurfaceHandle) -> TextureFormat {
     state
         .resources
@@ -1127,7 +1089,6 @@ pub(super) fn format(state: &Dx12State, surface_handle: SurfaceHandle) -> Textur
         .unwrap_or(TextureFormat::Bgra8Unorm)
 }
 
-/// Formats, present modes and alpha modes the swapchain supports.
 pub(super) fn capabilities(
     state: &Dx12State,
     surface_handle: SurfaceHandle,
@@ -1168,7 +1129,6 @@ fn wait_for_gpu(device: &LogicalDevice) -> Result<()> {
     wait_for_fence(&device.fence, fence_value)
 }
 
-/// Map a `PresentMode` to DXGI `Present()` arguments (`SyncInterval`, Flags).
 const fn present_args(mode: crate::types::PresentMode, allow_tearing: bool) -> (u32, DXGI_PRESENT) {
     use crate::types::PresentMode;
     match mode {
@@ -1183,7 +1143,7 @@ const fn present_args(mode: crate::types::PresentMode, allow_tearing: bool) -> (
     }
 }
 
-/// Set the present mode on a surface (takes effect on the next Present call).
+/// Takes effect on the next `Present` call.
 pub(super) fn set_present_mode(
     state: &mut Dx12State,
     surface_handle: SurfaceHandle,

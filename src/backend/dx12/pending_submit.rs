@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use windows::Win32::Graphics::Direct3D12::{ID3D12CommandList, ID3D12CommandQueue, ID3D12Fence};
 
-/// Resolve GPU queue waits from [`SubmitSync::waits`].
 pub(super) fn resolve_queue_waits(
     _ld: &LogicalDevice,
     context_fences: &Arc<RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
@@ -64,7 +63,7 @@ fn resolve_epoch_host_waits(
     Ok(waits)
 }
 
-/// Reuse-epoch waits for deferred host writes ([`SubmitSync::host_observed_waits`]).
+/// Reuse-epoch waits for deferred host writes.
 pub(super) fn resolve_host_observed_waits(
     context_fences: &Arc<RwLock<HashMap<ContextHandle, ContextFenceEntry>>>,
     sync: Option<&SubmitSync>,

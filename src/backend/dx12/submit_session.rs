@@ -1,7 +1,5 @@
-//! Lock-free per-context submit session (Phase 5b-iv).
-//!
-//! Cloned at [`crate::context::Context::new`] under a brief global lock; recording + queue
-//! submit never touch the global backend mutex.
+//! Per-context submit session, cloned at context creation; recording and submit
+//! never touch the global backend mutex.
 
 use super::compute;
 use super::frame_table::ContextFrameTable;
@@ -18,7 +16,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
 
-/// Resource tables + device handles used by compute and render command recording.
 pub struct Dx12RecordState<'a> {
     pub ld: &'a SharedLogicalDevice,
     pub devices: &'a HashMap<DeviceHandle, SharedLogicalDevice>,
@@ -37,22 +34,18 @@ pub struct Dx12RecordState<'a> {
     pub validation: crate::validation_env::Validation,
 }
 
-/// Cloned handles for one partition submit — no global backend lock required.
 pub struct Dx12SubmitScope<'a> {
-    /// Submitting context identity (fence lookups use [`Self::ctx_fence`]).
     pub ctx: ContextHandle,
     pub device_handle: DeviceHandle,
     pub sc: super::types::SharedSubmissionContext,
     pub record: Dx12RecordState<'a>,
     pub context_fences: &'a Arc<RwLock<HashMap<ContextHandle, super::types::ContextFenceEntry>>>,
-    /// Per-context fence resolved once at scope construction (avoids repeated map lookups).
     pub ctx_fence: ID3D12Fence,
-    /// Synthetic context for device-queue epoch stamps (compute style only).
     pub device_owner: Option<ContextHandle>,
 }
 
 impl<'a> Dx12SubmitScope<'a> {
-    /// Session methods pass a redundant `ctx`; must match the scope's bound context.
+    /// `ctx` must match the scope's bound context.
     pub(crate) fn assert_ctx(&self, ctx: ContextHandle) {
         debug_assert_eq!(
             self.ctx, ctx,
@@ -180,7 +173,6 @@ pub fn record_state_for_legacy_render(
     })
 }
 
-/// Per-context submit session cloned at context creation.
 pub struct Dx12SubmitSession {
     ctx: ContextHandle,
     device_handle: DeviceHandle,

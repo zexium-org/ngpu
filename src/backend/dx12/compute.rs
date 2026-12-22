@@ -1,5 +1,3 @@
-//! Compute pipeline and dispatch logic.
-
 use super::super::shared;
 use super::barriers;
 use super::cast::saturating_u32;
@@ -60,7 +58,6 @@ use crate::backend::{BarrierResource, ResourceBarrier};
 use crate::barrier::{Access, Stage, Usage};
 use crate::types::ResourceCategory;
 
-/// Post-record tail barrier: make UAV and copy writes visible to subsequent operations.
 const fn compute_submit_tail_barrier(on_direct_queue: bool) -> D3D12_GLOBAL_BARRIER {
     let mut sync_before = D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_COPY.0;
     if on_direct_queue {
@@ -103,7 +100,6 @@ fn buffer_stride_for_bindless_index(
     None
 }
 
-/// Collect bindless heap indices referenced by a flat GPU command stream.
 fn collect_bindless_slots_from_gpu_commands(
     commands: &[GpuCommand],
     _buffers: &std::collections::HashMap<super::BufferHandle, types::BufferState>,
@@ -117,7 +113,6 @@ fn collect_bindless_slots_from_gpu_commands(
     slots
 }
 
-/// Collect bindless heap indices from a mixed compute/render graph submission.
 fn collect_bindless_slots_from_graph_commands(
     commands: &[GraphCommand],
     buffers: &std::collections::HashMap<super::BufferHandle, types::BufferState>,
@@ -163,9 +158,7 @@ fn collect_bindless_slots_from_graph_commands(
     slots
 }
 
-/// Merge same-resource entries of one barrier vec: `before` and `after` both
-/// become the union, so the single recorded barrier synchronizes the widest
-/// declared scope. First-occurrence order is preserved.
+/// Merges same-resource entries (union of both sides), preserving first-seen order.
 fn dedupe_resource_barriers(barriers: &[ResourceBarrier]) -> Vec<ResourceBarrier> {
     let mut merged: Vec<ResourceBarrier> = Vec::with_capacity(barriers.len());
     for barrier in barriers {
@@ -182,13 +175,8 @@ fn dedupe_resource_barriers(barriers: &[ResourceBarrier]) -> Vec<ResourceBarrier
     merged
 }
 
-/// Shader sync scopes of the declared stage bits.
-///
-/// COMPUTE command lists (`on_direct_queue == false`) reject vertex/pixel
-/// sync (debug layer ID 1333), so graphics shader stages drop out there and
-/// an otherwise-empty scope falls back to compute shading. Mesh/amplification
-/// have no dedicated sync scope; vertex + pixel shading is the conservative
-/// pre-raster / post-raster pair.
+/// COMPUTE lists reject vertex/pixel sync (debug layer 1333): graphics stages
+/// drop out with a compute fallback. Mesh/amplification use vertex+pixel.
 const fn shader_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
     let mut sync = 0;
     if usage.stage.contains(Stage::COMPUTE) {
@@ -215,16 +203,10 @@ const fn shader_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC 
     D3D12_BARRIER_SYNC(sync)
 }
 
-/// Sync scope of one barrier side, OR-ed bit by bit from the declared
-/// [`Stage`] bits plus the scopes the declared access kinds imply.
-///
-/// A present-only side has no sync scope (`SYNC_NONE`, paired with
-/// `NO_ACCESS` and the present layout, as in the surface present path).
-/// Graphics scopes drop out on COMPUTE lists, with a compute-shading
-/// fallback when nothing remains (the old `Stage::Render` behaviour there).
+/// Present-only sides are `SYNC_NONE`/`NO_ACCESS`; graphics scopes drop out on
+/// COMPUTE lists with a compute-shading fallback.
 fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
-    // Buffer-side sync: resolve so filled-in kinds imply their scopes,
-    // matching `usage_to_dx12_access_for_buffer`.
+    // Resolve so filled-in kinds imply their scopes.
     let usage = usage.resolved(false);
     if usage.stage == Stage::PRESENT {
         return D3D12_BARRIER_SYNC_NONE;
@@ -278,16 +260,9 @@ fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC
     D3D12_BARRIER_SYNC(sync)
 }
 
-/// Access mask of one buffer barrier side, OR-ed bit by bit over the
-/// resolved usage.
-///
-/// `is_storage` mirrors `ALLOW_UNORDERED_ACCESS`; the debug layer rejects (ID
-/// 1332) `UNORDERED_ACCESS` / `COPY_DEST` on buffers created without it, so
-/// storage writes and copy destinations on non-storage buffers degrade to
-/// shader-resource access. Storage access keeps SRV alongside UAV because
-/// the shader may bind the buffer through either view. Uniform reads also
-/// use SRV access, as before (no constant-buffer access is emitted anywhere
-/// in this backend).
+/// Debug layer 1332 rejects `UNORDERED_ACCESS`/`COPY_DEST` on non-storage
+/// buffers, so those degrade to shader-resource access. Storage keeps SRV with
+/// UAV (either view may bind); uniform reads use SRV (no CB access is emitted).
 fn usage_to_dx12_access_for_buffer(usage: Usage, is_storage: bool) -> D3D12_BARRIER_ACCESS {
     let resolved = usage.resolved(false);
     let access = resolved.access;
@@ -299,8 +274,7 @@ fn usage_to_dx12_access_for_buffer(usage: Usage, is_storage: bool) -> D3D12_BARR
         }
     }
     if access.contains(Access::COPY) {
-        // A copy destination is written, not read, even though the legacy
-        // `Access::Write` direction includes READ.
+        // A copy destination is written, not read.
         out |= if resolved.writes() {
             if is_storage {
                 D3D12_BARRIER_ACCESS_COPY_DEST.0
@@ -321,7 +295,6 @@ fn usage_to_dx12_access_for_buffer(usage: Usage, is_storage: bool) -> D3D12_BARR
         out |= D3D12_BARRIER_ACCESS_INDEX_BUFFER.0;
     }
     if access.contains(Access::ATTACHMENT) {
-        // Buffers have no attachment access; degrade to shader access.
         out |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
     }
     if resolved.stage.contains(Stage::ACCEL_BUILD) {
@@ -337,7 +310,6 @@ fn usage_to_dx12_access_for_buffer(usage: Usage, is_storage: bool) -> D3D12_BARR
     D3D12_BARRIER_ACCESS(out)
 }
 
-/// Sync/access/layout triple implied by a tracked texture layout.
 fn texture_barrier_state_for_layout(
     layout: D3D12_BARRIER_LAYOUT,
     on_direct_queue: bool,
@@ -407,15 +379,9 @@ fn texture_barrier_state_for_layout(
     }
 }
 
-/// Sync/access/layout triple for one declared texture usage side.
-///
-/// Layout is chosen by kind priority — attachment write, then pure storage
-/// (UAV), then copy, then sampled/storage-read (SRV) — and the access mask
-/// is limited to what that layout supports. In particular a render-stage
-/// read resolves to `SAMPLED` and rests in the SRV layout with vertex/pixel
-/// sync, not the render-target layout. A mixed `SAMPLED | STORAGE` read
-/// (legacy compute read) rests in SRV, as before; pure storage rests in UAV
-/// so read-only UAV bindings stay valid.
+/// Layout by kind priority: attachment, storage (UAV), copy, then sampled (SRV);
+/// access is masked to what the layout supports. Pure storage rests in UAV so
+/// read-only UAV bindings stay valid; mixed sampled/storage reads rest in SRV.
 fn texture_barrier_state_for_usage(
     usage: Usage,
     is_storage: bool,
@@ -480,16 +446,13 @@ fn texture_barrier_state_for_usage(
         };
     }
     if kind.contains(Access::STORAGE) && resolved.writes() && is_storage {
-        // Mixed kinds with a storage write (e.g. deduped sampled-read +
-        // storage-write): the write decides the resting layout.
+        // A storage write decides the resting layout.
         return (
             shader_sync(resolved, on_direct_queue),
             D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
             super::storage_uav_layout(on_direct_queue),
         );
     }
-    // Sampled read, mixed sampled/storage read, attachment read (color),
-    // uniform, and any buffer-only kinds declared on a texture.
     (
         shader_sync(resolved, on_direct_queue),
         D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
@@ -497,12 +460,8 @@ fn texture_barrier_state_for_usage(
     )
 }
 
-/// Access bits valid in `layout` as a barrier `AccessBefore`.
-///
-/// Enhanced barriers reject an `AccessBefore` that the `LayoutBefore` does
-/// not support (e.g. `UNORDERED_ACCESS` with `COPY_DEST`), and the failure
-/// only surfaces at command-list `Close()`. Restrictive layouts therefore
-/// mask the union; `COMMON`/`UNDEFINED` accept anything.
+/// Masks `AccessBefore` to what `LayoutBefore` supports; violations otherwise
+/// surface only at `Close()`. `COMMON`/`UNDEFINED` accept anything.
 const fn layout_allowed_access(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_ACCESS {
     if layout.0 == D3D12_BARRIER_LAYOUT_COPY_SOURCE.0 {
         D3D12_BARRIER_ACCESS_COPY_SOURCE
@@ -527,23 +486,15 @@ const fn layout_allowed_access(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_AC
     } else if layout.0 == D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ.0 {
         D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ
     } else {
-        // COMMON (0) is also PRESENT: same value, accepts any access.
-        // A present-only branch here would mask COMMON to NO_ACCESS.
+        // `COMMON` equals `PRESENT` but accepts any access.
         D3D12_BARRIER_ACCESS(!0)
     }
 }
 
-/// Union of the declared `before` state and the tracked-layout state.
-///
-/// Sync is OR-ed, so a declared fragment-sampled read still synchronizes
-/// pixel shading even when the tracked layout only implies compute shading.
-/// Access is OR-ed then masked to what `layout_before` supports: the
-/// declared side describes the previous use the caller *expects*, but when
-/// the tracked layout disagrees (e.g. declared storage-write after an
-/// upload left the texture in `COPY_DEST`), emitting the declared access
-/// would be an invalid barrier. The tracked access always survives the
-/// mask. `NO_ACCESS` (present) contributes nothing; a fully empty union
-/// stays `SYNC_NONE` / `NO_ACCESS`.
+/// Sync/access union of declared and tracked states, access masked to
+/// `layout_before`: a declared access the tracked layout rejects would be an
+/// invalid barrier. The tracked access always survives; empty stays
+/// `SYNC_NONE`/`NO_ACCESS`.
 const fn union_before_state(
     declared: (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS),
     tracked: (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS),
@@ -562,9 +513,7 @@ const fn union_before_state(
     }
 }
 
-/// Broad sync scope after an internal buffer copy/clear: the destination may
-/// next be consumed by compute / vertex / pixel shaders, indirect argument
-/// fetch, or vertex / index input.
+/// Broad post-copy/clear sync: compute/vertex/pixel, indirect, vertex/index input.
 const fn broad_buffer_after_sync(on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
     let mut sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0;
     if on_direct_queue {
@@ -575,7 +524,6 @@ const fn broad_buffer_after_sync(on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
     D3D12_BARRIER_SYNC(sync)
 }
 
-/// Broad access mask matching [`broad_buffer_after_sync`].
 const fn broad_buffer_after_access(
     is_storage: bool,
     on_direct_queue: bool,
@@ -591,10 +539,7 @@ const fn broad_buffer_after_access(
     D3D12_BARRIER_ACCESS(access)
 }
 
-/// Post-barrier for an internal copy/clear destination: copy writes become
-/// visible to the broad set of subsequent uses. `access_before` is the copy
-/// access the destination was in (`COPY_DEST`, or `COMMON` for non-storage
-/// destinations whose pre-barrier could not declare `COPY_DEST`).
+/// `access_before` is `COPY_DEST`, or `COMMON` for non-storage destinations.
 fn buffer_copy_post_barrier(
     resource: &ID3D12Resource,
     access_before: D3D12_BARRIER_ACCESS,
@@ -782,14 +727,8 @@ pub(super) fn dx12_readback_gpu_profile(
     Ok(())
 }
 
-/// Drain any pending debug-layer messages for this device into a single
-/// human-readable string. Returns `None` when the device has no
-/// `ID3D12InfoQueue` (debug layer disabled) or no messages are queued.
-///
-/// Useful in error paths like a `Close()` failure, where the actual cause
-/// is written to the info queue before the HRESULT bubbles up. Without
-/// this drain the debug-layer text goes to `OutputDebugString` and is
-/// invisible to anyone not attached with a debugger.
+/// Drains debug-layer messages; `None` without an info queue or messages.
+/// Surfaces the real cause behind e.g. a `Close()` HRESULT.
 fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
     let info_queue: ID3D12InfoQueue = device.cast().ok()?;
     let count = unsafe { info_queue.GetNumStoredMessages() };
@@ -834,10 +773,7 @@ fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-/// Dump pending debug-layer messages + device-removed reason to stderr (RT trace only).
-///
-/// Break-on-error stays off: messages are drained, not raised, so the log
-/// shows every violation up to the crash point instead of stopping at the first.
+/// Break-on-error stays off so every violation up to the crash is logged.
 pub(super) fn dump_info_queue(device: &ID3D12Device10, stage: &str) {
     if !super::rt_trace_enabled() {
         return;
@@ -852,8 +788,7 @@ pub(super) fn dump_info_queue(device: &ID3D12Device10, stage: &str) {
     }
 }
 
-/// Create the compute PSO; on failure with a disk-cached blob, drop the stale entry and retry
-/// once without `CachedPSO`.
+/// On failure with a cached blob, drops it and retries once without `CachedPSO`.
 fn create_compute_pso(
     logical_device: &super::types::LogicalDevice,
     key: u64,
@@ -899,7 +834,6 @@ fn create_compute_pso(
     }
 }
 
-/// Record the driver-cached blob of `pipeline_state` under `key` in the PSO cache.
 fn store_compute_pso_blob(
     logical_device: &super::types::LogicalDevice,
     key: u64,
@@ -919,7 +853,6 @@ fn store_compute_pso_blob(
     Ok(())
 }
 
-/// Create a compute pipeline.
 pub(super) fn create(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -1023,7 +956,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a compute pipeline.
 pub(super) fn destroy(state: &Dx12State, pipeline_handle: ComputePipelineHandle) {
     state
         .resources
@@ -1033,12 +965,8 @@ pub(super) fn destroy(state: &Dx12State, pipeline_handle: ComputePipelineHandle)
         .remove(&pipeline_handle);
 }
 
-/// Resolve producer-context fences for a submission's cross-submit waits.
-///
-/// Returns `(producer_fence, value)` pairs so the caller can enqueue the GPU `Wait`s inside
-/// the same `queue_lock` hold as `ExecuteCommandLists`/`Signal` (see
-/// [`super::utils::execute_with_waits_and_signal_context`]). Enqueuing waits outside that lock
-/// races the externally-synchronized command queue and can reorder sibling submits.
+/// Returns `(producer_fence, value)` pairs to enqueue inside the same
+/// `queue_lock` hold as execute/signal; outside it, waits can reorder submits.
 fn apply_cpu_epoch_waits(scope: &Dx12SubmitScope<'_>, sync: Option<&SubmitSync>) -> Result<()> {
     let Some(s) = sync else {
         return Ok(());
@@ -1067,8 +995,6 @@ fn apply_cpu_epoch_waits(scope: &Dx12SubmitScope<'_>, sync: Option<&SubmitSync>)
     Ok(())
 }
 
-/// Resolve GPU queue waits only (no CPU blocking). Used by async enqueue paths and by
-/// callers that already applied [`apply_cpu_epoch_waits`] for sync device submits.
 fn resolve_gpu_epoch_waits(
     scope: &Dx12SubmitScope<'_>,
     sync: Option<&SubmitSync>,
@@ -1102,7 +1028,6 @@ fn resolve_epoch_waits(
     resolve_gpu_epoch_waits(scope, sync)
 }
 
-/// Latest device-global seq retired on the scope's device.
 fn device_retired_for_scope(scope: &Dx12SubmitScope<'_>) -> u64 {
     let device = scope.device_handle;
     let floor = scope
@@ -1155,8 +1080,6 @@ pub(super) fn scope_from_state(
     })
 }
 
-/// Acquire (or create) a compute allocator slot.
-///
 const fn texture_post_copy_layout(is_storage: bool, on_direct_queue: bool) -> D3D12_BARRIER_LAYOUT {
     if is_storage {
         super::storage_uav_layout(on_direct_queue)
@@ -1165,8 +1088,7 @@ const fn texture_post_copy_layout(is_storage: bool, on_direct_queue: bool) -> D3
     }
 }
 
-/// Returns `(command_list, slot_idx)`.  The slot is taken from the
-/// pool when its fence has already signalled; otherwise a fresh one is created.
+/// Index of a recyclable slot (fence signalled), if any.
 fn find_recyclable_allocator_slot(
     pool: &[ComputeAllocatorSlot],
     start: usize,
@@ -1206,7 +1128,6 @@ fn reset_compute_allocator_slot(
     Ok(())
 }
 
-/// Clear the recording guard and reset any retired pool slots on the submission worker.
 pub(super) fn finish_compute_slot_submit(
     logical_device: &types::LogicalDevice,
     sc: &mut types::Dx12SubmissionContext,
@@ -1219,7 +1140,6 @@ pub(super) fn finish_compute_slot_submit(
     pre_reset_retired_compute_slots(logical_device, sc, ctx_fence)
 }
 
-/// Reset pool slots whose GPU work has retired so the render thread can skip `Reset` on acquire.
 pub(super) fn pre_reset_retired_compute_slots(
     logical_device: &types::LogicalDevice,
     sc: &mut types::Dx12SubmissionContext,
@@ -1334,9 +1254,6 @@ fn acquire_allocator_slot(
     Ok((cmd_list, slot_idx))
 }
 
-/// Acquire (or create) a device DIRECT allocator slot for render partitions.
-///
-/// Returns `(command_list, slot_idx)`.
 fn acquire_device_direct_slot(
     scope: &Dx12SubmitScope<'_>,
 ) -> Result<(ID3D12GraphicsCommandList, usize)> {
@@ -1373,11 +1290,9 @@ fn acquire_device_direct_slot(
     Ok((cmd_list, slot_idx))
 }
 
-/// Mutable state threaded through the per-command recording loop.
 struct CmdCtx<'a> {
     command_list: &'a ID3D12GraphicsCommandList,
     command_list7: &'a ID3D12GraphicsCommandList7,
-    /// When true, texture barriers use DIRECT-queue layout tags (render partition on device queue).
     on_direct_queue: bool,
     belt_slices: &'a [(ID3D12Resource, u64)],
     belt_idx: usize,
@@ -1388,15 +1303,12 @@ struct CmdCtx<'a> {
     current_compute_pipeline: Option<ComputePipelineHandle>,
     current_rt: Option<RayTracingPipelineHandle>,
     pending_deletions: Vec<super::types::PendingDeletion>,
-    /// Frame table row chosen at prologue record time (stable under concurrent submits).
     frame_table_row: Option<u32>,
-    /// CPU `pGeometryDescs` must remain valid until `Close()` (DXR spec).
     #[expect(clippy::vec_box)]
     rt_geom_descs: Vec<Box<D3D12_RAYTRACING_GEOMETRY_DESC>>,
 }
 
 impl<'a> CmdCtx<'a> {
-    /// Fresh recording state positioned at the first belt slice and staged upload.
     fn new(
         command_list: &'a ID3D12GraphicsCommandList,
         command_list7: &'a ID3D12GraphicsCommandList7,
@@ -1423,12 +1335,8 @@ impl<'a> CmdCtx<'a> {
     }
 }
 
-/// Emit one `GpuCommand` onto the open command list in `ctx`.
-///
-/// Some arms take `textures.write()` to update [`TextureState::last_layout`]. That is
-/// safe without per-context layout tracking: resource exclusivity prevents two contexts
-/// from recording against the same texture concurrently (see the field doc on
-/// `last_layout`).
+/// Some arms update `last_layout` under `textures.write()`; resource exclusivity
+/// prevents concurrent recording against the same texture.
 #[expect(clippy::too_many_lines)]
 fn record_gpu_command(
     scope: &Dx12SubmitScope<'_>,
@@ -1753,8 +1661,6 @@ fn record_gpu_command(
         GpuCommand::ResourceBarrier(requested) => {
             let _tz = tracy_zone!("dx12.resource_barrier");
 
-            // Dedupe same-resource entries (union of both sides), then emit
-            // buffer + texture groups in a single Barrier() call.
             let merged = dedupe_resource_barriers(requested);
             let mut buf_barriers: Vec<D3D12_BUFFER_BARRIER> = Vec::new();
             let mut tex_barriers: Vec<D3D12_TEXTURE_BARRIER> = Vec::new();
@@ -1794,10 +1700,6 @@ fn record_gpu_command(
                                     ts.is_storage,
                                     ctx.on_direct_queue,
                                 );
-                            // Before = union of the declared usage and the
-                            // tracked layout state. LayoutBefore must be the
-                            // actual tracked layout, and AccessBefore is
-                            // masked to what that layout supports.
                             let declared_before = texture_barrier_state_for_usage(
                                 barrier.before,
                                 ts.is_storage,
@@ -1824,10 +1726,7 @@ fn record_gpu_command(
                             ts.last_layout = layout_after;
                         }
                     }
-                    // Depth attachments are not exposed as sampled
-                    // textures, so no public-API stream can carry this
-                    // barrier yet; the render pass itself transitions the
-                    // depth resource. See `BarrierResource::DepthAttachment`.
+                    // No public stream carries this yet; the render pass transitions depth.
                     BarrierResource::DepthAttachment(_) => {}
                 }
             }
@@ -1836,8 +1735,6 @@ fn record_gpu_command(
             unsafe { barriers::drop_buffer_barriers(&mut buf_barriers) };
             unsafe { barriers::drop_texture_barriers(&mut tex_barriers) };
         }
-        // Declaration marker only; the queue inserts any needed explicit
-        // barriers ahead of it, so there is nothing to record.
         GpuCommand::DeclaredUses(_) => {}
         GpuCommand::ClearBuffer {
             buffer,
@@ -1889,9 +1786,7 @@ fn record_gpu_command(
                         }
                         cleared += this_chunk;
                     }
-                    // Post-barrier: cleared contents visible to broad
-                    // subsequent use (previously only the pre-barrier was
-                    // recorded, leaving visibility to the submit tail).
+                    // Post-barrier: cleared contents visible to broad subsequent use.
                     let mut b_post = [buffer_copy_post_barrier(
                         &buf_resource,
                         D3D12_BARRIER_ACCESS_COPY_DEST,
@@ -1970,7 +1865,6 @@ fn record_gpu_command(
                         data.len() as u64,
                     );
                 }
-                // Post-barrier, as in ClearBuffer.
                 let mut b_post = [buffer_copy_post_barrier(
                     &resource,
                     D3D12_BARRIER_ACCESS_COPY_DEST,
@@ -2329,10 +2223,7 @@ fn record_gpu_command(
             } else {
                 D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
             };
-            // Destination pre-barrier (previously missing): order prior
-            // accesses to the destination before the copy writes it.
-            // Non-storage destinations cannot declare COPY_DEST (debug layer
-            // ID 1332), so they transition through COMMON access.
+            // Non-storage destinations cannot declare `COPY_DEST` (ID 1332).
             let dst_copy_access = if dst_is_storage {
                 D3D12_BARRIER_ACCESS_COPY_DEST
             } else {
@@ -2344,7 +2235,6 @@ fn record_gpu_command(
                 D3D12_BARRIER_ACCESS_COMMON
             };
             let mut pre_barriers = if src == dst {
-                // Same-resource copy: one barrier covering both sides.
                 vec![barriers::buffer_barrier_full(
                     &dst_resource,
                     D3D12_BARRIER_SYNC_ALL,
@@ -2375,8 +2265,6 @@ fn record_gpu_command(
                 barriers::drop_buffer_barriers(&mut pre_barriers);
             }
             unsafe { cl.CopyBufferRegion(&dst_resource, dst_off, &src_resource, src_off, *size) };
-            // Destination post-barrier: copy writes visible to broad
-            // subsequent use, matching texture-copy behaviour.
             let mut b_post = [buffer_copy_post_barrier(
                 &dst_resource,
                 dst_copy_access,
@@ -2423,9 +2311,7 @@ fn record_gpu_command(
                 barriers::drop_buffer_barriers(&mut b_to_copy);
             }
             unsafe { cl.CopyBufferRegion(&dst_resource, src_off, &src_resource, src_off, *size) };
-            // Post-barrier on the source: it returns to broad shader /
-            // indirect / fetch use. The readback twin itself is CPU-read
-            // after the submission fence and takes no GPU barrier.
+            // The readback twin is CPU-read after the fence; no GPU barrier.
             let mut b_post = [barriers::buffer_barrier_full(
                 &src_resource,
                 D3D12_BARRIER_SYNC_COPY,
@@ -2612,7 +2498,6 @@ struct StagingFinish {
     belt_idx: usize,
 }
 
-/// Close the command list, execute, signal, update the pool slot, and finish staging.
 fn execute_signal_and_finish(
     scope: &Dx12SubmitScope<'_>,
     command_list: &ID3D12GraphicsCommandList,
@@ -2719,7 +2604,6 @@ fn execute_signal_and_finish(
     Ok(fence_value)
 }
 
-/// Stamp descriptor-slot usage, queue pending deletions and set the allocator slot fence.
 fn register_submission(
     scope: &Dx12SubmitScope<'_>,
     ctx: ContextHandle,
@@ -2742,7 +2626,6 @@ fn register_submission(
     }
 }
 
-/// Publish the submitted sequence number and the pending GPU profile.
 fn publish_submission(
     scope: &Dx12SubmitScope<'_>,
     fence_value: TimelineValue,
@@ -2756,7 +2639,6 @@ fn publish_submission(
     }
 }
 
-/// Record the close-failure on the frame table and build the error with debug-layer messages.
 fn close_failure_error(
     scope: &Dx12SubmitScope<'_>,
     device_handle: DeviceHandle,
@@ -2778,7 +2660,6 @@ fn close_failure_error(
     )
 }
 
-/// Drain context deletions and GPU profiles that `ctx_fence` has already completed.
 fn drain_completed_context_work(
     scope: &Dx12SubmitScope<'_>,
     logical_device: &super::types::LogicalDevice,
@@ -2795,7 +2676,6 @@ fn drain_completed_context_work(
     super::context::drain_pending_gpu_profiles_up_to(logical_device, &mut sc_guard, ctx_completed);
 }
 
-/// Staging-pool entries of `uploads` that must be released after submission.
 fn pooled_upload_entries(
     uploads: Vec<super::texture::StagedTextureUpload>,
 ) -> Vec<super::staging::TextureStagingEntry> {
@@ -2808,7 +2688,6 @@ fn pooled_upload_entries(
         .collect()
 }
 
-/// Retire staging-belt slices and release pooled texture staging at `fence_value`.
 fn finish_staging(
     scope: &Dx12SubmitScope<'_>,
     fence_value: TimelineValue,
@@ -2823,8 +2702,6 @@ fn finish_staging(
     }
 }
 
-/// Close, execute on the device DIRECT queue, and signal [`LogicalDevice::fence`].
-///
 #[expect(clippy::too_many_arguments)]
 fn execute_signal_and_finish_device(
     scope: &Dx12SubmitScope<'_>,
@@ -2915,7 +2792,6 @@ fn execute_signal_and_finish_device(
     Ok(fence_value)
 }
 
-/// Commands that must be recorded on the device DIRECT queue (DXR).
 const fn is_device_queue_command(command: &GpuCommand) -> bool {
     matches!(
         command,
@@ -2925,9 +2801,6 @@ const fn is_device_queue_command(command: &GpuCommand) -> bool {
     )
 }
 
-/// Acquire a command list: device DIRECT queue slot when `route_device`, else a context slot.
-///
-/// Returns `(list, slot index, on_device_queue)`.
 fn acquire_submit_slot(
     scope: &Dx12SubmitScope<'_>,
     route_device: bool,
@@ -2941,7 +2814,6 @@ fn acquire_submit_slot(
     Ok((list, slot_idx, route_device))
 }
 
-/// Commands that carry CPU data to be staged before recording.
 const fn is_upload_command(command: &GpuCommand) -> bool {
     matches!(
         command,
@@ -2952,7 +2824,6 @@ const fn is_upload_command(command: &GpuCommand) -> bool {
     )
 }
 
-/// Reclaim completed staging-belt slices and pooled texture staging entries.
 fn reclaim_staging(scope: &Dx12SubmitScope<'_>) {
     let completed = device_retired_for_scope(scope);
     let mut sc = scope.sc.lock_unpoisoned();
@@ -2960,7 +2831,6 @@ fn reclaim_staging(scope: &Dx12SubmitScope<'_>) {
     sc.texture_staging_pool.reclaim(completed);
 }
 
-/// Result of the upload pre-pass: belt slices and staged texture uploads, in command order.
 #[derive(Default)]
 struct UploadPrepass {
     belt_slices: Vec<(ID3D12Resource, u64)>,
@@ -2968,7 +2838,6 @@ struct UploadPrepass {
 }
 
 impl UploadPrepass {
-    /// Stage the upload payload of one command; non-upload commands are ignored.
     fn stage(
         &mut self,
         scope: &Dx12SubmitScope<'_>,
@@ -3066,7 +2935,6 @@ impl UploadPrepass {
     }
 }
 
-/// Stage every upload command of `commands` (staging belt + texture staging pool).
 fn stage_uploads<'a>(
     scope: &Dx12SubmitScope<'_>,
     commands: impl Iterator<Item = &'a GpuCommand>,
@@ -3084,7 +2952,6 @@ fn stage_uploads<'a>(
     Ok(prepass)
 }
 
-/// Create the optional timestamp profile, bind descriptor heaps and write the start timestamp.
 fn begin_gpu_profile(
     scope: &Dx12SubmitScope<'_>,
     command_list: &ID3D12GraphicsCommandList,
@@ -3109,7 +2976,6 @@ fn begin_gpu_profile(
     prof
 }
 
-/// Write the end timestamp and resolve the profile queries into the readback buffer.
 fn end_gpu_profile(
     command_list: &ID3D12GraphicsCommandList,
     profile: Option<&Dx12GpuProfileResources>,
@@ -3130,8 +2996,6 @@ fn end_gpu_profile(
     }
 }
 
-/// Execute on the device DIRECT queue when `device_owner_missing_msg` is [`Some`] (the message
-/// is the error if the device owner handle is absent), otherwise on the context queue.
 fn finish_submission(
     scope: &Dx12SubmitScope<'_>,
     command_list: &ID3D12GraphicsCommandList,
@@ -3157,7 +3021,6 @@ fn finish_submission(
     )
 }
 
-/// Submit compute commands without blocking. Returns a fence token for polling/waiting.
 pub(super) fn submit_with_scope(
     scope: &Dx12SubmitScope<'_>,
     ctx: ContextHandle,
@@ -3264,7 +3127,6 @@ pub(super) fn submit(
     submit_with_scope(&scope, ctx, commands, sync)
 }
 
-/// Global barrier ordering compute/copy writes before render-pass reads and writes.
 const fn compute_to_render_barrier() -> D3D12_GLOBAL_BARRIER {
     D3D12_GLOBAL_BARRIER {
         SyncBefore: D3D12_BARRIER_SYNC(
@@ -3292,7 +3154,6 @@ const fn compute_to_render_barrier() -> D3D12_GLOBAL_BARRIER {
     }
 }
 
-/// Record all graph segments in order, tracking whether the frame-table prologue is recorded.
 fn record_graph_commands(
     scope: &Dx12SubmitScope<'_>,
     device_handle: DeviceHandle,
@@ -3316,7 +3177,6 @@ fn record_graph_commands(
     Ok(())
 }
 
-/// Record one graph segment (compute command or offscreen render pass) into `cmd_ctx`.
 fn record_graph_command(
     scope: &Dx12SubmitScope<'_>,
     device_handle: DeviceHandle,
@@ -3383,7 +3243,6 @@ fn record_graph_command(
                     unsafe {
                         barriers::barrier_textures(list7, &[depth_after]);
                     }
-                    // The next pass's depth barrier starts from here.
                     rt.set_depth_layout(D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ);
                 }
             }
@@ -3392,11 +3251,7 @@ fn record_graph_command(
     Ok(())
 }
 
-/// Submit mixed compute + render graph commands in a single command list.
-///
-/// Eliminates CPU waits between compute and render segments by recording
-/// everything into one `ID3D12GraphicsCommandList7` and performing a single
-/// `ExecuteCommandLists` + `Signal(fence)` at the end.
+/// One command list and one execute/signal for all segments: no CPU waits between.
 pub(super) fn submit_graph_with_scope(
     scope: &Dx12SubmitScope<'_>,
     ctx: ContextHandle,
@@ -3515,7 +3370,6 @@ pub(super) fn submit_graph(
     submit_graph_with_scope(&scope_from_state(state, ctx)?, ctx, commands, sync)
 }
 
-/// Check if the fence for the given token has signaled.
 #[expect(
     dead_code,
     reason = "retained for deprecated fence-based paths; timeline uses fence internally"
@@ -3531,7 +3385,6 @@ pub(super) fn is_fence_complete(
     (unsafe { logical_device.fence.GetCompletedValue() }) >= token
 }
 
-/// Block until the fence signals.
 #[expect(dead_code, reason = "retained for deprecated fence-based paths")]
 pub(super) fn wait_fence(
     state: &Dx12State,
@@ -3553,7 +3406,6 @@ pub(super) fn wait_fence(
     Ok(())
 }
 
-/// Wait with timeout. Returns Ok(true) if signaled, Ok(false) if timeout elapsed.
 #[expect(dead_code, reason = "retained for deprecated fence-based paths")]
 pub(super) fn wait_fence_timeout(
     state: &Dx12State,
@@ -3606,8 +3458,6 @@ mod barrier_lowering_tests {
 
     #[test]
     fn render_read_texture_rests_in_srv_layout_with_pixel_sync() {
-        // Regression: render-stage texture reads used to lower to the
-        // render-target layout with render-target sync.
         let (sync, access, layout) =
             texture_barrier_state_for_usage(usage(Access::Read, Stage::Render), true, true);
         assert_eq!(layout, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE);
@@ -3663,7 +3513,6 @@ mod barrier_lowering_tests {
         assert_ne!(sync.0 & D3D12_BARRIER_SYNC_COMPUTE_SHADING.0, 0);
         assert_ne!(access.0 & D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0, 0);
         assert_ne!(access.0 & D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0, 0);
-        // Present contributes nothing but does not pollute the union.
         let (sync, access) = union_before_state(
             (D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS),
             (
@@ -3678,9 +3527,7 @@ mod barrier_lowering_tests {
 
     #[test]
     fn before_access_masked_to_tracked_layout() {
-        // generate_mipmaps after write_texture: declared storage-write,
-        // tracked COPY_DEST. UAV access with COPY_DEST layout is an invalid
-        // enhanced barrier and fails command-list Close() on WARP.
+        // Declared storage-write vs tracked `COPY_DEST`: UAV access there is invalid.
         let (sync, access) = union_before_state(
             (
                 D3D12_BARRIER_SYNC_COMPUTE_SHADING,

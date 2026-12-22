@@ -27,49 +27,37 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 
-/// Sentinel in [`ContextFrameTable::last_token_for_row`]: row is reserved for CPU
-/// staging / recording and must not be claimed by another submitter until
-/// [`record_submission`] stores the GPU timeline value (or `0` on abort).
+/// Row reserved for CPU staging/recording until [`record_submission`] stores the
+/// GPU timeline value (or `0` on abort).
 const ROW_IN_USE: u64 = u64::MAX;
 
-/// Per-context frame-table GPU resources and ring state.
 pub struct ContextFrameTable {
     pub selector: BufferHandle,
     pub device_table: BufferHandle,
-    /// Bindless heap slot of this context's selector cell (shader `_rs1`).
     pub selector_slot: u32,
-    /// Bindless heap slot of this context's device-local table (shader `_rs2`).
     pub table_slot: u32,
     pub staging: ID3D12Resource,
     pub staging_mapped: usize,
     pub submission_counter: AtomicU32,
-    /// Last GPU timeline value that used each upload row (`0` = free/unused,
-    /// [`ROW_IN_USE`] = reserved by a submitter that has not yet recorded).
-    ///
-    /// Reuse waits for this value on the context (or device) fence — backpressure
-    /// when CPU submission outruns GPU consumption of the finite ring.
+    /// Last timeline value per row (`0` = free, [`ROW_IN_USE`] = reserved);
+    /// reuse waits on it (backpressure when submission outruns the ring).
     pub last_token_for_row: [AtomicU64; FRAME_TABLE_ROWS as usize],
 }
 
 impl ContextFrameTable {
-    /// Completion token of `row`, or `None` when `row` exceeds [`FRAME_TABLE_ROWS`].
     fn row_token(&self, row: u32) -> Option<&AtomicU64> {
         self.last_token_for_row.get(usize::try_from(row).ok()?)
     }
 }
 
-/// Reserve user bindless slots once per device (low protocol slots stay unused).
+/// Low protocol slots stay unused.
 pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
     ld.resource_registry
         .ensure_cbv_start(FRAME_TABLE_USER_SLOT_BASE);
 }
 
-/// Create per-context frame-table buffers at per-context bindless slots.
-///
-/// Slots come from the device's descriptor registry (like any other buffer),
-/// so concurrent contexts on one device never share mutable descriptor slots
-/// and no rebinding at execute time is needed. The slot indices reach shaders
-/// via push constants (`_rs1`/`_rs2`).
+/// Per-context registry slots: contexts never share mutable descriptors, and
+/// slot indices reach shaders via push constants (`_rs1`/`_rs2`).
 pub fn init_context(
     state: &Dx12State,
     device_handle: super::DeviceHandle,
@@ -138,10 +126,7 @@ pub fn init_context(
     Ok(ft)
 }
 
-/// Lazy-init the device-owned frame table used by legacy `render_to_target`.
-///
-/// Standalone render passes have no submission context; they must not borrow a
-/// live context's ring buffer or advance its `submission_counter`.
+/// Standalone passes must not borrow a live context's ring or advance its counter.
 pub fn ensure_legacy_frame_table(
     state: &Dx12State,
     device_handle: super::DeviceHandle,
@@ -162,11 +147,7 @@ pub fn ensure_legacy_frame_table(
     Ok(ft)
 }
 
-/// Write this context's selector/table UAV descriptors at its per-context slots.
-///
-/// Called once at context init. Each context owns disjoint heap indices from the
-/// registry, so concurrent inits may write the shared heap safely (non-overlapping
-/// descriptor regions). No rebinding at execute time is ever needed.
+/// Disjoint per-context heap indices make concurrent inits safe.
 pub fn bind_to_bindless_heap(
     ld: &LogicalDevice,
     ft: &ContextFrameTable,
@@ -216,10 +197,7 @@ fn write_uav_at_slot(
     }
 }
 
-/// Destroy per-context frame-table resources: staging memory, the selector and
-/// table buffer entries, and their per-context bindless slots.
-///
-/// Caller guarantees the context's GPU work has fully retired.
+/// Caller guarantees the context's GPU work has retired.
 pub fn destroy_context(
     state: &Dx12State,
     device_handle: super::DeviceHandle,
@@ -249,7 +227,6 @@ pub fn destroy_context_resources(
     registry.reclaim_buffer_slots(ft.device_table);
 }
 
-/// Roll back buffer registry entries when [`init_context`] fails mid-flight.
 fn release_registered_buffers(state: &Dx12State, ld: &LogicalDevice, handles: &[BufferHandle]) {
     let mut buffers = state.resources.buffers.write_unpoisoned();
     for &handle in handles {
@@ -429,7 +406,6 @@ fn transition_buffer(
     }
 }
 
-/// Record the GPU timeline value that owns `row` after Signal (or `0` to abort a reservation).
 pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     debug_assert!(
         token != ROW_IN_USE,
@@ -440,10 +416,8 @@ pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     }
 }
 
-/// Clears [`ROW_IN_USE`] on drop unless [`Self::take`] / [`Self::commit`] runs first.
-///
-/// Use around record paths that may `?`-bail after [`record_prologue`] so a failed
-/// submit cannot leave a row permanently reserved.
+/// Clears [`ROW_IN_USE`] on drop unless taken/committed, so a failed submit
+/// cannot leave a row permanently reserved.
 pub struct RowReservation<'a> {
     ft: &'a ContextFrameTable,
     row: Option<u32>,
@@ -458,7 +432,6 @@ impl<'a> RowReservation<'a> {
         self.row = Some(row);
     }
 
-    /// Disarm without recording (caller will [`record_submission`] itself).
     pub(crate) const fn take(&mut self) -> Option<u32> {
         self.row.take()
     }
@@ -478,7 +451,6 @@ impl Drop for RowReservation<'_> {
     }
 }
 
-/// Wait until `fence` has reached `token`, then claim the row with [`ROW_IN_USE`].
 fn reserve_row_with_backpressure(
     ft: &ContextFrameTable,
     row: u32,
@@ -518,10 +490,7 @@ fn write_row_payload(ft: &ContextFrameTable, data: &[u32], row: u32) {
     }
 }
 
-/// CPU staging write before a submission (row bump + table bytes; GPU copy is in the CB).
-///
-/// When the ring wraps onto a row still referenced by in-flight GPU work, this blocks on
-/// that work's fence value (bounded pipeline backpressure) before overwriting upload bytes.
+/// Wrapping onto an in-flight row blocks on its fence before overwriting.
 pub fn write_staging_for_submission(
     contexts: &super::types::SharedContextMap,
     _ld: &super::types::SharedLogicalDevice,
@@ -548,7 +517,6 @@ pub fn write_staging_for_submission(
     Ok(row)
 }
 
-/// Refresh the active row in the device-local table without advancing the selector.
 pub fn sync_table_row_to_device(
     record: &super::submit_session::Dx12RecordState<'_>,
     _device_handle: super::DeviceHandle,
@@ -612,7 +580,6 @@ pub fn sync_table_row_to_device(
     Ok(())
 }
 
-/// CPU staging write for legacy standalone render (no context eviction).
 fn write_staging_standalone(
     frame_table: &ContextFrameTable,
     fence: &ID3D12Fence,
@@ -702,7 +669,6 @@ fn record_prologue_gpu_copies(
     Ok(())
 }
 
-/// CPU staging write + GPU copy prologue for legacy `render_to_target`.
 pub fn record_prologue_legacy(
     frame_table: &ContextFrameTable,
     fence: &ID3D12Fence,
@@ -715,13 +681,9 @@ pub fn record_prologue_legacy(
     Ok(row)
 }
 
-/// CPU staging write + GPU copy prologue.
-///
-/// The prologue copies the active row index into this context's selector buffer.
-/// That buffer is shared across all command lists on the context; correctness
-/// assumes every submission for the context runs on the same FIFO queue so
-/// command lists retire in submit order and a later prologue cannot clobber the
-/// selector while an earlier list's dispatches are still executing.
+/// The selector buffer is shared across the context's lists; correctness assumes
+/// one FIFO queue, so lists retire in submit order and a later prologue cannot
+/// clobber the selector mid-execution.
 pub fn record_prologue(
     contexts: &super::types::SharedContextMap,
     ld: &super::types::SharedLogicalDevice,
@@ -736,7 +698,6 @@ pub fn record_prologue(
     Ok(row)
 }
 
-/// Lower render commands and build staging for standalone render passes (not graph submit).
 pub fn prepare_render_commands(
     record: &super::submit_session::Dx12RecordState<'_>,
     commands: &[crate::backend::RenderCommand],
@@ -811,7 +772,6 @@ pub fn prepare_render_commands(
 mod tests {
     use super::*;
 
-    /// Minimal stand-in so we can exercise token bookkeeping without a GPU.
     fn empty_tokens() -> [AtomicU64; FRAME_TABLE_ROWS as usize] {
         std::array::from_fn(|_| AtomicU64::new(0))
     }

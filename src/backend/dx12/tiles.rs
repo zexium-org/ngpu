@@ -1,16 +1,9 @@
-//! Tile heap pool and [`ID3D12CommandQueue::UpdateTileMappings`] helpers for reserved buffers.
+//! Tile heap pool and `UpdateTileMappings` helpers for reserved buffers.
 //!
-//! ## Ordering vs command lists
-//!
-//! `UpdateTileMappings` is executed on the [`ID3D12CommandQueue`] directly (not inside a command
-//! list). On a given queue, the D3D12 runtime orders these calls relative to
-//! [`ID3D12CommandQueue::ExecuteCommandLists`]: mappings become visible to subsequent executes on
-//! **that same queue**. Ngpu uses a single `DIRECT` queue per device, so tile map/unmap done
-//! during reserved-buffer creation, `set_logical_size`, or `hint_unused_above` in the `buffer`
-//! module is visible to the next compute/graphics submission without extra barriers. When a
-//! reserved buffer is migrated to a committed resource on resize, the copy command list is recorded
-//! and executed on that queue while source tiles are still mapped; teardown of the old reserved
-//! resource is deferred until the fence passes.
+//! `UpdateTileMappings` runs on the queue directly and is ordered against
+//! `ExecuteCommandLists` on that same queue, so mappings are visible to the next
+//! submission without extra barriers. On migration to a committed resource the copy
+//! runs while source tiles stay mapped; old-resource teardown waits for the fence.
 
 use super::cast::saturating_u32;
 use std::ffi::c_void;
@@ -34,7 +27,6 @@ struct HeapChunk {
     free: Vec<u32>,
 }
 
-/// Sub-allocates 64 KiB tiles from [`ID3D12Heap`] chunks for reserved buffer mappings.
 pub struct TileHeapPool {
     chunks: Vec<HeapChunk>,
 }
@@ -59,7 +51,6 @@ impl TileHeapPool {
     }
 }
 
-/// Unmap a contiguous run (NULL heap mappings).
 pub fn unmap_tile_run(
     queue: &ID3D12CommandQueue,
     resource: &ID3D12Resource,
@@ -100,9 +91,7 @@ pub fn unmap_tile_run(
     }
 }
 
-/// Unmap every mapped tile and return heap slots to `pool` (if any).
-///
-/// Coalesces adjacent mapped tiles into fewer `UpdateTileMappings` calls.
+/// Unmaps all tiles (coalescing adjacent runs) and returns heap slots to `pool`.
 pub fn teardown_reserved_mappings(
     queue: &ID3D12CommandQueue,
     pool: &mut Option<TileHeapPool>,

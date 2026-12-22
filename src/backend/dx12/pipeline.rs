@@ -1,5 +1,3 @@
-//! Pipeline creation and management.
-
 use super::cast::saturating_u32;
 use super::types::PipelineState;
 use super::{DeviceHandle, Dx12State, PipelineHandle, pso_cache, shader, utils};
@@ -243,7 +241,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Create a graphics pipeline with depth testing.
 #[expect(clippy::too_many_lines)]
 pub(super) fn create_with_depth(
     state: &Dx12State,
@@ -557,7 +554,6 @@ const fn mesh_pso_tail(
     }
 }
 
-/// Fixed-function rasterizer state shared by all mesh pipelines.
 fn mesh_rasterizer_desc() -> D3D12_RASTERIZER_DESC {
     D3D12_RASTERIZER_DESC {
         FillMode: D3D12_FILL_MODE_SOLID,
@@ -574,7 +570,6 @@ fn mesh_rasterizer_desc() -> D3D12_RASTERIZER_DESC {
     }
 }
 
-/// Create the mesh PSO from a pipeline-state stream, with an amplification stage when given.
 fn create_mesh_pso(
     logical_device: &super::types::LogicalDevice,
     root: PsoSubobject<*mut core::ffi::c_void>,
@@ -610,7 +605,6 @@ fn create_mesh_pso(
     }
 }
 
-/// Create a mesh (+ optional amplification) graphics pipeline via a PSO stream.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create_mesh(
     state: &Dx12State,
@@ -715,7 +709,6 @@ pub(super) fn create_mesh(
     Ok(handle)
 }
 
-/// Destroy a pipeline.
 pub(super) fn destroy(state: &Dx12State, pipeline_handle: PipelineHandle) {
     state
         .resources

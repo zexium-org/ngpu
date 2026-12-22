@@ -1,35 +1,9 @@
-//! DirectX 12 backend implementation.
+//! DirectX 12 backend (Feature Level 12.0+, Slang to DXIL SM 6.6).
 //!
-//! Targets D3D12 Feature Level 12.0+ on Windows.
-//! Uses Slang for shader compilation (Slang -> DXIL directly with SM 6.6).
-//!
-//! ## WARP (software D3D12)
-//!
-//! Set **`NGPU_DX12_FORCE_WARP=1`** to run on the DX12 WARP software rasterizer.
-//! This registers WARP with DXGI and redirects [`Instance::request_adapter`](crate::api::Instance::request_adapter)
-//! to it, even when hardware GPUs are present. Use on headless CI (no GPU) or locally to
-//! reproduce WARP-specific rendering bugs.
-//!
-//! Each submission context owns a **COMPUTE** queue. Graphics (`RenderPass`) and
-//! present run on the device **DIRECT** queue (`LogicalDevice::command_queue`).
-//!
-//! After the first WARP device is created, Ngpu logs one stderr line showing which
-//! `d3d10warp.dll` was loaded — useful to confirm a side-loaded `NuGet` build is active.
-//!
-//! See `docs/src/architecture/backends.md` (DX12 / WARP section) for `NuGet` side-loading
-//! instructions.
-//!
-//! ## Reserved (tiled) buffers
-//!
-//! When **`NGPU_DX12_DISABLE_RESERVED_BUFFERS=1`**, oversize `Buffer::new_with_capacity_hint`
-//! uses committed resources instead of reserved resources and tile heap mapping. Runtime
-//! capabilities report `buffer_resize_cost` as `Copy` in that mode. Use this if a driver stack
-//! faults during tile mapping; capture a GPU hang dump / enable the D3D12 debug layer first.
-//!
-//! ## Module Structure
-//!
-//! - `types`: Internal state structs for devices, buffers, shaders, etc.
-//! - `utils`: Format conversion and helpers
+//! `NGPU_DX12_FORCE_WARP=1` forces the WARP software rasterizer (headless CI);
+//! `NGPU_DX12_DISABLE_RESERVED_BUFFERS=1` uses committed resources instead of
+//! reserved/tiled buffers. Contexts own COMPUTE queues; graphics and present run
+//! on the device DIRECT queue.
 
 mod api_log;
 mod barriers;
@@ -75,43 +49,27 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Adapter ID for the WARP device from `IDXGIFactory4::EnumWarpAdapter`.
-/// Used when `NGPU_DX12_FORCE_WARP=1`.
 pub const WARP_ADAPTER_ID: u32 = u32::MAX;
 
-/// Whether `NGPU_DX12_FORCE_WARP=1` is set.
-///
-/// Registers WARP with DXGI and redirects [`Instance::request_adapter`](crate::api::Instance::request_adapter)
-/// to the WARP adapter regardless of what hardware GPUs are present.
 pub fn env_force_warp() -> bool {
     std::env::var("NGPU_DX12_FORCE_WARP").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// UAV layout tag for storage textures.
-///
-/// Always the queue-agnostic tag. Textures are shared across context COMPUTE lists and
-/// the device DIRECT queue; `DIRECT_QUEUE_*` / `COMPUTE_QUEUE_*` layouts are illegal as
-/// `LayoutBefore` on the other queue type, and remapping the enum without a matching
-/// transition fails the debug layer's layout tracker.
+/// Always the queue-agnostic tag: queue-specific layouts are illegal as
+/// `LayoutBefore` on the other queue type and fail layout tracking.
 pub const fn storage_uav_layout(
     _on_direct_queue: bool,
 ) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
     windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS
 }
 
-/// SRV layout tag for sampled textures (see [`storage_uav_layout`]).
 pub const fn shader_resource_layout(
     _on_direct_queue: bool,
 ) -> windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT {
     windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT_SHADER_RESOURCE
 }
 
-/// Normalize a stored [`TextureState::last_layout`] for the queue recording the barrier.
-///
-/// Legacy / init paths may still leave queue-specific tags in `last_layout`. Map those to
-/// the queue-agnostic equivalents so COMPUTE and DIRECT lists can both record barriers.
-/// Prefer storing agnostic layouts going forward ([`storage_uav_layout`] /
-/// [`shader_resource_layout`]).
+/// Maps legacy queue-specific tags in `last_layout` to queue-agnostic ones.
 pub const fn texture_layout_for_command_list(
     stored: windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT,
     _on_direct_queue: bool,
@@ -140,20 +98,15 @@ fn env_allow_warp() -> bool {
     env_force_warp()
 }
 
-/// Reserved (`CreateReservedResource`) buffers can be disabled for troubleshooting.
-///
-/// Set **`NGPU_DX12_DISABLE_RESERVED_BUFFERS=1`** to use committed oversize allocations instead of
-/// tile heaps + [`UpdateTileMappings`]. In that mode, [`Dx12Backend::adapter_capabilities`] reports
-/// `buffer_resize_cost` as [`crate::types::BufferResizeCost::Copy`] (not `PageBind`).
+/// `NGPU_DX12_DISABLE_RESERVED_BUFFERS=1`: committed allocations instead of tile
+/// heaps; capabilities then report `BufferResizeCost::Copy`.
 pub fn env_disable_reserved_buffers() -> bool {
     std::env::var("NGPU_DX12_DISABLE_RESERVED_BUFFERS")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
 }
 
-/// The D3D12 debug layer raises SEH exception 0x87D when it detects API
-/// violations. Without a handler, the default behaviour terminates the process
-/// with exit code 2173 (= 0x87D). This filter catches the exception so that
-/// the debug layer message is surfaced through the info queue instead.
+/// Catches the debug layer's SEH exception 0x87D so its message surfaces via the
+/// info queue instead of terminating the process (exit 2173).
 pub(super) fn install_debug_layer_exception_handler() {
     const D3D12_DEBUG_LAYER_EXCEPTION: u32 = 0x87D;
 
@@ -200,16 +153,12 @@ pub(super) fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// RT diagnostics requested (`NGPU_DX12_RT_TRACE=1`): debug layer, GBV, info-queue dumps.
 pub(super) fn rt_trace_enabled() -> bool {
     env_flag("NGPU_DX12_RT_TRACE")
 }
 
-/// True when the D3D12 debug layer will be enabled.
-///
-/// Explicit `NGPU_DX12_DEBUG=1` / `NGPU_DX12_RT_TRACE=1` wins over
-/// `NGPU_DX12_NO_DEBUG=1` (CI sets the latter; diagnostics must still be
-/// switchable on per test process). Otherwise: debug builds only.
+/// `NGPU_DX12_DEBUG=1`/`NGPU_DX12_RT_TRACE=1` override `NGPU_DX12_NO_DEBUG=1`;
+/// otherwise debug builds only.
 pub fn is_debug_mode() -> bool {
     if env_flag("NGPU_DX12_DEBUG") || rt_trace_enabled() {
         return true;
@@ -226,11 +175,7 @@ pub fn env_enable_dred() -> bool {
         || std::env::var("NGPU_DX12_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// Get or create a DX12 backend for one [`crate::api::Instance`].
-///
-/// Each instance owns independent `Dx12State` (resource tables, contexts, devices) so
-/// lock-free submit sessions never share mutable backend state across concurrent clients.
-/// DXGI factory + adapter enumeration are process-wide via `process_shared::process_shared`.
+/// Each instance owns independent `Dx12State`; DXGI factory/adapters are process-wide.
 pub fn shared_backend(
     validation: crate::validation_env::Validation,
 ) -> anyhow::Result<Arc<Mutex<Box<dyn super::GpuBackendMut>>>> {
@@ -240,13 +185,11 @@ pub fn shared_backend(
     )))
 }
 
-/// DirectX 12 backend.
 pub struct Dx12Backend {
     state: Dx12State,
 }
 
 impl Dx12Backend {
-    /// Create a new DX12 backend that runs the checks in `validation`.
     pub fn with_validation(validation: crate::validation_env::Validation) -> Result<Self> {
         tracing::info!("Initializing DX12 backend");
 
@@ -310,9 +253,7 @@ impl Dx12Backend {
         Ok(Self { state })
     }
 
-    /// Wait for the GPU to finish all work on a device: every live context's own queue
-    /// (each context owns its own `ID3D12CommandQueue`), then the device's shared queue for
-    /// any remaining device-attributed (non-context) work.
+    /// Drains every context queue, then the device queue.
     fn wait_for_gpu(&self, device_handle: DeviceHandle, device: &LogicalDevice) -> Result<()> {
         context::wait_for_all_contexts_on_device(&self.state, device_handle);
         let fence_value = device
@@ -324,12 +265,8 @@ impl Dx12Backend {
     }
 }
 
-/// Serialize DX12 device create/destroy across all backend instances in the process.
-///
-/// Parallel `cargo test` creates one backend (and often one device) per test thread. The D3D12
-/// debug layer tracks objects process-wide; concurrent `ID3D12Device` teardown races there and
-/// shows up as `STATUS_ACCESS_VIOLATION` reading a near-null pointer (observed IP in system
-/// range, fault target `0xEB40`) after `Dx12Backend::drop` with `devices == 0`.
+/// Serializes device create/destroy process-wide: the debug layer tracks objects
+/// globally and concurrent teardown races there (observed access violation).
 pub(super) static DEVICE_LIFETIME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Dx12Backend {
@@ -355,7 +292,6 @@ impl Dx12Backend {
         tracing::info!("Destroyed DX12 device {}", device_handle);
     }
 
-    /// Waits for all GPU work on the device, then releases queued deletions and the legacy frame table.
     fn drain_device(&self, device_handle: DeviceHandle, logical_device: &LogicalDevice) {
         let _ = logical_device.submission_worker.flush();
         let _ = self.wait_for_gpu(device_handle, logical_device);
@@ -372,7 +308,6 @@ impl Dx12Backend {
         }
     }
 
-    /// Removes every resource entry owned by `device_handle`.
     fn remove_device_resources(&mut self, device_handle: DeviceHandle) {
         let resources = &mut self.state.resources;
         resources
@@ -411,7 +346,6 @@ impl Dx12Backend {
     }
 }
 
-/// Persists the device's PSO blobs to the user cache directory when dirty.
 fn save_pso_cache(logical_device: &LogicalDevice) {
     let pso_cache = logical_device.pso_cache.read_unpoisoned();
     if !pso_cache.dirty {
