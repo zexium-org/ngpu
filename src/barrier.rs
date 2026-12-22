@@ -226,22 +226,29 @@ impl Usage {
         if !self.kind().is_empty() {
             return self;
         }
-        let kind = if self.stage.contains(Stage::TRANSFER) {
-            Access::COPY
-        } else if self.stage.contains(Stage::INDIRECT) {
-            Access::INDIRECT
-        } else if !is_texture && self.stage.contains(Stage::VERTEX_INPUT) {
-            // 旧 Stage::Render は VERTEX_INPUT を含むため、テクスチャでは除外する。
-            Access::VERTEX_FETCH | Access::INDEX_FETCH
-        } else if self.writes() {
+        // 旧エイリアスは複数段の集合（Compute = COMPUTE | RAY_TRACING |
+        // INDIRECT、Render は VERTEX_INPUT を含む）なので、else-if で
+        // 最初の段だけ拾うと種別が落ちる（例: Write + Compute が
+        // INDIRECT のみになり STORAGE が消える）。該当規則は全部和集合。
+        let mut kind = Access::empty();
+        if self.stage.contains(Stage::TRANSFER) {
+            kind |= Access::COPY;
+        }
+        if !is_texture && self.stage.contains(Stage::INDIRECT) {
+            kind |= Access::INDIRECT;
+        }
+        if !is_texture && self.stage.contains(Stage::VERTEX_INPUT) {
+            kind |= Access::VERTEX_FETCH | Access::INDEX_FETCH;
+        }
+        if self.writes() {
             if is_texture
                 && self
                     .stage
                     .intersects(Stage::COLOR_OUTPUT | Stage::DEPTH_STENCIL)
             {
-                Access::ATTACHMENT
-            } else {
-                Access::STORAGE
+                kind |= Access::ATTACHMENT;
+            } else if self.stage.intersects(Stage::SHADER) {
+                kind |= Access::STORAGE;
             }
         } else if is_texture {
             if self.stage.intersects(
@@ -252,13 +259,23 @@ impl Usage {
                     | Stage::DEPTH_STENCIL
                     | Stage::PRESENT,
             ) {
+                kind |= Access::SAMPLED;
+            } else if self.stage.intersects(Stage::SHADER) {
+                kind |= Access::SAMPLED | Access::STORAGE;
+            }
+        } else if self.stage.intersects(Stage::SHADER) {
+            kind |= Access::STORAGE | Access::UNIFORM;
+        }
+        if kind.is_empty() {
+            // 段から種別が決まらない場合の従来フォールバック。
+            kind = if self.writes() {
+                Access::STORAGE
+            } else if is_texture {
                 Access::SAMPLED
             } else {
-                Access::SAMPLED | Access::STORAGE
-            }
-        } else {
-            Access::STORAGE | Access::UNIFORM
-        };
+                Access::STORAGE | Access::UNIFORM
+            };
+        }
         Self {
             access: self.access | kind,
             stage: self.stage,
@@ -602,6 +619,25 @@ mod tests {
         assert_eq!(
             usage(Access::Read, Stage::COMPUTE).resolved(false).kind(),
             Access::STORAGE | Access::UNIFORM
+        );
+        // 旧 Stage::Compute は INDIRECT を含むが、STORAGE を落とさない。
+        assert!(
+            usage(Access::Write, Stage::Compute)
+                .resolved(false)
+                .kind()
+                .contains(Access::STORAGE)
+        );
+        assert!(
+            usage(Access::Write, Stage::Compute)
+                .resolved(true)
+                .kind()
+                .contains(Access::STORAGE)
+        );
+        assert!(
+            usage(Access::Read, Stage::Compute)
+                .resolved(false)
+                .kind()
+                .contains(Access::STORAGE)
         );
         // 指定済みは不変で冪等。
         assert_eq!(
