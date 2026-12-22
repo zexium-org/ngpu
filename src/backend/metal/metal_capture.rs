@@ -1,21 +1,7 @@
-//! Opt-in programmatic Metal GPU capture (`MTLCaptureManager`).
-//!
-//! Enable with `NGPU_METAL_CAPTURE`:
-//!
-//! | Value | Behaviour |
-//! |-------|-----------|
-//! | `1` / `true` / `yes` | Capture to Xcode Developer Tools |
-//! | `/path/to/out.gputrace` | Write a `.gputrace` document |
-//! | `path,skip=N,frames=M` | Path (or `1`) plus warm-up / frame count |
-//!
-//! Defaults: `skip=60`, `frames=1`. Requires `METAL_CAPTURE_ENABLED=1` (set
-//! automatically by the Metal backend when this env var is present).
-//!
-//! Example:
-//! ```bash
-//! NGPU_METAL_CAPTURE=/tmp/capture.gputrace,skip=120,frames=1 \
-//!   target/release/with_winit_bin --no-vsync
-//! ```
+//! Opt-in GPU capture via `NGPU_METAL_CAPTURE`: `1`/`true`/`yes` captures to Xcode
+//! Developer Tools, a path writes a `.gputrace`, and `path,skip=N,frames=M` sets
+//! warm-up/capture counts (defaults `skip=60`, `frames=1`). Requires
+//! `METAL_CAPTURE_ENABLED=1`, set automatically when the variable is present.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -23,14 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::mtl;
 
-/// Parsed `NGPU_METAL_CAPTURE` configuration.
 #[derive(Clone, Debug)]
 pub struct MetalCaptureConfig {
     /// `None` → Developer Tools destination; `Some(path)` → `.gputrace` file.
     pub output: Option<PathBuf>,
-    /// Submits to skip before starting capture (warm-up).
     pub skip: u64,
-    /// Number of submits to capture once warm-up is done.
     pub frames: u64,
 }
 
@@ -116,17 +99,14 @@ static DEBUG_GROUPS: LazyLock<bool> = LazyLock::new(|| {
         .any(|name| std::env::var_os(name).is_some_and(|v| v != "0"))
 });
 
-/// Whether dispatches carry their labels as encoder debug groups. Only a GPU capture
-/// shows them, and each costs an `NSString` and two encoder calls per dispatch, so they
-/// are on only when capture is enabled or `NGPU_METAL_DEBUG_GROUPS` is set.
+/// Debug groups cost an `NSString` and two encoder calls per dispatch and show
+/// only in captures, so they need capture or `NGPU_METAL_DEBUG_GROUPS`.
 #[inline]
 pub fn debug_groups() -> bool {
     *DEBUG_GROUPS
 }
 
-/// Call immediately before `new_command_buffer` on a capture-eligible submit.
-///
-/// Returns `true` if a capture session was started for this submit.
+/// Call before `new_command_buffer`; `true` if capture started for this submit.
 pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
     let Some(cfg) = CONFIG.as_ref() else {
         return false;
@@ -208,7 +188,6 @@ pub fn begin_submit(command_queue: &mtl::CommandQueueRef) -> bool {
     }
 }
 
-/// Call after the command buffer for a capturing submit has been committed.
 pub fn end_submit() {
     if !CAPTURING.swap(false, Ordering::Relaxed) {
         return;
@@ -229,9 +208,7 @@ pub fn end_submit() {
     }
 }
 
-/// RAII helper: stops an in-progress capture when dropped.
-///
-/// Construct only after a successful [`begin_submit`] that returned `true`.
+/// Stops capture on drop; construct only after [`begin_submit`] returned `true`.
 pub struct CaptureSession {
     active: bool,
 }

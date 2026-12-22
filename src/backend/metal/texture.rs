@@ -1,5 +1,3 @@
-//! Texture management logic.
-
 use super::super::{DeviceHandle, GpuCommand, TextureHandle};
 use super::mtl;
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry, TextureState};
@@ -36,14 +34,8 @@ fn submit_texture_upload_sync(
     result
 }
 
-/// Texture heap allocation with drain-and-retry self-regulation.
-///
-/// When the texture heap is saturated (overflow cap reached), performs a non-blocking
-/// drain-and-retry first, then if still full, waits for the oldest in-flight command
-/// buffer to complete, drains again, and retries. If heaps remain full, falls back to a
-/// standalone `device.new_texture` allocation (mirrors the buffer heap pressure valve) so
-/// resize churn cannot hard-fail the frame.
-///
+/// Heap texture with drain-and-retry on saturation (wait for oldest in-flight,
+/// retry), then standalone fallback so resize churn cannot hard-fail.
 /// Returns `(texture, is_heap_allocated)`.
 fn allocate_mtl_texture(
     state: &MetalState,
@@ -136,8 +128,7 @@ fn allocate_mtl_texture(
     Ok((tex, false))
 }
 
-/// Encode `texture` into the argument-buffer region of `encoder` at global slot `global`.
-/// Skipped (with the existing overflow tolerance) when the slot exceeds the argument buffer.
+/// Encode at global slot `global`; skipped if beyond the argument buffer.
 fn encode_texture_slot(
     argument_buffer: &mtl::BufferRef,
     encoder: &mtl::SyncArgumentEncoder,
@@ -151,9 +142,7 @@ fn encode_texture_slot(
     }
 }
 
-/// Block until the producer's `MTLSharedEvent` reaches `fence.value`.
-///
-/// The event pointer is borrowed from the caller for this call; no reference count changes.
+/// Wait for the producer event; the pointer is borrowed, no refcount change.
 fn wait_shared_event(fence: &crate::types::ExternalFence) -> Result<()> {
     use crate::types::ExternalFenceHandle;
     use objc2::runtime::{AnyObject, Bool};
@@ -172,11 +161,8 @@ fn wait_shared_event(fence: &crate::types::ExternalFence) -> Result<()> {
     Ok(())
 }
 
-/// Wrap each plane of an `IOSurface` as a sampled `MTLTexture` and register its slot.
-///
-/// Ownership: `newTextureWithDescriptor:iosurface:plane:` makes the texture retain the surface,
-/// so the caller's `IOSurfaceRef` may be released after this returns. Plane textures are
-/// independent objects; no shared owner or release barrier is needed (Metal tracks hazards).
+/// Wrap each `IOSurface` plane as a sampled texture. The texture retains the
+/// surface, so the caller's `IOSurfaceRef` may be released after return.
 pub(super) fn import_external(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -272,8 +258,6 @@ fn texture_usage(access: TextureKind, flags: TextureFlags) -> MTLTextureUsage {
     usage
 }
 
-/// Bindless slots of a new texture: per-mip storage-image slots (with their views) and one
-/// sampled slot over all mips.
 struct TextureSlots {
     storage_arg_indices: Vec<u32>,
     storage_views: Vec<mtl::Texture>,
@@ -341,11 +325,8 @@ fn register_texture_slots(
     })
 }
 
-/// Create a texture with `extent.mip_levels` mip levels.
-///
-/// Slot layout: `storage_arg_indices[mip]` is the storage-image slot of level `mip` (a
-/// single-level texture encodes the texture itself, a mipped one encodes a one-level view);
-/// `sampled_arg_buffer_index` is a single sampled slot over all levels.
+/// Slot layout: `storage_arg_indices[mip]` per level (view when mipped, the
+/// texture itself when single-level); one sampled slot over all levels.
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -449,7 +430,7 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Write data to a subregion of a texture (synchronous: staging buffer + blit, then wait).
+/// Synchronous subregion upload: staging buffer, blit, wait.
 pub(super) fn write_region(
     state: &mut MetalState,
     texture_handle: TextureHandle,
@@ -510,13 +491,8 @@ pub(super) fn write_region(
     Ok(())
 }
 
-/// Destroy a texture and return its bindless slot to the registry's free list.
-///
-/// If `slot_owned_externally` is set (e.g. a swapchain drawable whose slot is
-/// owned by `SurfaceState`), the slot is NOT released here — the owner manages
-/// it across frames.
-///
-/// Slot reclaim is gated on `slot_last_seen` epochs stamped at submit time.
+/// Externally owned slots (`slot_owned_externally`, e.g. drawable) are not
+/// released here; reclaim is gated on `slot_last_seen` epochs.
 pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
     let gpu_idle = super::gpu_is_idle(state);
     if let Some(texture) = state.resources.textures.remove(&texture_handle) {
@@ -562,8 +538,7 @@ pub(super) fn destroy(state: &mut MetalState, texture_handle: TextureHandle) {
     }
 }
 
-/// Get the LOCAL bindless index for a texture: the storage-image slot of `mip_level`, or for a
-/// sampled-only texture the sampled slot when `mip_level` is 0.
+/// LOCAL index: storage slot of `mip_level`, else sampled slot at level 0.
 pub(super) fn bindless_index(
     state: &MetalState,
     texture_handle: TextureHandle,
@@ -580,7 +555,6 @@ pub(super) fn bindless_index(
     })
 }
 
-/// Return the LOCAL sampled-texture-pool index covering all mip levels, if the texture has one.
 pub(super) fn bindless_sampled_index(
     state: &MetalState,
     texture_handle: TextureHandle,

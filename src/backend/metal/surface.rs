@@ -1,43 +1,12 @@
-//! Surface (window presentation) management logic.
+//! Surface presentation. `acquire` retains one drawable and one texture ref from
+//! `nextDrawable` (autorelease pool) and registers the texture in a rotating
+//! bindless slot; `render` uses that drawable, `present` unregisters it.
 //!
-//! The acquire/render/present cycle:
-//! - `acquire()` calls `nextDrawable` inside an autorelease pool, retains exactly
-//!   one strong drawable ref and one strong texture ref, then registers the
-//!   texture in a rotating bindless storage-image slot
-//! - `frame_texture()` returns the registered texture handle for the current frame
-//! - `render()` targets the already-acquired drawable
-//! - `present()` presents the drawable and unregisters its temporary texture handle
-//!
-//! ## Types
-//! `id` and `nil` come from `objc_id`; geometry uses `NSRect`/`NSSize` from
-//! `objc2-foundation`, so every `msg_send!` argument implements `objc2::Encode`.
+//! Slots rotate over `MAX_FRAMES_IN_FLIGHT` because `acquire` re-encodes the
+//! argument buffer before waiting on the previous frame, which would overwrite a
+//! slot the GPU still reads (page fault). Each slot also records its last present
+//! timeline; `acquire` waits for it, since the CPU can run 3+ frames ahead.
 #![allow(deprecated)]
-//! - `render()` uses the already-acquired drawable (does NOT call `nextDrawable` again)
-//! - `present()` presents the drawable and unregisters the temporary texture
-//!
-//! # Argument-buffer race avoidance (triple-buffered bindless slots)
-//!
-//! The renderer uses a pipelined frame loop:
-//!
-//! ```text
-//! Frame N:   acquire() → render_to_texture() { wait(N-1); submit(N) } → present()
-//! Frame N+1: acquire() → render_to_texture() { wait(N);   submit(N+1) } → present()
-//! ```
-//!
-//! `acquire()` re-encodes the drawable's `MTLTexture` GPU resource ID into the
-//! global argument buffer. Because `acquire()` runs BEFORE `wait(prev_frame)`,
-//! the CPU can overwrite a bindless slot that the GPU is still reading from the
-//! previous frame's fine rasterization dispatch. On Apple Silicon this manifests
-//! as `kIOGPUCommandBufferCallbackErrorPageFault` on the last compute encoder.
-//!
-//! The fix: reserve `MAX_FRAMES_IN_FLIGHT` (3) storage-image slots per surface
-//! and rotate through them. Frame N writes to slot `N % 3` while the GPU reads
-//! slot `(N-1) % 3` — the slots never alias across concurrent frames.
-//!
-//! Rotation alone is not enough when the CPU runs three or more frames ahead
-//! (e.g. a cheap-to-record frame costs far less CPU than the GPU frame), so
-//! each slot records the present timeline that last used it and `acquire()`
-//! waits for that value to retire before re-encoding the slot.
 
 use super::super::{DeviceHandle, FrameToken, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::compute;
@@ -65,7 +34,6 @@ use super::types::{SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWa
 use crate::backend::{PresentFinishState, PresentGpuWork};
 use crate::timeline::TimelineValue;
 
-/// `CAMetalLayer` installed on a window view.
 struct InstalledLayer {
     layer: id,
     /// The view already hosted a non-Metal layer, so the new layer was added as a sublayer.
@@ -73,7 +41,6 @@ struct InstalledLayer {
     hosted_as_sublayer: bool,
 }
 
-/// Native view of `window`.
 fn native_view(window: &dyn HasWindowHandle) -> Result<id> {
     let window_handle = window
         .window_handle()
@@ -87,7 +54,7 @@ fn native_view(window: &dyn HasWindowHandle) -> Result<id> {
     }
 }
 
-/// Points `layer` at the device and applies the shared presentation settings.
+/// Point `layer` at the device; apply presentation settings.
 ///
 /// # Safety
 /// `layer` must be a live `CAMetalLayer`.
@@ -114,10 +81,10 @@ unsafe fn configure_layer(
     }
 }
 
-/// Attaches a new `CAMetalLayer` to `view`.
+/// Attach a new `CAMetalLayer` to `view`.
 ///
 /// # Safety
-/// `view` must be a live `NSView` (macOS) or `UIView` (iOS) that outlives this call.
+/// `view` must be a live `NSView`/`UIView` outliving this call.
 unsafe fn install_layer(
     view: id,
     logical_device: &super::types::LogicalDevice,
@@ -162,7 +129,7 @@ unsafe fn install_layer(
 /// Drawable size of `view` in pixels.
 ///
 /// # Safety
-/// `view` must be a live `NSView` (macOS) or `UIView` (iOS).
+/// `view` must be a live `NSView`/`UIView`.
 unsafe fn view_pixel_size(view: id) -> (f64, f64) {
     unsafe {
         #[cfg(target_os = "macos")]
@@ -199,11 +166,8 @@ fn new_depth_texture(
         .context("newTextureWithDescriptor returned nil for depth texture")
 }
 
-/// Create a surface for window presentation.
-/// When `config.depth_format` is `Some`, a depth buffer is created for 3D rendering.
-///
-/// The pixel format follows the device (format preferences fall back to it).
-/// `SurfaceAlphaMode::PreMultiplied` makes the layer non-opaque.
+/// Pixel format follows the device; `PreMultiplied` makes the layer non-opaque.
+/// Depth buffer created when `config.depth_format` is `Some`.
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -275,7 +239,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a surface.
 pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
     let (device_handle, slots, drawable_texture_handles, drawable_slots, current_texture_handle) =
         state.resources.surfaces.get(&surface).map_or(
@@ -323,7 +286,6 @@ pub(super) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
     state.resources.surfaces.remove(&surface);
 }
 
-/// Frame slot and surface parameters fixed at the start of an acquire.
 struct AcquireSlot {
     device_handle: DeviceHandle,
     width: u32,
@@ -333,7 +295,6 @@ struct AcquireSlot {
     bindless_slot: u32,
 }
 
-/// Advances to the next frame slot and refreshes the surface size from the layer.
 fn begin_acquire(state: &mut MetalState, surface: SurfaceHandle) -> Result<AcquireSlot> {
     let ss = state
         .resources
@@ -356,7 +317,6 @@ fn begin_acquire(state: &mut MetalState, surface: SurfaceHandle) -> Result<Acqui
     })
 }
 
-/// Blocks until the GPU no longer uses the bindless slot of `frame_slot`.
 fn wait_for_slot(
     state: &MetalState,
     surface: SurfaceHandle,
@@ -398,7 +358,6 @@ fn wait_for_slot(
     Ok(())
 }
 
-/// Drops the drawable and texture a previous acquire left in `frame_slot` without presenting.
 fn release_unpresented_drawable(
     state: &mut MetalState,
     surface: SurfaceHandle,
@@ -426,7 +385,6 @@ fn release_unpresented_drawable(
     Ok(())
 }
 
-/// Retains the layer's next drawable and registers its texture in the bindless set.
 fn next_drawable(
     state: &mut MetalState,
     layer: id,
@@ -459,7 +417,6 @@ fn next_drawable(
     })
 }
 
-/// Stores the acquired drawable in its slot and returns the swapchain image index.
 fn record_acquired(
     state: &mut MetalState,
     surface: SurfaceHandle,
@@ -481,14 +438,8 @@ fn record_acquired(
     Ok(image_index)
 }
 
-/// Acquire the next swapchain image.
-///
-/// Calls `nextDrawable` on the `CAMetalLayer` inside an autorelease pool and
-/// registers the drawable's texture in the bindless descriptor set. The API
-/// returns autoreleased objects; Ngpu retains exactly one strong drawable ref
-/// and one strong texture ref (via [`register_surface_texture`]) before the pool
-/// drains. The texture handle is available via `frame_texture()` until
-/// `present()` is called.
+/// `nextDrawable` in an autorelease pool; exactly one drawable and one texture
+/// ref retained before the pool drains. Handle valid until `present()`.
 pub(super) fn acquire(
     state: &mut MetalState,
     surface: SurfaceHandle,
@@ -533,7 +484,6 @@ pub(super) fn acquire(
     Ok((image_index as SwapchainImageHandle, image_index))
 }
 
-/// Get the texture handle for the currently acquired surface frame.
 pub(super) fn frame_texture(state: &MetalState, surface: SurfaceHandle) -> Option<TextureHandle> {
     state
         .resources
@@ -542,7 +492,6 @@ pub(super) fn frame_texture(state: &MetalState, surface: SurfaceHandle) -> Optio
         .and_then(|s| s.current_texture_handle)
 }
 
-/// Clone present resources under the global backend lock for lock-free GPU enqueue.
 pub(super) fn prepare_present_work(
     state: &mut MetalState,
     frame: crate::backend::FrameToken,
@@ -631,7 +580,6 @@ pub(super) fn prepare_present_work(
     }))
 }
 
-/// Bookkeeping after [`MetalPresentGpuWork::run`] — brief global backend lock only.
 pub(super) fn finish_present(
     state: &mut MetalState,
     finish: &PresentFinishState,
@@ -737,7 +685,7 @@ impl PresentGpuWork for MetalSkipPresentGpuWork {
 struct MetalPresentGpuWork {
     frame: crate::backend::FrameToken,
     surface: SurfaceHandle,
-    /// Drawable retained until GPU present; stored as usize for `Send`.
+    /// Retained drawable as `usize` for `Send`.
     drawable_ptr: usize,
     tex_handle: Option<TextureHandle>,
     logical_device: SharedLogicalDevice,
@@ -759,9 +707,8 @@ impl PresentGpuWork for MetalPresentGpuWork {
                 .map(mtl::CommandBuffer::from)
                 .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))
         })?;
-        // Same allocation/enqueue ordering as compute commits: a present
-        // must not signal the context event ahead of an earlier-allocated
-        // submission still enqueueing. See `LogicalDevice::commit_order_lock`.
+        // Present must not signal ahead of an earlier-allocated submission still
+        // enqueueing; see `LogicalDevice::commit_order_lock`.
         let _commit_order = self.logical_device.commit_order_lock.lock_unpoisoned();
         let signal_value = super::pending_submit::preallocate_device_timeline(&self.logical_device);
         super::pending_submit::enqueue_metal_present(
@@ -793,7 +740,6 @@ impl PresentGpuWork for MetalPresentGpuWork {
     }
 }
 
-/// Formats, present modes and alpha modes the layer supports.
 pub(super) fn capabilities(
     state: &MetalState,
     surface: SurfaceHandle,
@@ -811,7 +757,6 @@ pub(super) fn capabilities(
     })
 }
 
-/// Set the present mode on the `CAMetalLayer`.
 pub(super) fn set_present_mode(
     state: &mut MetalState,
     surface: SurfaceHandle,
@@ -841,7 +786,6 @@ pub(super) fn set_present_mode(
     Ok(())
 }
 
-/// Resize the surface.
 pub(super) fn resize(
     state: &mut MetalState,
     surface: SurfaceHandle,
@@ -916,7 +860,6 @@ pub(super) fn resize(
     Ok(())
 }
 
-/// Get surface dimensions.
 pub(super) fn size(state: &MetalState, surface: SurfaceHandle) -> (u32, u32) {
     state
         .resources
@@ -925,7 +868,6 @@ pub(super) fn size(state: &MetalState, surface: SurfaceHandle) -> (u32, u32) {
         .map_or((0, 0), |s| (s.width, s.height))
 }
 
-/// Get surface format.
 pub(super) fn format(state: &MetalState, surface: SurfaceHandle) -> TextureFormat {
     state
         .resources
@@ -934,20 +876,9 @@ pub(super) fn format(state: &MetalState, surface: SurfaceHandle) -> TextureForma
         .map_or(TextureFormat::Rgba8Unorm, |s| s.format)
 }
 
-/// Register the current drawable's `MTLTexture` at the surface's pre-reserved
-/// bindless storage-image slot, so it's visible to compute shaders via
-/// `ngpu_direct_spatial<T>(n)` and to the public API via
-/// [`crate::surface::Frame::texture`].
-///
-/// The slot (`bindless_slot`) is one of `MAX_FRAMES_IN_FLIGHT` rotating slots
-/// allocated in `create()` and released in `destroy()`. Only the *texture
-/// object* at offset `storage_image_global_index(bindless_slot) * encoded_length`
-/// is rewritten per frame. This is the "transient allocation path that doesn't
-/// leak indices" anticipated by `abstract-gpu-surface.md` (risk #2).
-///
-/// The drawable `MTLTexture` is owned via [`ForeignType::from_ptr`] after an
-/// explicit `retain` (never cast `&TextureRef` → `&Texture` and `clone()` —
-/// that was UB / PAC faults).
+/// Register the drawable texture at the surface's rotating slot; only the texture
+/// object at that offset is rewritten per frame. Owned via an explicit retain
+/// (never cast `&TextureRef` to `&Texture` and clone: UB / PAC faults).
 fn register_surface_texture(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -1025,10 +956,7 @@ fn register_surface_texture(
     Ok(handle)
 }
 
-/// Unregister the per-frame `TextureHandle` for the drawable, releasing the
-/// owned `MTLTexture` (via `Drop` → `release`) and clearing the handle→slot
-/// map entry. The surface's bindless slot itself is NOT released here — it
-/// stays reserved across frames until the surface is destroyed.
+/// Release the per-frame handle; the bindless slot stays reserved until destroy.
 fn unregister_surface_texture(state: &mut MetalState, tex_handle: TextureHandle) {
     if let Some(tex_state) = state.resources.textures.remove(&tex_handle) {
         if let Some(device) = state.devices.logical.get(&tex_state.device_handle) {

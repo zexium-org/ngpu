@@ -1,15 +1,4 @@
-//! Metal backend implementation for macOS.
-//!
-//! Targets Metal 3.0+ on macOS 13+.
-//! Uses Slang for shader compilation (Slang -> MSL).
-//!
-//! ## Module Structure
-//!
-//! Domain modules mirror Vulkan/DX12 for cross-backend navigability:
-//! - `device`, `buffer`, `shader`, `pipeline`, `render_target`, `render_commands`
-//! - `texture`, `sampler`, `surface`, `compute`
-//! - `types`: Internal state structs
-//! - `utils`: Format conversion and helpers
+//! Metal backend: Metal 3.0+ on macOS 13+, Slang compiled to MSL.
 
 mod accel;
 pub(super) mod api_log;
@@ -53,7 +42,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use types::MetalState;
 
-/// Every Metal device visible to the process; iOS exposes only the system default.
+/// All visible devices; iOS exposes only the system default.
 fn all_devices() -> Vec<Retained<ProtocolObject<dyn mtl::MTLDevice>>> {
     #[cfg(target_os = "macos")]
     {
@@ -65,7 +54,6 @@ fn all_devices() -> Vec<Retained<ProtocolObject<dyn mtl::MTLDevice>>> {
     }
 }
 
-/// Returns `true` when each device's GPU timeline has caught up to all scheduled work.
 pub(in crate::backend::metal) fn gpu_is_idle(state: &MetalState) -> bool {
     state.devices.logical.iter().all(|(device, ld)| {
         ld.timeline_scheduled_max
@@ -85,7 +73,6 @@ pub(in crate::backend::metal) fn drain_context_deletion_queue_up_to(
     sc.deletion_queue.process_up_to(signaled);
 }
 
-/// Process device deletion queue and reclaim bindless slots whose last-use epochs have retired.
 pub(in crate::backend::metal) fn process_device_deletions_up_to(
     state: &MetalState,
     device: DeviceHandle,
@@ -97,14 +84,7 @@ pub(in crate::backend::metal) fn process_device_deletions_up_to(
     }
 }
 
-/// Move every entry in each device's pending-slot list to its free list.
-///
-/// Promote all pending bindless slots unconditionally.
-///
-/// Only safe after [`wait_all_in_flight`] has confirmed device-wide GPU idle
-/// (e.g. [`GpuBackendMut::reset_buffer_heaps`]). Per-context [`finish_timeline_wait`]
-/// must use [`LogicalDevice::process_deletion_queue_up_to`] instead.
-/// Drains the context's deletion queue up to its signaled timeline value and returns that value.
+/// Drain the context deletion queue to its signaled value; returns that value.
 pub(in crate::backend::metal) fn drain_context_deletion_queue_to_signaled(
     sc_arc: &types::SharedMetalSubmissionContext,
 ) -> u64 {
@@ -114,14 +94,14 @@ pub(in crate::backend::metal) fn drain_context_deletion_queue_to_signaled(
     signaled
 }
 
+/// Promote all pending slots; only safe once device-wide GPU idle is confirmed.
+/// Per-context waits must use `LogicalDevice::process_deletion_queue_up_to`.
 pub(in crate::backend::metal) fn drain_all_pending_slots(state: &MetalState) {
     for device in state.devices.logical.values() {
         device.descriptors.lock_unpoisoned().drain_pending_slots();
     }
 }
 
-/// Drop all entries from the front of a context's in-flight CB deque whose timeline
-/// value is <= the current retirement horizon.  Safe to call at any time.
 pub(in crate::backend::metal) fn drain_completed_cbs(sc: &mut types::MetalSubmissionContext) {
     let progress = context::context_gpu_progress(sc);
     while sc
@@ -133,7 +113,6 @@ pub(in crate::backend::metal) fn drain_completed_cbs(sc: &mut types::MetalSubmis
     }
 }
 
-/// Block until scheduled timeline values have been signaled on one device, or timeout.
 pub(in crate::backend::metal) fn wait_device_idle(
     state: &MetalState,
     device: DeviceHandle,
@@ -169,7 +148,6 @@ pub(in crate::backend::metal) fn wait_device_idle(
     Ok(())
 }
 
-/// Block until scheduled timeline values have been signaled on every device, or timeout.
 pub(in crate::backend::metal) fn wait_all_in_flight(state: &MetalState) -> Result<()> {
     use std::sync::atomic::Ordering;
     if state.device_lost.load(Ordering::Relaxed) {
@@ -183,34 +161,26 @@ pub(in crate::backend::metal) fn wait_all_in_flight(state: &MetalState) -> Resul
 
 static METAL_VALIDATION_INIT: std::sync::Once = std::sync::Once::new();
 
-/// GPU timeline progress of `ctx` from already-locked tables.
 fn gpu_progress_of(state: &MetalState, ctx: ContextHandle) -> crate::timeline::TimelineValue {
     state.contexts.map.get(&ctx).map_or(0, |sc_arc| {
         context::context_gpu_progress(&sc_arc.lock_unpoisoned())
     })
 }
 
-/// Metal backend for macOS.
-///
-/// All mutable tables live in [`types::MetalShared`] so per-context submit
-/// sessions can record in parallel under its read guard; `MetalBackend`
-/// methods take the read guard for queries/submits and the write guard for
-/// mutation. No method may call another `MetalBackend` method while holding
-/// a guard (the lock is not re-entrant) — go through the `&MetalState`
-/// helpers in the domain modules instead.
+/// Tables live in [`types::MetalShared`]: sessions record under the read guard,
+/// mutation takes the write guard. Never call another `MetalBackend` method
+/// while holding a guard (not re-entrant); use the `&MetalState` helpers.
 pub struct MetalBackend {
     shared: types::MetalShared,
 }
 
 impl MetalBackend {
-    /// Create a new Metal backend, validating as [`crate::validation_env::Validation::from_env`] requests.
     #[cfg(test)]
     pub fn new() -> Result<Self> {
         Self::with_validation(crate::validation_env::Validation::from_env())
     }
 
-    /// Create a Metal backend with explicit validation. `MTL_SHADER_VALIDATION` is
-    /// process-wide, so only the first backend's `gpu_api` choice reaches Metal itself.
+    /// `MTL_SHADER_VALIDATION` is process-wide; only the first backend's choice applies.
     pub fn with_validation(validation: crate::validation_env::Validation) -> Result<Self> {
         let _span = ngpu_span!("backend.metal.init").entered();
         tracing::info!("Initializing Metal backend");
@@ -276,8 +246,7 @@ impl MetalBackend {
 impl Drop for MetalBackend {
     fn drop(&mut self) {
         tracing::info!("Shutting down Metal backend");
-        // The write guard waits for any session recording still in flight;
-        // sessions cloned earlier fail with invalid handles afterwards.
+        // Write guard waits for in-flight recording; earlier sessions then fail invalid.
         let mut state = self.shared.write();
         let device_handles: Vec<_> = state.devices.logical.keys().copied().collect();
         for handle in device_handles {
@@ -447,8 +416,7 @@ impl GpuBackendMut for MetalBackend {
     }
 
     fn destroy_device(&mut self, device: DeviceHandle) {
-        // Detach contexts under the write guard, then wait for their GPU
-        // work with no guard held so other contexts keep recording.
+        // Detach under the guard, wait for GPU work without it.
         let destroy_work: Vec<_> = {
             let mut state = self.shared.write();
             let ctxs: Vec<_> = state
@@ -667,7 +635,6 @@ impl GpuBackendMut for MetalBackend {
         layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
     ) -> Result<ShaderHandle> {
         let mut guard = self.shared.write();
-        // Reborrow so disjoint field borrows below split like `&mut MetalState`.
         let state = &mut *guard;
         let result = shader::create(
             &state.devices.logical,
@@ -1185,22 +1152,16 @@ impl crate::backend::GpuBackendSubmitSession for MetalBackend {
         ctx: ContextHandle,
         _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
     ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
-        // Lock-free session over the shared tables; the global backend
-        // handle is not retained, so recording never reacquires it.
+        // Session over shared tables; global handle not retained.
         let session = submit_session::MetalSubmitSession::clone_from_shared(&self.shared, ctx)?;
         Ok(session as std::sync::Arc<dyn crate::backend::ContextSubmitSession>)
     }
 }
 
-/// Wait for `value` on a context whose command buffer `cb` signals it.
-///
-/// `waitUntilCompleted` returns about 100 µs after the GPU finishes on M1, while
-/// `event` is observed signaled about 50 µs after. So when the context's last wait
-/// predicts this one, the waiter blocks on `waiter` (woken by the completion handler,
-/// so an early finish costs no more than `waitUntilCompleted`) until shortly before
-/// the predicted completion, then polls `event` with `wfe`, which idles the core
-/// between event-stream ticks about 1 µs apart. A wait that outlasts its prediction
-/// falls back to `waitUntilCompleted`.
+/// Wait for `value` signaled by `cb`. Polling the event beats
+/// `waitUntilCompleted` by ~50 µs on M1, so a predicted wait blocks on the
+/// completion-handler condvar until near the prediction, then polls with
+/// `wfe`; overrunning the prediction falls back to `waitUntilCompleted`.
 struct MetalCommandBufferBlockingWait {
     cb: mtl::CommandBufferWait,
     event: mtl::SharedEvent,
@@ -1210,15 +1171,11 @@ struct MetalCommandBufferBlockingWait {
 }
 
 impl MetalCommandBufferBlockingWait {
-    /// Shortest predicted wait worth polling for.
     const MIN_PREDICTED: std::time::Duration = std::time::Duration::from_micros(200);
-    /// Minimum lead ahead of the predicted completion when polling starts.
     const POLL_LEAD: std::time::Duration = std::time::Duration::from_micros(200);
-    /// Cap on pre-completion and post-completion event polling so multi-millisecond
-    /// submissions sleep on the condvar instead of burning thread CPU time in `wfe`.
+    /// Polling cap, so long submissions sleep instead of burning CPU in `wfe`.
     const MAX_POLL_WINDOW: std::time::Duration = std::time::Duration::from_micros(500);
 
-    /// Block, then poll, toward the predicted completion; `false` if not observed.
     fn poll_predicted(&self, start: std::time::Instant, predicted: std::time::Duration) -> bool {
         use mtl::MTLCommandBufferStatus;
         if predicted < Self::MIN_PREDICTED {
@@ -1383,7 +1340,6 @@ mod tests {
         assert!(!backend.is_device_valid(device));
     }
 
-    /// Host-visible buffers stay `contents()`-mapped only on shared heaps.
     fn assert_host_buffer_placement(host_state: &types::BufferState, shared_heaps: bool) {
         if shared_heaps {
             assert_eq!(host_state.buffer.storageMode(), mtl::MTLStorageMode::Shared);
@@ -1399,8 +1355,7 @@ mod tests {
         }
     }
 
-    /// Issue #330: heap storage follows `supportsFamily(Apple1)`, and host-visible
-    /// buffers stay `contents()`-mapped on both paths.
+    /// Issue #330: heap storage follows `supportsFamily(Apple1)`.
     #[test]
     fn heap_storage_follows_apple_family() {
         use crate::backend::metal_storage::{HeapStorage, TextureStorage};
@@ -1499,8 +1454,7 @@ mod tests {
         backend.destroy_device(handle);
     }
 
-    /// Paravirtual Intel CI has no Metal 3 / Tier 2 device. Creating a runtime
-    /// must return an error instead of aborting inside `newHeap:`.
+    /// No Metal 3 / Tier 2 device (paravirtual CI) must error, not abort in `newHeap:`.
     #[test]
     fn creating_device_does_not_abort_when_below_floor() {
         let mut backend = MetalBackend::new().unwrap();
@@ -1514,29 +1468,7 @@ mod tests {
         );
     }
 
-    /// Regression test for issue #162 (secondary concern): the sampler argument
-    /// encoder's stride must match the 8-byte-per-slot assumption baked into
-    /// `ARGUMENT_BUFFER_SIZE` and the sampler category layout.
-    ///
-    /// Before the fix, `sampler.rs` hardcoded `GPU_RESOURCE_ID_BYTES = 8` as the
-    /// per-slot stride and wrote sampler GPU resource IDs via an unsafe pointer
-    /// cast.  If Metal ever returned a different `encoded_length()` for a sampler
-    /// argument encoder (e.g. on a future GPU family), the sampler slots would
-    /// silently diverge from the buffer/texture slots, corrupting all bindless
-    /// sampler reads.
-    ///
-    /// The fix:
-    ///   1. A `sampler_encoder` (`MTLDataType::Sampler`) is created at device
-    ///      construction and stored in `LogicalDevice`.
-    ///   2. `sampler.rs` derives the stride from `mtl::u64_from_ns(sampler_encoder.encodedLength())`
-    ///      and uses `set_argument_buffer` + `set_sampler_state` to write — the
-    ///      same pattern as buffer and texture encoding.
-    ///   3. Runtime creation asserts `encoded_length() == 8` and panics loudly if
-    ///      the assumption is ever violated.
-    ///
-    /// This test verifies that a freshly-constructed device reports stride 8 for
-    /// the sampler encoder, and that the stride exposed by `create_argument_encoders`
-    /// matches the per-slot size implied by `ARGUMENT_BUFFER_SIZE`.
+    /// Issue #162: sampler encoder stride must match the 8-byte slot assumption.
     #[test]
     fn test_sampler_encoder_stride() {
         use super::device::create_argument_encoders;

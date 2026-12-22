@@ -1,24 +1,7 @@
-//! Metal native-API call trace logger.
-//!
-//! Enabled by setting `NGPU_API_LOG=<path>` (e.g. `NGPU_API_LOG=/tmp/ngpu.ndjson`).
-//! Each GPU API call appends one JSON object (NDJSON) to that file:
-//!
-//! ```text
-//! {"t_us":1432.10,"tid":"TID_RENDER","op":"dispatch","label":"fine","wg":[120,68,1]}
-//! {"t_us":1433.05,"tid":"TID_RENDER","op":"encoder_open","kind":"compute"}
-//! {"t_us":1450.88,"tid":"TID_PRESENT","op":"commit","tv":91823}
-//! ```
-//!
-//! Fields present on every record:
-//! - `t_us`  — microseconds since process start (monotonic)
-//! - `tid`   — thread name (or numeric id if unnamed)
-//! - `op`    — operation name (see variants below)
-//!
-//! The file is written by a background thread to keep the hot path allocation-free:
-//! the foreground just formats a stack string and `try_send`s it.  On channel
-//! backpressure the record is dropped (visible as a gap) rather than blocking the
-//! render thread.  A `NGPU_API_LOG_SYNC=1` env var forces synchronous writes for
-//! tests where every record must land.
+//! Metal API call trace: `NGPU_API_LOG=<path>` appends one NDJSON record per call
+//! (`t_us`, `tid`, `op`, plus op fields). A background thread writes; on channel
+//! backpressure records drop rather than block. `NGPU_API_LOG_SYNC=1` writes
+//! inline for tests.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,8 +46,7 @@ const CHAN_CAP: usize = 4096;
 static SENDER: OnceLock<std::sync::mpsc::SyncSender<String>> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Must be called once at backend initialisation (before any GPU work).
-/// Reads `NGPU_API_LOG` and, if set, spawns the writer thread.
+/// Call once at backend init, before any GPU work.
 pub(super) fn init() {
     let Some(cfg) = ApiLogConfig::from_env() else {
         return;
@@ -118,9 +100,7 @@ pub(super) fn init() {
 
 static SYNC_WRITER: OnceLock<std::sync::Mutex<std::io::BufWriter<std::fs::File>>> = OnceLock::new();
 
-/// Emit a pre-formatted NDJSON line.\
-/// On the async path: `try_send` (non-blocking, drops on overflow).\
-/// On the sync path: writes inline.
+/// Emit one NDJSON line; async path drops on overflow, sync path writes inline.
 #[inline]
 fn emit(line: String) {
     if let Some(sw) = SYNC_WRITER.get() {
@@ -140,7 +120,6 @@ pub(super) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// `encoder_open` — a new `MTLComputeCommandEncoder` or `MTLBlitCommandEncoder` was created.
 pub(super) fn log_encoder_open(kind: &'static str) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"encoder_open","kind":"{}"}}"#,
@@ -150,7 +129,6 @@ pub(super) fn log_encoder_open(kind: &'static str) {
     ));
 }
 
-/// `encoder_end` — an encoder's `endEncoding` was called.
 pub(super) fn log_encoder_end(kind: &'static str) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"encoder_end","kind":"{}"}}"#,
@@ -160,7 +138,6 @@ pub(super) fn log_encoder_end(kind: &'static str) {
     ));
 }
 
-/// `dispatch` — `dispatchThreadgroups` called.
 pub(super) fn log_dispatch(label: Option<&str>, wg_x: u32, wg_y: u32, wg_z: u32) {
     let lbl = label.unwrap_or("?");
     emit(format!(
@@ -174,7 +151,6 @@ pub(super) fn log_dispatch(label: Option<&str>, wg_x: u32, wg_y: u32, wg_z: u32)
     ));
 }
 
-/// `dispatch_indirect` — `dispatchThreadgroupsWithIndirectBuffer` called.
 pub(super) fn log_dispatch_indirect(label: Option<&str>, buf: u64, offset: u64) {
     let lbl = label.unwrap_or("?");
     emit(format!(
@@ -187,7 +163,6 @@ pub(super) fn log_dispatch_indirect(label: Option<&str>, buf: u64, offset: u64) 
     ));
 }
 
-/// `dispatch_batch` — batched indirect dispatches (`DispatchBatch`).
 pub(super) fn log_dispatch_batch(label: Option<&str>, count: u32) {
     let lbl = label.unwrap_or("?");
     emit(format!(
@@ -199,7 +174,6 @@ pub(super) fn log_dispatch_batch(label: Option<&str>, count: u32) {
     ));
 }
 
-/// `resource_barrier` — `memoryBarrierWithResources`.
 pub(super) fn log_resource_barrier(buf_count: usize, tex_count: usize) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"resource_barrier","bufs":{},"texs":{}}}"#,
@@ -210,7 +184,6 @@ pub(super) fn log_resource_barrier(buf_count: usize, tex_count: usize) {
     ));
 }
 
-/// `copy_texture` — blit encoder `copyFromTexture`.
 pub(super) fn log_copy_texture(src: u64, dst: u64, w: u64, h: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"copy_texture","src":{},"dst":{},"w":{},"h":{}}}"#,
@@ -223,7 +196,6 @@ pub(super) fn log_copy_texture(src: u64, dst: u64, w: u64, h: u64) {
     ));
 }
 
-/// `copy_buffer` — blit encoder `copyFromBuffer`.
 pub(super) fn log_copy_buffer(src: u64, dst: u64, size: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"copy_buffer","src":{},"dst":{},"size":{}}}"#,
@@ -235,7 +207,6 @@ pub(super) fn log_copy_buffer(src: u64, dst: u64, size: u64) {
     ));
 }
 
-/// `fill_buffer` — blit encoder `fillBuffer` (clear).
 pub(super) fn log_fill_buffer(buf: u64, size: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"fill_buffer","buf":{},"size":{}}}"#,
@@ -246,7 +217,6 @@ pub(super) fn log_fill_buffer(buf: u64, size: u64) {
     ));
 }
 
-/// `commit` — `MTLCommandBuffer.commit` called.
 pub(super) fn log_commit(tv: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"commit","tv":{}}}"#,
@@ -256,7 +226,6 @@ pub(super) fn log_commit(tv: u64) {
     ));
 }
 
-/// `next_drawable` — `nextDrawable` returned (or failed).
 pub(super) fn log_next_drawable(ok: bool) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"next_drawable","ok":{}}}"#,
@@ -266,7 +235,6 @@ pub(super) fn log_next_drawable(ok: bool) {
     ));
 }
 
-/// `present_drawable` — `presentDrawable:` scheduled.
 pub(super) fn log_present_drawable(tv: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"present_drawable","tv":{}}}"#,
@@ -276,7 +244,6 @@ pub(super) fn log_present_drawable(tv: u64) {
     ));
 }
 
-/// `write_texture` — blit-encoder texture upload.
 pub(super) fn log_write_texture(tex: u64, w: u32, h: u32, bytes: usize) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"write_texture","tex":{},"w":{},"h":{},"bytes":{}}}"#,

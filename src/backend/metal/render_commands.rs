@@ -1,7 +1,3 @@
-//! Shared render command recording logic.
-//!
-//! Used by both `render_target` and surface to avoid code duplication.
-
 use super::super::shared;
 use super::super::{BufferHandle, DeviceHandle, PipelineHandle, RenderCommand};
 use super::mtl;
@@ -94,7 +90,6 @@ fn bind_push_bytes(
     Ok(())
 }
 
-/// Heaps, bindless argument buffer, and buffer residency for a render encoder.
 pub(super) fn declare_pass_resources(
     encoder: &mtl::RenderCommandEncoderRef,
     logical_device: &LogicalDevice,
@@ -190,7 +185,6 @@ fn declare_render_textures(
     }
 }
 
-/// Pipeline and index-buffer state carried across the commands of one render pass.
 struct RenderRecorder<'a> {
     encoder: &'a mtl::RenderCommandEncoderRef,
     pipelines: &'a HashMap<PipelineHandle, PipelineState>,
@@ -374,7 +368,6 @@ impl RenderRecorder<'_> {
     }
 }
 
-/// Record render commands into a Metal render command encoder.
 pub(super) fn record(
     encoder: &mtl::RenderCommandEncoderRef,
     commands: &[RenderCommand],
@@ -404,8 +397,7 @@ pub(super) fn record(
     commands.iter().try_for_each(|cmd| recorder.record(cmd))
 }
 
-/// Create a render pass descriptor for the given color attachments (pass slot order).
-/// Returns the owned descriptor.
+/// Render pass descriptor for `attachments` in pass-slot order.
 pub(super) fn create_render_pass(
     colors: &[(
         &mtl::TextureRef,
