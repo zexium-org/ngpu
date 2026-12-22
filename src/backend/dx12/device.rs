@@ -1,5 +1,3 @@
-//! Runtime management logic.
-
 use super::cast::saturating_u32;
 use super::pso_cache;
 use super::types::{self, AdapterCaps, AdapterGpuFeatures, DxgiAdapterInfo, LogicalDevice};
@@ -42,7 +40,6 @@ use windows::Win32::Graphics::{
 };
 use windows::core::Interface;
 
-/// Query enhanced barriers support and upgrade the device to [`ID3D12Device10`].
 fn device_with_enhanced_barriers(device: &ID3D12Device) -> Result<ID3D12Device10> {
     let mut options12 = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     unsafe {
@@ -64,7 +61,6 @@ fn device_with_enhanced_barriers(device: &ID3D12Device) -> Result<ID3D12Device10
         .context("ID3D12Device10 required for enhanced barriers")
 }
 
-/// Enumerate available adapters.
 pub(super) fn enumerate(adapters: &[DxgiAdapterInfo]) -> Vec<AdapterInfo> {
     adapters
         .iter()
@@ -174,7 +170,6 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
     features
 }
 
-/// Sample counts usable for render targets of each format.
 fn query_sample_support(device: &ID3D12Device) -> crate::types::SampleSupport {
     use crate::types::{SampleCount, SampleCounts};
     crate::types::SampleSupport::probe(|format| {
@@ -199,7 +194,6 @@ fn query_sample_support(device: &ID3D12Device) -> crate::types::SampleSupport {
     })
 }
 
-/// Build the public capability snapshot for a physical adapter.
 pub(super) fn adapter_capabilities(
     adapters: &[DxgiAdapterInfo],
     adapter_id: u32,
@@ -246,7 +240,6 @@ pub(super) fn adapter_capabilities(
     caps
 }
 
-/// Create a logical device from an adapter ID.
 #[expect(clippy::too_many_lines)]
 pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHandle> {
     let adapter = state

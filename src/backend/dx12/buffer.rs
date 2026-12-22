@@ -1,5 +1,3 @@
-//! Buffer management logic.
-
 use super::barriers;
 use super::cast::saturating_u32;
 use super::types::{BufferState, BufferTraits, Dx12State, LogicalDevice};
@@ -31,11 +29,8 @@ use windows::Win32::Graphics::{
 };
 use windows::core::Interface;
 
-/// Minimum committed width for a uniform (upload) buffer so a CBV can be created.
-///
-/// [`D3D12_CONSTANT_BUFFER_VIEW_DESC::SizeInBytes`] must be a multiple of 256
-/// ([`D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT`]). We align the logical
-/// constant data size to that; the resource must be at least that wide.
+/// CBV `SizeInBytes` must be a multiple of 256
+/// ([`D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT`]); the resource must be that wide.
 #[inline]
 fn uniform_buffer_allocation_width(logical_size: u64, requested_width: u64) -> u64 {
     debug_assert!(logical_size <= requested_width);
@@ -43,7 +38,6 @@ fn uniform_buffer_allocation_width(logical_size: u64, requested_width: u64) -> u
     requested_width.max(cbv_range)
 }
 
-/// Create a buffer with the given size and access pattern.
 pub(super) fn create(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -151,7 +145,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Rejects CPU access flags that are invalid for the buffer kind or mutually exclusive.
 fn validate_buffer_flags(flags: BufferFlags, is_storage: bool) -> Result<()> {
     let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
     let cpu_writable = flags.contains(BufferFlags::CPU_WRITABLE);
@@ -199,7 +192,7 @@ const fn buffer_resource_desc(width: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_
     }
 }
 
-/// Creates a committed buffer of `width` bytes; `Ok(None)` when D3D12 returns no resource.
+/// `Ok(None)` when D3D12 returns no resource.
 fn create_committed_buffer(
     device: &LogicalDevice,
     heap_type: D3D12_HEAP_TYPE,
@@ -223,7 +216,7 @@ fn create_committed_buffer(
     Ok(resource)
 }
 
-/// Creates the GPU-visible resource; signals oversubscription when the heap allocation fails.
+/// Signals oversubscription when the heap allocation fails.
 fn create_main_resource(
     device: &LogicalDevice,
     is_storage: bool,
@@ -260,10 +253,8 @@ fn create_main_resource(
         .context("CreateCommittedResource returned null")
 }
 
-/// Creates a buffer on `heap_type` and maps it for the lifetime of the resource.
-///
-/// The mapping is never unmapped explicitly: D3D12 releases it with the resource, and the
-/// returned address stays valid while the resource is alive (the caller stores both together).
+/// Never explicitly unmapped: D3D12 releases the mapping with the resource, and
+/// the address stays valid while it lives (caller stores both together).
 fn create_mapped_buffer(
     device: &LogicalDevice,
     heap_type: D3D12_HEAP_TYPE,
@@ -290,14 +281,12 @@ fn create_mapped_buffer(
     Ok((resource, address as usize))
 }
 
-/// CPU descriptor handle of slot `offset` in the device's CBV/SRV/UAV heap.
 fn cbv_srv_uav_cpu_handle(device: &LogicalDevice, offset: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
     let mut handle = unsafe { device.cbv_srv_uav_heap.GetCPUDescriptorHandleForHeapStart() };
     handle.ptr += (offset * device.cbv_srv_uav_descriptor_size) as usize;
     handle
 }
 
-/// Registers and writes the UAV and SRV of a storage buffer; returns `(uav, srv)` heap offsets.
 fn create_storage_views(
     device: &LogicalDevice,
     handle: BufferHandle,
@@ -368,7 +357,6 @@ fn create_storage_views(
     (uav_offset, srv_offset)
 }
 
-/// Registers and writes the CBV of a uniform buffer; returns its heap offset.
 fn create_uniform_view(
     device: &LogicalDevice,
     handle: BufferHandle,
@@ -400,9 +388,8 @@ fn create_uniform_view(
     Ok(cbv_offset)
 }
 
-/// Destroy a buffer, queueing both the D3D12 resources and the bindless
-/// descriptor slots for deferred deletion after in-flight GPU work completes.
-/// For views, only the descriptor slots are deferred.
+/// Queues resources and descriptor slots for deferred deletion; views defer
+/// only their slots.
 pub(super) fn destroy(state: &Dx12State, buffer_handle: BufferHandle) {
     let Some(buffer) = ({
         let mut buffers = state.resources.buffers.write_unpoisoned();
@@ -454,10 +441,8 @@ pub(super) fn destroy(state: &Dx12State, buffer_handle: BufferHandle) {
     queue_pending_deletion(device, requirements, deletion);
 }
 
-/// Queue a bindless-tracked (buffer/view) deletion on the device-level requirement-gated
-/// queue. Always device-level, never a per-context queue: `requirements` may legitimately
-/// list more than one context (any live context that has referenced the bindless slot), and
-/// a per-context queue can only ever be drained against its own single fence.
+/// Always device-level: `requirements` may list several contexts, and a
+/// per-context queue drains against only its own fence.
 fn queue_pending_deletion(
     device: &super::types::LogicalDevice,
     requirements: Vec<(super::ContextHandle, u64)>,
@@ -469,18 +454,13 @@ fn queue_pending_deletion(
         .queue(requirements, deletion);
 }
 
-/// Max size for the staging/upload buffer used in chunked writes.
-/// Large uploads are split into chunks of this size to avoid massive staging allocations.
+/// Uploads split into chunks of this size.
 const UPLOAD_CHUNK_SIZE: u64 = 16 * 1024 * 1024;
 
-/// Size of the per-device zero-filled UPLOAD-heap buffer used as the source for
-/// `CopyBufferRegion` clears. Matches `UPLOAD_CHUNK_SIZE` so any single chunk fits.
+/// Zero-filled source for `CopyBufferRegion` clears; matches `UPLOAD_CHUNK_SIZE`.
 pub(super) const ZERO_BUFFER_SIZE: u64 = UPLOAD_CHUNK_SIZE;
 
-/// Ensure the upload (staging) buffer exists for a DEFAULT-heap storage buffer.
-///
-/// Called by `ComputeCommand::WriteBuffer` handling in `compute::submit` so the
-/// upload resource is ready before command recording begins.
+/// Called before recording so the upload resource is ready.
 pub(super) fn ensure_upload_buffer(
     state: &Dx12State,
     buffer_handle: BufferHandle,
@@ -554,7 +534,6 @@ pub(super) fn ensure_upload_buffer(
     Ok(())
 }
 
-/// View tightly packed bytes in a CPU-writable storage buffer's upload mapping.
 pub(super) fn cpu_writable_flat_slice(
     buffers: &std::collections::HashMap<BufferHandle, super::types::BufferState>,
     buffer_handle: BufferHandle,
@@ -578,11 +557,8 @@ pub(super) fn cpu_writable_flat_slice(
     })
 }
 
-/// Write data to a buffer at the specified offset.
-///
-/// For storage buffers (DEFAULT heap), uses a capped-size upload buffer and copies
-/// in chunks to avoid doubling memory for huge buffers. For UPLOAD heap buffers
-/// (uniform), maps directly.
+/// Storage buffers stage capped chunks via the upload buffer; upload-heap
+/// buffers map directly.
 pub(super) fn write(
     state: &Dx12State,
     buffer_handle: BufferHandle,
@@ -626,7 +602,6 @@ pub(super) fn write(
     )
 }
 
-/// Rejects ranges that overflow `u64` or exceed `buffer.size`.
 fn check_write_range(buffer: &BufferState, offset: u64, len: usize) -> Result<()> {
     let end = offset
         .checked_add(len as u64)
@@ -635,7 +610,6 @@ fn check_write_range(buffer: &BufferState, offset: u64, len: usize) -> Result<()
     Ok(())
 }
 
-/// Logs a warning when a storage-buffer write is not a whole number of elements.
 fn warn_on_stride_mismatch(buffer: &BufferState, handle: BufferHandle, len: usize) -> Result<()> {
     if buffer.is_storage()
         && let Some(stride) = buffer.element_stride
@@ -650,18 +624,14 @@ fn warn_on_stride_mismatch(buffer: &BufferState, handle: BufferHandle, len: usiz
     Ok(())
 }
 
-/// Copies `data` to `base + offset`.
-///
 /// # Safety
-/// - `base` points to a live mapping of at least `offset + data.len()` bytes.
-/// - The mapping does not overlap `data` (host slice vs. GPU-visible mapping).
+/// `base` is a live mapping of at least `offset + data.len()` bytes, not overlapping `data`.
 unsafe fn copy_to_mapped(base: *mut u8, offset: u64, data: &[u8]) -> Result<()> {
     let offset = usize::try_from(offset)?;
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), base.add(offset), data.len()) };
     Ok(())
 }
 
-/// Writes to a non-storage (upload/readback heap) buffer through `Map`/`Unmap`.
 fn write_via_map(buffer: &BufferState, offset: u64, data: &[u8]) -> Result<()> {
     let begin = usize::try_from(offset)?;
     let written_range = D3D12_RANGE {
@@ -681,7 +651,6 @@ fn write_via_map(buffer: &BufferState, offset: u64, data: &[u8]) -> Result<()> {
     copied
 }
 
-/// Writes to a storage buffer by staging chunks in its upload buffer and copying on the GPU.
 fn write_via_upload(
     state: &Dx12State,
     buffer_handle: BufferHandle,
@@ -730,7 +699,6 @@ fn write_via_upload(
     Ok(())
 }
 
-/// Copies `src` to the start of `upload_buf` through `Map`/`Unmap`.
 fn stage_chunk(upload_buf: &ID3D12Resource, src: &[u8]) -> Result<()> {
     let no_read = D3D12_RANGE { Begin: 0, End: 0 };
     let write_range = D3D12_RANGE {
@@ -745,7 +713,6 @@ fn stage_chunk(upload_buf: &ID3D12Resource, src: &[u8]) -> Result<()> {
     copied
 }
 
-/// Records `upload_buf[0..len] -> dst[dst_offset..]`, submits it, and waits for completion.
 fn copy_chunk_and_wait(
     device: &LogicalDevice,
     dst: &ID3D12Resource,
@@ -797,7 +764,6 @@ fn copy_chunk_and_wait(
     super::utils::wait_for_fence(&device.fence, fence_value)
 }
 
-/// Get the bindless descriptor index for a buffer, if any.
 pub(super) fn bindless_index(state: &Dx12State, buffer_handle: BufferHandle) -> Option<u32> {
     state
         .resources
@@ -808,7 +774,6 @@ pub(super) fn bindless_index(state: &Dx12State, buffer_handle: BufferHandle) -> 
         .and_then(|b| b.bindless_offset)
 }
 
-/// Resolve which SRV/UAV/CBV view a bindless heap index refers to.
 pub(super) fn bindless_slot_kind_for_index(
     buffers: &std::collections::HashMap<super::BufferHandle, super::types::BufferState>,
     device_handle: super::DeviceHandle,
@@ -832,8 +797,7 @@ pub(super) fn bindless_slot_kind_for_index(
     }
     None
 }
-/// Get the SRV (read-only / `StructuredBuffer`) bindless index for a storage buffer.
-/// Scattered buffers have both a UAV (at `bindless_offset`) and an SRV (at `bindless_srv_offset`).
+/// Scattered buffers: UAV at `bindless_offset`, SRV at `bindless_srv_offset`.
 pub(super) fn bindless_srv_index(state: &Dx12State, buffer_handle: BufferHandle) -> Option<u32> {
     state
         .resources
@@ -844,7 +808,6 @@ pub(super) fn bindless_srv_index(state: &Dx12State, buffer_handle: BufferHandle)
         .and_then(|b| b.bindless_srv_offset.or(b.bindless_offset))
 }
 
-/// Allocate a persistently mapped READBACK staging buffer for withdraw staging.
 pub(super) fn alloc_readback_buffer(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -933,7 +896,6 @@ pub(super) fn alloc_readback_buffer(
     Ok(handle)
 }
 
-/// Allocate a persistently mapped READBACK staging buffer for texture withdraw staging.
 pub(super) fn alloc_texture_readback_staging(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -1022,7 +984,6 @@ pub(super) fn alloc_texture_readback_staging(
     Ok(handle)
 }
 
-/// Read tight linear bytes from a texture withdraw staging staging buffer.
 pub(super) fn read_texture_readback_staging(
     buffers: &std::collections::HashMap<BufferHandle, BufferState>,
     buffer_handle: BufferHandle,
@@ -1058,7 +1019,6 @@ pub(super) fn read_texture_readback_staging(
     Ok(())
 }
 
-/// Read bytes from a withdraw staging staging buffer.
 pub(super) fn read_readback_buffer(
     buffers: &std::collections::HashMap<BufferHandle, BufferState>,
     buffer_handle: BufferHandle,

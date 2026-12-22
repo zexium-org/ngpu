@@ -296,8 +296,7 @@ pub(super) fn create(
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
                 | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
         ),
-        // Resources flagged RAYTRACING_ACCELERATION_STRUCTURE must be created
-        // in (and remain in) this state; COMMON is invalid for them.
+        // AS resources must be created in and remain in this state; `COMMON` is invalid.
         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
     )?;
     let scratch = create_committed(
@@ -388,7 +387,6 @@ pub(super) fn bindless_index(
         .and_then(|a| a.bindless_offset)
 }
 
-/// Tables and command lists shared by the build recorders of one `record_build_list` call.
 struct BuildEnv<'a> {
     device: &'a ID3D12Device10,
     cl4: &'a ID3D12GraphicsCommandList4,
@@ -397,7 +395,6 @@ struct BuildEnv<'a> {
     accels: &'a super::types::AccelTable,
 }
 
-/// Source geometry of a triangle BLAS build.
 struct TriangleSource {
     vertex_buffer: super::BufferHandle,
     vertex_offset: u64,
@@ -408,8 +405,6 @@ struct TriangleSource {
     index_count: u32,
 }
 
-/// Record an AS build onto an already-open compute/direct list.
-///
 /// `geom_keep` holds CPU `pGeometryDescs` until the command list is `Close()`d.
 #[expect(clippy::vec_box)]
 pub(super) fn record_build_list(
@@ -470,13 +465,11 @@ pub(super) fn record_build_list(
     result
 }
 
-/// Acceleration-structure resources rest in `AS_READ` access (their creation
-/// state), before the first build and between rebuilds alike.
+/// AS resources rest in `AS_READ` before the first build and between rebuilds.
 const fn as_access_before() -> D3D12_BARRIER_ACCESS {
     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
 }
 
-/// Barriers before a build: build input, scratch, and destination AS.
 fn pre_build_barriers(
     input: Option<(&ID3D12Resource, D3D12_BARRIER_ACCESS)>,
     dest_as: &AccelState,
@@ -511,7 +504,6 @@ fn pre_build_barriers(
     out
 }
 
-/// Barriers after a build: destination becomes readable, scratch is released.
 fn post_build_barriers(dest_as: &AccelState) -> [D3D12_BUFFER_BARRIER; 2] {
     [
         barriers::buffer_barrier_full(
@@ -535,7 +527,7 @@ fn post_build_barriers(dest_as: &AccelState) -> [D3D12_BUFFER_BARRIER; 2] {
     ]
 }
 
-/// Records `buffer_barriers` on `cl7`, then releases the resource references they hold.
+/// Records `buffer_barriers`, then releases the references they hold.
 fn submit_barriers(cl7: &ID3D12GraphicsCommandList7, buffer_barriers: &mut [D3D12_BUFFER_BARRIER]) {
     unsafe {
         barriers::barrier_buffers(cl7, buffer_barriers);
@@ -543,7 +535,6 @@ fn submit_barriers(cl7: &ID3D12GraphicsCommandList7, buffer_barriers: &mut [D3D1
     }
 }
 
-/// Records the build of `dest_as` from `inputs`.
 fn issue_build(
     env: &BuildEnv<'_>,
     dest_as: &AccelState,
@@ -577,7 +568,6 @@ fn issue_build(
     };
 }
 
-/// Validates a triangle build against the BLAS's create-time limits.
 fn validate_triangle_build(dest_as: &AccelState, source: &TriangleSource) -> Result<()> {
     anyhow::ensure!(!dest_as.is_tlas, "build_blas destination is a TLAS");
     anyhow::ensure!(
@@ -610,7 +600,6 @@ fn validate_triangle_build(dest_as: &AccelState, source: &TriangleSource) -> Res
     Ok(())
 }
 
-/// Geometry descriptor for `source`; `index` is the resolved index buffer, if any.
 fn triangle_geometry(
     dest_as: &AccelState,
     source: &TriangleSource,
@@ -656,8 +645,7 @@ fn record_blas_triangles(
         .transpose()?;
 
     let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
-    // First build: geometry buffers rest in the broad access left by the
-    // create_buffer_init copy. Rebuild: previous build left SHADER_RESOURCE.
+    // First build rests in the init copy's broad access; rebuilds in `SHADER_RESOURCE`.
     let geom_access_before = if rebuild {
         D3D12_BARRIER_ACCESS_SHADER_RESOURCE
     } else {
@@ -724,7 +712,6 @@ fn pack_instance(
     }
 }
 
-/// Uploads packed instance descriptors into a new upload-heap buffer.
 fn upload_instances(
     device: &ID3D12Device10,
     packed: &[D3D12_RAYTRACING_INSTANCE_DESC],
@@ -776,8 +763,7 @@ fn record_tlas(
     let inst_res = upload_instances(env.device, &packed)?;
     let inst_va = unsafe { inst_res.GetGPUVirtualAddress() };
 
-    // Instance descriptors live on the upload heap (GENERIC_READ); upload
-    // resources cannot transition, so no input barrier.
+    // Upload-heap instance descriptors cannot transition; no input barrier.
     let mut pre = pre_build_barriers(None, dest_as, as_access_before());
     pre.extend(blases.iter().map(|blas| {
         barriers::buffer_barrier_full(

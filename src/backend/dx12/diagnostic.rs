@@ -1,13 +1,10 @@
-//! One-off diagnostics for the DX12 WARP path (e.g. which `d3d10warp.dll` loaded).
+//! DX12 WARP diagnostics (e.g. which `d3d10warp.dll` loaded).
 
 use std::sync::Once;
 
 static WARP_LOG_ONCE: Once = Once::new();
 
-/// After a D3D12 WARP device is created, log which `d3d10warp.dll` the loader
-/// resolved (first call per process only). Used to confirm app-local
-/// side-loading of the `NuGet` redistributable WARP on CI vs. the system copy
-/// in `C:\Windows\System32`.
+/// Logs which `d3d10warp.dll` loaded (once per process): side-loaded `NuGet` WARP vs system.
 pub fn log_warp_module_path_once() {
     WARP_LOG_ONCE.call_once(|| {
         #[cfg(windows)]
@@ -24,7 +21,6 @@ pub fn log_warp_module_path_once() {
     });
 }
 
-/// Set `D3D12_ENABLE_DRED=1` before the first D3D12 DLL load.
 #[cfg(windows)]
 pub fn prepare_dred_env() {
     if std::env::var("D3D12_ENABLE_DRED").is_err() {
@@ -35,11 +31,9 @@ pub fn prepare_dred_env() {
 #[cfg(not(windows))]
 pub(crate) fn prepare_dred_env() {}
 
-/// Enable DRED auto-breadcrumbs and page-fault capture via the settings interface.
-/// Must run after `EnableDebugLayer` and before `D3D12CreateDevice`.
-///
-/// DRED settings are a separate COM object from [`ID3D12Debug`] — obtain them with their
-/// own `D3D12GetDebugInterface` query (casting from `ID3D12Debug` fails on all platforms).
+/// Enables DRED capture; must run after `EnableDebugLayer`, before `D3D12CreateDevice`.
+/// Settings come from their own `D3D12GetDebugInterface` query (casting from
+/// [`ID3D12Debug`] fails).
 #[cfg(windows)]
 pub fn enable_dred_settings() {
     use windows::Win32::Graphics::Direct3D12::{
@@ -84,7 +78,7 @@ pub fn enable_dred_settings() {
 #[cfg(not(windows))]
 pub(crate) fn enable_dred_settings() {}
 
-/// First detection of fence `u64::MAX` / device removal: log DRED once and dump the del ring.
+/// On first device-removal detection: logs DRED once and dumps the del ring.
 pub fn first_touch_device_removed(
     device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10,
     device_removed: &std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -125,11 +119,8 @@ pub(crate) fn first_touch_device_removed(
 ) {
 }
 
-/// Log safe, scalar DRED metadata after device removal (TDR/hang).
-///
-/// Does **not** walk DRED linked-list pointers — those can be stale immediately after removal
-/// and have caused access violations when queried from error paths such as `ResizeBuffers`.
-/// Full breadcrumb dumps belong in `WinDbg` / PIX after attaching post-mortem.
+/// Logs scalar DRED metadata only: never walks its linked lists, which can be stale
+/// after removal and have caused access violations.
 #[cfg(windows)]
 pub fn log_dred_on_device_removed(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device10) {
     use windows::Win32::Graphics::Direct3D12::ID3D12DeviceRemovedExtendedData2;

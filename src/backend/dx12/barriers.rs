@@ -1,7 +1,5 @@
-//! D3D12 enhanced barriers helpers ([`ID3D12GraphicsCommandList7::Barrier`]).
-//!
+//! D3D12 enhanced barriers ([`ID3D12GraphicsCommandList7::Barrier`]).
 //! Spec: <https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html>
-//! Reference impl: <https://github.com/microsoft/DirectX-Graphics-Samples> (enhanced-barriers commits)
 
 use super::cast::saturating_u32;
 use std::mem::ManuallyDrop;
@@ -15,9 +13,7 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12GraphicsCommandList7, ID3D12Resource,
 };
 
-/// Panics if `SYNC_NONE` is paired with an access other than `NO_ACCESS`, or vice versa.
-/// Per the spec: "If `SyncBefore` is `SYNC_NONE`, then `AccessBefore` MUST be `NO_ACCESS`"
-/// and the inverse is also expected (`NO_ACCESS` implies nothing to sync).
+/// Panics unless `SYNC_NONE` is paired with `NO_ACCESS` (spec requirement).
 fn assert_sync_access_pairing(sync: D3D12_BARRIER_SYNC, access: D3D12_BARRIER_ACCESS, label: &str) {
     if sync == D3D12_BARRIER_SYNC_NONE {
         assert!(
@@ -35,11 +31,8 @@ fn assert_sync_access_pairing(sync: D3D12_BARRIER_SYNC, access: D3D12_BARRIER_AC
     }
 }
 
-/// Full-buffer range for [`D3D12_BUFFER_BARRIER`].
 pub const BUFFER_BARRIER_FULL_SIZE: u64 = u64::MAX;
 
-/// Record one or more buffer barriers.
-///
 /// # Safety
 /// `barriers` must remain valid for the duration of the call.
 pub unsafe fn barrier_buffers(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D12_BUFFER_BARRIER]) {
@@ -56,9 +49,8 @@ pub unsafe fn barrier_buffers(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
     unsafe { cmd.Barrier(&[group]) };
 }
 
-/// Record buffer and/or texture barrier groups in a single `Barrier()` call.
-///
-/// Empty slices are skipped.  At least one group must be non-empty.
+/// Records buffer and/or texture groups in one `Barrier()` call; empty slices are
+/// skipped, at least one group must be non-empty.
 ///
 /// # Safety
 /// Barrier slices must remain valid for the duration of the call.
@@ -88,8 +80,6 @@ pub unsafe fn barrier_groups(
     }
 }
 
-/// Record one or more texture barriers.
-///
 /// # Safety
 /// `barriers` must remain valid for the duration of the call.
 pub unsafe fn barrier_textures(
@@ -109,8 +99,6 @@ pub unsafe fn barrier_textures(
     unsafe { cmd.Barrier(&[group]) };
 }
 
-/// Record one or more global barriers.
-///
 /// # Safety
 /// `barriers` must remain valid for the duration of the call.
 pub unsafe fn barrier_globals(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D12_GLOBAL_BARRIER]) {
@@ -127,10 +115,8 @@ pub unsafe fn barrier_globals(cmd: &ID3D12GraphicsCommandList7, barriers: &[D3D1
     unsafe { cmd.Barrier(&[group]) };
 }
 
-/// Release COM references inside texture barriers that were created with `resource.clone()`.
-///
-/// Must be called after `barrier_textures()` returns to avoid leaking `AddRef`'d resources
-/// wrapped in `ManuallyDrop`.
+/// Releases the `ManuallyDrop` COM references in texture barriers; call after
+/// `barrier_textures()` returns.
 ///
 /// # Safety
 /// Each barrier's `pResource` must not be used after this call.
@@ -140,10 +126,8 @@ pub unsafe fn drop_texture_barriers(barriers: &mut [D3D12_TEXTURE_BARRIER]) {
     }
 }
 
-/// Release COM references inside buffer barriers that were created with `resource.clone()`.
-///
-/// Must be called after `barrier_buffers()` returns to avoid leaking `AddRef`'d resources
-/// wrapped in `ManuallyDrop`.
+/// Releases the `ManuallyDrop` COM references in buffer barriers; call after
+/// `barrier_buffers()` returns.
 ///
 /// # Safety
 /// Each barrier's `pResource` must not be used after this call.
@@ -153,9 +137,7 @@ pub unsafe fn drop_buffer_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
     }
 }
 
-/// "All subresources" range for a texture barrier.
-/// When `NumMipLevels == 0`, `IndexOrFirstMipLevel` is a subresource index;
-/// `0xffffffff` means "all subresources" (same as `CD3DX12_BARRIER_SUBRESOURCE_RANGE(0xffffffff)`).
+/// All-subresources range: `NumMipLevels == 0` with index `0xffffffff`.
 pub const fn texture_subresource_all() -> D3D12_BARRIER_SUBRESOURCE_RANGE {
     D3D12_BARRIER_SUBRESOURCE_RANGE {
         IndexOrFirstMipLevel: 0xffff_ffff,
@@ -167,7 +149,6 @@ pub const fn texture_subresource_all() -> D3D12_BARRIER_SUBRESOURCE_RANGE {
     }
 }
 
-/// Buffer covering the entire resource (typical for structured buffers).
 pub fn buffer_barrier_full(
     resource: &ID3D12Resource,
     sync_before: D3D12_BARRIER_SYNC,
@@ -188,8 +169,8 @@ pub fn buffer_barrier_full(
     }
 }
 
-/// Initializes a freshly placed render-target or depth-stencil texture: discards the contents
-/// of the former resource that occupied the memory and moves the texture to `layout_after`.
+/// Initializes a freshly placed RT/DS texture: discards the previous occupant's
+/// contents and moves to `layout_after`.
 pub fn texture_barrier_discard(
     resource: &ID3D12Resource,
     layout_after: D3D12_BARRIER_LAYOUT,

@@ -1,7 +1,3 @@
-//! DX12 utility functions.
-//!
-//! Format conversions and helpers.
-
 use super::types::LogicalDevice;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
@@ -19,7 +15,6 @@ use crate::types::{
 };
 use windows::Win32::Graphics::{Direct3D, Direct3D12, Dxgi};
 
-/// Convert Ngpu `TextureFormat` to DXGI format.
 pub const fn format_to_dxgi(format: TextureFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         TextureFormat::R8Unorm => Dxgi::Common::DXGI_FORMAT_R8_UNORM,
@@ -33,7 +28,6 @@ pub const fn format_to_dxgi(format: TextureFormat) -> Dxgi::Common::DXGI_FORMAT 
     }
 }
 
-/// Convert DXGI format to Ngpu `TextureFormat`.
 pub const fn dxgi_to_format(format: Dxgi::Common::DXGI_FORMAT) -> Option<TextureFormat> {
     match format {
         Dxgi::Common::DXGI_FORMAT_R8_UNORM => Some(TextureFormat::R8Unorm),
@@ -48,7 +42,6 @@ pub const fn dxgi_to_format(format: Dxgi::Common::DXGI_FORMAT) -> Option<Texture
     }
 }
 
-/// Convert Ngpu `VertexFormat` to DXGI format.
 pub const fn vertex_format_to_dxgi(format: VertexFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         VertexFormat::Float32 => Dxgi::Common::DXGI_FORMAT_R32_FLOAT,
@@ -62,7 +55,6 @@ pub const fn vertex_format_to_dxgi(format: VertexFormat) -> Dxgi::Common::DXGI_F
     }
 }
 
-/// Convert Ngpu `PrimitiveTopology` to D3D12 topology.
 pub const fn topology_to_d3d12(topology: PrimitiveTopology) -> Direct3D::D3D_PRIMITIVE_TOPOLOGY {
     match topology {
         PrimitiveTopology::PointList => Direct3D::D3D_PRIMITIVE_TOPOLOGY_POINTLIST,
@@ -73,7 +65,6 @@ pub const fn topology_to_d3d12(topology: PrimitiveTopology) -> Direct3D::D3D_PRI
     }
 }
 
-/// Convert Ngpu `PrimitiveTopology` to D3D12 topology type for PSO.
 pub const fn topology_type_to_d3d12(
     topology: PrimitiveTopology,
 ) -> Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE {
@@ -88,7 +79,6 @@ pub const fn topology_type_to_d3d12(
     }
 }
 
-/// Convert Ngpu `IndexFormat` to DXGI index format.
 pub const fn index_format_to_dxgi(format: IndexFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         IndexFormat::Uint16 => Dxgi::Common::DXGI_FORMAT_R16_UINT,
@@ -96,7 +86,6 @@ pub const fn index_format_to_dxgi(format: IndexFormat) -> Dxgi::Common::DXGI_FOR
     }
 }
 
-/// Map vendor ID to vendor name.
 pub const fn vendor_name(vendor_id: u32) -> &'static str {
     match vendor_id {
         0x1002 | 0x1022 => "AMD",
@@ -110,7 +99,6 @@ pub const fn vendor_name(vendor_id: u32) -> &'static str {
     }
 }
 
-/// Map DXGI adapter flags to Ngpu `DeviceType`.
 pub const fn device_type_from_flags(flags: Dxgi::DXGI_ADAPTER_FLAG) -> crate::types::DeviceType {
     if flags.contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE) {
         crate::types::DeviceType::Cpu
@@ -119,7 +107,6 @@ pub const fn device_type_from_flags(flags: Dxgi::DXGI_ADAPTER_FLAG) -> crate::ty
     }
 }
 
-/// Convert Ngpu `DepthFormat` to DXGI format.
 pub const fn depth_format_to_dxgi(format: DepthFormat) -> Dxgi::Common::DXGI_FORMAT {
     match format {
         DepthFormat::Depth16Unorm => Dxgi::Common::DXGI_FORMAT_D16_UNORM,
@@ -129,8 +116,7 @@ pub const fn depth_format_to_dxgi(format: DepthFormat) -> Dxgi::Common::DXGI_FOR
     }
 }
 
-/// Convert ngpu `BlendFactor` to D3D12 blend. D3D12 rejects color factors on the alpha channel,
-/// so `alpha` maps them to their alpha counterparts.
+/// D3D12 rejects color factors on alpha; `alpha` maps them to alpha counterparts.
 pub const fn blend_factor_to_d3d12(factor: BlendFactor, alpha: bool) -> Direct3D12::D3D12_BLEND {
     match (factor, alpha) {
         (BlendFactor::Zero, _) => Direct3D12::D3D12_BLEND_ZERO,
@@ -151,7 +137,6 @@ pub const fn blend_factor_to_d3d12(factor: BlendFactor, alpha: bool) -> Direct3D
     }
 }
 
-/// Convert ngpu `BlendOp` to D3D12 blend op.
 pub const fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
     match op {
         BlendOp::Add => Direct3D12::D3D12_BLEND_OP_ADD,
@@ -162,9 +147,7 @@ pub const fn blend_op_to_d3d12(op: BlendOp) -> Direct3D12::D3D12_BLEND_OP {
     }
 }
 
-/// Render target 0 blend description. `None` writes the fragment output unmodified.
-///
-/// `Min` / `Max` ignore factors in the API contract; D3D12 requires `ONE` for them.
+/// `None` writes output unmodified; `Min`/`Max` require `ONE` factors in D3D12.
 pub fn render_target_blend_desc(
     target: ColorTargetState,
 ) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
@@ -207,7 +190,7 @@ pub fn render_target_blend_desc(
     }
 }
 
-/// Blend description for all color targets; independent blend is enabled for more than one target.
+/// Independent blend is enabled for more than one target.
 pub fn blend_desc_for_targets(targets: &[ColorTargetState]) -> Direct3D12::D3D12_BLEND_DESC {
     let mut render_target: [Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC; 8] = Default::default();
     for (slot, target) in render_target.iter_mut().zip(targets) {
@@ -220,7 +203,6 @@ pub fn blend_desc_for_targets(targets: &[ColorTargetState]) -> Direct3D12::D3D12
     }
 }
 
-/// Color target formats padded with `UNKNOWN`, and the target count.
 pub fn rtv_formats_for_targets(
     targets: &[ColorTargetState],
 ) -> ([Dxgi::Common::DXGI_FORMAT; 8], u32) {
@@ -231,7 +213,6 @@ pub fn rtv_formats_for_targets(
     (formats, u32::try_from(targets.len().min(8)).unwrap_or(8))
 }
 
-/// Convert Ngpu `CompareFunction` to D3D12 comparison func.
 pub const fn compare_to_d3d12(compare: CompareFunction) -> Direct3D12::D3D12_COMPARISON_FUNC {
     match compare {
         CompareFunction::Never => Direct3D12::D3D12_COMPARISON_FUNC_NEVER,
@@ -245,7 +226,6 @@ pub const fn compare_to_d3d12(compare: CompareFunction) -> Direct3D12::D3D12_COM
     }
 }
 
-/// Convert Ngpu `FilterMode` to D3D12 filter.
 pub const fn filter_to_d3d12(
     min: FilterMode,
     mag: FilterMode,
@@ -279,7 +259,6 @@ pub const fn filter_to_d3d12(
     }
 }
 
-/// Convert Ngpu `AddressMode` to D3D12 texture address mode.
 pub const fn address_mode_to_d3d12(mode: AddressMode) -> Direct3D12::D3D12_TEXTURE_ADDRESS_MODE {
     match mode {
         AddressMode::ClampToEdge => Direct3D12::D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -288,10 +267,8 @@ pub const fn address_mode_to_d3d12(mode: AddressMode) -> Direct3D12::D3D12_TEXTU
     }
 }
 
-/// Execute command lists and signal the device fence under [`LogicalDevice::queue_lock`].
-///
-/// Reserves the timeline value with `fetch_add` inside the lock so `(value, execute, signal)`
-/// is atomic relative to other queue submits.
+/// Reserves the timeline value inside [`LogicalDevice::queue_lock`] so
+/// `(value, execute, signal)` is atomic against other queue submits.
 pub(super) fn execute_command_lists_and_signal_device(
     logical_device: &LogicalDevice,
     command_lists: &[Option<ID3D12CommandList>],
@@ -299,13 +276,8 @@ pub(super) fn execute_command_lists_and_signal_device(
     execute_with_waits_and_signal_device(logical_device, &[], command_lists)
 }
 
-/// Enqueue cross-queue GPU waits, execute command lists, and signal the device fence — all
-/// under a single hold of [`LogicalDevice::queue_lock`].
-///
-/// Used by the present copy path: frame compute runs on a per-context queue, but the
-/// scratch→backbuffer copy must run on the swapchain-associated device queue. A
-/// `queue.Wait(ctx_fence, submit_tv)` here orders the copy after the context submission
-/// (mirrors Vulkan's `wait_compute_done` in `present_split.rs`).
+/// Waits, execute, and signal under one [`LogicalDevice::queue_lock`] hold; the
+/// `Wait` orders the present copy after the context submission.
 pub(super) fn execute_with_waits_and_signal_device(
     logical_device: &LogicalDevice,
     waits: &[(ID3D12Fence, u64)],
@@ -358,8 +330,7 @@ pub(super) fn execute_with_waits_and_signal_device(
     Ok(fence_value)
 }
 
-/// GPU-side queue waits, execute, and context-fence signal under per-context queue lock.
-/// Caller must pre-allocate `tv` via [`crate::backend::submission_worker::allocate_timeline_value`].
+/// Caller must pre-allocate `tv` via `allocate_timeline_value`.
 pub(super) fn execute_preallocated_context_submit(
     _logical_device: &LogicalDevice,
     queue: &ID3D12CommandQueue,
@@ -394,20 +365,17 @@ pub(super) fn execute_preallocated_context_submit(
     Ok(())
 }
 
-/// Run `f` while holding [`LogicalDevice::queue_lock`] (the queue is externally synchronized).
+/// Runs `f` under [`LogicalDevice::queue_lock`] (queue is externally synchronized).
 pub(super) fn with_queue_lock<R>(logical_device: &LogicalDevice, f: impl FnOnce() -> R) -> R {
     let queue_lock = Arc::clone(&logical_device.queue_lock);
     let _guard = queue_lock.lock_unpoisoned();
     f()
 }
 
-/// Wait for a fence to reach the specified value.
-/// This is a low-level helper for GPU synchronization.
 pub(super) fn wait_for_fence(fence: &ID3D12Fence, value: u64) -> Result<()> {
     wait_for_fence_on_device(fence, value, None)
 }
 
-/// Like [`wait_for_fence`] but logs DRED on first `u64::MAX` when `ld` is provided.
 pub(super) fn wait_for_fence_on_device(
     fence: &ID3D12Fence,
     value: u64,
@@ -452,7 +420,6 @@ pub(super) fn wait_for_fence_on_device(
     Ok(())
 }
 
-/// Wait for a fence with timeout. Returns true if signaled, false if timeout elapsed.
 pub(super) fn wait_for_fence_timeout(
     fence: &ID3D12Fence,
     value: u64,
@@ -473,7 +440,6 @@ pub(super) fn wait_for_fence_timeout(
     Ok(result == WAIT_OBJECT_0)
 }
 
-/// Depth-stencil descriptor and DSV format; `None` disables depth testing.
 pub fn depth_stencil_state(
     depth_stencil: Option<&crate::types::DepthStencilState>,
 ) -> (

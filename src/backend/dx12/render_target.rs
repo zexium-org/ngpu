@@ -1,7 +1,3 @@
-//! Render target management logic.
-//!
-//! Handles creation, destruction, rendering, and readback of off-screen render targets.
-
 use super::barriers;
 use super::cast::exact_f32;
 use super::types::RenderTargetState;
@@ -44,7 +40,6 @@ use windows::{
     core::Interface,
 };
 
-/// Create a multisampled color resource in the `COMMON` state.
 fn create_msaa_color(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -90,7 +85,7 @@ fn create_msaa_color(
     resource.context("CreateCommittedResource returned null for multisampled color")
 }
 
-/// Create the color textures and their RTVs. On error nothing stays allocated.
+/// On error nothing stays allocated.
 fn create_color_attachments(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -166,19 +161,17 @@ fn create_color_attachments(
     }
 }
 
-/// One color attachment resolved for recording.
 struct ColorAttachmentRecord {
     texture_handle: TextureHandle,
     resource: ID3D12Resource,
     last_layout: D3D12_BARRIER_LAYOUT,
     rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
     ops: ColorPassOps,
-    /// Multisampled render resource; `resource` is then the resolve destination.
+    /// When set, `resource` is the resolve destination.
     msaa: Option<(ID3D12Resource, DXGI_FORMAT)>,
 }
 
-/// Resolve multisampled attachments into their textures, leaving the textures in
-/// `sampled_layout` and the multisampled resources in `COMMON`.
+/// Leaves textures in `sampled_layout`, MSAA resources in `COMMON`.
 fn resolve_msaa(
     cmd_list: &ID3D12GraphicsCommandList7,
     attachments: &[ColorAttachmentRecord],
@@ -238,7 +231,6 @@ fn resolve_msaa(
     }
 }
 
-/// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
 #[expect(clippy::too_many_lines)]
 pub(super) fn create_with_depth(
     state: &Dx12State,
@@ -376,7 +368,6 @@ pub(super) fn create_with_depth(
     Ok(handle)
 }
 
-/// Destroy an offscreen render target and recycle its RTV/DSV descriptor slots.
 pub(super) fn destroy(state: &Dx12State, target: RenderTargetHandle) {
     let Some(rt) = state
         .resources
@@ -398,16 +389,9 @@ pub(super) fn destroy(state: &Dx12State, target: RenderTargetHandle) {
     }
 }
 
-/// Barrier "before" state for the depth buffer at pass start:
-/// `(sync, access, layout)` transitioning into `DEPTH_STENCIL_WRITE`.
-///
-/// Contents are discarded (`UNDEFINED`, no synchronization) when the pass
-/// clears, or when the buffer still rests in its creation layout (`COMMON`,
-/// never written). A load-style pass (`depth_clear: None`) over a written
-/// buffer transitions from the layout it actually rests in —
-/// `DEPTH_STENCIL_WRITE` after a standalone pass, `DEPTH_STENCIL_READ` after
-/// a graph pass — so the previous depth survives and the barrier's
-/// layout-before matches reality.
+/// Depth barrier-before state. Contents discard when clearing or never written
+/// (`COMMON`); a load pass transitions from the layout actually rested in
+/// (`DEPTH_STENCIL_WRITE` standalone, `DEPTH_STENCIL_READ` after a graph pass).
 const fn depth_barrier_before(
     clear_depth: Option<f32>,
     last_layout: D3D12_BARRIER_LAYOUT,
@@ -438,16 +422,13 @@ const fn depth_barrier_before(
             D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
             last_layout,
         ),
-        // `COMMON` (never written) or any layout no path should leave the
-        // depth buffer in: contents cannot be preserved from there.
+        // Contents cannot be preserved from `COMMON` or an unexpected layout.
         _ => discard,
     }
 }
 
-/// Records color/depth barriers into attachment layouts, clears, viewport/scissor,
-/// descriptor heap binding, draw commands, and the color barrier into the sampled
-/// layout into `cmd_list`. Does NOT close/execute/signal. Leaves the depth buffer
-/// in `DEPTH_STENCIL_WRITE`.
+/// Records the pass into `cmd_list` without closing/executing; leaves depth in
+/// `DEPTH_STENCIL_WRITE`.
 #[expect(clippy::too_many_lines)]
 #[expect(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_list_with_record(
@@ -606,7 +587,6 @@ pub(super) fn record_render_pass_to_list_with_record(
             handle
         };
         unsafe {
-            // `depth_clear: None` keeps the previous depth: no clear call.
             if let Some(clear_depth) = clear_depth {
                 cmd_gfx.ClearDepthStencilView(
                     dsv_handle,
@@ -720,10 +700,7 @@ pub(super) fn record_render_pass_to_list_with_record(
     }
     drop(textures);
 
-    // The recorded pass leaves the depth buffer in `DEPTH_STENCIL_WRITE`;
-    // the next pass's barrier must start from there (or from
-    // `DEPTH_STENCIL_READ` if the graph path moves it after this returns).
-    // Only record it once recording has succeeded, so a discarded command
+    // Record the resting layout only after successful recording, so a discarded
     // list does not claim a transition that never executes.
     if render_target.depth_texture.is_some() {
         render_target.set_depth_layout(D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
@@ -733,7 +710,6 @@ pub(super) fn record_render_pass_to_list_with_record(
     Ok((has_bindings, prologue_row))
 }
 
-/// Record an offscreen render pass into an existing command list without closing/executing.
 pub(super) fn record_render_pass_to_list(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -757,7 +733,6 @@ pub(super) fn record_render_pass_to_list(
     )
 }
 
-/// Render commands to a render target.
 pub(super) fn render(
     state: &Dx12State,
     device_handle: DeviceHandle,

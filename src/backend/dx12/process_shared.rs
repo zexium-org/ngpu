@@ -1,9 +1,5 @@
-//! Process-wide DXGI factory + adapter list (initialized once).
-//!
-//! Each [`crate::api::Runtime`] / [`super::Dx12Backend`] owns independent [`super::Dx12State`]
-//! (resource tables, contexts, devices) for lock-free concurrent submit, but DXGI factory
-//! creation with `DXGI_CREATE_FACTORY_DEBUG` must not run concurrently — parallel
-//! `Instance::new` calls would otherwise hit `DXGI_ERROR_INVALID_CALL`.
+//! Process-wide DXGI factory and adapter list, initialized once: debug factory
+//! creation must not run concurrently (`DXGI_ERROR_INVALID_CALL`).
 
 use super::cast::saturating_u32;
 use super::device;
@@ -43,7 +39,6 @@ pub fn process_shared() -> Result<Arc<Dx12ProcessShared>> {
         .map_err(|e| anyhow::anyhow!("Failed to initialize DX12 process resources: {e}"))
 }
 
-/// One-time debug-layer, DRED and GBV setup (debug mode only).
 fn init_debug_layer() {
     DEBUG_LAYER_INIT.call_once(|| {
         if !is_debug_mode() {
@@ -87,7 +82,6 @@ fn init_debug_layer() {
     });
 }
 
-/// `DXGI_FEATURE_PRESENT_ALLOW_TEARING` support of `factory`.
 fn query_allow_tearing(factory: &IDXGIFactory4) -> bool {
     factory
         .cast::<IDXGIFactory5>()
@@ -106,14 +100,13 @@ fn query_allow_tearing(factory: &IDXGIFactory4) -> bool {
         .unwrap_or(false)
 }
 
-/// UTF-8 adapter name without the trailing NUL padding.
 fn adapter_name(desc: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> String {
     String::from_utf16_lossy(&desc.Description)
         .trim_end_matches('\0')
         .to_string()
 }
 
-/// Enumerate non-software adapters in DXGI order; the DXGI index is the adapter id.
+/// Non-software adapters in DXGI order; the DXGI index is the adapter id.
 fn enumerate_hardware_adapters(factory: &IDXGIFactory4) -> Vec<DxgiAdapterInfo> {
     let mut adapters = Vec::new();
     for adapter_index in 0u32.. {
@@ -138,7 +131,6 @@ fn enumerate_hardware_adapters(factory: &IDXGIFactory4) -> Vec<DxgiAdapterInfo> 
     adapters
 }
 
-/// The WARP software adapter, or [`None`] (with a warning) when unavailable.
 fn probe_warp_adapter(factory: &IDXGIFactory4) -> Option<DxgiAdapterInfo> {
     let warp: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }
         .inspect_err(|e| tracing::warn!("EnumWarpAdapter failed: {:?}", e))

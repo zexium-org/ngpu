@@ -1,10 +1,6 @@
-//! Persisted DX12 cached PSO blobs (`GetCachedBlob`).
-//!
-//! A cached blob is valid only for the driver that produced it. After a driver
-//! update, `CreateComputePipelineState` / `CreateGraphicsPipelineState` fail
-//! with `D3D12_ERROR_DRIVER_VERSION_MISMATCH` (`0x887E0002`). Blobs from one
-//! driver generation share a 24-byte prefix (header GUID plus driver id), so a
-//! single rejection drops that whole generation instead of failing every PSO.
+//! Persisted cached PSO blobs (`GetCachedBlob`). A blob is valid only for its
+//! driver; blobs of one driver generation share a 24-byte prefix, so one
+//! `D3D12_ERROR_DRIVER_VERSION_MISMATCH` rejection drops the whole generation.
 
 use super::cast::saturating_u32;
 use crate::types::{
@@ -23,10 +19,8 @@ use windows::Win32::Graphics::Direct3D12::D3D12_CACHED_PIPELINE_STATE;
 use super::types::PsoCache;
 use super::utils;
 
-/// Header GUID (16) plus the 8-byte driver id embedded by `GetCachedBlob`.
 pub(super) const DRIVER_STAMP_PREFIX: usize = 24;
 
-/// Adapter identity stored in the on-disk cache header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PsoCacheIdentity {
     pub driver_version: u64,
@@ -39,10 +33,7 @@ pub(super) fn is_driver_cache_mismatch(err: &windows::core::Error) -> bool {
     code == D3D12_ERROR_DRIVER_VERSION_MISMATCH || code == D3D12_ERROR_ADAPTER_NOT_FOUND
 }
 
-/// Drop every cached blob that shares `rejected`'s driver-generation prefix.
-///
-/// `rejected` itself may already have been removed. Returns how many entries
-/// were removed from the two maps.
+/// Drops blobs sharing `rejected`'s driver prefix; returns the removal count.
 pub(super) fn drop_matching_driver_stamp(cache: &mut PsoCache, rejected: &[u8]) -> usize {
     let Some(stamp) = rejected.get(..DRIVER_STAMP_PREFIX) else {
         return 0;
@@ -67,7 +58,6 @@ pub(super) fn drop_matching_driver_stamp(cache: &mut PsoCache, rejected: &[u8]) 
     graphics + compute
 }
 
-/// Inserts `blob` under `key` unless an identical blob is stored. Returns whether the table changed.
 fn store_blob(table: &mut HashMap<u64, Vec<u8>>, key: u64, blob: &[u8]) -> bool {
     if table.get(&key).is_some_and(|prev| prev == blob) {
         return false;
@@ -76,22 +66,17 @@ fn store_blob(table: &mut HashMap<u64, Vec<u8>>, key: u64, blob: &[u8]) -> bool 
     true
 }
 
-/// Records a compute PSO blob and refreshes the driver stamp.
 pub(super) fn record_compute_blob(cache: &mut PsoCache, key: u64, blob: &[u8]) {
     cache.dirty |= store_blob(&mut cache.compute_blobs, key, blob);
     retain_live_driver_stamp(cache, blob);
 }
 
-/// Records a graphics PSO blob and refreshes the driver stamp.
 pub(super) fn record_graphics_blob(cache: &mut PsoCache, key: u64, blob: &[u8]) {
     cache.dirty |= store_blob(&mut cache.graphics_blobs, key, blob);
     retain_live_driver_stamp(cache, blob);
 }
 
-/// Keep only blobs from the same driver generation as `live`.
-///
-/// Runs once per device. A cache hit on a current blob therefore clears
-/// leftovers from an older driver without attempting those creates.
+/// Once per device: a current hit clears older-driver leftovers unattempted.
 pub(super) fn retain_live_driver_stamp(cache: &mut PsoCache, live: &[u8]) {
     if cache.driver_stamp_aligned {
         return;
@@ -140,8 +125,7 @@ pub(super) unsafe fn id3dblob_to_vec(blob: &ID3DBlob) -> Vec<u8> {
     }
 }
 const FILE_MAGIC: &[u8; 8] = b"GD12PSOB";
-/// Version 2 stores the DXGI driver version and vendor/device id ahead of the maps.
-/// Version 1 files (maps only) still load so an in-use cache is not thrown away.
+/// V2 adds driver version and vendor/device id; V1 files still load.
 const FILE_VERSION: u32 = 2;
 const FILE_VERSION_LEGACY: u32 = 1;
 
@@ -194,7 +178,6 @@ const fn texture_format_tag(f: TextureFormat) -> u8 {
     }
 }
 
-/// FNV-1a 64-bit hash of concatenated blobs (delimiter-separated sections).
 #[must_use]
 pub(super) fn fnv1a64(bytes: &[u8]) -> u64 {
     const OFFSET: u64 = 14_695_981_039_346_656_037;
@@ -207,7 +190,6 @@ pub(super) fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Cache key covering shader bytecode plus everything that participates in [`D3D12_GRAPHICS_PIPELINE_STATE_DESC`](windows::Win32::Graphics::Direct3D12::D3D12_GRAPHICS_PIPELINE_STATE_DESC).
 #[must_use]
 pub(super) fn graphics_pso_key(
     vs: &[u8],
@@ -307,7 +289,6 @@ pub(super) fn load_maps(path: &Path, identity: PsoCacheIdentity) -> PsoBlobMaps 
     }
 }
 
-/// Bounds-checked cursor over the cache file bytes.
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
