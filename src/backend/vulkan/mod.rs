@@ -1119,7 +1119,10 @@ impl GpuBackendMut for VulkanBackend {
             .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
-        if !device.has_swapchain {
+        if !device
+            .enabled_extensions
+            .contains(types::EnabledDeviceExtensions::SWAPCHAIN)
+        {
             anyhow::bail!(
                 "this Vulkan device has no VK_KHR_swapchain; presentation is unavailable"
             );

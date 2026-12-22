@@ -1101,7 +1101,18 @@ pub(super) fn create(
         images: sys::VkPipelineRobustnessImageBehavior::PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_ROBUST_IMAGE_ACCESS_2
     });
 
-    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkComputePipelineCreateInfo { stage: cs_stage, layout: pipeline_layout.raw() }); &mut robustness);
+    let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkComputePipelineCreateInfo {
+        stage: cs_stage,
+        layout: pipeline_layout.raw()
+    }));
+    let pipeline_info = if logical_device
+        .enabled_extensions
+        .contains(super::types::EnabledDeviceExtensions::PIPELINE_ROBUSTNESS)
+    {
+        pipeline_info.push(&mut robustness)
+    } else {
+        pipeline_info
+    };
 
     let _st =
         crate::shader_timing::scope("vk.create_compute_pipelines", shader_debug_name.as_str());

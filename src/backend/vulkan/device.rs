@@ -297,7 +297,9 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     };
     let mut supported_11 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Features {});
     let mut supported_12 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Features {});
-    let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_11, &mut supported_12);
+    let mut supported_robustness =
+        sys::vk_struct!(sys::VkPhysicalDevicePipelineRobustnessFeatures {});
+    let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_11, &mut supported_12, &mut supported_robustness);
     unsafe {
         state
             .instance
@@ -321,7 +323,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             "shaderDrawParameters is not available; vertex SV_InstanceID is unavailable"
         );
     }
-    let supports_sparse = physical_device.supports_sparse_buffer;
+    let mut supports_sparse = physical_device.supports_sparse_buffer;
     debug_assert_eq!(
         supports_sparse,
         pdev_features.sparseBinding != 0 && pdev_features.sparseResidencyBuffer != 0,
@@ -362,16 +364,21 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         false
     };
 
+    // Sparse features without a SPARSE_BINDING queue cannot bind anything;
+    // disable sparse instead of failing device creation (llvmpipe reports the
+    // features without a sparse queue family).
     let sparse_queue_family_index = if supports_sparse {
-        queue_families
-            .iter()
-            .enumerate()
-            .find(|(_, props)| {
-                sys::QueueFlags::from_raw(props.queueFlags)
-                    .contains(sys::QueueFlags::SPARSE_BINDING)
-            })
-            .map(|(idx, _)| sat_u32(idx))
-            .context("sparse features enabled but no queue family reports SPARSE_BINDING")?
+        if let Some((idx, _)) = queue_families.iter().enumerate().find(|(_, props)| {
+            sys::QueueFlags::from_raw(props.queueFlags).contains(sys::QueueFlags::SPARSE_BINDING)
+        }) {
+            sat_u32(idx)
+        } else {
+            tracing::warn!(
+                "sparse features reported but no queue family reports SPARSE_BINDING; sparse disabled"
+            );
+            supports_sparse = false;
+            queue_family_index
+        }
     } else {
         queue_family_index
     };
@@ -386,6 +393,17 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             name.to_string_lossy(),
             dev_major,
             dev_minor
+        );
+    }
+
+    // VK_EXT_pipeline_robustness is optional (absent on llvmpipe): enabling the
+    // extension or feature unconditionally fails vkCreateDevice there with
+    // ERROR_EXTENSION_NOT_PRESENT / ERROR_FEATURE_NOT_PRESENT.
+    let has_pipeline_robustness = available_device_exts.contains("VK_EXT_pipeline_robustness")
+        && supported_robustness.pipelineRobustness == sys::VK_TRUE;
+    if !has_pipeline_robustness {
+        tracing::warn!(
+            "VK_EXT_pipeline_robustness not available; pipeline robustness behaviors disabled"
         );
     }
 
@@ -424,7 +442,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
 
     let mut pipeline_robustness_features =
         sys::vk_struct!(sys::VkPhysicalDevicePipelineRobustnessFeatures {
-            pipelineRobustness: 1
+            pipelineRobustness: u32::from(has_pipeline_robustness)
         });
 
     let mut compute_derivatives_features =
@@ -572,8 +590,14 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     } else {
         tracing::warn!("VK_KHR_swapchain is not available; presentation is disabled");
     }
-    device_extensions.push(c"VK_KHR_map_memory2".as_ptr());
-    device_extensions.push(c"VK_EXT_pipeline_robustness".as_ptr());
+    // vkMapMemory2 is Vulkan 1.4 core; only enable the KHR alias extension
+    // when advertised (enabling an unadvertised extension fails creation).
+    if available_device_exts.contains("VK_KHR_map_memory2") {
+        device_extensions.push(c"VK_KHR_map_memory2".as_ptr());
+    }
+    if has_pipeline_robustness {
+        device_extensions.push(c"VK_EXT_pipeline_robustness".as_ptr());
+    }
     if supports_compute_derivative_quads && has_khr_compute_derivatives {
         device_extensions.push(KHR_COMPUTE_DERIVATIVES.as_ptr());
     }
@@ -914,7 +938,18 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
             free_device_cmd_buffers: Mutex::new(Vec::new()),
             sparse_binding_queue,
             command_pool,
-            has_swapchain: available_device_exts.contains("VK_KHR_swapchain"),
+            enabled_extensions: {
+                let mut exts = types::EnabledDeviceExtensions::empty();
+                exts.set(
+                    types::EnabledDeviceExtensions::SWAPCHAIN,
+                    available_device_exts.contains("VK_KHR_swapchain"),
+                );
+                exts.set(
+                    types::EnabledDeviceExtensions::PIPELINE_ROBUSTNESS,
+                    has_pipeline_robustness,
+                );
+                exts
+            },
             map_memory2: map_memory2_loader,
             rt_mesh: physical_device.rt_mesh,
             #[cfg(unix)]

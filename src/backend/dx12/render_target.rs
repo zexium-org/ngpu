@@ -408,7 +408,7 @@ pub(super) fn destroy(state: &Dx12State, target: RenderTargetHandle) {
 /// `DEPTH_STENCIL_WRITE` after a standalone pass, `DEPTH_STENCIL_READ` after
 /// a graph pass — so the previous depth survives and the barrier's
 /// layout-before matches reality.
-fn depth_barrier_before(
+const fn depth_barrier_before(
     clear_depth: Option<f32>,
     last_layout: D3D12_BARRIER_LAYOUT,
 ) -> (
