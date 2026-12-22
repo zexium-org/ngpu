@@ -766,7 +766,7 @@ mod tests {
         );
     }
 
-    /// Simple vertex shader (no bindless, no KernelContext): the only helper
+    /// Simple vertex shader (no bindless, no `KernelContext`): the only helper
     /// function uses `thread*` for passing the input by pointer, but that line
     /// does NOT carry `[[stage_in]]`.  The real entry point's `[[stage_in]]` on a
     /// value-type parameter must survive unchanged.

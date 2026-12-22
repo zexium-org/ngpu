@@ -280,7 +280,7 @@ impl ResourceRegistry {
     /// Number of available (allocatable) slots in the given category.
     ///
     /// DX12 uses a unified CBV/SRV/UAV heap for all non-sampler categories,
-    /// so Scattered/Broadcast/Texture/StorageImage all report against the
+    /// so Scattered/Broadcast/Texture/`StorageImage` all report against the
     /// same pool. Sampler has its own heap.
     pub fn available_slots(&self, category: crate::types::ResourceCategory) -> u32 {
         match category {
