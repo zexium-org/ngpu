@@ -912,6 +912,18 @@ pub enum ComputeQueueTopology {
     SharedWithGraphics,
 }
 
+bitflags::bitflags! {
+    /// Optional Vulkan device extensions enabled on a [`LogicalDevice`].
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct EnabledDeviceExtensions: u8 {
+        /// `VK_KHR_swapchain`; presentation is refused without it.
+        const SWAPCHAIN = 1 << 0;
+        /// `VK_EXT_pipeline_robustness`; pipeline creation only chains
+        /// `VkPipelineRobustnessCreateInfo` when set.
+        const PIPELINE_ROBUSTNESS = 1 << 1;
+    }
+}
+
 /// A logical Vulkan device with associated resources.
 pub struct LogicalDevice {
     pub device: sys::Device,
@@ -939,8 +951,8 @@ pub struct LogicalDevice {
     /// [`Self::free_device_cmd_buffers`] for allocate / free / recycle.
     pub command_pool: sys::CommandPool,
 
-    /// `VK_KHR_swapchain` was enabled. Presentation is refused when this is false.
-    pub has_swapchain: bool,
+    /// Optional device extensions enabled at creation.
+    pub enabled_extensions: EnabledDeviceExtensions,
 
     pub map_memory2: sys::ext::MapMemory2,
     /// Ray-tracing and mesh-shading features enabled on this device (optional).

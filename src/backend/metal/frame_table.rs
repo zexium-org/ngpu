@@ -72,7 +72,7 @@ impl FrameTableRing {
 }
 
 /// Byte offset of ring row `row` within the device-local table buffer.
-pub(super) fn row_byte_offset(row: u32) -> u64 {
+pub(super) const fn row_byte_offset(row: u32) -> u64 {
     u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE) * 4
 }
 

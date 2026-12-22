@@ -189,7 +189,7 @@ fn dedupe_resource_barriers(barriers: &[ResourceBarrier]) -> Vec<ResourceBarrier
 /// an otherwise-empty scope falls back to compute shading. Mesh/amplification
 /// have no dedicated sync scope; vertex + pixel shading is the conservative
 /// pre-raster / post-raster pair.
-fn shader_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
+const fn shader_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
     let mut sync = 0;
     if usage.stage.contains(Stage::COMPUTE) {
         sync |= D3D12_BARRIER_SYNC_COMPUTE_SHADING.0;
@@ -504,7 +504,7 @@ fn texture_barrier_state_for_usage(
 /// the tracked layout only implies compute shading. `NO_ACCESS` (present)
 /// contributes nothing to the union; a fully empty union stays
 /// `SYNC_NONE` / `NO_ACCESS`.
-fn union_before_state(
+const fn union_before_state(
     declared: (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS),
     tracked: (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS),
 ) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS) {
@@ -521,7 +521,7 @@ fn union_before_state(
 /// Broad sync scope after an internal buffer copy/clear: the destination may
 /// next be consumed by compute / vertex / pixel shaders, indirect argument
 /// fetch, or vertex / index input.
-fn broad_buffer_after_sync(on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
+const fn broad_buffer_after_sync(on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
     let mut sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0;
     if on_direct_queue {
         sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING.0
@@ -532,7 +532,10 @@ fn broad_buffer_after_sync(on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
 }
 
 /// Broad access mask matching [`broad_buffer_after_sync`].
-fn broad_buffer_after_access(is_storage: bool, on_direct_queue: bool) -> D3D12_BARRIER_ACCESS {
+const fn broad_buffer_after_access(
+    is_storage: bool,
+    on_direct_queue: bool,
+) -> D3D12_BARRIER_ACCESS {
     let mut access =
         D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0 | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0;
     if is_storage {
