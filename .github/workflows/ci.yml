@@ -168,7 +168,7 @@ jobs:
 
   test-metal:
     name: Metal Tests (macOS)
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       MTL_DEBUG_LAYER: "1"
       MTL_SHADER_VALIDATION: "1"
