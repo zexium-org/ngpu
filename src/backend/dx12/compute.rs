@@ -497,22 +497,66 @@ fn texture_barrier_state_for_usage(
     )
 }
 
+/// Access bits valid in `layout` as a barrier `AccessBefore`.
+///
+/// Enhanced barriers reject an `AccessBefore` that the `LayoutBefore` does
+/// not support (e.g. `UNORDERED_ACCESS` with `COPY_DEST`), and the failure
+/// only surfaces at command-list `Close()`. Restrictive layouts therefore
+/// mask the union; `COMMON`/`UNDEFINED` accept anything.
+const fn layout_allowed_access(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_ACCESS {
+    if layout.0 == D3D12_BARRIER_LAYOUT_COPY_SOURCE.0 {
+        D3D12_BARRIER_ACCESS_COPY_SOURCE
+    } else if layout.0 == D3D12_BARRIER_LAYOUT_COPY_DEST.0 {
+        D3D12_BARRIER_ACCESS_COPY_DEST
+    } else if layout.0 == D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS.0
+        || layout.0 == D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS.0
+        || layout.0 == D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS.0
+    {
+        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+    } else if layout.0 == D3D12_BARRIER_LAYOUT_SHADER_RESOURCE.0
+        || layout.0 == D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE.0
+        || layout.0 == D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE.0
+    {
+        D3D12_BARRIER_ACCESS_SHADER_RESOURCE
+    } else if layout.0 == D3D12_BARRIER_LAYOUT_RENDER_TARGET.0 {
+        D3D12_BARRIER_ACCESS_RENDER_TARGET
+    } else if layout.0 == D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE.0 {
+        D3D12_BARRIER_ACCESS(
+            D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE.0 | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0,
+        )
+    } else if layout.0 == D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ.0 {
+        D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ
+    } else if layout.0 == D3D12_BARRIER_LAYOUT_PRESENT.0 {
+        D3D12_BARRIER_ACCESS_NO_ACCESS
+    } else {
+        D3D12_BARRIER_ACCESS(!0)
+    }
+}
+
 /// Union of the declared `before` state and the tracked-layout state.
 ///
-/// The declared side is never ignored: sync and access are OR-ed, so a
-/// declared fragment-sampled read still synchronizes pixel shading even when
-/// the tracked layout only implies compute shading. `NO_ACCESS` (present)
-/// contributes nothing to the union; a fully empty union stays
-/// `SYNC_NONE` / `NO_ACCESS`.
+/// Sync is OR-ed, so a declared fragment-sampled read still synchronizes
+/// pixel shading even when the tracked layout only implies compute shading.
+/// Access is OR-ed then masked to what `layout_before` supports: the
+/// declared side describes the previous use the caller *expects*, but when
+/// the tracked layout disagrees (e.g. declared storage-write after an
+/// upload left the texture in `COPY_DEST`), emitting the declared access
+/// would be an invalid barrier. The tracked access always survives the
+/// mask. `NO_ACCESS` (present) contributes nothing; a fully empty union
+/// stays `SYNC_NONE` / `NO_ACCESS`.
 const fn union_before_state(
     declared: (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS),
     tracked: (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS),
+    layout_before: D3D12_BARRIER_LAYOUT,
 ) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS) {
     let sync = declared.0.0 | tracked.0.0;
-    let access = (declared.1.0 & !D3D12_BARRIER_ACCESS_NO_ACCESS.0)
-        | (tracked.1.0 & !D3D12_BARRIER_ACCESS_NO_ACCESS.0);
+    let access = ((declared.1.0 & !D3D12_BARRIER_ACCESS_NO_ACCESS.0)
+        | (tracked.1.0 & !D3D12_BARRIER_ACCESS_NO_ACCESS.0))
+        & layout_allowed_access(layout_before).0;
     if sync == D3D12_BARRIER_SYNC_NONE.0 {
         (D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS)
+    } else if access == 0 {
+        (D3D12_BARRIER_SYNC(sync), D3D12_BARRIER_ACCESS_NO_ACCESS)
     } else {
         (D3D12_BARRIER_SYNC(sync), D3D12_BARRIER_ACCESS(access))
     }
@@ -1733,9 +1777,9 @@ fn record_gpu_command(
                                     ctx.on_direct_queue,
                                 );
                             // Before = union of the declared usage and the
-                            // tracked layout state; the declared side is
-                            // never ignored. LayoutBefore must be the actual
-                            // tracked layout, so only sync/access union.
+                            // tracked layout state. LayoutBefore must be the
+                            // actual tracked layout, and AccessBefore is
+                            // masked to what that layout supports.
                             let declared_before = texture_barrier_state_for_usage(
                                 barrier.before,
                                 ts.is_storage,
@@ -1748,6 +1792,7 @@ fn record_gpu_command(
                             let (sync_before, access_before) = union_before_state(
                                 (declared_before.0, declared_before.1),
                                 (tracked_before.0, tracked_before.1),
+                                tracked_before.2,
                             );
                             tex_barriers.push(barriers::texture_barrier_full(
                                 &ts.resource,
@@ -2708,7 +2753,10 @@ fn close_failure_error(
         .get(&device_handle)
         .and_then(|dev| drain_info_queue(&dev.device))
         .unwrap_or_else(|| "  (no debug-layer messages; enable NGPU_DX12_DEBUG=1)\n".to_string());
-    anyhow::anyhow!("Failed to close {label}: {error}\nDebug layer messages:\n{diag}")
+    anyhow::anyhow!(
+        "Failed to close {label}: {error} (HRESULT {:#010x})\nDebug layer messages:\n{diag}",
+        error.code().0
+    )
 }
 
 /// Drain context deletions and GPU profiles that `ctx_fence` has already completed.
@@ -3588,6 +3636,7 @@ mod barrier_lowering_tests {
                 D3D12_BARRIER_SYNC_COMPUTE_SHADING,
                 D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
             ),
+            D3D12_BARRIER_LAYOUT_COMMON,
         );
         assert_ne!(sync.0 & D3D12_BARRIER_SYNC_PIXEL_SHADING.0, 0);
         assert_ne!(sync.0 & D3D12_BARRIER_SYNC_COMPUTE_SHADING.0, 0);
@@ -3600,9 +3649,28 @@ mod barrier_lowering_tests {
                 D3D12_BARRIER_SYNC_COMPUTE_SHADING,
                 D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
             ),
+            D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
         );
         assert_eq!(sync, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
         assert_eq!(access, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS);
+    }
+
+    #[test]
+    fn before_access_masked_to_tracked_layout() {
+        // generate_mipmaps after write_texture: declared storage-write,
+        // tracked COPY_DEST. UAV access with COPY_DEST layout is an invalid
+        // enhanced barrier and fails command-list Close() on WARP.
+        let (sync, access) = union_before_state(
+            (
+                D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            ),
+            (D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST),
+            D3D12_BARRIER_LAYOUT_COPY_DEST,
+        );
+        assert_eq!(access, D3D12_BARRIER_ACCESS_COPY_DEST);
+        assert_ne!(sync.0 & D3D12_BARRIER_SYNC_COPY.0, 0);
+        assert_ne!(sync.0 & D3D12_BARRIER_SYNC_COMPUTE_SHADING.0, 0);
     }
 
     #[test]
