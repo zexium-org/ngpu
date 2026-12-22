@@ -408,41 +408,90 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         );
     }
 
+    // Feature dependencies (Vulkan spec): descriptorBinding* and
+    // runtimeDescriptorArray require descriptorIndexing; non-uniform
+    // indexing requires the matching core dynamic-indexing feature;
+    // shaderFloat16/shaderInt8 require 16/8-bit storage access. Enabling a
+    // feature without its dependency is invalid and strict drivers
+    // (llvmpipe) fail vkCreateDevice with ERROR_FEATURE_NOT_PRESENT.
+    let descriptor_indexing =
+        enable_if_present(supported_12.descriptorIndexing, "descriptorIndexing");
+    let dyn_uniform = enable_if_present(
+        pdev_features.shaderUniformBufferArrayDynamicIndexing,
+        "shaderUniformBufferArrayDynamicIndexing",
+    );
+    let dyn_sampled = enable_if_present(
+        pdev_features.shaderSampledImageArrayDynamicIndexing,
+        "shaderSampledImageArrayDynamicIndexing",
+    );
+    let dyn_storage_buffer = enable_if_present(
+        pdev_features.shaderStorageBufferArrayDynamicIndexing,
+        "shaderStorageBufferArrayDynamicIndexing",
+    );
+    let dyn_storage_image = enable_if_present(
+        pdev_features.shaderStorageImageArrayDynamicIndexing,
+        "shaderStorageImageArrayDynamicIndexing",
+    );
+    let gate = |dep: sys::VkBool32, bit: sys::VkBool32, name: &'static str| -> sys::VkBool32 {
+        if dep == sys::VK_FALSE {
+            sys::VK_FALSE
+        } else {
+            enable_if_present(bit, name)
+        }
+    };
     let mut vulkan_12_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Features {
+        descriptorIndexing: descriptor_indexing,
+        storageBuffer8BitAccess: enable_if_present(
+            supported_12.storageBuffer8BitAccess,
+            "storageBuffer8BitAccess",
+        ),
+        uniformAndStorageBuffer8BitAccess: enable_if_present(
+            supported_12.uniformAndStorageBuffer8BitAccess,
+            "uniformAndStorageBuffer8BitAccess",
+        ),
         timelineSemaphore: enable_if_present(supported_12.timelineSemaphore, "timelineSemaphore"),
-        descriptorBindingPartiallyBound: enable_if_present(
+        descriptorBindingPartiallyBound: gate(
+            descriptor_indexing,
             supported_12.descriptorBindingPartiallyBound,
             "descriptorBindingPartiallyBound",
         ),
-        descriptorBindingSampledImageUpdateAfterBind: enable_if_present(
+        descriptorBindingSampledImageUpdateAfterBind: gate(
+            descriptor_indexing,
             supported_12.descriptorBindingSampledImageUpdateAfterBind,
             "descriptorBindingSampledImageUpdateAfterBind",
         ),
-        descriptorBindingStorageBufferUpdateAfterBind: enable_if_present(
+        descriptorBindingStorageBufferUpdateAfterBind: gate(
+            descriptor_indexing,
             supported_12.descriptorBindingStorageBufferUpdateAfterBind,
             "descriptorBindingStorageBufferUpdateAfterBind",
         ),
-        descriptorBindingStorageImageUpdateAfterBind: enable_if_present(
+        descriptorBindingStorageImageUpdateAfterBind: gate(
+            descriptor_indexing,
             supported_12.descriptorBindingStorageImageUpdateAfterBind,
             "descriptorBindingStorageImageUpdateAfterBind",
         ),
-        descriptorBindingUniformBufferUpdateAfterBind: enable_if_present(
+        descriptorBindingUniformBufferUpdateAfterBind: gate(
+            descriptor_indexing,
             supported_12.descriptorBindingUniformBufferUpdateAfterBind,
             "descriptorBindingUniformBufferUpdateAfterBind",
         ),
-        runtimeDescriptorArray: enable_if_present(
+        runtimeDescriptorArray: gate(
+            descriptor_indexing,
             supported_12.runtimeDescriptorArray,
             "runtimeDescriptorArray",
         ),
-        shaderStorageBufferArrayNonUniformIndexing: enable_if_present(
+        shaderStorageBufferArrayNonUniformIndexing: gate(
+            dyn_storage_buffer,
             supported_12.shaderStorageBufferArrayNonUniformIndexing,
             "shaderStorageBufferArrayNonUniformIndexing",
         ),
-        shaderSampledImageArrayNonUniformIndexing: enable_if_present(
+        shaderSampledImageArrayNonUniformIndexing: gate(
+            dyn_sampled,
             supported_12.shaderSampledImageArrayNonUniformIndexing,
             "shaderSampledImageArrayNonUniformIndexing",
         ),
-        shaderUniformBufferArrayNonUniformIndexing: enable_if_present(
+        shaderUniformBufferArrayNonUniformIndexing: gate(
+            dyn_uniform,
             supported_12.shaderUniformBufferArrayNonUniformIndexing,
             "shaderUniformBufferArrayNonUniformIndexing",
         ),
@@ -461,6 +510,14 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     }
 
     let mut vulkan_11_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Features {
+        storageBuffer16BitAccess: enable_if_present(
+            supported_11.storageBuffer16BitAccess,
+            "storageBuffer16BitAccess",
+        ),
+        uniformAndStorageBuffer16BitAccess: enable_if_present(
+            supported_11.uniformAndStorageBuffer16BitAccess,
+            "uniformAndStorageBuffer16BitAccess",
+        ),
         shaderDrawParameters: u32::from(shader_draw_parameters)
     });
 
@@ -512,6 +569,10 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         shaderInt16: enable_if_present(pdev_features.shaderInt16, "shaderInt16"),
         shaderInt64: enable_if_present(pdev_features.shaderInt64, "shaderInt64"),
         independentBlend: enable_if_present(pdev_features.independentBlend, "independentBlend"),
+        shaderUniformBufferArrayDynamicIndexing: dyn_uniform,
+        shaderSampledImageArrayDynamicIndexing: dyn_sampled,
+        shaderStorageBufferArrayDynamicIndexing: dyn_storage_buffer,
+        shaderStorageImageArrayDynamicIndexing: dyn_storage_image,
         sparseBinding: if supports_sparse {
             sys::VK_TRUE
         } else {
@@ -698,19 +759,56 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
                                 .into_owned()
                         })
                         .collect();
+                    let dev_name =
+                        unsafe { CStr::from_ptr(physical_device.properties.deviceName.as_ptr()) }
+                            .to_string_lossy()
+                            .into_owned();
+                    let families: Vec<String> = queue_families
+                        .iter()
+                        .enumerate()
+                        .map(|(i, q)| {
+                            format!("{i}:flags={:#x},count={}", q.queueFlags, q.queueCount)
+                        })
+                        .collect();
                     return Err(e).with_context(|| {
                         format!(
-                            "Failed to create logical device (extensions={enabled:?}, \
-                             timelineSemaphore={}, descriptorBindingPartiallyBound={}, \
+                            "Failed to create logical device on {dev_name} \
+                             (Vulkan {dev_major}.{dev_minor}, extensions={enabled:?}, \
+                             queue_families={families:?}, \
+                             descriptorIndexing={}, timelineSemaphore={}, \
+                             descriptorBindingPartiallyBound={}, \
+                             descriptorBindingSampledImageUpdateAfterBind={}, \
+                             descriptorBindingStorageBufferUpdateAfterBind={}, \
+                             descriptorBindingStorageImageUpdateAfterBind={}, \
                              descriptorBindingUniformBufferUpdateAfterBind={}, \
-                             runtimeDescriptorArray={}, dynamicRendering={}, \
-                             synchronization2={}, sparse={supports_sparse})",
+                             runtimeDescriptorArray={}, \
+                             shaderStorageBufferArrayNonUniformIndexing={}, \
+                             shaderSampledImageArrayNonUniformIndexing={}, \
+                             shaderUniformBufferArrayNonUniformIndexing={}, \
+                             shaderFloat16={}, shaderInt8={}, bufferDeviceAddress={}, \
+                             dynamicRendering={}, synchronization2={}, \
+                             sparse={supports_sparse}, pipeline_robustness={has_pipeline_robustness}, \
+                             compute_derivative_quads={supports_compute_derivative_quads}, \
+                             accel={enable_accel}, ray_query={enable_ray_query}, \
+                             rtp={enable_rtp}, mesh={enable_mesh}, \
+                             external_texture={})",
+                            vulkan_12_features.descriptorIndexing,
                             vulkan_12_features.timelineSemaphore,
                             vulkan_12_features.descriptorBindingPartiallyBound,
+                            vulkan_12_features.descriptorBindingSampledImageUpdateAfterBind,
+                            vulkan_12_features.descriptorBindingStorageBufferUpdateAfterBind,
+                            vulkan_12_features.descriptorBindingStorageImageUpdateAfterBind,
                             vulkan_12_features.descriptorBindingUniformBufferUpdateAfterBind,
                             vulkan_12_features.runtimeDescriptorArray,
+                            vulkan_12_features.shaderStorageBufferArrayNonUniformIndexing,
+                            vulkan_12_features.shaderSampledImageArrayNonUniformIndexing,
+                            vulkan_12_features.shaderUniformBufferArrayNonUniformIndexing,
+                            vulkan_12_features.shaderFloat16,
+                            vulkan_12_features.shaderInt8,
+                            vulkan_12_features.bufferDeviceAddress,
                             vulkan_13_features.dynamicRendering,
                             vulkan_13_features.synchronization2,
+                            physical_device.external_texture,
                         )
                     });
                 }
