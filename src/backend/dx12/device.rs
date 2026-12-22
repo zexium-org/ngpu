@@ -124,6 +124,7 @@ pub(super) fn query_adapter_gpu_features(adapter: &IDXGIAdapter1) -> AdapterGpuF
             )
             .is_ok()
         {
+            features.raytracing_tier = options5.RaytracingTier.0;
             features.caps.set(
                 AdapterCaps::RAY_TRACING_PIPELINES,
                 options5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_0.0,
@@ -264,6 +265,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
     super::install_debug_layer_exception_handler();
 
     let supports_reserved_buffers = adapter.gpu.caps.contains(AdapterCaps::RESERVED_BUFFERS);
+    let raytracing_tier = adapter.gpu.raytracing_tier;
     #[cfg(debug_assertions)]
     {
         let mut d3d12_options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
@@ -614,7 +616,12 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         super::frame_table::reserve_device_bindless_slots(ld);
     }
 
-    tracing::info!("Created DX12 device {} for adapter {}", handle, adapter_id);
+    tracing::info!(
+        "Created DX12 device {} for adapter {} (raytracing tier {})",
+        handle,
+        adapter_id,
+        raytracing_tier
+    );
     if super::api_log::enabled() {
         super::api_log::log_device_create(adapter_id, handle);
     }

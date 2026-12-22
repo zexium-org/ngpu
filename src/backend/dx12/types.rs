@@ -322,6 +322,8 @@ pub struct AdapterGpuFeatures {
     pub sample_support: crate::types::SampleSupport,
     /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
     pub subgroup_width: Option<u32>,
+    /// Raw `D3D12_RAYTRACING_TIER` value (0 = not supported), for diagnostics.
+    pub raytracing_tier: i32,
 }
 
 impl AdapterGpuFeatures {

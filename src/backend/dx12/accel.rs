@@ -198,13 +198,18 @@ pub(super) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
+    let raytracing_tier = state
+        .adapters
+        .iter()
+        .find(|a| a.adapter_id == ld.adapter_id)
+        .map_or(0, |a| a.gpu.raytracing_tier);
     anyhow::ensure!(
         state
             .adapters
             .iter()
             .find(|a| a.adapter_id == ld.adapter_id)
             .is_some_and(|a| a.gpu.has_dxr()),
-        "DX12 adapter has no DXR acceleration structures"
+        "DX12 adapter has no DXR acceleration structures (raytracing tier {raytracing_tier})"
     );
 
     let (is_tlas, sizes, max_primitives, max_vertices, vertex_stride) = match *desc {
@@ -426,19 +431,21 @@ const fn as_access_before(rebuild: bool) -> D3D12_BARRIER_ACCESS {
 
 /// Barriers before a build: build input, scratch, and destination AS.
 fn pre_build_barriers(
-    input: &ID3D12Resource,
-    input_access_before: D3D12_BARRIER_ACCESS,
+    input: Option<(&ID3D12Resource, D3D12_BARRIER_ACCESS)>,
     dest_as: &AccelState,
     dest_access_before: D3D12_BARRIER_ACCESS,
 ) -> Vec<D3D12_BUFFER_BARRIER> {
-    vec![
-        barriers::buffer_barrier_full(
+    let mut out = Vec::with_capacity(3);
+    if let Some((input, input_access_before)) = input {
+        out.push(barriers::buffer_barrier_full(
             input,
             D3D12_BARRIER_SYNC_ALL,
             D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
             input_access_before,
             D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-        ),
+        ));
+    }
+    out.extend([
         barriers::buffer_barrier_full(
             &dest_as.scratch,
             D3D12_BARRIER_SYNC_ALL,
@@ -453,7 +460,8 @@ fn pre_build_barriers(
             dest_access_before,
             D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
         ),
-    ]
+    ]);
+    out
 }
 
 /// Barriers after a build: destination becomes readable, scratch is released.
@@ -585,14 +593,19 @@ fn record_blas_triangles(
         .transpose()?;
 
     let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
+    // First build: geometry buffers rest in the broad access left by the
+    // create_buffer_init copy. Rebuild: previous build left SHADER_RESOURCE.
     let geom_access_before = if rebuild {
         D3D12_BARRIER_ACCESS_SHADER_RESOURCE
     } else {
-        D3D12_BARRIER_ACCESS_COMMON
+        D3D12_BARRIER_ACCESS(
+            D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0
+                | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0
+                | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0,
+        )
     };
     let mut pre = pre_build_barriers(
-        &vb.resource,
-        geom_access_before,
+        Some((&vb.resource, geom_access_before)),
         dest_as,
         as_access_before(rebuild),
     );
@@ -701,12 +714,9 @@ fn record_tlas(
     let inst_va = unsafe { inst_res.GetGPUVirtualAddress() };
 
     let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
-    let mut pre = pre_build_barriers(
-        &inst_res,
-        D3D12_BARRIER_ACCESS_COMMON,
-        dest_as,
-        as_access_before(rebuild),
-    );
+    // Instance descriptors live on the upload heap (GENERIC_READ); upload
+    // resources cannot transition, so no input barrier.
+    let mut pre = pre_build_barriers(None, dest_as, as_access_before(rebuild));
     pre.extend(blases.iter().map(|blas| {
         barriers::buffer_barrier_full(
             &blas.resource,
