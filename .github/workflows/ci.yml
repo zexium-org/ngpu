@@ -295,5 +295,5 @@ jobs:
         env:
           NGPU_BACKEND: dx12
           NGPU_DX12_FORCE_WARP: "1"
-          NGPU_DX12_NO_DEBUG: "1"
+          NGPU_DX12_RT_TRACE: "1"
         run: cargo nextest run --no-default-features --features dx12 --test-threads=1
