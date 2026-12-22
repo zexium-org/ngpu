@@ -252,6 +252,7 @@ impl Drop for MetalBackend {
         for handle in device_handles {
             device::destroy(&mut state, handle);
         }
+        drop(state);
     }
 }
 
@@ -275,13 +276,13 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         if value == 0 || value > horizon {
             return Ok(None);
         }
-        Ok(Some(
-            crate::backend::submission_worker::SubmissionEpochWait::new(
-                std::sync::Arc::clone(&ld.submission_worker),
-                value,
-                horizon,
-            ),
-        ))
+        let wait = crate::backend::submission_worker::SubmissionEpochWait::new(
+            std::sync::Arc::clone(&ld.submission_worker),
+            value,
+            horizon,
+        );
+        drop(state);
+        Ok(Some(wait))
     }
 
     fn take_timeline_blocking_wait(
@@ -355,7 +356,9 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
             }
             process_device_deletions_up_to(&state, device, value.min(retired));
         }
-        if state.device_lost.load(Ordering::Relaxed) {
+        let device_lost = state.device_lost.load(Ordering::Relaxed);
+        drop(state);
+        if device_lost {
             anyhow::bail!("Metal device lost");
         }
         Ok(())
@@ -423,9 +426,14 @@ impl GpuBackendMut for MetalBackend {
                 .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device)
                 .map(|(id, _)| *id)
                 .collect();
-            ctxs.into_iter()
-                .filter_map(|ctx| context::detach_for_destroy(&mut state, ctx))
-                .collect()
+            let mut work = Vec::new();
+            for ctx in ctxs {
+                if let Some(detached) = context::detach_for_destroy(&mut state, ctx) {
+                    work.push(detached);
+                }
+            }
+            drop(state);
+            work
         };
         for work in destroy_work {
             crate::backend::run_context_destroy(Box::new(work));
@@ -435,6 +443,7 @@ impl GpuBackendMut for MetalBackend {
             slang.flush_disk_cache();
         }
         device::destroy(&mut state, device);
+        drop(state);
     }
 
     fn device_wait_idle(&mut self, device: DeviceHandle) -> Result<()> {
@@ -478,6 +487,7 @@ impl GpuBackendMut for MetalBackend {
     ) -> Option<std::sync::Arc<dyn crate::backend::ContextGpuProgress>> {
         let state = self.shared.read();
         let sc = std::sync::Arc::clone(state.contexts.map.get(&ctx)?);
+        drop(state);
         Some(std::sync::Arc::new(MetalContextGpuProgress { sc }))
     }
 
@@ -498,12 +508,12 @@ impl GpuBackendMut for MetalBackend {
         ctx: ContextHandle,
     ) -> std::sync::Arc<dyn crate::backend::ContextReclamationScope> {
         let state = self.shared.read();
-        if let Some(sc) = state.contexts.map.get(&ctx) {
-            return std::sync::Arc::new(MetalContextReclamationScope {
-                sc: std::sync::Arc::clone(sc),
-            });
+        let sc = state.contexts.map.get(&ctx).map(std::sync::Arc::clone);
+        drop(state);
+        match sc {
+            Some(sc) => std::sync::Arc::new(MetalContextReclamationScope { sc }),
+            None => std::sync::Arc::new(crate::backend::NoOpReclamationScope),
         }
-        std::sync::Arc::new(crate::backend::NoOpReclamationScope)
     }
 
     fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle> {
@@ -626,7 +636,7 @@ impl GpuBackendMut for MetalBackend {
     ) -> Result<ShaderHandle> {
         let mut guard = self.shared.write();
         let state = &mut *guard;
-        shader::create(
+        let result = shader::create(
             &state.devices.logical,
             &mut state.resources.shaders,
             &mut state.resources.next_shader_handle,
@@ -638,13 +648,16 @@ impl GpuBackendMut for MetalBackend {
                 optimization_level,
             )
             .with_layout_checks(layout_checks),
-        )
+        );
+        drop(guard);
+        result
     }
 
     fn destroy_shader(&mut self, shader: ShaderHandle) {
         let mut guard = self.shared.write();
         let state = &mut *guard;
         shader::destroy(&state.devices.logical, &mut state.resources.shaders, shader);
+        drop(guard);
     }
 
     fn create_pipeline(
@@ -696,7 +709,15 @@ impl GpuBackendMut for MetalBackend {
         stage: crate::slang::SlangStage,
     ) -> Option<crate::slang::graphics_link::StageInterface> {
         let shared = self.shared.read();
-        let reflection = shared.resources.shaders.get(&shader)?.reflection.as_ref()?;
+        let stage_interfaces = shared
+            .resources
+            .shaders
+            .get(&shader)?
+            .reflection
+            .as_ref()?
+            .stage_interfaces
+            .clone();
+        drop(shared);
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
             crate::slang::SlangStage::Fragment => "fragment",
@@ -704,11 +725,7 @@ impl GpuBackendMut for MetalBackend {
             crate::slang::SlangStage::Amplification => "amplification",
             _ => return None,
         };
-        reflection
-            .stage_interfaces
-            .iter()
-            .find(|s| s.stage == want)
-            .cloned()
+        stage_interfaces.iter().find(|s| s.stage == want).cloned()
     }
 
     fn apply_graphics_resource_contract(
@@ -897,6 +914,7 @@ impl GpuBackendMut for MetalBackend {
         let frame_slot = u32::try_from(image)?;
         let tex = surface::frame_texture(&state, surface)
             .context("begin_frame: surface frame texture unavailable")?;
+        drop(state);
         Ok((
             FrameToken {
                 surface,
@@ -1076,6 +1094,7 @@ impl GpuBackendMut for MetalBackend {
     fn release_idle_shader_compiler(&mut self) {
         let mut state = self.shared.write();
         state.slang_compiler = None;
+        drop(state);
         tracing::info!("Released Metal Slang compiler session (freed host-side compiler memory)");
     }
 
