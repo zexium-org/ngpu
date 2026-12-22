@@ -676,7 +676,7 @@ struct ResourceSubmitLock {
 }
 
 impl ResourceSubmitLock {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             locked: Mutex::new(false),
             released: Condvar::new(),
@@ -701,7 +701,7 @@ impl ResourceSubmitLock {
 }
 
 /// Held per-resource submit locks; dropping unlocks and unregisters them.
-pub(crate) struct SubmitResourceGuards {
+pub struct SubmitResourceGuards {
     inner: Arc<DeviceInner>,
     held: Vec<(BarrierResource, Arc<ResourceSubmitLock>)>,
 }

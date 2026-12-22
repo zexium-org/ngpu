@@ -17,7 +17,7 @@ static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Post-derivation submit test hook; see `Context::set_submit_hook`.
 #[cfg(test)]
-pub(crate) type SubmitHook = Arc<dyn Fn(&[BarrierResource]) + Send + Sync>;
+pub type SubmitHook = Arc<dyn Fn(&[BarrierResource]) + Send + Sync>;
 
 /// Cumulative GPU execution timing observed for completed submissions on a [`crate::api::Queue`].
 ///

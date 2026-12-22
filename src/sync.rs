@@ -146,6 +146,7 @@ mod tests {
         let writer = std::thread::spawn(move || {
             let mut guard = writer_shared.write();
             *guard = 7;
+            drop(guard);
             let _ = tx.send(());
         });
         assert!(
