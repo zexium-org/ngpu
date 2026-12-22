@@ -857,8 +857,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         );
     }
 
-    let map_memory2_loader =
-        sys::ext::MapMemory2::new(&device).context("Failed to load VK_KHR_map_memory2")?;
+    let map_memory2_loader = sys::ext::MapMemory2::new(&device);
 
     let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
         queueFamilyIndex: queue_family_index,
