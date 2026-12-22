@@ -1366,14 +1366,16 @@ mod tests {
         let (unified, apple, mac2, plan, buffer_heap, texture_heap) = {
             let state = backend.shared.read();
             let ld = state.devices.logical.get(&handle).expect("logical device");
-            (
+            let values = (
                 ld.device.hasUnifiedMemory(),
                 ld.device.supportsFamily(mtl::MTLGPUFamily::Apple1),
                 ld.device.supportsFamily(mtl::MTLGPUFamily::Mac2),
                 ld.memory,
                 ld.heap_allocator.lock_unpoisoned().heap_storage_mode(),
                 ld.texture_heap.lock_unpoisoned().heap_storage_mode(),
-            )
+            );
+            drop(state);
+            values
         };
         let features = crate::backend::metal_storage::MetalMemoryFeatures {
             has_unified_memory: unified,
