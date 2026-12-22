@@ -1,5 +1,3 @@
-//! Thin objc `id` alias shared by the macOS and iOS surface code.
-
 #![allow(non_camel_case_types)]
 #![allow(non_upper_case_globals)]
 

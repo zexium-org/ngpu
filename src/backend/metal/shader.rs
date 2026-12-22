@@ -1,5 +1,3 @@
-//! Shader compilation and management logic.
-
 use super::super::shared::{ShaderDesc, ShaderStageCompileDesc};
 use super::super::{DeviceHandle, ShaderHandle};
 use super::mtl;
@@ -12,51 +10,16 @@ use objc2::runtime::Bool;
 use objc2::{msg_send, sel};
 use std::collections::HashMap;
 
-/// Patch compute-shader MSL to fix Slang codegen bug that surfaces on Metal:
-///
-/// **Bug A** — missing `constant*` / `[[buffer(1)]]` on `EntryPointParams_0`.
-/// When wave intrinsics (`WaveGetLaneCount` etc.) are combined with a cross-module
-/// `[ForceInline]` function that takes a fixed-size `groupshared` parameter, Slang
-/// omits the `constant*` address-space qualifier and `[[buffer(1)]]` attribute from
-/// the `EntryPointParams_0` kernel argument.  The ill-formed MSL signature is:
-///
-/// ```text
-/// [[kernel]] void cs_main(..., EntryPointParams_0 entryPointParamsN)
-/// ```
-///
-/// The patch restores the correct form:
-///
-/// ```text
-/// [[kernel]] void cs_main(..., EntryPointParams_0 constant* entryPointParamsN [[buffer(1)]])
-/// ```
-///
-/// and updates every member access (`VARNAME.FIELD`) to pointer syntax
-/// (`VARNAME->FIELD`) plus the struct-copy assignment to a dereference
-/// (`= VARNAME;` → `= *VARNAME;`).
-///
-/// **Bug B** — threadgroup array copied into thread-local storage.
-/// Cross-module `[ForceInline]` functions that receive a `groupshared` array
-/// parameter generate a per-thread copy of the array:
-///
-/// ```text
-/// thread array<TYPE, int(N)> VAR = *kernelContext_M->FIELD;
-/// ```
-///
-/// This means every write goes to the calling thread's private stack, so
-/// cross-thread communication through the scratch buffer silently produces
-/// wrong values (barriers have nothing to synchronise).  The patch replaces
-/// the copy with a `threadgroup` reference:
-///
-/// ```text
-/// threadgroup array<TYPE, int(N)>& VAR = *kernelContext_M->FIELD;
-/// ```
+/// Fix Slang MSL codegen bugs on Metal: (A) `EntryPointParams_0` emitted without
+/// `constant*`/`[[buffer(1)]]` (wave intrinsics + cross-module `[ForceInline]`
+/// `groupshared` param) — restore both, pointer member access, deref copy;
+/// (B) `threadgroup` array copied per-thread — make it a `threadgroup` reference
+/// so cross-thread writes reach shared memory.
 pub(super) fn patch_compute_msl(msl: &str) -> String {
     let s = patch_compute_msl_entry_point_params(msl);
     patch_msl_threadgroup_copies(&s)
 }
 
-/// Fix Bug A: restore the `constant*` qualifier and `[[buffer(1)]]` attribute for
-/// `EntryPointParams_0` when Slang omits them in compute-shader kernels.
 fn patch_compute_msl_entry_point_params(msl: &str) -> String {
     const EP_NEEDLE: &str = "EntryPointParams_0 ";
 
@@ -86,29 +49,13 @@ fn patch_compute_msl_entry_point_params(msl: &str) -> String {
     s
 }
 
-/// `true` for characters that cannot be part of an MSL identifier.
 fn is_not_identifier(c: char) -> bool {
     !c.is_alphanumeric() && c != '_'
 }
 
-/// Fix Bug B: replace per-thread copies of `threadgroup` arrays with references.
-///
-/// Two patterns appear depending on the collective function:
-///
-/// **Pattern 1** — explicit or implicit thread copy directly from a `KernelContext` field:
-/// ```text
-///     thread array<TYPE, int(N)> VAR = *kernelContext_M->FIELD;  // explicit thread
-///           array<TYPE, int(N)> VAR = *kernelContext_M->FIELD;   // implicit thread
-/// ```
-///
-/// **Pattern 2** — a secondary copy of the Pattern-1 variable (e.g. inside a loop body):
-/// ```text
-///     thread array<TYPE, int(N)> VAR2 = VAR1;
-/// ```
-/// where `VAR1` was already fixed to a `threadgroup&` reference above.
-///
-/// Both are replaced with `threadgroup` references so that reads/writes go to the
-/// actual shared threadgroup memory rather than a per-thread stack copy.
+/// Bug B: `thread array<T, int(N)> VAR = *kernelContext_M->FIELD;` (explicit or
+/// implicit `thread`) and secondary copies of such a `VAR` become `threadgroup`
+/// references.
 fn patch_msl_threadgroup_copies(msl: &str) -> String {
     if !msl.contains("= *kernelContext") {
         return msl.to_string();
@@ -153,8 +100,7 @@ fn patch_msl_threadgroup_copies(msl: &str) -> String {
     result
 }
 
-/// Rewrites `… > VAR = …` to `… >& VAR = …` and records `VAR` in `references`.
-/// Returns `line` unchanged when the declarator shape is absent.
+/// Rewrite `> VAR =` to `>& VAR =`, recording `VAR`; unchanged if shape absent.
 fn bind_threadgroup_reference(
     line: &str,
     references: &mut std::collections::HashSet<String>,
@@ -177,27 +123,9 @@ fn bind_threadgroup_reference(
     format!("{head}&{tail}")
 }
 
-/// Fix the Slang bug where an internal dispatch function emits `[[stage_in]]` on a
-/// `thread*` pointer parameter instead of a value parameter.
-///
-/// For shaders compiled with `[ngpu_vertex]` Slang generates two function signatures:
-///
-/// 1. An internal wrapper, e.g.:
-///    ```text
-///    StaticVarying_0 vs_main_0(const StaticVertexIn_0 thread* _pt0_0 [[stage_in]], ...)
-///    ```
-///    Here `[[stage_in]]` is on a **pointer** — Metal rejects this.
-///
-/// 2. The real entry point:
-///    ```text
-///    [[vertex]] vs_main_Result_0 vs_main(StaticVertexIn_0 _S1 [[stage_in]], ...)
-///    ```
-///    Here `[[stage_in]]` is on a **value type** — this is correct.
-///
-/// The fix: only strip `[[stage_in]]` when the same line also contains `thread*`
-/// (i.e., the invalid pointer case).  Using the entire file prefix as the search
-/// context (the original implementation) incorrectly fires on simple vertex shaders
-/// where `thread*` appears in an unrelated helper function above the entry point.
+/// Strip `[[stage_in]]` only where the same line has `thread*` (Slang's invalid
+/// internal wrapper); the real entry point's value parameter keeps it. A
+/// file-global search broke simple vertex shaders.
 pub(super) fn patch_vertex_stage_in_pointer(msl: &str) -> String {
     const STAGE_IN: &str = "[[stage_in]]";
 
@@ -220,13 +148,8 @@ pub(super) fn patch_vertex_stage_in_pointer(msl: &str) -> String {
     result
 }
 
-/// Rewrite mesh-shader `[[user(...)]]` names to match fragment `[[stage_in]]`.
-///
-/// Slang's Metal mesh path emits `[[user(TEXCOORD0)]]`, `[[user(TEXCOORD1)]]`, …
-/// while the fragment path (shared with vertex) emits `[[user(TEXCOORD)]]` and
-/// `[[user(TEXCOORD_1)]]`. Metal requires the strings to match exactly or PSO
-/// creation fails with "Fragment input(s) `user(TEXCOORD),…` … not written by
-/// mesh shader".
+/// Mesh `[[user(TEXCOORD0)]]` vs fragment `[[user(TEXCOORD)]]`/`_1`: Metal
+/// requires exact matches or PSO creation fails.
 pub(super) fn patch_mesh_msl_user_semantics(msl: &str) -> String {
     const PREFIX: &str = "[[user(";
     let mut out = String::with_capacity(msl.len() + 8);
@@ -256,28 +179,14 @@ pub(super) fn patch_mesh_msl_user_semantics(msl: &str) -> String {
     out
 }
 
-/// Splits `text` after its longest prefix of characters accepted by `accept`.
 fn split_prefix(text: &str, accept: fn(&char) -> bool) -> (&str, &str) {
     let end = text.find(|c: char| !accept(&c)).unwrap_or(text.len());
     text.split_at_checked(end).unwrap_or((text, ""))
 }
 
-/// Patch vertex-shader MSL to inject the missing `EntryPointParams` [[buffer(1)]] binding.
-///
-/// Slang's Metal backend generates `EntryPointParams_0` inside `KernelContext_0` for
-/// vertex shaders with `uniform` entry-point parameters, but — unlike compute shaders —
-/// it never exposes the struct as a `[[buffer(1)]]` parameter in the vertex entry point.
-/// The `entryPointParams_0` pointer in `KernelContext_0` therefore remains uninitialized,
-/// causing `ngpu_scattered` / `ngpu_broadcast` to read from garbage memory.
-///
-/// This function patches the generated MSL to:
-///   1. Add `EntryPointParams_0 constant* _ngpu_ep [[buffer(1)]]` to the entry-point
-///      parameter list (right before the closing `)` after `[[buffer(0)]]`).
-///   2. Set `(&kernelContextN)->entryPointParams_0 = _ngpu_ep;` immediately after the
-///      `gNgpu_0` assignment that already exists in the entry-point body.
-///
-/// Only applied when `EntryPointParams_0` appears in the source but is not yet a
-/// `[[buffer(1)]]` parameter (i.e., the Slang bug is present).
+/// Slang leaves vertex `EntryPointParams_0` unexposed (no `[[buffer(1)]]`), so
+/// `entryPointParams_0` is garbage. Inject the parameter and wire the field;
+/// only when the bug is present.
 pub(super) fn patch_vertex_msl_entry_point_params(msl: &str) -> String {
     const ASSIGN_NEEDLE: &str = ")->gNgpu_0 = ";
 
@@ -341,7 +250,6 @@ fn log_parameter_blocks(reflection: &crate::slang::ShaderReflection, entry_point
     }
 }
 
-/// Applies the stage-specific MSL rewrites; stages without a rewrite pass through unchanged.
 fn patch_msl_for_stage(stage: SlangStage, entry_point: &str, raw_msl: String) -> String {
     let log_if_changed = |before: &str, after: &str, what: &str| {
         if before != after {
@@ -382,7 +290,7 @@ fn patch_msl_for_stage(stage: SlangStage, entry_point: &str, raw_msl: String) ->
     }
 }
 
-/// Writes `msl` below `$NGPU_DUMP_SHADERS` when the variable is set; dump failures are ignored.
+/// Dump to `$NGPU_DUMP_SHADERS` when set; failures ignored.
 fn dump_msl_if_requested(entry_point: &str, msl: &str) {
     use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -400,7 +308,7 @@ fn dump_msl_if_requested(entry_point: &str, msl: &str) {
     }
 }
 
-/// Selects precise floating-point math; falls back to `fastMathEnabled = NO` on older OSes.
+/// Precise math, falling back to `fastMathEnabled = NO` on older OSes.
 fn enable_precise_math(options: &mtl::CompileOptions) {
     const MTL_MATH_MODE_SAFE: isize = 0;
     const MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST: isize = 0;
@@ -417,7 +325,6 @@ fn enable_precise_math(options: &mtl::CompileOptions) {
     }
 }
 
-/// Compile a shader stage to MSL and create a Metal library.
 fn compile_stage_with_reflection(
     slang_compiler: &SlangCompiler,
     device: &mtl::Device,
@@ -477,7 +384,7 @@ fn compile_stage_with_reflection(
     Ok((library, Some(result.reflection)))
 }
 
-/// Inputs copied out of a [`ShaderState`] so compilation runs without borrowing `MetalState`.
+/// Inputs copied out so compilation need not borrow `MetalState`.
 struct CompileScratch {
     device_handle: DeviceHandle,
     slang_source: String,
@@ -495,7 +402,6 @@ fn slot_remap_fingerprint_of(shader: &ShaderState, stage: SlangStage) -> u64 {
         .map_or(0, crate::slang::graphics_link::slot_remap_fingerprint)
 }
 
-/// Whether the identity (unremapped) library cache of `stage` is empty.
 fn identity_library_missing(shader: &ShaderState, stage: SlangStage) -> Result<bool> {
     Ok(match stage {
         SlangStage::Vertex => shader.vertex_library.is_none(),
@@ -513,7 +419,7 @@ fn identity_library_missing(shader: &ShaderState, stage: SlangStage) -> Result<b
     })
 }
 
-/// Compile inputs for `stage`, or `None` when its library is already cached.
+/// `None` when the stage library is already cached.
 fn compile_scratch(shader: &ShaderState, stage: SlangStage) -> Result<Option<CompileScratch>> {
     let fingerprint = slot_remap_fingerprint_of(shader, stage);
     if fingerprint != 0 {
@@ -586,7 +492,6 @@ fn compile_scratch_library(
     compile_stage_with_reflection(compiler, &mtl_dev, &compile_desc)
 }
 
-/// Ensure a shader stage is compiled. Compiles on first access.
 pub(super) fn ensure_stage_compiled(
     state: &mut MetalState,
     shader_handle: ShaderHandle,
@@ -656,7 +561,6 @@ fn install_metal_stage_library(shader: &mut ShaderState, stage: SlangStage, libr
     }
 }
 
-/// Library compiled for `stage` under the shader's current slot remap (or the identity cache).
 pub(super) fn stage_library(shader: &ShaderState, stage: SlangStage) -> Option<&Library> {
     let fp = shader
         .stage_slot_remaps
@@ -714,7 +618,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a shader.
 pub(super) fn destroy(
     _devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     shaders: &mut HashMap<ShaderHandle, ShaderState>,
@@ -731,10 +634,7 @@ mod tests {
         patch_vertex_stage_in_pointer,
     };
 
-    /// Bindless vertex shader: Slang emits `[[stage_in]]` on a `thread*` pointer
-    /// in the internal dispatch function (`vs_main_0`).  That occurrence must be
-    /// stripped; the legitimate `[[stage_in]]` on the real [[vertex]] entry point
-    /// must be preserved.
+    /// Strip wrapper `[[stage_in]]` on `thread*`; keep the entry point's.
     #[test]
     fn stage_in_stripped_from_internal_thread_pointer_fn() {
         let msl = concat!(
@@ -766,13 +666,7 @@ mod tests {
         );
     }
 
-    /// Simple vertex shader (no bindless, no `KernelContext`): the only helper
-    /// function uses `thread*` for passing the input by pointer, but that line
-    /// does NOT carry `[[stage_in]]`.  The real entry point's `[[stage_in]]` on a
-    /// value-type parameter must survive unchanged.
-    ///
-    /// This is the exact case that broke `render_target_integration` tests when
-    /// the patch used a file-global `thread*` search instead of a line-scoped one.
+    /// Regression: helper `thread*` without `[[stage_in]]` must not trigger stripping.
     #[test]
     fn stage_in_preserved_when_thread_star_only_in_helper_fn() {
         let msl = concat!(
@@ -790,7 +684,6 @@ mod tests {
         );
     }
 
-    /// No `[[stage_in]]` anywhere: patch must be a no-op.
     #[test]
     fn stage_in_noop_when_absent() {
         let msl = "[[kernel]] void cs_main(device uint* buf [[buffer(0)]])\n{\n}\n";
@@ -820,10 +713,7 @@ mod tests {
         assert_eq!(patch_mesh_msl_user_semantics(&out), out);
     }
 
-    /// Slang bug present: vertex shader has `EntryPointParams_0` inside
-    /// `KernelContext_0` but the entry point exposes only [[buffer(0)]].
-    /// The patch must inject [[buffer(1)]] into the signature and wire the
-    /// `entryPointParams_0` field in the body.
+    /// Inject `[[buffer(1)]]` and wire `entryPointParams_0`.
     #[test]
     fn vertex_ep_params_injected_when_buffer1_missing() {
         let msl = concat!(
@@ -858,7 +748,6 @@ mod tests {
         );
     }
 
-    /// Already patched (both markers present): must be a no-op.
     #[test]
     fn vertex_ep_params_noop_when_already_correct() {
         let msl = concat!(
@@ -877,7 +766,6 @@ mod tests {
         );
     }
 
-    /// No `EntryPointParams_0` at all (simple shader): must be a no-op.
     #[test]
     fn vertex_ep_params_noop_when_no_entry_point_params() {
         let msl = concat!(
@@ -892,8 +780,7 @@ mod tests {
         );
     }
 
-    /// Fragment shader: Slang correctly emits [[buffer(1)]] for fragment stages,
-    /// so the patch must recognise this and leave the MSL unchanged.
+    /// Fragment stages already emit `[[buffer(1)]]`: no-op.
     #[test]
     fn vertex_ep_params_noop_for_correctly_bound_fragment_shader() {
         let msl = concat!(
@@ -912,11 +799,7 @@ mod tests {
         );
     }
 
-    /// Slang Bug A: `EntryPointParams_0` emitted as a bare value parameter
-    /// (no `constant*`, no `[[buffer(1)]]`).  The patch must:
-    ///   1. Fix the signature to `constant* VAR [[buffer(1)]])`.
-    ///   2. Rewrite member accesses from `VAR.field` to `VAR->field`.
-    ///   3. Rewrite the struct-copy assignment `= VAR;` to `= *VAR;`.
+    /// Bug A: fix signature, member access, and struct copy.
     #[test]
     fn compute_ep_params_patched_when_missing_constant_ptr() {
         let msl = concat!(
@@ -947,7 +830,6 @@ mod tests {
         );
     }
 
-    /// `EntryPointParams_0 constant*` already present: no-op.
     #[test]
     fn compute_ep_params_noop_when_already_correct() {
         let msl = concat!(
@@ -965,7 +847,6 @@ mod tests {
         );
     }
 
-    /// No `EntryPointParams_0` at all: no-op.
     #[test]
     fn compute_ep_params_noop_when_absent() {
         let msl = concat!(
@@ -980,8 +861,7 @@ mod tests {
         );
     }
 
-    /// Pattern 1a: explicit `thread array<...>` copy from a `KernelContext` field.
-    /// Must become a `threadgroup array<...>&` reference.
+    /// Pattern 1a: explicit `thread` copy becomes a reference.
     #[test]
     fn threadgroup_copies_explicit_thread_patched() {
         let msl = concat!(
@@ -1004,9 +884,7 @@ mod tests {
         );
     }
 
-    /// Pattern 1b: implicit thread qualifier (bare `array<...>` with no explicit
-    /// address space) copied from a `KernelContext` field.
-    /// Must become a `threadgroup array<...>&` reference.
+    /// Pattern 1b: implicit `thread` copy becomes a reference.
     #[test]
     fn threadgroup_copies_implicit_thread_patched() {
         let msl = concat!(
@@ -1025,8 +903,7 @@ mod tests {
         );
     }
 
-    /// Pattern 2: secondary copy of a variable that was already made a threadgroup
-    /// reference by Pattern 1.  The secondary copy must also be patched.
+    /// Pattern 2: secondary copy of a fixed variable is also patched.
     #[test]
     fn threadgroup_copies_secondary_copy_also_patched() {
         let msl = concat!(
@@ -1054,7 +931,6 @@ mod tests {
         );
     }
 
-    /// No `= *kernelContext` pattern present: must be a no-op.
     #[test]
     fn threadgroup_copies_noop_when_no_kernelcontext_copy() {
         let msl = concat!(
@@ -1072,9 +948,7 @@ mod tests {
         );
     }
 
-    /// Both Bug A (missing `EntryPointParams` constant*) and Bug B (thread array
-    /// copy from kernelContext) are present.  A single call to the orchestrator
-    /// must fix both.
+    /// Both bugs present: one call fixes both.
     #[test]
     fn patch_compute_msl_fixes_both_bugs() {
         let msl = concat!(
@@ -1105,7 +979,6 @@ mod tests {
         );
     }
 
-    /// Neither bug is present: orchestrator must be a no-op.
     #[test]
     fn patch_compute_msl_noop_when_clean() {
         let msl = concat!(

@@ -1,18 +1,9 @@
-//! Per-dispatch GPU timing for Metal, enabled by `NGPU_METAL_DISPATCH_TIMING=<path>`.
+//! Per-dispatch GPU timing, enabled by `NGPU_METAL_DISPATCH_TIMING=<path>`.
 //!
-//! Apple GPUs sample counters only at encoder (stage) boundaries, and the driver
-//! merges adjacent compute encoders in Instruments, so neither Metal System Trace
-//! nor `NGPU_GPU_PROFILE` can attribute time inside one encoder. While this
-//! variable is set, every dispatch gets its own compute encoder with
-//! start/end-of-encoder timestamp samples. When the command buffer completes, one
-//! NDJSON line per dispatch is appended to `<path>`:
-//!
-//! ```text
-//! {"cb":12,"i":3,"label":"layer0/attn/wq","us":8.42}
-//! ```
-//!
-//! Splitting encoders serializes dispatches and adds per-encoder cost, so absolute
-//! step times differ from normal runs; per-dispatch durations are what this is for.
+//! Apple GPUs sample counters only at encoder boundaries, so each dispatch gets
+//! its own compute encoder with start/end samples; on completion one NDJSON line
+//! per dispatch (`{"cb":12,"i":3,"label":"...","us":8.42}`) is appended. Splitting
+//! encoders serializes dispatches, so only per-dispatch durations are meaningful.
 
 use super::mtl;
 use crate::checked::f64_from_u64;
@@ -49,7 +40,6 @@ pub(super) fn enabled() -> bool {
     PATH.is_some()
 }
 
-/// Timestamp samples for the dispatches of one command buffer.
 pub(super) struct DispatchTimer {
     samples: mtl::CounterSampleBuffer,
     capacity: usize,
@@ -87,7 +77,6 @@ impl DispatchTimer {
         })
     }
 
-    /// Descriptor for the next dispatch's encoder, or `None` once capacity is used.
     pub(super) fn next_pass(&mut self) -> Option<mtl::ComputePassDescriptor> {
         let n = self.labels.len();
         if n >= self.capacity {
@@ -104,14 +93,12 @@ impl DispatchTimer {
         Some(pass)
     }
 
-    /// Name the dispatch in the encoder opened by the last [`Self::next_pass`].
     pub(super) fn label_current(&mut self, label: Option<&str>) {
         if let Some(last) = self.labels.last_mut() {
             label.unwrap_or("<unlabeled>").clone_into(last);
         }
     }
 
-    /// Write this command buffer's dispatch durations once it completes.
     pub(super) fn attach(self, command_buffer: &mtl::CommandBufferRef) {
         if self.labels.is_empty() {
             return;

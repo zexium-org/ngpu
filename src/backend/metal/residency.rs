@@ -1,19 +1,7 @@
-//! Signal-driven, incrementally patched `MTLResource` residency sets for Metal encoders.
-//!
-//! Instead of scanning and sorting `MetalState::resources` behind a global
-//! generation counter, each [`LogicalDevice`](super::types::LogicalDevice) owns a
-//! [`DeviceResidency`] subscriber wired to its `DeviceHandle` scope on the three observable
-//! resource tables:
-//! - Resource additions, replacements, and removals patch [`RefCountedSet`] tiers in `O(1)`
-//!   (`rw`, `ro`, `accel`).
-//! - Sub-buffer views (`BufferView` / `TensorView`) sharing an already-resident `MTLBuffer`,
-//!   logical extent updates keeping the same `MTLBuffer`, withdraw-staging buffers, and
-//!   mutations on other `LogicalDevice`s do **not** alter the unique `MTLResource` set and
-//!   emit no downstream invalidation.
-//! - Each [`MetalSubmissionContext`](super::types::MetalSubmissionContext) subscribes a
-//!   context-private [`ContextResidencySlot`] to [`DeviceResidency::changed`], caching an
-//!   immutable `Arc<ResidencyLists>` locally so steady-state submissions across multiple
-//!   contexts never contend on a shared lock or shared atomic counter.
+//! Incrementally patched `MTLResource` residency sets: resource-table mutations
+//! patch deduplicated tiers in `O(1)`; views sharing a resident `MTLBuffer` and
+//! other devices' mutations emit no invalidation. Each context caches an immutable
+//! snapshot locally, so steady-state submits take no shared lock.
 
 use super::super::{AccelerationStructureHandle, BufferHandle, DeviceHandle, TextureHandle};
 use super::mtl;
@@ -61,7 +49,6 @@ fn accel_resource_ptr(state: &AccelState) -> usize {
     std::ptr::from_ref(res_ref) as usize
 }
 
-/// Immutable snapshot of deduplicated `MTLResource` pointers grouped by `MTLResourceUsage`.
 #[derive(Default)]
 pub struct ResidencyLists {
     rw: Box<[usize]>,
@@ -70,13 +57,11 @@ pub struct ResidencyLists {
 }
 
 impl ResidencyLists {
-    /// Declare all resident device resources on `encoder` in at most three `use_resources` calls.
+    /// Declare resident resources on `encoder` in at most three `use_resources` calls.
     ///
     /// # Safety
-    ///
-    /// Caller must hold a shared borrow of `MetalState` (guaranteeing no concurrent table
-    /// removals have released any backing Objective-C `MTLResource`) and `self` must be the
-    /// current snapshot for `encoder`'s device.
+    /// Caller must hold a shared `MetalState` borrow (no concurrent removal can have
+    /// released a backing `MTLResource`) and `self` must be current for the device.
     #[inline]
     pub(super) unsafe fn declare_for_compute(&self, encoder: &mtl::ComputeCommandEncoderRef) {
         if !self.rw.is_empty() {
@@ -230,7 +215,6 @@ impl DeviceResidencyCore {
     }
 }
 
-/// Per-`LogicalDevice` incremental residency subscriber.
 pub struct DeviceResidency {
     core: Arc<DeviceResidencyCore>,
     _subscriptions: [Subscription; 3],
@@ -262,8 +246,7 @@ impl DeviceResidency {
         }
     }
 
-    /// Return the current immutable residency lists for this device, materializing at most once
-    /// after a batch of mutations.
+    /// Current lists, materialized at most once per batch of mutations.
     pub(super) fn snapshot(&self) -> Arc<ResidencyLists> {
         self.core.sets.lock_unpoisoned().snapshot()
     }
@@ -273,8 +256,6 @@ impl DeviceResidency {
     }
 }
 
-/// Per-`MetalSubmissionContext` residency slot that caches [`ResidencyLists`] locally and
-/// refreshes only when [`DeviceResidency`] emits a change signal for that device.
 pub struct ContextResidencySlot {
     dirty: Arc<AtomicBool>,
     cached: Option<Arc<ResidencyLists>>,
@@ -294,8 +275,7 @@ impl ContextResidencySlot {
         }
     }
 
-    /// Resolve the up-to-date [`ResidencyLists`] for this context without touching shared device
-    /// locks in steady state.
+    /// Up-to-date lists without shared device locks in steady state.
     pub(super) fn resolve(&mut self, device_residency: &DeviceResidency) -> Arc<ResidencyLists> {
         if !self.dirty.swap(false, Ordering::AcqRel)
             && let Some(cached) = &self.cached

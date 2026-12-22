@@ -1,7 +1,4 @@
-//! Async GPU submission work enqueued on the per-device submission worker.
-//!
-//! Uses `cocoa::base::id` for drawable retain/release; see `surface.rs` for the
-//! objc2 migration note.
+//! Async GPU submission work for the per-device submission worker.
 #![allow(deprecated)]
 
 use super::super::SurfaceHandle;
@@ -22,21 +19,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-/// Host-observed timeline waits and deferred CPU writes resolved at enqueue time.
 pub(super) struct MetalHostSidecar {
     pub host_observed: Vec<(TimelineWaiter, TimelineValue)>,
     pub deferred_writes: Vec<MetalDeferredHostWrite>,
 }
 
-/// Deferred CPU write with the buffer's logical size captured at enqueue.
-///
-/// Bounds are checked against [`Self::logical_size`] (not `MTLBuffer::length()`), using
-/// checked arithmetic so a wrapping `offset + len` cannot bypass the guard and feed
-/// `ptr.add` an invalid offset from safe Rust.
+/// Bounds use the enqueue-time [`Self::logical_size`], not `MTLBuffer::length()`,
+/// with checked arithmetic so a wrapping `offset + len` cannot feed `ptr.add`
+/// an invalid offset from safe Rust.
 pub(super) struct MetalDeferredHostWrite {
     pub buffer: mtl::Buffer,
     pub offset: u64,
-    /// API-visible size from [`super::types::BufferState::size`] at enqueue.
     pub logical_size: u64,
     pub data: Arc<[u8]>,
 }

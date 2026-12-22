@@ -1,5 +1,3 @@
-//! Compute pipeline and dispatch logic.
-
 use super::super::shared;
 use super::super::{
     ComputePipelineHandle, ContextHandle, DeviceHandle, GpuCommand, GraphCommand, RenderCommand,
@@ -21,18 +19,14 @@ use crate::tracy_zone;
 use std::borrow::Borrow;
 use std::sync::Arc;
 
-/// Fallback workgroup size used when a compute shader's `[numthreads]` annotation
-/// cannot be parsed. Matches the Metal/Slang default used elsewhere in the codebase.
+/// Fallback when `[numthreads]` cannot be parsed.
 const DEFAULT_WORKGROUP: [u32; 3] = [64, 1, 1];
 use crate::timeline::TimelineValue;
 use crate::types::{BufferFlags, BufferKind, ResourceCategory};
 use objc2::rc::{Retained, autoreleasepool};
 
-/// True when this submission records GPU encoder work beyond CPU-only `WriteBuffer` nodes.
-///
-/// CPU-mapped `WriteBuffer` fast paths are only sound when a dispatch (or other GPU
-/// command) in the *same* command buffer follows the write. Upload-only submissions
-/// must use the blit slow path so a later submission on the queue observes the data.
+/// CPU-mapped `WriteBuffer` fast paths need GPU work later in the same command
+/// buffer; upload-only submissions must take the blit path to be observed.
 fn submission_has_gpu_encoder_work<C: Borrow<GpuCommand>>(commands: &[C]) -> bool {
     commands.iter().any(|c| {
         !matches!(
@@ -178,7 +172,6 @@ fn collect_metal_slots_from_gpu_command(
     }
 }
 
-/// Encode GPU-side waits on producer-context shared events before consumer work.
 fn apply_cpu_epoch_waits(state: &MetalState, sync: Option<&SubmitSync>) -> Result<()> {
     let Some(s) = sync else {
         return Ok(());
@@ -211,15 +204,9 @@ fn apply_cpu_epoch_waits(state: &MetalState, sync: Option<&SubmitSync>) -> Resul
     Ok(())
 }
 
-/// Resolve host-observed waits and deferred CPU writes for the submission worker.
-///
-/// **Enqueue-time resolution:** Metal binds `BufferHandle → mtl::Buffer` here on the
-/// render/submit-enqueue thread and ships owned `MTLBuffer` refs in the sidecar. DX12
-/// instead keeps `BufferHandle`s and re-resolves `cpu_writable_upload_mapped` at execute
-/// time on the worker. If a buffer is physically reallocated between enqueue and commit,
-/// Metal therefore writes the *old* allocation — consistent with the command buffer that
-/// was recorded against those handles, but a semantic divergence from DX12's execute-time
-/// lookup.
+/// Resolve waits/deferred writes at enqueue: Metal binds owned `MTLBuffer`s here,
+/// so a later reallocation still writes the old allocation the command buffer
+/// was recorded against (DX12 re-resolves at execute time).
 fn resolve_host_sidecar(
     state: &MetalState,
     sync: Option<&SubmitSync>,
@@ -346,10 +333,9 @@ use objc2::msg_send;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Submit counter for `ngpu::diag::mem` throttling.
 static MEM_DIAG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Cadence for `ngpu::diag::mem` snapshots. Reads `NGPU_MEM_CADENCE` once, defaults to 60.
+/// `NGPU_MEM_CADENCE`, read once; default 60.
 fn mem_diag_cadence() -> u64 {
     static CADENCE: OnceLock<u64> = OnceLock::new();
     *CADENCE.get_or_init(|| {
@@ -382,11 +368,7 @@ fn maybe_log_mem_diag(ld: &super::types::LogicalDevice) {
     }
 }
 
-/// Pre-scan a `GpuCommand` slice and return a compact submit summary for logging.
-///
-/// Collects the unique sequence of pipeline names (in order of first appearance)
-/// and counts total dispatch calls. Used by `submit` / `submit_graph` when
-/// `ngpu::diag::submit` is enabled in `RUST_LOG`.
+/// Unique pipeline names in first-appearance order, plus dispatch count.
 fn summarise_commands<'a>(
     commands: impl Iterator<Item = &'a super::super::GpuCommand>,
 ) -> (usize, Vec<&'a str>) {
@@ -418,7 +400,6 @@ fn summarise_commands<'a>(
     (dispatch_count, pipeline_names)
 }
 
-/// Create a compute pipeline.
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -512,22 +493,10 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a compute pipeline.
 pub(super) fn destroy(state: &mut MetalState, pipeline_handle: ComputePipelineHandle) {
     state.resources.compute_pipelines.remove(&pipeline_handle);
 }
 
-/// Begin a fresh compute encoder on the command buffer with heap and argument buffer bindings.
-///
-/// Calls `useResources:count:usage:` (batch form) on all device-owned buffers and textures
-/// so Metal's hazard tracking can detect cross-encoder dependencies (e.g. compute→blit→compute).
-/// `use_heap` alone provides residency but NOT hazard tracking — without per-resource
-/// declarations, Metal GPU Validation rejects dispatches that touch heap-resident
-/// resources via argument buffers.
-///
-/// Using the batched form reduces Objective-C `msg_send` overhead from O(N) per encoder open
-/// to O(1) regardless of how many resources the device owns.
-///
 fn resolve_context_residency(
     state: &MetalState,
     ctx: ContextHandle,
@@ -544,7 +513,9 @@ fn resolve_context_residency(
     )
 }
 
-/// `pass` carries counter sample attachments when dispatch timing is on.
+/// Per-resource `useResources` gives hazard tracking (`use_heap` alone is only
+/// residency; validation rejects argument-buffer access without it), batched
+/// to O(1) `msg_send`s. `pass` carries timing samples when enabled.
 pub(super) fn begin_compute_encoder(
     command_buffer: &mtl::CommandBufferRef,
     pass: Option<&mtl::ComputePassDescriptorRef>,
@@ -591,12 +562,8 @@ pub(super) fn begin_compute_encoder(
     Ok(encoder)
 }
 
-/// Encoder currently recording into the command buffer.
-///
-/// Metal records one encoder at a time per command buffer, so blit and compute encoders are
-/// mutually exclusive. The variants make "both open" unrepresentable and make every encoder
-/// access total: [`CommandRecorder::compute_encoder`] and the `blit_for_*` methods return the
-/// encoder directly instead of an `Option` that callers must unwrap.
+/// One encoder at a time per command buffer; variants make "both open"
+/// unrepresentable and encoder access total (no `Option` to unwrap).
 enum ActiveEncoder {
     Idle,
     Compute(mtl::ComputeCommandEncoder),
@@ -604,7 +571,6 @@ enum ActiveEncoder {
 }
 
 impl ActiveEncoder {
-    /// Ends the active encoder, if any, and returns to [`Self::Idle`].
     fn end(&mut self) {
         match std::mem::replace(self, Self::Idle) {
             Self::Idle => {}
@@ -624,10 +590,7 @@ impl ActiveEncoder {
     }
 }
 
-/// Immutable inputs shared by every [`record_commands_to_buffer`] call of one submission.
-///
-/// `gpu_idle` must equal `last_committed_timeline.map(|l| signaled >= l).unwrap_or(true)`
-/// as computed by the caller before the [`stage_uploads`] pre-pass.
+/// `gpu_idle` must be computed by the caller before [`stage_uploads`].
 #[derive(Clone, Copy)]
 struct RecordContext<'a> {
     state: &'a MetalState,
@@ -637,14 +600,9 @@ struct RecordContext<'a> {
     gpu_idle: bool,
 }
 
-/// Pre-staged upload data consumed in command order across every
-/// [`record_commands_to_buffer`] call of one submission.
-///
-/// `belt_slices[i]` pairs with the i-th non-fast-path `WriteBuffer` command and
-/// `texture_scratches[i]` with the i-th texture upload command, both produced by
-/// [`stage_uploads`]. The cursors persist between calls so that graph submissions share a
-/// single staging pre-pass across all compute batches. `accel_uploads` collects
-/// acceleration-structure scratch buffers that must outlive the command buffer.
+/// Staged uploads in command order: `belt_slices`/`texture_scratches` pair with
+/// the i-th matching command; cursors persist across batches of one submission.
+/// `accel_uploads` must outlive the command buffer.
 struct SubmissionUploads<'a> {
     belt_slices: &'a [StagedBufferUpload],
     texture_scratches: &'a [TextureStagingEntry],
@@ -667,7 +625,6 @@ impl<'a> SubmissionUploads<'a> {
         }
     }
 
-    /// Takes the next staged belt slice.
     fn next_belt_slice(&mut self) -> Result<&'a StagedBufferUpload> {
         let slices: &'a [StagedBufferUpload] = self.belt_slices;
         let slice = slices
@@ -677,7 +634,6 @@ impl<'a> SubmissionUploads<'a> {
         Ok(slice)
     }
 
-    /// Takes the next staged texture scratch buffer for `command`.
     fn next_texture_scratch(&mut self, command: &str) -> Result<&'a TextureStagingEntry> {
         let scratches: &'a [TextureStagingEntry] = self.texture_scratches;
         let scratch = scratches
@@ -687,13 +643,11 @@ impl<'a> SubmissionUploads<'a> {
         Ok(scratch)
     }
 
-    /// Releases the acceleration-structure scratch buffers for retention until completion.
     fn into_accel_uploads(self) -> Vec<mtl::Buffer> {
         self.accel_uploads
     }
 }
 
-/// Threads per threadgroup declared by `pipeline`'s `[numthreads]` attribute.
 const fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
     let [width, height, depth] = pipeline.workgroup_size;
     MTLSize {
@@ -703,13 +657,11 @@ const fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
     }
 }
 
-/// Copies `data` into a host-mapped `buffer` at `offset`; returns `false` when the buffer
-/// has no CPU mapping.
-///
-/// Callers guarantee `offset + data.len() <= buffer.length()`.
+/// Copy into host-mapped `buffer`; `false` if unmapped. Caller guarantees
+/// `offset + data.len() <= buffer.length()`.
 ///
 /// # Errors
-/// Fails when `offset` does not fit in `usize`.
+/// `offset` does not fit in `usize`.
 fn write_host_mapped(buffer: &mtl::BufferRef, offset: u64, data: &[u8]) -> Result<bool> {
     let ptr = buffer.contents();
     let offset = usize::try_from(offset)?;
@@ -723,22 +675,13 @@ fn write_host_mapped(buffer: &mtl::BufferRef, offset: u64, data: &[u8]) -> Resul
     Ok(true)
 }
 
-/// Records one batch of compute-queue commands into a command buffer.
-///
-/// Uses a **single-pass** structure that lazily transitions between blit and compute
-/// encoders as needed. Consecutive blit commands (clears, uploads) share one blit encoder;
-/// consecutive compute commands share one compute encoder. When a command of the other type
-/// is encountered, the active encoder is ended before the new one begins. Metal guarantees
-/// sequential execution of encoders within a command buffer, so this preserves the caller's
-/// intended ordering (e.g. dispatch → clear → dispatch).
-///
-/// Ends the active encoder on every exit path, including early `?` returns: Metal asserts at
-/// dealloc time if an encoder was never ended.
+/// Records one batch, lazily switching blit/compute encoders; Metal's sequential
+/// encoder execution preserves ordering. The active encoder ends on every exit
+/// path: Metal asserts at dealloc if one was never ended.
 struct CommandRecorder<'a, 'u> {
     cx: RecordContext<'a>,
     uploads: &'u mut SubmissionUploads<'a>,
     prologue_row: Option<u32>,
-    /// `gpu_idle` and the submission records GPU encoder work beyond CPU-only writes.
     cpu_write_fast_path: bool,
     debug_groups: bool,
     active: ActiveEncoder,
@@ -788,7 +731,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         }
     }
 
-    /// Ends the open encoder and, when dispatch timing is on, attaches the timer.
     fn finish(mut self) {
         self.active.end();
         if let Some(timer) = self.timer.take() {
@@ -876,14 +818,11 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 anyhow::bail!("Metal backend does not support ray tracing pipelines")
             }
             GpuCommand::ResourceBarrier(barriers) => self.resource_barrier(barriers),
-            // Declaration marker only; the queue inserts any needed explicit
-            // barriers ahead of it, so there is nothing to record.
+            // Declaration only; the queue inserts barriers ahead of it.
             GpuCommand::DeclaredUses(_) => Ok(()),
         }
     }
 
-    /// Returns the compute encoder, ending an open blit encoder and opening a compute
-    /// encoder when none is active.
     fn compute_encoder(&mut self) -> Result<mtl::ComputeCommandEncoder> {
         self.blit_touched_bufs.clear();
         self.blit_touched_texs.clear();
@@ -924,7 +863,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(encoder)
     }
 
-    /// Ends the active encoder and opens a fresh blit encoder.
     fn begin_blit(&mut self) -> Result<mtl::BlitCommandEncoder> {
         self.active.end();
         if super::api_log::enabled() {
@@ -942,7 +880,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(encoder)
     }
 
-    /// Returns the open blit encoder when one is active.
     fn open_blit(&self) -> Option<mtl::BlitCommandEncoder> {
         match &self.active {
             ActiveEncoder::Blit(encoder) => Some(Retained::clone(encoder)),
@@ -950,8 +887,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         }
     }
 
-    /// Returns a blit encoder, splitting only if `handle` was already written in the
-    /// current encoder session.
+    /// Split the blit encoder only if `handle` was written in this session.
     fn blit_for_buffer(&mut self, handle: BufferHandle) -> Result<mtl::BlitCommandEncoder> {
         let reusable = if self.blit_touched_bufs.contains(&handle) {
             None
@@ -966,8 +902,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(encoder)
     }
 
-    /// Returns a blit encoder, splitting only if `handle` was already written in the
-    /// current encoder session.
+    /// Split the blit encoder only if `handle` was written in this session.
     fn blit_for_texture(&mut self, handle: TextureHandle) -> Result<mtl::BlitCommandEncoder> {
         let reusable = if self.blit_touched_texs.contains(&handle) {
             None
@@ -982,7 +917,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(encoder)
     }
 
-    /// Runs `encode` inside a debug group named `label` when capture debug groups are on.
     fn in_debug_group<R>(
         &self,
         encoder: &mtl::ComputeCommandEncoderRef,
@@ -1164,7 +1098,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(())
     }
 
-    /// Copies a tightly packed `scratch` buffer into `region` of `tex_state`.
     fn encode_scratch_to_region(
         encoder: &mtl::BlitCommandEncoderRef,
         scratch: &TextureStagingEntry,
@@ -1289,7 +1222,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         })
     }
 
-    /// Encodes `entry_count` packed `[PushLayout | wg_x | wg_y | wg_z]` dispatch entries.
+    /// Packed `[PushLayout | wg_x | wg_y | wg_z]` entries.
     fn encode_batch_entries(
         &self,
         encoder: &mtl::ComputeCommandEncoderRef,
@@ -1560,14 +1493,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Ok(())
     }
 
-    /// Emits one `memoryBarrierWithResources` for the whole barrier vec.
-    ///
-    /// The barrier is never dropped: when no compute encoder is open (idle,
-    /// or a blit encoder is active after copies/clears), a compute encoder is
-    /// opened first — ending the blit encoder — so the barrier is recorded
-    /// between the prior work and whatever follows. Same-resource entries
-    /// are deduped; Metal barriers carry no per-resource usage, so the
-    /// before/after sides need no merging beyond that.
+    /// One `memoryBarrierWithResources`; never dropped — a compute encoder is opened
+    /// first if none is active. Same-resource entries deduped.
     fn resource_barrier(&mut self, barriers: &[ResourceBarrier]) -> Result<()> {
         let state = self.cx.state;
         let mut seen: Vec<BarrierResource> = Vec::new();
@@ -1590,10 +1517,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                         resources.push(mtl::as_resource(tex_ref));
                     }
                 }
-                // Depth attachments are not exposed as sampled textures,
-                // so no public-API stream can carry this barrier yet; the
-                // render pass itself orders depth access. See
-                // `BarrierResource::DepthAttachment`.
+                // Depth is not a sampled texture; the render pass orders depth access.
+                // See `BarrierResource::DepthAttachment`.
                 BarrierResource::DepthAttachment(_) => {}
             }
         }
@@ -1616,12 +1541,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     }
 }
 
-/// Record compute commands to a command buffer (shared by submit and dispatch).
-///
-/// See [`CommandRecorder`] for the encoder-transition rules. `uploads` carries the
-/// pre-staged data produced by [`stage_uploads`] and advances in place, so callers that
-/// invoke this function multiple times (e.g. `submit_graph`) share a single staging
-/// pre-pass across all compute batches.
+/// `uploads` advances in place, so repeated calls share one staging pre-pass.
 fn record_commands_to_buffer<'a, C: Borrow<GpuCommand>>(
     cx: RecordContext<'a>,
     commands: &[C],
@@ -1639,24 +1559,11 @@ fn record_commands_to_buffer<'a, C: Borrow<GpuCommand>>(
 type StagedBufferUpload = (mtl::Buffer, u64);
 type StagedUploads = (Vec<StagedBufferUpload>, Vec<TextureStagingEntry>, bool);
 
-/// Reclaim completed staging resources and pre-stage all upload commands.
-///
-/// Returns `(belt_slices, texture_scratches, gpu_idle)`.
-///
-/// `belt_slices[i]` corresponds to the i-th non-fast-path `WriteBuffer` command
-/// in `commands` (in source order).  `texture_scratches[i]` corresponds to the
-/// i-th `WriteTexture` or `WriteTextureRegion` command in `commands`.
-///
-/// `gpu_idle` is `true` when no previously-committed GPU work is still in flight
-/// (i.e. the GPU timeline has caught up to `last_committed_timeline`).  It is
-/// forwarded to `record_commands_to_buffer` so the fast-path check there uses the
-/// same value computed here — keeping the pre-pass and command loop in sync.
-/// Accumulates staged upload buffers while [`stage_uploads`] walks one submission.
+/// Accumulates staged uploads for [`stage_uploads`]; see it for pairing rules.
 struct UploadStager<'s> {
     state: &'s MetalState,
     ctx: ContextHandle,
     device: mtl::Device,
-    /// `gpu_idle` and the submission encodes GPU work: small host-mapped writes bypass the belt.
     fast_path_allowed: bool,
     belt_slices: Vec<StagedBufferUpload>,
     texture_scratches: Vec<TextureStagingEntry>,
@@ -1701,7 +1608,6 @@ impl UploadStager<'_> {
         Ok(())
     }
 
-    /// Copies `bytes` into a pooled texture staging buffer.
     fn stage_texture_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         let entry = self
             .context()?
@@ -1787,6 +1693,9 @@ impl UploadStager<'_> {
     }
 }
 
+/// Pre-stage uploads in command order; returns `(belt_slices, texture_scratches,
+/// gpu_idle)`, pairing slices with matching commands. `gpu_idle` is computed here
+/// so pre-pass and record loop agree on the fast path.
 fn stage_uploads<C: Borrow<GpuCommand>>(
     state: &MetalState,
     ctx: ContextHandle,
@@ -1835,7 +1744,7 @@ fn stage_uploads<C: Borrow<GpuCommand>>(
     Ok((stager.belt_slices, stager.texture_scratches, gpu_idle))
 }
 
-/// Submit compute commands without blocking. Returns the timeline value signaled when the work completes.
+/// Non-blocking submit; returns the signaled timeline value.
 pub(super) fn submit(
     state: &MetalState,
     ctx: ContextHandle,
@@ -1845,7 +1754,7 @@ pub(super) fn submit(
     autoreleasepool(|_| submit_inner(state, ctx, commands, sync))
 }
 
-/// Rejects new work after a wait timeout marked the device lost.
+/// Reject work after a wait timeout marked the device lost.
 fn ensure_device_alive(state: &MetalState) -> Result<()> {
     anyhow::ensure!(
         !state.device_lost.load(Ordering::Relaxed),
@@ -1871,7 +1780,6 @@ fn context_signaled_value(state: &MetalState, ctx: ContextHandle) -> TimelineVal
     })
 }
 
-/// Starts a GPU capture (when requested) and a labelled command buffer on the device queue.
 fn open_command_buffer(
     ld: &super::types::LogicalDevice,
     label: &str,
@@ -1888,7 +1796,6 @@ fn open_command_buffer(
     Ok((capture_session, command_buffer))
 }
 
-/// Per-submission values of [`commit_submission`].
 struct CommitRequest<'a> {
     command_buffer: mtl::CommandBuffer,
     sync: Option<&'a SubmitSync>,
@@ -1900,7 +1807,6 @@ struct CommitRequest<'a> {
     accel_uploads: Vec<mtl::Buffer>,
 }
 
-/// Enqueues the recorded command buffer and retires per-submission bookkeeping.
 fn commit_submission(
     state: &MetalState,
     ctx: ContextHandle,
@@ -1920,11 +1826,9 @@ fn commit_submission(
         (sc.timeline_waiter.clone(), sc.timeline_event.clone())
     };
 
-    // Resolve before allocating so a bad sync descriptor does not burn a
-    // timeline value, then hold the commit-order lock across allocation +
-    // enqueue: parallel recordings must reach the single command queue (and
-    // signal their shared events) in timeline order. See
-    // `LogicalDevice::commit_order_lock`.
+    // Resolve before allocating (bad sync must not burn a timeline value); hold the
+    // commit-order lock across allocation + enqueue so queue order matches
+    // timeline order. See `LogicalDevice::commit_order_lock`.
     let host_sidecar = resolve_host_sidecar(state, request.sync)?;
     let signal_value = {
         let _commit_order = ld.commit_order_lock.lock_unpoisoned();
@@ -1952,8 +1856,7 @@ fn commit_submission(
         sc.staging_belt.finish(signal_value);
         sc.texture_staging_pool
             .release(signal_value, request.texture_scratches);
-        // Parallel submissions on one context can reach this tail out of
-        // allocation order; never move the watermarks backwards.
+        // Parallel submissions may arrive out of order; never move watermarks back.
         sc.last_committed_timeline = Some(
             sc.last_committed_timeline
                 .map_or(signal_value, |last| last.max(signal_value)),
@@ -2048,13 +1951,8 @@ fn submit_inner(
     )
 }
 
-/// Submit a mixed compute + render graph in a single command buffer.
-///
-/// Unlike the default `submit_graph` which does CPU waits between compute
-/// batches and render passes, this records everything into one `MTLCommandBuffer`
-/// by switching between compute, blit, and render encoders. Metal guarantees
-/// sequential execution of encoders within a command buffer, so GPU ordering
-/// is preserved without any CPU-side synchronization.
+/// One command buffer for compute + render: encoder switching preserves GPU
+/// ordering without CPU waits between batches.
 pub(super) fn submit_graph(
     state: &MetalState,
     ctx: ContextHandle,
@@ -2064,7 +1962,6 @@ pub(super) fn submit_graph(
     autoreleasepool(|_| submit_graph_inner(state, ctx, commands, sync))
 }
 
-/// Compute batching and render-pass interleaving state of one graph submission.
 struct GraphRecording<'a> {
     cx: RecordContext<'a>,
     graph: &'a [GraphCommand],
@@ -2094,7 +1991,6 @@ impl<'a> GraphRecording<'a> {
         }
     }
 
-    /// Records the pending compute batch; Metal orders it before the next encoder.
     fn flush_compute(&mut self) -> Result<()> {
         if self.compute_batch.is_empty() {
             return Ok(());
@@ -2140,7 +2036,6 @@ impl<'a> GraphRecording<'a> {
         )
     }
 
-    /// Publishes the render pass's frame-table words, running the prologue on first use.
     fn sync_render_bindings(&mut self, render_staging: &[u32]) -> Result<()> {
         let ld = self.cx.logical_device;
         let Some(row) = self.prologue_row else {
@@ -2262,7 +2157,6 @@ fn submit_graph_inner(
     )
 }
 
-/// One offscreen render pass of a graph submission.
 #[derive(Clone, Copy)]
 struct RenderPassSubmit<'a> {
     target: super::super::RenderTargetHandle,
@@ -2271,7 +2165,7 @@ struct RenderPassSubmit<'a> {
     prologue_row: Option<u32>,
 }
 
-/// Record an offscreen render pass into an existing command buffer (no commit/wait).
+/// Record into an existing command buffer; no commit/wait.
 fn record_render_pass_to_buffer(
     state: &MetalState,
     command_buffer: &mtl::CommandBufferRef,
@@ -2359,9 +2253,7 @@ fn record_render_pass_to_buffer(
     Ok(())
 }
 
-/// Extract `localizedDescription` from an `MTLCommandBuffer`'s `error` property.
-/// Returns `"<none>"` when the buffer has no attached error, or a best-effort
-/// diagnostic string when it does.
+/// `localizedDescription` of the command buffer error, or `"<none>"`.
 pub(super) fn read_command_buffer_error_description(buf: &mtl::CommandBufferRef) -> String {
     use objc2::runtime::AnyObject;
     unsafe {

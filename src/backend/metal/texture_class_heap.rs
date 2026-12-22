@@ -1,15 +1,7 @@
-//! Size-class `MTLHeap` blocks for textures.
-//!
-//! A class holds textures with equal heap size and alignment. Its blocks are cut into
-//! `stride = align_up(size, alignment)` slots by size alone, so equal-size textures reuse each
-//! other's memory and the heap cannot fragment. The block keeps its tracked automatic mode: Metal
-//! places each texture, so no aliasing or manual hazard handling is involved.
-//!
-//! Growth, decay and retention follow [`crate::backend::slot_heaps`]: a class with `n` live
-//! blocks grows by a `2^n`-slot block (so freed blocks shrink the next one), creating a block
-//! that fails retries with half as many slots, and [`TextureClassHeaps::compact`] drops emptied
-//! blocks beyond the shared retention budget instead of keeping the last block of every class
-//! until device destruction.
+//! Size-class `MTLHeap` blocks for textures: equal heap size/alignment share a class,
+//! cut into `align_up(size, alignment)` slots, so reuse cannot fragment. Blocks keep
+//! tracked automatic mode; Metal places each texture, so no aliasing hazards.
+//! Growth/decay/retention follow [`crate::backend::slot_heaps`].
 
 use super::mtl;
 use super::types::new_tracked_heap;
@@ -30,16 +22,13 @@ struct ClassBlocks {
     blocks: Vec<ClassBlock>,
 }
 
-/// Class blocks of one logical device.
 #[derive(Default)]
 pub(super) struct TextureClassHeaps {
     classes: HashMap<ClassKey, ClassBlocks>,
 }
 
 impl TextureClassHeaps {
-    /// Allocates a texture for `descriptor` from its class, creating a block when no block has
-    /// room. `storage` is the storage mode of `descriptor`. `None`: the block cannot be created
-    /// or the texture does not fit; the caller falls back to another heap.
+    /// `None` if no block can be created or the texture does not fit; caller falls back.
     pub(super) fn allocate(
         &mut self,
         device: &mtl::Device,
@@ -79,7 +68,6 @@ impl TextureClassHeaps {
                             }
                             break placed;
                         }
-                        // Memory pressure degrades to a smaller block instead of falling back.
                         None if slot_count > 1 => slot_count /= 2,
                         None => break None,
                     }
@@ -98,11 +86,8 @@ impl TextureClassHeaps {
         texture
     }
 
-    /// Drops emptied blocks beyond the retention budget (per class and across classes) and
-    /// removes classes left with no blocks. Returns the count dropped.
-    ///
-    /// Only call when the GPU has retired the work that used the freed textures, as with the
-    /// overflow-heap compaction this runs alongside.
+    /// Drop emptied blocks beyond the retention budget; returns the count dropped.
+    /// Call only after the GPU retired work using the freed textures.
     pub(super) fn compact(&mut self) -> usize {
         let mut dropped = 0;
         let mut retained_total = 0_u64;

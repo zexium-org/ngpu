@@ -1,5 +1,3 @@
-//! Buffer management logic.
-
 use super::super::{BufferHandle, DeviceHandle};
 use super::mtl;
 use super::types::{
@@ -15,18 +13,10 @@ use mtl::{
     MTLCommandQueue as _, MTLDevice as _, MTLResource as _,
 };
 
-/// Heap allocation, or a direct device buffer when the heap cannot hold this resource.
-///
-/// Host-visible buffers are Shared. On Apple-family GPUs they come from the
-/// Shared heap. On Intel and discrete Macs the heap is Private, so those
-/// buffers are standalone Shared allocations. Ngpu does not use Managed
-/// storage. GPU-only buffers are Private: Apple silicon keeps the historical
-/// device allocation, and non-Apple GPUs place them in the Private heap.
-///
-/// When the heap is saturated (overflow cap reached), performs a non-blocking
-/// drain-and-retry first, then if still full, waits for the oldest in-flight command
-/// buffer to complete, drains again, and retries. This makes the Metal backend
-/// self-regulating: the caller never sees heap exhaustion in steady state.
+/// Heap buffer, or standalone when the heap cannot hold it. Host-visible buffers
+/// are Shared (heap on Apple-family, standalone where the heap is Private);
+/// GPU-only buffers are Private. On heap saturation: drain-and-retry, then wait
+/// for the oldest in-flight command buffer and retry.
 fn allocate_mtl_storage_buffer(
     state: &MetalState,
     device_handle: DeviceHandle,
@@ -206,7 +196,6 @@ fn insert_buffer_common(
     Ok(())
 }
 
-/// Create a buffer with the given size and access pattern.
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -260,13 +249,9 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a buffer, unregistering it from the bindless registry.
-///
-/// Slot recycling is gated on per-slot last-use epochs stamped at submit time
-/// (`slot_last_seen`). Physical `MTLBuffer` teardown uses the max of those epochs
-/// (merged with any reclamation-context barrier) — never a device-wide
-/// `timeline_scheduled_max` guess that could free a slot still referenced by
-/// another context's in-flight work.
+/// Slot recycling and physical teardown use per-slot `slot_last_seen` epochs
+/// (max, merged with any reclamation barrier), never a device-wide guess that
+/// could free a slot another context still references.
 pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
     let gpu_idle = super::gpu_is_idle(state);
     if let Some(buffer) = state.resources.buffers.remove(&buffer_handle) {
@@ -311,7 +296,6 @@ pub(super) fn destroy(state: &mut MetalState, buffer_handle: BufferHandle) {
     }
 }
 
-/// View tightly packed bytes in a CPU-writable storage buffer's shared mapping.
 pub(super) fn cpu_writable_flat_slice(
     buffers: &std::collections::HashMap<BufferHandle, super::types::BufferState>,
     buffer_handle: BufferHandle,
@@ -336,23 +320,9 @@ pub(super) fn cpu_writable_flat_slice(
     })
 }
 
-/// Write data to a buffer at the specified offset.
-///
-/// [`BufferFlags::CPU_WRITABLE`] buffers are persistently mapped (Shared storage). A host
-/// `contents()` memcpy is sufficient and matches Vulkan host-visible writes / DX12's
-/// UPLOAD mapping. Per the public `Queue::write_buffer` contract, callers must only
-/// write when the buffer is **settled** or **fresh** — there is no queue-ordered blit to
-/// serialize behind in-flight GPU readers.
-///
-/// For other buffers, see [`clear`] for the full rationale. The short version: a CPU
-/// `copy_nonoverlapping` on `contents()` is **not** queue-ordered with subsequent compute
-/// dispatches, so we pair it with a queue-ordered blit copy (from a transient staging
-/// buffer) so the next command buffer submitted to this device queue is guaranteed to
-/// observe the written bytes. The observable symptom was the `config`
-/// uniform buffer returning stale `config.lines_size` to the binning shader, which then
-/// flagged `STAGE_FLATTEN` overflow even when the actual flatten output was tiny — only
-/// visible around scene transitions where the previous frame's config had happened to be
-/// re-uploaded into the same pool-recycled physical buffer.
+/// `CPU_WRITABLE` buffers are persistently mapped; callers write only when settled
+/// or fresh. Other buffers also get a queue-ordered blit copy, since a host
+/// `contents()` write alone is not ordered before later dispatches (stale reads).
 pub(super) fn write(
     state: &MetalState,
     buffer_handle: BufferHandle,
@@ -426,7 +396,6 @@ pub(super) fn write(
     Ok(())
 }
 
-/// Get the bindless index for a buffer.
 pub(super) fn bindless_index(state: &MetalState, buffer_handle: BufferHandle) -> Option<u32> {
     state
         .resources
@@ -435,7 +404,7 @@ pub(super) fn bindless_index(state: &MetalState, buffer_handle: BufferHandle) ->
         .map(|b| b.arg_buffer_index)
 }
 
-/// Allocate a shared-storage staging buffer for withdraw staging (no argument-buffer slot).
+/// Shared staging buffer for withdraw staging; no argument-buffer slot.
 pub(super) fn alloc_readback_buffer(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -546,7 +515,6 @@ pub(super) fn read_texture_readback_staging(
     Ok(())
 }
 
-/// Read bytes from a withdraw staging staging buffer.
 pub(super) fn read_readback_buffer(
     state: &MetalState,
     buffer_handle: BufferHandle,

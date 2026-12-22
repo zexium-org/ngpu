@@ -1,8 +1,4 @@
-//! Handle vocabulary over `objc2-metal`.
-//!
-//! `Foo` is an owned, retained handle; `FooRef` is the borrowed form. Protocol handles wrap
-//! `ProtocolObject<dyn MTLFoo>`; class handles wrap the `MTLFoo` class. Constructors and
-//! methods use the `objc2-metal` API directly.
+//! Handle vocabulary over `objc2-metal`: `Foo` owned/retained, `FooRef` borrowed.
 
 use objc2::Message;
 use objc2::rc::Retained;
@@ -79,14 +75,11 @@ mod sealed {
     impl Sealed for ProtocolObject<dyn MTLArgumentEncoder> {}
 }
 
-/// Protocol objects whose handles may be shared concurrently through [`Shared`].
+/// Handles shareable concurrently through [`Shared`].
 ///
 /// # Safety
-///
-/// Implementors must be Metal resource handles for which concurrent shared access
-/// to the handle itself is sound. This does not synchronize the resource contents:
-/// CPU/GPU and GPU/GPU accesses still require Metal's normal ordering. The trait is
-/// sealed so new resource kinds need an explicit audit here.
+/// Concurrent shared access to the handle itself must be sound; contents still
+/// need Metal's normal ordering. Sealed: new kinds need an audit here.
 pub unsafe trait ThreadSafeResource: Message + sealed::Sealed {}
 
 unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLBuffer> {}
@@ -94,29 +87,20 @@ unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLTexture> {}
 unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLAccelerationStructure> {}
 unsafe impl ThreadSafeResource for ProtocolObject<dyn MTLHeap> {}
 
-/// Protocol objects that may move between threads but must be used by one at a time.
+/// Handles movable between threads, used by one at a time.
 ///
 /// # Safety
-///
-/// Implementors must tolerate being retained/released and dropped on a different
-/// thread from the one that last used them, provided no concurrent use occurs.
-/// The trait is sealed so [`Exclusive`] cannot be instantiated for arbitrary
-/// Objective-C objects.
+/// Retain/release/drop on another thread must be tolerated absent concurrent
+/// use. Sealed so [`Exclusive`] cannot wrap arbitrary Objective-C objects.
 pub unsafe trait ExclusiveResource: Message + sealed::Sealed {}
 
 unsafe impl ExclusiveResource for ProtocolObject<dyn MTLCommandBuffer> {}
 unsafe impl ExclusiveResource for ProtocolObject<dyn MTLArgumentEncoder> {}
 
-/// Owned retain count of an Objective-C object, stored as the object pointer.
-///
-/// Invariants:
-/// - `ptr` was obtained from a `Retained<P>` whose `Drop` was suppressed in
-///   [`Owned::new`]; this value therefore owns exactly one retain count.
-/// - The count is released exactly once, in [`Drop`]; [`Clone`] takes a separate
-///   count through `Message::retain`.
-/// - The phantom fields mirror `Retained<P>`: `PhantomData<P>` for drop checking
-///   and `PhantomData<&'static mut ()>` to remain `!UnwindSafe`.
-/// - `Owned<P>` is `!Sync`; wrappers add `Sync` only where justified.
+/// Owns exactly one retain count: taken from a `Retained<P>` with suppressed
+/// `Drop`, released once in [`Drop`]; [`Clone`] retains separately. Phantom
+/// fields mirror `Retained<P>` (drop check, `!UnwindSafe`). `!Sync`; wrappers
+/// add `Sync` only where justified.
 struct Owned<P: Message> {
     ptr: NonNull<P>,
     _item: PhantomData<P>,
@@ -153,12 +137,8 @@ impl<P: Message> Drop for Owned<P> {
     }
 }
 
-/// Retained Metal resource handle that is `Send + Sync`.
-///
-/// Lifetime: owns one retain count, released on drop; `Clone` adds one. The
-/// retained object outlives every borrow obtained through [`Deref`].
-/// Thread safety: restricted to sealed [`ThreadSafeResource`] implementors.
-/// `Send` follows from [`Owned`]; `Sync` is declared below.
+/// `Send + Sync` retained handle; one retain count, `Clone` adds one.
+/// Restricted to sealed [`ThreadSafeResource`] implementors.
 pub struct Shared<P: ThreadSafeResource>(Owned<P>);
 
 unsafe impl<P: ThreadSafeResource> Sync for Shared<P> {}
@@ -178,10 +158,7 @@ impl<P: ThreadSafeResource> Deref for Shared<P> {
 }
 
 impl<P: ThreadSafeResource> Shared<P> {
-    /// Take an additional retain count as a plain `Retained` handle.
-    ///
-    /// For interop APIs that require `Retained<P>` (for example building an
-    /// `NSArray`); ordinary sharing should clone `Shared` itself.
+    /// Extra retain as `Retained<P>` for interop; otherwise clone `Shared`.
     pub fn retained(&self) -> Retained<P> {
         self.0.get().retain()
     }
@@ -193,16 +170,10 @@ impl<P: ThreadSafeResource> Clone for Shared<P> {
     }
 }
 
-/// Retained Metal object that may move between threads but is never shared.
-///
-/// Used only for the sealed [`ExclusiveResource`] types `MTLCommandBuffer` and
-/// `MTLArgumentEncoder`, which must be used by one thread at a time.
-/// Lifetime: owns one retain count, released on drop.
-/// Thread safety: `Send` only, inherited from [`Owned`]. `Owned` is `!Sync`, so
-/// `&Exclusive<P>` cannot cross threads. It is deliberately not `Clone`, and
-/// [`Deref`] exposes only `&P`, not `&Retained<P>`, so the `Clone` impl of
-/// `Retained` is not reachable through the wrapper. Cross-thread argument-encoder access goes
-/// through [`SyncArgumentEncoder`], which does not expose the encoder at all.
+/// `Send`-only retained handle, never shared (`MTLCommandBuffer`,
+/// `MTLArgumentEncoder`). Not `Clone`, and [`Deref`] exposes only `&P`, so
+/// `Retained`'s `Clone` is unreachable; cross-thread encoder access goes
+/// through [`SyncArgumentEncoder`].
 pub struct Exclusive<P: ExclusiveResource>(Owned<P>);
 
 impl<P: ExclusiveResource> From<Retained<P>> for Exclusive<P> {
@@ -220,22 +191,13 @@ impl<P: ExclusiveResource> Deref for Exclusive<P> {
 }
 
 impl CommandBuffer {
-    /// Retain a wait-only alias for in-flight tracking.
-    ///
-    /// The alias can observe status and wait for completion, but cannot encode,
-    /// add handlers, present, or commit. This is the only intentional alias of
-    /// an [`Exclusive`] command buffer.
+    /// Wait-only alias: status/wait only, no encode/present/commit. Sole alias allowed.
     pub fn wait_handle(&self) -> CommandBufferWait {
         CommandBufferWait(self.0.clone())
     }
 }
 
-/// Wait-only retained alias of an `MTLCommandBuffer`.
-///
-/// This intentionally may coexist with the encoding/committing owner, so its
-/// API is limited to `status` and `waitUntilCompleted`, the operations used for
-/// in-flight retirement and blocking waits. It does not dereference to the
-/// protocol object and cannot be turned back into a [`CommandBuffer`].
+/// Wait-only `MTLCommandBuffer` alias; cannot become a [`CommandBuffer`] again.
 pub struct CommandBufferWait(Owned<ProtocolObject<dyn MTLCommandBuffer>>);
 
 impl CommandBufferWait {
@@ -254,12 +216,8 @@ impl Clone for CommandBufferWait {
     }
 }
 
-/// Argument encoder reachable from several threads only through its lock.
-///
-/// The encoder itself is never exposed: each method locks, performs one complete
-/// encode operation, and returns only plain data. In particular, callers cannot
-/// clone or retain the encoder out of the mutex, and setting the argument buffer
-/// cannot be interleaved with another thread's encode.
+/// Encoder reachable only through its lock: each method locks, encodes once,
+/// returns plain data; the encoder never escapes the mutex.
 pub struct SyncArgumentEncoder(Mutex<ArgumentEncoder>);
 
 impl SyncArgumentEncoder {
@@ -338,22 +296,17 @@ const _: () = assert!(
     "Metal host code assumes a 64-bit NSUInteger"
 );
 
-/// Converts a host integer to `NSUInteger`.
-///
-/// Lossless for every unsigned source type on supported targets (`NSUInteger` is 64-bit,
-/// asserted above). A negative or oversized value saturates to `NSUInteger::MAX`, which Metal
-/// API validation rejects instead of wrapping to a small valid value.
+/// Host integer to `NSUInteger`; negative/oversized saturates to
+/// `NSUInteger::MAX`, which Metal validation rejects instead of wrapping.
 pub fn ns_uint<T: TryInto<NSUInteger>>(value: T) -> NSUInteger {
     value.try_into().unwrap_or(NSUInteger::MAX)
 }
 
-/// Upcasts a Metal resource protocol object (buffer, texture, acceleration structure) to
-/// `MTLResource`; borrows `object`, so the result lives as long as the input.
+/// Upcast to `MTLResource`, borrowing `object`.
 pub fn as_resource<T: AsRef<ResourceRef> + ?Sized>(object: &T) -> &ResourceRef {
     object.as_ref()
 }
 
-/// Widens `NSUInteger` to `u64`; lossless by the 64-bit assertion above.
 pub fn u64_from_ns(value: NSUInteger) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
