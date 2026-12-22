@@ -187,6 +187,69 @@ fn prebuild_sizes(
     Ok(info)
 }
 
+struct AccelPrebuild {
+    is_tlas: bool,
+    sizes: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
+    max_primitives: u32,
+    max_vertices: u32,
+    vertex_stride: u32,
+}
+
+fn prebuild_for_desc(device: &ID3D12Device10, desc: &GpuAccelCreate) -> Result<AccelPrebuild> {
+    let (is_tlas, sizes, max_primitives, max_vertices, vertex_stride) = match *desc {
+        GpuAccelCreate::BlasTriangles {
+            max_triangles,
+            max_vertices,
+            vertex_stride,
+        } => {
+            let geom_indexed =
+                dummy_triangle_geom(max_vertices, max_triangles, vertex_stride, true);
+            let geom_list = dummy_triangle_geom(max_vertices, max_triangles, vertex_stride, false);
+            let sizes_i = prebuild_sizes(
+                device,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+                Some(&geom_indexed),
+                0,
+            )?;
+            let sizes_n = prebuild_sizes(
+                device,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+                Some(&geom_list),
+                0,
+            )?;
+            let sizes = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO {
+                ResultDataMaxSizeInBytes: sizes_i
+                    .ResultDataMaxSizeInBytes
+                    .max(sizes_n.ResultDataMaxSizeInBytes),
+                ScratchDataSizeInBytes: sizes_i
+                    .ScratchDataSizeInBytes
+                    .max(sizes_n.ScratchDataSizeInBytes),
+                UpdateScratchDataSizeInBytes: sizes_i
+                    .UpdateScratchDataSizeInBytes
+                    .max(sizes_n.UpdateScratchDataSizeInBytes),
+            };
+            (false, sizes, max_triangles, max_vertices, vertex_stride)
+        }
+        GpuAccelCreate::Tlas { max_instances } => {
+            let sizes = prebuild_sizes(
+                device,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                None,
+                max_instances,
+            )?;
+            (true, sizes, max_instances, 0, 0)
+        }
+    };
+
+    Ok(AccelPrebuild {
+        is_tlas,
+        sizes,
+        max_primitives,
+        max_vertices,
+        vertex_stride,
+    })
+}
+
 pub(super) fn create(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -212,50 +275,13 @@ pub(super) fn create(
         "DX12 adapter has no DXR acceleration structures (raytracing tier {raytracing_tier})"
     );
 
-    let (is_tlas, sizes, max_primitives, max_vertices, vertex_stride) = match *desc {
-        GpuAccelCreate::BlasTriangles {
-            max_triangles,
-            max_vertices,
-            vertex_stride,
-        } => {
-            let geom_indexed =
-                dummy_triangle_geom(max_vertices, max_triangles, vertex_stride, true);
-            let geom_list = dummy_triangle_geom(max_vertices, max_triangles, vertex_stride, false);
-            let sizes_i = prebuild_sizes(
-                &ld.device,
-                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-                Some(&geom_indexed),
-                0,
-            )?;
-            let sizes_n = prebuild_sizes(
-                &ld.device,
-                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-                Some(&geom_list),
-                0,
-            )?;
-            let sizes = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO {
-                ResultDataMaxSizeInBytes: sizes_i
-                    .ResultDataMaxSizeInBytes
-                    .max(sizes_n.ResultDataMaxSizeInBytes),
-                ScratchDataSizeInBytes: sizes_i
-                    .ScratchDataSizeInBytes
-                    .max(sizes_n.ScratchDataSizeInBytes),
-                UpdateScratchDataSizeInBytes: sizes_i
-                    .UpdateScratchDataSizeInBytes
-                    .max(sizes_n.UpdateScratchDataSizeInBytes),
-            };
-            (false, sizes, max_triangles, max_vertices, vertex_stride)
-        }
-        GpuAccelCreate::Tlas { max_instances } => {
-            let sizes = prebuild_sizes(
-                &ld.device,
-                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                None,
-                max_instances,
-            )?;
-            (true, sizes, max_instances, 0, 0)
-        }
-    };
+    let AccelPrebuild {
+        is_tlas,
+        sizes,
+        max_primitives,
+        max_vertices,
+        vertex_stride,
+    } = prebuild_for_desc(&ld.device, desc)?;
 
     let as_res = create_committed(
         &ld.device,
