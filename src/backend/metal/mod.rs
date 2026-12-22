@@ -708,8 +708,8 @@ impl GpuBackendMut for MetalBackend {
         stage: crate::slang::SlangStage,
         remap: std::collections::HashMap<String, u32>,
     ) {
-        let mut state = self.shared.write();
-        if let Some(s) = state.resources.shaders.get_mut(&shader) {
+        let mut shared = self.shared.write();
+        if let Some(s) = shared.resources.shaders.get_mut(&shader) {
             s.stage_slot_remaps.insert(stage, remap);
         }
     }
@@ -719,8 +719,8 @@ impl GpuBackendMut for MetalBackend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Result<()> {
-        let mut state = self.shared.write();
-        shader::ensure_stage_compiled(&mut state, shader, stage)
+        let mut shared = self.shared.write();
+        shader::ensure_stage_compiled(&mut shared, shader, stage)
     }
 
     fn shader_stage_interface(
@@ -728,8 +728,8 @@ impl GpuBackendMut for MetalBackend {
         shader: ShaderHandle,
         stage: crate::slang::SlangStage,
     ) -> Option<crate::slang::graphics_link::StageInterface> {
-        let state = self.shared.read();
-        let reflection = state.resources.shaders.get(&shader)?.reflection.as_ref()?;
+        let shared = self.shared.read();
+        let reflection = shared.resources.shaders.get(&shader)?.reflection.as_ref()?;
         let want = match stage {
             crate::slang::SlangStage::Vertex => "vertex",
             crate::slang::SlangStage::Fragment => "fragment",
