@@ -2,7 +2,7 @@ use std::time::Duration;
 
 /// Recoverable swapchain acquisition failure.
 ///
-/// Backends raise it inside an internal error chain; [`NgpuError::from_backend`]
+/// Backends raise it inside an internal error chain; `NgpuError::from_backend`
 /// restores the typed variant at the public API boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SurfaceError {

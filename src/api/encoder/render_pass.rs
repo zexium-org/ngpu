@@ -31,6 +31,24 @@ pub struct RenderPassDesc<'a> {
     pub depth_clear: Option<f32>,
 }
 
+bitflags::bitflags! {
+    /// レンダーパスの内部状態フラグ。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    struct RenderPassState: u8 {
+        /// ターゲットに深度バッファがある。提出時のバリア導出が深度
+        /// アタッチメントの暗黙使用として記録する。
+        const HAS_DEPTH = 1 << 0;
+        /// 深度クリアするか（`depth_clear` が `Some`）。クリアは書き込み。
+        const DEPTH_CLEAR = 1 << 1;
+        /// 深度書き込み有効なパイプラインが 1 つでも束縛された。
+        const DEPTH_WRITE = 1 << 2;
+        /// パイプラインが束縛済み。
+        const PIPELINE_BOUND = 1 << 3;
+        /// 記述子検証に成功した。
+        const VALID = 1 << 4;
+    }
+}
+
 /// レンダーパス。Drop で確定する。
 pub struct RenderPass<'a> {
     encoder: &'a mut CommandEncoder,
@@ -39,13 +57,7 @@ pub struct RenderPass<'a> {
     /// カラーアタッチメントのテクスチャハンドル（`colors` と同順）。
     /// 提出時のバリア導出がアタッチメント書き込みとして記録する。
     attachments: Vec<u64>,
-    /// ターゲットに深度バッファがあるか。提出時のバリア導出が深度
-    /// アタッチメントの暗黙使用として記録する。
-    has_depth: bool,
-    /// 深度クリアするか（`depth_clear` が `Some`）。クリアは書き込み。
-    depth_clear: bool,
-    /// 深度書き込み有効なパイプラインが 1 つでも束縛されたか。
-    depth_write: bool,
+    state: RenderPassState,
     slot_formats: Vec<TextureFormat>,
     sample_count: SampleCount,
     commands: Vec<RenderCommand>,
@@ -53,8 +65,6 @@ pub struct RenderPass<'a> {
     staged_uses: Vec<DeclaredUse>,
     /// 描画で消費済みの宣言使用。Drop でパス開始前のマーカーとして出す。
     declared_uses: Vec<DeclaredUse>,
-    pipeline_bound: bool,
-    valid: bool,
     /// 現在のパイプラインのスロットごとの期待種別。
     expected: Vec<Option<ResourceCategory>>,
 }
@@ -117,14 +127,13 @@ impl CommandEncoder {
                     .iter()
                     .map(|attachment| attachment.target.color_texture_raw(attachment.index))
                     .collect();
-                match attachments {
-                    Some(attachments) => (target, formats, attachments, true),
-                    None => {
-                        self.fail_validation(
-                            "render target color attachment has no texture for barrier tracking",
-                        );
-                        (target, formats, Vec::new(), false)
-                    }
+                if let Some(attachments) = attachments {
+                    (target, formats, attachments, true)
+                } else {
+                    self.fail_validation(
+                        "render target color attachment has no texture for barrier tracking",
+                    );
+                    (target, formats, Vec::new(), false)
                 }
             }
             Err(message) => {
@@ -152,25 +161,26 @@ impl CommandEncoder {
             .map_or(SampleCount::X1, |first| first.target.sample_count());
         // 深度バッファはターゲットに属し、パスでは常にアタッチされる
         // （ロードはクリア／既存内容、ストアは常に Store）。
-        let has_depth = desc
-            .colors
-            .first()
-            .is_some_and(|first| first.target.depth_format().is_some());
+        let mut state = RenderPassState::empty();
+        state.set(
+            RenderPassState::HAS_DEPTH,
+            desc.colors
+                .first()
+                .is_some_and(|first| first.target.depth_format().is_some()),
+        );
+        state.set(RenderPassState::DEPTH_CLEAR, desc.depth_clear.is_some());
+        state.set(RenderPassState::VALID, valid);
         RenderPass {
             sample_count,
             encoder: self,
             target,
             colors,
             attachments,
-            has_depth,
-            depth_clear: desc.depth_clear.is_some(),
-            depth_write: false,
+            state,
             slot_formats,
             commands,
             staged_uses: Vec::new(),
             declared_uses: Vec::new(),
-            pipeline_bound: false,
-            valid,
             expected: Vec::new(),
         }
     }
@@ -230,11 +240,11 @@ impl RenderPass<'_> {
     }
 
     fn require_pipeline(&mut self, operation: &str) -> bool {
-        if !self.pipeline_bound {
+        if !self.state.contains(RenderPassState::PIPELINE_BOUND) {
             self.encoder
                 .fail_validation(&format!("{operation} before set_pipeline"));
         }
-        self.pipeline_bound
+        self.state.contains(RenderPassState::PIPELINE_BOUND)
     }
 
     fn count(&mut self, range: &Range<u32>, what: &str) -> Option<u32> {
@@ -258,19 +268,23 @@ impl RenderPass<'_> {
                 .iter()
                 .zip(&self.slot_formats)
                 .all(|(target, format)| target.format == *format);
-        if self.valid && pipeline.sample_count() != self.sample_count {
+        if self.state.contains(RenderPassState::VALID)
+            && pipeline.sample_count() != self.sample_count
+        {
             self.encoder
                 .fail_validation("pipeline sample count does not match the render target");
         }
-        if self.valid && !matches {
+        if self.state.contains(RenderPassState::VALID) && !matches {
             self.encoder
                 .fail_validation("pipeline color targets do not match the pass color attachments");
         }
         self.encoder.hold(pipeline.keepalive());
-        self.depth_write |= pipeline.depth_write_enabled();
+        if pipeline.depth_write_enabled() {
+            self.state.insert(RenderPassState::DEPTH_WRITE);
+        }
         self.commands
             .push(RenderCommand::SetPipeline(pipeline.raw()));
-        self.pipeline_bound = true;
+        self.state.insert(RenderPassState::PIPELINE_BOUND);
         self.expected = pipeline.interface().resources.categories();
     }
 
@@ -280,7 +294,7 @@ impl RenderPass<'_> {
         if !self.encoder.check(outcome) {
             return;
         }
-        if self.valid
+        if self.state.contains(RenderPassState::VALID)
             && self
                 .slot_formats
                 .first()
@@ -290,10 +304,12 @@ impl RenderPass<'_> {
                 .fail_validation("mesh pipeline target format does not match color attachment 0");
         }
         self.encoder.hold(pipeline.keepalive());
-        self.depth_write |= pipeline.depth_write_enabled();
+        if pipeline.depth_write_enabled() {
+            self.state.insert(RenderPassState::DEPTH_WRITE);
+        }
         self.commands
             .push(RenderCommand::SetMeshPipeline(pipeline.raw()));
-        self.pipeline_bound = true;
+        self.state.insert(RenderPassState::PIPELINE_BOUND);
         self.expected = pipeline.interface().resources.categories();
     }
 
@@ -421,7 +437,7 @@ impl Drop for RenderPass<'_> {
             self.encoder
                 .fail_validation("declared uses were not consumed by a draw");
         }
-        if !self.valid {
+        if !self.state.contains(RenderPassState::VALID) {
             return;
         }
         // 宣言使用はパス開始前のマーカーとして出し、提出時の導出バリアが
@@ -435,13 +451,16 @@ impl Drop for RenderPass<'_> {
         let commands = std::mem::take(&mut self.commands);
         // 深度ストアは常に Store。クリアか深度書き込みがあれば書き込み、
         // ロード＋深度テストのみなら読み取りとして記録する。
-        let depth_attachment = self
-            .has_depth
-            .then_some(if self.depth_clear || self.depth_write {
+        let depth_attachment = self.state.contains(RenderPassState::HAS_DEPTH).then_some(
+            if self
+                .state
+                .intersects(RenderPassState::DEPTH_CLEAR | RenderPassState::DEPTH_WRITE)
+            {
                 Usage::DEPTH_ATTACHMENT_WRITE
             } else {
                 Usage::DEPTH_ATTACHMENT_READ
-            });
+            },
+        );
         self.encoder.commands.push(GraphCommand::Render {
             target: self.target,
             colors: std::mem::take(&mut self.colors),

@@ -2,6 +2,26 @@
 members = [".", "crates/example_support"]
 resolver = "2"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(feature, values("cargo-clippy"))',
+] }
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+nursery = "warn"
+cargo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+allow_attributes = "warn"
+string_slice = "warn"
+unreachable = "warn"
+indexing_slicing = "warn"
+
 [package]
 name = "ngpu"
 version = "0.3.0"
@@ -67,10 +87,8 @@ ngpu-example-support = { path = "crates/example_support" }
 tempfile = "3"
 winit = "0.30"
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = [
-    'cfg(feature, values("cargo-clippy"))',
-] }
+[lints]
+workspace = true
 
 [features]
 default = ["vulkan", "metal", "dx12", "instrumentation", "graphics"]

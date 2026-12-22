@@ -866,7 +866,7 @@ pub struct ShaderDesc<'a> {
 }
 
 struct SamplerShared {
-    _owned: Owned,
+    owned: Owned,
     id: Option<u32>,
 }
 
@@ -885,7 +885,7 @@ impl Sampler {
         let id = backend.sampler_bindless_index(handle);
         Ok(Self {
             shared: Arc::new(SamplerShared {
-                _owned: Owned::new(
+                owned: Owned::new(
                     runtime,
                     handle,
                     |backend, handle| backend.destroy_sampler(handle),
@@ -901,7 +901,7 @@ impl Sampler {
     pub fn bindless_id(&self) -> Option<BindlessId> {
         self.shared.id.and_then(|index| {
             BindlessId::issue(
-                &self.shared._owned.runtime,
+                &self.shared.owned.runtime,
                 ResourceCategory::Sampler,
                 index,
                 None,

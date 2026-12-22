@@ -10,3 +10,6 @@ ngpu = { path = "../..", default-features = false, features = ["graphics"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 winit = "0.30"
+
+[lints]
+workspace = true
