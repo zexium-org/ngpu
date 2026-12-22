@@ -798,7 +798,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
 
     fn record(&mut self, command: &GpuCommand) -> Result<()> {
         match command {
-            GpuCommand::FrameTableStaging { .. } => Ok(()),
             GpuCommand::ClearBuffer {
                 buffer,
                 offset,
@@ -878,7 +877,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             GpuCommand::ResourceBarrier(barriers) => self.resource_barrier(barriers),
             // Declaration marker only; the queue inserts any needed explicit
             // barriers ahead of it, so there is nothing to record.
-            GpuCommand::DeclaredUses(_) => Ok(()),
+            GpuCommand::FrameTableStaging { .. } | GpuCommand::DeclaredUses(_) => Ok(()),
         }
     }
 

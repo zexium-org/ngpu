@@ -1203,7 +1203,7 @@ pub type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::A
 
 /// GPU backend trait - implemented by Vulkan, Metal, DX12.
 #[cfg_attr(
-    not(any(test, target_os = "macos", target_os = "ios")),
+    not(test),
     expect(
         dead_code,
         reason = "legacy backend entry points are retained for backend implementations; the public API submits through ContextSubmitSession"
