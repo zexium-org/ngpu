@@ -844,49 +844,49 @@ mod depth_barrier_before_tests {
             D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
             D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
         ] {
-            assert!(
-                depth_barrier_before(Some(1.0), last_layout)
-                    == (
-                        D3D12_BARRIER_SYNC_NONE,
-                        D3D12_BARRIER_ACCESS_NO_ACCESS,
-                        D3D12_BARRIER_LAYOUT_UNDEFINED,
-                    )
+            assert_eq!(
+                depth_barrier_before(Some(1.0), last_layout),
+                (
+                    D3D12_BARRIER_SYNC_NONE,
+                    D3D12_BARRIER_ACCESS_NO_ACCESS,
+                    D3D12_BARRIER_LAYOUT_UNDEFINED,
+                )
             );
         }
     }
 
     #[test]
     fn no_clear_preserves_written_depth() {
-        assert!(
-            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)
-                == (
-                    D3D12_BARRIER_SYNC_DEPTH_STENCIL,
-                    D3D12_BARRIER_ACCESS(
-                        D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0
-                            | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE.0,
-                    ),
-                    D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
-                )
+        assert_eq!(
+            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE),
+            (
+                D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+                D3D12_BARRIER_ACCESS(
+                    D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0
+                        | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE.0,
+                ),
+                D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
+            )
         );
-        assert!(
-            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ)
-                == (
-                    D3D12_BARRIER_SYNC_DEPTH_STENCIL,
-                    D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
-                    D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
-                )
+        assert_eq!(
+            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ),
+            (
+                D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+                D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+                D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
+            )
         );
     }
 
     #[test]
     fn no_clear_before_first_write_discards_undefined_contents() {
-        assert!(
-            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_COMMON)
-                == (
-                    D3D12_BARRIER_SYNC_NONE,
-                    D3D12_BARRIER_ACCESS_NO_ACCESS,
-                    D3D12_BARRIER_LAYOUT_UNDEFINED,
-                )
+        assert_eq!(
+            depth_barrier_before(None, D3D12_BARRIER_LAYOUT_COMMON),
+            (
+                D3D12_BARRIER_SYNC_NONE,
+                D3D12_BARRIER_ACCESS_NO_ACCESS,
+                D3D12_BARRIER_LAYOUT_UNDEFINED,
+            )
         );
     }
 }

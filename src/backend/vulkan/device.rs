@@ -297,9 +297,10 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     };
     let mut supported_11 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Features {});
     let mut supported_12 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Features {});
+    let mut supported_13 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan13Features {});
     let mut supported_robustness =
         sys::vk_struct!(sys::VkPhysicalDevicePipelineRobustnessFeatures {});
-    let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_11, &mut supported_12, &mut supported_robustness);
+    let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_11, &mut supported_12, &mut supported_13, &mut supported_robustness);
     unsafe {
         state
             .instance
@@ -408,16 +409,43 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     }
 
     let mut vulkan_12_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Features {
-        timelineSemaphore: 1,
-        descriptorBindingPartiallyBound: 1,
-        descriptorBindingSampledImageUpdateAfterBind: 1,
-        descriptorBindingStorageBufferUpdateAfterBind: 1,
-        descriptorBindingStorageImageUpdateAfterBind: 1,
-        descriptorBindingUniformBufferUpdateAfterBind: 1,
-        runtimeDescriptorArray: 1,
-        shaderStorageBufferArrayNonUniformIndexing: 1,
-        shaderSampledImageArrayNonUniformIndexing: 1,
-        shaderUniformBufferArrayNonUniformIndexing: 1,
+        timelineSemaphore: enable_if_present(supported_12.timelineSemaphore, "timelineSemaphore"),
+        descriptorBindingPartiallyBound: enable_if_present(
+            supported_12.descriptorBindingPartiallyBound,
+            "descriptorBindingPartiallyBound",
+        ),
+        descriptorBindingSampledImageUpdateAfterBind: enable_if_present(
+            supported_12.descriptorBindingSampledImageUpdateAfterBind,
+            "descriptorBindingSampledImageUpdateAfterBind",
+        ),
+        descriptorBindingStorageBufferUpdateAfterBind: enable_if_present(
+            supported_12.descriptorBindingStorageBufferUpdateAfterBind,
+            "descriptorBindingStorageBufferUpdateAfterBind",
+        ),
+        descriptorBindingStorageImageUpdateAfterBind: enable_if_present(
+            supported_12.descriptorBindingStorageImageUpdateAfterBind,
+            "descriptorBindingStorageImageUpdateAfterBind",
+        ),
+        descriptorBindingUniformBufferUpdateAfterBind: enable_if_present(
+            supported_12.descriptorBindingUniformBufferUpdateAfterBind,
+            "descriptorBindingUniformBufferUpdateAfterBind",
+        ),
+        runtimeDescriptorArray: enable_if_present(
+            supported_12.runtimeDescriptorArray,
+            "runtimeDescriptorArray",
+        ),
+        shaderStorageBufferArrayNonUniformIndexing: enable_if_present(
+            supported_12.shaderStorageBufferArrayNonUniformIndexing,
+            "shaderStorageBufferArrayNonUniformIndexing",
+        ),
+        shaderSampledImageArrayNonUniformIndexing: enable_if_present(
+            supported_12.shaderSampledImageArrayNonUniformIndexing,
+            "shaderSampledImageArrayNonUniformIndexing",
+        ),
+        shaderUniformBufferArrayNonUniformIndexing: enable_if_present(
+            supported_12.shaderUniformBufferArrayNonUniformIndexing,
+            "shaderUniformBufferArrayNonUniformIndexing",
+        ),
         shaderFloat16: u32::from(shader_float16),
         shaderInt8: u32::from(shader_int8)
     });
@@ -428,7 +456,8 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     let enable_amp = physical_device.rt_mesh.mesh.amplification_shaders;
     let enable_accel = enable_ray_query || enable_rtp;
     if enable_accel {
-        vulkan_12_features.bufferDeviceAddress = 1;
+        vulkan_12_features.bufferDeviceAddress =
+            enable_if_present(supported_12.bufferDeviceAddress, "bufferDeviceAddress");
     }
 
     let mut vulkan_11_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Features {
@@ -436,13 +465,13 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     });
 
     let mut vulkan_13_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan13Features {
-        dynamicRendering: 1,
-        synchronization2: 1
+        dynamicRendering: enable_if_present(supported_13.dynamicRendering, "dynamicRendering"),
+        synchronization2: enable_if_present(supported_13.synchronization2, "synchronization2")
     });
 
     let mut pipeline_robustness_features =
         sys::vk_struct!(sys::VkPhysicalDevicePipelineRobustnessFeatures {
-            pipelineRobustness: u32::from(has_pipeline_robustness)
+            pipelineRobustness: 1
         });
 
     let mut compute_derivatives_features =
@@ -496,7 +525,11 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         ..Default::default()
     };
 
-    let mut features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 { features: core_features }); &mut vulkan_11_features, &mut vulkan_13_features, &mut vulkan_12_features, &mut pipeline_robustness_features);
+    let mut features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 { features: core_features }); &mut vulkan_11_features, &mut vulkan_13_features, &mut vulkan_12_features);
+
+    if has_pipeline_robustness {
+        features2 = features2.push(&mut pipeline_robustness_features);
+    }
 
     if supports_compute_derivative_quads {
         features2 = features2.push(&mut compute_derivatives_features);
@@ -657,7 +690,29 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
                     last_err = Some(e);
                 }
                 Err(e) => {
-                    return Err(e).context("Failed to create logical device");
+                    let enabled: Vec<String> = device_extensions
+                        .iter()
+                        .map(|name| {
+                            unsafe { CStr::from_ptr(*name) }
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect();
+                    return Err(e).with_context(|| {
+                        format!(
+                            "Failed to create logical device (extensions={enabled:?}, \
+                             timelineSemaphore={}, descriptorBindingPartiallyBound={}, \
+                             descriptorBindingUniformBufferUpdateAfterBind={}, \
+                             runtimeDescriptorArray={}, dynamicRendering={}, \
+                             synchronization2={}, sparse={supports_sparse})",
+                            vulkan_12_features.timelineSemaphore,
+                            vulkan_12_features.descriptorBindingPartiallyBound,
+                            vulkan_12_features.descriptorBindingUniformBufferUpdateAfterBind,
+                            vulkan_12_features.runtimeDescriptorArray,
+                            vulkan_13_features.dynamicRendering,
+                            vulkan_13_features.synchronization2,
+                        )
+                    });
                 }
             }
         }
