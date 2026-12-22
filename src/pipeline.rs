@@ -194,6 +194,31 @@ impl<'a> RenderPipelineBuilder<'a> {
         self
     }
 
+    /// Rejects an out-of-range color-target count and sample counts the
+    /// adapter does not support for a target format.
+    fn validate_targets(&self) -> Result<()> {
+        let desc = &self.desc;
+        if !((1..=MAX_COLOR_TARGETS).contains(&desc.targets.len())) {
+            return Err(crate::error::NgpuError::Validation(format!(
+                "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
+                desc.targets.len()
+            )));
+        }
+        let capabilities = self.device.capabilities();
+        for target in &desc.targets {
+            if !(capabilities
+                .supported_sample_counts(target.format)
+                .contains(desc.sample_count.flag()))
+            {
+                return Err(crate::error::NgpuError::Validation(format!(
+                    "{:?} is not supported for {:?}",
+                    desc.sample_count, target.format
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn build(self) -> Result<RenderPipeline> {
@@ -207,26 +232,8 @@ impl<'a> RenderPipelineBuilder<'a> {
                 "RenderPipeline::builder requires .fragment(&shader)".to_owned(),
             )
         })?;
+        self.validate_targets()?;
         let desc = &self.desc;
-        if !((1..=MAX_COLOR_TARGETS).contains(&desc.targets.len())) {
-            return Err(crate::error::NgpuError::Validation(format!(
-                "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
-                desc.targets.len()
-            )));
-        }
-
-        let capabilities = self.device.capabilities();
-        for target in &desc.targets {
-            if !(capabilities
-                .supported_sample_counts(target.format)
-                .contains(desc.sample_count.flag()))
-            {
-                return Err(crate::error::NgpuError::Validation(format!(
-                    "{:?} is not supported for {:?}",
-                    desc.sample_count, target.format
-                )));
-            }
-        }
 
         tracing::debug!(
             targets = ?desc.targets,

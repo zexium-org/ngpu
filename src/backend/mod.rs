@@ -179,7 +179,7 @@ pub mod submission_worker;
 #[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub mod signal_fence;
 
-pub(crate) use crate::sync::MutexExt;
+pub use crate::sync::MutexExt;
 #[cfg(feature = "graphics")]
 use crate::types::PresentMode;
 use crate::types::{
@@ -569,7 +569,10 @@ pub enum RenderCommand {
 /// without [`RenderCommand::ClearDepth`] loads the existing depth.
 #[cfg_attr(
     not(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows"))),
-    allow(dead_code)
+    expect(
+        dead_code,
+        reason = "only the Vulkan and DX12 backends and unit tests call it"
+    )
 )]
 pub fn clear_depth(commands: &[RenderCommand]) -> Option<f32> {
     commands.iter().find_map(|command| match command {
@@ -635,7 +638,10 @@ impl SubmitSync {
     /// instead of epoch-driven scoped barriers.
     ///
     /// Submits that pass `Some(SubmitSync)` must not also emit the blanket acquire.
-    #[cfg_attr(not(any(test, feature = "vulkan")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(test, feature = "vulkan")),
+        expect(dead_code, reason = "only the Vulkan backend and unit tests call it")
+    )]
     pub const fn use_legacy_acquire_from(sync: Option<&Self>) -> bool {
         sync.is_none()
     }
@@ -715,7 +721,7 @@ pub struct DeclaredUse {
 /// value, `after` becomes the union. A read-to-read barrier whose resolved
 /// kind does not change is dropped as a no-op (unless it merges into an
 /// existing entry, where its stage still contributes to the union).
-pub(crate) fn coalesce_barriers(
+pub fn coalesce_barriers(
     existing: &mut Vec<ResourceBarrier>,
     incoming: impl IntoIterator<Item = ResourceBarrier>,
 ) {
@@ -997,7 +1003,7 @@ pub enum GraphCommand {
         /// Implicit depth-attachment use of this pass, or `None` when the
         /// target has no depth buffer. Barrier derivation (queue) and
         /// validation (mock) record it under
-        /// [`BarrierResource::DepthAttachment`]`(target)`; recording
+        /// [`BarrierResource::DepthAttachment`] of `target`; recording
         /// backends may ignore it (the pass itself transitions the depth
         /// attachment). The usage is
         /// [`crate::barrier::Usage::DEPTH_ATTACHMENT_WRITE`] when the pass

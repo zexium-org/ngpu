@@ -18,7 +18,6 @@ bitflags::bitflags! {
     /// 種別は [`Usage::resolved`] で補完される。`Write` は読み書き両方を含む
     /// （旧 enum の「書き込みを含む」意味を保存）。
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    #[allow(non_upper_case_globals)]
     pub struct Access: u32 {
         /// 読み取り方向。
         const READ = 1 << 0;
@@ -66,7 +65,6 @@ bitflags::bitflags! {
     /// 旧来の `Stage::Compute` / `Stage::Transfer` / `Stage::Render` は
     /// 段の集合へのエイリアス。
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    #[allow(non_upper_case_globals)]
     pub struct Stage: u32 {
         /// コンピュートシェーダ。
         const COMPUTE = 1 << 0;
@@ -202,7 +200,7 @@ impl Usage {
 
     /// 書き込みを含むか。
     #[must_use]
-    pub fn writes(self) -> bool {
+    pub const fn writes(self) -> bool {
         self.access.contains(Access::WRITE)
     }
 
@@ -287,7 +285,7 @@ impl Usage {
     ///
     /// # Errors
     /// 不正な組み合わせの場合、その理由を返す。
-    pub fn validate(self) -> Result<(), &'static str> {
+    pub const fn validate(self) -> Result<(), &'static str> {
         if self.stage.is_empty() {
             return Err("usage stage must be non-empty");
         }
@@ -379,14 +377,20 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
     }
 
     /// 同期済み使用（記録が無ければ `None`）。
-    #[allow(dead_code, reason = "diagnostics and tests")]
+    #[cfg_attr(
+        not(any(test, feature = "mock")),
+        expect(dead_code, reason = "diagnostics, mock backend, and tests")
+    )]
     #[must_use]
     pub fn synced_usage(&self, resource: &K) -> Option<Usage> {
         self.entries.get(resource).and_then(|entry| entry.synced)
     }
 
     /// 未同期使用（記録が無ければ `None`）。
-    #[allow(dead_code, reason = "diagnostics and tests")]
+    #[cfg_attr(
+        not(any(test, feature = "mock")),
+        expect(dead_code, reason = "diagnostics, mock backend, and tests")
+    )]
     #[must_use]
     pub fn pending_usage(&self, resource: &K) -> Option<Usage> {
         self.entries.get(resource).and_then(|entry| entry.pending)
@@ -512,14 +516,14 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
     }
 
     /// 記録中の資源数（診断とテスト用）。
-    #[allow(dead_code, reason = "diagnostics and tests")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "diagnostics and tests"))]
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// 記録が空か（診断とテスト用）。
-    #[allow(dead_code, reason = "diagnostics and tests")]
+    #[expect(dead_code, reason = "diagnostics and tests; pairs with `len`")]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()

@@ -31,13 +31,13 @@ const MAX_HEAP_BYTES: u64 = 256 << 20;
 /// Empty bytes retained per class for reuse. Sized to hold one 4K RGBA8 slot (~33 MiB) with
 /// headroom, or several smaller blocks; a single slot larger than this is still retainable (see
 /// [`retained_empty_cap`]) so huge textures keep one slot of reuse.
-pub(crate) const MAX_RETAINED_EMPTY_BYTES_PER_CLASS: u64 = 64 << 20;
+pub const MAX_RETAINED_EMPTY_BYTES_PER_CLASS: u64 = 64 << 20;
 /// Empty bytes retained across all classes: one maximal block's worth, shared by every class
 /// instead of held per class.
-pub(crate) const MAX_RETAINED_EMPTY_BYTES_TOTAL: u64 = 256 << 20;
+pub const MAX_RETAINED_EMPTY_BYTES_TOTAL: u64 = 256 << 20;
 
 /// Per-class retention budget for a class with this slot size.
-pub(crate) fn retained_empty_cap(stride: u64) -> u64 {
+pub fn retained_empty_cap(stride: u64) -> u64 {
     MAX_RETAINED_EMPTY_BYTES_PER_CLASS.max(stride)
 }
 
@@ -335,9 +335,9 @@ mod tests {
         let mut heaps = SlotHeaps::<u32>::default();
         let k = key(64, 64);
         // Fill blocks of 1, 2 and 4 slots so the next block would hold 8.
-        let mut placed = Vec::new();
         for id in 1..=7 {
-            placed.push(heaps.acquire(k, |_| Ok(id)).unwrap());
+            // Occupancy is tracked by `heaps`; dropping the placement releases nothing.
+            heaps.acquire(k, |_| Ok(id)).unwrap();
         }
         let mut attempts = Vec::new();
         let shrunk = heaps
@@ -449,16 +449,13 @@ mod tests {
         // Retained blocks hold 3 slots (16 + 32 MiB); growing past them must restart from a
         // small block (4 slots for the third live block), not another 16-slot block.
         sizes.clear();
-        let mut regrown = Vec::new();
         for _ in 0..4 {
-            regrown.push(
-                heaps
-                    .acquire(k, |bytes| {
-                        sizes.push(bytes);
-                        Ok(100 + u32::try_from(sizes.len()).unwrap())
-                    })
-                    .unwrap(),
-            );
+            heaps
+                .acquire(k, |bytes| {
+                    sizes.push(bytes);
+                    Ok(100 + u32::try_from(sizes.len()).unwrap())
+                })
+                .unwrap();
         }
         assert_eq!(sizes, vec![64 << 20]);
     }
@@ -467,12 +464,10 @@ mod tests {
     fn class_is_removed_when_its_last_block_is_freed() {
         let mut heaps = SlotHeaps::<u32>::default();
         // Fill the total budget with other classes so this class cannot retain anything.
-        let mut filler = Vec::new();
         for class in 1..=4_u32 {
             let k = ClassKey::new(class, 64 << 20, 1 << 20);
             let placed = heaps.acquire(k, |_| Ok(class)).unwrap();
             assert_eq!(heaps.release(&placed.slot), None);
-            filler.push(placed);
         }
         let k = key(64 << 20, 1 << 20);
         let placed = heaps.acquire(k, |_| Ok(9)).unwrap();
