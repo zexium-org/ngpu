@@ -1474,7 +1474,7 @@ pub(super) fn submit(
 }
 
 #[cfg_attr(
-    not(any(test, target_os = "macos", target_os = "ios")),
+    not(test),
     expect(
         dead_code,
         reason = "legacy GpuBackendMut::submit_graph entry point retained for backend parity"

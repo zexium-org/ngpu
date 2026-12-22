@@ -119,7 +119,7 @@ pub fn init_context(
 }
 
 #[cfg_attr(
-    not(any(test, target_os = "macos", target_os = "ios")),
+    not(test),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
@@ -576,7 +576,7 @@ fn reserve_row_with_backpressure(
 
 /// Legacy path: prior users must record `0` after `queue_wait_idle`.
 #[cfg_attr(
-    not(any(test, target_os = "macos", target_os = "ios")),
+    not(test),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
@@ -644,7 +644,7 @@ fn write_staging_for_submission(
 }
 
 #[cfg_attr(
-    not(any(test, target_os = "macos", target_os = "ios")),
+    not(test),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
@@ -663,7 +663,7 @@ fn write_staging_standalone(
 }
 
 #[cfg_attr(
-    not(any(test, target_os = "macos", target_os = "ios")),
+    not(test),
     expect(
         dead_code,
         reason = "legacy render_to_target path retained for backend parity"
