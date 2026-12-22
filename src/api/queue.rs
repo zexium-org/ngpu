@@ -216,6 +216,69 @@ fn derive_barriers(
     Ok(derived)
 }
 
+/// コンピュートコマンドが名指しする資源を集める（`submit_resources` の一部）。
+fn collect_compute_resources(gpu: &GpuCommand, resources: &mut Vec<BarrierResource>) {
+    let buffer = BarrierResource::Buffer;
+    let texture = BarrierResource::Texture;
+    match gpu {
+        GpuCommand::DeclaredUses(uses) => {
+            resources.extend(uses.iter().map(|declared| declared.resource));
+        }
+        GpuCommand::ResourceBarrier(barriers) => {
+            resources.extend(barriers.iter().map(|barrier| barrier.resource));
+        }
+        GpuCommand::DispatchIndirect {
+            buffer: indirect, ..
+        } => {
+            resources.push(buffer(*indirect));
+        }
+        GpuCommand::ClearBuffer { buffer: target, .. }
+        | GpuCommand::WriteBuffer { buffer: target, .. }
+        | GpuCommand::CopyToCpuReadableTwin { src: target, .. } => {
+            resources.push(buffer(*target));
+        }
+        GpuCommand::WriteTexture {
+            texture: target, ..
+        }
+        | GpuCommand::WriteTextureRegion {
+            texture: target, ..
+        } => resources.push(texture(*target)),
+        GpuCommand::CopyTexture { src, dst } | GpuCommand::CopyTextureRegion { src, dst, .. } => {
+            resources.push(texture(*src));
+            resources.push(texture(*dst));
+        }
+        GpuCommand::CopyRenderTarget { dst, .. } => resources.push(texture(*dst)),
+        GpuCommand::CopyBuffer { src, dst, .. } => {
+            resources.push(buffer(*src));
+            resources.push(buffer(*dst));
+        }
+        GpuCommand::CopyBufferToTexture { src, dst, .. } => {
+            resources.push(buffer(*src));
+            resources.push(texture(*dst));
+        }
+        GpuCommand::CopyTextureToReadback { src, dst, .. } => {
+            resources.push(texture(*src));
+            resources.push(buffer(*dst));
+        }
+        GpuCommand::BuildAccelerationStructure(AccelBuildCommand::BlasTriangles {
+            vertex_buffer,
+            index_buffer,
+            ..
+        }) => {
+            resources.push(buffer(*vertex_buffer));
+            resources.extend(index_buffer.map(buffer));
+        }
+        GpuCommand::BuildAccelerationStructure(AccelBuildCommand::Tlas { .. })
+        | GpuCommand::SetPipeline(_)
+        | GpuCommand::BindResourcesRaw { .. }
+        | GpuCommand::Dispatch { .. }
+        | GpuCommand::DispatchBatch { .. }
+        | GpuCommand::FrameTableStaging { .. }
+        | GpuCommand::SetRayTracingPipeline(_)
+        | GpuCommand::TraceRays { .. } => {}
+    }
+}
+
 /// Every resource a submission names in a form barrier derivation (or the
 /// backend's layout/state tracking) can observe: declared uses, explicit
 /// barriers, implicit-sync copies/writes/clears, indirect and accel-build
@@ -231,64 +294,7 @@ fn submit_resources(commands: &[GraphCommand]) -> Vec<BarrierResource> {
     let mut resources = Vec::new();
     for command in commands {
         match command {
-            GraphCommand::Compute(gpu) => match gpu {
-                GpuCommand::DeclaredUses(uses) => {
-                    resources.extend(uses.iter().map(|declared| declared.resource));
-                }
-                GpuCommand::ResourceBarrier(barriers) => {
-                    resources.extend(barriers.iter().map(|barrier| barrier.resource));
-                }
-                GpuCommand::DispatchIndirect {
-                    buffer: indirect, ..
-                } => {
-                    resources.push(buffer(*indirect));
-                }
-                GpuCommand::ClearBuffer { buffer: target, .. }
-                | GpuCommand::WriteBuffer { buffer: target, .. }
-                | GpuCommand::CopyToCpuReadableTwin { src: target, .. } => {
-                    resources.push(buffer(*target));
-                }
-                GpuCommand::WriteTexture {
-                    texture: target, ..
-                }
-                | GpuCommand::WriteTextureRegion {
-                    texture: target, ..
-                } => resources.push(texture(*target)),
-                GpuCommand::CopyTexture { src, dst }
-                | GpuCommand::CopyTextureRegion { src, dst, .. } => {
-                    resources.push(texture(*src));
-                    resources.push(texture(*dst));
-                }
-                GpuCommand::CopyRenderTarget { dst, .. } => resources.push(texture(*dst)),
-                GpuCommand::CopyBuffer { src, dst, .. } => {
-                    resources.push(buffer(*src));
-                    resources.push(buffer(*dst));
-                }
-                GpuCommand::CopyBufferToTexture { src, dst, .. } => {
-                    resources.push(buffer(*src));
-                    resources.push(texture(*dst));
-                }
-                GpuCommand::CopyTextureToReadback { src, dst, .. } => {
-                    resources.push(texture(*src));
-                    resources.push(buffer(*dst));
-                }
-                GpuCommand::BuildAccelerationStructure(AccelBuildCommand::BlasTriangles {
-                    vertex_buffer,
-                    index_buffer,
-                    ..
-                }) => {
-                    resources.push(buffer(*vertex_buffer));
-                    resources.extend(index_buffer.map(buffer));
-                }
-                GpuCommand::BuildAccelerationStructure(AccelBuildCommand::Tlas { .. })
-                | GpuCommand::SetPipeline(_)
-                | GpuCommand::BindResourcesRaw { .. }
-                | GpuCommand::Dispatch { .. }
-                | GpuCommand::DispatchBatch { .. }
-                | GpuCommand::FrameTableStaging { .. }
-                | GpuCommand::SetRayTracingPipeline(_)
-                | GpuCommand::TraceRays { .. } => {}
-            },
+            GraphCommand::Compute(gpu) => collect_compute_resources(gpu, &mut resources),
             GraphCommand::Render {
                 target,
                 attachments,
@@ -865,12 +871,11 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("write submit must complete after release");
         let did_overtake = overtook.is_some();
-        let read_result = match overtook {
-            Some(result) => result,
-            None => read_rx
+        let read_result = overtook.unwrap_or_else(|| {
+            read_rx
                 .recv_timeout(Duration::from_secs(10))
-                .expect("read submit must complete after the write submit"),
-        };
+                .expect("read submit must complete after the write submit")
+        });
         write_thread.join().expect("write thread");
         read_thread.join().expect("read thread");
         queue.context.set_submit_hook(None);
