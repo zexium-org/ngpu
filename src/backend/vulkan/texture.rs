@@ -1,5 +1,3 @@
-//! Texture management logic.
-
 use super::image_heap::{ClassKey, Slot};
 use super::types::{self, SharedTextureTable, TextureState};
 use super::utils::{
@@ -15,7 +13,6 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// `TextureKind` と `TextureFlags` から Vulkan 画像使用フラグを導出する。
 fn image_usage(access: TextureKind, flags: TextureFlags) -> sys::ImageUsage {
     let mut usage = sys::ImageUsage::TRANSFER_DST
         | match access {
@@ -32,16 +29,14 @@ fn image_usage(access: TextureKind, flags: TextureFlags) -> sys::ImageUsage {
     usage
 }
 
-/// 画像のメモリ置き場。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Placement {
-    /// 画像ごとに専用の `VkDeviceMemory` を確保する。
     Dedicated,
-    /// 要件が等しい画像で共有するヒープのスロットへ配置する（[`super::image_heap`]）。
+    /// Placed in a heap shared by equal-requirement images.
     Heap,
 }
 
-/// `DEVICE_LOCAL` メモリを確保する。失敗時は `Oversubscribed` を発行する。
+/// Signals `Oversubscribed` on failure.
 fn allocate_texture_memory(
     ld: &types::LogicalDevice,
     size: u64,
@@ -55,8 +50,8 @@ fn allocate_texture_memory(
     })
 }
 
-/// シグナルを発行しない確保。ヒープ経路は失敗時に小さいブロックで再試行するため、
-/// `Oversubscribed` は最終的に失敗したときに呼び出し側が一度だけ発行する。
+/// No signal: the heap path retries smaller, so the caller signals once on
+/// final failure.
 fn allocate_texture_memory_quiet(
     ld: &types::LogicalDevice,
     size: u64,
@@ -69,7 +64,7 @@ fn allocate_texture_memory_quiet(
     unsafe { ld.device.allocate_memory(&alloc_info) }.context("Failed to allocate texture memory")
 }
 
-/// `image` を `placement` に従ってメモリへ束縛する。戻り値の `Slot` は `Heap` のときだけ `Some`。
+/// Returned slot is `Some` only for heap placement.
 fn bind_image_memory(
     instance: &sys::Instance,
     ld: &types::LogicalDevice,
@@ -119,7 +114,7 @@ fn bind_image_memory(
     }
 }
 
-/// 2D 画像を生成し `DEVICE_LOCAL` メモリへ束縛する。束縛に失敗した場合は画像を破棄する。
+/// Destroys the image if binding fails.
 fn create_image_with_memory(
     instance: &sys::Instance,
     ld: &types::LogicalDevice,
@@ -156,7 +151,6 @@ fn create_image_with_memory(
     }
 }
 
-/// bindless テーブルの `index` スロットへ画像ビューを書き込む。
 fn write_bindless_image(
     ld: &types::LogicalDevice,
     descriptor_set: sys::DescriptorSet,
@@ -182,9 +176,8 @@ fn write_bindless_image(
     }
 }
 
-/// 画像ビュー一式を生成する。`sampled` は全ミップ、`storage[mip]` は 1 ミップを覆う。
-///
-/// `storage` ビューは `with_storage` のときだけ生成する。途中で失敗した場合は生成済みを破棄する。
+/// `sampled` covers all mips; `storage[mip]` one mip, only with `with_storage`.
+/// On failure, created views are destroyed.
 pub(super) fn create_texture_views(
     device: &sys::Device,
     image: sys::Image,
@@ -226,10 +219,8 @@ pub(super) fn create_texture_views(
     Ok(views)
 }
 
-/// bindless レジストリへテクスチャを登録し、ディスクリプタを書き込む。
-///
-/// storage 画像は ミップごとに UAV スロット（GENERAL）を持つ。sampled スロットは
-/// sampled 専用画像（`SHADER_READ_ONLY_OPTIMAL`）とデュアルアクセス画像（GENERAL）が持つ。
+/// Storage images get a UAV slot per mip (`GENERAL`); sampled slots use
+/// `SHADER_READ_ONLY_OPTIMAL`, or `GENERAL` for dual-access images.
 pub(super) fn register_bindless(
     ld: &types::LogicalDevice,
     handle: TextureHandle,
@@ -286,8 +277,6 @@ pub(super) fn register_bindless(
     slots
 }
 
-/// Create a texture with the given extent (including mip levels), format, access pattern, and
-/// `(flags, memory placement)`.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     instance: &sys::Instance,
@@ -349,9 +338,8 @@ pub(super) fn create(
             sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
             sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
         ) {
-            // テクスチャはまだテーブル未挿入でハンドル未公開。bindless スロットを
-            // 回収してから view → image → メモリ（ヒープスロット含む）の順に破棄し、
-            // views 生成失敗時と同じく何も残さない。
+            // Not yet published: reclaim the slot, then destroy views, image, and memory,
+            // leaving nothing behind.
             logical_device
                 .descriptors
                 .lock_unpoisoned()
@@ -402,8 +390,7 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// `data` を保持するホスト可視ステージングバッファを生成する。
-/// 戻り値の buffer / memory は呼び出し側が破棄責任を持つ。
+/// Caller owns destroying the returned buffer/memory.
 fn create_staging_with_data(
     instance: &sys::Instance,
     ld: &types::LogicalDevice,
@@ -447,7 +434,6 @@ fn create_staging_with_data(
     Ok((buffer, memory))
 }
 
-/// `old_layout` から `new_layout` への単一ミップ・単一レイヤの画像バリアを記録する。
 fn record_image_barrier(
     ld: &types::LogicalDevice,
     cmd: sys::CommandBuffer,
@@ -478,7 +464,6 @@ fn record_image_barrier(
     };
 }
 
-/// 直前レイアウトに対応する書き込み前ステージ/アクセスを返す。
 fn pre_transfer_sync(
     old_layout: sys::VkImageLayout,
 ) -> (sys::PipelineStageFlags2, sys::AccessFlags2) {
@@ -498,7 +483,7 @@ fn pre_transfer_sync(
     }
 }
 
-/// Copy of `region` from a tightly packed staging buffer (offset 0) into a colour image.
+/// Tightly packed staging at offset 0.
 fn buffer_image_copy(region: &TextureRegion) -> sys::VkBufferImageCopy {
     sys::vk_plain!(sys::VkBufferImageCopy {
         bufferOffset: 0,
@@ -523,7 +508,6 @@ fn buffer_image_copy(region: &TextureRegion) -> sys::VkBufferImageCopy {
     })
 }
 
-/// ステージングから画像領域へのコピーと前後バリアを記録済みコマンドバッファへ追加する。
 fn record_region_upload(
     ld: &types::LogicalDevice,
     cmd: sys::CommandBuffer,
@@ -574,7 +558,6 @@ fn record_region_upload(
     );
 }
 
-/// Write data to a subregion of one mip level of a texture.
 pub(super) fn write_region(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -677,7 +660,6 @@ pub(super) fn write_region(
     Ok(())
 }
 
-/// Record copy from a texture into a withdraw-staging staging buffer.
 pub(super) fn record_copy_texture_to_readback(
     cmd: sys::CommandBuffer,
     logical_device: &types::SharedLogicalDevice,
@@ -788,7 +770,6 @@ pub(super) fn record_copy_texture_to_readback(
     Ok(())
 }
 
-/// Destroy a texture, unregistering it from bindless and cleaning up GPU resources.
 pub(super) fn destroy(
     state: &super::types::VulkanState,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -840,7 +821,6 @@ pub(super) fn destroy(
     }
 }
 
-/// Transition an image between layouts using a one-shot command buffer.
 pub(super) fn transition_image_layout(
     logical_device: &types::LogicalDevice,
     image: sys::Image,
@@ -933,24 +913,14 @@ pub(super) fn transition_image_layout(
     Ok(())
 }
 
-/// Host-visible staging for a batched texture upload (see compute submit path).
-///
-/// The `entry` is a pooled, permanently-mapped staging buffer. When the GPU
-/// copy completes, it is returned to the [`super::staging::TextureStagingPool`]
-/// for reuse rather than freed.
+/// Pooled entry; returned to the pool after the GPU copy, not freed.
 pub(super) struct ComputeTextureScratch {
     pub entry: super::staging::TextureStagingEntry,
     pub texture_handle: TextureHandle,
     pub region: TextureRegion,
 }
 
-/// Acquire a staging entry from `pool` and CPU-fill it for
-/// [`GpuCommand::WriteTexture`](crate::backend::GpuCommand::WriteTexture)
-/// / [`GpuCommand::WriteTextureRegion`](crate::backend::GpuCommand::WriteTextureRegion).
-///
-/// The acquired entry is permanently mapped; data is copied in directly.
-/// After the GPU copy, the entry should be returned to the pool via
-/// [`TextureStagingPool::release`](super::staging::TextureStagingPool::release).
+/// After the GPU copy, return the entry via the pool's `release`.
 pub(super) fn allocate_compute_texture_staging(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1019,9 +989,7 @@ pub(super) fn allocate_compute_texture_staging(
     })
 }
 
-/// Copy flat texel bytes from a CPU-writable source buffer for [`GpuCommand::CopyBufferToTexture`].
-///
-/// Does not touch the context staging pool — safe to call before locking `SubmissionContext`.
+/// Does not touch the staging pool; safe before locking the context.
 pub(super) fn copy_buffer_to_texture_flat_bytes(
     textures: &SharedTextureTable,
     buffers: &super::types::SharedBufferTable,
@@ -1045,7 +1013,6 @@ pub(super) fn copy_buffer_to_texture_flat_bytes(
     Ok(data.to_vec())
 }
 
-/// Pipeline stage and access that last touched an image in `old_layout`.
 fn upload_source_sync(
     old_layout: sys::VkImageLayout,
 ) -> (sys::PipelineStageFlags2, sys::AccessFlags2) {
@@ -1069,7 +1036,6 @@ fn upload_source_sync(
     }
 }
 
-/// Record buffer→image copy + layout transitions into an open command buffer.
 pub(super) fn record_compute_texture_upload(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
@@ -1171,7 +1137,6 @@ pub(super) fn record_compute_texture_upload(
     Ok(())
 }
 
-/// Get the bindless descriptor index for a texture, if any.
 pub(super) fn bindless_index(
     textures: &SharedTextureTable,
     texture_handle: TextureHandle,
@@ -1184,7 +1149,6 @@ pub(super) fn bindless_index(
         .and_then(|t| t.bindless_slot(mip_level))
 }
 
-/// Return the sampled-texture (SRV) slot covering all mip levels, if the texture has one.
 pub(super) fn bindless_sampled_index(
     textures: &SharedTextureTable,
     texture_handle: TextureHandle,
@@ -1196,9 +1160,7 @@ pub(super) fn bindless_sampled_index(
         .and_then(|t| t.sampled_bindless_index)
 }
 
-/// Set a human-readable debug name on the underlying `VkImage` via
-/// `vkSetDebugUtilsObjectNameEXT`.  Only called when validation layers are
-/// active; the caller must guard with `state.enable_validation`.
+/// Caller guards with validation being active.
 pub(super) fn set_debug_name(
     instance: &sys::Instance,
     devices: &HashMap<super::DeviceHandle, super::types::SharedLogicalDevice>,

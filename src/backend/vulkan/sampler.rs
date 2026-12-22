@@ -1,5 +1,3 @@
-//! Sampler management logic.
-
 use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
@@ -11,7 +9,6 @@ use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
-/// Create a sampler with the given description.
 pub(super) fn create(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     samplers: &SharedSamplerTable,
@@ -92,7 +89,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a sampler, unregistering it from bindless and cleaning up GPU resources.
 pub(super) fn destroy(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     samplers: &SharedSamplerTable,
@@ -113,7 +109,6 @@ pub(super) fn destroy(
     }
 }
 
-/// Get the bindless descriptor index for a sampler, if any.
 pub(super) fn bindless_index(
     samplers: &SharedSamplerTable,
     sampler_handle: SamplerHandle,

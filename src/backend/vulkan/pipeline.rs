@@ -1,5 +1,3 @@
-//! Graphics pipeline management logic.
-
 use super::types::{self, PipelineState, SharedPipelineTable};
 use super::utils::{
     blend_factor_to_vk, blend_op_to_vk, compare_to_vk, depth_format_to_vk, format_to_vk,
@@ -14,7 +12,6 @@ use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
-/// Shader modules plus raster state for Vulkan graphics pipeline creation.
 pub(super) struct VulkanGraphicsPipelineCreateBundle<'a> {
     pub devices: &'a HashMap<DeviceHandle, types::SharedLogicalDevice>,
     pub pipelines: &'a SharedPipelineTable,
@@ -111,7 +108,7 @@ fn color_write_mask_to_vk(mask: ColorWrites) -> sys::ColorComponent {
     })
 }
 
-/// Blend attachments and attachment formats for `targets`, in pass-slot order.
+/// In pass-slot order.
 fn color_target_states(
     targets: &[ColorTargetState],
 ) -> (
@@ -127,7 +124,7 @@ fn color_target_states(
     )
 }
 
-/// 頂点レイアウトから binding 0 の入力記述を生成する。属性が空なら binding も空。
+/// Empty attributes yield no binding.
 fn vertex_input_descs(
     raster_desc: &crate::backend::shared::PipelineDesc<'_>,
 ) -> (
@@ -159,7 +156,7 @@ fn vertex_input_descs(
     (bindings, attributes)
 }
 
-/// 単一のグラフィクスパイプラインを生成する。`what` はエラー文言用。
+/// `what` labels errors.
 fn submit_pipeline(
     ld: &types::LogicalDevice,
     info: &sys::VkGraphicsPipelineCreateInfo,
@@ -173,8 +170,7 @@ fn submit_pipeline(
     Ok(*created.at(0)?)
 }
 
-/// bindless セットレイアウトと全ステージ共通 push constant 範囲から、所有権付きレイアウトを生成する。
-/// 呼び出し側は `PipelineState::owns_layout = true` で登録し、破棄時に解放する。
+/// Caller registers `owns_layout = true` and frees the layout on destroy.
 fn create_owned_bindless_layout(ld: &types::LogicalDevice) -> Result<sys::PipelineLayout> {
     let set_layouts = [ld
         .bindless_descriptor_set_layout
@@ -226,7 +222,6 @@ fn register_pipeline(pipelines: &SharedPipelineTable, state: PipelineState) -> P
     handle
 }
 
-/// Create a graphics pipeline without depth testing.
 pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<PipelineHandle> {
     let VulkanGraphicsPipelineCreateBundle {
         devices,
@@ -323,7 +318,6 @@ pub(super) fn create(bundle: VulkanGraphicsPipelineCreateBundle<'_>) -> Result<P
     Ok(handle)
 }
 
-/// Create a graphics pipeline with depth testing support.
 pub(super) fn create_with_depth(
     bundle: VulkanGraphicsPipelineCreateBundle<'_>,
 ) -> Result<PipelineHandle> {
@@ -429,7 +423,6 @@ pub(super) fn create_with_depth(
     Ok(handle)
 }
 
-/// Create a mesh (+ optional task/amplification) graphics pipeline.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create_mesh(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -529,7 +522,6 @@ pub(super) fn create_mesh(
     Ok(handle)
 }
 
-/// Destroy a graphics pipeline and clean up GPU resources.
 pub(super) fn destroy(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     pipelines: &SharedPipelineTable,

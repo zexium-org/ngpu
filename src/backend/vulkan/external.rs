@@ -1,8 +1,5 @@
-//! 外部画像の取り込み。
-//!
-//! dma-buf（`VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` +
-//! `VK_EXT_image_drm_format_modifier`）だけを扱う。1 枚の `VkImage` から plane ごとの
-//! sampled view を作り、プレーンごとに 1 つのテクスチャ状態として bindless 登録する。
+//! dma-buf import only (`VK_KHR_external_memory_fd` + dma-buf/DRM-modifier
+//! extensions); one sampled view and texture state per plane.
 
 use super::types::{self, SharedTextureTable};
 #[cfg(unix)]
@@ -18,7 +15,6 @@ use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
-/// 取り込み記述子の画像を取り込み、プレーンごとのテクスチャを返す。
 #[cfg(unix)]
 pub(super) fn import(
     instance: &sys::Instance,
@@ -51,7 +47,6 @@ pub(super) fn import(
     }
 }
 
-/// dma-buf は unix のみ。
 #[cfg(not(unix))]
 pub(super) fn import(
     _instance: &sys::Instance,
@@ -63,7 +58,6 @@ pub(super) fn import(
     anyhow::bail!("Vulkan imports dma-buf handles only")
 }
 
-/// 形式プレーン一覧から、画像全体の `VkFormat` を決める。
 #[cfg(unix)]
 fn image_format(planes: &[ExternalPlane]) -> Result<sys::VkFormat> {
     use crate::types::TextureFormat::{R8Unorm, Rg8Unorm};
@@ -76,7 +70,6 @@ fn image_format(planes: &[ExternalPlane]) -> Result<sys::VkFormat> {
     }
 }
 
-/// plane `index` の aspect。単一プレーン画像は COLOR。
 #[cfg(unix)]
 const fn plane_aspect(index: usize, plane_count: usize) -> sys::ImageAspect {
     match (plane_count, index) {
@@ -87,7 +80,6 @@ const fn plane_aspect(index: usize, plane_count: usize) -> sys::ImageAspect {
     }
 }
 
-/// 所有権移譲 barrier を 1 回だけ submit し、完了を待つ。
 fn submit_ownership_barrier(
     ld: &types::LogicalDevice,
     barrier: &sys::VkImageMemoryBarrier2,
@@ -128,7 +120,7 @@ const fn full_range(aspect_mask: sys::ImageAspect) -> sys::VkImageSubresourceRan
     }
 }
 
-/// 外部キューファミリから graphics キューへ所有権を取得し、`SHADER_READ_ONLY_OPTIMAL` にする。
+/// Acquires ownership from the external queue family into `SHADER_READ_ONLY_OPTIMAL`.
 #[cfg(unix)]
 fn acquire_from_external(
     ld: &types::LogicalDevice,
@@ -151,9 +143,7 @@ fn acquire_from_external(
     submit_ownership_barrier(ld, &barrier)
 }
 
-/// graphics キューから外部キューファミリへ所有権を返す。
-///
-/// 同一キューの先行作業の後に実行される。失敗は警告に留める（破棄経路で呼ばれるため）。
+/// Returns ownership to the external queue family; failures only warn (destroy path).
 pub(super) fn release_to_external(
     ld: &types::LogicalDevice,
     image: sys::Image,
@@ -188,7 +178,6 @@ mod dma_buf {
 
     const FENCE_TIMEOUT_NS: u64 = 5_000_000_000;
 
-    /// plane `index` の memory plane aspect（DRM format modifier 画像用）。
     const fn memory_plane_aspect(index: usize) -> sys::ImageAspect {
         match index {
             0 => sys::ImageAspect::MEMORY_PLANE_0_EXT,
@@ -198,10 +187,7 @@ mod dma_buf {
         }
     }
 
-    /// dma-buf を `VkImage` へ取り込み、plane ごとの状態を登録する。
-    ///
-    /// 全メモリプレーンが同一 fd なら 1 メモリ、異なる fd を含むなら disjoint 画像として
-    /// メモリプレーンごとに確保する。
+    /// One memory when all planes share an fd; disjoint per-plane memories otherwise.
     pub(super) fn import(
         instance: &sys::Instance,
         (device_handle, ld): (DeviceHandle, &types::SharedLogicalDevice),
@@ -287,13 +273,11 @@ mod dma_buf {
         Ok(handles)
     }
 
-    /// `plane` が参照する fd を返す。範囲外なら [`Err`]。
     fn plane_fd<'a>(fds: &'a [OwnedFd], plane: &DmaBufPlane) -> Result<&'a OwnedFd> {
         fds.get(plane.fd_index)
             .context("dma-buf plane refers to a missing fd")
     }
 
-    /// 画像へメモリを束縛する。非 disjoint は専用 1 メモリ、disjoint はメモリプレーンごと。
     fn bind_memory(
         instance: &sys::Instance,
         ld: &types::LogicalDevice,
@@ -354,10 +338,8 @@ mod dma_buf {
             .context("Failed to bind disjoint external image memory")
     }
 
-    /// `fd` を複製してメモリとして取り込む。`dedicated` があれば専用確保にする。
-    ///
-    /// 所有権: 複製した fd は `vkAllocateMemory` の成功時に Vulkan が所有し、失敗時は本関数が
-    /// 閉じる。元の `fd` は呼び出し側に残る。
+    /// Imports a duplicate of `fd`: Vulkan owns it on success, this closes it on
+    /// failure; the original stays with the caller.
     fn import_memory(
         instance: &sys::Instance,
         ld: &types::LogicalDevice,
@@ -406,9 +388,7 @@ mod dma_buf {
         })
     }
 
-    /// opaque fd の timeline semaphore を取り込み、`fence.value` への到達をホストで待つ。
-    ///
-    /// 所有権: fd は複製して取り込み、Vulkan が semaphore 破棄時に閉じる。失敗時は本関数が閉じる。
+    /// Imports a duplicate fd; Vulkan closes it with the semaphore, this closes it on failure.
     fn wait_acquire_fence(ld: &types::LogicalDevice, fence: &ExternalFence) -> Result<()> {
         let ExternalFenceHandle::OpaqueFd(fd) = &fence.handle else {
             anyhow::bail!("Vulkan imports opaque-fd timeline semaphores only");
@@ -449,7 +429,7 @@ mod dma_buf {
         result
     }
 
-    /// plane view を作り、bindless 登録してテクスチャ状態を挿入する。失敗時は作成済みを破棄する。
+    /// On failure, already-registered planes are discarded.
     fn register_planes(
         ld: &types::SharedLogicalDevice,
         device_handle: DeviceHandle,
@@ -520,7 +500,7 @@ mod dma_buf {
         Ok(handles)
     }
 
-    /// 登録途中で失敗した plane の view とスロットを破棄する（GPU 未使用）。
+    /// Discards a partially registered plane (not yet GPU-used).
     fn discard(
         ld: &types::SharedLogicalDevice,
         created: Vec<(TextureHandle, TextureViews, types::TextureSlots)>,

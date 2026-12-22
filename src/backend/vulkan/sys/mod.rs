@@ -1,12 +1,7 @@
-//! Facade over `vulkane::raw`, replacing `ash` in the Vulkan backend.
-//!
-//! - `Library` / `Instance` / `Device`: loaded library and dispatch state; clones share it.
-//! - Handle and flag newtypes: one type per Vulkan object / flag kind.
-//! - Command wrappers: `ash`-named methods; required commands verified at construction.
-//! - `ext`: extension command groups.
-//! - `vk_struct!` / `vk_plain!` / `chain!`: structure construction with `sType` and `pNext`.
-//! - `slice_len` / `slice_ptr` / `slice_bytes`: count and pointer fields of structures.
-//! - Raw structures, enumerations and `PNextChainable` are re-exported from `vulkane`.
+//! Facade over `vulkane::raw`: library/instance/device dispatch state, handle
+//! and flag newtypes, `ash`-named command wrappers verified at construction,
+//! extension groups, and `sType`/`pNext` construction macros. Raw structures
+//! and enumerations are re-exported from `vulkane`.
 
 mod command;
 mod device;

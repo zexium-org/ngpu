@@ -1,5 +1,3 @@
-//! Command-buffer recording shared by the compute-only and graph submit paths.
-
 use super::super::types::{SharedLogicalDevice, TextureState};
 use super::super::{RayTracingPipelineHandle, RenderTargetHandle, TextureHandle};
 use super::upload_staging::StagedUploads;
@@ -14,7 +12,6 @@ use crate::backend::vulkan::sys;
 use crate::backend::{AccelBuildCommand, TextureCopyFootprint, TextureRegion};
 use crate::types::ColorPassOps;
 
-/// Command buffer recorded by [`GpuCommandRecorder::finish`] plus the state its submit needs.
 pub(super) struct RecordedCommands<'a> {
     pub(super) cmd: sys::CommandBuffer,
     pub(super) on_graphics_queue: bool,
@@ -23,16 +20,14 @@ pub(super) struct RecordedCommands<'a> {
     pub(super) accel_uploads: Vec<super::super::accel::AccelUpload>,
 }
 
-/// Records [`GpuCommand`]s and offscreen render passes into one command buffer.
-///
-/// `'a` is the borrow of the submit scope; `'u` is the borrow of the staged uploads and GPU
-/// profile pool, which the submit consumes after [`Self::finish`].
+/// `'a` borrows the submit scope; `'u` borrows staged uploads and the profile
+/// pool, consumed by the submit after `finish`.
 pub(super) struct GpuCommandRecorder<'a, 's, 'u> {
     scope: &'a VulkanSubmitScope<'s>,
     logical_device: &'a SharedLogicalDevice,
     cmd: sys::CommandBuffer,
     on_graphics_queue: bool,
-    /// Layout checks applied to raw bindings; empty on the graph path, which does not validate them.
+    /// Layout checks for raw bindings; empty on the graph path.
     raw_binding_validation: crate::validation_env::Validation,
     vk_gpu_profile: Option<&'u VulkanGpuProfilePool>,
     belt_slices: &'u [(sys::Buffer, u64)],
@@ -48,7 +43,6 @@ pub(super) struct GpuCommandRecorder<'a, 's, 'u> {
     row_guard: super::super::frame_table::RowReservation<'a>,
 }
 
-/// Single-mip, single-layer color subresource: the only shape render-target copies use.
 const COLOR_LAYERS: sys::VkImageSubresourceLayers = sys::VkImageSubresourceLayers {
     aspectMask: sys::ImageAspect::COLOR.bits(),
     mipLevel: 0,
@@ -56,8 +50,7 @@ const COLOR_LAYERS: sys::VkImageSubresourceLayers = sys::VkImageSubresourceLayer
     layerCount: 1,
 };
 
-/// Layout to record an image copy source in: the tracked layout when it is
-/// copy-valid, else `GENERAL` (the historical assumption).
+/// Copy-source layout: the tracked layout when copy-valid, else `GENERAL`.
 const fn copy_src_layout(tracked: sys::VkImageLayout) -> sys::VkImageLayout {
     match tracked {
         sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
@@ -66,7 +59,6 @@ const fn copy_src_layout(tracked: sys::VkImageLayout) -> sys::VkImageLayout {
     }
 }
 
-/// Layout to record an image copy destination in (see [`copy_src_layout`]).
 const fn copy_dst_layout(tracked: sys::VkImageLayout) -> sys::VkImageLayout {
     match tracked {
         sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
@@ -75,19 +67,16 @@ const fn copy_dst_layout(tracked: sys::VkImageLayout) -> sys::VkImageLayout {
     }
 }
 
-/// Vulkan objects of a render-target color copy, resolved from the resource tables.
 struct RenderTargetCopy {
     src_image: sys::Image,
     /// Layout the source rests in outside the copy; restored afterwards.
     src_layout: sys::VkImageLayout,
     dst_image: sys::Image,
-    /// Layout to record the destination copy in (tracked, copy-valid).
     dst_layout: sys::VkImageLayout,
     extent: sys::VkExtent3D,
 }
 
 impl RenderTargetCopy {
-    /// Layout transition of the source image.
     fn src_barrier(
         &self,
         old: sys::VkImageLayout,
@@ -106,7 +95,6 @@ impl RenderTargetCopy {
         })
     }
 
-    /// Whole-image copy region from the origin of the source to the origin of the destination.
     const fn region(&self) -> sys::VkImageCopy {
         sys::VkImageCopy {
             srcSubresource: COLOR_LAYERS,
@@ -119,7 +107,6 @@ impl RenderTargetCopy {
 }
 
 impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
-    /// Recorder for a compute-only submission on the context queue.
     pub(super) fn for_compute(
         scope: &'a VulkanSubmitScope<'s>,
         cmd: sys::CommandBuffer,
@@ -136,7 +123,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         )
     }
 
-    /// Recorder for a graph submission; `on_graphics_queue` selects the device graphics queue.
     pub(super) fn for_graph(
         scope: &'a VulkanSubmitScope<'s>,
         cmd: sys::CommandBuffer,
@@ -188,8 +174,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         })
     }
 
-    /// Emits the acquire barrier, binds the bindless and ray-tracing descriptor sets, and resets
-    /// the GPU profile query pool.
     pub(super) fn begin(&self, sync: Option<&SubmitSync>) {
         let logical_device = self.logical_device;
         let cmd = self.cmd;
@@ -230,7 +214,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         }
     }
 
-    /// Records one compute, transfer, barrier, or ray-tracing command.
     pub(super) fn record_gpu_command(&mut self, command: &GpuCommand) -> Result<()> {
         match command {
             GpuCommand::FrameTableStaging { data } => self.frame_table_staging(data)?,
@@ -267,8 +250,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 ..
             } => self.trace_rays((width, height, depth))?,
             GpuCommand::ResourceBarrier(barriers) => self.resource_barrier(barriers),
-            // Declaration marker only; the queue inserts any needed explicit
-            // barriers ahead of it, so there is nothing to record.
+            // Declaration marker only; the queue inserts any needed barriers ahead of it.
             GpuCommand::DeclaredUses(_) => {}
             GpuCommand::ClearBuffer {
                 buffer,
@@ -308,7 +290,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         Ok(())
     }
 
-    /// Records the frame-table prologue and reserves its row.
     fn frame_table_staging(&mut self, data: &Arc<[u32]>) -> Result<()> {
         self.frame_table_prologue_in_cb = true;
         let row = super::super::frame_table::record_prologue(
@@ -663,9 +644,8 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                     .device
                     .cmd_fill_buffer(cmd, vk_buf, *offset, clear_size, 0);
             }
-            // Broad post-barrier: the cleared buffer may next be read by
-            // compute / vertex / fragment shaders or as indirect / vertex /
-            // index input, not only by compute.
+            // Broad post-barrier: the cleared buffer may next be read by shaders or as
+            // indirect/vertex/index input, not only by compute.
             record_transfer_write_visible_barrier(
                 &logical_device.device,
                 cmd,
@@ -717,7 +697,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                     std::slice::from_ref(&region),
                 );
             }
-            // Broad post-barrier, as in `clear_buffer`.
             record_transfer_write_visible_barrier(
                 &logical_device.device,
                 cmd,
@@ -761,9 +740,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 .entries
                 .get(dst)
                 .context("CopyTexture: dst texture not found")?;
-            // Copy in the tracked layout when it is copy-valid (an explicit
-            // barrier may have moved the image to TRANSFER_SRC/DST_OPTIMAL);
-            // otherwise keep the historical GENERAL assumption.
             let src_layout = copy_src_layout(ts.image_layout());
             let dst_layout = copy_dst_layout(dst_state.image_layout());
             let copied = (
@@ -997,9 +973,8 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 std::slice::from_ref(&region),
             );
         }
-        // Post-barrier (previously missing): without it the copy destination
-        // writes were not made visible to subsequent shader / indirect /
-        // vertex / index reads in the same submission.
+        // Post-barrier: makes copy-destination writes visible to subsequent shader,
+        // indirect, and vertex/index reads in this submission.
         record_transfer_write_visible_barrier(
             &logical_device.device,
             cmd,
@@ -1043,8 +1018,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         Ok(())
     }
 
-    /// Resolves the Vulkan images and source layout of a render-target color copy.
-    /// Each table lock is released as soon as its entries are read.
     fn resolve_render_target_copy(
         &self,
         src: RenderTargetHandle,
@@ -1088,8 +1061,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         Ok(copy)
     }
 
-    /// Records the copy: source to `TRANSFER_SRC_OPTIMAL`, copy into the `GENERAL` destination,
-    /// compute-visible write barrier, source back to its original layout.
     fn record_render_target_copy(&self, copy: &RenderTargetCopy) {
         let to_src = copy.src_barrier(
             copy.src_layout,
@@ -1137,7 +1108,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         }));
     }
 
-    /// Records `dependency` into the current command buffer.
     fn submit_dependency(&self, dependency: &sys::VkDependencyInfo) {
         unsafe {
             crate::backend::vulkan::utils::log_failed(
@@ -1149,7 +1119,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         }
     }
 
-    /// Orders prior compute/transfer work before the render pass.
     fn barrier_before_render_pass(&self) {
         let logical_device = self.logical_device;
         let cmd = self.cmd;
@@ -1187,7 +1156,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         }
     }
 
-    /// Makes the frame-table row visible to the render pass and returns the lowered render commands.
     fn prepare_render_frame_table(
         &mut self,
         graph_commands: &[GraphCommand],
@@ -1244,15 +1212,12 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         Ok(lowered)
     }
 
-    /// Orders the render pass before subsequent compute/transfer work.
     fn barrier_after_render_pass(&self) {
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         unsafe {
-            // Src includes shader writes: a render pass may write storage
-            // buffers/images from vertex/fragment shaders, not only
-            // attachments. Dst includes indirect / vertex / index fetch for
-            // a following render or indirect dispatch.
+            // Src includes shader writes (storage access from render shaders); dst includes
+            // indirect/vertex/index fetch for a following pass or dispatch.
             let barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
                 srcStageMask: (sys::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
                     | sys::PipelineStageFlags2::LATE_FRAGMENT_TESTS
@@ -1288,7 +1253,6 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         }
     }
 
-    /// Records one offscreen render pass of a graph submission.
     pub(super) fn record_render_pass(
         &mut self,
         graph_commands: &[GraphCommand],
@@ -1331,10 +1295,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         Ok(())
     }
 
-    /// Emits the release barrier and timestamp, ends the command buffer, and returns the submit state.
-    ///
-    /// # Errors
-    /// Returns an error if `vkEndCommandBuffer` fails; the command buffer is returned to its pool.
+    /// On `vkEndCommandBuffer` failure the command buffer returns to its pool.
     pub(super) fn finish(self) -> Result<RecordedCommands<'a>> {
         let logical_device = self.logical_device;
         let cmd = self.cmd;

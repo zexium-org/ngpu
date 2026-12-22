@@ -1,10 +1,5 @@
-//! Khronos validation message capture via `VK_EXT_debug_utils`.
-//!
-//! Enabling GPU API validation turns on the Khronos layer and this messenger.
-//! Messages are logged with `tracing`. They do **not** fail Ngpu calls by
-//! default (`vk*` still returns success). Set `NGPU_VALIDATION_FATAL=1` to
-//! treat ERROR-severity messages as `Err` on subsequent backend `Result` calls
-//! and panic on backend drop (so `cargo test` fails).
+//! Khronos validation capture via `VK_EXT_debug_utils`. Messages are logged, not
+//! fatal, unless `NGPU_VALIDATION_FATAL=1` (then later `Result` calls fail and drop panics).
 
 use crate::backend::vulkan::sys;
 use crate::sync::MutexExt;

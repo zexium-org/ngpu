@@ -1,5 +1,3 @@
-//! Vulkan shared library and entry-level commands.
-
 use core::ffi::{CStr, c_void};
 use core::ptr;
 use std::sync::Arc;
@@ -13,7 +11,7 @@ use super::fns::EntryFns;
 use super::handle::InstanceHandle;
 use super::instance::Instance;
 
-/// `VK_API_VERSION_1_0`, the version assumed when the application gives none.
+/// Assumed when the application gives no version.
 const API_VERSION_1_0: u32 = 1 << 22;
 
 struct LibraryShared {
@@ -21,16 +19,14 @@ struct LibraryShared {
     entry: EntryFns,
 }
 
-/// Loaded Vulkan library. Clones share one library; every [`Instance`] and
-/// [`Device`](super::Device) holds a clone, so the library outlives all dispatch state
-/// (the role of `ash::Entry`).
+/// Clones share one library; instances and devices hold clones, so it outlives
+/// all dispatch state.
 #[derive(Clone)]
 pub struct Library {
     shared: Arc<LibraryShared>,
 }
 
 impl Library {
-    /// Loads the platform Vulkan library and its entry-level commands.
     pub fn load() -> Result<Self, InitError> {
         let library =
             VulkanLibrary::new().map_err(|error| InitError::Library(error.to_string()))?;
@@ -49,11 +45,10 @@ impl Library {
         &self.shared.entry
     }
 
-    /// Creates an instance. The allocator is null.
+    /// Allocator is null.
     ///
     /// # Safety
-    ///
-    /// `info` and every structure and string reachable from it must be valid.
+    /// `info` and everything reachable from it must be valid.
     pub unsafe fn create_instance(
         &self,
         info: &VkInstanceCreateInfo,
@@ -71,17 +66,13 @@ impl Library {
     }
 
     /// # Safety
-    ///
     /// The library must be a conforming Vulkan loader.
     pub unsafe fn enumerate_instance_layer_properties(&self) -> Result<Vec<VkLayerProperties>> {
         let call = self.entry().enumerate_instance_layer_properties;
         unsafe { fill_vec(|total, data| call(total, data)) }
     }
 
-    /// Extensions of `layer`, or of the implementation when `layer` is `None`.
-    ///
     /// # Safety
-    ///
     /// The library must be a conforming Vulkan loader.
     pub unsafe fn enumerate_instance_extension_properties(
         &self,
@@ -92,10 +83,7 @@ impl Library {
         unsafe { fill_vec(|total, data| call(layer, total, data)) }
     }
 
-    /// Instance-level API version, `None` for a Vulkan 1.0 loader.
-    ///
     /// # Safety
-    ///
     /// The library must be a conforming Vulkan loader.
     pub unsafe fn try_enumerate_instance_version(&self) -> Result<Option<u32>> {
         let Some(call) = self.entry().enumerate_instance_version else {

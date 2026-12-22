@@ -1,5 +1,3 @@
-//! Vulkan acceleration structures and `vkCmdBuildAccelerationStructuresKHR`.
-
 use super::types::{self, AccelState, LogicalDevice, VulkanState};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::vulkan::sys;
@@ -78,7 +76,6 @@ fn write_accel_descriptor(
     }
 }
 
-/// 作成記述子から AS 種別・ジオメトリ・最大プリミティブ数を導出する。
 fn create_geometry(
     desc: &GpuAccelCreate,
 ) -> (
@@ -126,7 +123,6 @@ fn create_geometry(
     }
 }
 
-/// AS 本体と構築スクラッチに必要なサイズを問い合わせる。
 fn query_build_sizes(
     accel_khr: &sys::ext::AccelerationStructure,
     ty: sys::VkAccelerationStructureTypeKHR,
@@ -301,7 +297,6 @@ pub(super) fn queue_uploads(
     }
 }
 
-/// `record_build` が共有する読み取りロック済みテーブルと記録先。
 struct BuildCtx<'a> {
     ld: &'a LogicalDevice,
     accel_khr: &'a sys::ext::AccelerationStructure,
@@ -310,7 +305,6 @@ struct BuildCtx<'a> {
     accels: std::sync::RwLockReadGuard<'a, types::AccelTable>,
 }
 
-/// `AccelBuildCommand::BlasTriangles` のフィールド束。
 struct BlasInput<'a> {
     dest: &'a AccelerationStructureHandle,
     vertex_buffer: &'a BufferHandle,
@@ -384,7 +378,6 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
     )
 }
 
-/// TLAS インスタンス配列を GPU 配置バイト列へ直列化する。
 fn pack_tlas_instances(c: &BuildCtx<'_>, instances: &[AccelInstanceRecord]) -> Result<Vec<u8>> {
     let cull_disable =
         u8::try_from(sys::GeometryInstanceFlags::TRIANGLE_FACING_CULL_DISABLE.bits())?;
@@ -612,10 +605,8 @@ fn record_build_inner(
     Ok(())
 }
 
-/// 64-byte `VkAccelerationStructureInstanceKHR` in the layout the specification defines
-/// (native endian): row-major 3x4 transform, `customIndex:24 | mask:8`,
-/// `sbtRecordOffset:24 | flags:8`, acceleration structure address. Built field by field,
-/// so the result does not depend on the bit-field representation of the generated binding.
+/// 64-byte `VkAccelerationStructureInstanceKHR`, built field by field (native endian):
+/// row-major 3x4 transform, `customIndex:24 | mask:8`, `sbtRecordOffset:24 | flags:8`, AS address.
 fn instance_bytes(
     transform: &[f32; 12],
     custom_index: u32,

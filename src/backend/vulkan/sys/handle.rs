@@ -1,6 +1,5 @@
-//! Handle newtypes. Dispatchable handles wrap the loader pointer; non-dispatchable
-//! handles wrap `u64`. Each Vulkan object kind is a distinct type, so handles of
-//! different kinds cannot be exchanged (`vulkane` aliases them all to `u64`).
+//! One newtype per object kind, so handles cannot be exchanged; dispatchable
+//! handles wrap the loader pointer, others wrap `u64`.
 
 use core::ffi::c_void;
 use core::fmt;
@@ -62,15 +61,10 @@ define_handle! {
     PipelineCache,
     ShaderModule,
     QueryPool,
-    /// `VkSwapchainKHR`.
     Swapchain,
-    /// `VkSurfaceKHR`.
     Surface,
-    /// `VkAccelerationStructureKHR`.
     AccelerationStructureHandle,
-    /// `VkDebugUtilsMessengerEXT`.
     DebugUtilsMessenger,
-    /// `VkDeferredOperationKHR`.
     DeferredOperation,
 }
 
@@ -120,10 +114,8 @@ macro_rules! define_dispatchable_handle {
 }
 
 define_dispatchable_handle! {
-    /// `VkInstance`.
     InstanceHandle,
     PhysicalDevice,
-    /// `VkDevice`.
     DeviceHandle,
     Queue,
     CommandBuffer,

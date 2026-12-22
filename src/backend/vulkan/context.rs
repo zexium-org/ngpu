@@ -1,5 +1,3 @@
-//! Per-context submission stream lifecycle (Vulkan).
-
 use super::types::{SubmissionContext, TimelineWaitTarget, VulkanState};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
@@ -11,8 +9,6 @@ use anyhow::{Context as _, Result};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-/// Record which native semaphore must reach `value` before that global timeline
-/// ticket is considered GPU-retired.
 pub(super) fn register_timeline_wait_target(
     ld: &super::types::LogicalDevice,
     value: u64,
@@ -26,10 +22,8 @@ pub(super) fn register_timeline_wait_target(
         .insert(value, target);
 }
 
-/// Reserve the next global timeline value as [`TimelineWaitTarget::DeviceOwner`].
-///
-/// Caller must already hold [`super::types::LogicalDevice::queue_lock`] so owner
-/// signals cannot be enqueued out of order when present and render submits overlap.
+/// Caller must hold the device `queue_lock`, so owner signals cannot be
+/// enqueued out of order.
 pub(super) fn reserve_device_owner_timeline_locked(ld: &super::types::LogicalDevice) -> u64 {
     let value = ld.timeline_next.fetch_add(1, Ordering::Relaxed);
     register_timeline_wait_target(ld, value, TimelineWaitTarget::DeviceOwner);
@@ -79,8 +73,7 @@ fn resolve_timeline_wait_semaphore(
     }
 }
 
-/// Advance and return the highest global timeline value whose owning semaphore has
-/// completed, starting from the cached horizon and floored by post-destroy retirement.
+/// Highest retired global timeline value, floored by post-destroy retirement.
 pub(super) fn advance_timeline_retired(state: &VulkanState, device: DeviceHandle) -> u64 {
     let Some(ld) = state.devices.logical.get(&device) else {
         return 0;
@@ -112,7 +105,6 @@ pub(super) fn advance_timeline_retired(state: &VulkanState, device: DeviceHandle
     retired.max(floor)
 }
 
-/// Latest device-global seq retired on `device` (contiguous prefix over attributed values, floored).
 pub(super) fn device_retired(state: &VulkanState, device: DeviceHandle) -> u64 {
     advance_timeline_retired(state, device)
 }
@@ -282,7 +274,6 @@ fn finish_destroy(work: Box<VulkanContextDestroyWork>) {
     teardown_submission_context(ctx, sc, &ld, &buffers);
 }
 
-/// Destroy Vulkan objects owned by a submission context (command pool, timeline semaphore, etc.).
 pub(super) fn teardown_submission_context(
     ctx: ContextHandle,
     mut sc: SubmissionContext,
@@ -363,7 +354,6 @@ pub(super) fn teardown_submission_context(
     let _ = device;
 }
 
-/// Tear down the synthetic device-owner context before `vkDestroyDevice`.
 pub(super) fn destroy_device_owner(
     state: &VulkanState,
     ld: &super::types::SharedLogicalDevice,
@@ -384,7 +374,6 @@ pub(super) fn destroy_device_owner(
     teardown_submission_context(owner, sc, ld, &state.resources.buffers);
 }
 
-/// Timeline semaphore for the synthetic device-owner (graphics-queue) context.
 pub(super) fn owner_timeline_semaphore(
     state: &VulkanState,
     device: DeviceHandle,
@@ -401,7 +390,6 @@ pub(super) fn owner_timeline_semaphore(
     )
 }
 
-/// Block until the device-owner timeline has reached `seq` (graphics/present work).
 pub(super) fn wait_until_owner_seq_at_least(state: &VulkanState, device: DeviceHandle, seq: u64) {
     if seq == 0 {
         return;
@@ -420,11 +408,8 @@ pub(super) fn wait_until_owner_seq_at_least(state: &VulkanState, device: DeviceH
     let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
 }
 
-/// Block until the device-global submission sequence `seq` has been signalled on the GPU.
-///
-/// Looks up the native semaphore that was signalled for `seq` at submit time and waits
-/// on that semaphore directly. With independent per-context compute queues, waiting on
-/// an arbitrary context whose `last_submitted_seq >= seq` is unsound.
+/// Waits on the semaphore signalled for `seq`; waiting on an arbitrary context
+/// past `seq` is unsound with per-context queues.
 pub(super) fn wait_until_device_seq_at_least(state: &VulkanState, device: DeviceHandle, seq: u64) {
     const MAX_SPIN: u32 = 10_000;
     const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -518,7 +503,6 @@ fn contexts_on_device(state: &VulkanState, device: DeviceHandle) -> Vec<ContextH
         .collect()
 }
 
-/// When exactly one live context exists on `device`, return it for destroy attribution.
 pub(super) fn sole_context_on_device(
     state: &VulkanState,
     device: DeviceHandle,
@@ -531,7 +515,6 @@ pub(super) fn sole_context_on_device(
     }
 }
 
-/// Context to receive a user-initiated buffer destroy when attribution is unambiguous.
 pub(super) fn destroy_attribution_context(
     state: &VulkanState,
     device: DeviceHandle,
@@ -539,7 +522,6 @@ pub(super) fn destroy_attribution_context(
     sole_context_on_device(state, device)
 }
 
-/// Deferred-deletion requirement for a destroy attributed to a single context.
 pub(super) fn reclamation_barrier_for_context(state: &VulkanState, ctx: ContextHandle) -> u64 {
     let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx).cloned() else {
         return 0;
@@ -548,7 +530,6 @@ pub(super) fn reclamation_barrier_for_context(state: &VulkanState, ctx: ContextH
     sc.last_submitted_seq
 }
 
-/// Per-context requirement snapshot when destroy could not be attributed to one context.
 pub(super) fn reclamation_requirements_all_contexts(
     state: &VulkanState,
     device: DeviceHandle,
@@ -565,7 +546,6 @@ pub(super) fn reclamation_requirements_all_contexts(
         .collect()
 }
 
-/// Full requirement snapshot for a buffer/texture destroy.
 pub(super) fn reclamation_requirements(
     state: &VulkanState,
     device: DeviceHandle,
@@ -577,7 +557,6 @@ pub(super) fn reclamation_requirements(
     )
 }
 
-/// Timeline barrier for deferred buffer destruction on `device` (legacy scalar helper).
 #[expect(dead_code)]
 pub(super) fn reclamation_barrier(
     state: &VulkanState,

@@ -1,5 +1,3 @@
-//! Async GPU submission work enqueued on the per-device submission worker.
-
 use super::types::{
     self, SharedBufferTable, SharedContextMap, SharedLogicalDevice, SharedSubmissionContext,
 };
@@ -13,14 +11,11 @@ use anyhow::{Context as _, Result};
 
 use std::sync::Arc;
 
-/// Semaphore signalled by a queue submission once all commands complete.
-///
-/// Plain `Send` data: the `VkSemaphoreSubmitInfo` (with its `pNext` pointer) is built on the
-/// submission worker by [`SemaphoreSignal::submit_infos`].
+/// Plain `Send` data; the submit info (with `pNext`) is built on the worker.
 #[derive(Clone, Copy)]
 pub(super) struct SemaphoreSignal {
     pub semaphore: sys::Semaphore,
-    /// Timeline value; ignored by binary semaphores.
+    /// Ignored by binary semaphores.
     pub value: u64,
 }
 
@@ -64,7 +59,6 @@ pub(super) fn resolve_cross_submit_waits(
     Ok(waits)
 }
 
-/// Host-side wait the submission worker performs before `queue_submit2`.
 #[derive(Clone)]
 pub(super) struct HostWait {
     semaphore: sys::Semaphore,
@@ -88,7 +82,6 @@ fn resolve_epoch_host_wait(
     })
 }
 
-/// Resolve [`SubmitSync::cpu_waits`] and [`SubmitSync::host_observed_waits`] for the worker.
 pub(super) fn resolve_host_waits(
     contexts: &SharedContextMap,
     sync: Option<&SubmitSync>,
@@ -201,7 +194,6 @@ pub(super) fn vulkan_post_signal_cleanup(
     registry.drain_ready_slot_reclamations(&completed_values);
 }
 
-/// Per-context deletion drain + slot reclamation on the render/wait thread.
 pub(super) fn vulkan_drain_context_deletion_up_to(
     ld: &types::LogicalDevice,
     contexts: &SharedContextMap,
@@ -213,7 +205,6 @@ pub(super) fn vulkan_drain_context_deletion_up_to(
     vulkan_post_signal_cleanup(ld, contexts, device_handle, sc, completed);
 }
 
-/// Read back deferred GPU profile results once `completed` covers each submit TV.
 pub(super) fn vulkan_drain_pending_gpu_profiles_up_to(
     ld: &types::LogicalDevice,
     sc: &mut types::SubmissionContext,

@@ -1,8 +1,3 @@
-//! Shared render command recording logic.
-//!
-//! This module contains `record_render_commands` which is used by both
-//! `render_to_target` and `surface_render` to avoid code duplication.
-
 use super::super::shared;
 use super::types::{self, PushLayout};
 use super::utils::index_format_to_vk;
@@ -10,7 +5,6 @@ use super::{BufferHandle, PipelineHandle, RenderCommand};
 use crate::backend::vulkan::sys;
 use anyhow::Context;
 
-/// コマンド記録に必要な読み取り専用コンテキスト。
 struct Recorder<'a> {
     cmd: sys::CommandBuffer,
     ld: &'a types::LogicalDevice,
@@ -111,8 +105,6 @@ impl Recorder<'_> {
     }
 }
 
-/// Record render commands into a command buffer.
-/// This is shared between `render_to_target` and `surface_render` to avoid duplication.
 pub(super) fn record(
     cmd: sys::CommandBuffer,
     commands: &[RenderCommand],

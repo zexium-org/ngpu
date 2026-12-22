@@ -1,5 +1,3 @@
-//! `VK_KHR_external_memory_fd` commands.
-
 use core::ffi::c_void;
 
 use vulkane::raw::bindings::{VkDeviceDispatchTable, VkMemoryFdPropertiesKHR};
@@ -9,7 +7,6 @@ use crate::backend::vulkan::sys::device::Device;
 use crate::backend::vulkan::sys::error::{InitError, RawResult, Result, check};
 use crate::backend::vulkan::sys::flags::ExternalMemoryHandleType;
 
-/// `VK_KHR_external_memory_fd` commands.
 #[derive(Clone, Copy)]
 struct Fns {
     get_props:
@@ -33,8 +30,6 @@ pub struct ExternalMemoryFd {
 }
 
 impl ExternalMemoryFd {
-    /// Resolves the commands from the device table. Fails when the extension commands
-    /// are missing (extension not enabled at device creation).
     pub fn new(device: &Device) -> Result<Self, InitError> {
         Ok(Self {
             fns: Fns::resolve(device.table())?,

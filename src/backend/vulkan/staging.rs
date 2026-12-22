@@ -1,11 +1,5 @@
-//! Per-submission staging belt for batched uploads on the compute queue, and a
-//! pooled staging allocator for texture uploads.
-//!
-//! `StagingBelt` pools `HOST_VISIBLE` chunks so consecutive `WriteBuffer` submissions
-//! do not reuse the same staging memory before GPU copies finish.
-//!
-//! `TextureStagingPool` pools individual `HOST_VISIBLE` buffers for texture uploads,
-//! eliminating per-frame `vkAllocateMemory` / `vkFreeMemory` calls.
+//! Staging belt (batched uploads) and pooled texture-upload staging; pooled
+//! memory is never reused before its GPU copy finishes.
 
 use super::super::DeviceHandle;
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
@@ -18,7 +12,6 @@ use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
-/// Default belt chunk size — many small uploads per submit without fragmentation.
 pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
 struct VkBeltChunk {
@@ -65,14 +58,9 @@ impl StagingBelt {
         }
     }
 
-    /// Return completed chunks to the free list. Call at the start of each compute submit,
-    /// **before** [`super::compute`] reaps signaled fences so `VkFence` handles are valid.
-    ///
-    /// `completed_timeline` is the current device timeline counter (from
-    /// `vkGetSemaphoreCounterValue`). Chunks tagged with timeline-semaphore values
-    /// (i.e. tokens ≤ `completed_timeline`) are safe to recycle because the GPU has
-    /// executed past them. Chunks tagged with fence-pool tokens are recycled only
-    /// once the corresponding `VkFence` signals (if any remain in the pool).
+    /// Call before signaled fences are reaped, so fence handles stay valid.
+    /// Timeline-tagged chunks recycle at `completed_timeline`; fence-tagged ones
+    /// only once their fence signals.
     pub fn reclaim(
         &mut self,
         compute_fence_pool: &ComputeFencePool,
@@ -112,7 +100,6 @@ impl StagingBelt {
         Ok(())
     }
 
-    /// Allocate `data.len()` bytes, copy `data`, return source buffer + offset for `vkCmdCopyBuffer`.
     pub fn write(
         &mut self,
         instance: &sys::Instance,
@@ -134,10 +121,10 @@ impl StagingBelt {
         self.core.finish(fence_token);
     }
 
-    /// Drop all free chunks whose capacity exceeds `chunk_size`.
+    /// Safe anytime: free chunks have signaled fences, so no GPU wait is needed.
     ///
-    /// Safe to call at any time: `free_chunks` only holds chunks whose GPU fence has
-    /// already signaled, so no GPU wait is needed.
+    /// # Safety
+    /// `device` is the device that created the chunks.
     pub unsafe fn trim(&mut self, device: &LogicalDevice) {
         unsafe {
             self.core.trim_free(|ch| ch.destroy(device));
@@ -204,27 +191,21 @@ fn allocate_chunk(
     })
 }
 
-/// A permanently-mapped, pre-allocated staging buffer for a single texture upload.
-///
-/// Unlike `StagingBelt` chunks (bump-allocated), each entry corresponds to one
-/// texture region and is returned to the pool as a whole unit.
+/// Whole-unit pool entry, unlike bump-allocated belt chunks.
 pub(super) struct TextureStagingEntry {
     pub buffer: sys::Buffer,
     pub memory: sys::DeviceMemory,
-    /// Allocated byte capacity of this entry.
     pub capacity: u64,
-    /// Permanently-mapped CPU pointer into `memory`, stored as `usize` for `Send`.
+    /// Stored as `usize` for `Send`.
     mapped: usize,
 }
 
 impl TextureStagingEntry {
-    /// Returns the permanently-mapped write pointer for this entry.
     pub const fn mapped_ptr(&self) -> *mut u8 {
         self.mapped as *mut u8
     }
 
-    /// Destroy this entry's Vulkan resources. Caller must ensure the GPU is idle
-    /// with respect to any in-flight copy commands that referenced this buffer.
+    /// Caller ensures no in-flight copy references this buffer.
     pub(super) unsafe fn destroy(self, logical_device: &LogicalDevice) {
         unsafe {
             let _ = logical_device.unmap_memory2(self.memory);
@@ -234,13 +215,7 @@ impl TextureStagingEntry {
     }
 }
 
-/// Timeline-gated free-list pool for texture-upload staging buffers.
-///
-/// Eliminates per-frame `vkAllocateMemory` / `vkFreeMemory` calls by recycling
-/// entries whose GPU copy timeline has advanced past their release point.
-///
-/// Lifecycle per entry: `acquire` → CPU fills → GPU copy → `release` (tagged
-/// with timeline signal value) → `reclaim` (when GPU completed) → back to free list.
+/// Timeline-gated free list; entries recycle once their copy retires.
 pub(super) struct TextureStagingPool {
     free: Vec<TextureStagingEntry>,
     in_flight: Vec<(u64, Vec<TextureStagingEntry>)>,
@@ -254,10 +229,6 @@ impl TextureStagingPool {
         }
     }
 
-    /// Acquire a staging entry with at least `size` bytes of capacity.
-    ///
-    /// Returns a recycled free entry on a pool hit. On a miss, allocates a new
-    /// permanently-mapped entry. The entry's mapped memory is ready for `memcpy`.
     pub fn acquire(
         &mut self,
         instance: &sys::Instance,
@@ -272,20 +243,14 @@ impl TextureStagingPool {
         allocate_texture_staging_entry(instance, logical_device, size)
     }
 
-    /// Try to acquire from the free list only (no allocation).
-    ///
-    /// Returns `Some(entry)` on a hit, `None` on a miss. Used in tests to
-    /// verify pooling without requiring a real Vulkan device.
+    /// Free-list only; lets tests verify pooling without a device.
     #[cfg(test)]
     pub(super) fn acquire_from_free_only(&mut self, size: u64) -> Option<TextureStagingEntry> {
         let pos = self.free.iter().rposition(|e| e.capacity >= size)?;
         Some(self.free.swap_remove(pos))
     }
 
-    /// Tag `entries` with `timeline_value` and move them to in-flight.
-    ///
-    /// Entries become available for reuse once `reclaim(completed)` is called
-    /// with `completed >= timeline_value`.
+    /// Entries recycle once `reclaim(completed)` reaches `timeline_value`.
     pub fn release(&mut self, timeline_value: u64, entries: Vec<TextureStagingEntry>) {
         if !entries.is_empty() {
             let _tz = crate::tracy_zone!("vk.texture_staging.release");
@@ -293,7 +258,6 @@ impl TextureStagingPool {
         }
     }
 
-    /// Move entries whose timeline has completed back to the free list.
     pub fn reclaim(&mut self, completed_timeline: u64) {
         let _tz = crate::tracy_zone!("vk.texture_staging.reclaim");
         let mut i = 0;
@@ -307,11 +271,8 @@ impl TextureStagingPool {
         }
     }
 
-    /// Destroy all free and in-flight entries unconditionally.
-    ///
     /// # Safety
-    /// Must only be called when the device is idle — all GPU copy commands
-    /// referencing in-flight entries must have completed.
+    /// Device must be idle: all copies referencing in-flight entries completed.
     pub unsafe fn destroy_all(&mut self, logical_device: &LogicalDevice) {
         unsafe {
             for entry in self.free.drain(..) {
@@ -381,8 +342,7 @@ fn allocate_texture_staging_entry(
 mod tests {
     use super::*;
 
-    /// Build a dummy entry with null Vulkan handles for pool logic tests.
-    /// These entries must never be `destroy()`ed.
+    /// Null-handle dummy for pool tests; must never be destroyed.
     fn dummy_entry(capacity: u64) -> TextureStagingEntry {
         TextureStagingEntry {
             buffer: sys::Buffer::NULL,

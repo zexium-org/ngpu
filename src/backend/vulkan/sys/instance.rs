@@ -1,5 +1,3 @@
-//! Instance state: raw handle, dispatch table, resolved commands.
-
 use core::ptr;
 use std::sync::Arc;
 
@@ -11,15 +9,14 @@ use super::handle::InstanceHandle;
 use super::library::Library;
 
 pub(super) struct InstanceShared {
-    /// Keeps the loaded library alive for the instance and every clone.
+    /// Keeps the library alive for the instance and every clone.
     library: Library,
     table: VkInstanceDispatchTable,
     fns: InstanceFns,
     api_version: u32,
 }
 
-/// Instance with its dispatch tables. Clones share the tables (`ash::Instance`
-/// equivalent). Destruction is explicit: [`Instance::destroy_instance`].
+/// Clones share the tables. Destruction is explicit.
 #[derive(Clone)]
 pub struct Instance {
     pub(super) handle: InstanceHandle,
@@ -27,12 +24,10 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Loads the instance tables and verifies the required commands. On failure the
-    /// instance is destroyed.
+    /// On failure the instance is destroyed.
     ///
     /// # Safety
-    ///
-    /// `handle` must be a valid instance created by `library` with `api_version`.
+    /// `handle` is a valid instance created by `library` with `api_version`.
     pub(super) unsafe fn from_raw_parts(
         library: Library,
         handle: InstanceHandle,
@@ -63,7 +58,6 @@ impl Instance {
         self.handle
     }
 
-    /// Negotiated instance API version (packed `VK_MAKE_API_VERSION`).
     pub fn api_version(&self) -> u32 {
         self.shared.api_version
     }

@@ -1,5 +1,3 @@
-//! Runtime management logic.
-
 use super::types::{self, PhysicalDeviceInfo};
 use super::{DeviceHandle, VulkanState};
 use crate::backend::vulkan::sys;
@@ -14,7 +12,6 @@ use std::ffi::CStr;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-/// Enumerate available physical devices/adapters.
 pub(super) fn enumerate(physical_devices: &[PhysicalDeviceInfo]) -> Vec<AdapterInfo> {
     physical_devices
         .iter()
@@ -52,28 +49,24 @@ pub(super) fn enumerate(physical_devices: &[PhysicalDeviceInfo]) -> Vec<AdapterI
         .collect()
 }
 
-/// Hardware RT / mesh flags queried from device extensions + `VkPhysicalDeviceFeatures2`.
 #[derive(Clone, Copy, Default)]
 pub struct RtMeshFeatures {
     pub ray_tracing: RayTracingFeatures,
     pub mesh: MeshFeatures,
 }
 
-/// Ray-tracing flags of [`RtMeshFeatures`].
 #[derive(Clone, Copy, Default)]
 pub struct RayTracingFeatures {
     pub ray_query: bool,
     pub pipelines: bool,
 }
 
-/// Mesh-shading flags of [`RtMeshFeatures`].
 #[derive(Clone, Copy, Default)]
 pub struct MeshFeatures {
     pub mesh_shaders: bool,
     pub amplification_shaders: bool,
 }
 
-/// Probe RT and mesh-shader support without creating a logical device.
 pub(super) fn query_rt_mesh_features(
     instance: &sys::Instance,
     handle: sys::PhysicalDevice,
@@ -133,7 +126,7 @@ pub(super) fn query_rt_mesh_features(
     }
 }
 
-/// dma-buf と opaque fd 同期の取り込みに必要な 4 拡張が揃うか（unix のみ）。
+/// All four dma-buf/opaque-fd import extensions present (unix only).
 pub(super) fn query_external_texture(
     instance: &sys::Instance,
     handle: sys::PhysicalDevice,
@@ -157,7 +150,6 @@ pub(super) fn query_external_texture(
     })
 }
 
-/// Build the public capability snapshot for a physical adapter.
 pub(super) fn adapter_capabilities(
     physical_devices: &[PhysicalDeviceInfo],
     adapter_id: u32,
@@ -200,7 +192,6 @@ pub(super) fn adapter_capabilities(
     caps
 }
 
-/// Sample counts usable as a color attachment of each format alongside any depth buffer.
 pub(super) fn query_sample_support(
     instance: &sys::Instance,
     handle: sys::PhysicalDevice,
@@ -233,8 +224,7 @@ pub(super) fn query_sample_support(
     })
 }
 
-/// The subgroup size of compute shaders, when it cannot vary (the minimum and maximum
-/// subgroup sizes agree) and compute subgroups can shuffle.
+/// Subgroup size when fixed (min equals max) and compute subgroups can shuffle.
 pub(super) fn query_subgroup_width(
     instance: &sys::Instance,
     handle: sys::PhysicalDevice,
@@ -252,7 +242,6 @@ pub(super) fn query_subgroup_width(
     (shuffles && fixed && subgroup.subgroupSize > 0).then_some(subgroup.subgroupSize)
 }
 
-/// Create a logical device from a physical device adapter ID.
 #[expect(clippy::too_many_lines)]
 pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceHandle> {
     const NV_COMPUTE_DERIVATIVES: &CStr = c"VK_NV_compute_shader_derivatives";
@@ -365,9 +354,8 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         false
     };
 
-    // Sparse features without a SPARSE_BINDING queue cannot bind anything;
-    // disable sparse instead of failing device creation (llvmpipe reports the
-    // features without a sparse queue family).
+    // Sparse features without a sparse-binding queue cannot bind; disable sparse
+    // instead of failing creation (llvmpipe reports features without the queue).
     let sparse_queue_family_index = if supports_sparse {
         if let Some((idx, _)) = queue_families.iter().enumerate().find(|(_, props)| {
             sys::QueueFlags::from_raw(props.queueFlags).contains(sys::QueueFlags::SPARSE_BINDING)
@@ -397,9 +385,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         );
     }
 
-    // VK_EXT_pipeline_robustness is optional (absent on llvmpipe): enabling the
-    // extension or feature unconditionally fails vkCreateDevice there with
-    // ERROR_EXTENSION_NOT_PRESENT / ERROR_FEATURE_NOT_PRESENT.
+    // Optional extension: enabling it unconditionally fails creation where absent (llvmpipe).
     let has_pipeline_robustness = available_device_exts.contains("VK_EXT_pipeline_robustness")
         && supported_robustness.pipelineRobustness == sys::VK_TRUE;
     if !has_pipeline_robustness {
@@ -408,12 +394,8 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
         );
     }
 
-    // Feature dependencies (Vulkan spec): descriptorBinding* and
-    // runtimeDescriptorArray require descriptorIndexing; non-uniform
-    // indexing requires the matching core dynamic-indexing feature;
-    // shaderFloat16/shaderInt8 require 16/8-bit storage access. Enabling a
-    // feature without its dependency is invalid and strict drivers
-    // (llvmpipe) fail vkCreateDevice with ERROR_FEATURE_NOT_PRESENT.
+    // Feature dependencies are strict: enabling a feature without its dependency
+    // fails `vkCreateDevice` on strict drivers (llvmpipe).
     let descriptor_indexing =
         enable_if_present(supported_12.descriptorIndexing, "descriptorIndexing");
     let dyn_uniform = enable_if_present(
@@ -684,8 +666,7 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     } else {
         tracing::warn!("VK_KHR_swapchain is not available; presentation is disabled");
     }
-    // vkMapMemory2 is Vulkan 1.4 core; only enable the KHR alias extension
-    // when advertised (enabling an unadvertised extension fails creation).
+    // `vkMapMemory2` is core in 1.4; enable the KHR alias only when advertised.
     if available_device_exts.contains("VK_KHR_map_memory2") {
         device_extensions.push(c"VK_KHR_map_memory2".as_ptr());
     }
@@ -1157,7 +1138,6 @@ pub(super) fn create(state: &mut VulkanState, adapter_id: u32) -> Result<DeviceH
     Ok(handle)
 }
 
-/// Synthetic submission context for device-queue render epoch stamps.
 fn create_device_owner_context(
     state: &mut VulkanState,
     device_handle: DeviceHandle,
@@ -1213,7 +1193,6 @@ fn create_device_owner_context(
     Ok(())
 }
 
-/// Destroy a logical device and all resources associated with it.
 #[expect(clippy::too_many_lines)]
 pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
     let device_owner = state.devices.owners.remove(&device_handle);
@@ -1648,7 +1627,6 @@ pub(super) fn destroy(state: &mut VulkanState, device_handle: DeviceHandle) {
     }
 }
 
-/// Check if a device handle is valid.
 pub(super) fn is_valid(state: &VulkanState, device_handle: DeviceHandle) -> bool {
     state.devices.logical.contains_key(&device_handle)
 }

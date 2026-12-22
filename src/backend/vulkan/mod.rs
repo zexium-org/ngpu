@@ -1,16 +1,6 @@
-//! Vulkan backend implementation.
-//!
-//! Targets Vulkan 1.4+ with dynamic rendering.
-//! Supports surface presentation on Windows (`VK_KHR_win32_surface`), Linux
-//! (`VK_KHR_wayland_surface`), and Android (`VK_KHR_android_surface`) when the
-//! loader advertises them. A headless loader still creates an instance.
-//! `create_surface` returns an error when the surface extension or
-//! `VK_KHR_swapchain` was not enabled.
-//!
-//! ## Module Structure
-//!
-//! - `types`: Internal state structs for devices, buffers, shaders, etc.
-//! - `utils`: Format conversion and memory type helpers
+//! Vulkan 1.4+ backend with dynamic rendering. Surface extensions are enabled
+//! only when advertised; a headless loader still creates an instance, and
+//! surface creation then errors.
 
 #![allow(clippy::unnecessary_cast)]
 
@@ -63,21 +53,12 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char};
 use std::sync::{Arc, Mutex, RwLock};
 
-/// Process-global lock serialising `vkCreateInstance` and `vkDestroyInstance`.
-///
-/// The Vulkan spec marks both calls as implicitly externally synchronized at the
-/// loader level (ICD enumeration, dispatch-table construction, layer init). No
-/// internal lock protects that global state, so concurrent calls from different
-/// test threads produce undefined behaviour — visible as a SIGSEGV on lavapipe
-/// and as heap corruption on other software renderers.  Hardware drivers often
-/// have incidental internal serialisation that masks the race, but the UB exists
-/// regardless.  Holding this lock only for the duration of instance
-/// creation/destruction adds negligible overhead in production (instances are
-/// long-lived) while making tests safe under the default parallel test runner.
+/// Serialises `vkCreateInstance`/`vkDestroyInstance`: both are implicitly
+/// externally synchronized at the loader level, and concurrent calls are UB
+/// (SIGSEGV on lavapipe) despite incidental driver locking.
 static VK_INSTANCE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Extract push-constant slot categories for a render pipeline from shader
-/// reflection. Fragment shader data takes precedence; vertex is a fallback.
+/// Fragment reflection takes precedence; vertex is the fallback.
 fn render_reflection_data(
     shaders: &HashMap<ShaderHandle, ShaderState>,
     vertex_shader: ShaderHandle,
@@ -106,13 +87,9 @@ fn render_reflection_data(
     )
 }
 
-/// Highest instance API Ngpu is designed to use. Physical devices are still
-/// filtered to Vulkan 1.4+; this value may be lowered to match an older
-/// `VK_LAYER_KHRONOS_validation` so the loader does not warn.
+/// Highest API version used; may be lowered to match an older validation layer.
 const VULKAN_TARGET_API: u32 = sys::vk_make_api_version(0, 1, 4, 0);
 
-/// Khronos instance validation when `validation` requests GPU API checks, or when the loader
-/// forces `VK_LAYER_KHRONOS_validation` via `VK_INSTANCE_LAYERS`.
 fn vulkan_instance_validation_enabled(validation: crate::validation_env::Validation) -> bool {
     if validation.contains(crate::validation_env::Validation::GPU_API) {
         return true;
@@ -135,8 +112,7 @@ const fn api_version_older(a: u32, b: u32) -> bool {
     am < bm || (am == bm && an < bn)
 }
 
-/// Instance `apiVersion` to advertise. Clamped to the Khronos validation layer's
-/// spec version when that layer is enabled (VUID loader warning otherwise).
+/// Clamped to the validation layer's spec version when it is enabled.
 fn instance_api_version(entry: &sys::Library, enable_validation: bool) -> u32 {
     let mut api = VULKAN_TARGET_API;
     if enable_validation
@@ -158,7 +134,6 @@ fn instance_api_version(entry: &sys::Library, enable_validation: bool) -> u32 {
     api
 }
 
-/// Vulkan backend.
 pub struct VulkanBackend {
     state: VulkanState,
 }
@@ -214,8 +189,6 @@ fn instance_extension_names(entry: &sys::Library) -> Result<HashSet<String>> {
         .collect())
 }
 
-/// Enable `VK_KHR_surface` and the platform surface extension when the loader
-/// advertises both. Otherwise leave the instance headless.
 fn push_advertised_surface_extensions(
     extensions: &mut Vec<*const c_char>,
     available: &HashSet<String>,
@@ -245,7 +218,6 @@ fn push_advertised_surface_extensions(
     }
 }
 
-/// Instance plus the validation plumbing created alongside it.
 struct CreatedInstance {
     instance: sys::Instance,
     surface_extensions: bool,
@@ -254,7 +226,6 @@ struct CreatedInstance {
     debug_messenger: sys::DebugUtilsMessenger,
 }
 
-/// Warns once when the environment forces validation layers on instances that did not request GPU API validation.
 fn warn_ambient_validation_layers() {
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {
@@ -266,8 +237,6 @@ fn warn_ambient_validation_layers() {
     });
 }
 
-/// Creates the instance with the surface extensions the loader advertises and, when
-/// `enable_validation` is set, the validation layer and debug messenger.
 fn create_vulkan_instance(
     entry: &sys::Library,
     validation: crate::validation_env::Validation,
@@ -357,7 +326,6 @@ fn create_vulkan_instance(
     })
 }
 
-/// Lists the Vulkan 1.4+ physical devices; fails when none qualifies.
 fn enumerate_compatible_physical_devices(
     instance: &sys::Instance,
 ) -> Result<Vec<PhysicalDeviceInfo>> {
@@ -434,7 +402,6 @@ fn enumerate_compatible_physical_devices(
 }
 
 impl VulkanBackend {
-    /// Create a new Vulkan backend that runs the checks in `validation`.
     pub fn with_validation(validation: crate::validation_env::Validation) -> Result<Self> {
         tracing::info!("Initializing Vulkan backend");
 
@@ -504,7 +471,6 @@ impl VulkanBackend {
         debug_utils::combine_validation(self.state.validation_sink.as_ref(), result)
     }
 
-    /// Compile a shader for a specific stage on demand.
     fn ensure_shader_stage_compiled(
         &self,
         shader_handle: ShaderHandle,
@@ -1774,10 +1740,7 @@ impl crate::backend::GpuBackendSubmitSession for VulkanBackend {
 mod validation_fatal_tests {
     use super::*;
 
-    /// True when this process would select Vulkan as the Ngpu backend.
-    ///
-    /// Non-Vulkan CI jobs (Metal, DX12, WebGPU) compile `feature = "vulkan"` but
-    /// must not spawn a Khronos subprocess.
+    /// Non-Vulkan CI compiles the feature but must not spawn a Khronos subprocess.
     fn selected_backend_is_vulkan() -> bool {
         if let Ok(s) = std::env::var("NGPU_BACKEND") {
             return matches!(s.to_ascii_lowercase().as_str(), "vulkan" | "vk");
