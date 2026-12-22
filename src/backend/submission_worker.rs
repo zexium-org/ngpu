@@ -248,16 +248,16 @@ impl SubmissionWorker {
             self.enqueue(tv, work)?;
             return self.wait_submitted(tv);
         }
-        let _pending = PendingGuard(&self.pending);
+        let pending = PendingGuard(&self.pending);
         let _gate = self.execution_gate.lock_unpoisoned();
         match execute_catching_panic(work) {
             Ok(()) => {
-                advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
+                finish_submitted_epoch(&self.submitted_epoch, &self.wait_notify, pending, tv);
                 Ok(())
             }
             Err(e) => {
                 self.latched_error.store(tv, e, true);
-                advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
+                finish_submitted_epoch(&self.submitted_epoch, &self.wait_notify, pending, tv);
                 self.check_error()
             }
         }
@@ -370,12 +370,32 @@ fn execute_catching_panic(work: Box<dyn PendingSubmit>) -> Result<()> {
     }
 }
 
+#[cfg_attr(
+    not(all(feature = "dx12", target_os = "windows")),
+    expect(
+        dead_code,
+        reason = "only synchronous DX12 submits advance without a pending guard"
+    )
+)]
 fn advance_submitted_epoch(
     submitted_epoch: &AtomicU64,
     wait_notify: &Arc<(Mutex<()>, Condvar)>,
     tv: u64,
 ) {
     submitted_epoch.fetch_max(tv, Ordering::Release);
+    notify_waiters(wait_notify);
+}
+
+/// Advance the epoch, drop the pending guard, then wake waiters, so a waiter
+/// that returns from `wait_submitted` already observes `is_idle()`.
+fn finish_submitted_epoch(
+    submitted_epoch: &AtomicU64,
+    wait_notify: &Arc<(Mutex<()>, Condvar)>,
+    pending: PendingGuard<'_>,
+    tv: u64,
+) {
+    submitted_epoch.fetch_max(tv, Ordering::Release);
+    drop(pending);
     notify_waiters(wait_notify);
 }
 
@@ -470,11 +490,11 @@ fn worker_loop(
         match msg {
             WorkerMessage::Submit { tv, work } => {
                 let _exec = crate::tracy_zone!("ngpu.submit_worker.execute");
-                let _pending = PendingGuard(pending);
+                let pending = PendingGuard(pending);
                 let _gate = execution_gate.lock_unpoisoned();
                 match execute_catching_panic(work) {
                     Ok(()) => {
-                        advance_submitted_epoch(submitted_epoch, wait_notify, tv);
+                        finish_submitted_epoch(submitted_epoch, wait_notify, pending, tv);
                     }
                     Err(e) => {
                         let error = e;
@@ -489,7 +509,7 @@ fn worker_loop(
                             );
                         }
                         latched_error.store(tv, error, false);
-                        advance_submitted_epoch(submitted_epoch, wait_notify, tv);
+                        finish_submitted_epoch(submitted_epoch, wait_notify, pending, tv);
                     }
                 }
             }

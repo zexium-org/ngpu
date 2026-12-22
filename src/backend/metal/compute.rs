@@ -695,10 +695,11 @@ impl<'a> SubmissionUploads<'a> {
 
 /// Threads per threadgroup declared by `pipeline`'s `[numthreads]` attribute.
 const fn thread_group_size(pipeline: &ComputePipelineState) -> MTLSize {
+    let [width, height, depth] = pipeline.workgroup_size;
     MTLSize {
-        width: pipeline.workgroup_size[0] as usize,
-        height: pipeline.workgroup_size[1] as usize,
-        depth: pipeline.workgroup_size[2] as usize,
+        width: width as usize,
+        height: height as usize,
+        depth: depth as usize,
     }
 }
 
