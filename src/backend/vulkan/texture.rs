@@ -1222,6 +1222,7 @@ pub(super) fn set_debug_name(
         return;
     };
     let name_info = sys::vk_struct!(sys::VkDebugUtilsObjectNameInfoEXT {
+        objectType: sys::VkObjectType::OBJECT_TYPE_IMAGE,
         objectHandle: image.raw(),
         pObjectName: name_cstr.as_ptr()
     });
