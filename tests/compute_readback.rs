@@ -230,3 +230,34 @@ fn compute_pass_without_pipeline_fails_at_finish() {
 
     assert!(encoder.finish().is_err());
 }
+
+#[test]
+fn clear_buffer_zeroes_range_then_dispatch_sees_it() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let buffer = storage_buffer(
+        &gpu.device,
+        &sequence(16).iter().map(|v| v + 1).collect::<Vec<_>>(),
+    )?;
+    let pipeline = doubling_pipeline(&gpu.device)?;
+
+    let mut encoder = gpu.device.create_command_encoder(Some("clear"));
+    encoder.clear_buffer(&buffer, 4 * WORD_BYTES, Some(8 * WORD_BYTES));
+    {
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
+            &buffer,
+            Access::READ | Access::WRITE,
+        )]);
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+
+    let mut expected: Vec<u32> = (1..=16).map(|v| v * 2).collect();
+    expected[4..12].fill(0);
+    assert_eq!(read_words(&gpu.queue, &buffer, 0, 16)?, expected);
+    Ok(())
+}
