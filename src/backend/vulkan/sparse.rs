@@ -1,14 +1,9 @@
-//! [`vkQueueBindSparse`] helpers.
-//!
-//! [`vkQueueBindSparse`]: https://registry.khronos.org/vulkan/specs/latest/man/html/vkQueueBindSparse.html
-
 use crate::backend::vulkan::sys;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 
 use std::sync::{Arc, Mutex};
 
-/// Query sparse **buffer** binding alignment (typically 64 KiB).
 pub fn query_sparse_buffer_block_size(device: &sys::Device) -> Result<sys::VkDeviceSize> {
     let buf_info = sys::vk_struct!(sys::VkBufferCreateInfo {
         size: 256 * 1024,

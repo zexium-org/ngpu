@@ -1,5 +1,3 @@
-//! Vulkan frame-table buffers and prologue (staging upload + device-local copy).
-
 use super::BufferHandle;
 use super::types::{
     self, BufferState, LogicalDevice, SharedBufferTable, SharedContextFrameTable, SharedContextMap,
@@ -19,32 +17,27 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// Sentinel in [`ContextFrameTable::last_token_for_row`]: row is reserved for CPU
-/// staging / recording and must not be claimed by another submitter until
-/// [`record_submission`] stores the GPU timeline value (or `0` on abort).
+/// Row reserved for CPU staging/recording; no other submitter may claim it until
+/// the GPU timeline value (or `0` on abort) is recorded.
 const ROW_IN_USE: u64 = u64::MAX;
 
-/// Per-context frame-table GPU resources and ring state.
 pub struct ContextFrameTable {
     pub selector: BufferHandle,
     pub device_table: BufferHandle,
-    /// Bindless storage slot of this context's selector cell (shader `_rs1`).
+    /// Bindless slot of the selector cell (shader `_rs1`).
     pub selector_slot: u32,
-    /// Bindless storage slot of this context's device-local table (shader `_rs2`).
+    /// Bindless slot of the device-local table (shader `_rs2`).
     pub table_slot: u32,
     pub staging: sys::Buffer,
     pub staging_memory: sys::DeviceMemory,
     pub staging_mapped: usize,
     pub submission_counter: AtomicU32,
-    /// Last GPU timeline value that used each upload row (`0` = free/unused,
-    /// [`ROW_IN_USE`] = reserved by a submitter that has not yet recorded).
-    ///
-    /// Reuse waits for this value on the context timeline semaphore — backpressure
-    /// when CPU submission outruns GPU consumption of the finite ring.
+    /// Last timeline value per row (`0` free, `ROW_IN_USE` reserved). Reuse waits
+    /// on it: backpressure when submission outruns the finite ring.
     pub last_token_for_row: [AtomicU64; FRAME_TABLE_ROWS as usize],
 }
 
-/// Stub frame table for the synthetic device-owner context (never used for recording).
+/// Stub for the device-owner context; never used for recording.
 pub fn device_owner_frame_table_stub() -> SharedContextFrameTable {
     use std::sync::Arc;
     Arc::new(ContextFrameTable {
@@ -60,18 +53,14 @@ pub fn device_owner_frame_table_stub() -> SharedContextFrameTable {
     })
 }
 
-/// Reserve user bindless slots once per device (low protocol slots stay unused).
+/// Reserves user slots once per device; low protocol slots stay unused.
 pub fn reserve_device_bindless_slots(ld: &LogicalDevice) {
     ld.resource_registry
         .ensure_storage_start(FRAME_TABLE_USER_SLOT_BASE);
 }
 
-/// Create per-context frame-table buffers at per-context bindless storage slots.
-///
-/// Slots come from the device's descriptor registry (like any other buffer), so
-/// concurrent contexts never share mutable descriptor slots and no rebinding at
-/// execute time is needed. The slot indices reach shaders via push constants
-/// (`_rs1`/`_rs2`).
+/// Per-context slots from the registry, so contexts never share descriptor
+/// slots and no rebinding at execute time is needed (`_rs1`/`_rs2` via push constants).
 pub fn init_context(
     state: &VulkanState,
     instance: &sys::Instance,
@@ -129,7 +118,6 @@ pub fn init_context(
     Ok(ft)
 }
 
-/// Lazy-init the device-owned frame table used by legacy `render_to_target`.
 #[cfg_attr(
     not(any(test, target_os = "macos", target_os = "ios")),
     expect(
@@ -158,11 +146,8 @@ pub fn ensure_legacy_frame_table(
     Ok(ft)
 }
 
-/// Write this context's selector/table descriptors at its per-context slots.
-///
-/// Called once at context init. Each context owns disjoint heap indices from the
-/// registry, so concurrent inits may write the shared descriptor set safely
-/// (non-overlapping bindings). No rebinding at execute time is ever needed.
+/// Contexts own disjoint heap indices, so concurrent inits may write the shared
+/// descriptor set (non-overlapping bindings).
 pub fn bind_to_bindless_heap(
     ld: &LogicalDevice,
     ft: &ContextFrameTable,
@@ -217,9 +202,6 @@ fn write_storage_at_slot(
     }
 }
 
-/// Destroy per-context frame-table resources: staging, the selector and table
-/// buffers, and their per-context bindless slots.
-///
 /// Caller guarantees the context's GPU work has fully retired.
 pub fn destroy_context(state: &VulkanState, ld: &LogicalDevice, ft: &ContextFrameTable) {
     destroy_context_resources(&state.resources.buffers, ld, ft);
@@ -249,7 +231,6 @@ pub fn destroy_context_resources(
     registry.reclaim_buffer_slots(ft.device_table);
 }
 
-/// Roll back buffer registry entries when [`init_context`] fails mid-flight.
 fn release_registered_buffers(state: &VulkanState, ld: &LogicalDevice, handles: &[BufferHandle]) {
     let mut buffers = state.resources.buffers.write_unpoisoned();
     for &handle in handles {
@@ -385,7 +366,7 @@ fn create_scattered_u32_buffer_registered(
     Ok((handle, bindless_slot))
 }
 
-/// `ALL_COMMANDS` covers ray-tracing shader stages without naming stages whose device features may be disabled.
+/// `ALL_COMMANDS` covers ray-tracing stages without naming possibly-disabled features.
 fn prologue_pre_copy_barrier(
     device: &sys::Device,
     cmd: sys::CommandBuffer,
@@ -504,7 +485,7 @@ fn record_table_copies(
     Ok(())
 }
 
-/// Record the GPU timeline value that owns `row` after Signal (or `0` to abort a reservation).
+/// Records the owning timeline value for `row` (`0` aborts a reservation).
 pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     debug_assert!(
         token != ROW_IN_USE,
@@ -517,7 +498,7 @@ pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     }
 }
 
-/// Clears [`ROW_IN_USE`] on drop unless [`Self::take`] / [`Self::commit`] runs first.
+/// Clears `ROW_IN_USE` on drop unless taken/committed first.
 pub struct RowReservation<'a> {
     ft: &'a ContextFrameTable,
     row: Option<u32>,
@@ -564,7 +545,6 @@ fn wait_for_timeline(device: &sys::Device, semaphore: sys::Semaphore, token: u64
     Ok(())
 }
 
-/// Wait until `semaphore` has reached the prior token, then claim the row with [`ROW_IN_USE`].
 fn reserve_row_with_backpressure(
     ft: &ContextFrameTable,
     row: u32,
@@ -594,7 +574,7 @@ fn reserve_row_with_backpressure(
     }
 }
 
-/// Legacy path has no timeline; prior users must [`record_submission`](`0`) after `queue_wait_idle`.
+/// Legacy path: prior users must record `0` after `queue_wait_idle`.
 #[cfg_attr(
     not(any(test, target_os = "macos", target_os = "ios")),
     expect(
@@ -640,10 +620,8 @@ fn write_row_payload(ft: &ContextFrameTable, data: &[u32], row: u32) {
     }
 }
 
-/// CPU staging write before a submission (row bump + table bytes; GPU copy is in the CB).
-///
-/// When the ring wraps onto a row still referenced by in-flight GPU work, this blocks on
-/// that work's timeline value (bounded pipeline backpressure) before overwriting upload bytes.
+/// Blocks on the row's prior timeline value before overwriting upload bytes
+/// when the ring wraps onto in-flight work.
 fn write_staging_for_submission(
     contexts: &SharedContextMap,
     ld: &super::types::LogicalDevice,
@@ -665,7 +643,6 @@ fn write_staging_for_submission(
     Ok(row)
 }
 
-/// CPU staging write for legacy standalone render (no context eviction).
 #[cfg_attr(
     not(any(test, target_os = "macos", target_os = "ios")),
     expect(
@@ -685,7 +662,6 @@ fn write_staging_standalone(
     Ok(row)
 }
 
-/// CPU staging write + GPU copy prologue for legacy `render_to_target`.
 #[cfg_attr(
     not(any(test, target_os = "macos", target_os = "ios")),
     expect(
@@ -718,7 +694,6 @@ pub fn record_prologue_legacy(
     Ok(row)
 }
 
-/// GPU resources used when recording a frame-table prologue into a command buffer.
 #[derive(Clone, Copy)]
 pub struct PrologueRecording<'a> {
     pub frame_table: &'a ContextFrameTable,
@@ -728,13 +703,8 @@ pub struct PrologueRecording<'a> {
     pub on_graphics_queue: bool,
 }
 
-/// CPU staging write + GPU copy prologue.
-///
-/// The prologue copies the active row index into this context's selector buffer.
-/// That buffer is shared across all command buffers on the context; correctness
-/// assumes every submission for the context runs on the same FIFO queue so
-/// command buffers retire in submit order and a later prologue cannot clobber
-/// the selector while an earlier buffer's dispatches are still executing.
+/// The selector buffer is shared per context; correctness assumes one FIFO
+/// queue per context, so a later prologue cannot clobber it mid-execution.
 pub fn record_prologue(
     contexts: &SharedContextMap,
     ctx: super::ContextHandle,
@@ -766,7 +736,6 @@ pub fn record_prologue(
     Ok(row)
 }
 
-/// Refresh the active row in the device-local table without advancing the selector.
 pub fn sync_table_row_to_device(
     frame_table: &SharedContextFrameTable,
     buffers: &SharedBufferTable,
@@ -800,7 +769,6 @@ pub fn sync_table_row_to_device(
     Ok(())
 }
 
-/// Lower render commands and build staging for standalone render passes (not graph submit).
 pub fn prepare_render_commands(
     validation: crate::validation_env::Validation,
     buffers: &SharedBufferTable,
@@ -871,8 +839,6 @@ pub fn prepare_render_commands(
     Ok((staging.data, lowered, has_bindings))
 }
 
-/// Merge graph-level staging with render-local staging for row refresh after an
-/// earlier prologue in the same command buffer.
 pub fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> {
     let len = graph.len().max(render.len()).min(FRAME_TABLE_TABLE_U32S);
     let mut merged = vec![0u32; len];

@@ -1,51 +1,8 @@
-//! Surface and swapchain management for window presentation.
-//!
-//! ## Presentation strategy — scratch-texture path (max throughput)
-//!
-//! Instead of writing compute results directly to the swapchain image, each
-//! frame slot owns a device-local **scratch texture** (`ScratchTextureSlot`).
-//! Compute shaders write to the scratch image in `GENERAL` layout, exactly as
-//! they would on DX12's UAV scratch buffer.  At present time the scratch is
-//! copied into the acquired swapchain image in a single `vkCmdCopyImage`.
-//!
-//! This decouples the CPU's render phase from WSI image availability:
-//! `vkAcquireNextImageKHR` is called in `acquire()` immediately (semaphore-
-//! only, no CPU fence wait), so CPU recording proceeds without stalling.
-//! The GPU-side `image_available_semaphore` gates the copy submit.
-//!
-//! 1. **`acquire()`** — waits on the per-frame-slot timeline value (via
-//!    `vkWaitSemaphores`, near-zero cost since the value from N frames ago is
-//!    long past), calls `vkAcquireNextImageKHR` (semaphore-only, no CPU fence).
-//!    CPU bookkeeping runs next.  The slot's `ScratchTextureSlot` is lazily
-//!    created and its `TextureHandle` is returned as the frame texture.
-//!
-//! 2. **Middle of frame** — Ngpu's runtime submits compute work normally.
-//!    Task-graph splitting/fusion remains a runtime decision; surface WSI
-//!    only observes the final timeline value. Compute writes to the scratch
-//!    image in `GENERAL` layout. The swapchain image is not touched.
-//!
-//! 3. **`present()`** — records a one-shot copy CB:
-//!    `scratch GENERAL→TRANSFER_SRC`, `swapchain UNDEFINED→TRANSFER_DST`,
-//!    `vkCmdCopyImage`, `scratch TRANSFER_SRC→GENERAL`,
-//!    `swapchain TRANSFER_DST→PRESENT_SRC_KHR`.  When compute and graphics use
-//!    different queue families the scratch image is created `CONCURRENT` across
-//!    both families so layout barriers suffice (no queue-family ownership transfer).
-//!    The copy CB is submitted in a **single `vkQueueSubmit2`** waiting on
-//!    `image_available_semaphore` and the runtime's final timeline value,
-//!    signalling `render_finished_semaphore` and advancing the timeline. Then
-//!    `vkQueuePresentKHR`.
-//!
-//! NOTE: making the scratch-texture strategy opt-in / configurable (e.g. for
-//! a latency-sensitive mode that sacrifices throughput for lower frame
-//! latency) is future work.  The current design is pure max-throughput.
-//!
-//! ## Graphics (render-pass) path — unchanged
-//!
-//! When a caller submits a render pass via `surface::render()`, it still
-//! writes directly to the swapchain image using the pre-recorded per-image
-//! barrier CBs (`swapchain_prep_command_buffers` /
-//! `swapchain_render_present_command_buffers`).  The scratch texture is not
-//! touched in that path.
+//! Scratch-texture presentation: compute writes a per-slot device-local scratch
+//! image in `GENERAL`; present copies it into the acquired swapchain image.
+//! Acquire is semaphore-only, so recording never stalls on WSI. Cross-family
+//! scratch images are `CONCURRENT`, so barriers suffice (no ownership transfer).
+//! The graphics path still renders directly to the swapchain image.
 
 use super::types::{
     self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState,
@@ -73,10 +30,8 @@ use raw_window_handle::RawWindowHandle;
 #[cfg(target_os = "linux")]
 use raw_window_handle::RawDisplayHandle;
 
-/// スワップチェーン画像のミップ段数。
 const SWAPCHAIN_MIP_LEVELS: u32 = 1;
 
-/// Create platform-specific Vulkan surface.
 pub(super) fn create_platform_surface(
     instance: &sys::Instance,
     window: &dyn raw_window_handle::HasWindowHandle,
@@ -159,14 +114,12 @@ pub(super) fn create_platform_surface(
     }
 }
 
-/// Command buffers recorded once per swapchain image.
 struct PresentCommandBuffers {
     prep: Vec<sys::CommandBuffer>,
     compute_present: Vec<sys::CommandBuffer>,
     render_present: Vec<sys::CommandBuffer>,
 }
 
-/// Depth attachment image, its memory and its view.
 #[derive(Clone, Copy)]
 struct DepthAttachment {
     image: sys::Image,
@@ -174,7 +127,6 @@ struct DepthAttachment {
     view: sys::ImageView,
 }
 
-/// Swapchain state produced by a resize, applied to [`SurfaceState`] in one step.
 struct RecreatedSwapchain {
     swapchain: sys::Swapchain,
     images: Vec<sys::Image>,
@@ -210,7 +162,6 @@ impl RecreatedSwapchain {
     }
 }
 
-/// Whether `candidate` belongs to the format class `preference` names.
 fn matches_preference(
     candidate: sys::KnownSurfaceFormat,
     preference: SurfaceFormatPreference,
@@ -247,8 +198,7 @@ fn matches_preference(
     }
 }
 
-/// Picks the first format matching `preference`, then the first 8-bit RGBA/BGRA format,
-/// then the first reported format.
+/// First preference match, then first 8-bit RGBA/BGRA, then first reported.
 fn select_surface_format(
     formats: &[sys::SurfaceFormat],
     preference: SurfaceFormatPreference,
@@ -261,7 +211,7 @@ fn select_surface_format(
         .context("No suitable surface format")
 }
 
-/// Composite alpha for `requested`; an explicit mode the surface lacks is an error.
+/// An explicit mode the surface lacks is an error.
 fn select_composite_alpha(
     supported: sys::CompositeAlpha,
     requested: SurfaceAlphaMode,
@@ -287,7 +237,7 @@ fn select_composite_alpha(
     }
 }
 
-/// Extent for a new swapchain: the surface's fixed extent, or 800x600 clamped to the driver limits.
+/// Fixed extent, or 800x600 clamped to driver limits.
 fn initial_swapchain_extent(capabilities: &sys::VkSurfaceCapabilitiesKHR) -> sys::VkExtent2D {
     if capabilities.currentExtent.width != u32::MAX {
         return capabilities.currentExtent;
@@ -306,7 +256,7 @@ fn initial_swapchain_extent(capabilities: &sys::VkSurfaceCapabilitiesKHR) -> sys
     })
 }
 
-/// Swapchain image count: above the driver minimum and the frame ring, within the driver maximum.
+/// Above the driver minimum and the frame ring, within the driver maximum.
 fn swapchain_image_count(capabilities: &sys::VkSurfaceCapabilitiesKHR) -> u32 {
     let driver_max = if capabilities.maxImageCount > 0 {
         capabilities.maxImageCount
@@ -411,7 +361,6 @@ fn create_frame_sync(logical_device: &LogicalDevice) -> Result<Vec<FrameSync>> {
         .collect()
 }
 
-/// Creates a `DEVICE_LOCAL` depth image with its memory and view.
 fn create_depth_attachment(
     instance: &sys::Instance,
     logical_device: &LogicalDevice,
@@ -491,7 +440,6 @@ fn alloc_present_command_buffers(
     })
 }
 
-/// Registers one bindless storage texture per swapchain image.
 fn register_swapchain_textures(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
@@ -518,7 +466,6 @@ fn register_swapchain_textures(
         .collect()
 }
 
-/// Create a new surface for window presentation.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     instance: &sys::Instance,
@@ -649,10 +596,7 @@ impl DestroyDeviceRef<'_> {
     }
 }
 
-/// Wait only for GPU work tied to `surface_handle`, not the entire device.
-///
-/// Multi-window apps destroy surfaces one at a time while others keep rendering;
-/// `device_wait_idle` here would stall every live window on each close.
+/// Waits only for this surface's work; `device_wait_idle` would stall other windows.
 fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: SurfaceHandle) {
     let Some(surface_state) = state.resources.surfaces.get(&surface_handle) else {
         return;
@@ -703,7 +647,6 @@ fn wait_surface_gpu_idle(state: &super::types::VulkanState, surface_handle: Surf
     }
 }
 
-/// Destroy a surface and all associated resources.
 pub(super) fn destroy(state: &mut super::types::VulkanState, surface_handle: SurfaceHandle) {
     wait_surface_gpu_idle(state, surface_handle);
     destroy_impl(
@@ -715,8 +658,7 @@ pub(super) fn destroy(state: &mut super::types::VulkanState, surface_handle: Sur
     );
 }
 
-/// Like [`destroy`], but uses an already-resolved logical device (required during
-/// `device::destroy`, which removes the device from the map before tearing down surfaces).
+/// For `device::destroy`, which removes the device before tearing down surfaces.
 pub(super) fn destroy_with_logical_device(
     instance: &sys::Instance,
     logical_device: &types::LogicalDevice,
@@ -846,7 +788,6 @@ fn destroy_impl(
     }
 }
 
-/// Per-frame-slot values read once at the start of [`acquire`].
 struct AcquireFrame {
     device_handle: DeviceHandle,
     current_frame: usize,
@@ -873,7 +814,6 @@ fn read_acquire_frame(
     })
 }
 
-/// Waits until the GPU work that last used `current_frame` and the next slot's compute work has retired.
 fn wait_frame_slot_timelines(
     state: &super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -942,7 +882,6 @@ fn wait_frame_slot_timelines(
     Ok(())
 }
 
-/// Waits for and resets the slot's in-flight fence when a submit left it pending.
 fn wait_frame_fence(
     state: &mut super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -987,7 +926,6 @@ fn wait_frame_fence(
     Ok(())
 }
 
-/// Releases command buffers of every context whose timeline has advanced.
 fn reap_completed_timelines(
     state: &super::types::VulkanState,
     device_handle: DeviceHandle,
@@ -1027,7 +965,6 @@ fn reset_frame_slot(
     Ok(())
 }
 
-/// Publishes a successfully acquired image: scratch texture, signal and frame advance.
 fn commit_acquired_image(
     state: &mut super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -1067,12 +1004,8 @@ fn commit_acquired_image(
     Ok(())
 }
 
-/// Acquire the next swapchain image for rendering.
-///
-/// Calls `vkAcquireNextImageKHR` with semaphore-only synchronisation (no CPU
-/// fence) so the presentation engine's image handoff does not block the CPU.
-/// The acquired image is used at `present()` time as the copy destination;
-/// the caller writes to the per-slot **scratch texture** returned here.
+/// Semaphore-only acquire (no CPU fence); the caller writes the returned
+/// per-slot scratch texture, copied to the swapchain at present.
 pub(super) fn acquire(
     state: &mut super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -1152,7 +1085,6 @@ pub(super) fn acquire(
     }
 }
 
-/// Formats, present modes and composite alpha modes the platform surface reports.
 pub(super) fn capabilities(
     state: &super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -1221,7 +1153,7 @@ pub(super) fn capabilities(
     })
 }
 
-/// Whether the last acquire was suboptimal. Clears the flag.
+/// Clears the flag.
 pub(super) fn take_suboptimal(
     surfaces: &mut HashMap<SurfaceHandle, SurfaceState>,
     surface_handle: SurfaceHandle,
@@ -1231,7 +1163,6 @@ pub(super) fn take_suboptimal(
         .is_some_and(|surface_state| std::mem::take(&mut surface_state.suboptimal))
 }
 
-/// Get the texture handle for the currently acquired surface frame.
 pub(super) fn frame_texture(
     surfaces: &HashMap<SurfaceHandle, SurfaceState>,
     surface_handle: SurfaceHandle,
@@ -1273,7 +1204,6 @@ pub(super) fn submit_frame(
     Ok(ld.timeline_next.load(Ordering::Relaxed).saturating_sub(1))
 }
 
-/// Extent for a resized swapchain: the requested size clamped to the driver limits.
 fn clamp_swapchain_extent(
     capabilities: &sys::VkSurfaceCapabilitiesKHR,
     width: u32,
@@ -1291,9 +1221,6 @@ fn clamp_swapchain_extent(
     })
 }
 
-/// Destroys depth, scratch, swapchain-texture, command-buffer and image-view resources
-/// of the surface and leaves empty scratch slots behind.
-///
 /// Caller must have waited for the device to be idle.
 fn release_swapchain_resources(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1349,7 +1276,6 @@ fn release_swapchain_resources(
     Ok(())
 }
 
-/// Resize the surface's swapchain.
 pub(super) fn resize(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1463,7 +1389,7 @@ pub(super) fn resize(
     Ok(())
 }
 
-/// Set swapchain present mode (vsync). Recreates the swapchain when the mode changes.
+/// Recreates the swapchain when the mode changes.
 pub(super) fn set_present_mode(
     state: &mut super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -1550,7 +1476,6 @@ fn pick_vk_present_mode(
     Ok(vk_target)
 }
 
-/// Get the current size of the surface.
 pub(super) fn size(
     surfaces: &HashMap<SurfaceHandle, SurfaceState>,
     surface_handle: SurfaceHandle,
@@ -1560,7 +1485,6 @@ pub(super) fn size(
         .map_or((0, 0), |s| (s.width, s.height))
 }
 
-/// Get the format of the surface.
 pub(super) fn format(
     surfaces: &HashMap<SurfaceHandle, SurfaceState>,
     surface_handle: SurfaceHandle,
@@ -1571,7 +1495,6 @@ pub(super) fn format(
         .unwrap_or(TextureFormat::Bgra8UnormSrgb)
 }
 
-/// Handle of the slot's scratch texture when it exists at the surface size.
 fn reusable_scratch_handle(
     state: &super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -1592,7 +1515,6 @@ fn reusable_scratch_handle(
     size_matches.then_some(slot.texture_handle)
 }
 
-/// Destroys the slot's previous scratch texture, if any.
 fn release_scratch_slot(
     state: &mut super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -1625,7 +1547,6 @@ fn release_scratch_slot(
     Ok(())
 }
 
-/// Creates a `DEVICE_LOCAL` storage/transfer image with bound memory.
 fn create_scratch_image(
     instance: &sys::Instance,
     ld: &LogicalDevice,
@@ -1681,7 +1602,6 @@ fn create_scratch_image(
     Ok((image, memory))
 }
 
-/// One-shot `UNDEFINED → GENERAL` transition so compute shaders can write immediately.
 fn transition_scratch_image_to_general(ld: &LogicalDevice, image: sys::Image) -> Result<()> {
     let cb = ld.acquire_device_cmd_buffer()?;
     unsafe {
@@ -1735,12 +1655,6 @@ fn transition_scratch_image_to_general(ld: &LogicalDevice, image: sys::Image) ->
     Ok(())
 }
 
-/// Ensure the per-slot scratch texture exists for `frame_slot` at the current
-/// surface size.  Creates (or replaces) the slot if it is `None`, then
-/// performs a one-shot `UNDEFINED → GENERAL` layout transition so compute
-/// shaders can write to it immediately.
-///
-/// Returns the `TextureHandle` registered in the bindless descriptor set.
 fn ensure_scratch_texture_slot(
     state: &mut super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -1801,11 +1715,7 @@ fn ensure_scratch_texture_slot(
     Ok(texture_handle)
 }
 
-/// Register a swapchain image as a transient storage texture.
-///
-/// Creates a `VkImageView` with GENERAL layout intent and writes a storage-image
-/// descriptor into the bindless set. Returns a `TextureHandle` that the caller
-/// stores in `SurfaceState::current_texture_handle`.
+/// Storage descriptor registered with `GENERAL` layout intent.
 #[expect(clippy::too_many_arguments)]
 fn register_surface_texture(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1904,8 +1814,7 @@ fn register_surface_texture(
     Ok(handle)
 }
 
-/// Unregister a swapchain image texture (destroy view + bindless slot).
-/// Does NOT destroy the `VkImage` — it is owned by the swapchain.
+/// Does not destroy the `VkImage`; the swapchain owns it.
 fn unregister_swapchain_texture_with_device(
     logical_device: &types::LogicalDevice,
     textures: &SharedTextureTable,
@@ -1924,8 +1833,7 @@ fn unregister_swapchain_texture_with_device(
     }
 }
 
-/// Unregister a swapchain image texture (destroy view + bindless slot).
-/// Does NOT destroy the `VkImage` — it is owned by the swapchain.
+/// Does not destroy the `VkImage`; the swapchain owns it.
 fn unregister_swapchain_texture(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
@@ -1946,8 +1854,7 @@ fn unregister_swapchain_texture(
     }
 }
 
-/// Kept for compatibility with the `destroy()` path which unregisters via the
-/// same name used before the rename.  Delegates to `unregister_swapchain_texture`.
+/// Compatibility alias for the `destroy()` path.
 #[inline]
 fn unregister_surface_texture(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -1957,12 +1864,9 @@ fn unregister_surface_texture(
     unregister_swapchain_texture(devices, textures, tex_handle);
 }
 
-/// Allocate one primary command buffer per swapchain image and pre-record a
-/// reusable `UNDEFINED → GENERAL` barrier for each.  Always using `UNDEFINED`
-/// as `old_layout` lets the driver discard stale contents, which is correct
-/// since every frame overwrites the entire image.  The CBs are submitted as the
-/// first entry of each frame's `vkQueueSubmit2`, waiting on the acquire
-/// semaphore, so the images are only accessed after WSI has released them.
+/// `UNDEFINED` old layout lets the driver discard stale contents (every frame
+/// overwrites fully); submitted first, waiting on the acquire semaphore, so
+/// images are touched only after WSI release.
 fn alloc_and_record_prep_cbs(
     logical_device: &LogicalDevice,
     swapchain_images: &[sys::Image],
@@ -1982,8 +1886,7 @@ fn alloc_and_record_prep_cbs(
     )
 }
 
-/// Pre-record `GENERAL → PRESENT_SRC_KHR` barriers (one per swapchain image).
-/// Used as Submit 2 in the compute present path.
+/// Pre-recorded `GENERAL -> PRESENT_SRC_KHR` barriers, one per image.
 fn alloc_and_record_compute_present_cbs(
     logical_device: &LogicalDevice,
     swapchain_images: &[sys::Image],
@@ -2000,8 +1903,7 @@ fn alloc_and_record_compute_present_cbs(
     )
 }
 
-/// Pre-record `COLOR_ATTACHMENT_OPTIMAL → PRESENT_SRC_KHR` barriers (one per swapchain
-/// image). Used as Submit 2 in the graphics (render) present path.
+/// Pre-recorded `COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR` barriers.
 fn alloc_and_record_render_present_cbs(
     logical_device: &LogicalDevice,
     swapchain_images: &[sys::Image],
@@ -2018,8 +1920,6 @@ fn alloc_and_record_render_present_cbs(
     )
 }
 
-/// Generic helper: allocate one reusable CB per image and record a single
-/// image-memory barrier with the given parameters.
 #[expect(clippy::too_many_arguments)]
 fn alloc_and_record_present_cbs(
     logical_device: &LogicalDevice,

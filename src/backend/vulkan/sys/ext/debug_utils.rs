@@ -1,5 +1,3 @@
-//! `VK_EXT_debug_utils`: messenger (instance table) and object naming (device table).
-
 use core::ffi::c_void;
 use core::ptr;
 
@@ -14,7 +12,6 @@ use crate::backend::vulkan::sys::error::{Error, InitError, RawResult, Result, ch
 use crate::backend::vulkan::sys::handle::DebugUtilsMessenger;
 use crate::backend::vulkan::sys::instance::Instance;
 
-/// Instance-level commands.
 #[derive(Clone, Copy)]
 struct InstanceFns {
     create: unsafe extern "system" fn(
@@ -41,7 +38,6 @@ impl InstanceFns {
     }
 }
 
-/// Device-level commands.
 #[derive(Clone, Copy)]
 struct DeviceFns {
     set_name:
@@ -66,8 +62,6 @@ pub struct DebugUtils {
 }
 
 impl DebugUtils {
-    /// Resolves the messenger commands from `instance`, and the naming command from
-    /// `device` when given. Fails when the extension commands are missing.
     pub fn new(instance: &Instance, device: Option<&Device>) -> Result<Self, InitError> {
         let device = match device {
             Some(device) => Some((device.clone(), DeviceFns::resolve(device.table())?)),

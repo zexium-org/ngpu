@@ -1,5 +1,3 @@
-//! Vulkan ray-tracing pipelines and shader-binding tables.
-
 use super::types::{
     LogicalDevice, RayTracingPipelineState, SharedLogicalDevice, SharedRayTracingPipelineTable,
     VulkanState,
@@ -78,7 +76,7 @@ fn pipeline_stages(
     ]
 }
 
-/// グループ 0 = raygen、1 = miss、2 = triangles hit group（`pipeline_stages` の添字に対応）。
+/// Groups: 0 raygen, 1 miss, 2 triangles hit (matches `pipeline_stages`).
 fn shader_groups() -> [sys::VkRayTracingShaderGroupCreateInfoKHR; 3] {
     let general = |shader: u32| {
         sys::vk_struct!(sys::VkRayTracingShaderGroupCreateInfoKHR {
@@ -96,9 +94,7 @@ fn shader_groups() -> [sys::VkRayTracingShaderGroupCreateInfoKHR; 3] {
     ]
 }
 
-/// raygen / miss / hit の 3 グループハンドルを SBT メモリへ `region` 間隔で書き込む。
-///
-/// `handles` は 3 グループ分（`handle_size * 3` バイト）の連続列。
+/// `handles` holds 3 group handles (`handle_size * 3` bytes), written at `region` stride.
 fn write_sbt(
     ld: &LogicalDevice,
     sbt_memory: sys::DeviceMemory,
@@ -125,7 +121,6 @@ fn write_sbt(
     Ok(())
 }
 
-/// SBT 先頭アドレスから raygen / miss / hit の各リージョンを導出する。
 fn sbt_regions(base: u64, region: u64) -> [sys::VkStridedDeviceAddressRegionKHR; 3] {
     [0, 1, 2].map(|group| {
         sys::vk_plain!(sys::VkStridedDeviceAddressRegionKHR {
@@ -315,5 +310,5 @@ pub(super) fn bind_rt_descriptor_set(ld: &LogicalDevice, cmd: sys::CommandBuffer
     }
 }
 
-/// Used only to keep `VulkanState` in the module graph for destroy-on-idle helpers.
+/// Keeps `VulkanState` in the module graph for destroy-on-idle helpers.
 pub(super) const fn _mark_state(_: &VulkanState) {}

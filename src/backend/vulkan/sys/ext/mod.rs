@@ -1,5 +1,3 @@
-//! Extension command groups, each bound to the dispatch table fields it needs.
-
 mod acceleration_structure;
 mod debug_utils;
 #[cfg(unix)]

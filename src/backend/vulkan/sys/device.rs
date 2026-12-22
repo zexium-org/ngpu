@@ -1,5 +1,3 @@
-//! Device state: raw handle, dispatch table, resolved commands.
-
 use core::ptr;
 use std::sync::Arc;
 
@@ -11,16 +9,14 @@ use super::handle::{DeviceHandle, InstanceHandle};
 use super::library::Library;
 
 pub(super) struct DeviceShared {
-    /// Keeps the loaded library alive for the device and every clone.
+    /// Keeps the library alive for the device and every clone.
     #[expect(dead_code, reason = "owns the library for the device lifetime")]
     library: Library,
     table: VkDeviceDispatchTable,
     fns: DeviceFns,
 }
 
-/// Device with its dispatch tables. Clones share the tables (`ash::Device` equivalent).
-/// Destruction is explicit: [`Device::destroy_device`]. The owning instance must outlive
-/// the device.
+/// Clones share the tables. Destruction is explicit; the instance must outlive it.
 #[derive(Clone)]
 pub struct Device {
     pub(super) handle: DeviceHandle,
@@ -28,13 +24,10 @@ pub struct Device {
 }
 
 impl Device {
-    /// Loads the device tables and verifies the commands required for `api_version`
-    /// (Vulkan 1.3 commands only from 1.3). On failure the device is destroyed.
+    /// On failure the device is destroyed.
     ///
     /// # Safety
-    ///
-    /// `handle` must be a valid device created from `instance` with the negotiated
-    /// `api_version` (the minimum of instance and physical-device version).
+    /// `handle` is a valid device from `instance` at the negotiated `api_version`.
     pub(super) unsafe fn from_raw_parts(
         library: Library,
         instance: InstanceHandle,

@@ -1,5 +1,3 @@
-//! `VK_KHR_acceleration_structure` commands.
-
 use core::ffi::c_void;
 use core::ptr;
 
@@ -15,7 +13,6 @@ use crate::backend::vulkan::sys::device::Device;
 use crate::backend::vulkan::sys::error::{Error, InitError, RawResult, Result, check};
 use crate::backend::vulkan::sys::handle::{AccelerationStructureHandle, CommandBuffer};
 
-/// `VK_KHR_acceleration_structure` commands.
 #[derive(Clone, Copy)]
 struct Fns {
     create: unsafe extern "system" fn(
@@ -77,8 +74,6 @@ pub struct AccelerationStructure {
 }
 
 impl AccelerationStructure {
-    /// Resolves the commands from the device table. Fails when the extension commands
-    /// are missing (extension not enabled at device creation).
     pub fn new(device: &Device) -> Result<Self, InitError> {
         Ok(Self {
             fns: Fns::resolve(device.table())?,
@@ -101,8 +96,8 @@ impl AccelerationStructure {
         unsafe { (self.fns.destroy)(self.device.handle().raw(), accel.raw(), ptr::null()) };
     }
 
-    /// Builds `min(infos.len(), ranges.len())` structures. Each range slice must hold
-    /// `geometryCount` entries of its info, otherwise `INVALID_ARGUMENT`.
+    /// Builds `min(infos.len(), ranges.len())`; each range slice must hold
+    /// `geometryCount` entries, else `INVALID_ARGUMENT`.
     pub unsafe fn cmd_build_acceleration_structures(
         &self,
         command_buffer: CommandBuffer,
@@ -140,8 +135,7 @@ impl AccelerationStructure {
         unsafe { (self.fns.get_address)(self.device.handle().raw(), info) }
     }
 
-    /// `max_primitive_counts` must hold `build_info.geometryCount` entries, otherwise
-    /// `INVALID_ARGUMENT`.
+    /// `max_primitive_counts` must hold `geometryCount` entries, else `INVALID_ARGUMENT`.
     pub unsafe fn get_acceleration_structure_build_sizes(
         &self,
         build_type: VkAccelerationStructureBuildTypeKHR,

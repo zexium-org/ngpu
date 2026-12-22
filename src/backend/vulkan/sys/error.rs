@@ -1,18 +1,13 @@
-//! Error types of the facade.
-//!
-//! `Error` stores the raw `VkResult` code as `i32`. Codes returned by drivers are never
-//! materialised as a Rust enum, so an enumerant unknown to the registry cannot cause
-//! undefined behaviour.
+//! Raw `VkResult` codes are stored as `i32`, never materialised as a Rust enum,
+//! so unknown enumerants cannot cause UB.
 
 use core::fmt;
 
 use vulkane::raw::bindings::VkResult;
 
-/// Facade result alias. The error type defaults to [`Error`].
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
-/// Raw `VkResult` code. Every non-`SUCCESS` code is an `Error`, including the positive
-/// status codes (`NOT_READY`, `TIMEOUT`, `SUBOPTIMAL_KHR`), as in `ash`.
+/// Every non-`SUCCESS` code is an error, including positive status codes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Error(i32);
 
@@ -33,8 +28,7 @@ impl Error {
     pub const ERROR_FEATURE_NOT_PRESENT: Self = Self(-8);
     pub const ERROR_SURFACE_LOST_KHR: Self = Self(-1_000_000_000);
     pub const ERROR_OUT_OF_DATE_KHR: Self = Self(-1_000_001_004);
-    /// Argument rejected by the facade before any driver call (count overflow, slice
-    /// shorter than the count stored in a structure). Outside the `VkResult` range.
+    /// Rejected before any driver call; outside the `VkResult` range.
     pub const INVALID_ARGUMENT: Self = Self(i32::MIN);
 }
 
@@ -69,8 +63,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// `VkResult` as returned by the driver. `repr(transparent)` over `i32` has the ABI of the
-/// `#[repr(i32)]` enum `VkResult` while accepting any value.
+/// `repr(transparent)` over `i32`: `VkResult` ABI, any value accepted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub(super) struct RawResult(i32);
@@ -80,7 +73,6 @@ impl RawResult {
     pub(super) const INCOMPLETE: Self = Self(5);
 }
 
-/// `SUCCESS` to `Ok(())`, every other code to `Err`.
 #[inline]
 pub(super) fn check(result: RawResult) -> Result<()> {
     if result == RawResult::SUCCESS {
@@ -90,14 +82,10 @@ pub(super) fn check(result: RawResult) -> Result<()> {
     }
 }
 
-/// Failure while loading the library or building dispatch state.
 #[derive(Debug)]
 pub enum InitError {
-    /// The Vulkan shared library or `vkGetInstanceProcAddr` could not be loaded.
     Library(String),
-    /// A command required for the negotiated API version resolved to null.
     MissingCommand(&'static str),
-    /// The driver rejected an instance or device creation call.
     Vulkan(Error),
 }
 

@@ -1,8 +1,5 @@
-//! Dispatch tables resolved at construction (generated from `vk.xml` command signatures).
-//!
-//! Each field is a function pointer with the facade's own signature. Required commands
-//! are verified once, so command wrappers never unwrap an `Option`. Commands of an
-//! optional extension, or core in a later API version than negotiated, stay `Option`.
+//! Dispatch tables resolved at construction; required commands are verified
+//! once, optional/later-core commands stay `Option`.
 
 use core::ffi::{c_char, c_void};
 
@@ -33,7 +30,6 @@ use super::command::{api_at_least, gated, optional, required};
 use super::error::{InitError, RawResult};
 use super::reported::RawSurfaceFormat;
 
-/// Entry-level commands (no instance).
 #[derive(Clone, Copy)]
 pub(super) struct EntryFns {
     pub(super) create_instance: unsafe extern "system" fn(
@@ -65,7 +61,6 @@ impl EntryFns {
     }
 }
 
-/// Instance and physical-device commands.
 #[derive(Clone, Copy)]
 pub(super) struct InstanceFns {
     pub(super) destroy_instance:
@@ -206,7 +201,6 @@ impl InstanceFns {
     }
 }
 
-/// Device, queue and command-buffer commands.
 #[derive(Clone, Copy)]
 pub(super) struct DeviceFns {
     pub(super) destroy_device: unsafe extern "system" fn(*mut c_void, *const VkAllocationCallbacks),

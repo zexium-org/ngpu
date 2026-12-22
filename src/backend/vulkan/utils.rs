@@ -1,14 +1,9 @@
-//! Vulkan utility functions.
-//!
-//! Format conversions and memory helpers.
-
 use crate::backend::vulkan::sys;
 use crate::types::{
     AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
     PrimitiveTopology, TextureFormat, VertexFormat,
 };
 
-/// Convert Ngpu `TextureFormat` to Vulkan format.
 pub const fn format_to_vk(format: TextureFormat) -> sys::VkFormat {
     match format {
         TextureFormat::R8Unorm => sys::VkFormat::FORMAT_R8_UNORM,
@@ -22,7 +17,6 @@ pub const fn format_to_vk(format: TextureFormat) -> sys::VkFormat {
     }
 }
 
-/// Convert Ngpu `VertexFormat` to Vulkan format.
 pub const fn vertex_format_to_vk(format: VertexFormat) -> sys::VkFormat {
     match format {
         VertexFormat::Float32 => sys::VkFormat::FORMAT_R32_SFLOAT,
@@ -36,7 +30,6 @@ pub const fn vertex_format_to_vk(format: VertexFormat) -> sys::VkFormat {
     }
 }
 
-/// Convert Ngpu `PrimitiveTopology` to Vulkan topology.
 pub const fn topology_to_vk(topology: PrimitiveTopology) -> sys::VkPrimitiveTopology {
     match topology {
         PrimitiveTopology::PointList => sys::VkPrimitiveTopology::PRIMITIVE_TOPOLOGY_POINT_LIST,
@@ -51,7 +44,6 @@ pub const fn topology_to_vk(topology: PrimitiveTopology) -> sys::VkPrimitiveTopo
     }
 }
 
-/// Convert Ngpu `IndexFormat` to Vulkan index type.
 pub const fn index_format_to_vk(format: IndexFormat) -> sys::VkIndexType {
     match format {
         IndexFormat::Uint16 => sys::VkIndexType::INDEX_TYPE_UINT16,
@@ -59,8 +51,6 @@ pub const fn index_format_to_vk(format: IndexFormat) -> sys::VkIndexType {
     }
 }
 
-/// Convert Vulkan format to Ngpu `TextureFormat`.
-/// Returns None for unsupported formats.
 pub const fn vk_to_format(format: sys::VkFormat) -> Option<TextureFormat> {
     match format {
         sys::VkFormat::FORMAT_R8_UNORM => Some(TextureFormat::R8Unorm),
@@ -75,15 +65,9 @@ pub const fn vk_to_format(format: sys::VkFormat) -> Option<TextureFormat> {
     }
 }
 
-/// Apply buffer sharing mode for resources that may be used from both the
-/// graphics/present queue and a dedicated compute-family context queue.
-///
-/// When `families` is `Some([graphics, compute])`, uses `VK_SHARING_MODE_CONCURRENT`
-/// so timeline waits alone are sufficient (no queue-family ownership transfers).
-/// When `None` (same family), keeps `VK_SHARING_MODE_EXCLUSIVE`.
-///
-/// Lifetime: the result stores a raw pointer to `families`; the referent must outlive
-/// the `vkCreateBuffer` call that consumes the result.
+/// `CONCURRENT` when graphics and compute families differ, so timeline waits
+/// suffice; `EXCLUSIVE` otherwise. The result points into `families`, which
+/// must outlive the create call consuming it.
 pub fn with_buffer_sharing(
     mut info: sys::VkBufferCreateInfo,
     families: Option<&[u32; 2]>,
@@ -99,7 +83,7 @@ pub fn with_buffer_sharing(
     info
 }
 
-/// Like [`with_buffer_sharing`] for images; same lifetime contract.
+/// Same lifetime contract as `with_buffer_sharing`.
 pub fn with_image_sharing(
     mut info: sys::VkImageCreateInfo,
     families: Option<&[u32; 2]>,
@@ -115,7 +99,6 @@ pub fn with_image_sharing(
     info
 }
 
-/// Find a suitable memory type for allocation.
 pub fn find_memory_type(
     instance: &sys::Instance,
     physical_device: sys::PhysicalDevice,
@@ -132,7 +115,6 @@ pub fn find_memory_type(
     })
 }
 
-/// Convert Ngpu `DepthFormat` to Vulkan format.
 pub const fn depth_format_to_vk(format: DepthFormat) -> sys::VkFormat {
     match format {
         DepthFormat::Depth16Unorm => sys::VkFormat::FORMAT_D16_UNORM,
@@ -142,7 +124,6 @@ pub const fn depth_format_to_vk(format: DepthFormat) -> sys::VkFormat {
     }
 }
 
-/// Get the aspect mask for a depth format.
 pub fn depth_aspect_mask(format: DepthFormat) -> sys::ImageAspect {
     if format.has_stencil() {
         sys::ImageAspect::DEPTH | sys::ImageAspect::STENCIL
@@ -151,7 +132,6 @@ pub fn depth_aspect_mask(format: DepthFormat) -> sys::ImageAspect {
     }
 }
 
-/// Convert ngpu `BlendFactor` to Vulkan blend factor.
 pub const fn blend_factor_to_vk(factor: BlendFactor) -> sys::VkBlendFactor {
     match factor {
         BlendFactor::Zero => sys::VkBlendFactor::BLEND_FACTOR_ZERO,
@@ -168,7 +148,6 @@ pub const fn blend_factor_to_vk(factor: BlendFactor) -> sys::VkBlendFactor {
     }
 }
 
-/// Convert ngpu `BlendOp` to Vulkan blend op.
 pub const fn blend_op_to_vk(op: BlendOp) -> sys::VkBlendOp {
     match op {
         BlendOp::Add => sys::VkBlendOp::BLEND_OP_ADD,
@@ -179,7 +158,6 @@ pub const fn blend_op_to_vk(op: BlendOp) -> sys::VkBlendOp {
     }
 }
 
-/// Convert Ngpu `CompareFunction` to Vulkan compare op.
 pub const fn compare_to_vk(compare: CompareFunction) -> sys::VkCompareOp {
     match compare {
         CompareFunction::Never => sys::VkCompareOp::COMPARE_OP_NEVER,
@@ -193,7 +171,6 @@ pub const fn compare_to_vk(compare: CompareFunction) -> sys::VkCompareOp {
     }
 }
 
-/// Convert Ngpu `AddressMode` to Vulkan sampler address mode.
 pub const fn address_mode_to_vk(mode: AddressMode) -> sys::VkSamplerAddressMode {
     match mode {
         AddressMode::ClampToEdge => sys::VkSamplerAddressMode::SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -204,7 +181,6 @@ pub const fn address_mode_to_vk(mode: AddressMode) -> sys::VkSamplerAddressMode 
     }
 }
 
-/// Convert Ngpu `FilterMode` to Vulkan filter.
 pub const fn filter_to_vk(mode: FilterMode) -> sys::VkFilter {
     match mode {
         FilterMode::Nearest => sys::VkFilter::FILTER_NEAREST,
@@ -212,7 +188,6 @@ pub const fn filter_to_vk(mode: FilterMode) -> sys::VkFilter {
     }
 }
 
-/// Convert Ngpu `FilterMode` to Vulkan sampler mipmap mode.
 pub const fn mipmap_mode_to_vk(mode: FilterMode) -> sys::VkSamplerMipmapMode {
     match mode {
         FilterMode::Nearest => sys::VkSamplerMipmapMode::SAMPLER_MIPMAP_MODE_NEAREST,
@@ -220,7 +195,6 @@ pub const fn mipmap_mode_to_vk(mode: FilterMode) -> sys::VkSamplerMipmapMode {
     }
 }
 
-/// 単一ミップ・単一レイヤの 2D 画像ビューを生成する。`label` はエラー文言用。
 pub(super) fn create_view_2d(
     device: &sys::Device,
     image: sys::Image,
@@ -231,7 +205,7 @@ pub(super) fn create_view_2d(
     create_view_2d_mips(device, image, format, aspect_mask, (0, 1), label)
 }
 
-/// 2D ビューを生成する。`(base_mip_level, level_count)` が覆うミップ範囲。
+/// `(base_mip_level, level_count)` is the covered mip range.
 pub(super) fn create_view_2d_mips(
     device: &sys::Device,
     image: sys::Image,
@@ -266,7 +240,7 @@ pub(super) const fn samples_to_vk(samples: crate::types::SampleCount) -> sys::Sa
     }
 }
 
-/// Logs a failed Vulkan command from a recording path that cannot propagate errors.
+/// For recording paths that cannot propagate errors.
 pub fn log_failed(result: sys::Result<()>, command: &'static str) {
     if let Err(error) = result {
         tracing::error!(?error, command, "Vulkan command failed");

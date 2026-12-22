@@ -1,5 +1,3 @@
-//! Buffer management logic.
-
 use super::sparse;
 use super::types::{self, BufferState, BufferStateFlags, SharedBufferTable};
 use super::utils::{find_memory_type, with_buffer_sharing};
@@ -41,7 +39,6 @@ fn allocate_buffer_memory(
     Ok(unsafe { logical_device.device.allocate_memory(&alloc_info) }?)
 }
 
-/// Submit a one-shot vkCmdCopyBuffer between two buffers and wait for completion.
 fn submit_copy(
     device: &types::LogicalDevice,
     src: sys::Buffer,
@@ -100,7 +97,6 @@ fn submit_copy(
     Ok(())
 }
 
-/// `BufferKind` と論理サイズから Vulkan 使用フラグと storage 判定を導出する。
 fn usage_for_kind(
     access: BufferKind,
     logical_size: u64,
@@ -126,7 +122,6 @@ fn usage_for_kind(
     (usage, is_storage)
 }
 
-/// CPU アクセスフラグと buffer 種別の組み合わせを検証する。
 fn validate_cpu_flags(flags: BufferFlags, is_storage: bool) -> Result<()> {
     let readable = flags.contains(BufferFlags::CPU_READABLE);
     let writable = flags.contains(BufferFlags::CPU_WRITABLE);
@@ -146,7 +141,6 @@ fn validate_cpu_flags(flags: BufferFlags, is_storage: bool) -> Result<()> {
     Ok(())
 }
 
-/// bindless ディスクリプタセットへ buffer を書き込む。
 fn write_bindless_buffer(
     ld: &types::LogicalDevice,
     descriptor_set: sys::DescriptorSet,
@@ -185,8 +179,7 @@ fn write_bindless_buffer(
     }
 }
 
-/// `VkBuffer` を生成し、要件に合うメモリを確保して束縛する。
-/// 失敗時は `Oversubscribed` シグナルを発行する（メモリ確保失敗のみ）。
+/// Signals `Oversubscribed` on memory-allocation failure only.
 fn create_bound_buffer(
     instance: &sys::Instance,
     ld: &types::LogicalDevice,
@@ -233,7 +226,6 @@ fn create_bound_buffer(
     Ok((buffer, memory))
 }
 
-/// Create a buffer with the given size and access pattern.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn create(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -337,10 +329,8 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a buffer, queueing both the Vk resources and the bindless descriptor
-/// index for deferred deletion after in-flight GPU work completes.
-/// For views, only the descriptor index is deferred — the underlying VkBuffer/memory
-/// belongs to the parent and is not freed.
+/// Deferred deletion of the Vk resources and bindless index; for views only the
+/// index is deferred, as the parent owns the `VkBuffer`/memory.
 pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHandle) {
     let buffer = {
         let mut buffers = state.resources.buffers.write_unpoisoned();
@@ -413,7 +403,6 @@ pub(super) fn destroy(state: &super::types::VulkanState, buffer_handle: BufferHa
     }
 }
 
-/// Queue bindless-tracked buffer/view teardown on the device-level requirement-gated queue.
 fn queue_pending_deletion(
     device: &types::SharedLogicalDevice,
     requirements: Vec<(super::ContextHandle, u64)>,
@@ -425,8 +414,8 @@ fn queue_pending_deletion(
         .queue(requirements, deletion);
 }
 
-/// The range of a descriptor over `bytes` of a buffer. A storage descriptor stops at
-/// the device's storage binding range; the rest of a larger buffer binds through windows.
+/// Descriptor range over `bytes`; storage stops at the device storage binding
+/// range, the rest of a larger buffer binds through windows.
 fn descriptor_range(device: &types::LogicalDevice, is_storage: bool, bytes: u64) -> u64 {
     let bytes = bytes.max(1);
     if is_storage {
@@ -440,7 +429,6 @@ fn descriptor_range(device: &types::LogicalDevice, is_storage: bool, bytes: u64)
     }
 }
 
-/// Lazily create the `HOST_VISIBLE` staging buffer for a `DEVICE_LOCAL` storage buffer.
 pub(super) fn ensure_staging(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -508,7 +496,6 @@ pub(super) fn ensure_staging(
     Ok(())
 }
 
-/// View tightly packed bytes in a CPU-writable storage buffer's host mapping.
 pub(super) fn cpu_writable_flat_slice(
     buffers: &SharedBufferTable,
     buffer_handle: BufferHandle,
@@ -536,10 +523,8 @@ pub(super) fn cpu_writable_flat_slice(
     })
 }
 
-/// Write data to a buffer at the specified offset.
-///
-/// For `DEVICE_LOCAL` storage buffers, lazily creates a staging buffer then
-/// copies via GPU. For `HOST_VISIBLE` uniform buffers, maps directly.
+/// `DEVICE_LOCAL` storage writes go through lazily created staging; host-visible
+/// uniform buffers are mapped directly.
 pub(super) fn write(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -619,7 +604,6 @@ pub(super) fn write(
     Ok(())
 }
 
-/// Get the bindless descriptor index for a buffer, if any.
 pub(super) fn bindless_index(
     buffers: &SharedBufferTable,
     buffer_handle: BufferHandle,
@@ -631,7 +615,6 @@ pub(super) fn bindless_index(
         .and_then(|b| b.bindless_index)
 }
 
-/// Allocate a persistently mapped host-visible staging buffer for withdraw staging.
 pub(super) fn alloc_readback_buffer(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -774,7 +757,6 @@ pub(super) fn read_texture_readback_staging(
     Ok(())
 }
 
-/// Read bytes from a withdraw staging staging buffer.
 pub(super) fn read_readback_buffer(
     buffers: &SharedBufferTable,
     buffer_handle: BufferHandle,

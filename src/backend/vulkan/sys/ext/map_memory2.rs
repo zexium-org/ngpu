@@ -1,8 +1,5 @@
-//! Memory mapping with `vkMapMemory2` / `vkUnmapMemory2` when available
-//! (Vulkan 1.4 core or `VK_KHR_map_memory2`), falling back to the legacy
-//! `vkMapMemory` / `vkUnmapMemory` on devices that advertise neither
-//! (e.g. lavapipe). Extension enablement is gated on advertisement, so
-//! command loading must be gated the same way.
+//! `vkMapMemory2` when available (1.4 core or `VK_KHR_map_memory2`), else legacy
+//! `vkMapMemory`; loading is gated on advertisement like enablement.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -26,7 +23,6 @@ struct Fns {
 }
 
 impl Fns {
-    /// `None` when either command is missing (extension not enabled).
     fn resolve(table: &VkDeviceDispatchTable) -> Option<Self> {
         Some(Self {
             map: required(table.vkMapMemory2, "vkMapMemory2").ok()?,
@@ -41,9 +37,6 @@ pub struct MapMemory2 {
 }
 
 impl MapMemory2 {
-    /// Resolves the commands from the device table. Missing
-    /// `vkMapMemory2`/`vkUnmapMemory2` is not an error: mapping then goes
-    /// through legacy `vkMapMemory`/`vkUnmapMemory`.
     pub fn new(device: &Device) -> Self {
         Self {
             fns: Fns::resolve(device.table()),
@@ -51,15 +44,14 @@ impl MapMemory2 {
         }
     }
 
-    /// The pointer is valid until the memory is unmapped or freed.
+    /// Pointer valid until unmapped or freed.
     pub unsafe fn map_memory2(&self, info: &VkMemoryMapInfo) -> Result<*mut c_void> {
         if let Some(fns) = self.fns {
             let mut data: *mut c_void = ptr::null_mut();
             check(unsafe { (fns.map)(self.device.handle().raw(), info, &raw mut data) })?;
             return Ok(data);
         }
-        // Legacy fallback: same memory/offset/size. ngpu never sets map
-        // flags (VkMemoryMapInfo.flags is always 0 at call sites).
+        // Legacy fallback; call sites never set map flags.
         unsafe {
             self.device.map_memory(
                 DeviceMemory::from_raw(info.memory),

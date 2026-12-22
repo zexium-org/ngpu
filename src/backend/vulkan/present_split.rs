@@ -1,4 +1,4 @@
-//! Lock-split present path for Vulkan (copy submit + WSI present without global backend lock).
+//! Present without the global backend lock: copy submit, then WSI present.
 
 use super::SurfaceHandle;
 use super::pending_submit::SemaphoreSignal;
@@ -233,7 +233,6 @@ const COLOR_SUBRESOURCE_LAYERS: sys::VkImageSubresourceLayers = sys::VkImageSubr
     layerCount: 1,
 };
 
-/// Layout transition of the single colour subresource of `image`.
 fn color_layout_barrier(
     image: sys::Image,
     src: (sys::PipelineStageFlags2, sys::AccessFlags2),
@@ -253,7 +252,6 @@ fn color_layout_barrier(
 }
 
 impl VulkanPresentGpuWork {
-    /// Records `scratch -> swapchain` copy with the layout transitions around it.
     #[expect(clippy::too_many_lines)]
     fn record_copy_command_buffer(&self) -> Result<()> {
         let _rcz = crate::tracy_zone!("vk.present.record_copy_cb");
@@ -372,8 +370,6 @@ impl VulkanPresentGpuWork {
         Ok(())
     }
 
-    /// Submits the recorded copy on the device queue and blocks until the worker has submitted it.
-    ///
     /// Returns the owner timeline value signalled by the copy.
     fn submit_copy(&self) -> Result<u64> {
         let queue_lock = std::sync::Arc::clone(&self.logical_device.queue_lock);
@@ -410,7 +406,6 @@ impl VulkanPresentGpuWork {
         Ok(copy_signal_timeline)
     }
 
-    /// Presents the swapchain image; returns the raw `vkQueuePresentKHR` result.
     fn queue_present(&self) -> std::result::Result<bool, sys::Error> {
         let swapchain_loader = self.logical_device.device.clone();
         let swapchains = [self.swapchain];

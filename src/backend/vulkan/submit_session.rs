@@ -1,7 +1,5 @@
-//! Lock-free per-context submit session (Phase 5b-iv).
-//!
-//! Cloned at [`crate::context::Context::new`] under a brief global lock; recording + queue
-//! submit never touch the global backend mutex.
+//! Per-context submit session cloned under a brief global lock; recording and
+//! queue submit never touch the global backend mutex.
 
 use super::compute;
 use super::types::{
@@ -18,7 +16,6 @@ use anyhow::{Context as _, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Fields from [`VulkanState`] needed by compute/render command recording and queue submit.
 pub struct VulkanSubmitView<'a> {
     pub instance: &'a sys::Instance,
     pub devices: &'a HashMap<DeviceHandle, SharedLogicalDevice>,
@@ -53,19 +50,17 @@ impl VulkanState {
     }
 }
 
-/// Cloned handles for one partition submit — no global backend lock required.
 pub struct VulkanSubmitScope<'a> {
     pub ctx: ContextHandle,
     pub device_handle: DeviceHandle,
     pub sc: SharedSubmissionContext,
     pub view: VulkanSubmitView<'a>,
     pub frame_table: SharedContextFrameTable,
-    /// Synthetic context for device-queue epoch stamps (render partitions).
     pub device_owner: Option<ContextHandle>,
 }
 
 impl VulkanSubmitScope<'_> {
-    /// Session methods pass a redundant `ctx`; must match the scope's bound context.
+    /// `ctx` must match the scope's bound context.
     pub(crate) fn assert_ctx(&self, ctx: ContextHandle) {
         debug_assert_eq!(
             self.ctx, ctx,
@@ -82,7 +77,6 @@ impl VulkanSubmitScope<'_> {
     }
 }
 
-/// Per-context submit session cloned at context creation.
 pub struct VulkanSubmitSession {
     instance: sys::Instance,
     ctx: ContextHandle,

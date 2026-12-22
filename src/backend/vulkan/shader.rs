@@ -1,5 +1,3 @@
-//! Shader management logic.
-
 use super::types::{self, ShaderState, SharedShaderTable};
 use super::{DeviceHandle, ShaderHandle};
 use crate::backend::vulkan::sys;
@@ -9,7 +7,6 @@ use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
-/// Create a shader from Slang source code.
 pub(super) fn create(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     shaders: &SharedShaderTable,
@@ -50,7 +47,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a shader and clean up compiled shader modules.
 pub(super) fn destroy(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     shaders: &SharedShaderTable,
@@ -79,9 +75,8 @@ pub(super) fn destroy(
     }
 }
 
-/// キャッシュ済みモジュールを返す。`remap_fp != 0` はスロット再マップ版、0 は通常ステージ版。
-///
-/// 通常ステージ版で未対応ステージは `Err`、キャッシュ無しは `Ok(None)`。
+/// `remap_fp != 0` selects the slot-remapped module, `0` the plain stage module.
+/// Unsupported stage is `Err`; no cache entry is `Ok(None)`.
 fn cached_stage_module(
     shader: &ShaderState,
     stage: crate::slang::SlangStage,
@@ -110,7 +105,6 @@ fn cached_stage_module(
     })
 }
 
-/// コンパイル済みモジュールを対応スロットへ格納する。
 fn store_stage_module(
     shader: &mut ShaderState,
     stage: crate::slang::SlangStage,
@@ -142,7 +136,7 @@ fn store_stage_module(
     }
 }
 
-/// 新規リフレクションを既存へ加算マージする（既存が無ければ置換）。
+/// Additively merges into existing reflection (replaces when absent).
 fn merge_reflection(shader: &mut ShaderState, new: crate::slang::ShaderReflection) {
     let Some(existing) = shader.reflection.as_mut() else {
         shader.reflection = Some(new);
@@ -170,7 +164,7 @@ fn merge_reflection(shader: &mut ShaderState, new: crate::slang::ShaderReflectio
     }
 }
 
-/// `NGPU_DUMP_SHADERS` 指定時のみ SPIR-V をファイルへ書き出す（失敗は無視）。
+/// Dumps SPIR-V only when `NGPU_DUMP_SHADERS` is set; failures ignored.
 fn dump_spirv_if_requested(entry_point_name: &str, shader_handle: ShaderHandle, spirv: &[u32]) {
     use std::io::Write;
     let Ok(dump_dir) = std::env::var("NGPU_DUMP_SHADERS") else {
@@ -185,7 +179,6 @@ fn dump_spirv_if_requested(entry_point_name: &str, shader_handle: ShaderHandle, 
     }
 }
 
-/// Compile a shader for a specific stage on demand.
 pub(super) fn ensure_stage_compiled(
     slang_compiler: &crate::slang::SlangCompiler,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -304,7 +297,7 @@ pub(super) fn ensure_stage_compiled(
     Ok(module)
 }
 
-/// Adds `NGPU_RAY_QUERY` when the device supports ray queries or ray-tracing pipelines.
+/// Adds `NGPU_RAY_QUERY` when ray query or RT pipelines are supported.
 fn push_ray_query_define<'a>(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     device_handle: DeviceHandle,
@@ -318,7 +311,6 @@ fn push_ray_query_define<'a>(
     }
 }
 
-/// Creates a Vulkan shader module from SPIR-V words.
 fn create_spirv_module(
     logical_device: &types::LogicalDevice,
     spirv: &[u32],
@@ -331,10 +323,8 @@ fn create_spirv_module(
         .context("Failed to create Vulkan shader module")
 }
 
-/// Stores the compiled stage module and merges reflection into the shader entry.
-///
-/// `stage_install` is `(stage, module, remap fingerprint)`; `reflection_update` is
-/// `(clear stale layout checks, reflection)`.
+/// `stage_install` is `(stage, module, remap fingerprint)`; `reflection_update`
+/// is `(clear stale layout checks, reflection)`.
 fn install_compiled_stage(
     shaders: &SharedShaderTable,
     shader_handle: ShaderHandle,
@@ -354,7 +344,7 @@ fn install_compiled_stage(
     Ok(())
 }
 
-/// Install SPIR-V compiled outside the backend mutex.
+/// Installs SPIR-V compiled outside the backend mutex.
 pub(super) fn seed_compute_stage(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     shaders: &SharedShaderTable,

@@ -1,7 +1,3 @@
-//! Render target management logic.
-//!
-//! Handles creation, destruction, rendering, and readback of off-screen render targets.
-
 use super::types::{
     LogicalDevice, MsaaAttachment, RenderTargetState, SharedRenderTargetTable, SharedTextureTable,
     TextureState, VulkanState,
@@ -20,7 +16,6 @@ use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
-/// 画像生成パラメータ（`label` はエラー文言用）。
 struct AttachmentSpec {
     label: &'static str,
     format: sys::VkFormat,
@@ -29,7 +24,6 @@ struct AttachmentSpec {
     samples: sys::SampleCount,
 }
 
-/// `DEVICE_LOCAL` メモリへ束縛した 2D アタッチメント画像とそのビューを生成する。
 fn create_attachment(
     instance: &sys::Instance,
     ld: &LogicalDevice,
@@ -78,7 +72,7 @@ fn create_attachment(
     Ok((image, memory, view))
 }
 
-/// Create the single-sampled color textures. On error nothing stays allocated.
+/// On error nothing stays allocated.
 fn create_color_textures(
     state: &VulkanState,
     device_handle: DeviceHandle,
@@ -117,7 +111,6 @@ fn create_color_textures(
     Ok(colors)
 }
 
-/// Create one multisampled image per color format; none without MSAA.
 /// On error nothing stays allocated.
 fn create_msaa(
     instance: &sys::Instance,
@@ -244,7 +237,6 @@ pub(super) fn create_with_depth(
     Ok(handle)
 }
 
-/// Color attachment texture `index` of `target`.
 pub(super) fn color_texture(
     render_targets: &SharedRenderTargetTable,
     target: RenderTargetHandle,
@@ -260,7 +252,6 @@ pub(super) fn color_texture(
         .copied()
 }
 
-/// Destroy a Vulkan offscreen render target and free its GPU resources.
 pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     let Some(rt) = state
         .resources
@@ -296,7 +287,7 @@ pub(super) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     }
 }
 
-/// Destroy an image created by [`create_attachment`]. No pending GPU work may reference it.
+/// No pending GPU work may reference it.
 fn destroy_image(
     ld: &LogicalDevice,
     image: sys::Image,
@@ -316,7 +307,6 @@ fn destroy_msaa(ld: &LogicalDevice, attachments: &[MsaaAttachment]) {
     }
 }
 
-/// One color attachment resolved to Vulkan objects.
 struct ResolvedColor {
     image: sys::Image,
     view: sys::ImageView,
@@ -346,8 +336,7 @@ const fn load_op_to_vk(load: LoadOp<crate::types::Color>) -> (sys::VkAttachmentL
     }
 }
 
-/// Depth attachment load op for a pass: clear only when the pass recorded a
-/// clear value; `None` (`depth_clear: None`) loads the previous depth.
+/// Clear only when the pass recorded a clear value; `None` loads previous depth.
 const fn depth_load_op(clear_depth: Option<f32>) -> sys::VkAttachmentLoadOp {
     match clear_depth {
         Some(_) => sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_CLEAR,
@@ -355,12 +344,8 @@ const fn depth_load_op(clear_depth: Option<f32>) -> sys::VkAttachmentLoadOp {
     }
 }
 
-/// Layout the depth image transitions from at pass start.
-///
-/// Contents are discarded (`UNDEFINED`) when the pass clears, or when no
-/// earlier pass has written the image yet. A load-style pass over an
-/// initialized image starts from the layout the previous pass left it in,
-/// `DEPTH_STENCIL_ATTACHMENT_OPTIMAL`, so its contents survive.
+/// `UNDEFINED` when clearing or never written; otherwise the resting
+/// `DEPTH_STENCIL_ATTACHMENT_OPTIMAL`, so contents survive a load pass.
 const fn depth_old_layout(clear_depth: Option<f32>, initialized: bool) -> sys::VkImageLayout {
     if clear_depth.is_none() && initialized {
         sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
@@ -369,7 +354,7 @@ const fn depth_old_layout(clear_depth: Option<f32>, initialized: bool) -> sys::V
     }
 }
 
-/// Snapshot the multisampled images, marking those used by `ops` as initialized.
+/// Marks images used by `ops` as initialized.
 fn color_ops_msaa(
     msaa: &[MsaaAttachment],
     ops: &[ColorPassOps],
@@ -390,8 +375,7 @@ fn color_ops_msaa(
         .collect()
 }
 
-/// Look up attachment images and the layouts they currently rest in.
-/// Contents are irrelevant (`UNDEFINED`) when the load overwrites them.
+/// Contents are `UNDEFINED` when the load overwrites them.
 fn resolve_colors(
     textures: &SharedTextureTable,
     colors: &[TextureHandle],
@@ -437,9 +421,6 @@ fn resolve_colors(
         .collect()
 }
 
-/// Barriers moving every color (and the depth image) into attachment layouts.
-/// `depth` carries the layout the depth image currently rests in (see
-/// [`depth_old_layout`]).
 fn record_pre_pass_barriers(
     ld: &LogicalDevice,
     cmd: sys::CommandBuffer,
@@ -490,8 +471,7 @@ fn record_pre_pass_barriers(
         })
     }));
     if let Some((depth_image, depth_format, old_layout)) = depth {
-        // Discarding contents needs no synchronization with earlier work;
-        // preserving them must wait for the previous pass's depth accesses.
+        // Discarding needs no synchronization; preserving must wait for prior depth accesses.
         let (src_stage, src_access) = if old_layout == sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED {
             (
                 sys::PipelineStageFlags2::TOP_OF_PIPE,
@@ -535,8 +515,7 @@ fn record_pre_pass_barriers(
     };
 }
 
-/// 動的レンダリングを開始する。深度は `(view, clear_depth)` 指定時のみ有効で、
-/// `clear_depth` が `None` なら前回の深度をロードする。
+/// Depth is active only with `(view, clear_depth)`; `None` loads previous depth.
 fn begin_rendering(
     ld: &LogicalDevice,
     cmd: sys::CommandBuffer,
@@ -616,7 +595,7 @@ fn begin_rendering(
     };
 }
 
-/// Y 反転ビューポートと全域シザーを設定する。
+/// Y-flipped viewport, full scissor.
 fn set_full_viewport_and_scissor(
     ld: &LogicalDevice,
     cmd: sys::CommandBuffer,
@@ -646,7 +625,6 @@ fn set_full_viewport_and_scissor(
     }
 }
 
-/// 描画後に各カラー画像をサンプル可能レイアウトへ遷移させる。
 fn record_colors_to_sampled(
     ld: &LogicalDevice,
     cmd: sys::CommandBuffer,
@@ -685,12 +663,8 @@ fn record_colors_to_sampled(
     };
 }
 
-/// dynamic rendering, draw commands, and the post-render barrier
-/// (`COLOR_ATTACHMENT_OPTIMAL` -> sampled layout) into `cmd`.
-/// Does NOT begin/end the command buffer and does NOT submit.
-///
-/// The recorded final layout is stored in each color texture so later passes, dispatches and
-/// copies start from the layout the image rests in.
+/// Does not begin/end or submit the command buffer. The final layout is stored
+/// per color texture for later passes, dispatches, and copies.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn record_render_pass_to_buffer<F>(
     devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
@@ -797,10 +771,8 @@ where
     }
     drop(textures);
 
-    // The recorded pass leaves the depth image in
-    // `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` with defined contents, so a later
-    // load-style pass can preserve them. Only mark it once recording has
-    // succeeded; a discarded command buffer must not claim the transition.
+    // Mark initialized only after recording succeeds; a discarded command buffer
+    // must not claim the transition.
     if depth_view.is_some()
         && let Some(rt) = render_targets.read_unpoisoned().entries.get(&target)
     {
@@ -950,14 +922,12 @@ mod depth_pass_tests {
             depth_load_op(None),
             sys::VkAttachmentLoadOp::ATTACHMENT_LOAD_OP_LOAD
         );
-        // Written by an earlier pass: transition from the resting layout so
-        // the contents survive.
+        // Written before: transition from the resting layout, contents survive.
         assert_eq!(
             depth_old_layout(None, true),
             sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
         );
-        // Never written: contents are undefined and the image still rests in
-        // its creation layout.
+        // Never written: contents undefined, still in the creation layout.
         assert_eq!(
             depth_old_layout(None, false),
             sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED

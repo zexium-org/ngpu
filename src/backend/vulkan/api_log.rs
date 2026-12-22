@@ -1,10 +1,5 @@
-//! Vulkan native-API call trace via `VK_LAYER_LUNARG_api_dump`.
-//!
-//! Enabled by setting `NGPU_API_LOG=<path.json>` (JSON output only for now).
-//! The `LunarG` `api_dump` layer intercepts every Vulkan call and writes structured
-//! JSON to the given path — no manual `vk*` hooks in Ngpu.
-//!
-//! Must be configured before `vkCreateInstance` (called from `VulkanBackend::with_validation`).
+//! Vulkan call trace via `VK_LAYER_LUNARG_api_dump`, enabled by `NGPU_API_LOG=<path.json>`.
+//! Must be configured before `vkCreateInstance`.
 
 use crate::backend::vulkan::sys;
 use std::ffi::CStr;
@@ -12,8 +7,6 @@ use std::ffi::c_char;
 
 const API_DUMP_LAYER: &str = "VK_LAYER_LUNARG_api_dump";
 
-/// If `NGPU_API_LOG` is set to a `.json` path and the `api_dump` layer is available,
-/// configure layer env vars and return its name for `enabled_layer_names`.
 pub(super) fn configure_and_layer(entry: &sys::Library) -> Option<*const c_char> {
     let path = std::env::var("NGPU_API_LOG")
         .ok()

@@ -1,10 +1,8 @@
-//! Driver-reported enumerations. Values written by the driver are kept as `i32` and
-//! validated through `from_raw`; an enumerant unknown to the registry becomes
-//! `Unknown` instead of an invalid Rust enum value.
+//! Driver-written enumerations stay `i32` until `from_raw` validates them;
+//! unknown enumerants become `Unknown`, never invalid enum values.
 
 use vulkane::raw::bindings::{VkColorSpaceKHR, VkFormat, VkPresentModeKHR};
 
-/// Registry enum with a checked conversion from `i32`.
 pub trait VkEnum: Copy {
     fn from_raw_value(value: i32) -> Option<Self>;
 }
@@ -21,7 +19,6 @@ macro_rules! impl_vk_enum {
 
 impl_vk_enum!(VkFormat, VkColorSpaceKHR, VkPresentModeKHR);
 
-/// Enumerant reported by the driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reported<E> {
     Known(E),
@@ -41,14 +38,12 @@ impl<E: VkEnum> Reported<E> {
     }
 }
 
-/// `VkSurfaceFormatKHR` with validated enumerations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceFormat {
     pub format: Reported<VkFormat>,
     pub color_space: Reported<VkColorSpaceKHR>,
 }
 
-/// Surface format whose enumerations are both known to the registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KnownSurfaceFormat {
     pub format: VkFormat,
@@ -67,7 +62,6 @@ impl SurfaceFormat {
     }
 }
 
-/// Layout of `VkSurfaceFormatKHR` with integer fields.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(super) struct RawSurfaceFormat {

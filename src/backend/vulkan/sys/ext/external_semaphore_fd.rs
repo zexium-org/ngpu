@@ -1,5 +1,3 @@
-//! `VK_KHR_external_semaphore_fd` commands.
-
 use core::ffi::c_void;
 
 use vulkane::raw::bindings::{VkDeviceDispatchTable, VkImportSemaphoreFdInfoKHR};
@@ -8,7 +6,6 @@ use crate::backend::vulkan::sys::command::required;
 use crate::backend::vulkan::sys::device::Device;
 use crate::backend::vulkan::sys::error::{InitError, RawResult, Result, check};
 
-/// `VK_KHR_external_semaphore_fd` commands.
 #[derive(Clone, Copy)]
 struct Fns {
     import: unsafe extern "system" fn(*mut c_void, *const VkImportSemaphoreFdInfoKHR) -> RawResult,
@@ -28,8 +25,6 @@ pub struct ExternalSemaphoreFd {
 }
 
 impl ExternalSemaphoreFd {
-    /// Resolves the commands from the device table. Fails when the extension commands
-    /// are missing (extension not enabled at device creation).
     pub fn new(device: &Device) -> Result<Self, InitError> {
         Ok(Self {
             fns: Fns::resolve(device.table())?,

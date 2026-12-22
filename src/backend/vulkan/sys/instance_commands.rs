@@ -1,17 +1,9 @@
-//! Command wrappers of ``Instance`` (names follow `ash`).
-//!
-//! Invariants referenced by the `SAFETY` comments:
-//!
-//! - I1: every function pointer was resolved from the dispatch table at construction and
-//!   has the signature of its `vk.xml` command (`command::required`).
-//! - I2: every pointer argument is derived from a live reference or slice that outlives
-//!   the call; counts never exceed the slice length (`slice_parts`, `count`).
-//! - I3: handle validity, external synchronisation, and the lifetime of pointers embedded
-//!   in the passed structures are the caller's obligations, stated by the `unsafe fn`
-//!   contract of each wrapper. The allocator is always null.
-//!
-//! Commands that may be absent (extension not enabled, or core of a later API version)
-//! return `ERROR_EXTENSION_NOT_PRESENT` / `ERROR_FEATURE_NOT_PRESENT`.
+//! Invariants for the `SAFETY` comments: I1 function pointers were resolved at
+//! construction with their `vk.xml` signatures; I2 pointer arguments derive from
+//! live references/slices and counts never exceed slice lengths; I3 handle
+//! validity, external synchronisation, and embedded-pointer lifetimes are the
+//! caller's `unsafe fn` obligations. The allocator is always null. Absent
+//! commands return `ERROR_EXTENSION_NOT_PRESENT`/`ERROR_FEATURE_NOT_PRESENT`.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -32,7 +24,7 @@ use super::instance::Instance;
 use super::reported::{RawSurfaceFormat, Reported, SurfaceFormat};
 
 impl Instance {
-    /// Destroys the instance. All child objects must be destroyed first.
+    /// All child objects must be destroyed first.
     pub unsafe fn destroy_instance(&self) {
         unsafe { (self.f().destroy_instance)(self.handle.raw(), ptr::null()) };
     }
@@ -46,8 +38,7 @@ impl Instance {
         }
     }
 
-    /// Creates a device and loads its tables for the negotiated API version, the minimum
-    /// of the instance and physical-device versions. The allocator is null.
+    /// Negotiated version is the minimum of instance and physical-device versions.
     pub unsafe fn create_device(
         &self,
         physical_device: PhysicalDevice,
@@ -86,7 +77,7 @@ impl Instance {
         unsafe { (self.f().get_physical_device_features2)(physical_device.raw(), out) };
     }
 
-    /// `deviceType` is written by the driver; the registry has fixed it to 0..=4.
+    /// `deviceType` is driver-written; the registry fixes it to 0..=4.
     pub unsafe fn get_physical_device_properties(
         &self,
         physical_device: PhysicalDevice,
@@ -184,7 +175,7 @@ impl Instance {
         Ok(out)
     }
 
-    /// Formats whose enumerants are unknown to the registry are reported as `Unknown`.
+    /// Unknown enumerants are reported as `Unknown`.
     pub unsafe fn get_physical_device_surface_formats(
         &self,
         physical_device: PhysicalDevice,
@@ -217,7 +208,6 @@ impl Instance {
         Ok(raw.into_iter().map(Reported::from_raw).collect())
     }
 
-    /// Creates a platform surface; allocator is null.
     #[cfg(target_os = "windows")]
     pub unsafe fn create_win32_surface(
         &self,
@@ -232,7 +222,6 @@ impl Instance {
         Ok(Surface::from_raw(raw))
     }
 
-    /// Creates a platform surface; allocator is null.
     #[cfg(target_os = "linux")]
     pub unsafe fn create_wayland_surface(
         &self,
@@ -247,7 +236,6 @@ impl Instance {
         Ok(Surface::from_raw(raw))
     }
 
-    /// Creates a platform surface; allocator is null.
     #[cfg(target_os = "android")]
     pub unsafe fn create_android_surface(
         &self,

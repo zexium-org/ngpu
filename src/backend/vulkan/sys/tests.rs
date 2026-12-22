@@ -1,5 +1,4 @@
-//! Facade tests. Driver-dependent tests return early when no Vulkan loader or device
-//! with the required API version exists.
+//! Driver-dependent tests return early without a suitable loader/device.
 
 use core::ffi::c_void;
 
@@ -49,7 +48,6 @@ fn chain_links_structures_in_order() {
     assert_eq!(f12.pNext, p13);
 }
 
-/// Acceptance: `Library` -> `Instance` -> `Device` -> destroy, through `sys` only.
 #[test]
 fn device_info_roundtrip() {
     let Ok(library) = Library::load() else {

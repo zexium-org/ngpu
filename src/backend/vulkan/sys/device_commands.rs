@@ -1,17 +1,9 @@
-//! Command wrappers of ``Device`` (names follow `ash`).
-//!
-//! Invariants referenced by the `SAFETY` comments:
-//!
-//! - I1: every function pointer was resolved from the dispatch table at construction and
-//!   has the signature of its `vk.xml` command (`command::required`).
-//! - I2: every pointer argument is derived from a live reference or slice that outlives
-//!   the call; counts never exceed the slice length (`slice_parts`, `count`).
-//! - I3: handle validity, external synchronisation, and the lifetime of pointers embedded
-//!   in the passed structures are the caller's obligations, stated by the `unsafe fn`
-//!   contract of each wrapper. The allocator is always null.
-//!
-//! Commands that may be absent (extension not enabled, or core of a later API version)
-//! return `ERROR_EXTENSION_NOT_PRESENT` / `ERROR_FEATURE_NOT_PRESENT`.
+//! Invariants for the `SAFETY` comments: I1 function pointers were resolved at
+//! construction with their `vk.xml` signatures; I2 pointer arguments derive from
+//! live references/slices and counts never exceed slice lengths; I3 handle
+//! validity, external synchronisation, and embedded-pointer lifetimes are the
+//! caller's `unsafe fn` obligations. The allocator is always null. Absent
+//! commands return `ERROR_EXTENSION_NOT_PRESENT`/`ERROR_FEATURE_NOT_PRESENT`.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -44,7 +36,6 @@ use super::handle::{
 };
 
 impl Device {
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_buffer(&self, info: &VkBufferCreateInfo) -> Result<Buffer> {
         let mut raw = 0u64;
         check(unsafe {
@@ -53,7 +44,6 @@ impl Device {
         Ok(Buffer::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_command_pool(
         &self,
         info: &VkCommandPoolCreateInfo,
@@ -65,7 +55,6 @@ impl Device {
         Ok(CommandPool::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_descriptor_pool(
         &self,
         info: &VkDescriptorPoolCreateInfo,
@@ -77,7 +66,6 @@ impl Device {
         Ok(DescriptorPool::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_descriptor_set_layout(
         &self,
         info: &VkDescriptorSetLayoutCreateInfo,
@@ -94,7 +82,6 @@ impl Device {
         Ok(DescriptorSetLayout::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_fence(&self, info: &VkFenceCreateInfo) -> Result<Fence> {
         let mut raw = 0u64;
         check(unsafe {
@@ -103,7 +90,6 @@ impl Device {
         Ok(Fence::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_image(&self, info: &VkImageCreateInfo) -> Result<Image> {
         let mut raw = 0u64;
         check(unsafe {
@@ -112,7 +98,6 @@ impl Device {
         Ok(Image::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_image_view(&self, info: &VkImageViewCreateInfo) -> Result<ImageView> {
         let mut raw = 0u64;
         check(unsafe {
@@ -121,7 +106,6 @@ impl Device {
         Ok(ImageView::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_pipeline_cache(
         &self,
         info: &VkPipelineCacheCreateInfo,
@@ -133,7 +117,6 @@ impl Device {
         Ok(PipelineCache::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_pipeline_layout(
         &self,
         info: &VkPipelineLayoutCreateInfo,
@@ -145,7 +128,6 @@ impl Device {
         Ok(PipelineLayout::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_query_pool(&self, info: &VkQueryPoolCreateInfo) -> Result<QueryPool> {
         let mut raw = 0u64;
         check(unsafe {
@@ -154,7 +136,6 @@ impl Device {
         Ok(QueryPool::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_sampler(&self, info: &VkSamplerCreateInfo) -> Result<Sampler> {
         let mut raw = 0u64;
         check(unsafe {
@@ -163,7 +144,6 @@ impl Device {
         Ok(Sampler::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_semaphore(&self, info: &VkSemaphoreCreateInfo) -> Result<Semaphore> {
         let mut raw = 0u64;
         check(unsafe {
@@ -172,7 +152,6 @@ impl Device {
         Ok(Semaphore::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_shader_module(
         &self,
         info: &VkShaderModuleCreateInfo,
@@ -184,7 +163,6 @@ impl Device {
         Ok(ShaderModule::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn allocate_memory(&self, info: &VkMemoryAllocateInfo) -> Result<DeviceMemory> {
         let mut raw = 0u64;
         check(unsafe {
@@ -193,7 +171,6 @@ impl Device {
         Ok(DeviceMemory::from_raw(raw))
     }
 
-    /// Creates an object from `info`; allocator is null.
     pub unsafe fn create_swapchain(&self, info: &VkSwapchainCreateInfoKHR) -> Result<Swapchain> {
         let f = self
             .f()
@@ -204,56 +181,46 @@ impl Device {
         Ok(Swapchain::from_raw(raw))
     }
 
-    /// Destroys `buffer`; allocator is null.
     pub unsafe fn destroy_buffer(&self, buffer: Buffer) {
         unsafe { (self.f().destroy_buffer)(self.handle.raw(), buffer.raw(), ptr::null()) };
     }
 
-    /// Destroys `pool`; allocator is null.
     pub unsafe fn destroy_command_pool(&self, pool: CommandPool) {
         unsafe { (self.f().destroy_command_pool)(self.handle.raw(), pool.raw(), ptr::null()) };
     }
 
-    /// Destroys `pool`; allocator is null.
     pub unsafe fn destroy_descriptor_pool(&self, pool: DescriptorPool) {
         unsafe { (self.f().destroy_descriptor_pool)(self.handle.raw(), pool.raw(), ptr::null()) };
     }
 
-    /// Destroys `layout`; allocator is null.
     pub unsafe fn destroy_descriptor_set_layout(&self, layout: DescriptorSetLayout) {
         unsafe {
             (self.f().destroy_descriptor_set_layout)(self.handle.raw(), layout.raw(), ptr::null());
         };
     }
 
-    /// Destroys `fence`; allocator is null.
     pub unsafe fn destroy_fence(&self, fence: Fence) {
         unsafe { (self.f().destroy_fence)(self.handle.raw(), fence.raw(), ptr::null()) };
     }
 
-    /// Destroys `image`; allocator is null.
     pub unsafe fn destroy_image(&self, image: Image) {
         unsafe { (self.f().destroy_image)(self.handle.raw(), image.raw(), ptr::null()) };
     }
 
-    /// Destroys `image_view`; allocator is null.
     pub unsafe fn destroy_image_view(&self, image_view: ImageView) {
         unsafe { (self.f().destroy_image_view)(self.handle.raw(), image_view.raw(), ptr::null()) };
     }
 
-    /// Destroys `pipeline`; allocator is null.
     pub unsafe fn destroy_pipeline(&self, pipeline: Pipeline) {
         unsafe { (self.f().destroy_pipeline)(self.handle.raw(), pipeline.raw(), ptr::null()) };
     }
 
-    /// Destroys `pipeline_cache`; allocator is null.
     pub unsafe fn destroy_pipeline_cache(&self, pipeline_cache: PipelineCache) {
         unsafe {
             (self.f().destroy_pipeline_cache)(self.handle.raw(), pipeline_cache.raw(), ptr::null());
         };
     }
 
-    /// Destroys `pipeline_layout`; allocator is null.
     pub unsafe fn destroy_pipeline_layout(&self, pipeline_layout: PipelineLayout) {
         unsafe {
             (self.f().destroy_pipeline_layout)(
@@ -264,32 +231,26 @@ impl Device {
         };
     }
 
-    /// Destroys `pool`; allocator is null.
     pub unsafe fn destroy_query_pool(&self, pool: QueryPool) {
         unsafe { (self.f().destroy_query_pool)(self.handle.raw(), pool.raw(), ptr::null()) };
     }
 
-    /// Destroys `sampler`; allocator is null.
     pub unsafe fn destroy_sampler(&self, sampler: Sampler) {
         unsafe { (self.f().destroy_sampler)(self.handle.raw(), sampler.raw(), ptr::null()) };
     }
 
-    /// Destroys `semaphore`; allocator is null.
     pub unsafe fn destroy_semaphore(&self, semaphore: Semaphore) {
         unsafe { (self.f().destroy_semaphore)(self.handle.raw(), semaphore.raw(), ptr::null()) };
     }
 
-    /// Destroys `shader`; allocator is null.
     pub unsafe fn destroy_shader_module(&self, shader: ShaderModule) {
         unsafe { (self.f().destroy_shader_module)(self.handle.raw(), shader.raw(), ptr::null()) };
     }
 
-    /// Destroys `memory`; allocator is null.
     pub unsafe fn free_memory(&self, memory: DeviceMemory) {
         unsafe { (self.f().free_memory)(self.handle.raw(), memory.raw(), ptr::null()) };
     }
 
-    /// Destroys `swapchain`; allocator is null.
     pub unsafe fn destroy_swapchain(&self, swapchain: Swapchain) -> Result<()> {
         let f = self
             .f()
@@ -299,12 +260,11 @@ impl Device {
         Ok(())
     }
 
-    /// Destroys the device. The owning [`Instance`](super::Instance) must outlive this call.
+    /// The owning instance must outlive this call.
     pub unsafe fn destroy_device(&self) {
         unsafe { (self.f().destroy_device)(self.handle.raw(), ptr::null()) };
     }
 
-    /// Returns queue `queue_index` of `queue_family_index`.
     pub unsafe fn get_device_queue(&self, queue_family_index: u32, queue_index: u32) -> Queue {
         let mut raw: *mut c_void = ptr::null_mut();
         unsafe {
@@ -318,7 +278,6 @@ impl Device {
         Queue::from_raw(raw)
     }
 
-    /// Allocates `info.commandBufferCount` command buffers.
     pub unsafe fn allocate_command_buffers(
         &self,
         info: &VkCommandBufferAllocateInfo,
@@ -334,7 +293,6 @@ impl Device {
         Ok(buffers)
     }
 
-    /// Allocates `info.descriptorSetCount` descriptor sets.
     pub unsafe fn allocate_descriptor_sets(
         &self,
         info: &VkDescriptorSetAllocateInfo,
@@ -350,7 +308,6 @@ impl Device {
         Ok(sets)
     }
 
-    /// Frees `command_buffers` back to `pool`.
     pub unsafe fn free_command_buffers(
         &self,
         pool: CommandPool,
@@ -420,7 +377,7 @@ impl Device {
         check(unsafe { (self.f().reset_fences)(self.handle.raw(), len, data.cast::<u64>()) })
     }
 
-    /// Waits for `fences`. `Err(TIMEOUT)` when the timeout elapses.
+    /// `Err(TIMEOUT)` when the timeout elapses.
     pub unsafe fn wait_for_fences(
         &self,
         fences: &[Fence],
@@ -467,7 +424,7 @@ impl Device {
         check(unsafe { (self.f().queue_submit)(queue.raw(), len, data, fence.raw()) })
     }
 
-    /// `vkQueueSubmit2`. Requires Vulkan 1.3.
+    /// Requires Vulkan 1.3.
     pub unsafe fn queue_submit2(
         &self,
         queue: Queue,
@@ -492,7 +449,7 @@ impl Device {
         check(unsafe { (self.f().queue_bind_sparse)(queue.raw(), len, data, fence.raw()) })
     }
 
-    /// Maps `memory`. The returned pointer is valid until the memory is unmapped or freed.
+    /// Pointer valid until unmapped or freed.
     pub unsafe fn map_memory(
         &self,
         memory: DeviceMemory,
@@ -596,7 +553,7 @@ impl Device {
         }
     }
 
-    /// Reads `data.len()` query results of type `T` (`u32` or `u64`), tightly packed.
+    /// Tightly packed results of type `T` (`u32` or `u64`).
     pub unsafe fn get_query_pool_results<T: bytemuck::Pod>(
         &self,
         pool: QueryPool,
@@ -637,8 +594,7 @@ impl Device {
         };
     }
 
-    /// Creates one pipeline per entry of `infos`. On failure the handles created so far
-    /// are returned with the error, as in `ash`.
+    /// On failure, handles created so far return with the error.
     pub unsafe fn create_graphics_pipelines(
         &self,
         cache: PipelineCache,
@@ -662,7 +618,6 @@ impl Device {
         }
     }
 
-    /// Compute counterpart of [`create_graphics_pipelines`](Self::create_graphics_pipelines).
     pub unsafe fn create_compute_pipelines(
         &self,
         cache: PipelineCache,
@@ -746,7 +701,7 @@ impl Device {
         }
     }
 
-    /// Records `cmd_begin_rendering`. Requires Vulkan 1.3; `ERROR_FEATURE_NOT_PRESENT` otherwise.
+    /// Requires Vulkan 1.3.
     pub unsafe fn cmd_begin_rendering(
         &self,
         command_buffer: CommandBuffer,
@@ -760,7 +715,7 @@ impl Device {
         Ok(())
     }
 
-    /// Records `cmd_end_rendering`. Requires Vulkan 1.3; `ERROR_FEATURE_NOT_PRESENT` otherwise.
+    /// Requires Vulkan 1.3.
     pub unsafe fn cmd_end_rendering(&self, command_buffer: CommandBuffer) -> Result<()> {
         let f = self
             .f()
@@ -770,7 +725,7 @@ impl Device {
         Ok(())
     }
 
-    /// Records `cmd_pipeline_barrier2`. Requires Vulkan 1.3; `ERROR_FEATURE_NOT_PRESENT` otherwise.
+    /// Requires Vulkan 1.3.
     pub unsafe fn cmd_pipeline_barrier2(
         &self,
         command_buffer: CommandBuffer,
@@ -784,7 +739,7 @@ impl Device {
         Ok(())
     }
 
-    /// Records `cmd_write_timestamp2`. Requires Vulkan 1.3; `ERROR_FEATURE_NOT_PRESENT` otherwise.
+    /// Requires Vulkan 1.3.
     pub unsafe fn cmd_write_timestamp2(
         &self,
         command_buffer: CommandBuffer,
@@ -800,7 +755,6 @@ impl Device {
         Ok(())
     }
 
-    /// Records `cmd_bind_index_buffer`.
     pub unsafe fn cmd_bind_index_buffer(
         &self,
         command_buffer: CommandBuffer,
@@ -818,7 +772,6 @@ impl Device {
         };
     }
 
-    /// Records `cmd_bind_pipeline`.
     pub unsafe fn cmd_bind_pipeline(
         &self,
         command_buffer: CommandBuffer,
@@ -828,12 +781,10 @@ impl Device {
         unsafe { (self.f().cmd_bind_pipeline)(command_buffer.raw(), bind_point, pipeline.raw()) };
     }
 
-    /// Records `cmd_dispatch`.
     pub unsafe fn cmd_dispatch(&self, command_buffer: CommandBuffer, x: u32, y: u32, z: u32) {
         unsafe { (self.f().cmd_dispatch)(command_buffer.raw(), x, y, z) };
     }
 
-    /// Records `cmd_dispatch_indirect`.
     pub unsafe fn cmd_dispatch_indirect(
         &self,
         command_buffer: CommandBuffer,
@@ -843,7 +794,6 @@ impl Device {
         unsafe { (self.f().cmd_dispatch_indirect)(command_buffer.raw(), buffer.raw(), offset) };
     }
 
-    /// Records `cmd_draw`.
     pub unsafe fn cmd_draw(
         &self,
         command_buffer: CommandBuffer,
@@ -863,7 +813,6 @@ impl Device {
         };
     }
 
-    /// Records `cmd_draw_indexed`.
     pub unsafe fn cmd_draw_indexed(
         &self,
         command_buffer: CommandBuffer,
@@ -885,7 +834,6 @@ impl Device {
         };
     }
 
-    /// Records `cmd_fill_buffer`.
     pub unsafe fn cmd_fill_buffer(
         &self,
         command_buffer: CommandBuffer,
@@ -899,7 +847,6 @@ impl Device {
         };
     }
 
-    /// Records `cmd_reset_query_pool`.
     pub unsafe fn cmd_reset_query_pool(
         &self,
         command_buffer: CommandBuffer,
@@ -942,7 +889,7 @@ impl Device {
         };
     }
 
-    /// Binds `min(buffers.len(), offsets.len())` vertex buffers.
+    /// Binds `min(buffers.len(), offsets.len())` buffers.
     pub unsafe fn cmd_bind_vertex_buffers(
         &self,
         command_buffer: CommandBuffer,

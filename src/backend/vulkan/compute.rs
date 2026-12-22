@@ -1,5 +1,3 @@
-//! Compute pipeline and dispatch logic.
-
 use super::super::shared;
 use super::pending_submit::SemaphoreSignal;
 use super::staging;
@@ -221,9 +219,7 @@ fn collect_slot_keys_from_graph_commands(
     slots
 }
 
-/// Merge same-resource entries of one barrier vec: `before` and `after` both
-/// become the union, so the single recorded barrier synchronizes the widest
-/// declared scope. First-occurrence order is preserved.
+/// Merges same-resource entries (union of both sides), preserving first-occurrence order.
 fn dedupe_resource_barriers(barriers: &[ResourceBarrier]) -> Vec<ResourceBarrier> {
     let mut merged: Vec<ResourceBarrier> = Vec::with_capacity(barriers.len());
     for barrier in barriers {
@@ -240,14 +236,9 @@ fn dedupe_resource_barriers(barriers: &[ResourceBarrier]) -> Vec<ResourceBarrier
     merged
 }
 
-/// Pipeline stages of one barrier side, OR-ed bit by bit from the declared
-/// [`Stage`] bits plus the stages the declared access kinds imply (an access
-/// bit is only valid with a supporting stage in the mask).
-///
-/// When `on_graphics_queue` is false (dedicated async-compute family), graphics
-/// stages must not appear — VUID-vkCmdPipelineBarrier2-*-09673/09674 — so they
-/// are masked out and an otherwise-empty mask falls back to `COMPUTE_SHADER`
-/// (the old `Stage::Render` behaviour on a compute queue).
+/// Barrier-side stages from declared bits plus stages implied by access kinds.
+/// Off the graphics queue, graphics stages are masked out
+/// (VUID-vkCmdPipelineBarrier2-*-09673/09674); an empty mask falls back to `COMPUTE_SHADER`.
 fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> sys::PipelineStageFlags2 {
     use sys::PipelineStageFlags2 as VkStage;
     let stage = usage.stage;
@@ -266,8 +257,7 @@ fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> sys::PipelineStag
         out |= VkStage::FRAGMENT_SHADER;
     }
     if stage.contains(Stage::MESH) {
-        // No dedicated mesh/task stage constant in `sys::flags`; ALL_GRAPHICS
-        // includes the mesh and task stages.
+        // No mesh/task stage constant; `ALL_GRAPHICS` includes both.
         out |= VkStage::ALL_GRAPHICS;
     }
     if stage.contains(Stage::RAY_TRACING) {
@@ -286,15 +276,12 @@ fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> sys::PipelineStag
         out |= VkStage::EARLY_FRAGMENT_TESTS | VkStage::LATE_FRAGMENT_TESTS;
     }
     if stage.contains(Stage::PRESENT) {
-        // Present has no pipeline stage; COLOR_ATTACHMENT_OUTPUT is the
-        // conventional stage to synchronize against before presenting.
+        // Present has no stage; synchronize against `COLOR_ATTACHMENT_OUTPUT`.
         out |= VkStage::COLOR_ATTACHMENT_OUTPUT;
     }
     if stage.contains(Stage::ACCEL_BUILD) {
         out |= VkStage::ACCELERATION_STRUCTURE_BUILD_KHR;
     }
-    // Stages implied by access kinds, so every access bit emitted by
-    // `usage_to_vk_access` has a supporting stage.
     if access.contains(Access::INDIRECT) {
         out |= VkStage::DRAW_INDIRECT;
     }
@@ -312,8 +299,7 @@ fn usage_to_vk_stage(usage: Usage, on_graphics_queue: bool) -> sys::PipelineStag
     if access.intersects(Access::SAMPLED | Access::STORAGE | Access::UNIFORM)
         && !stage.intersects(Stage::SHADER | Stage::PRESENT)
     {
-        // Shader access declared without a shader stage (e.g. kind-only
-        // usage): assume compute, the queue family every submission has.
+        // Shader access without a shader stage: assume compute.
         out |= VkStage::COMPUTE_SHADER;
     }
     if !on_graphics_queue {
@@ -424,14 +410,10 @@ fn record_legacy_release_barrier(
     }
 }
 
-/// Access mask of one barrier side, OR-ed bit by bit over the resolved usage.
-///
-/// Every bit is gated on a supporting stage in [`usage_to_vk_stage`]'s mask,
-/// so graphics-only access (attachment, vertex/index fetch) drops out on a
-/// compute queue instead of producing an invalid mask
-/// (VUID-VkImageMemoryBarrier2-srcAccessMask-03911/03913). A side whose bits
-/// all gate out (e.g. present reads) falls back to `MEMORY_READ` /
-/// `MEMORY_WRITE`, which are valid in any stage.
+/// Barrier-side access mask; bits are gated on a supporting stage, so
+/// graphics-only access drops out on a compute queue
+/// (VUID-VkImageMemoryBarrier2-srcAccessMask-03911/03913). Fully gated sides
+/// fall back to `MEMORY_READ`/`MEMORY_WRITE`, valid in any stage.
 fn usage_to_vk_access(
     usage: Usage,
     for_buffer: bool,
@@ -464,8 +446,7 @@ fn usage_to_vk_access(
         out |= VkAccess::UNIFORM_READ;
     }
     if access.contains(Access::COPY) && vk_stage.contains(VkStage::TRANSFER) {
-        // A copy destination is written, not read, even though the legacy
-        // `Access::Write` direction includes READ.
+        // A copy destination is written, not read, despite the legacy direction bits.
         out |= if writes {
             VkAccess::TRANSFER_WRITE
         } else {
@@ -473,8 +454,7 @@ fn usage_to_vk_access(
         };
     }
     if access.contains(Access::ATTACHMENT) && !for_buffer {
-        // Color unless depth-only was declared, depth unless color-only was
-        // declared; neither or both declared means both.
+        // Color unless depth-only, depth unless color-only; neither or both means both.
         let color = !resolved.stage.contains(Stage::DEPTH_STENCIL)
             || resolved.stage.contains(Stage::COLOR_OUTPUT);
         let depth = !resolved.stage.contains(Stage::COLOR_OUTPUT)
@@ -516,15 +496,10 @@ fn usage_to_vk_access(
             VkAccess::ACCELERATION_STRUCTURE_READ_KHR
         };
     }
-    // No AS-read bit for the RAY_TRACING stage alone: the legacy Compute
-    // composite includes RAY_TRACING, and acceleration-structure access on a
-    // plain buffer is a validation error. Declared ACCEL_BUILD usage above
-    // covers acceleration-structure buffers.
+    // No AS-read bit for the ray-tracing stage alone: AS access on a plain buffer
+    // is a validation error; declared accel-build usage covers AS buffers.
     if access.contains(Access::READ) && shader_stage {
-        // Legacy render/compute reads may reach the resource through a shader
-        // even when the resolved kind is fetch/indirect; the old lowering
-        // always included SHADER_READ for shader-stage reads (its absence for
-        // render-stage texture reads was a bug).
+        // Legacy shader-stage reads always included `SHADER_READ`, even for fetch/indirect kinds.
         out |= VkAccess::SHADER_READ;
     }
     if out.is_empty() {
@@ -536,15 +511,8 @@ fn usage_to_vk_access(
     out
 }
 
-/// Image layout a texture rests in for the `after` side of a barrier.
-///
-/// A single declared kind gets its optimal layout; mixed kinds (e.g. the
-/// legacy compute read resolving to `SAMPLED | STORAGE`) rest in `GENERAL`,
-/// the only layout supporting all of them. `settled_read_layout` is the
-/// texture's sampled-read layout: `SHADER_READ_ONLY_OPTIMAL` for sampled-only
-/// images, `GENERAL` for storage / dual-access images whose sampled
-/// descriptor is registered as `GENERAL` (see
-/// `TextureState::settled_shader_read_layout`).
+/// Resting layout for the `after` side: a single kind gets its optimal layout;
+/// mixed kinds rest in `GENERAL`. Sampled reads use `settled_read_layout`.
 fn usage_to_vk_layout(usage: Usage, settled_read_layout: sys::VkImageLayout) -> sys::VkImageLayout {
     let resolved = usage.resolved(true);
     if resolved.stage.contains(Stage::PRESENT) {
@@ -582,14 +550,8 @@ fn usage_to_vk_layout(usage: Usage, settled_read_layout: sys::VkImageLayout) -> 
     }
 }
 
-/// Global barrier making prior transfer writes visible to the broad set of
-/// subsequent uses (compute / vertex / fragment shader, indirect arguments,
-/// vertex / index fetch, and — for textures — attachment access).
-///
-/// This is the post-barrier for internal copies and clears, whose destination
-/// may next be consumed by any of those paths; it matches the texture-copy
-/// post-barrier scope without using `ALL_COMMANDS`, which is invalid on an
-/// async-compute queue.
+/// Makes prior transfer writes visible to shader, indirect, vertex/index, and
+/// attachment uses. Avoids `ALL_COMMANDS`, invalid on an async-compute queue.
 pub(super) fn record_transfer_write_visible_barrier(
     device: &sys::Device,
     cmd: sys::CommandBuffer,
@@ -632,12 +594,8 @@ pub(super) fn record_transfer_write_visible_barrier(
     }
 }
 
-/// Record explicit barriers as one `vkCmdPipelineBarrier2`.
-///
-/// Same-resource entries are deduped first (union of both sides), so each
-/// resource appears at most once in the single batched call. Texture barriers
-/// transition from the tracked layout to the layout the `after` usage rests
-/// in ([`usage_to_vk_layout`]) and update the tracked layout to match.
+/// Records barriers as one `vkCmdPipelineBarrier2` after same-resource dedupe;
+/// texture barriers transition from and update the tracked layout.
 fn record_resource_barriers(
     device: &sys::Device,
     cmd: sys::CommandBuffer,
@@ -654,8 +612,7 @@ fn record_resource_barriers(
     let mut buffer_barriers = Vec::new();
     let mut image_barriers = Vec::new();
     for barrier in &merged {
-        // Resolve first so the stage mask includes stages implied by the
-        // filled-in access kinds, matching `usage_to_vk_access`.
+        // Resolve first so implied access kinds contribute their stages.
         let is_texture = barrier.resource.is_texture();
         let src_stage = usage_to_vk_stage(barrier.before.resolved(is_texture), on_graphics_queue);
         let dst_stage = usage_to_vk_stage(barrier.after.resolved(is_texture), on_graphics_queue);
@@ -709,10 +666,8 @@ fn record_resource_barriers(
                     })
                 }));
             }
-            // Depth attachments are not exposed as sampled textures, so no
-            // public-API stream can carry this barrier yet; the render pass
-            // itself transitions the depth image. See
-            // `BarrierResource::DepthAttachment`.
+            // Depth attachments are not sampled textures; the render pass transitions
+            // the depth image itself.
             BarrierResource::DepthAttachment(_) => {}
         }
     }
@@ -732,7 +687,6 @@ fn record_resource_barriers(
     };
 }
 
-/// Acquire a command buffer: recycle from the free-list or allocate a fresh one.
 fn acquire_cmd_buffer(
     ld: &LogicalDevice,
     sc: &mut super::types::SubmissionContext,
@@ -1034,16 +988,9 @@ fn enqueue_vulkan_compute_with_housekeeping(
     Ok(())
 }
 
-/// Reap fences that have already signaled from the compute fence pool.
-///
-/// Without this, every `submit_graph` that doesn't have a paired `wait_fence`
-/// (a common pattern: only the *last* timeline value in a recording is
-/// waited on; the intermediate ones are silently dropped) leaks a `VkFence` +
-/// `VkCommandBuffer` into the pool. Over a few thousand frames the pool grows
-/// large enough that the driver's command-pool / fence-pool internal arenas
-/// fall over, the device is lost (`ERROR_DEVICE_LOST` on the next
-/// `queue_submit`), and the unbounded `HashMap` teardown corrupts the heap on
-/// shutdown.
+/// Reaps signaled fences. Without this, submits whose timeline value is never
+/// waited on leak a fence and command buffer each, until the pools grow enough
+/// to lose the device.
 fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
     let signaled: Vec<u64> = {
         let pool = view.compute_fence_pool.lock_unpoisoned();
@@ -1072,7 +1019,6 @@ fn reap_signaled_fences(view: &VulkanSubmitView<'_>) {
     }
 }
 
-/// Create a compute pipeline.
 pub(super) fn create(
     devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     compute_pipelines: &SharedComputePipelineTable,
@@ -1143,7 +1089,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a compute pipeline.
 pub(super) fn destroy(
     devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
     compute_pipelines: &SharedComputePipelineTable,
@@ -1167,8 +1112,6 @@ pub(super) fn destroy(
     }
 }
 
-/// Submit compute commands without blocking. Returns a fence token for polling/waiting.
-/// Submit a batch of GPU commands as a single compute submission.
 pub(super) fn submit_with_scope(
     scope: &VulkanSubmitScope<'_>,
     ctx: super::ContextHandle,
@@ -1268,8 +1211,6 @@ fn submit_empty_compute(
     Ok(signal_value)
 }
 
-/// Allocates and begins a one-time-submit command buffer on the context queue pool, or on the
-/// device graphics queue pool when `on_graphics_queue` is set.
 fn begin_command_buffer(
     scope: &VulkanSubmitScope<'_>,
     on_graphics_queue: bool,
@@ -1304,7 +1245,6 @@ fn begin_command_buffer(
     }
 }
 
-/// Stages every upload of a graph submission, buffer and texture per command in order.
 fn stage_graph_uploads(
     scope: &VulkanSubmitScope<'_>,
     commands: &[GraphCommand],
@@ -1533,11 +1473,6 @@ pub(super) fn submit(
     )
 }
 
-/// Submit mixed compute + render graph commands in a single command buffer.
-///
-/// Eliminates CPU waits between compute and render segments by recording
-/// everything into one `VkCommandBuffer` and performing a single
-/// `queue_submit2` with a timeline semaphore signal at the end.
 #[cfg_attr(
     not(any(test, target_os = "macos", target_os = "ios")),
     expect(
@@ -1559,10 +1494,7 @@ pub(super) fn submit_graph(
     )
 }
 
-/// Record and submit mixed compute + render graph commands.
-///
-/// The command buffer is recorded with `ONE_TIME_SUBMIT`, stored in `timeline_cmd_buffers`
-/// after submit, and freed once the GPU retires it.
+/// Recorded with `ONE_TIME_SUBMIT`; freed once the GPU retires it.
 pub(super) fn submit_graph_with_scope(
     scope: &VulkanSubmitScope<'_>,
     ctx: super::ContextHandle,
@@ -1753,8 +1685,7 @@ mod barrier_lowering_tests {
 
     #[test]
     fn render_read_texture_includes_shader_read() {
-        // Regression: the old lowering emitted only attachment-write access
-        // for render-stage textures, even for reads.
+        // Regression: render-stage texture reads must not lower to attachment-write only.
         let access = usage_to_vk_access(usage(Access::Read, Stage::Render), false, true);
         assert!(access.contains(sys::AccessFlags2::SHADER_READ));
         assert!(access.contains(sys::AccessFlags2::SHADER_SAMPLED_READ));
@@ -1789,8 +1720,7 @@ mod barrier_lowering_tests {
             usage_to_vk_layout(Usage::FRAGMENT_SAMPLED_READ, sampled_only),
             sampled_only
         );
-        // Dual-access / storage images keep GENERAL for sampled reads because
-        // their sampled descriptor is registered with that layout.
+        // Dual-access/storage images keep `GENERAL` for sampled reads (descriptor layout).
         assert_eq!(
             usage_to_vk_layout(Usage::FRAGMENT_SAMPLED_READ, storage),
             storage
@@ -1815,8 +1745,7 @@ mod barrier_lowering_tests {
             usage_to_vk_layout(Usage::PRESENT_READ, sampled_only),
             sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR
         );
-        // Legacy compute read resolves to SAMPLED | STORAGE: mixed kinds rest
-        // in GENERAL, as before.
+        // Legacy compute read is mixed-kind, so it rests in `GENERAL`.
         assert_eq!(
             usage_to_vk_layout(usage(Access::Read, Stage::Compute), sampled_only),
             storage

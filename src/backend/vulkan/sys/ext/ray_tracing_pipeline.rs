@@ -1,5 +1,3 @@
-//! `VK_KHR_ray_tracing_pipeline` commands.
-
 use core::ffi::c_void;
 use core::ptr;
 
@@ -15,7 +13,6 @@ use crate::backend::vulkan::sys::handle::{
     CommandBuffer, DeferredOperation, Pipeline, PipelineCache,
 };
 
-/// `VK_KHR_ray_tracing_pipeline` commands.
 #[derive(Clone, Copy)]
 struct Fns {
     cmd_trace_rays: unsafe extern "system" fn(
@@ -57,7 +54,6 @@ impl Fns {
     }
 }
 
-/// Shader binding table regions of one trace call.
 pub struct ShaderBindingTables<'a> {
     pub raygen: &'a VkStridedDeviceAddressRegionKHR,
     pub miss: &'a VkStridedDeviceAddressRegionKHR,
@@ -71,8 +67,6 @@ pub struct RayTracingPipeline {
 }
 
 impl RayTracingPipeline {
-    /// Resolves the commands from the device table. Fails when the extension commands
-    /// are missing (extension not enabled at device creation).
     pub fn new(device: &Device) -> Result<Self, InitError> {
         Ok(Self {
             fns: Fns::resolve(device.table())?,
@@ -80,7 +74,6 @@ impl RayTracingPipeline {
         })
     }
 
-    /// Dispatches `extent` (width, height, depth) rays.
     pub unsafe fn cmd_trace_rays(
         &self,
         command_buffer: CommandBuffer,
@@ -102,7 +95,7 @@ impl RayTracingPipeline {
         }
     }
 
-    /// On failure the handles created so far are returned with the error.
+    /// On failure, handles created so far return with the error.
     pub unsafe fn create_ray_tracing_pipelines(
         &self,
         deferred_operation: DeferredOperation,
