@@ -1,4 +1,4 @@
-//! レンダーパスの記録。`Drop` でパスを確定し、エンコーダへ 1 つの描画セグメントとして追加する。
+//! Render-pass recording; drop finalizes the pass as one draw segment.
 
 use super::{Access, CommandEncoder, ResourceUse, Stage, Usage};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline, RenderTarget};
@@ -9,67 +9,59 @@ use crate::types::{
 };
 use std::ops::Range;
 
-/// レンダーパスのカラー出力 1 つ。`colors[i]` がパスのスロット `i`（パイプラインの `targets[i]`）に対応する。
+/// One color output; `colors[i]` is pass slot `i` (pipeline `targets[i]`).
 pub struct ColorAttachment<'a> {
-    /// 描画先。全アタッチメントで同一のレンダーターゲットでなければならない。
+    /// Destination; all attachments must share one render target.
     pub target: &'a RenderTarget,
-    /// レンダーターゲット内のアタッチメント番号。
+    /// Attachment index in the render target.
     pub index: u32,
-    /// ロード方法。
     pub load: LoadOp<Color>,
-    /// ストア方法。
     pub store: StoreOp,
 }
 
-/// [`CommandEncoder::begin_render_pass`] の記述子。
 pub struct RenderPassDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// カラー出力（1〜[`MAX_COLOR_TARGETS`]）。
+    /// Color outputs (1 to [`MAX_COLOR_TARGETS`]).
     pub colors: &'a [ColorAttachment<'a>],
-    /// 深度クリア値。`None` でクリアしない。
+    /// Depth clear value; `None` does not clear.
     pub depth_clear: Option<f32>,
 }
 
 bitflags::bitflags! {
-    /// レンダーパスの内部状態フラグ。
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     struct RenderPassState: u8 {
-        /// ターゲットに深度バッファがある。提出時のバリア導出が深度
-        /// アタッチメントの暗黙使用として記録する。
+        /// Target has depth; recorded as implicit depth-attachment use.
         const HAS_DEPTH = 1 << 0;
-        /// 深度クリアするか（`depth_clear` が `Some`）。クリアは書き込み。
+        /// Depth is cleared (`depth_clear` is `Some`); clearing is a write.
         const DEPTH_CLEAR = 1 << 1;
-        /// 深度書き込み有効なパイプラインが 1 つでも束縛された。
+        /// A depth-writing pipeline was bound.
         const DEPTH_WRITE = 1 << 2;
-        /// パイプラインが束縛済み。
         const PIPELINE_BOUND = 1 << 3;
-        /// 記述子検証に成功した。
         const VALID = 1 << 4;
     }
 }
 
-/// レンダーパス。Drop で確定する。
+/// Render pass; finalized on drop.
 pub struct RenderPass<'a> {
     encoder: &'a mut CommandEncoder,
     target: u64,
     colors: Vec<ColorPassOps>,
-    /// カラーアタッチメントのテクスチャハンドル（`colors` と同順）。
-    /// 提出時のバリア導出がアタッチメント書き込みとして記録する。
+    /// Color attachment handles in `colors` order, recorded as attachment
+    /// writes for barrier derivation.
     attachments: Vec<u64>,
     state: RenderPassState,
     slot_formats: Vec<TextureFormat>,
     sample_count: SampleCount,
     commands: Vec<RenderCommand>,
-    /// 次の描画で消費される宣言使用。
+    /// Declared uses consumed by the next draw.
     staged_uses: Vec<DeclaredUse>,
-    /// 描画で消費済みの宣言使用。Drop でパス開始前のマーカーとして出す。
+    /// Consumed declared uses, emitted as a pre-pass marker on drop.
     declared_uses: Vec<DeclaredUse>,
-    /// 現在のパイプラインのスロットごとの期待種別。
+    /// Expected kind per slot of the current pipeline.
     expected: Vec<Option<ResourceCategory>>,
 }
 
-/// 記述子を検証し、共有ターゲットのハンドルと各スロットの形式を返す。
+/// Validate the descriptor; return shared target handle and slot formats.
 fn validate_colors(colors: &[ColorAttachment<'_>]) -> Result<(u64, Vec<TextureFormat>), String> {
     let first = colors
         .first()
@@ -104,7 +96,7 @@ fn validate_colors(colors: &[ColorAttachment<'_>]) -> Result<(u64, Vec<TextureFo
 }
 
 impl CommandEncoder {
-    /// レンダーパスを開始する。`RenderPass` の Drop でパスが確定する。
+    /// Begin a render pass; dropping it finalizes the pass.
     pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_>) -> RenderPass<'_> {
         tracing::trace!(label = ?desc.label, "begin render pass");
         for attachment in desc.colors {
@@ -119,9 +111,9 @@ impl CommandEncoder {
                 if let Some(first) = desc.colors.first() {
                     self.hold(first.target.keepalive());
                 }
-                // アタッチメント書き込みをバリア導出へ渡すため、テクスチャ
-                // ハンドルを解決しておく。解決できないアタッチメントがあると
-                // 後続の宣言読み取りへバリアを導出できないので検証エラーにする。
+                // Resolve attachment handles for barrier derivation; an unresolvable
+                // attachment would leave later declared reads without barriers, so it
+                // is a validation error.
                 let attachments: Option<Vec<u64>> = desc
                     .colors
                     .iter()
@@ -159,8 +151,8 @@ impl CommandEncoder {
             .colors
             .first()
             .map_or(SampleCount::X1, |first| first.target.sample_count());
-        // 深度バッファはターゲットに属し、パスでは常にアタッチされる
-        // （ロードはクリア／既存内容、ストアは常に Store）。
+        // Depth belongs to the target and is always attached (load clear or
+        // existing contents, store always Store).
         let mut state = RenderPassState::empty();
         state.set(
             RenderPassState::HAS_DEPTH,
@@ -187,33 +179,19 @@ impl CommandEncoder {
 }
 
 impl RenderPass<'_> {
-    /// 次の描画が触る資源を宣言する。
+    /// Declare resources the next draw touches.
     ///
-    /// 提出時にキューが必要なバリアを導出してパス開始前に挿入する。
-    /// 宣言は次の描画（[`Self::draw`] / [`Self::draw_indexed`] /
-    /// [`Self::draw_mesh_tasks`]）で消費され、消費されずにパスが終わると
-    /// [`CommandEncoder::finish`] で検証エラーになる。パス内の全宣言は
-    /// パス開始前へ繰り上げられ、同一資源は和集合として扱われるため、
-    /// パス内の描画同士のハザードはバリアで解消できない（パスを分けること）。
-    /// カラーアタッチメント自体は宣言不要（アタッチメント書き込みとして
-    /// 自動で記録され、後続パス／ディスパッチの宣言読み取りへバリアが導出される）。
-    /// 深度アタッチメントも同様に自動で記録される（クリア／深度書き込みで
-    /// 書き込み、ロード＋深度テストのみで読み取り）。
-    /// 自パスのアタッチメントをサンプリング／ストレージとして宣言する
-    /// フィードバックループは [`CommandEncoder::finish`] で検証エラーになる。
-    ///
-    /// 段はグラフィックスシェーダ（頂点／フラグメント／メッシュ）として
-    /// 解決される。テクスチャ読み取りはサンプリング、書き込みはストレージ、
-    /// バッファ読み取りはストレージ／ユニフォームとして補完される。
-    /// 頂点／インデックスバッファを宣言する場合は
-    /// `Access::READ | Access::VERTEX_FETCH` のように種別を指定すること。
+    /// Barriers derive and insert before pass begin at submit. Consumed by
+    /// the next draw; unconsumed at pass end errors at finish. Declarations
+    /// hoist before the pass and union per resource, so intra-pass hazards
+    /// need separate passes. Attachments record automatically and must not
+    /// be declared (feedback loop). Declare vertex/index buffers with kind,
+    /// e.g. `Access::READ | Access::VERTEX_FETCH`.
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
-        // フィードバックループ: 自パスのカラーアタッチメントをシェーダから
-        // 読む／書く宣言は弾く。種別未指定の読み取りはサンプリング、書き込みは
-        // ストレージへ解決されるためどちらも対象。`ATTACHMENT` 種別の宣言は
-        // パス開始前のバリア導出用として許す。深度アタッチメントはテクスチャ
-        // として露出していないためここでは宣言できず、提出時の導出と mock
-        // 検証が同じ判定を持つ。
+        // Feedback loop: reject declaring own color attachments for shader
+        // read/write (unspecified kinds resolve to sampled/storage).
+        // `ATTACHMENT`-kind declarations are allowed for pre-pass derivation.
+        // Depth is not exposed as a texture, so it cannot be declared here.
         for declared in uses {
             if let ResourceUse::Texture { texture, access } = *declared
                 && self.attachments.contains(&texture.raw())
@@ -234,7 +212,6 @@ impl RenderPass<'_> {
         );
     }
 
-    /// 積まれた宣言使用を描画で消費する。
     fn consume_declared_uses(&mut self) {
         self.declared_uses.append(&mut self.staged_uses);
     }
@@ -256,7 +233,6 @@ impl RenderPass<'_> {
         count
     }
 
-    /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
         if !self.encoder.check(outcome) {
@@ -288,7 +264,6 @@ impl RenderPass<'_> {
         self.expected = pipeline.interface().resources.categories();
     }
 
-    /// メッシュシェーダーパイプラインを設定する。
     pub fn set_mesh_pipeline(&mut self, pipeline: &MeshPipeline) {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
         if !self.encoder.check(outcome) {
@@ -313,7 +288,6 @@ impl RenderPass<'_> {
         self.expected = pipeline.interface().resources.categories();
     }
 
-    /// メッシュタスクを描画する。
     pub fn draw_mesh_tasks(&mut self, x: u32, y: u32, z: u32) {
         if !self.require_pipeline("draw_mesh_tasks") {
             return;
@@ -322,7 +296,7 @@ impl RenderPass<'_> {
         self.commands.push(RenderCommand::DispatchMesh { x, y, z });
     }
 
-    /// push constants（user words）を設定する。空スライスは何も記録しない。
+    /// Set push constants (user words); empty records nothing.
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.require_pipeline("set_push_constants") {
             return;
@@ -330,13 +304,10 @@ impl RenderPass<'_> {
         self.bind(&[], words);
     }
 
-    /// リソースと user words を設定する。`resources` はシェーダ宣言順のスロットに対応する。
+    /// Set resources and user words; `resources` maps to declared slots in order.
     ///
-    /// 別デバイスで発行された ID、スロットの種別と合わない ID、失効した
-    /// サーフェス画像の ID は検証エラーになり、[`CommandEncoder::finish`]
-    /// で返る。
-    ///
-    /// [`CommandEncoder::finish`]: super::CommandEncoder::finish
+    /// Foreign, kind-mismatched, or expired ids are validation errors returned by
+    /// [`CommandEncoder::finish`](super::CommandEncoder::finish).
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.require_pipeline("set_bindings") {
             return;
@@ -357,7 +328,6 @@ impl RenderPass<'_> {
         }
     }
 
-    /// 頂点バッファを設定する。
     pub fn set_vertex_buffer(&mut self, slot: u32, buffer: &Buffer, offset: u64) {
         if !self.encoder.check_buffer(buffer) {
             return;
@@ -374,7 +344,6 @@ impl RenderPass<'_> {
         });
     }
 
-    /// インデックスバッファを設定する。
     pub fn set_index_buffer(&mut self, buffer: &Buffer, offset: u64, format: IndexFormat) {
         if !self.encoder.check_buffer(buffer) {
             return;
@@ -391,7 +360,7 @@ impl RenderPass<'_> {
         });
     }
 
-    /// 非インデックス描画。
+    /// Non-indexed draw.
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
         if !self.require_pipeline("draw") {
             return;
@@ -410,7 +379,7 @@ impl RenderPass<'_> {
         }
     }
 
-    /// インデックス描画。
+    /// Indexed draw.
     pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
         if !self.require_pipeline("draw_indexed") {
             return;
@@ -440,8 +409,8 @@ impl Drop for RenderPass<'_> {
         if !self.state.contains(RenderPassState::VALID) {
             return;
         }
-        // 宣言使用はパス開始前のマーカーとして出し、提出時の導出バリアが
-        // パス開始前に置かれるようにする。
+        // Emit declared uses as a pre-pass marker so derived barriers land
+        // before pass begin.
         if !self.declared_uses.is_empty() {
             let uses = std::mem::take(&mut self.declared_uses);
             self.encoder
@@ -449,8 +418,8 @@ impl Drop for RenderPass<'_> {
                 .push(GraphCommand::Compute(GpuCommand::DeclaredUses(uses)));
         }
         let commands = std::mem::take(&mut self.commands);
-        // 深度ストアは常に Store。クリアか深度書き込みがあれば書き込み、
-        // ロード＋深度テストのみなら読み取りとして記録する。
+        // Depth store is always Store; write if cleared or depth-written,
+        // read if load plus depth test only.
         let depth_attachment = self.state.contains(RenderPassState::HAS_DEPTH).then_some(
             if self
                 .state
@@ -519,9 +488,8 @@ mod tests {
             depth_stencil: None,
             sample_count: SampleCount::X1,
         })?;
-        // 束縛するサンプリング ID の種別（Texture）と一致するパイプライン。
-        // 以前はミップ生成（StorageImage x2）を流用していたが、種別検証で
-        // 弾かれるようになったため、意図どおりサンプリング読み取りにする。
+        // Pipeline matching the sampled id kind (Texture); mip generation
+        // (StorageImage x2) would now fail kind validation.
         let compute_shader = device.create_shader(&ShaderDesc {
             label: None,
             source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
@@ -554,8 +522,7 @@ mod tests {
     }
 
     impl Fixture {
-        /// 描画 1 回のレンダーパスを記録する。`declared` があれば宣言し、
-        /// `bound` があればサンプリング束縛する。
+        /// Record a one-draw pass, optionally declaring/binding sampled use.
         fn record_draw(
             &self,
             encoder: &mut CommandEncoder,
@@ -632,7 +599,7 @@ mod tests {
                 && attachments.as_slice() == [attachment.raw()]
         ));
 
-        // 消費されない宣言は finish でエラー。
+        // Unconsumed declarations error at finish.
         let mut encoder = fixture.device.create_command_encoder(None);
         {
             let colors = [ColorAttachment {
@@ -659,8 +626,7 @@ mod tests {
         let fixture = make_fixture()?;
         let attachment = fixture.target.texture(0)?;
 
-        // アタッチメント書き込みの後、明示バリアなしで宣言読み取りできる。
-        // mock のバリア検証が導出済みストリームを受け付けることまで含む。
+        // Declared read after attachment write needs no explicit barrier.
         let mut encoder = fixture.device.create_command_encoder(None);
         fixture.record_draw(&mut encoder, None, None);
         fixture.record_dispatch(
@@ -677,8 +643,7 @@ mod tests {
         let fixture = make_fixture()?;
         let sampled = texture(&fixture.device)?;
 
-        // コンピュート書き込み -> レンダー宣言読み取り -> コンピュート
-        // 宣言読み取り（読み取り -> 読み取りはバリア不要）を通しで提出する。
+        // Compute write -> render declared read -> compute declared read.
         let mut encoder = fixture.device.create_command_encoder(None);
         fixture.record_dispatch(&mut encoder, Some((&sampled, Access::Write)), None);
         fixture.record_draw(&mut encoder, Some(&sampled), Some(&sampled));
@@ -693,8 +658,7 @@ mod tests {
 
     #[test]
     fn submit_missing_declaration_is_rejected_by_mock_validation() -> Result<()> {
-        // レンダー -> コンピュート: 宣言もバリアもなくアタッチメントを
-        // サンプリング束縛すると mock 検証が弾く。
+        // Sampling an attachment with no declaration/barrier is rejected.
         let fixture = make_fixture()?;
         let attachment = fixture.target.texture(0)?;
         let mut encoder = fixture.device.create_command_encoder(None);
@@ -702,7 +666,7 @@ mod tests {
         fixture.record_dispatch(&mut encoder, None, Some(&attachment));
         assert!(fixture.queue.submit([encoder.finish()?]).is_err());
 
-        // コンピュート書き込み -> レンダー: 宣言なく束縛した描画も弾く。
+        // Binding after compute write without declaring is also rejected.
         let fixture = make_fixture()?;
         let sampled = texture(&fixture.device)?;
         let mut encoder = fixture.device.create_command_encoder(None);
@@ -712,7 +676,7 @@ mod tests {
         Ok(())
     }
 
-    /// 深度付きターゲットと、深度書き込み有効／無効のパイプライン。
+    /// Depth target plus depth-writing and non-writing pipelines.
     fn depth_fixture() -> Result<(Device, Queue, RenderTarget, RenderPipeline, RenderPipeline)> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
         let target = device.create_render_target(&RenderTargetDesc {
@@ -787,7 +751,7 @@ mod tests {
     #[test]
     fn depth_attachment_usage_follows_clear_and_depth_write() -> Result<()> {
         let (device, _queue, target, writing, read_only) = depth_fixture()?;
-        // クリア＋深度書き込み、ロード＋深度書き込み、クリアのみは書き込み。
+        // Clear/write combinations are writes.
         assert_eq!(
             record_depth_pass(&device, &target, &writing, Some(1.0))?,
             Some(Usage::DEPTH_ATTACHMENT_WRITE)
@@ -800,12 +764,12 @@ mod tests {
             record_depth_pass(&device, &target, &read_only, Some(1.0))?,
             Some(Usage::DEPTH_ATTACHMENT_WRITE)
         );
-        // ロード＋深度テストのみは読み取り。
+        // Load plus depth test only is a read.
         assert_eq!(
             record_depth_pass(&device, &target, &read_only, None)?,
             Some(Usage::DEPTH_ATTACHMENT_READ)
         );
-        // 深度なしターゲットでは記録しない。
+        // No depth target records nothing.
         let fixture = make_fixture()?;
         assert_eq!(
             record_depth_pass(

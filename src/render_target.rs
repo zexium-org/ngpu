@@ -5,7 +5,6 @@ use crate::runtime::Runtime;
 use crate::types::{DepthFormat, MAX_COLOR_TARGETS, RenderTargetSpec, SampleCount, TextureFormat};
 use anyhow::{Context, Result};
 
-/// GPU render target.
 pub struct RenderTarget {
     device: Runtime,
     handle: RenderTargetHandle,
@@ -126,19 +125,16 @@ impl RenderTarget {
 
 impl Drop for RenderTarget {
     fn drop(&mut self) {
-        // Color textures are borrowed by API clones (which keep this target
-        // alive), so this drop is their destroy request: forget each color
-        // handle in every context tracker before the backend destroys them,
-        // or a reused texture handle would inherit the attachment's synced
-        // usage. Handles must be queried while the target still exists.
+        // Borrowed color clones keep this alive, so this drop is their destroy
+        // request: forget handles in all trackers before backend destroy,
+        // querying them while the target exists.
         for index in 0..self.formats.len() {
             if let Some(texture) = self.color_texture(index) {
                 self.device
                     .forget_barrier_resource(BarrierResource::Texture(texture));
             }
         }
-        // Same for the depth attachment, tracked under the target handle:
-        // a recycled target handle must not inherit this depth usage.
+        // Same for depth, tracked under the target handle.
         if self.depth_format.is_some() {
             self.device
                 .forget_barrier_resource(BarrierResource::DepthAttachment(self.handle));

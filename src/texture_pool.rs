@@ -1,13 +1,8 @@
-//! Texture pool core: exact-key buckets under one byte budget.
+//! Exact-key texture pool core under one byte budget.
 //!
-//! No GPU or API dependency; the pooled item is a type parameter. Each item carries the
-//! [`UseStamp`] that guards its reuse, so a released item is handed out again only when it is
-//! [`UseState::Idle`].
-//!
-//! Accounting: `live` counts checked-out bytes, `pooled` counts released bytes. `reserve` keeps
-//! `live + pooled` within the budget by evicting released items, oldest release first; idle items
-//! go before items the GPU may still read. An evicted item is returned to the caller, which drops
-//! it outside any lock; the backend defers destruction past GPU use.
+//! Released items reissue only when [`UseState::Idle`]; `reserve` evicts
+//! oldest-released first (idle before possibly-in-use) and returns evicted items for
+//! dropping outside locks.
 
 use crate::timeline::TimelineValue;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
@@ -47,10 +42,8 @@ impl PoolKey {
     /// Bytes of the full mip chain at the format's pixel size (driver padding excluded).
     pub(crate) fn estimated_bytes(&self) -> u64 {
         let bytes_per_pixel = u64::from(self.format.bytes_per_pixel());
-        // Bound the loop by the full chain even if an invalid key slips through:
-        // levels past 1x1 do not exist, and an unchecked count (e.g. `u32::MAX`)
-        // would otherwise iterate billions of times. Callers validate first, so
-        // this only caps already-invalid keys.
+        // Cap levels at the full chain so an invalid key cannot loop billions
+        // of times; callers validate first.
         let levels = self
             .mip_levels
             .min(crate::texture::full_mip_chain_len(self.width, self.height));
@@ -164,8 +157,6 @@ impl<T> TexturePoolCore<T> {
     }
 
     /// Accounts `bytes` for a new item, evicting released items to fit the budget.
-    ///
-    /// Returns the evicted items. Call [`Self::cancel`] if the item cannot be created.
     ///
     /// # Errors
     /// [`PoolError::Exhausted`] when checked-out bytes alone leave no room.

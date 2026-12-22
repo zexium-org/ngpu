@@ -1,7 +1,5 @@
-//! Submission/timeline context bound to a [`Runtime`].
-//!
-//! A [`Context`] holds an `Arc` clone of the device substrate so the device
-//! outlives every context. Submit, wait, signal, and reclamation APIs live here.
+//! Submission/timeline context bound to a [`Runtime`]; holds an `Arc`
+//! clone so the device outlives every context.
 
 use crate::backend::{BarrierResource, ContextHandle};
 use crate::barrier::UsageTracker;
@@ -19,13 +17,8 @@ static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 #[cfg(test)]
 pub type SubmitHook = Arc<dyn Fn(&[BarrierResource]) + Send + Sync>;
 
-/// Cumulative GPU execution timing observed for completed submissions on a [`crate::api::Queue`].
-///
-/// Backends with native command-buffer hardware timestamps (such as Metal)
-/// populate `busy_ns` as the interval union of `[gpu_start, gpu_end]` across
-/// completed command buffers on this context, avoiding double-counting when
-/// submissions overlap. Backends without lightweight per-submission timestamps
-/// leave both fields at `0`.
+/// Cumulative GPU timing for completed submissions; backends without
+/// per-submission timestamps leave both fields 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContextGpuTiming {
     /// Cumulative non-overlapping GPU execution nanoseconds observed so far.
@@ -34,8 +27,7 @@ pub struct ContextGpuTiming {
     pub completed_command_buffers: u64,
 }
 
-/// Maximum disjoint intervals retained for out-of-order completion callbacks before
-/// retiring the oldest interval into `settled_busy_ns`.
+/// Disjoint intervals retained before retiring the oldest.
 #[cfg(all(target_os = "macos", feature = "metal"))]
 const GPU_TIMING_REORDER_WINDOW: usize = 64;
 
@@ -113,12 +105,8 @@ impl GpuTimingAccumulator {
     }
 }
 
-/// GPU submission/timeline context for a single device.
-///
-/// Clone is cheap (`Arc` bump). Multiple contexts may be created per device; each
-/// owns its own submission timeline (semaphore/fence/event, signal queue, and on
-/// Vulkan/DX12 a fence poller). [`Runtime`] substrate (deletion queue, VRAM ring,
-/// placement heap) stays device-scoped.
+/// Submission/timeline context; clones share. Each context owns its
+/// timeline; [`Runtime`] substrate stays device-scoped.
 pub struct Context {
     pub(crate) inner: Arc<ContextInner>,
 }
@@ -133,14 +121,10 @@ pub struct ContextInner {
     reclamation_scope: Option<Arc<dyn crate::backend::ContextReclamationScope>>,
     submit_session: Option<Arc<dyn crate::backend::ContextSubmitSession>>,
     high_water_timeline: AtomicU64,
-    /// Per-context resource usage state for barrier derivation at submit.
-    /// Shared with the runtime's tracker registry (weakly) so resource
-    /// destruction can forget the handle in every context, not just the
-    /// queue that last used it.
+    /// Barrier-derivation state, weakly registered so destruction forgets
+    /// the handle in every context.
     usage_tracker: Arc<Mutex<UsageTracker<BarrierResource>>>,
-    /// Test hook run by `Queue::submit` after barrier derivation commits
-    /// and before the backend submit, with the submission's resources.
-    /// Lets tests force a derivation/backend ordering interleaving.
+    /// Test hook after derivation commits, before backend submit.
     #[cfg(test)]
     submit_hook: Mutex<Option<SubmitHook>>,
 }
@@ -217,17 +201,12 @@ impl Context {
         })
     }
 
-    /// The runtime this context is bound to.
     #[must_use]
     pub fn runtime(&self) -> &Runtime {
         &self.inner.device
     }
 
-    /// Snapshot cumulative non-overlapping GPU execution timing on this context.
-    ///
-    /// Subtract two snapshots taken around a steady-state loop (after draining or
-    /// settling in-flight work) to compute GPU busy time and GPU idle fraction
-    /// relative to wall-clock elapsed time.
+    /// Cumulative non-overlapping GPU timing snapshot.
     #[must_use]
     pub fn gpu_timing(&self) -> ContextGpuTiming {
         self.inner.gpu_timing.snapshot()
@@ -252,8 +231,7 @@ impl Context {
         *self.inner.submit_hook.lock_unpoisoned() = hook;
     }
 
-    /// Run the post-derivation submit test hook, if installed. The hook
-    /// runs with no context locks held (it may block the submit).
+    /// Run the submit hook with no context locks held (it may block).
     #[cfg(test)]
     pub(crate) fn run_submit_hook(&self, resources: &[BarrierResource]) {
         let hook = self.inner.submit_hook.lock_unpoisoned().clone();
@@ -370,14 +348,10 @@ impl Context {
         Ok(())
     }
 
-    /// Block until every submission scheduled on this context has retired.
-    ///
-    /// Use before destroying surfaces or other resources that may still be
-    /// referenced by in-flight work. Prefer [`crate::api::Queue::poll`]
-    /// when waiting for a specific receipt.
+    /// Block until all submissions retire.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn wait_until_idle(&self) -> Result<(), NgpuError> {
         let hw = self.high_water_timeline();
         if hw == 0 {
@@ -386,12 +360,10 @@ impl Context {
         self.wait_until(hw)
     }
 
-    /// Block until every submission scheduled on this context has retired,
-    /// or return [`NgpuError::SubmitTimeout`] after `timeout`.
+    /// Block until idle or `timeout` ([`NgpuError::SubmitTimeout`]).
     ///
     /// # Errors
-    /// Returns [`NgpuError::SubmitTimeout`] on expiry, or another error if
-    /// waiting fails (for example, device loss).
+    /// Timeout, or waiting fails (e.g. device loss).
     pub fn wait_until_idle_timeout(&self, timeout: Duration) -> Result<(), NgpuError> {
         let hw = self.high_water_timeline();
         if hw == 0 {
@@ -411,10 +383,7 @@ impl Context {
             .fetch_max(tv, Ordering::Relaxed);
     }
 
-    /// Drain pending backend signals (GPU completion, swapchain, oversubscribed).
-    ///
-    /// Boundary-crossed events are included for internal servicing only; prefer
-    /// [`Self::poll_signals_and_service`] which reclaims and returns client-visible signals.
+    /// Drain signals including boundary-crossed (internal servicing).
     pub(crate) fn poll_signals_queued(&self) -> Vec<crate::signal::QueuedSignal> {
         let progress = self.gpu_progress();
         let backend = &self.inner.device.inner.backend;

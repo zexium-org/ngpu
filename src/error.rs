@@ -1,9 +1,7 @@
 use std::time::Duration;
 
-/// Recoverable swapchain acquisition failure.
-///
-/// Backends raise it inside an internal error chain; `NgpuError::from_backend`
-/// restores the typed variant at the public API boundary.
+/// Recoverable swapchain acquisition failure; restored to this typed
+/// variant at the public boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SurfaceError {
     /// The swapchain no longer matches the window. Resize, then acquire again.
@@ -20,37 +18,20 @@ pub enum SurfaceError {
     Occluded,
 }
 
-/// Typed error returned by every fallible public ngpu API.
-///
-/// Internal backends may use `anyhow` for context-rich propagation, but that
-/// type is not part of the public signatures. The original chain is retained
-/// as the source for device-loss, out-of-memory, and backend failures.
+/// Error of every fallible public API; backend chains retained as source.
 #[derive(Debug, thiserror::Error)]
 pub enum NgpuError {
-    /// The GPU device has been lost and cannot process further commands.
-    ///
-    /// Any resources associated with this device are now invalid. The caller
-    /// should drop the [`Runtime`](crate::api::Runtime) and re-create from a new
-    /// [`Instance`](crate::api::Instance) if recovery is desired.
+    /// Device lost; associated resources invalid, recreate to recover.
     #[error("GPU device lost: {0:#}")]
     DeviceLost(#[source] BackendErrorSource),
 
-    /// The GPU, driver, or a finite GPU resource pool ran out of memory.
-    ///
-    /// The operation was not completed. The caller may attempt to free
-    /// resources and retry, or treat this as fatal.
+    /// Out of memory; operation did not complete.
     #[error("GPU out of memory: {0:#}")]
     OutOfMemory(#[source] BackendErrorSource),
 
-    /// A submission did not complete within the caller-provided timeout.
-    ///
-    /// This does not imply device loss; the submission may still complete and
-    /// can be waited on again.
+    /// Submission exceeded the caller timeout; may still complete.
     #[error("GPU submission did not complete within {timeout:?}")]
-    SubmitTimeout {
-        /// Timeout supplied by the caller.
-        timeout: Duration,
-    },
+    SubmitTimeout { timeout: Duration },
 
     /// Invalid API usage or an invalid descriptor/source, with a diagnosis.
     #[error("{0}")]
@@ -65,11 +46,7 @@ pub enum NgpuError {
     Backend(BackendErrorSource),
 }
 
-/// Opaque retained source chain for backend/compiler failures.
-///
-/// This keeps the internal error-propagation type out of public signatures
-/// while preserving the full diagnostic chain through [`std::fmt::Display`],
-/// [`std::fmt::Debug`], and [`std::error::Error::source`].
+/// Retained backend error chain, kept out of public signatures.
 pub struct BackendErrorSource(anyhow::Error);
 
 impl BackendErrorSource {
@@ -96,16 +73,11 @@ impl std::error::Error for BackendErrorSource {
     }
 }
 
-/// Result type returned by every fallible public ngpu API.
 pub type Result<T> = std::result::Result<T, NgpuError>;
 
 impl NgpuError {
-    /// Classify an internal backend/compiler error at the public boundary.
-    ///
-    /// Classification is deliberately evidence-based: typed surface errors and
-    /// known device-loss / out-of-memory codes or allocation-exhaustion
-    /// messages are promoted; everything else remains [`Self::Backend`] with
-    /// its full context chain intact.
+    /// Classify a backend error by evidence (typed surface, known loss/OOM
+    /// codes/messages); the rest stays [`Self::Backend`] with chain intact.
     #[must_use]
     pub(crate) fn from_backend(error: anyhow::Error) -> Self {
         if let Some(surface) = error
@@ -205,8 +177,7 @@ impl From<std::ffi::NulError> for NgpuError {
     }
 }
 
-/// Typed internal marker for backends that can identify a failure class
-/// before it crosses the public boundary.
+/// Typed internal marker for backends that can identify a failure class before it crosses the public boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BackendFailure {
     #[error("GPU device lost")]

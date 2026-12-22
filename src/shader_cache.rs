@@ -1,10 +1,7 @@
-//! Persistent Slang compilation cache (`~/.cache/ngpu/shader_cache.bin.zst`).
+//! Persistent Slang compilation cache.
 //!
-//! Entries are `rkyv` archives of [`crate::api::slang::CompiledShaderWithReflection`]. Decoding validates every
-//! archive with `bytecheck` before reading it, so a corrupt entry yields an error, never UB.
-//!
-//! Invalidated when `NGPU_CACHE_VERSION` or `NGPU_SHADER_CACHE_MAGIC` changes
-//! (version defined in crate [`build.rs`](../build.rs)).
+//! Archives are `bytecheck`-validated before reading, so corruption yields an error,
+//! never UB. Invalidated by `NGPU_CACHE_VERSION` / `NGPU_SHADER_CACHE_MAGIC` changes.
 
 use crate::checked::CheckedSpan;
 use std::collections::HashMap;
@@ -22,35 +19,17 @@ use crate::types::OptimizationLevel;
 /// Leading bytes of the decompressed shader cache payload.
 pub const NGPU_SHADER_CACHE_MAGIC: &[u8; 8] = b"NG_RKYV1";
 
-/// Bump when [`ShaderReflection::binding_element_strides`] extraction rules change.
-///
-/// v3: Broadcast params now use `reflect_struct_storage_stride` (natural field extent)
-/// instead of `reflect_type_size_with_category(Uniform)` (cbuffer-padded size).  A
-/// single-float struct like `SimParams` was previously reported as stride 16 instead
-/// of 4, causing false validation errors for correctly-created buffers.
-///
-/// v5: `CompiledShaderWithReflection` gained `extra_entry_points`. Old v4 blobs
-/// cannot decode, so keys must miss rather than fail the compile.
-///
-/// v6: `ResourceKind::AccelerationStructure` — AS fields were previously `Other`.
-/// v8: graphics stage I/O extraction filters generated push-constant params and unwraps mesh `out vertices`.
-/// v9: `Interlocked<T>` storage cells are 4 bytes (not Default/uniform nested-struct padding).
+/// Bump when binding-stride extraction changes; old blobs must miss.
 const REFLECTION_STRIDE_SCHEMA: &str = "bind-stride-v9";
 
-/// Content hash of the `shaders/ngpu_std/*.slang` library sources, baked in at
-/// build time by `build.rs`.  Changes when any library file is edited, so compiled
-/// bytecode cached before the edit is never served from the disk cache.
+/// Build-time `ngpu_std` content hash; edits invalidate cached bytecode.
 const NGPU_STD_HASH: &str = env!("NGPU_STD_HASH");
 
 /// Seed mixed into `hash_ngpu_std_sources`.  Keep in sync with `build.rs`.
 #[cfg(test)]
 pub(crate) const NGPU_STD_HASH_SEED: &str = "ngpu_std_v1";
 
-/// Compute the FNV-1a content hash for a sorted list of `(filename, file_bytes)`.
-///
-/// Algorithm is duplicated in `build.rs`; the unit test
-/// `ngpu_std_hash_matches_built_constant` asserts the runtime hash matches
-/// `NGPU_STD_HASH`.
+/// FNV-1a hash of sorted files; duplicated in `build.rs`, test-asserted.
 #[cfg(test)]
 pub(crate) fn hash_ngpu_std_sources(files: &[(&str, &[u8])]) -> u64 {
     let mut h = hash_string(FNV_OFFSET, NGPU_STD_HASH_SEED);
@@ -64,8 +43,7 @@ pub(crate) fn hash_ngpu_std_sources(files: &[(&str, &[u8])]) -> u64 {
 /// Build-time fingerprint: package version + git short hash + bundled Slang version.
 pub const NGPU_CACHE_VERSION: &str = env!("NGPU_CACHE_VERSION");
 
-/// One archived [`crate::api::slang::CompiledShaderWithReflection`]. `rkyv` validation requires the archive root to be
-/// aligned, which [`AlignedVec`] guarantees independent of where the blob sits in the file buffer.
+/// Archived shader; [`AlignedVec`] guarantees `rkyv` root alignment.
 type ArchiveBlob = AlignedVec;
 
 const FNV_OFFSET: u64 = 14_695_981_039_346_656_037;
@@ -149,16 +127,9 @@ fn search_path_slang_files_cached(search_paths: &[&str]) -> Arc<Vec<(String, Vec
     files
 }
 
-/// Hash all `*.slang` files in `search_paths` (sorted by filename) into `h`.
-///
-/// Imported modules on these paths; mixing this
-/// hash into [`compile_cache_key`] ensures edits there invalidate cached bytecode
-/// even when the entry-point translation unit is unchanged.
-///
-/// File bytes are snapshotted on the first lookup of a given path list in this
-/// process so `NgpuRenderer::new` does not re-read the same directory for every
-/// pipeline (ngpu#175). In-process edits to those files are not observed until
-/// the process restarts.
+/// Hash `*.slang` in `search_paths` so imported-module edits invalidate
+/// cache. Bytes snapshot per path list per process; in-process edits
+/// are unseen until restart.
 fn hash_search_path_slang_sources(mut h: u64, search_paths: &[&str]) -> u64 {
     let files = search_path_slang_files_cached(search_paths);
     h = fnv_mix(h, &(files.len() as u64).to_le_bytes());
@@ -169,10 +140,7 @@ fn hash_search_path_slang_sources(mut h: u64, search_paths: &[&str]) -> u64 {
     h
 }
 
-/// Stable disk-cache key for a Slang compile.
-///
-/// `source` must be the exact translation-unit text Slang compiles (after
-/// [`crate::slang::virtual_main::effective_slang_source_for_compile`] when `[ngpu_*]` markers apply).
+/// Cache key; `source` must be the exact compiled translation unit.
 pub(crate) fn compile_cache_key(
     source: &str,
     target: ShaderTarget,
@@ -936,10 +904,7 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         assert!(c.is_empty());
     }
 
-    /// The cache key must differ when `REFLECTION_STRIDE_SCHEMA` changes.
-    /// This is the mechanism that invalidated stale Broadcast-stride entries
-    /// when we bumped v2→v3.  We simulate it by using an internal helper that
-    /// replaces the constant with an arbitrary string.
+    /// Key must change with `REFLECTION_STRIDE_SCHEMA`.
     #[test]
     fn compile_cache_key_reflects_stride_schema_in_hash() {
         fn keyed(src: &str, extra: &str) -> u64 {
@@ -961,8 +926,6 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         assert_ne!(k_v2, k_v3, "schema bump must change the cache key");
     }
 
-    /// The cache key must differ when `NGPU_STD_HASH` changes (simulating an edit to
-    /// access.slang or another library file).
     #[test]
     fn compile_cache_key_sensitive_to_ngpu_std_hash() {
         let (src, tgt, eps, defs, layouts, opt) = base_compile_args();
@@ -980,7 +943,6 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         assert_ne!(k1, k2);
     }
 
-    /// Sanity-check: `NGPU_STD_HASH` is present and non-empty at build time.
     #[test]
     fn ngpu_std_hash_is_non_empty() {
         assert!(
@@ -1031,7 +993,6 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         );
     }
 
-    /// Editing a `ngpu_std` source must change the hash (and therefore cache keys).
     #[test]
     fn ngpu_std_hash_sensitive_to_content() {
         let base = hash_ngpu_std_sources(&[("access.slang", b"original")]);
@@ -1039,7 +1000,6 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[id.x] = 0; }
         assert_ne!(base, changed);
     }
 
-    /// Reflection schema constant is present and matches the expected version.
     #[test]
     fn reflection_stride_schema_is_v9() {
         assert_eq!(

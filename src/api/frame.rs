@@ -1,8 +1,5 @@
-//! フレーム単位のリニアアロケータ。
-//!
-//! UI の頂点・インスタンス・毎フレームの定数など、フレーム終了で一括失効するデータ向け。
-//! 領域確保はポインタ加算のみ（ロックなし）。1 フレームの領域は 1 本の CPU 書き込み可能
-//! バッファの部分範囲で、`frames_in_flight` 本を輪番で使う。
+//! Per-frame linear arena: allocations are subranges of one CPU-writable buffer,
+//! rotated over `frames_in_flight` frames and invalidated together at frame end.
 
 use super::{BindlessId, Buffer, BufferDesc, Device, Queue, Result};
 use crate::error::NgpuError;
@@ -12,16 +9,16 @@ use crate::types::{BufferFlags, BufferKind, ResourceAccess};
 use crate::use_stamp::{StampGuard, UseStamp};
 use std::sync::Arc;
 
-/// 領域の用途。用途ごとに開始アドレスの最小アラインメントが決まる。
+/// Allocation use; determines minimum start alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArenaUsage {
-    /// ストレージバッファ読み取り（16 バイト境界）。
+    /// Storage-buffer read (16-byte alignment).
     Storage,
-    /// 頂点入力（16 バイト境界）。
+    /// Vertex input (16-byte alignment).
     Vertex,
-    /// インデックス入力（4 バイト境界）。
+    /// Index input (4-byte alignment).
     Index,
-    /// 間接引数（4 バイト境界）。
+    /// Indirect arguments (4-byte alignment).
     Indirect,
 }
 
@@ -34,28 +31,26 @@ impl ArenaUsage {
     }
 }
 
-/// [`FrameArena::new`] の記述子。
 #[derive(Debug, Clone)]
 pub struct FrameArenaDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// 1 フレームあたりのバイト数（0 不可、4 の倍数）。
+    /// Bytes per frame (nonzero, multiple of 4).
     pub capacity: u32,
-    /// 輪番するフレーム数（0 不可）。
+    /// Frames rotated through (nonzero).
     pub frames_in_flight: u32,
 }
 
-/// フレーム単位のリニアアロケータ。1 つの [`Queue`] とだけ組で使う。
+/// Per-frame linear allocator; pair with exactly one [`Queue`].
 pub struct FrameArena {
     ring: FrameRing<Buffer>,
     capacity: u32,
 }
 
 impl FrameArena {
-    /// アリーナを作る。
+    /// Create an arena.
     ///
     /// # Errors
-    /// `capacity` が 0 または 4 の倍数でない、`frames_in_flight` が 0、またはバッファ作成に失敗した場合。
+    /// `capacity` is 0 or not a multiple of 4, `frames_in_flight` is 0, or buffer creation fails.
     pub fn new(device: &Device, desc: &FrameArenaDesc<'_>) -> Result<Self> {
         if desc.capacity == 0 || !desc.capacity.is_multiple_of(4) {
             return Err(NgpuError::Validation(
@@ -82,25 +77,23 @@ impl FrameArena {
         })
     }
 
-    /// 1 フレームあたりのバイト数。
+    /// Bytes per frame.
     #[must_use]
     pub const fn capacity(&self) -> u32 {
         self.capacity
     }
 
-    /// 容量不足で失敗した確保が要求した最大の終端オフセット。容量見直しの指標。
+    /// Largest end offset requested by a failed allocation; sizing hint.
     #[must_use]
     pub fn high_water(&self) -> u64 {
         self.ring.high_water()
     }
 
-    /// 次のフレームを開く。再利用するフレームの GPU 完了を必要なら待つ。
-    ///
-    /// 返したスコープの破棄でフレームが閉じる。
+    /// Open the next frame, waiting for GPU completion of the reused frame if needed.
+    /// Dropping the scope closes the frame.
     ///
     /// # Errors
-    /// 別のフレームが開いている、再利用するフレームを参照する記録が提出も破棄もされていない、
-    /// または待機に失敗した場合。
+    /// Another frame is open, a recording referencing the reused frame is neither submitted nor dropped, or waiting fails.
     pub fn begin<'a>(&'a self, queue: &'a Queue) -> Result<FrameScope<'a>> {
         let context = queue.context();
         let frame = match self.ring.begin(context.gpu_progress()) {
@@ -133,22 +126,22 @@ impl FrameArena {
     }
 }
 
-/// 開いているフレーム。破棄で閉じる。
+/// An open frame; closes on drop.
 pub struct FrameScope<'a> {
     arena: &'a FrameArena,
     queue: &'a Queue,
     buffer: &'a Buffer,
     cursor: &'a ArenaCursor,
     stamp: Arc<UseStamp>,
-    /// フレーム自身の使用ガード。生きている間スロット再利用を止める。
+    /// While alive, blocks slot reuse.
     guard: Option<StampGuard>,
 }
 
 impl FrameScope<'_> {
-    /// `len` バイトの領域を確保する。内容は未定義。
+    /// Allocate `len` bytes; contents are undefined.
     ///
     /// # Errors
-    /// `len` が 0、またはフレームの容量を超える場合。
+    /// `len` is 0 or exceeds frame capacity.
     pub fn alloc(&self, len: u32, usage: ArenaUsage) -> Result<FrameSlice<'_>> {
         let range = self
             .cursor
@@ -181,15 +174,15 @@ impl FrameScope<'_> {
 
 impl Drop for FrameScope<'_> {
     fn drop(&mut self) {
-        // 自分のガードを先に外してから閉じる。閉じた後に自フレーム起因の Pending を
-        // 見せないため（記録側のガードが残っていればそちらで Pending になる）。
-        // 閉じるまでは AlreadyOpen なので、この間に再利用が始まることもない。
+        // Drop our guard before closing so this frame alone does not report
+        // Pending afterwards; recording guards still do. AlreadyOpen prevents
+        // reuse from starting in between.
         drop(self.guard.take());
         self.arena.ring.close();
     }
 }
 
-/// フレーム内の確保済み領域。フレームの終了後は使えない。
+/// Allocation within a frame; unusable after the frame ends.
 pub struct FrameSlice<'f> {
     buffer: &'f Buffer,
     queue: &'f Queue,
@@ -198,22 +191,21 @@ pub struct FrameSlice<'f> {
 }
 
 impl FrameSlice<'_> {
-    /// アリーナバッファ内の開始バイト位置。
+    /// Start byte offset in the arena buffer.
     #[must_use]
     pub const fn offset(&self) -> u32 {
         self.range.offset
     }
 
-    /// 領域のバイト数。
     #[must_use]
     pub const fn byte_len(&self) -> u32 {
         self.range.len
     }
 
-    /// `data` を領域の先頭へ書き込む。
+    /// Write `data` at the start of the slice.
     ///
     /// # Errors
-    /// `data` が領域より長い、またはバックエンドが書き込みに失敗した場合。
+    /// `data` exceeds the slice or the backend write fails.
     pub fn write(&self, data: &[u8]) -> Result<()> {
         let fits = u32::try_from(data.len()).is_ok_and(|len| len <= self.range.len);
         if !fits {
@@ -227,14 +219,13 @@ impl FrameSlice<'_> {
             .write_buffer(self.buffer, u64::from(self.range.offset), data)
     }
 
-    /// シェーダーへ渡す push 値 `[バッファの bindless ID, 領域の開始バイト位置]`。
+    /// Push words `[buffer bindless ID, slice start offset]` for shaders.
     ///
-    /// 生のスロット番号を返すため `set_bindings` の検証は通らない。ID は
-    /// 呼び出し時点で生きているアリーナバッファから発行されるので、この
-    /// スライスとアリーナが生きている間だけ使うこと。
+    /// Raw slot numbers bypass `set_bindings` validation; use only while
+    /// this slice and the arena are alive.
     ///
     /// # Errors
-    /// バッファが bindless 登録されていない場合。
+    /// The buffer is not bindless-registered.
     pub fn push_words(&self) -> Result<[u32; 2]> {
         let id: BindlessId = self
             .buffer

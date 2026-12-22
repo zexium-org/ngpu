@@ -1,8 +1,8 @@
-//! 厳密キー別のテクスチャプール。
+//! Exact-key texture pool.
 //!
-//! レンダーターゲット・中間バッファ・動画フレームのように、同一記述子で繰り返し作って捨てる
-//! テクスチャを再利用する。再利用は、そのテクスチャを参照する記録がすべて提出または破棄され、
-//! かつ GPU がその提出を完了した後にだけ起きる。総使用量は 1 つのバイト予算で制限する。
+//! Reuse happens only after every recording referencing the texture is submitted or
+//! dropped and the GPU finished that submission; total use is capped by one byte
+//! budget.
 
 use super::{Device, Queue, Result, Texture, TextureDesc};
 use crate::error::NgpuError;
@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex};
 impl TryFrom<&TextureDesc<'_>> for PoolKey {
     type Error = NgpuError;
 
-    /// 記述子の全フィールドをキーにする（`label` を除く）。フィールド追加は分解パターンの
-    /// コンパイルエラーで検出される。
+    /// Key on every descriptor field except `label`; destructuring makes new fields a
+    /// compile error.
     ///
-    /// バイト推定や予算確保より前に、テクスチャ作成と同じ検証を行う。特に全段数を超える
-    /// `mip_levels`（`u32::MAX` など）をここで弾かないと、推定のループが段数分回ってしまう。
+    /// Validate before estimating bytes, so an excessive `mip_levels` cannot make the
+    /// estimate loop per level.
     fn try_from(desc: &TextureDesc<'_>) -> Result<Self> {
         let TextureDesc {
             label: _,
@@ -57,16 +57,15 @@ impl TryFrom<&TextureDesc<'_>> for PoolKey {
 
 type SharedCore = Arc<Mutex<TexturePoolCore<Texture>>>;
 
-/// [`TexturePool::stats`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TexturePoolStats {
-    /// 貸し出し中のバイト数（推定値）。
+    /// Estimated bytes checked out.
     pub live_bytes: u64,
-    /// プールに戻され、再利用待ちまたは再利用可能なバイト数（推定値）。
+    /// Estimated bytes pooled, awaiting or ready for reuse.
     pub pooled_bytes: u64,
 }
 
-/// テクスチャプール。1 つの [`Queue`] とだけ組で使う（完了判定がその提出順序に依存する）。
+/// Texture pool; pair with exactly one [`Queue`] (completion depends on its order).
 pub struct TexturePool {
     device: Device,
     queue: Queue,
@@ -74,7 +73,7 @@ pub struct TexturePool {
 }
 
 impl TexturePool {
-    /// `budget_bytes` を貸し出し中と保持中の合計上限とするプールを作る。
+    /// Create a pool capping checked-out plus retained bytes at `budget_bytes`.
     #[must_use]
     pub fn new(device: &Device, queue: &Queue, budget_bytes: u64) -> Self {
         Self {
@@ -84,17 +83,14 @@ impl TexturePool {
         }
     }
 
-    /// `desc` と全フィールドが一致する再利用可能なテクスチャを貸し出す。無ければ作る。
+    /// Check out a reusable texture matching `desc` exactly, or create one.
     ///
-    /// 再利用したテクスチャの内容は未定義。`label` は作成時の値のまま。
-    /// 物理テクスチャ自体は同一なので、使用トラッカーの同期済み使用は
-    /// 貸し出し・返却で忘れさせない。前回の書き込みから今回の読み取りへの
-    /// バリア導出にその状態が必要になる。忘却はプールから追い出されて
-    /// テクスチャが実際に破棄される時点で起きる。
+    /// Reused contents are undefined and `label` stays as created. Tracker
+    /// state survives checkout so barriers derive from the previous use; it
+    /// is forgotten only when eviction actually destroys the texture.
     ///
     /// # Errors
-    /// 記述子が不正（寸法 0、全段数を超える `mip_levels` など）、貸し出し中だけで
-    /// 予算を超える、またはテクスチャ作成に失敗した場合。
+    /// Descriptor invalid, checked-out bytes alone exceed the budget, or creation fails.
     pub fn acquire(&self, desc: &TextureDesc<'_>) -> Result<PooledTexture> {
         let key = PoolKey::try_from(desc)?;
         let completed = self.queue.context().gpu_progress();
@@ -119,7 +115,6 @@ impl TexturePool {
         }
     }
 
-    /// 現在の使用量。
     #[must_use]
     pub fn stats(&self) -> TexturePoolStats {
         let core = self.core.lock_unpoisoned();
@@ -157,10 +152,10 @@ fn exhausted(error: PoolError) -> NgpuError {
     ))
 }
 
-/// プールから貸し出したテクスチャ。破棄でプールへ戻る。
+/// Checked-out texture; returns to the pool on drop.
 ///
-/// 戻った後の再利用は、このテクスチャを使う記録の提出完了後に限られる。
-/// [`Self::texture`] の参照を複製して保持してはならない（再利用後は別用途の内容になる）。
+/// Reuse waits for submissions using it to complete. Do not clone out [`Self::texture`]
+/// references: after reuse the contents serve another purpose.
 pub struct PooledTexture {
     texture: Texture,
     key: PoolKey,
@@ -170,7 +165,6 @@ pub struct PooledTexture {
 }
 
 impl PooledTexture {
-    /// 貸し出し中のテクスチャ。
     #[must_use]
     pub const fn texture(&self) -> &Texture {
         &self.texture
@@ -220,10 +214,8 @@ mod tests {
         assert_eq!(second.texture().raw(), first_raw);
     }
 
-    /// Pooled reuse is the same physical texture, so tracker state must
-    /// survive checkout: write in one checkout, read in the next, and the
-    /// queue must still derive the write->read barrier (mock validation
-    /// rejects the submit if checkout forgot the synced write).
+    /// Tracker state must survive checkout: write in one checkout, read in
+    /// the next, and the queue must still derive the write->read barrier.
     #[test]
     fn pooled_reuse_keeps_tracker_state_for_barrier_derivation() {
         use crate::api::{Access, ComputePipelineDesc, ResourceUse, ShaderDesc};
@@ -288,9 +280,8 @@ mod tests {
     #[test]
     fn oversized_mip_levels_are_rejected_before_budget_check() {
         let (device, queue) = fixture();
-        // A budget no estimate could fit: an oversized mip count must still
-        // surface as a validation error, not pool exhaustion (and the
-        // `u32::MAX` case must return instead of looping over the estimate).
+        // Oversized mip count must surface as validation, not pool exhaustion,
+        // and must return instead of looping over the estimate.
         let pool = TexturePool::new(&device, &queue, 1);
         for mip_levels in [5, u32::MAX] {
             let mut invalid = desc(8);
@@ -323,7 +314,7 @@ mod tests {
         assert_eq!(pooled.texture().mip_levels(), 4);
         let raw = pooled.texture().raw();
         drop(pooled);
-        // The explicit full-chain count keys identically to the automatic 0.
+        // Explicit full-chain count keys identically to automatic 0.
         let mut explicit = desc(8);
         explicit.mip_levels = 4;
         let reused = pool.acquire(&explicit).unwrap();

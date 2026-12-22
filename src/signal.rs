@@ -1,9 +1,6 @@
-//! GPU backend signals and the delivery queue used by [`crate::api::Queue::poll_signals`].
-//!
-//! Async signals (`BoundaryCrossed`, swapchain events) are pushed from driver callback
-//! threads or backend internals into a per-device [`SignalQueue`] (mutex-protected `Vec`;
-//! low contention in practice). Synchronous signals (`Oversubscribed`) are accumulated on
-//! the calling thread and merged when the client drains via `poll_signals`.
+//! Backend signals for [`crate::api::Queue::poll_signals`]: async signals
+//! queue per-device from callback threads; synchronous ones accumulate
+//! on the calling thread and merge at drain.
 
 use crate::timeline::TimelineValue;
 use std::cell::RefCell;
@@ -15,15 +12,12 @@ use std::sync::Mutex;
 pub enum OversubscribedReason {
     BufferHeap,
     TextureHeap,
-    /// Reserved. Not yet emitted; bindless slot exhaustion currently panics.
-    /// Will be wired when `ResourceRegistry` allocation is converted to `Result`.
+    /// Reserved, not yet emitted; slot exhaustion currently panics.
     BindlessSlots,
 }
 
-/// A non-blocking notification from the GPU backend.
-///
-/// GPU completion (`BoundaryCrossed`) is serviced inside
-/// [`crate::api::Queue::poll_signals`] and is **not** returned to clients.
+/// Non-blocking backend notification. `BoundaryCrossed` is serviced in
+/// [`crate::api::Queue::poll_signals`], not returned to clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
     /// A swapchain drawable was handed to the client (`Surface::begin` / acquire).
@@ -141,12 +135,8 @@ fn drain_sync_signals() -> Vec<Signal> {
     SYNC_SIGNALS.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
-/// Drain async queue first, then thread-local synchronous signals.
-///
-/// Boundary-crossed events are returned in the queued list for internal servicing;
-/// [`crate::api::Queue::poll_signals`] filters them from the client-facing result.
-/// `Oversubscribed` always trails because it fires on the calling thread after
-/// the async queue snapshot is already taken.
+/// Drain async then thread-local signals. `Oversubscribed` trails: it
+/// fires on the calling thread after the async snapshot.
 pub fn drain_all_queued_signals(queue: &SignalQueue) -> Vec<QueuedSignal> {
     let mut out = queue.drain_queued();
     out.extend(drain_sync_signals().into_iter().map(QueuedSignal::Client));

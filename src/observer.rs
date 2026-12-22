@@ -1,11 +1,6 @@
-//! Synchronous observer primitives (`Signal`, `ScopedSignal`, `ObservableTable`, `RefCountedSet`)
-//! for keeping derived runtime and backend caches coherent with resource-table mutations.
-//!
-//! Unlike [`crate::signal`], which queues asynchronous device/swapchain notifications for
-//! client polling via [`crate::api::Queue::poll_signals`], this module wires internal state
-//! tables directly to derived caches (residency lists, descriptor/argument tables, view caches)
-//! so mutations patch or invalidate subscribers at the point of change without global
-//! generation counters or full-table scans.
+//! Synchronous observers keeping derived caches coherent with resource-
+//! table mutations, patched at the point of change (unlike queued
+//! [`crate::signal`] notifications).
 #![cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
     allow(dead_code)
@@ -18,13 +13,11 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-/// RAII handle for a connected observer slot.
+/// RAII observer slot; drop disconnects via one atomic store, never contending with
+/// [`Signal::emit`].
 ///
-/// Dropping a [`Subscription`] marks its slot inactive with a single atomic store, so
-/// disconnecting never contends on or deadlocks with an in-progress [`Signal::emit`].
-/// Call [`Subscription::detach`] when the slot's lifetime is already governed by a
-/// [`Weak`] target registered through [`Signal::connect_weak`] or
-/// [`ScopedSignal::connect_weak`].
+/// Use [`Subscription::detach`] for `connect_weak` slots governed by the [`Weak`]
+/// target.
 #[must_use = "dropping a Subscription immediately disconnects the slot; call .detach() to keep a weak slot alive"]
 pub struct Subscription {
     alive: Option<Arc<AtomicBool>>,
@@ -35,10 +28,7 @@ impl Subscription {
         Self { alive: Some(alive) }
     }
 
-    /// Leave the slot connected after dropping this handle.
-    ///
-    /// Intended for `connect_weak` registrations where the slot automatically prunes
-    /// itself once the weak target `Arc` is dropped.
+    /// Leave the slot connected; for self-pruning `connect_weak` slots.
     #[cfg(test)]
     pub(crate) fn detach(mut self) {
         self.alive = None;
@@ -102,10 +92,7 @@ impl<E: ?Sized> Signal<E> {
         Subscription::new(alive)
     }
 
-    /// Connect a slot targeting an [`Arc`]-managed subscriber via [`Weak`].
-    ///
-    /// Automatically prunes itself on the first [`Signal::emit`] after `target` is dropped,
-    /// and also disconnects early if the returned [`Subscription`] is dropped.
+    /// Connect via [`Weak`]; prunes after `target` drops, or on subscription drop.
     pub(crate) fn connect_weak<T, F>(&self, target: &Arc<T>, mut slot: F) -> Subscription
     where
         T: Send + Sync + 'static,
@@ -141,10 +128,7 @@ impl<E: ?Sized> Signal<E> {
     }
 }
 
-/// Partitioned observer hub keyed by scope `S` (such as a logical device or context handle).
-///
-/// Emitting an event on scope `s` performs an `O(1)` lookup and invokes only slots
-/// registered for `s`, avoiding cross-scope wakeups or spurious invalidations.
+/// Observer hub partitioned by scope; emit touches only that scope.
 #[expect(dead_code)]
 pub struct ScopedSignal<S, E: ?Sized> {
     buckets: Mutex<HashMap<S, Vec<SlotEntry<E>>>>,
@@ -317,12 +301,8 @@ impl<'a, K, V> FnEmit<'a, K, V> {
     }
 }
 
-/// Key-value resource table that dereferences to [`HashMap<K, V>`] for zero-overhead reads
-/// while routing every mutation (`insert`, `replace_with`, `remove`, `retain`) through
-/// scoped and unscoped observer slots.
-///
-/// Intentionally omits [`std::ops::DerefMut`] and `get_mut`: callers cannot mutate an entry
-/// in place without emitting a [`TableEvent`].
+/// Table routing mutations through observers. No `DerefMut`/`get_mut`:
+/// in-place mutation cannot bypass [`TableEvent`].
 pub struct ObservableTable<K, V, S = ()> {
     inner: HashMap<K, V>,
     scope_of: fn(&V) -> S,
@@ -461,8 +441,6 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     }
 
     /// Transform an existing entry by value and emit [`TableEvent::Replaced`].
-    ///
-    /// Returns `true` if `key` existed and was updated.
     pub(crate) fn replace_with(&mut self, key: &K, f: impl FnOnce(&V) -> V) -> bool {
         let Some(current) = self.inner.get(key) else {
             return false;
@@ -494,16 +472,7 @@ impl<K: Eq + Hash + Clone, V, S: Eq + Hash> ObservableTable<K, V, S> {
     }
 }
 
-/// Incremental reference-counted unique set backed by a dense slice (`O(1)` insert/remove/replace).
-///
-/// Designed for derived backend caches where multiple logical handles (such as buffer views
-/// slicing a shared slab) alias the same underlying native resource:
-/// - Inserting an already-present item increments its reference count in `O(1)` and returns
-///   `false` (the dense unique slice is unchanged).
-/// - Removing an item with remaining references decrements its reference count in `O(1)` and
-///   returns `false`.
-/// - Only transitions across `0 <-> 1` mutate the dense slice (`push` / `swap_remove`, `O(1)`)
-///   and return `true`.
+/// Refcounted unique set, dense slice; only 0<->1 transitions mutate it.
 #[derive(Debug, Clone)]
 pub struct RefCountedSet<T> {
     /// Maps each unique item to `(refcount, dense_index)`.

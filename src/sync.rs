@@ -1,5 +1,4 @@
-//! Lock acquisition that recovers from poisoning, plus the `Arc<RwLock<T>>`
-//! shared-state handle backends clone into per-context submit sessions.
+//! Poison-recovering lock acquisition and shared-state handles.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -40,19 +39,11 @@ impl<T: ?Sized> RwLockExt<T> for RwLock<T> {
     }
 }
 
-/// Backend tables shared between a backend and its submit sessions.
+/// Backend tables shared with submit sessions.
 ///
-/// Cloning is an `Arc` bump. Recording/submit paths take [`Self::read`] and
-/// may hold the guard across a whole recording: any number of readers encode
-/// in parallel, while a [`Self::write`] (resource create/destroy and other
-/// table mutation) waits for every in-flight recording to finish, exactly
-/// the exclusion the global backend mutex used to provide between recording
-/// and mutation. Readers must therefore never call back into a path that
-/// takes the write guard (the lock is not re-entrant), and writers must not
-/// take a read guard while holding the write guard.
-///
-/// Poisoning is recovered from, matching [`MutexExt`]/[`RwLockExt`]: a panic
-/// in one recording must not wedge every later submit.
+/// Readers may hold guards across a recording; writers wait for in-flight recordings.
+/// Never take write under read or read under write (not re-entrant). Poison is
+/// recovered so one panic cannot wedge later submits.
 #[cfg_attr(
     not(any(
         test,
@@ -105,9 +96,7 @@ mod tests {
     use std::sync::Barrier;
     use std::time::Duration;
 
-    /// Two readers cloned from one handle must overlap inside the read
-    /// guard; under a `Mutex` (the old global-backend-lock design) the
-    /// second reader could never reach the rendezvous.
+    /// Readers from one handle must overlap.
     #[test]
     fn shared_state_readers_overlap() {
         let shared = SharedState::new(vec![1_u32, 2, 3]);
@@ -133,9 +122,7 @@ mod tests {
         }
     }
 
-    /// A writer waits for in-flight readers, and its mutation is visible to
-    /// readers cloned before the write (the submit-session view of tables
-    /// mutated through the backend).
+    /// Writer excludes readers; mutation visible to earlier clones.
     #[test]
     fn shared_state_writer_excludes_readers_and_is_visible() {
         let shared = SharedState::new(0_u32);

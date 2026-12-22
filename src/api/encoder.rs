@@ -1,7 +1,6 @@
-//! 順序保存のコマンド記録。解析・ハッシュ・バリア推論は行わない。
-//!
-//! 不正な記録（範囲外・パイプライン未設定など）は最初の 1 件を保持し、
-//! [`CommandEncoder::finish`] で返す。
+//! Order-preserving command recording; no analysis, hashing, or barrier
+//! inference. The first invalid recording is kept and returned by
+//! [`CommandEncoder::finish`].
 
 use super::Result;
 use super::frame::FrameSlice;
@@ -28,89 +27,69 @@ pub use accel::AccelBuild;
 #[cfg(feature = "graphics")]
 pub use render_pass::{ColorAttachment, RenderPass, RenderPassDesc};
 
-/// 記録済みコマンドが参照する資源を提出まで生存させる所有権。
+/// Keeps resources referenced by recorded commands alive until submission.
 pub(super) type Keepalive = Arc<dyn Any + Send + Sync>;
 
-/// 明示的リソースバリア。
+/// Explicit resource barrier.
 pub enum ResourceBarrier<'a> {
-    /// バッファ。
     Buffer {
-        /// 対象。
         buffer: &'a Buffer,
-        /// 直前の使用。
+        /// Use before the barrier.
         before: Usage,
-        /// 直後の使用。
+        /// Use after the barrier.
         after: Usage,
     },
-    /// テクスチャ。
     Texture {
-        /// 対象。
         texture: &'a Texture,
-        /// 直前の使用。
+        /// Use before the barrier.
         before: Usage,
-        /// 直後の使用。
+        /// Use after the barrier.
         after: Usage,
     },
 }
 
-/// ディスパッチ／トレース／描画が触る資源の宣言。
+/// Declared resource use of a dispatch/trace/draw.
 ///
-/// [`ComputePass::declare_uses`] / [`RayTracingPass::declare_uses`] /
-/// `RenderPass::declare_uses` で渡すと、提出時にキューが必要なバリアを
-/// 自動で導出して直前に挿入する（レンダーパスではパス開始前）。
-/// `access` は方向（[`Access::Read`] / [`Access::Write`]）だけでもよく、
-/// 種別は段（コンピュート／レイトレーシング／グラフィックスシェーダ）と
-/// 資源種別から補完される。種別まで指定したい場合は
-/// `Access::READ | Access::SAMPLED` のように渡す。
+/// Via `declare_uses`, the queue derives barriers at submit (before
+/// render-pass begin). `access` may give direction only; kind is inferred
+/// from stage/resource, or specify e.g. `Access::READ | Access::SAMPLED`.
 pub enum ResourceUse<'a> {
-    /// バッファ。
     Buffer {
-        /// 対象。
         buffer: &'a Buffer,
-        /// アクセス方向（と任意で種別）。
+        /// Access direction, optionally with kind.
         access: Access,
     },
-    /// テクスチャ。
     Texture {
-        /// 対象。
         texture: &'a Texture,
-        /// アクセス方向（と任意で種別）。
+        /// Access direction, optionally with kind.
         access: Access,
     },
 }
 
 impl<'a> ResourceUse<'a> {
-    /// バッファ使用の宣言。
     #[must_use]
     pub const fn buffer(buffer: &'a Buffer, access: Access) -> Self {
         Self::Buffer { buffer, access }
     }
 
-    /// テクスチャ使用の宣言。
     #[must_use]
     pub const fn texture(texture: &'a Texture, access: Access) -> Self {
         Self::Texture { texture, access }
     }
 }
 
-/// テクスチャ間コピーの矩形。
+/// Rectangle for texture-to-texture copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureCopyRegion {
-    /// コピー元の左端。
     pub src_x: u32,
-    /// コピー元の上端。
     pub src_y: u32,
-    /// コピー先の左端。
     pub dst_x: u32,
-    /// コピー先の上端。
     pub dst_y: u32,
-    /// 幅。
     pub width: u32,
-    /// 高さ。
     pub height: u32,
 }
 
-/// コマンドエンコーダ。[`Self::finish`] で [`CommandBuffer`] になる。
+/// Command encoder; [`Self::finish`] yields a [`CommandBuffer`].
 pub struct CommandEncoder {
     runtime: Runtime,
     commands: Vec<GraphCommand>,
@@ -119,20 +98,19 @@ pub struct CommandEncoder {
     stamps: Vec<StampGuard>,
     error: Option<NgpuError>,
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
-    /// 次のディスパッチ／トレースで消費される宣言使用。
+    /// Declared uses consumed by the next dispatch/trace.
     declared_uses: Vec<DeclaredUse>,
 }
 
-/// 提出可能な記録済みコマンド。
+/// Recorded commands ready to submit.
 pub struct CommandBuffer {
     pub(super) runtime: Runtime,
     pub(super) commands: Vec<GraphCommand>,
     pub(super) leases: Vec<Arc<TextureLease>>,
     pub(super) stamps: Vec<StampGuard>,
-    /// Retained by `Queue::submit` until barrier derivation and backend
-    /// submission finish, so a resource whose last user reference was
-    /// dropped cannot be destroy-requested (and tracker-forgotten) before
-    /// the submission that references it has been derived.
+    /// Retained by `Queue::submit` until derivation and submission finish,
+    /// so a dropped resource is not destroy-requested (tracker-forgotten)
+    /// before the referencing submission is derived.
     pub(super) keepalive: Vec<Keepalive>,
 }
 
@@ -208,10 +186,10 @@ impl CommandEncoder {
         }
     }
 
-    /// フレーム領域をこの記録で参照することを宣言する。
+    /// Declare that this recording references `slice`.
     ///
-    /// 宣言した記録は、提出の完了まで（提出も破棄もされない間も）フレーム領域の再利用を
-    /// 抑止する。宣言のない参照は保護されない。
+    /// Declared recordings block frame-slot reuse until submission completes (also
+    /// while neither submitted nor dropped); undeclared references are unprotected.
     pub fn use_frame_slice(&mut self, slice: &FrameSlice<'_>) {
         if self.check_buffer(slice.buffer()) {
             self.hold(slice.buffer().keepalive());
@@ -219,17 +197,18 @@ impl CommandEncoder {
         }
     }
 
-    /// リースを提出時再検証の対象に加える（重複は除く）。
+    /// Add a lease to submit-time revalidation (deduplicated).
     pub(super) fn hold_lease(&mut self, lease: Arc<TextureLease>) {
         if !self.leases.iter().any(|held| Arc::ptr_eq(held, &lease)) {
             self.leases.push(lease);
         }
     }
 
-    /// `resources` を検証して束縛を記録する。別デバイス・種別不一致・
-    /// 失効したサーフェス ID は検証エラーになり、束縛は記録されない。
-    /// `expected` はスロットごとの期待種別で、判明しないスロットや
-    /// 範囲外のスロットは種別検証を省く（デバイスと失効は常に検証する）。
+    /// Validate `resources` and record the binding.
+    ///
+    /// Foreign-device, kind-mismatched, or expired surface ids are validation errors
+    /// and record nothing. Unknown/out-of-range slots skip kind validation; device and
+    /// expiry are always validated.
     pub(super) fn validate_bindings(
         &mut self,
         resources: &[BindlessId],
@@ -267,7 +246,7 @@ impl CommandEncoder {
         }
     }
 
-    /// コンピュートパスを開始する。
+    /// Begin a compute pass.
     pub fn begin_compute_pass(&mut self, label: Option<&str>) -> ComputePass<'_> {
         tracing::trace!(?label, "begin compute pass");
         ComputePass {
@@ -277,7 +256,7 @@ impl CommandEncoder {
         }
     }
 
-    /// レイトレーシングパスを開始する。
+    /// Begin a ray-tracing pass.
     pub fn begin_ray_tracing_pass(&mut self, label: Option<&str>) -> RayTracingPass<'_> {
         tracing::trace!(?label, "begin ray tracing pass");
         RayTracingPass {
@@ -287,12 +266,11 @@ impl CommandEncoder {
         }
     }
 
-    /// 明示的バリアを挿入する。
+    /// Insert explicit barriers.
     ///
-    /// 使用状況は検証され、種別が未指定なら資源種別から補完される。
-    /// 直前のコマンドもバリアなら 1 つに結合される（同一資源は
-    /// `before` = 最も古いもの、`after` = 和集合）。種別が変わらない
-    /// 読み取り → 読み取りのバリアは無操作として落とされる。
+    /// Uses are validated; unspecified kinds are inferred from the resource. Adjacent
+    /// barriers merge (same resource: oldest `before`, union `after`); read->read with
+    /// unchanged kind drops.
     pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_>]) {
         if barriers.is_empty() {
             return;
@@ -369,15 +347,15 @@ impl CommandEncoder {
         }
     }
 
-    /// 宣言使用を次のディスパッチ／トレース向けに積む。段はパス種別から決まる。
+    /// Stage declared uses for the next dispatch/trace.
     fn stage_declared_uses(&mut self, uses: &[ResourceUse<'_>], stage: Stage) {
         let mut staged = std::mem::take(&mut self.declared_uses);
         self.stage_declared_uses_into(&mut staged, uses, stage);
         self.declared_uses = staged;
     }
 
-    /// 宣言使用を検証・解決して `out` へ積む。レンダーパスはパス内に積み、
-    /// 確定時にパス開始前のマーカーとしてまとめて出す。
+    /// Validate/resolve declared uses into `out`; render passes emit them
+    /// as a pre-pass marker at finalization.
     pub(super) fn stage_declared_uses_into(
         &mut self,
         out: &mut Vec<DeclaredUse>,
@@ -420,7 +398,7 @@ impl CommandEncoder {
         }
     }
 
-    /// 積まれた宣言使用をマーカーとして記録する（ディスパッチ／トレース直前）。
+    /// Record staged declared uses as a marker, just before dispatch/trace.
     fn flush_declared_uses(&mut self) {
         if !self.declared_uses.is_empty() {
             let uses = std::mem::take(&mut self.declared_uses);
@@ -428,7 +406,7 @@ impl CommandEncoder {
         }
     }
 
-    /// バッファ間コピー。
+    /// Copy buffer to buffer.
     pub fn copy_buffer_to_buffer(
         &mut self,
         src: &Buffer,
@@ -461,7 +439,7 @@ impl CommandEncoder {
         });
     }
 
-    /// 密詰めバッファからテクスチャ矩形へコピー。
+    /// Copy a tightly packed buffer into a texture rectangle.
     pub fn copy_buffer_to_texture(
         &mut self,
         src: &Buffer,
@@ -489,7 +467,7 @@ impl CommandEncoder {
         });
     }
 
-    /// テクスチャ間コピー。同一テクスチャ内コピーは不可。
+    /// Copy texture to texture; same-texture copies are invalid.
     pub fn copy_texture_to_texture(
         &mut self,
         src: &Texture,
@@ -547,10 +525,12 @@ impl CommandEncoder {
         });
     }
 
-    /// ミップ 0 から全段を 2×2 ボックス平均で生成する。Slang の compute で 3 バックエンド共通。
+    /// Generate all mip levels from mip 0 by 2x2 box averaging (Slang compute, all
+    /// backends).
     ///
-    /// 対象は `Direct` / `DirectInterpolated`（段ごとの UAV を使う）。段間に自動でバリアを入れる。
-    /// 奇数寸法の端は最終画素へクランプする。生成後に読む側は、自身でバリアを挿入すること。
+    /// Target must be `Direct`/`DirectInterpolated`; barriers between levels are
+    /// automatic, odd edges clamp to the last texel. Readers afterwards must insert
+    /// their own barrier.
     pub fn generate_mipmaps(&mut self, texture: &Texture) {
         if !self.check_texture(texture) {
             return;
@@ -587,10 +567,9 @@ impl CommandEncoder {
                 );
                 return;
             };
-            // Both mip operands are storage (src ReadWrite, dst Write) and the
-            // barrier is whole-texture, so the after side must stay Write:
-            // Compute/Read would transition the texture to a sampled-read layout
-            // (DX12 SRV) immediately before the UAV dispatch writes dst.
+            // Both mip operands are storage and the barrier is whole-texture, so
+            // `after` must stay Write; Compute/Read would move the texture to a
+            // sampled layout (DX12 SRV) just before the UAV dispatch writes dst.
             self.barrier(&[ResourceBarrier::Texture {
                 texture,
                 before: Usage::COMPUTE_STORAGE_WRITE,
@@ -622,7 +601,7 @@ impl CommandEncoder {
         Ok(self.mip_pipeline.get_or_init(|| created).clone())
     }
 
-    /// 完了済みレンダーターゲットをテクスチャへコピー。寸法と形式は一致が必要。
+    /// Copy a completed render target to a texture; size and format must match.
     #[cfg(feature = "graphics")]
     pub fn copy_render_target_to_texture(
         &mut self,
@@ -647,7 +626,7 @@ impl CommandEncoder {
         });
     }
 
-    /// テクスチャからホスト可視ステージングへのコピーを記録する（`ReadbackRing` 用）。
+    /// Record a texture copy to host-visible staging (for `ReadbackRing`).
     pub(crate) fn copy_texture_to_staging(
         &mut self,
         src: &Texture,
@@ -665,9 +644,8 @@ impl CommandEncoder {
         });
     }
 
-    /// バッファ範囲からホスト可視ステージングへのコピーを記録する（`Queue::read_buffer` 用）。
-    ///
-    /// 範囲検証は呼び出し側が済ませる。
+    /// Record a buffer-range copy to host-visible staging (for
+    /// `Queue::read_buffer`); caller validates the range.
     pub(super) fn copy_buffer_to_staging(
         &mut self,
         src: &Buffer,
@@ -688,10 +666,10 @@ impl CommandEncoder {
         });
     }
 
-    /// 記録を終了する。
+    /// Finish recording.
     ///
     /// # Errors
-    /// 記録中に不正が検出された場合、最初の 1 件を返す。
+    /// Returns the first invalid recording detected, if any.
     pub fn finish(self) -> Result<CommandBuffer> {
         if let Some(error) = self.error {
             return Err(error);
@@ -714,25 +692,23 @@ impl CommandEncoder {
     }
 }
 
-/// コンピュートパス。
 pub struct ComputePass<'a> {
     encoder: &'a mut CommandEncoder,
     pipeline_bound: bool,
-    /// 現在のパイプラインのスロットごとの期待種別。
+    /// Expected kind per slot of the current pipeline.
     expected: ExpectedCategories,
 }
 
 impl ComputePass<'_> {
-    /// 次のディスパッチが触る資源を宣言する。
+    /// Declare resources the next dispatch touches.
     ///
-    /// 提出時にキューが必要なバリアを導出してディスパッチ直前に挿入する。
-    /// 宣言は次のディスパッチ（間接含む）で消費され、消費されずに
-    /// [`CommandEncoder::finish`] すると検証エラーになる。
+    /// The queue derives and inserts barriers just before it at submit. Consumed by the
+    /// next dispatch (including indirect); unconsumed at [`CommandEncoder::finish`] is
+    /// a validation error.
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
         self.encoder.stage_declared_uses(uses, Stage::COMPUTE);
     }
 
-    /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
         if !self.encoder.check(outcome) {
@@ -744,9 +720,8 @@ impl ComputePass<'_> {
         self.expected = pipeline.expected_categories();
     }
 
-    /// push constants（user words）を設定する。`BindlessId::get` の値や即値を渡す。
-    ///
-    /// 空スライスは何も記録しない。直前の設定は次の設定まで維持される。
+    /// Set push constants (user words, e.g. `BindlessId::get` values).
+    /// Empty records nothing; persists until the next set.
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -756,15 +731,11 @@ impl ComputePass<'_> {
         self.encoder.bind(&[], words, &[]);
     }
 
-    /// リソースと user words を設定する。
+    /// Set resources and user words.
     ///
-    /// `resources` はシェーダ宣言順のリソーススロット（`Scattered<T>` / `Broadcast` /
-    /// テクスチャ / サンプラ）に対応する。frame table への配置は提出時に行う。
-    /// 両方空なら何も記録しない。
-    ///
-    /// 別デバイスで発行された ID、スロットの種別と合わない ID、失効した
-    /// サーフェス画像の ID は検証エラーになり、[`CommandEncoder::finish`]
-    /// で返る。
+    /// `resources` maps to shader-declared slots in order; frame-table placement
+    /// happens at submit. Both empty records nothing. Foreign, kind-mismatched, or
+    /// expired ids are validation errors returned by [`CommandEncoder::finish`].
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -774,7 +745,7 @@ impl ComputePass<'_> {
         self.encoder.bind(resources, words, &self.expected);
     }
 
-    /// ワークグループ数を直接指定してディスパッチする。
+    /// Dispatch with explicit workgroup counts.
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
         if !self.pipeline_bound {
             self.encoder
@@ -790,7 +761,7 @@ impl ComputePass<'_> {
         });
     }
 
-    /// バッファ内の 3×`u32`（x, y, z）をワークグループ数としてディスパッチする。
+    /// Dispatch with workgroup counts from 3x`u32` (x, y, z) in `buffer`.
     pub fn dispatch_workgroups_indirect(&mut self, buffer: &Buffer, offset: u64) {
         if !self.pipeline_bound {
             self.encoder
@@ -814,25 +785,23 @@ impl ComputePass<'_> {
     }
 }
 
-/// レイトレーシングパス。
 pub struct RayTracingPass<'a> {
     encoder: &'a mut CommandEncoder,
     pipeline_bound: bool,
-    /// 現在のパイプラインのスロットごとの期待種別。
+    /// Expected kind per slot of the current pipeline.
     expected: ExpectedCategories,
 }
 
 impl RayTracingPass<'_> {
-    /// 次のトレースが触る資源を宣言する。
+    /// Declare resources the next trace touches.
     ///
-    /// 提出時にキューが必要なバリアを導出してトレース直前に挿入する。
-    /// 宣言は次の [`Self::trace_rays`] で消費され、消費されずに
-    /// [`CommandEncoder::finish`] すると検証エラーになる。
+    /// The queue derives and inserts barriers just before it at submit. Consumed by the
+    /// next [`Self::trace_rays`]; unconsumed at [`CommandEncoder::finish`] is a
+    /// validation error.
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
         self.encoder.stage_declared_uses(uses, Stage::RAY_TRACING);
     }
 
-    /// パイプラインを設定する。
     pub fn set_pipeline(&mut self, pipeline: &RayTracingPipeline) {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
         if !self.encoder.check(outcome) {
@@ -845,7 +814,7 @@ impl RayTracingPass<'_> {
         self.expected = pipeline.expected_categories();
     }
 
-    /// push constants（user words）を設定する。
+    /// Set push constants (user words).
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -855,15 +824,11 @@ impl RayTracingPass<'_> {
         self.encoder.bind(&[], words, &[]);
     }
 
-    /// リソースと user words を設定する。
+    /// Set resources and user words.
     ///
-    /// `resources` はシェーダ宣言順のリソーススロット（`Scattered<T>` / `Broadcast` /
-    /// テクスチャ / サンプラ）に対応する。frame table への配置は提出時に行う。
-    /// 両方空なら何も記録しない。
-    ///
-    /// 別デバイスで発行された ID、スロットの種別と合わない ID、失効した
-    /// サーフェス画像の ID は検証エラーになり、[`CommandEncoder::finish`]
-    /// で返る。
+    /// `resources` maps to shader-declared slots in order; frame-table placement
+    /// happens at submit. Both empty records nothing. Foreign, kind-mismatched, or
+    /// expired ids are validation errors returned by [`CommandEncoder::finish`].
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -873,7 +838,7 @@ impl RayTracingPass<'_> {
         self.encoder.bind(resources, words, &self.expected);
     }
 
-    /// レイ数（ワークグループではない）を指定して `TraceRays` する。
+    /// `TraceRays` with ray counts (not workgroups).
     pub fn trace_rays(&mut self, width: u32, height: u32, depth: u32) {
         if !self.pipeline_bound {
             self.encoder
@@ -970,7 +935,7 @@ mod tests {
         let device = device()?;
         let (a, b) = (buffer(&device, 64)?, buffer(&device, 64)?);
         let mut encoder = device.create_command_encoder(None);
-        // 読み取り→読み取り（種別不変）は落とされる。
+        // Read->read with unchanged kind is dropped.
         encoder.barrier(&[ResourceBarrier::Buffer {
             buffer: &a,
             before: Usage::COMPUTE_STORAGE_READ,
@@ -981,7 +946,7 @@ mod tests {
             before: Usage::COPY_WRITE,
             after: Usage::COMPUTE_STORAGE_READ,
         }]);
-        // 隣接バリアは結合され、同一資源は before 最古・after 和集合になる。
+        // Adjacent barriers merge: oldest before, union after.
         encoder.barrier(&[
             ResourceBarrier::Buffer {
                 buffer: &a,
@@ -1011,7 +976,7 @@ mod tests {
         );
         assert_eq!(barriers[1].after, Usage::COMPUTE_STORAGE_WRITE);
 
-        // 不正な使用状況は検証エラー。
+        // Invalid usage is a validation error.
         let mut invalid = device.create_command_encoder(None);
         invalid.barrier(&[ResourceBarrier::Buffer {
             buffer: &a,
@@ -1056,7 +1021,7 @@ mod tests {
                 && uses[0].usage == Usage::COMPUTE_STORAGE_WRITE
         ));
 
-        // 消費されない宣言は finish でエラー。
+        // Unconsumed declarations error at finish.
         let mut encoder = device.create_command_encoder(None);
         let mut pass = encoder.begin_compute_pass(None);
         pass.declare_uses(&[ResourceUse::buffer(&target, Access::Read)]);
@@ -1094,10 +1059,8 @@ mod tests {
         };
         assert_eq!(count(|c| matches!(c, GpuCommand::Dispatch { .. })), 3);
         assert_eq!(count(|c| matches!(c, GpuCommand::ResourceBarrier(_))), 3);
-        // Each barrier must keep the texture in storage-write state for the
-        // dispatch that follows: src and dst mips are both UAV operands, so a
-        // Compute/Read after side would move dst to a sampled layout (DX12 SRV)
-        // right before it is written.
+        // Barriers must keep storage-write state: a Compute/Read `after` would
+        // move dst to a sampled layout (DX12 SRV) right before it is written.
         let compute_write = Usage::COMPUTE_STORAGE_WRITE;
         let mut barriers = 0;
         for command in &recorded.commands {
@@ -1199,7 +1162,7 @@ mod tests {
         assert_eq!(id.category(), ResourceCategory::Scattered);
         record_binding(&device, &pipeline, id)?;
 
-        // Broadcast（CBV）を Scattered スロットへ渡すのは種別違い。
+        // Broadcast (CBV) into a Scattered slot is a kind mismatch.
         let broadcast = device.create_buffer(&BufferDesc {
             label: None,
             size: 64,
@@ -1219,7 +1182,7 @@ mod tests {
             "unexpected error: {error}"
         );
 
-        // サンプラも同様。
+        // Same for samplers.
         let sampler = device.create_sampler(&crate::types::SamplerDesc::default())?;
         let wrong = sampler.bindless_id().expect("sampler bindless id");
         assert!(record_binding(&device, &pipeline, wrong).is_err());
@@ -1232,7 +1195,7 @@ mod tests {
         let (device_b, _queue_b) = Device::new((*crate::test_support::mock_runtime()).clone())?;
         let pipeline = scattered_pipeline(&device_a)?;
 
-        // 資源自体を落としても ID は残るが、別デバイスでは弾かれる。
+        // The id outlives the resource but is rejected on another device.
         let foreign = buffer(&device_b, 64)?
             .bindless_id(ResourceAccess::ReadWrite)
             .expect("foreign bindless id");
@@ -1244,7 +1207,7 @@ mod tests {
             "unexpected error: {error}"
         );
 
-        // 同じデバイスの ID は、生スロット番号が衝突しても通る。
+        // Same-device ids pass even when raw slots collide.
         let own_buffer = buffer(&device_a, 64)?;
         let own = own_buffer
             .bindless_id(ResourceAccess::ReadWrite)

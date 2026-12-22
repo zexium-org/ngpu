@@ -1,4 +1,4 @@
-//! ウィンドウ表示: スワップチェーン取得 → 提出 → present。
+//! Window presentation: acquire swapchain image, submit, present.
 
 use super::queue::{Queue, SubmissionIndex};
 use super::resource::{Texture, TextureLease, backend_of};
@@ -18,33 +18,28 @@ struct SurfaceInner {
     runtime: Runtime,
     context: Context,
     handle: u64,
-    /// Serializes begin / present / resize / destruction so a frame lease is
-    /// never handed out or retired concurrently with another lifecycle change.
+    /// Serializes lifecycle changes so a frame lease is never handed out
+    /// or retired concurrently with another change.
     lifecycle: Mutex<SurfaceState>,
 }
 
 #[derive(Default)]
 struct SurfaceState {
-    /// Set while the window has zero area; `begin_frame` reports [`SurfaceError::Occluded`].
+    /// Set at zero window area; `begin_frame` reports [`SurfaceError::Occluded`].
     occluded: bool,
     destroyed: bool,
     active_lease: Option<Weak<TextureLease>>,
-    /// Backend handle of the active frame's image, so retiring the frame
-    /// (present / resize / present-mode change / surface drop) can forget it
-    /// from the usage trackers before the swapchain reuses the handle.
+    /// Active frame image handle, forgotten from usage trackers when the
+    /// frame retires, before the swapchain can reuse the handle.
     active_texture: Option<u64>,
 }
 
 impl SurfaceInner {
-    /// Invalidate the active frame lease and forget its image handle.
+    /// Invalidate the active lease, then forget its image handle.
     ///
-    /// Lease invalidation comes first and releases the lease lock before the
-    /// tracker locks are taken: a concurrent submit either derived already
-    /// (forgetting afterwards is harmless) or fails its lease check, and no
-    /// lock ordering cycle with `Queue::submit` (lease read -> tracker) is
-    /// created. After this, no new use of the image can be recorded or
-    /// submitted, so forgetting cannot skip a needed barrier, and the next
-    /// frame reusing the handle starts from a clean tracker state.
+    /// Lease invalidation releases its lock before tracker locks are taken,
+    /// avoiding a lock-order cycle with `Queue::submit` (lease -> tracker);
+    /// afterwards no new use can be recorded or submitted.
     fn invalidate_active(&self, state: &mut SurfaceState) {
         if let Some(lease) = state.active_lease.take().and_then(|lease| lease.upgrade()) {
             lease.invalidate();
@@ -62,16 +57,16 @@ impl Drop for SurfaceInner {
     }
 }
 
-/// ウィンドウへ直接表示する GPU サーフェス。`queue` の提出タイムラインに紐付く。
+/// GPU surface presenting directly to a window, tied to `queue`'s timeline.
 pub struct Surface {
     inner: Arc<SurfaceInner>,
 }
 
 impl Surface {
-    /// `window` 用サーフェスを作る。フレームの提出と待機には同じ `queue` を使うこと。
+    /// Create a surface for `window`; submit and wait on the same `queue`.
     ///
     /// # Errors
-    /// バックエンドがサーフェスを作れない場合。
+    /// Backend cannot create the surface.
     pub fn new<W>(
         device: &Device,
         queue: &Queue,
@@ -106,12 +101,12 @@ impl Surface {
         Ok(surface)
     }
 
-    /// 次のスワップチェーン画像を取得してフレームを開く。
+    /// Acquire the next swapchain image and open a frame.
     ///
     /// # Errors
-    /// 回復可能な失敗は [`NgpuError::Surface`]。
-    /// [`SurfaceError::Outdated`] は `resize` 後に再取得、[`SurfaceError::Lost`] はサーフェス再作成、
-    /// [`SurfaceError::Timeout`] と [`SurfaceError::Occluded`] はフレームのスキップで対処する。
+    /// Recoverable failures are [`NgpuError::Surface`]: retry after `resize`
+    /// on [`SurfaceError::Outdated`], recreate on [`SurfaceError::Lost`], skip
+    /// the frame on [`SurfaceError::Timeout`] / [`SurfaceError::Occluded`].
     pub fn begin_frame(&self) -> Result<SurfaceFrame> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         if state.destroyed {
@@ -161,12 +156,11 @@ impl Surface {
         })
     }
 
-    /// スワップチェーンを再作成する。
-    ///
-    /// 幅または高さが 0 の間は再作成せず、`begin_frame` が [`SurfaceError::Occluded`] を返す。
+    /// Recreate the swapchain. At zero width or height, does not recreate
+    /// and `begin_frame` returns [`SurfaceError::Occluded`].
     ///
     /// # Errors
-    /// 再作成に失敗した場合。
+    /// Recreation fails.
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         if state.destroyed {
@@ -188,36 +182,36 @@ impl Surface {
         result
     }
 
-    /// 現在のピクセル寸法。
+    /// Current pixel size.
     ///
     /// # Errors
-    /// バックエンドのロックに失敗した場合。
+    /// Backend lock fails.
     pub fn size(&self) -> Result<(u32, u32)> {
         Ok(backend_of(&self.inner.runtime).surface_size(self.inner.handle))
     }
 
-    /// スワップチェーンのピクセル形式。パイプラインの `target_format` と一致させる。
+    /// Swapchain pixel format; match pipeline `target_format` to it.
     ///
     /// # Errors
-    /// バックエンドのロックに失敗した場合。
+    /// Backend lock fails.
     pub fn format(&self) -> Result<TextureFormat> {
         Ok(backend_of(&self.inner.runtime).surface_format(self.inner.handle))
     }
 
-    /// サーフェスが対応する形式・表示モード・アルファモード。
+    /// Supported formats, present modes, and alpha modes.
     ///
     /// # Errors
-    /// バックエンドが問い合わせに失敗した場合。
+    /// Backend query fails.
     pub fn capabilities(&self) -> Result<SurfaceCapabilities> {
         backend_of(&self.inner.runtime)
             .surface_capabilities(self.inner.handle)
             .map_err(crate::error::NgpuError::from_backend)
     }
 
-    /// 表示モードを変更する。
+    /// Change the present mode.
     ///
     /// # Errors
-    /// バックエンドが非対応のモードの場合。
+    /// Backend does not support `mode`.
     pub fn set_present_mode(&self, mode: PresentMode) -> Result<()> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         if state.destroyed {
@@ -244,7 +238,7 @@ impl Drop for Surface {
     }
 }
 
-/// 取得済みスワップチェーン画像。[`Self::present`] で表示する。Drop 時は未表示なら表示する。
+/// Acquired swapchain image; presents via [`Self::present`], or on drop if not yet presented.
 pub struct SurfaceFrame {
     inner: Arc<SurfaceInner>,
     lease: Arc<TextureLease>,
@@ -255,22 +249,23 @@ pub struct SurfaceFrame {
 }
 
 impl SurfaceFrame {
-    /// 取得時にスワップチェーンが最適でないと報告された場合 `true`。次のフレームまでに `resize` を推奨する。
+    /// Swapchain was suboptimal at acquire; `resize` before the next frame.
     #[must_use]
     pub const fn suboptimal(&self) -> bool {
         self.suboptimal
     }
 
-    /// このフレームの書き込み先テクスチャ（`Direct`、UAV 書き込み可）。present 時にスワップチェーンへコピーされる。
+    /// Write target for this frame (`Direct`, UAV-writable); copied to the swapchain at present.
     #[must_use]
     pub const fn texture(&self) -> &Texture {
         &self.texture
     }
 
-    /// 表示する。`after` は、このフレームの描画を含む最後の提出。`None` ならフレーム括りの提出を行う。
+    /// Present. `after` is the last submission containing this frame's
+    /// rendering; `None` submits a frame-closing submission.
     ///
     /// # Errors
-    /// コピーまたは表示に失敗した場合。
+    /// Copy or present fails.
     pub fn present(mut self, after: Option<SubmissionIndex>) -> Result<SubmissionIndex> {
         self.present_inner(after)
     }
@@ -300,10 +295,8 @@ impl SurfaceFrame {
             state.active_lease = None;
             state.active_texture = None;
         }
-        // Present retires this swapchain image; forget its handle before the
-        // backend present work so the next frame reusing it cannot inherit
-        // this frame's synced usage. The lease is already invalid, so no
-        // recorded use can still be derived against the forgotten state.
+        // Forget the handle before backend present so the next frame reusing
+        // it cannot inherit synced usage; the lease is already invalid.
         self.inner
             .runtime
             .forget_barrier_resource(BarrierResource::Texture(self.texture.raw()));
@@ -497,9 +490,7 @@ mod tests {
         Ok(())
     }
 
-    /// Present and resize retire the swapchain image: its handle is
-    /// forgotten from the queue tracker so the next frame reusing the
-    /// handle cannot inherit this frame's synced usage.
+    /// Present/resize forget the frame handle from the queue tracker.
     #[test]
     fn present_and_resize_forget_frame_texture() -> Result<()> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
@@ -558,10 +549,8 @@ mod tests {
         Ok(())
     }
 
-    /// A bindless id taken from a surface texture carries the frame lease:
-    /// it binds and submits while the frame is live, a recording made while
-    /// live cannot submit after present, and the stale id is rejected at
-    /// record time even after the next frame reuses the slot.
+    /// Surface bindless ids carry the frame lease: usable while live,
+    /// unsubmittable after present, rejected at record time once stale.
     #[test]
     fn surface_bindless_id_expires_with_lease() -> Result<()> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
@@ -576,8 +565,8 @@ mod tests {
             label: None,
             shader: &shader,
         })?;
-        // `texture` があれば宣言使用も付ける。失効済み ID の記録では渡さず、
-        // 束縛検証だけで弾かれることを確かめる。
+        // Attach declared use only when live, to prove binding validation alone
+        // rejects the expired id.
         let record = |id: crate::api::BindlessId,
                       texture: Option<&Texture>|
          -> Result<crate::api::CommandBuffer> {
@@ -602,12 +591,12 @@ mod tests {
         assert_eq!(id.category(), ResourceCategory::StorageImage);
         queue.submit([record(id, Some(frame.texture()))?])?;
 
-        // 有効なうちに記録しても、present 後の提出はできない。
+        // Recorded while live, still unsubmittable after present.
         let recorded = record(id, Some(frame.texture()))?;
         frame.present(None)?;
         assert!(queue.submit([recorded]).is_err());
 
-        // 失効済み ID は記録時点で弾かれる。
+        // Expired ids are rejected at record time.
         let error = record(id, None)
             .err()
             .expect("expired surface bindless id must be rejected");
@@ -616,8 +605,7 @@ mod tests {
             "unexpected error: {error}"
         );
 
-        // 次のフレームがスロットを再利用しても、古い ID は世代不一致で
-        // 弾かれ続け、新しい ID は通る。
+        // Slot reuse does not revive the old id (generation mismatch).
         let frame = surface.begin_frame()?;
         let fresh = frame
             .texture()

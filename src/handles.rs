@@ -1,12 +1,10 @@
 //! Opaque backend resource handles.
 
-/// Opaque handle for a GPU texture object.
 pub type TextureHandle = u64;
 
-/// Opaque handle for a GPU sampler object.
 pub type SamplerHandle = u64;
 
-/// Opaque handle for a ray-tracing acceleration structure (BLAS or TLAS).
+/// Opaque BLAS/TLAS handle.
 pub type AccelerationStructureHandle = u64;
 
 pub type DeviceHandle = u64;

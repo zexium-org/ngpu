@@ -6,8 +6,7 @@ use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use std::sync::Arc;
 
-/// Native compute PSO lifetime. [`ComputePipeline`] and recorded commands share this
-/// so dropping the caller's pipeline does not destroy a handle a command buffer still references.
+/// Native PSO lifetime shared with recorded commands.
 pub struct ComputePipelineGpu {
     backend: SharedBackend,
     handle: ComputePipelineHandle,
@@ -23,42 +22,7 @@ impl Drop for ComputePipelineGpu {
     }
 }
 
-/// A compute pipeline.
-///
-/// Compute pipelines run compute shaders on the GPU, enabling general-purpose
-/// GPU computing (GPGPU). They process data in parallel across many threads.
-///
-/// # Example
-///
-/// ```rust,no_run
-/// use ngpu::api::{ComputePipelineDesc, Device, ShaderDesc};
-/// use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
-///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let adapter = Instance::new()?.request_adapter(&RequestAdapterOptions::default())?;
-/// let (device, queue) = Device::new(adapter.request_runtime(&RuntimeDescriptor::default())?)?;
-/// let shader = device.create_shader(&ShaderDesc {
-///     label: None,
-///     source: "import ngpu_std; [ngpu_compute] [numthreads(1, 1, 1)] void cs_main(ThreadId id) {}",
-///     gpu_types: &[],
-/// })?;
-/// let pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
-///     label: None,
-///     shader: &shader,
-/// })?;
-/// let mut encoder = device.create_command_encoder(None);
-/// {
-///     let mut pass = encoder.begin_compute_pass(None);
-///     pass.set_pipeline(&pipeline);
-///     pass.dispatch_workgroups(1, 1, 1);
-/// }
-/// queue.submit([encoder.finish()?])?;
-/// # Ok(())
-/// # }
-/// ```
-///
-/// Recording a dispatch keeps this object's GPU lifetime alive on the [`crate::api::CommandEncoder`], so the
-/// command buffer can be submitted after the caller's [`ComputePipeline`] is dropped.
+/// Compute pipeline; recording keeps its GPU lifetime alive.
 pub struct ComputePipeline {
     _device: Runtime,
     pub(crate) handle: ComputePipelineHandle,
@@ -67,15 +31,10 @@ pub struct ComputePipeline {
 }
 
 impl ComputePipeline {
-    /// Create a compute pipeline with an optional debug label for GPU tools.
-    ///
-    /// On Metal the label is applied to the `MTLFunction` and compute PSO so
-    /// Instruments / Xcode Metal Debugger can distinguish shaders (e.g. `"fine_area"`
-    /// instead of a generic `cs_main`). Other backends store it for CPU-side
-    /// diagnostics.
+    /// Create with optional debug label (applied on Metal).
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn new_with_label(
         device: &Runtime,
         compute_shader: &ShaderModule,
@@ -132,11 +91,8 @@ impl ComputePipeline {
     }
 }
 
-/// Compile the compute stage without holding `device.inner.backend`.
-///
-/// Returns `None` when the backend has no Slang compute target (mock, CPU, Metal/WebGPU/CUDA
-/// until those implement [`crate::backend::GpuBackend::seed_compute_stage`]) or when a frontend Slang session
-/// cannot be created; PSO creation then compiles under the lock as before.
+/// Compile without the backend lock; `None` (no Slang target/session)
+/// falls back to compiling under the lock at PSO creation.
 fn compile_compute_stage_unlocked(
     device: &Runtime,
     shader: &ShaderModule,

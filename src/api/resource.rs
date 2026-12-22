@@ -1,4 +1,4 @@
-//! 参照カウント式 GPU 資源。最後の参照が落ちた時点でバックエンド資源を破棄する。
+//! Reference-counted GPU resources; backend resource destroyed at last reference.
 
 use super::Result;
 use crate::backend::{BarrierResource, GpuBackend, SharedBackend, TextureExtent, TextureRegion};
@@ -14,7 +14,6 @@ use crate::use_stamp::{StampGuard, UseStamp};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
-/// ランタイムの共有バックエンドを返す。
 pub fn backend_of(runtime: &Runtime) -> &SharedBackend {
     &runtime.inner.backend
 }
@@ -29,33 +28,27 @@ pub(super) fn check_same_runtime(expected: &Runtime, actual: &Runtime, what: &st
     }
 }
 
-/// 資源参照用バインドレス ID。
+/// Bindless resource id: slot, [`ResourceCategory`], device, lease.
 ///
-/// 生のスロット番号だけでなく、資源の種別（[`ResourceCategory`]）、発行した
-/// デバイス、サーフェス画像の場合はその有効期間（リースと世代）を保持する。
-/// `set_bindings` は記録時にこれらを検証し、別デバイスの ID、シェーダの
-/// スロット種別と合わない ID、present / resize / サーフェス破棄で失効した
-/// サーフェス ID を検証エラーにする（[`CommandEncoder::finish`] で返る）。
-/// 記録後に失効した場合も、提出時に再検証される。
-///
-/// [`CommandEncoder::finish`]: super::CommandEncoder::finish
+/// `set_bindings` validates at record time (errors at
+/// [`CommandEncoder::finish`](super::CommandEncoder::finish)); submit
+/// revalidates expiry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindlessId {
-    /// バックエンドのバインドレススロット番号。種別ごとに独立した空間。
+    /// Backend bindless slot; independent space per category.
     index: u32,
-    /// この ID が指す記述子の種別。
     category: ResourceCategory,
-    /// 発行したデバイスの識別子（`Runtime::bindless_device_id`）。
+    /// Issuing device (`Runtime::bindless_device_id`).
     device: u64,
-    /// 失効可能なリースのトークン。0 は失効しない資源。
+    /// Expirable lease token; 0 means never expires.
     lease: u64,
-    /// 発行時点のリース世代。失効で世代が進むため、スロットが再利用されても
-    /// 古い ID は一致しない。
+    /// Lease generation at issue; expiry advances it, so reused slots
+    /// never match old ids.
     generation: u64,
 }
 
 impl BindlessId {
-    /// 資源から ID を発行する。リースが既に失効していれば `None`。
+    /// Issue an id from a resource; `None` if its lease already expired.
     pub(super) fn issue(
         runtime: &Runtime,
         category: ResourceCategory,
@@ -84,30 +77,25 @@ impl BindlessId {
         })
     }
 
-    /// push constants に書き込む生のスロット番号。
+    /// Raw slot number for push constants.
     ///
-    /// これは検証を迂回する明示的な逃げ道である。生の値だけでは種別・
-    /// デバイス・失効を判別できないため、別デバイスや失効後のサーフェス
-    /// 画像へ渡すと、同じスロットを占める別資源を黙って参照しうる。
-    /// 通常は ID そのものを `set_bindings` へ渡すこと。push constants へ
-    /// 直接書く場合は、発行したデバイスと資源の有効期間を呼び出し側で
-    /// 保証すること。
+    /// This bypasses validation: the caller must guarantee issuing device and resource
+    /// lifetime, or a reused slot silently references another resource. Prefer passing
+    /// the id itself to `set_bindings`.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.index
     }
 
-    /// この ID が指す記述子の種別。
     #[must_use]
     pub const fn category(self) -> ResourceCategory {
         self.category
     }
 
-    /// 記録先デバイス・スロット種別・リース世代を検証する。
+    /// Validate device, slot category, and lease generation.
     ///
-    /// `expected` が `None` のスロット（リフレクションで種別が判明しない）
-    /// では種別検証だけを省く。リース付き ID は、記録が提出まで保持できる
-    /// ようリース自体を返す。
+    /// `expected` `None` skips only category validation. Returns the lease so the
+    /// recording can hold it until submission.
     pub(super) fn validate(
         self,
         runtime: &Runtime,
@@ -140,20 +128,19 @@ impl BindlessId {
     }
 }
 
-/// スワップチェーン画像のように、所有者側の操作で失効するテクスチャの有効期間。
+/// Lifetime of a texture expirable by its owner (e.g. swapchain image).
 ///
-/// 提出・ホスト書き込みは読み取りロックを保持したままバックエンドへ渡すため、
-/// present / resize / surface 破棄による失効と競合しない。記録だけでは提出を保証せず、
-/// `Queue::submit` が提出直前に再検証する。
+/// Submit/host-write hold the read lock into the backend, so expiry
+/// cannot race them; `Queue::submit` revalidates just before submitting.
 pub(super) struct TextureLease {
     valid: RwLock<bool>,
-    /// 登録簿のキー。プロセス内で一意で、0 は使わない。
+    /// Registry key; process-unique, never 0.
     token: u64,
-    /// 失効のたびに進む世代。発行済み ID は発行時点の世代を持つ。
+    /// Advances on each expiry; issued ids carry their issue-time value.
     generation: AtomicU64,
 }
 
-/// リース・トークンの採番。0 は「リースなし」用に空ける。
+/// Lease token counter; 0 reserved for "no lease".
 static NEXT_LEASE_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 impl TextureLease {
@@ -182,8 +169,7 @@ impl TextureLease {
     )]
     pub(super) fn invalidate(&self) {
         *self.valid.write_unpoisoned() = false;
-        // 世代を進め、発行済み ID をすべて失効させる。スロットが次の
-        // フレームに再利用されても、古い ID は世代不一致で弾かれる。
+        // Advance generation to expire all issued ids, even if the slot is reused.
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -216,26 +202,20 @@ impl TextureLease {
     }
 }
 
-/// Drop 時に `destroy` を呼ぶバックエンド資源。
+/// Backend resource destroyed on drop.
 ///
-/// `destroy` は `&self` で呼ばれる。バックエンドのロックが保持されている間
-/// （別スレッドの操作中や `with_mock_backend` のクロージャ内など）は、破棄は
-/// ロック外の遅延キューへ積まれ、ロック解放後の次のバックエンド操作・
-/// クロージャ終了時・バックエンド終了時のいずれか早い時点で実行される。
-/// そのため任意のスレッド・任意の Drop 順で呼んでもデッドロックしない。
-/// GPU 上の退役待ちは各バックエンド自身の遅延破棄が担う。
+/// While the backend lock is held elsewhere, destruction defers to the
+/// next backend operation, closure exit, or shutdown, so any thread/drop
+/// order is deadlock-free. GPU retirement is the backend's own deferral.
 struct Owned {
     runtime: Runtime,
     handle: u64,
     destroy: fn(&dyn GpuBackend, u64),
-    /// `Some` for owning buffers/textures: forgotten from every context's
-    /// usage tracker at destroy-request time, before the backend destroy
-    /// runs, so a reused handle cannot inherit stale synced usage (see
-    /// `Runtime::forget_barrier_resource`). `None` for borrowed textures
-    /// (render-target colors, surface images), whose owner retires them
-    /// (target destroy / present / resize): forgetting on a borrowed clone's
-    /// drop would make the next use of the still-live handle skip a needed
-    /// barrier. Samplers carry no barrier state.
+    /// `Some` for owning buffers/textures: forgotten from trackers at
+    /// destroy-request time so a reused handle inherits no stale usage.
+    ///
+    /// `None` for borrowed textures (owner retires them; forgetting on a
+    /// borrowed clone's drop would skip a needed barrier) and samplers.
     barrier: Option<BarrierResource>,
 }
 
@@ -268,33 +248,25 @@ impl Drop for Owned {
     }
 }
 
-/// [`Device::create_buffer`](super::Device::create_buffer) の記述子。
 #[derive(Debug, Clone)]
 pub struct BufferDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// バイト数（0 不可）。
+    /// Bytes (nonzero).
     pub size: u64,
-    /// アクセスパターン。
     pub kind: BufferKind,
-    /// 構造化バッファの要素ストライド。
+    /// Structured-buffer element stride.
     pub element_stride: Option<u32>,
-    /// 追加フラグ。
     pub flags: BufferFlags,
 }
 
-/// [`Device::create_buffer_init`](super::Device::create_buffer_init) の記述子。
 #[derive(Debug, Clone)]
 pub struct BufferInitDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// 初期内容（空不可）。サイズは内容長で決まる。
+    /// Initial contents (nonempty); size is the contents length.
     pub contents: &'a [u8],
-    /// アクセスパターン。
     pub kind: BufferKind,
-    /// 構造化バッファの要素ストライド。
+    /// Structured-buffer element stride.
     pub element_stride: Option<u32>,
-    /// 追加フラグ。
     pub flags: BufferFlags,
 }
 
@@ -308,7 +280,7 @@ struct BufferShared {
     cbv: Option<u32>,
 }
 
-/// GPU バッファ。複製は同一資源への参照。
+/// GPU buffer; clones share one resource.
 #[derive(Clone)]
 pub struct Buffer {
     shared: Arc<BufferShared>,
@@ -380,27 +352,25 @@ impl Buffer {
         }
     }
 
-    /// バイト数。
+    /// Size in bytes.
     #[must_use]
     pub fn size(&self) -> u64 {
         self.shared.size
     }
 
-    /// アクセスパターン。
     #[must_use]
     pub fn kind(&self) -> BufferKind {
         self.shared.kind
     }
 
-    /// 作成時フラグ。
+    /// Creation flags.
     #[must_use]
     pub fn flags(&self) -> BufferFlags {
         self.shared.flags
     }
 
-    /// `access` に対応するバインドレス ID。無効な組合せは `None`。
-    ///
-    /// `Read` は SRV（`Broadcast` は CBV）、`Write` / `ReadWrite` は UAV。
+    /// Bindless id for `access`; `None` for invalid combinations.
+    /// `Read` is SRV (`Broadcast` CBV); `Write`/`ReadWrite` are UAV.
     #[must_use]
     pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId> {
         let (category, index) = match (self.shared.kind, access) {
@@ -421,45 +391,35 @@ impl Buffer {
     }
 }
 
-/// [`Device::create_texture`](super::Device::create_texture) の記述子。
 #[derive(Debug, Clone)]
 pub struct TextureDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// 幅（ピクセル、0 不可）。
+    /// Width in pixels (nonzero).
     pub width: u32,
-    /// 高さ（ピクセル、0 不可）。
+    /// Height in pixels (nonzero).
     pub height: u32,
-    /// ピクセル形式。
     pub format: TextureFormat,
-    /// アクセスパターン。
     pub kind: TextureKind,
-    /// 追加フラグ。
     pub flags: TextureFlags,
-    /// ミップ段数。0 は 1×1 までの全段を意味する自動指定。全段数を超える値は不可。
+    /// Mip levels; 0 means full chain to 1x1. Above the full count is invalid.
     pub mip_levels: u32,
 }
 
-/// テクスチャ矩形（密詰め行、行間パディングなし）。座標は `mip_level` 段の寸法が基準。
+/// Tightly packed texture rectangle (no row padding), in `mip_level` dimensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureDataLayout {
-    /// 対象ミップ段（0 が最大）。
+    /// Target mip level (0 is largest).
     pub mip_level: u32,
-    /// 左端。
     pub x: u32,
-    /// 上端。
     pub y: u32,
-    /// 幅。
     pub width: u32,
-    /// 高さ。
     pub height: u32,
 }
 
-/// バックエンドから取得したバインドレススロット一式。
 struct TextureSlots {
-    /// storage（UAV）スロット。添字がミップ段。sampled 専用テクスチャでは空。
+    /// Storage (UAV) slots by mip level; empty if sampled-only.
     storage: Vec<u32>,
-    /// sampled（SRV）スロット。全ミップ段を覆う。
+    /// Sampled (SRV) slot covering all mip levels.
     sampled: Option<u32>,
 }
 
@@ -503,15 +463,15 @@ struct TextureShared {
     kind: TextureKind,
     flags: TextureFlags,
     slots: TextureSlots,
-    /// 借用テクスチャの所有者（レンダーターゲット／サーフェス）。Drop まで寿命を保つ。
+    /// Owner of a borrowed texture (render target/surface), kept alive.
     _parent: Option<super::encoder::Keepalive>,
-    /// サーフェス画像だけが持つ失効可能な有効期間。
+    /// Expirable lifetime, surface images only.
     lease: Option<Arc<TextureLease>>,
-    /// プール管理のテクスチャだけが持つ再利用判定用の使用記録。
+    /// Reuse-tracking use record, pool-managed textures only.
     stamp: Option<Arc<UseStamp>>,
 }
 
-/// GPU テクスチャ。複製は同一資源への参照。
+/// GPU texture; clones share one resource.
 #[derive(Clone)]
 pub struct Texture {
     shared: Arc<TextureShared>,
@@ -522,7 +482,7 @@ impl Texture {
         Self::create_with(runtime, desc, None)
     }
 
-    /// プール用。`stamp` が提出と記録の使用を追跡する。
+    /// Pool creation; `stamp` tracks recording/submission use.
     pub(super) fn create_stamped(
         runtime: &Runtime,
         desc: &TextureDesc<'_>,
@@ -604,9 +564,9 @@ impl Texture {
         })
     }
 
-    /// 外部画像を取り込み、プレーンごとの sampled テクスチャを返す。
-    ///
-    /// 各テクスチャは取り込み側の参照だけを解放する。取り込み元の寿命は呼び出し側に残る。
+    /// Import an external image as sampled textures, one per plane.
+    /// Each releases only the import reference; source lifetime stays
+    /// with the caller.
     pub(super) fn import_planes(
         runtime: &Runtime,
         desc: &ExternalTextureDesc<'_>,
@@ -670,8 +630,8 @@ impl Texture {
             .collect())
     }
 
-    /// 所有しないテクスチャ（スワップチェーン・レンダーターゲットの色）。Drop で破棄しない。
-    /// `parent` は実体の所有者で、このテクスチャが生きている間は破棄されない。
+    /// Non-owning texture (swapchain/render-target color); drop does not
+    /// destroy it, and `parent` keeps the owner alive.
     #[cfg(feature = "graphics")]
     pub(super) fn borrowed(
         runtime: &Runtime,
@@ -716,7 +676,7 @@ impl Texture {
         self.shared.lease.clone()
     }
 
-    /// プール管理のテクスチャなら、この記録が使用中であることを示す保持票を返す。
+    /// Guard marking this recording as using a pool-managed texture.
     pub(super) fn stamp_guard(&self) -> Option<StampGuard> {
         self.shared.stamp.as_ref().map(UseStamp::acquire)
     }
@@ -761,25 +721,22 @@ impl Texture {
             * u64::from(self.shared.format.bytes_per_pixel())
     }
 
-    /// 幅。
     #[must_use]
     pub fn width(&self) -> u32 {
         self.shared.width
     }
 
-    /// 高さ。
     #[must_use]
     pub fn height(&self) -> u32 {
         self.shared.height
     }
 
-    /// ミップ段数。
     #[must_use]
     pub fn mip_levels(&self) -> u32 {
         self.shared.mip_levels
     }
 
-    /// `mip_level` 段の寸法。段が存在しなければ `None`。
+    /// Dimensions of `mip_level`; `None` if the level does not exist.
     #[must_use]
     pub fn mip_extent(&self, mip_level: u32) -> Option<(u32, u32)> {
         (mip_level < self.shared.mip_levels).then(|| {
@@ -790,31 +747,27 @@ impl Texture {
         })
     }
 
-    /// ピクセル形式。
     #[must_use]
     pub fn format(&self) -> TextureFormat {
         self.shared.format
     }
 
-    /// アクセスパターン。
     #[must_use]
     pub fn kind(&self) -> TextureKind {
         self.shared.kind
     }
 
-    /// 作成時フラグ。
+    /// Creation flags.
     #[must_use]
     pub fn flags(&self) -> TextureFlags {
         self.shared.flags
     }
 
-    /// `access` に対応するバインドレス ID。無効な組合せは `None`。
+    /// Bindless id for `access` at `mip_level`; `None` if invalid.
     ///
-    /// `Interpolated` は読み取りのみ、`Direct` は書き込みのみ、
-    /// `DirectInterpolated` は `Read` がサンプラ用 SRV、`Write` / `ReadWrite` が UAV。
-    ///
-    /// SRV（`Read`）は全ミップ段を覆うため `mip_level` を参照しない。
-    /// UAV（`Write` / `ReadWrite`）は段ごとのスロットで、`mip_level` 段が無ければ `None`。
+    /// `Interpolated` is read-only, `Direct` write-only; for
+    /// `DirectInterpolated`, `Read` is sampler SRV, `Write`/`ReadWrite` UAV.
+    /// SRV covers all mips (ignores `mip_level`); UAV is per-level.
     #[must_use]
     pub fn bindless_id(&self, access: ResourceAccess, mip_level: u32) -> Option<BindlessId> {
         if self
@@ -830,8 +783,8 @@ impl Texture {
                 .ok()
                 .and_then(|level| self.shared.slots.storage.get(level).copied())
         };
-        // 種別はテクスチャの種類ではなく、返す記述子で決まる:
-        // サンプリング用 SRV は Texture、ストレージ UAV は StorageImage。
+        // Category follows the returned descriptor, not the texture kind:
+        // sampled SRV is Texture, storage UAV is StorageImage.
         let (category, index) = match (self.shared.kind, access) {
             (TextureKind::Interpolated, ResourceAccess::Write | ResourceAccess::ReadWrite)
             | (TextureKind::Direct, ResourceAccess::Read) => return None,
@@ -854,14 +807,11 @@ impl Texture {
     }
 }
 
-/// [`Device::create_shader`](super::Device::create_shader) の記述子。
 #[derive(Debug, Clone, Copy)]
 pub struct ShaderDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// Slang ソース。
     pub source: &'a str,
-    /// ソースへ注入する Rust 定義の GPU 型。
+    /// Rust-defined GPU types injected into the source.
     pub gpu_types: &'a [crate::slang::GpuType<'a>],
 }
 
@@ -870,7 +820,7 @@ struct SamplerShared {
     id: Option<u32>,
 }
 
-/// GPU サンプラ。複製は同一資源への参照。
+/// GPU sampler; clones share one resource.
 #[derive(Clone)]
 pub struct Sampler {
     shared: Arc<SamplerShared>,
@@ -896,7 +846,6 @@ impl Sampler {
         })
     }
 
-    /// バインドレス ID。
     #[must_use]
     pub fn bindless_id(&self) -> Option<BindlessId> {
         self.shared.id.and_then(|index| {
@@ -911,7 +860,6 @@ impl Sampler {
 }
 
 impl crate::accel::AccelerationStructure {
-    /// 加速構造のバインドレス ID。
     #[must_use]
     pub fn bindless_id(&self) -> Option<BindlessId> {
         self.handle(ResourceAccess::Read).and_then(|handle| {
@@ -943,9 +891,7 @@ mod tests {
         }
     }
 
-    /// Dropping the last Buffer/Texture inside `with_mock_backend` (which holds the
-    /// backend lock) must not deadlock: destroys are deferred until the closure
-    /// returns, then run before `with_mock_backend` itself returns.
+    /// Dropping inside `with_mock_backend` defers destroy until closure exit.
     #[test]
     fn drop_inside_with_mock_backend_defers_destroy_until_closure_returns() -> Result<()> {
         let runtime = (*crate::test_support::mock_runtime()).clone();
@@ -975,8 +921,7 @@ mod tests {
         Ok(())
     }
 
-    /// A drop on another thread while the backend lock is held must return
-    /// immediately (queued), and the destroy must run once the lock is released.
+    /// Drop while another thread holds the backend lock must not block.
     #[test]
     fn drop_while_backend_lock_held_on_another_thread_does_not_block() -> Result<()> {
         let runtime = (*crate::test_support::mock_runtime()).clone();
@@ -1001,9 +946,7 @@ mod tests {
         Ok(())
     }
 
-    /// Every thread creates buffers on one device, drops half at once and returns the
-    /// rest. The caller drops those on another thread, so `Owned::drop` runs concurrently
-    /// with creation and on a thread other than the creator.
+    /// Concurrent creation and cross-thread drop of buffers.
     #[test]
     fn concurrent_buffer_create_and_cross_thread_drop() -> Result<()> {
         let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;

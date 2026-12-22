@@ -6,22 +6,11 @@ use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use std::sync::Arc;
 
-/// DX12 `D3D12_RAYTRACING_SHADER_CONFIG::MaxPayloadSizeInBytes`.
-///
-/// Vulkan does not impose this cap at pipeline create (the SPIR-V payload type
-/// sizes the storage). Keep shader payloads at or below this size so the same
-/// Slang source works on both backends.
+/// DX12 payload cap; keep payloads within it for Vulkan portability.
 pub const MAX_RAY_PAYLOAD_BYTES: u32 = 128;
 
-/// Triangle-hit ray-tracing pipeline (one raygen, one miss, one closest-hit).
-///
-/// The shader-binding table is allocated and filled by the backend. Bind resources
-/// on [`crate::api::RayTracingPass::trace_rays`] the same way as a compute node (bindless slots
-/// from the **raygen** signature).
-///
-/// Recursion depth is 1 (`TraceRay` from a hit shader is not supported). DX12
-/// payloads must fit in [`MAX_RAY_PAYLOAD_BYTES`]; Vulkan uses the shader-declared
-/// payload size.
+/// Triangle-hit RT pipeline (raygen/miss/closest-hit), backend SBT.
+/// Bind like compute from the raygen signature. Recursion depth 1.
 pub struct RayTracingPipeline {
     _device: Runtime,
     backend: SharedBackend,
@@ -29,9 +18,6 @@ pub struct RayTracingPipeline {
 }
 
 /// Shader modules for [`crate::api::Device::create_ray_tracing_pipeline`].
-///
-/// All three modules may be the same [`ShaderModule`] when raygen, miss, and
-/// closest-hit live in one Slang source.
 pub struct RayTracingPipelineDesc<'a> {
     /// `[ngpu_raygen]` / `rgen_main` module.
     pub raygen: &'a ShaderModule,
@@ -45,7 +31,7 @@ impl RayTracingPipeline {
     /// Create an RT pipeline when [`crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES`] is set.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn new(device: &Runtime, desc: &RayTracingPipelineDesc<'_>) -> Result<Self> {
         Self::new_with_label(device, desc, None)
     }
@@ -53,7 +39,7 @@ impl RayTracingPipeline {
     /// [`Self::new`] with an optional GPU-debugger label.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn new_with_label(
         device: &Runtime,
         desc: &RayTracingPipelineDesc<'_>,

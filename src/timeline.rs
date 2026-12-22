@@ -1,7 +1,4 @@
 //! Monotonic GPU timeline values for completion tracking.
-//!
-//! Each standalone submission or completed frame bracket is assigned a
-//! [`TimelineValue`] that the GPU signals when that work finishes.
 
 use crate::backend::ContextHandle;
 
@@ -14,18 +11,13 @@ pub struct Epoch {
     pub value: TimelineValue,
 }
 
-/// Inline capacity before spilling to heap for [`SmallContextMap`].
 #[cfg_attr(
     not(feature = "gpu"),
     expect(dead_code, reason = "used by GPU backends")
 )]
 const SMALL_CONTEXT_INLINE_CAP: usize = 4;
 
-/// Inline storage for per-context maps keyed by opaque context handle.
-///
-/// Cross-submit sync typically touches 1–3 contexts; this avoids
-/// heap allocation and `SipHash` overhead of `HashMap` at that scale. Spills to a `Vec`
-/// when more than `SMALL_CONTEXT_INLINE_CAP` distinct contexts are recorded.
+/// Inline per-context storage (typically 1-3 contexts); spills to `Vec`.
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(
     not(feature = "gpu"),
