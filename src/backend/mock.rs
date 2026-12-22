@@ -416,7 +416,7 @@ impl MockBackend {
     /// image; without this the mock leaked the texture and kept stale
     /// synced usage for a handle a real backend would reuse.
     #[cfg(feature = "graphics")]
-    fn retire_surface_texture(&mut self, surface: SurfaceHandle) {
+    fn retire_surface_texture(&self, surface: SurfaceHandle) {
         let texture = {
             let mut tables = self.tables_mut();
             let texture = tables
@@ -443,31 +443,31 @@ impl MockBackend {
 
     /// Install (or clear) the submit rendezvous test hook. See
     /// `MockShared::submit_rendezvous`.
-    #[cfg_attr(not(test), allow(dead_code, reason = "test hook"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "test hook"))]
     pub(crate) fn set_submit_rendezvous(&self, rendezvous: Option<Arc<ThreadBarrier>>) {
         *self.shared.submit_rendezvous.lock_unpoisoned() = rendezvous;
     }
 
     /// Render commands recorded during render operations (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn recorded_commands(&self) -> Vec<Vec<RenderCommand>> {
         self.log_mut().recorded_commands.clone()
     }
 
     /// Compute commands recorded during dispatch operations (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn recorded_compute_commands(&self) -> Vec<Vec<GpuCommand>> {
         self.log_mut().recorded_compute_commands.clone()
     }
 
     /// Targets that were created (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn targets_created(&self) -> Vec<(u32, u32, TextureFormat)> {
         self.log_mut().targets_created.clone()
     }
 
     /// Targets with depth buffer that were created (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn targets_with_depth_created(
         &self,
     ) -> Vec<(u32, u32, TextureFormat, Option<DepthFormat>)> {
@@ -475,73 +475,73 @@ impl MockBackend {
     }
 
     /// Color format list of every render target created (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn target_format_lists_created(&self) -> Vec<Vec<TextureFormat>> {
         self.log_mut().target_format_lists_created.clone()
     }
 
     /// Count of surface presents performed.
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn surface_present_count(&self) -> usize {
         self.log_mut().surface_present_count
     }
 
     /// Count of textures created.
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn textures_created(&self) -> usize {
         self.log_mut().textures_created
     }
 
     /// Count of samplers created.
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn samplers_created(&self) -> usize {
         self.log_mut().samplers_created
     }
 
     /// Count of compute/graph submits performed.
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn compute_dispatch_count(&self) -> usize {
         self.log_mut().compute_dispatch_count
     }
 
     /// Cross-context epoch waits recorded per submit (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_waits(&self) -> Vec<Vec<crate::timeline::Epoch>> {
         self.log_mut().recorded_waits.clone()
     }
 
     /// Host-observed epochs recorded per submit (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_host_observed_waits(&self) -> Vec<Vec<crate::timeline::Epoch>> {
         self.log_mut().recorded_host_observed_waits.clone()
     }
 
     /// Deferred host writes recorded per submit (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_deferred_host_writes(&self) -> Vec<Vec<crate::backend::DeferredHostWrite>> {
         self.log_mut().recorded_deferred_host_writes.clone()
     }
 
     /// Whether each `submit_graph` call received `sync = Some(...)` (clone).
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_graph_syncs(&self) -> Vec<bool> {
         self.log_mut().recorded_graph_syncs.clone()
     }
 
     /// Count of `wait_until` calls.
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn wait_until_count(&self) -> usize {
         self.log_mut().wait_until_count
     }
 
     /// Count of withdraw staging buffer allocations.
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn readback_alloc_count(&self) -> usize {
         self.log_mut().readback_alloc_count
     }
 
     /// Withdraw staging buffers freed via `free_readback_buffer`.
-    #[allow(dead_code, reason = "test verification accessor")]
+    #[expect(dead_code, reason = "test verification accessor")]
     pub fn readback_free_count(&self) -> usize {
         self.log_mut().readback_free_count
     }
@@ -590,8 +590,7 @@ impl MockBackend {
             .textures
             .get(&texture)
             .and_then(|tex| tex.levels.get(mip_level as usize))
-            .map(|level| level.data.clone())
-            .unwrap_or_default()
+            .map_or_default(|level| level.data.clone())
     }
 
     /// Whether a texture handle is live (test verification).
@@ -602,7 +601,7 @@ impl MockBackend {
 
     #[cfg(test)]
     fn execute_copy_texture_to_readback(
-        &mut self,
+        &self,
         src: TextureHandle,
         dst: BufferHandle,
         layout: crate::backend::TextureCopyFootprint,
@@ -633,8 +632,7 @@ impl MockBarrierState {
     fn mip_keys(&self, resource: BarrierResource) -> Vec<BarrierKey> {
         self.known_mips
             .get(&resource)
-            .map(|mips| mips.iter().map(|&mip| (resource, Some(mip))).collect())
-            .unwrap_or_default()
+            .map_or_default(|mips| mips.iter().map(|&mip| (resource, Some(mip))).collect())
     }
 
     fn register_mip(&mut self, key: BarrierKey) {
@@ -671,18 +669,15 @@ impl MockBarrierState {
                 });
             }
             self.register_mip(key);
-            if let Err(err) = self.tracker.check_use(key, usage) {
-                first_err.get_or_insert(err);
-            }
         } else {
             for mip_key in self.mip_keys(resource) {
                 if let Err(err) = self.tracker.check_use(mip_key, usage) {
                     first_err.get_or_insert(err);
                 }
             }
-            if let Err(err) = self.tracker.check_use(key, usage) {
-                first_err.get_or_insert(err);
-            }
+        }
+        if let Err(err) = self.tracker.check_use(key, usage) {
+            first_err.get_or_insert(err);
         }
         first_err.map_or(Ok(()), Err)
     }
@@ -714,13 +709,12 @@ impl MockBarrierState {
         let (resource, mip) = key;
         if mip.is_some() {
             self.register_mip(key);
-            self.tracker.record_implicit_use(key, usage);
         } else {
             for mip_key in self.mip_keys(resource) {
                 self.tracker.record_implicit_use(mip_key, usage);
             }
-            self.tracker.record_implicit_use(key, usage);
         }
+        self.tracker.record_implicit_use(key, usage);
     }
 
     /// Forget all state for a resource (host write, destroy).
@@ -741,15 +735,15 @@ impl MockBarrierState {
     /// re-enabling validation does not start from stale state.
     fn apply(&mut self, events: &[BarrierEvent], enforce: bool) -> Result<()> {
         for event in events {
-            if let BarrierEvent::FeedbackLoop(resource) = *event {
-                if enforce {
-                    anyhow::bail!(
-                        "render pass declares a sampled/storage use of its own attachment {resource:?} (feedback loop)"
-                    );
-                }
-                continue;
-            }
             let outcome = match *event {
+                BarrierEvent::FeedbackLoop(resource) => {
+                    if enforce {
+                        anyhow::bail!(
+                            "render pass declares a sampled/storage use of its own attachment {resource:?} (feedback loop)"
+                        );
+                    }
+                    continue;
+                }
                 BarrierEvent::Use(key, usage) => self.check_use(key, usage),
                 BarrierEvent::ImplicitUse(key, usage) => {
                     self.record_implicit(key, usage);
@@ -760,7 +754,6 @@ impl MockBarrierState {
                     before,
                     after,
                 } => self.check_barrier(resource, before, after),
-                BarrierEvent::FeedbackLoop(_) => unreachable!("handled above"),
             };
             if let Err(violation) = outcome {
                 if enforce {
@@ -817,7 +810,7 @@ struct BarrierSnapshot {
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
     not(feature = "graphics"),
-    allow(dead_code, reason = "fragment/mesh stages need render commands")
+    expect(dead_code, reason = "fragment/mesh stages need render commands")
 )]
 enum UseStage {
     Compute,
@@ -827,7 +820,7 @@ enum UseStage {
 }
 
 impl UseStage {
-    fn stage(self) -> Stage {
+    const fn stage(self) -> Stage {
         match self {
             Self::Compute => Stage::COMPUTE,
             Self::Fragment => Stage::FRAGMENT,
@@ -872,7 +865,7 @@ impl UseStage {
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
     not(feature = "graphics"),
-    allow(
+    expect(
         dead_code,
         reason = "uniform bindings are only typed in render commands"
     )
@@ -885,7 +878,7 @@ enum BoundRef {
 }
 
 impl BoundRef {
-    fn from_bindless(bindless: BindlessRef) -> Self {
+    const fn from_bindless(bindless: BindlessRef) -> Self {
         match bindless {
             BindlessRef::Buffer(buffer) => Self::Buffer(buffer),
             BindlessRef::TextureStorage(texture, mip) => Self::TextureStorage(texture, mip),
@@ -893,7 +886,7 @@ impl BoundRef {
         }
     }
 
-    fn key(self) -> BarrierKey {
+    const fn key(self) -> BarrierKey {
         match self {
             Self::Buffer(buffer) | Self::BufferUniform(buffer) => {
                 (BarrierResource::Buffer(buffer), None)
@@ -950,7 +943,7 @@ fn merge_uses(uses: Vec<(BarrierKey, Usage)>) -> Vec<(BarrierKey, Usage)> {
 ///   storage writes, unknown indices are ignored.
 #[cfg_attr(
     not(feature = "graphics"),
-    allow(dead_code, reason = "vertex/index state needs render commands")
+    expect(dead_code, reason = "vertex/index state needs render commands")
 )]
 struct BarrierStreamBuilder {
     snapshot: BarrierSnapshot,
@@ -969,7 +962,7 @@ struct BarrierStreamBuilder {
 }
 
 impl BarrierStreamBuilder {
-    fn new(snapshot: BarrierSnapshot) -> Self {
+    const fn new(snapshot: BarrierSnapshot) -> Self {
         Self {
             snapshot,
             events: Vec::new(),
@@ -1021,7 +1014,6 @@ impl BarrierStreamBuilder {
             self.last_declared.clear();
         }
         let buffer = |handle| (BarrierResource::Buffer(handle), None);
-        let texture = |handle| (BarrierResource::Texture(handle), None);
         match command {
             GpuCommand::SetPipeline(_)
             | GpuCommand::SetRayTracingPipeline(_)
@@ -1062,6 +1054,32 @@ impl BarrierStreamBuilder {
                 self.dispatch_uses(UseStage::Compute);
             }
             GpuCommand::TraceRays { .. } => self.dispatch_uses(UseStage::RayTracing),
+            GpuCommand::ClearBuffer { .. }
+            | GpuCommand::WriteBuffer { .. }
+            | GpuCommand::WriteTexture { .. }
+            | GpuCommand::WriteTextureRegion { .. }
+            | GpuCommand::CopyBuffer { .. }
+            | GpuCommand::CopyTexture { .. }
+            | GpuCommand::CopyTextureRegion { .. }
+            | GpuCommand::CopyRenderTarget { .. }
+            | GpuCommand::CopyBufferToTexture { .. }
+            | GpuCommand::CopyTextureToReadback { .. }
+            | GpuCommand::CopyToCpuReadableTwin { .. }
+            | GpuCommand::BuildAccelerationStructure(_) => {
+                self.gpu_transfer_command(command);
+            }
+        }
+    }
+
+    /// Transfer/copy/clear arms of [`Self::gpu_command`]: implicit-sync
+    /// uses, split out only to keep each function within the line budget.
+    /// Called exclusively with the variants delegated above; the remaining
+    /// variants are listed so a new `GpuCommand` variant still fails to
+    /// compile here until it is classified.
+    fn gpu_transfer_command(&mut self, command: &GpuCommand) {
+        let buffer = |handle| (BarrierResource::Buffer(handle), None);
+        let texture = |handle| (BarrierResource::Texture(handle), None);
+        match command {
             GpuCommand::ClearBuffer { buffer: target, .. }
             | GpuCommand::WriteBuffer { buffer: target, .. } => {
                 self.push_implicit(buffer(*target), Usage::COPY_WRITE);
@@ -1137,24 +1155,38 @@ impl BarrierStreamBuilder {
             GpuCommand::CopyToCpuReadableTwin { src, .. } => {
                 self.push_implicit(buffer(*src), Usage::COPY_READ);
             }
-            GpuCommand::BuildAccelerationStructure(accel) => {
-                if let AccelBuildCommand::BlasTriangles {
-                    vertex_buffer,
-                    index_buffer,
-                    ..
-                } = accel
-                {
-                    // Mirror the queue tracker's implicit AS-build read.
-                    let read = Usage {
-                        access: Access::Read,
-                        stage: Stage::ACCEL_BUILD,
-                    }
-                    .resolved(false);
-                    self.push_implicit(buffer(*vertex_buffer), read);
-                    if let Some(index_buffer) = index_buffer {
-                        self.push_implicit(buffer(*index_buffer), read);
-                    }
-                }
+            GpuCommand::BuildAccelerationStructure(accel) => self.gpu_accel_command(accel),
+            GpuCommand::SetPipeline(_)
+            | GpuCommand::SetRayTracingPipeline(_)
+            | GpuCommand::FrameTableStaging { .. }
+            | GpuCommand::BindResourcesRaw { .. }
+            | GpuCommand::DeclaredUses(_)
+            | GpuCommand::ResourceBarrier(_)
+            | GpuCommand::Dispatch { .. }
+            | GpuCommand::DispatchBatch { .. }
+            | GpuCommand::DispatchIndirect { .. }
+            | GpuCommand::TraceRays { .. } => {}
+        }
+    }
+
+    /// Acceleration-structure build arm of [`Self::gpu_transfer_command`].
+    fn gpu_accel_command(&mut self, accel: &AccelBuildCommand) {
+        if let AccelBuildCommand::BlasTriangles {
+            vertex_buffer,
+            index_buffer,
+            ..
+        } = accel
+        {
+            // Mirror the queue tracker's implicit AS-build read.
+            let read = Usage {
+                access: Access::Read,
+                stage: Stage::ACCEL_BUILD,
+            }
+            .resolved(false);
+            let buffer = |handle| (BarrierResource::Buffer(handle), None);
+            self.push_implicit(buffer(*vertex_buffer), read);
+            if let Some(index_buffer) = index_buffer {
+                self.push_implicit(buffer(*index_buffer), read);
             }
         }
     }
@@ -1218,7 +1250,9 @@ impl BarrierStreamBuilder {
                 if self.vertex_buffers.len() <= slot {
                     self.vertex_buffers.resize(slot + 1, None);
                 }
-                self.vertex_buffers[slot] = Some(*buffer);
+                if let Some(entry) = self.vertex_buffers.get_mut(slot) {
+                    *entry = Some(*buffer);
+                }
             }
             RenderCommand::SetIndexBuffer { buffer, .. } => {
                 self.index_buffer = Some(*buffer);
@@ -1325,10 +1359,12 @@ impl MockShared {
             .devices
             .get(&device)
             .ok_or_else(|| anyhow::anyhow!("Invalid device handle"))?;
-        Ok((
+        let parts = (
             Arc::clone(&dev.timeline_next),
             Arc::clone(&dev.submission_worker),
-        ))
+        );
+        drop(tables);
+        Ok(parts)
     }
 
     fn check_device(&self, device: DeviceHandle) -> Result<()> {
@@ -1415,6 +1451,7 @@ impl MockShared {
         let state = self.context_arc(ctx)?;
         let mut state = state.lock_unpoisoned();
         state.completed = state.completed.max(value);
+        drop(state);
         Ok(())
     }
 
@@ -1432,7 +1469,9 @@ impl MockShared {
         }
         for (handle, texture) in &tables.textures {
             for (mip, index) in texture.storage_indices.iter().enumerate() {
-                bindless.insert(*index, BindlessRef::TextureStorage(*handle, mip as u32));
+                if let Ok(mip) = u32::try_from(mip) {
+                    bindless.insert(*index, BindlessRef::TextureStorage(*handle, mip));
+                }
             }
             if let Some(index) = texture.sampled_bindless_index {
                 bindless.insert(index, BindlessRef::TextureSampled(*handle));
@@ -1464,6 +1503,7 @@ impl MockShared {
         next.apply(events, enforce)?;
         next.submit_boundary();
         *guard = next;
+        drop(guard);
         Ok(())
     }
 
@@ -1489,6 +1529,7 @@ impl MockShared {
                 anyhow::bail!("Write exceeds buffer size");
             }
             buf.data.span_mut(start..end)?.copy_from_slice(data);
+            drop(tables);
         }
         // Host writes synchronize outside the barrier model.
         self.forget_resource(BarrierResource::Buffer(buffer));
@@ -1536,6 +1577,7 @@ impl MockShared {
                     .span_mut(dst_offset..dst_offset + row_bytes)?
                     .copy_from_slice(data.span(src_offset..src_offset + row_bytes)?);
             }
+            drop(tables);
         }
         self.forget_resource(BarrierResource::Texture(texture));
         Ok(())
@@ -1599,6 +1641,7 @@ impl MockShared {
             .data
             .span_mut(dst_start..dst_start + copy_len)?
             .copy_from_slice(&src_data);
+        drop(tables);
         Ok(())
     }
 
@@ -1638,6 +1681,7 @@ impl MockShared {
                 .span_mut(dst_off..dst_off + row_bytes)?
                 .copy_from_slice(src_data.span(row * row_bytes..(row + 1) * row_bytes)?);
         }
+        drop(guard);
         Ok(())
     }
 
@@ -1660,7 +1704,7 @@ impl MockShared {
             if render_target.device_handle != device {
                 anyhow::bail!("Render target belongs to a different device");
             }
-            colors
+            let attachments = colors
                 .iter()
                 .map(|ops| {
                     let texture = usize::try_from(ops.index)
@@ -1671,7 +1715,9 @@ impl MockShared {
                         })?;
                     Ok((texture, ops.load))
                 })
-                .collect::<Result<Vec<_>>>()?
+                .collect::<Result<Vec<_>>>()?;
+            drop(tables);
+            attachments
         };
         self.log
             .lock_unpoisoned()
@@ -1699,6 +1745,7 @@ impl MockShared {
                 *chunk = pixel;
             }
         }
+        drop(tables);
         Ok(())
     }
 
@@ -1720,7 +1767,7 @@ impl MockShared {
             .snapshot
             .render_targets
             .get(&target)
-            .map(|(textures, has_depth)| {
+            .map_or_default(|(textures, has_depth)| {
                 (
                     colors
                         .iter()
@@ -1732,8 +1779,7 @@ impl MockShared {
                         .collect(),
                     *has_depth,
                 )
-            })
-            .unwrap_or_default();
+            });
         // Standalone render carries no recorded depth usage and the bound
         // pipelines' depth-write state is not resolved here, so record the
         // conservative attachment write when the target has depth.
@@ -1882,7 +1928,7 @@ impl MockShared {
                     #[cfg(not(feature = "graphics"))]
                     {
                         let _ = (target, colors, render_commands);
-                        unreachable!("render graph commands rejected above");
+                        anyhow::bail!("render graph commands rejected above");
                     }
                 }
             }
@@ -1976,7 +2022,9 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
                 .surfaces
                 .get_mut(&frame.surface)
                 .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
-            surface.current_texture_handle.take()
+            let tex_handle = surface.current_texture_handle.take();
+            drop(tables);
+            tex_handle
         };
         if let Some(tex_handle) = tex_handle {
             self.tables_mut().textures.remove(&tex_handle);
@@ -2162,7 +2210,9 @@ impl GpuBackendMut for MockBackend {
                 keep
             });
             tables.samplers.retain(|_, s| s.device_handle != device);
-            (worker, forgotten)
+            let removed = (worker, forgotten);
+            drop(tables);
+            removed
         };
         if let Some(worker) = worker {
             let _ = worker.flush();
@@ -2205,6 +2255,7 @@ impl GpuBackendMut for MockBackend {
                 signal_queue: crate::signal::SignalQueue::new(),
             })),
         );
+        drop(tables);
         Ok(id)
     }
 
@@ -2405,6 +2456,7 @@ impl GpuBackendMut for MockBackend {
                 .span_mut(dst..dst + row_bytes)?
                 .copy_from_slice(buf.data.span(src..src + row_bytes)?);
         }
+        drop(tables);
         Ok(())
     }
 
@@ -2421,6 +2473,7 @@ impl GpuBackendMut for MockBackend {
         output
             .span_mut(..len)?
             .copy_from_slice(buf.data.span(..len)?);
+        drop(tables);
         Ok(())
     }
 
@@ -2694,7 +2747,9 @@ impl GpuBackendMut for MockBackend {
                 ),
             );
             *tables.surface_pending_acquire.entry(surface).or_insert(0) += 1;
-            (frame_slot, tex_handle, device_handle)
+            let frame = (frame_slot, tex_handle, device_handle);
+            drop(tables);
+            frame
         };
         let _ = device_handle;
         self.shared.push_context_signal(
@@ -2728,6 +2783,7 @@ impl GpuBackendMut for MockBackend {
         if let Some(count) = tables.surface_pending_acquire.get_mut(&surface) {
             *count = 0;
         }
+        drop(tables);
         Ok(())
     }
 
@@ -2875,11 +2931,13 @@ impl GpuBackendMut for MockBackend {
         let storage = usize::try_from(mip_level)
             .ok()
             .and_then(|level| tex.storage_indices.get(level).copied());
-        storage.or(if mip_level == 0 {
+        let index = storage.or(if mip_level == 0 {
             tex.sampled_bindless_index
         } else {
             None
-        })
+        });
+        drop(tables);
+        index
     }
 
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32> {
@@ -2996,10 +3054,12 @@ impl GpuBackendMut for MockBackend {
                 .surfaces
                 .get_mut(&frame.surface)
                 .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
-            (
+            let frame = (
                 surf.device_handle,
                 std::mem::take(&mut surf.pending_frame_compute),
-            )
+            );
+            drop(tables);
+            frame
         };
         if !pending.is_empty() {
             let mut builder = BarrierStreamBuilder::new(self.shared.barrier_snapshot());
@@ -4385,7 +4445,10 @@ mod tests {
         assert!(err.to_string().contains("barrier violation"), "{err}");
         // Nothing recorded, tracker not committed: the corrected stream
         // (same uses plus a barrier) succeeds on the same backend.
-        assert!(backend.recorded_compute_commands().is_empty());
+        assert_eq!(
+            backend.recorded_compute_commands(),
+            Vec::<Vec<GpuCommand>>::new()
+        );
         backend
             .submit_standalone(
                 ctx,

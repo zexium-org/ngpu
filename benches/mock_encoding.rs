@@ -21,6 +21,17 @@ fn quick() -> bool {
     std::env::var_os("NGPU_BENCH_QUICK").is_some_and(|v| v != "0")
 }
 
+/// Exact `usize` count as `f64` for rate reporting. Bench counts stay far
+/// below `u32::MAX`; saturating there keeps the conversion lossless for
+/// every count this harness can produce.
+fn count_f64(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark setup failure is fatal: there is no measurement to report"
+)]
 fn make_buffer(device: &Device) -> Buffer {
     device
         .create_buffer(&BufferDesc {
@@ -33,6 +44,10 @@ fn make_buffer(device: &Device) -> Buffer {
         .expect("create bench buffer")
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark setup failure is fatal: there is no measurement to report"
+)]
 fn make_pipeline(device: &Device) -> ComputePipeline {
     let shader = device
         .create_shader(&ShaderDesc {
@@ -52,6 +67,10 @@ fn make_pipeline(device: &Device) -> ComputePipeline {
 /// Record `passes` compute passes (pipeline + one declared use + push
 /// constants + dispatch each) into one encoder and finish it. The command
 /// buffer is dropped, not submitted: this is pure recording cost.
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark recording failure is fatal: there is no measurement to report"
+)]
 fn record_passes(device: &Device, pipeline: &ComputePipeline, buffer: &Buffer, passes: usize) {
     let mut encoder = device.create_command_encoder(Some("bench"));
     for i in 0..passes {
@@ -67,7 +86,7 @@ fn record_passes(device: &Device, pipeline: &ComputePipeline, buffer: &Buffer, p
 
 fn median(samples: &mut [Duration]) -> Duration {
     samples.sort_unstable();
-    samples[samples.len() / 2]
+    samples.get(samples.len() / 2).copied().unwrap_or_default()
 }
 
 /// Fixed total work split across `threads` recording threads. Workers are
@@ -107,7 +126,7 @@ fn bench_parallel_encoding(device: &Device, pipeline: &ComputePipeline) {
             samples.push(elapsed);
         }
         let took = median(&mut samples);
-        let passes = (per_thread * threads * batches) as f64;
+        let passes = count_f64(per_thread * threads * batches);
         let secs = took.as_secs_f64();
         let base = *baseline.get_or_insert(took);
         println!(
@@ -121,6 +140,10 @@ fn bench_parallel_encoding(device: &Device, pipeline: &ComputePipeline) {
 }
 
 /// One pre-recorded submission declaring `buffers` with `access`.
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark recording failure is fatal: there is no measurement to report"
+)]
 fn record_declared(
     device: &Device,
     pipeline: &ComputePipeline,
@@ -147,6 +170,10 @@ fn record_declared(
 /// derivation must emit a barrier for it. The measured cost is the whole
 /// `Queue::submit` path (binding lowering, tracker clone + derivation,
 /// mock-backend submission), not derivation alone.
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark submit failure is fatal: there is no measurement to report"
+)]
 fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePipeline) {
     let max_resources = 1_024_usize;
     let buffers: Vec<Buffer> = (0..max_resources).map(|_| make_buffer(device)).collect();
@@ -155,7 +182,7 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
     println!("resources  submits  median_us/submit  ns/resource  incremental_ns/resource");
     let mut baseline_ns: Option<f64> = None;
     for resources in [0_usize, 16, 64, 256, 1_024] {
-        let declared = &buffers[..resources];
+        let declared = buffers.get(..resources).unwrap_or_default();
         // Keep the total declared uses per round roughly constant.
         let submits = (262_144 / resources.max(1)).clamp(50, 2_000);
         let submits = if quick() { submits / 4 } else { submits };
@@ -186,12 +213,12 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
             queue.poll(Maintain::Wait).expect("drain mock queue");
         }
         let took = median(&mut samples);
-        let ns_per_submit = took.as_secs_f64() * 1e9 / submits as f64;
+        let ns_per_submit = took.as_secs_f64() * 1e9 / count_f64(submits);
         let base = *baseline_ns.get_or_insert(ns_per_submit);
         let incremental = if resources == 0 {
             0.0
         } else {
-            (ns_per_submit - base) / resources as f64
+            (ns_per_submit - base) / count_f64(resources)
         };
         println!(
             "{resources:>9}  {submits:>7}  {:>16.3}  {:>11.1}  {:>23.1}",
@@ -199,13 +226,17 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
             if resources == 0 {
                 0.0
             } else {
-                ns_per_submit / resources as f64
+                ns_per_submit / count_f64(resources)
             },
             incremental,
         );
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark setup failure is fatal: there is no measurement to report"
+)]
 fn main() {
     // `cargo bench` passes harness-style arguments (e.g. `--bench`); this
     // harness=false binary ignores them.
