@@ -252,8 +252,7 @@ fn prebuild_for_desc(device: &ID3D12Device10, desc: &GpuAccelCreate) -> Result<A
 }
 
 fn rt_trace_enabled() -> bool {
-    super::is_debug_mode()
-        || std::env::var("NGPU_DX12_RT_TRACE").is_ok_and(|v| v == "1" || v == "true")
+    super::rt_trace_enabled()
 }
 
 pub(super) fn create(
@@ -343,6 +342,7 @@ pub(super) fn create(
             built: std::sync::atomic::AtomicBool::new(false),
         },
     );
+    super::compute::dump_info_queue(&ld.device, "accel create");
     Ok(handle)
 }
 
@@ -460,6 +460,13 @@ pub(super) fn record_build_list(
     };
     drop(buffers);
     drop(accels);
+    super::compute::dump_info_queue(
+        &scope.ld().device,
+        match build {
+            AccelBuildCommand::BlasTriangles { .. } => "record BLAS build",
+            AccelBuildCommand::Tlas { .. } => "record TLAS build",
+        },
+    );
     result
 }
 
@@ -548,6 +555,22 @@ fn issue_build(
         SourceAccelerationStructureData: 0,
         ScratchAccelerationStructureData: unsafe { dest_as.scratch.GetGPUVirtualAddress() },
     };
+    if rt_trace_enabled() {
+        eprintln!(
+            "[ngpu dx12 rt] build type={} flags={} num_descs={} layout={} \
+             dest={:#x} (align {}) scratch={:#x} (align {}) descs={:#x}",
+            desc.Inputs.Type.0,
+            desc.Inputs.Flags.0,
+            desc.Inputs.NumDescs,
+            desc.Inputs.DescsLayout.0,
+            desc.DestAccelerationStructureData,
+            desc.DestAccelerationStructureData % 256,
+            desc.ScratchAccelerationStructureData,
+            desc.ScratchAccelerationStructureData % 256,
+            // SAFETY: union read for diagnostics only; both arms are addresses.
+            unsafe { desc.Inputs.Anonymous.InstanceDescs },
+        );
+    }
     unsafe {
         env.cl4
             .BuildRaytracingAccelerationStructure(&raw const desc, None);

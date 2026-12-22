@@ -616,6 +616,16 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         super::frame_table::reserve_device_bindless_slots(ld);
     }
 
+    if super::rt_trace_enabled() {
+        let name = String::from_utf16_lossy(&adapter.desc.Description)
+            .trim_end_matches('\0')
+            .to_string();
+        eprintln!(
+            "[ngpu dx12 rt] device adapter={name:?} warp={} raytracing_tier={raytracing_tier}",
+            adapter_id == super::WARP_ADAPTER_ID,
+        );
+        super::compute::dump_info_queue(&device, "device create");
+    }
     tracing::info!(
         "Created DX12 device {} for adapter {} (raytracing tier {})",
         handle,

@@ -8,7 +8,9 @@
 use super::cast::saturating_u32;
 use super::device;
 use super::types::DxgiAdapterInfo;
-use super::{WARP_ADAPTER_ID, env_allow_warp, env_enable_dred, is_debug_mode};
+use super::{
+    WARP_ADAPTER_ID, env_allow_warp, env_enable_dred, env_flag, is_debug_mode, rt_trace_enabled,
+};
 use anyhow::{Context, Result};
 use std::sync::{Arc, Once, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{D3D12GetDebugInterface, ID3D12Debug, ID3D12Debug1};
@@ -60,19 +62,25 @@ fn init_debug_layer() {
         };
         unsafe { d.EnableDebugLayer() };
         tracing::info!("D3D12 debug layer enabled");
+        if rt_trace_enabled() {
+            eprintln!("[ngpu dx12 rt] debug layer enabled");
+        }
 
         if env_enable_dred() {
             super::diagnostic::enable_dred_settings();
         }
 
-        let enable_gbv = std::env::var("NGPU_DX12_GBV")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let enable_gbv =
+            (env_flag("NGPU_DX12_GBV") || rt_trace_enabled()) && !env_flag("NGPU_DX12_NO_GBV");
         if !enable_gbv {
             return;
         }
         if let Ok(debug1) = d.cast::<ID3D12Debug1>() {
             unsafe { debug1.SetEnableGPUBasedValidation(true) };
             tracing::info!("D3D12 GPU-Based Validation (GBV) enabled");
+            if rt_trace_enabled() {
+                eprintln!("[ngpu dx12 rt] GPU-based validation enabled");
+            }
         } else {
             tracing::warn!("ID3D12Debug1 not available — GPU-Based Validation unavailable");
         }
