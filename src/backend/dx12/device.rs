@@ -624,7 +624,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
             "[ngpu dx12 rt] device adapter={name:?} warp={} raytracing_tier={raytracing_tier}",
             adapter_id == super::WARP_ADAPTER_ID,
         );
-        super::compute::dump_info_queue(&device, "device create");
+        super::compute::dump_info_queue(&ld.device, "device create");
     }
     tracing::info!(
         "Created DX12 device {} for adapter {} (raytracing tier {})",
