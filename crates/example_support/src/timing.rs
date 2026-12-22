@@ -1,8 +1,5 @@
-//! Frame-rate bookkeeping for the examples.
-
 use std::time::{Duration, Instant};
 
-/// Frame statistics over the trailing window of an [`FpsWindow`].
 #[derive(Default)]
 pub struct FpsStats {
     pub frames: u32,
@@ -10,7 +7,6 @@ pub struct FpsStats {
     pub fps: f64,
 }
 
-/// Rolling frame timestamps for windowed FPS (e.g. last 5s at exit).
 pub struct FpsWindow {
     window: Duration,
     frames: Vec<Instant>,
@@ -38,7 +34,7 @@ impl FpsWindow {
         }
     }
 
-    /// Statistics for the trailing window; `None` while it holds no measurable span.
+    /// `None` while the window holds no measurable span.
     pub fn stats(&mut self, now: Instant) -> Option<FpsStats> {
         self.prune(now);
         let first = *self.frames.first()?;
@@ -55,7 +51,6 @@ impl FpsWindow {
     }
 }
 
-/// Print the `NGPU_PERF` line for `frames` frames rendered since `start`.
 pub fn report_average_fps(frames: u32, start: Instant) {
     let elapsed = start.elapsed().as_secs_f64();
     let fps = if elapsed > 0.0 {

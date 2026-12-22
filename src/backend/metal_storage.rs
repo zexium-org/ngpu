@@ -1,65 +1,42 @@
-//! Metal heap and host-visible storage selection.
+//! Metal heap and host-visible storage selection (pure function of device caps, testable off-device).
 //!
-//! Apple's `MTLHeapDescriptor.storageMode` allows Shared heaps only on Apple
-//! silicon. Intel iGPUs report `hasUnifiedMemory` and still abort
-//! `newHeap:` with `Shared storage mode disallowed` (issue #330). macOS heaps
-//! do not accept Managed either.
-//!
-//! The decision is a pure function of device capabilities so it can be tested
-//! without a Metal device. Shared heaps and Shared textures require
-//! `supportsFamily(Apple1)`. `hasUnifiedMemory` is recorded separately: it
-//! says whether a host mapping is free, and it does not select heap storage.
-//! `MTLGPUFamilyMac2` is true on Apple silicon and on Intel and AMD Macs.
+//! Shared heaps/textures are legal only on Apple-family GPUs (`supportsFamily(Apple1)`);
+//! Intel iGPUs report `hasUnifiedMemory` yet abort `newHeap:` with Shared storage, and
+//! macOS heaps reject Managed. `hasUnifiedMemory` only says host mapping is free; it
+//! does not select heap storage. `MTLGPUFamilyMac2` covers Apple, Intel, and AMD Macs.
 
-/// Capabilities read from `MTLDevice`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetalMemoryFeatures {
-    /// `MTLDevice.hasUnifiedMemory`. Intel iGPUs report this and still cannot
-    /// use a Shared heap. Not the heap-storage predicate.
+    /// `MTLDevice.hasUnifiedMemory`; not the heap-storage predicate (see module docs).
     pub has_unified_memory: bool,
-    /// `supportsFamily(MTLGPUFamilyApple1)`. Later Apple families imply this one.
     pub apple_family: bool,
-    /// `supportsFamily(MTLGPUFamilyMac2)`.
     pub mac2_family: bool,
 }
 
-/// Storage mode used for every `MTLHeap` this backend creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeapStorage {
-    /// `MTLStorageModeShared`. Apple-family GPUs only.
     Shared,
-    /// `MTLStorageModePrivate`. Intel and discrete Macs.
     Private,
 }
 
-/// Where a CPU-mapped buffer is allocated.
-///
-/// Both placements use Shared storage. Shared buffers are legal on discrete
-/// Macs; Managed buffers would also be legal but require `didModifyRange`
-/// after every CPU write and `synchronize` before every CPU read. Ngpu's
-/// `contents()` contract (including `CPU_WRITABLE`) is the Shared one, so
-/// discrete GPUs get a standalone Shared buffer instead of a Managed one.
+/// Where a CPU-mapped buffer is allocated. Both placements are Shared: Managed would
+/// need `didModifyRange`/`synchronize` around CPU access, but ngpu's `contents()`
+/// contract is the Shared one, so discrete GPUs get a standalone Shared buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostVisibleBufferPlacement {
-    /// Suballocated from the Shared heap.
     SharedHeap,
-    /// `device.newBuffer` with Shared storage. Not placed in a heap, because
-    /// the heap on this device is Private and the storage modes must match.
+    /// Standalone Shared `newBuffer`; the heap here is Private and storage modes must match.
     SharedStandalone,
 }
 
-/// Storage mode for sampled and storage textures allocated by Ngpu.
-///
-/// Uploads are blit copies from Shared staging buffers, so discrete GPUs can
-/// keep the texture Private inside the Private texture heap. Managed is not
-/// used: heaps reject it, and nothing maps texture bytes on the CPU.
+/// Texture storage mode. Uploads blit from Shared staging, so discrete GPUs keep
+/// textures Private in the Private heap; Managed is unused (heaps reject it, CPU never maps texels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureStorage {
     Shared,
     Private,
 }
 
-/// Placement chosen for one device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetalStoragePlan {
     /// Non-Apple placement, or `NGPU_METAL_PLACEMENT=discrete` on any GPU.
@@ -69,16 +46,12 @@ pub struct MetalStoragePlan {
     pub texture: TextureStorage,
 }
 
-/// Where one buffer lives after allocation.
+/// Where one buffer lives. Shared variants: `contents()` valid. Private: `contents()` is null.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetalBufferPlacement {
-    /// Shared, suballocated from the Shared heap. `contents()` is valid.
     SharedHeap,
-    /// Shared `newBuffer`. `contents()` is valid.
     SharedDevice,
-    /// Private, from the Private heap. `contents()` is null.
     PrivateHeap,
-    /// Private `newBuffer`. `contents()` is null.
     PrivateDevice,
 }
 
@@ -92,8 +65,7 @@ impl MetalBufferPlacement {
     }
 }
 
-/// `NGPU_METAL_PLACEMENT=discrete` forces the non-Apple path on Apple silicon
-/// so CI can run it. `apple` forces the Apple path. Anything else is unset.
+/// `NGPU_METAL_PLACEMENT=discrete` forces the non-Apple path (CI); `apple` forces Apple; else unset.
 pub fn forced_discrete() -> bool {
     static FORCE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     FORCE
@@ -127,23 +99,17 @@ pub const fn buffer_is_host_visible(
 }
 
 bitflags::bitflags! {
-    /// Device traits the floor and mesh checks read, beyond [`MetalMemoryFeatures`].
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct MetalDeviceTraits: u8 {
-        /// `supportsFamily(MTLGPUFamilyApple7)`.
         const APPLE7 = 1 << 0;
-        /// `supportsFamily(MTLGPUFamilyMetal3)`.
         const METAL3 = 1 << 1;
-        /// `argumentBuffersSupport == Tier2`.
         const ARGUMENT_BUFFERS_TIER2 = 1 << 2;
-        /// `readWriteTextureSupport == Tier2`.
         const READ_WRITE_TEXTURE_TIER2 = 1 << 3;
-        /// Device name contains `paravirtual`.
         const PARAVIRTUAL = 1 << 4;
     }
 }
 
-/// Facts the floor and mesh checks need. Pure so profiles can be tested off-device.
+/// Facts the floor and mesh checks need; pure so profiles test off-device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetalDeviceFacts {
     pub memory: MetalMemoryFeatures,
@@ -156,7 +122,6 @@ impl MetalDeviceFacts {
         self.memory
     }
 
-    /// `None` when the device meets the floor. The string is a clean error, not a panic.
     pub const fn floor_rejection(self) -> Option<&'static str> {
         if self.os_major > 0 && self.os_major < 13 {
             return Some("Ngpu Metal requires macOS 13 or newer (C-layout argument buffers)");
@@ -187,8 +152,7 @@ impl MetalDeviceFacts {
         self.floor_rejection().is_none()
     }
 
-    /// Mesh shaders need Metal 3 and Apple7 or Mac2, and not a paravirtual device.
-    /// Polaris is Mac2 but not Metal 3, so it does not advertise mesh shaders.
+    /// Mesh shaders need Metal 3 and Apple7 or Mac2, and not paravirtual (Polaris is Mac2, not Metal 3).
     pub const fn mesh_shaders(self) -> bool {
         !self.traits.contains(MetalDeviceTraits::PARAVIRTUAL)
             && self.traits.contains(MetalDeviceTraits::METAL3)
@@ -197,7 +161,6 @@ impl MetalDeviceFacts {
 }
 
 impl MetalMemoryFeatures {
-    /// Shared `MTLHeap`s and Shared textures are legal on Apple-family GPUs.
     pub const fn allows_shared_heaps(self) -> bool {
         self.apple_family
     }
@@ -225,9 +188,7 @@ impl MetalMemoryFeatures {
         }
     }
 
-    /// Short label for logs. Uses every capability bit so a Mac2 discrete GPU
-    /// is not confused with an Apple-family GPU that failed to report unified
-    /// memory.
+    /// Log label using every capability bit, so Mac2 discrete is not confused with Apple-family.
     pub const fn family_summary(self) -> &'static str {
         match (self.apple_family, self.mac2_family, self.has_unified_memory) {
             (true, _, true) => "apple-unified",
@@ -241,8 +202,6 @@ impl MetalMemoryFeatures {
 }
 
 impl MetalStoragePlan {
-    /// Host-visible buffers are suballocated from the heap only on the Shared
-    /// heap path. Apple silicon returns true; Intel and discrete Macs return false.
     #[cfg(test)]
     pub const fn host_visible_buffers_from_heap(self) -> bool {
         !self.discrete
@@ -253,7 +212,6 @@ impl MetalStoragePlan {
     }
 }
 
-/// Refuse a Shared heap or Shared texture while discrete placement is active.
 pub fn debug_refuse_shared_resource(discrete: bool, shared: bool, what: &str) {
     assert!(
         !(discrete && shared),

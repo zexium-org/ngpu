@@ -1,9 +1,5 @@
-//! Depth quads example - two fullscreen quads whose depths cross periodically.
-//!
-//! Depth-tested rendering into an offscreen target with a depth attachment,
-//! copied to the window (or capture) output.
-//!
-//! Run with: `cargo run --example depth_quads --features examples`
+//! Two fullscreen quads whose depths cross periodically, depth-tested offscreen.
+//! Run: `cargo run --example depth_quads --features examples`
 
 use ngpu::api::{
     Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
@@ -39,10 +35,8 @@ const QUAD_VERTEX_COUNT: u32 = 6;
 const WARM: [f32; 3] = [0.95, 0.35, 0.1];
 const COOL: [f32; 3] = [0.1, 0.6, 0.95];
 const DEPTH_FORMAT: DepthFormat = DepthFormat::Depth32Float;
-/// Animation phase advance per rendered frame.
 const PHASE_STEP: f32 = 0.04;
 
-/// Fullscreen quad at depth `z` as two triangles.
 fn fullscreen_quad(z: f32, [r, g, b]: [f32; 3]) -> [DepthVertex; 6] {
     let vertex = |x: f32, y: f32| DepthVertex {
         position: [x, y, z],

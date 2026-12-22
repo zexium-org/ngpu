@@ -1,5 +1,3 @@
-//! コンピュート実行とホスト読み戻しの統合テスト（`ngpu::api`）。
-
 mod common;
 
 use common::Gpu;

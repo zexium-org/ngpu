@@ -25,11 +25,8 @@ void __ngpu_atomic_cmpxchg(StorageBuffer<uint> buf, uint word_idx, uint compare,
     InterlockedCompareExchange(buf[word_idx], compare, value, original);
 }
 
-/// Wrapper providing RWByteAddressBuffer-compatible methods over a uint storage buffer.
-///
-/// Metal: Slang's `reinterpret<RWByteAddressBuffer>(ptr)` fails with interface
-/// constraints in the same compilation unit.
-/// CUDA: NVRTC's RWStructuredBuffer<uint> has no byte-address Load/Store API.
+/// RWByteAddressBuffer-compatible methods over a uint storage buffer: Metal rejects
+/// `reinterpret<RWByteAddressBuffer>(ptr)`, CUDA has no byte-address Load/Store.
 public struct ByteAddressView {
     StorageBuffer<uint> _ptr;
 
@@ -59,15 +56,9 @@ public struct ByteAddressView {
 };
 #endif
 
-/// Read-write 2D texture with a logical element type `T` and physical storage `S`.
-///
-/// Authors write `DirectSpatial<float4>` (defaults `S = T`) for size-matched UAVs.
-/// CUDA may specialize individual bindings to `DirectSpatial<float4, uint8_t4>` when
-/// the bound texture is `Rgba8Unorm` (pack/unpack through storage). Extensions provide
-/// `__subscript` for identity (`S == T`) and the float4↔rgba8 pair.
-///
-/// Helpers that take `DirectSpatial<float4>` keep working for packed bindings because
-/// Ngpu's CUDA specialization injects matching `DirectSpatial<float4, uint8_t4>` overloads.
+/// Read-write 2D texture, logical `T` over physical `S` (default `S = T`). CUDA may
+/// specialize bindings to `DirectSpatial<float4, uint8_t4>` for `Rgba8Unorm`, injecting
+/// matching overloads so `DirectSpatial<float4>` helpers keep working.
 public struct DirectSpatial<T : ITexelElement, S : ITexelElement = T>
 {
     RWTexture2D<S> _raw;
@@ -81,7 +72,6 @@ public struct DirectSpatial<T : ITexelElement, S : ITexelElement = T>
     }
 }
 
-/// Identity storage: logical type matches the UAV element type.
 __generic<T : ITexelElement>
 public extension DirectSpatial<T, T>
 {
@@ -103,7 +93,7 @@ public extension DirectSpatial<T, T>
 }
 
 #if defined(__CUDA__)
-/// CUDA typed-UAV emulation: logical `float4` over an `Rgba8Unorm` `uint8_t4` surface.
+/// CUDA typed-UAV emulation: logical `float4` over an `Rgba8Unorm` surface.
 public extension DirectSpatial<float4, uint8_t4>
 {
     public __subscript(int2 p) -> float4
@@ -136,25 +126,16 @@ public extension DirectSpatial<float4, uint8_t4>
     }
 }
 
-/// Back-compat name used by older CUDA specialization tests / comments.
+/// Back-compat name for older CUDA specialization tests.
 public typealias DirectSpatialFloat4Rgba8View = DirectSpatial<float4, uint8_t4>;
 #endif
 
 
 static const uint NGPU_FRAME_TABLE_ROW_STRIDE = 32768;
 
-/// Resolve bindless index `slot_k` for dispatch table base `dispatch_base`.
-///
-/// `selector_slot` / `table_slot` are the bindless slots
-/// (from push constants `_rs1` / `_rs2`).
-///
-/// On DX12/Vulkan, `dispatch_base` is the within-row offset and a selector cell
-/// (written by the GPU prologue copy) provides the current row.
-///
-/// On Metal, the CPU prologue encodes the absolute table offset directly into
-/// `dispatch_base` (= row * ROW_STRIDE + within-row offset), so no selector
-/// read is needed.  This avoids the shared-mutable-selector race that would
-/// occur when multiple command buffers are in flight simultaneously.
+/// Resolve `slot_k` for `dispatch_base`; selector/table slots come from `_rs1`/`_rs2`.
+/// DX12/Vulkan: within-row offset plus a GPU-written selector cell for the row. Metal: the
+/// CPU encodes the absolute offset in `dispatch_base`, avoiding the shared-selector race.
 public uint ngpu_frame_table_index(uint dispatch_base, uint slot_k, uint selector_slot, uint table_slot)
 {
 #if defined(__WGSL__) || defined(__CUDA__)
@@ -324,26 +305,20 @@ public RaytracingAccelerationStructure ngpu_accel(uint slot)
 #endif
 
 
-/// Read/write storage buffer (= StorageBuffer<T> = RWStructuredBuffer<T> on SPIRV/DX12).
-/// All native indexing and field-level writes work directly: `data[i].field = v`.
+/// Read/write storage buffer; field writes work directly (`data[i].field = v`).
 public typealias Scattered<T> = StorageBuffer<T>;
 
-/// Read-only storage buffer (= ReadOnlyBuffer<T> = StructuredBuffer<T> on SPIRV/DX12).
-/// Index with `buf[i]` for element access.
+/// Read-only storage buffer, indexed with `buf[i]`.
 public typealias BufRO<T> = ReadOnlyBuffer<T>;
 
-/// Hardware-filtered 2D texture (= Texture2D<T>).
-/// Use all native Texture2D methods: `.Sample(samp, uv)`, `.Load(loc)`, etc.
+/// Hardware-filtered 2D texture with native `Texture2D` methods.
 public typealias Interpolated<T : ITexelElement> = Texture2D<T>;
 
 
-/// Byte-address buffer (= ByteAddressView).
-/// SPIRV/DX12: native `RWByteAddressBuffer`. Metal/CUDA: uint-storage wrapper.
-/// Use: `.Load(addr)`, `.Store(addr, v)`, `.InterlockedMin(...)`, etc.
+/// Byte-address buffer: native on SPIRV/DX12, uint-storage wrapper on Metal/CUDA.
 public typealias ByteAddress = ByteAddressView;
 
-/// Sampler state (= SamplerState).
-/// Pass directly to texture `.Sample(filter, uv)` calls.
+/// Sampler state for texture `.Sample(filter, uv)`.
 public typealias Filter = SamplerState;
 
 #if defined(NGPU_RAY_QUERY)
@@ -351,11 +326,8 @@ public typealias Filter = SamplerState;
 public typealias Accel = RaytracingAccelerationStructure;
 #endif
 
-/// Element count for a structured buffer (`buf.len()` in the Rust GPU dialect).
-///
-/// Implemented via `GetDimensions` on SPIR-V / DX12.
-/// Metal / CUDA / WebGPU prototypes do not expose a portable length on pointer
-/// descriptors — pass an explicit `u32` count scalar on those backends for now.
+/// Via `GetDimensions` on SPIR-V/DX12. Metal/CUDA/WebGPU expose no portable length on
+/// pointer descriptors; pass an explicit count there.
 public uint ngpu_buf_len<T>(Scattered<T> buf)
 {
 #if defined(__METAL__) || defined(__CUDA__) || defined(__WGSL__)
@@ -381,8 +353,6 @@ public uint ngpu_buf_len<T>(BufRO<T> buf)
 }
 
 
-/// SV_DispatchThreadID: global thread index in a compute dispatch.
-/// Access individual components as `.x`, `.y`, `.z`, or swizzles `.xy`, `.xz`, `.yz`, `.xyz`.
 public struct ThreadId {
     public uint x;
     public uint y;
@@ -394,8 +364,6 @@ public struct ThreadId {
     public property uint3 xyz { get { return uint3(x, y, z); } }
 }
 
-/// SV_GroupThreadID: thread index within the current workgroup.
-/// Access individual components as `.x`, `.y`, `.z`, or swizzles `.xy`, `.xz`, `.yz`, `.xyz`.
 public struct GroupThreadId {
     public uint x;
     public uint y;
@@ -407,8 +375,6 @@ public struct GroupThreadId {
     public property uint3 xyz { get { return uint3(x, y, z); } }
 }
 
-/// SV_GroupID: workgroup index in the dispatch grid.
-/// Access individual components as `.x`, `.y`, `.z`, or swizzles `.xy`, `.xz`, `.yz`, `.xyz`.
 public struct GroupId {
     public uint x;
     public uint y;
@@ -420,22 +386,16 @@ public struct GroupId {
     public property uint3 xyz { get { return uint3(x, y, z); } }
 }
 
-/// SV_VertexID: index of the current vertex being processed.
-/// Read the raw index as `.value`.
 public struct VertexId {
     public uint value;
     public __init(uint v) { value = v; }
 }
 
-/// SV_InstanceID: index of the current instance in an instanced draw.
-/// Read the raw index as `.value`.
 public struct InstanceId {
     public uint value;
     public __init(uint v) { value = v; }
 }
 
-/// SV_IsFrontFace: true if the current primitive is front-facing.
-/// Read the flag as `.value`.
 public struct IsFrontFace {
     public bool value;
     public __init(bool v) { value = v; }
@@ -471,7 +431,6 @@ public uint3 ngpu_dispatch_rays_dimensions() {
     }
 }
 
-/// Ray index in a `TraceRays` / `DispatchRays` grid (`DispatchRaysIndex()`).
 public struct DispatchRaysIndex {
     public uint x;
     public uint y;
@@ -481,7 +440,6 @@ public struct DispatchRaysIndex {
     public property uint3 xyz { get { return uint3(x, y, z); } }
 }
 
-/// Launch dimensions of `TraceRays` / `DispatchRays` (`DispatchRaysDimensions()`).
 public struct DispatchRaysDimensions {
     public uint x;
     public uint y;

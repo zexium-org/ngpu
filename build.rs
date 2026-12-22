@@ -1,18 +1,9 @@
-//! Build script for Ngpu.
-//!
-//! Embeds Slang compiler binaries into the library using `include_bytes`!.
-//! Each script run queries the latest GitHub release and downloads it when the
-//! cache does not already match that release. The script reruns only when an
-//! input changes (environment variables, `slang/manifest.json`, `ngpu_std`
-//! sources); touch `slang/manifest.json` to check for a newer release. The
-//! archive SHA-256 is verified against the digest returned by the GitHub
-//! Releases API; no Slang version or hash is pinned in this repository.
-//! Cache hits compare release metadata and library file sizes; library
-//! SHA-256 values are verified once, at download.
-//!
-//! Missing, incomplete, or mismatched Slang binaries fail the build. Set
-//! `NGPU_ALLOW_MISSING_SLANG=1` only for builds that intentionally embed no
-//! Slang compiler (for example, documentation or unsupported-platform checks).
+//! Embeds Slang compiler binaries via `include_bytes!`. Each run queries the latest GitHub
+//! release and downloads it if the cache does not match; the archive SHA-256 is verified
+//! against the GitHub API digest (no version or hash pinned). Reruns only when an input
+//! changes (env, `slang/manifest.json`, `ngpu_std` sources); touch the manifest to recheck.
+//! Cache hits compare metadata and file sizes; library hashes verify once, at download.
+//! Missing/incomplete/mismatched binaries fail the build unless `NGPU_ALLOW_MISSING_SLANG=1`.
 
 #![allow(clippy::uninlined_format_args)]
 
@@ -22,7 +13,6 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-/// Slang manifest structure (subset we need)
 #[derive(Debug)]
 struct SlangManifest {
     platforms: std::collections::HashMap<String, PlatformInfo>,
@@ -69,19 +59,14 @@ struct CacheMetadata {
 
 const CACHE_METADATA_FILE: &str = ".ngpu-slang-cache.json";
 
-/// Cargo-provided directory named by `name`, as an I/O error when the variable is unset.
 fn cargo_dir(name: &str) -> io::Result<PathBuf> {
     env::var_os(name)
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{name} is not set")))
 }
 
-/// `NGPU_CACHE_VERSION` for on-disk shader bytecode cache invalidation.
-///
-/// Intentionally omits the git hash: per-entry cache keys are already content-addressed
-/// (shader source + defines + target + optimization level), so a real shader change produces
-/// a per-entry miss without wiping the whole file. Only a Slang upgrade or a package version
-/// bump should invalidate all entries.
+/// Omits the git hash: per-entry keys are content-addressed, so shader changes miss per entry;
+/// only a Slang upgrade or version bump invalidates all entries.
 fn emit_ngpu_cache_version(slang_semver_label: Option<&str>) {
     let pkg = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
 
@@ -89,9 +74,7 @@ fn emit_ngpu_cache_version(slang_semver_label: Option<&str>) {
     println!("cargo:rustc-env=NGPU_CACHE_VERSION=v{pkg}-slang{sl}");
 }
 
-/// FNV-1a 64-bit hash (mirrors the implementation in `shader_cache.rs`).
-///
-/// Kept as a free function in build.rs so it has no external dependencies.
+/// Mirrors `shader_cache.rs`; dependency-free for the build script.
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     const OFFSET: u64 = 14_695_981_039_346_656_037;
     const PRIME: u64 = 1_099_511_628_211;
@@ -103,14 +86,8 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Hash all `*.slang` files under `shaders/ngpu_std/` (sorted by path for stability)
-/// and emit `NGPU_STD_HASH` as a 16-character lowercase hex string.
-///
-/// Algorithm must stay in sync with [`hash_ngpu_std_sources`] in `shader_cache.rs`
-/// (verified by `ngpu_std_hash_matches_built_constant`).
-///
-/// Each file path is also registered with `cargo:rerun-if-changed` so that any
-/// edit to a `ngpu_std` source triggers a rebuild and a new hash.
+/// Must stay in sync with `hash_ngpu_std_sources` in `shader_cache.rs` (test-verified).
+/// Each source registers `cargo:rerun-if-changed`.
 fn emit_ngpu_std_hash(manifest_dir: &Path) {
     let lib_dir = manifest_dir.join("shaders").join("ngpu_std");
 
@@ -148,7 +125,6 @@ fn emit_ngpu_std_hash(manifest_dir: &Path) {
     println!("cargo:rustc-env=NGPU_STD_HASH={combined:016x}");
 }
 
-/// Mix additional bytes into an existing FNV-1a state (chain hash).
 fn fnv1a_64_mix(mut h: u64, bytes: &[u8]) -> u64 {
     const PRIME: u64 = 1_099_511_628_211;
     for &b in bytes {
@@ -180,11 +156,7 @@ fn is_sha256(value: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Minimal SHA-256 implementation for build-script verification.
-///
-/// Keeping this dependency-free avoids adding a build dependency solely to
-/// verify downloaded Slang archives against the GitHub API digest and cached
-/// libraries against hashes recorded when they were downloaded.
+/// Dependency-free, avoiding a build dependency just to verify Slang archives and cached libraries.
 struct Sha256 {
     state: [u32; 8],
     buffer: [u8; 64],
@@ -253,7 +225,6 @@ impl Sha256 {
         }
     }
 
-    /// One SHA-256 round. `state` holds the working variables `a..h` in order.
     const fn round(state: &mut [u32; 8], constant: u32, word: u32) {
         let sigma1 =
             state[4].rotate_right(6) ^ state[4].rotate_right(11) ^ state[4].rotate_right(25);
@@ -361,7 +332,7 @@ fn verify_slang_dir(dir: &Path, files: &[String], records: &FileRecords) -> io::
     Ok(())
 }
 
-/// Compares each library's size with the size recorded at download. Reads file metadata only.
+/// Compares sizes recorded at download; reads metadata only.
 fn check_slang_dir_sizes(dir: &Path, files: &[String], records: &FileRecords) -> io::Result<()> {
     for file in files {
         let record = records
@@ -433,7 +404,6 @@ fn expand_template(template: &str, platform: &str, tag: &str, version: &str) -> 
         .replace(&placeholder("version"), version)
 }
 
-/// Template placeholder token `{name}`.
 fn placeholder(name: &str) -> String {
     format!("{{{name}}}")
 }
@@ -528,9 +498,7 @@ fn find_verified_cache(
     None
 }
 
-/// Locate libraries matching the latest release, downloading into the local
-/// gitignored cache when possible and falling back to `OUT_DIR` for read-only
-/// checkouts.
+/// Downloads into the gitignored cache, falling back to `OUT_DIR` for read-only checkouts.
 fn resolve_slang_bin_dir(
     manifest_dir: &Path,
     platform_dir: &str,
@@ -628,7 +596,6 @@ fn read_cache_metadata(dir: &Path) -> io::Result<CacheMetadata> {
     })
 }
 
-/// String-valued JSON object stored under `key` in the cache metadata `content`.
 fn read_string_map(content: &str, key: &str, path: &Path) -> io::Result<Vec<(String, String)>> {
     let (_, section) = content
         .split_once(&format!("\"{key}\""))
@@ -835,10 +802,7 @@ fn parse_latest_release(
     })
 }
 
-/// True when we can create `dir` and write a file into it.
-///
-/// Used to distinguish a normal checkout (`slang/bin` is the lazy cache) from
-/// `cargo publish` verification, which rejects writes under `CARGO_MANIFEST_DIR`.
+/// Distinguishes a normal checkout from `cargo publish` verification, which rejects writes under the manifest dir.
 fn dir_is_writable(dir: &Path) -> bool {
     if fs::create_dir_all(dir).is_err() {
         return false;
@@ -853,7 +817,6 @@ fn dir_is_writable(dir: &Path) -> bool {
     }
 }
 
-/// Generate an empty embedded module (for unsupported platforms or missing binaries)
 fn generate_empty_embedded_module(platform_dir: &str) -> io::Result<()> {
     let out_dir = cargo_dir("OUT_DIR")?;
     let embedded_path = out_dir.join("slang_embedded.rs");
@@ -878,7 +841,6 @@ pub const SLANG_PRIMARY: &str = "";
     write_if_changed(&embedded_path, content)
 }
 
-/// Generate the embedded module with `include_bytes`! for all Slang files
 fn generate_embedded_module(
     version: &str,
     vendored_dir: &Path,
@@ -986,8 +948,7 @@ fn extract_platform_info(json: &str, platform: &str) -> Option<PlatformInfo> {
     })
 }
 
-/// Slang zip/platform folder for the **cargo target**, not the machine running build.rs.
-/// Cross-compiling linux-aarch64 on an `x86_64` runner must embed linux-aarch64 libraries.
+/// Cargo target, not build host: cross-compiling must embed the target's libraries.
 fn get_platform_dir() -> io::Result<String> {
     if let Ok(explicit) = env::var("NGPU_SLANG_PLATFORM")
         && !explicit.is_empty()
@@ -1016,12 +977,8 @@ fn get_platform_dir() -> io::Result<String> {
     Ok(dir.to_owned())
 }
 
-/// Download, verify, and install the latest Slang archive.
-///
-/// The archive hash is checked against the GitHub API digest before
-/// extraction. Required libraries are staged, hashed, renamed into
-/// `destination`, and recorded in cache metadata; a partial or tampered
-/// download can therefore never be embedded or later trusted as cache.
+/// Archive hash checked before extraction; libraries are staged, hashed, renamed, and recorded,
+/// so a partial or tampered download is never embedded or trusted as cache.
 fn download_slang(
     destination: &Path,
     release: &ReleaseAsset,

@@ -1,10 +1,6 @@
 #!/bin/bash
-# Downloads and verifies the latest Slang binaries for every supported platform.
-# Usage: ./download.sh
-#
-# No version or SHA-256 is pinned. Each platform's latest GitHub release is
-# queried, the exact asset is selected, and the archive is verified against
-# the SHA-256 digest returned by the GitHub Releases API.
+# Downloads and verifies the latest Slang binaries for every platform. Usage: ./download.sh
+# No version or SHA-256 pinned; archives verify against the GitHub API digest.
 
 set -euo pipefail
 
@@ -48,8 +44,7 @@ verify_sha256() {
     fi
 }
 
-# Emit one row per required file:
-# platform<TAB>tag<TAB>asset<TAB>url<TAB>digest<TAB>filename
+# One row per required file: platform<TAB>tag<TAB>asset<TAB>url<TAB>digest<TAB>filename
 # Latest-release metadata is queried once per repository.
 MANIFEST_ROWS="$(python3 - <<'PY'
 import json
@@ -121,8 +116,7 @@ install_staged_platform() {
         return
     fi
     mkdir -p "$destination_dir"
-    # Remove versioned libraries recorded by a previous cache metadata file
-    # that are no longer in the current file list.
+    # Remove versioned libraries from a previous cache that are no longer required.
     if [ -f "$destination_dir/.ngpu-slang-cache.json" ]; then
         python3 - "$destination_dir/.ngpu-slang-cache.json" "$stage_dir" "$destination_dir" <<'PY'
 import json
@@ -145,8 +139,7 @@ PY
     for staged in "$stage_dir"/*; do
         mv -f "$staged" "$destination_dir/$(basename "$staged")"
     done
-    # Cache metadata is written outside the repository's tracked files
-    # (slang/bin/ is gitignored) and records hashes computed at download time.
+    # Cache metadata lives in gitignored slang/bin/ and records download-time hashes.
     printf '%s' "$metadata_rows" | python3 -c '
 import json
 import sys
@@ -193,7 +186,7 @@ while IFS=$'\t' read -r platform tag asset url digest filename; do
         exit 1
     fi
 
-    # Dereference symlinks so bin/ contains the exact bytes build.rs embeds.
+    # Dereference so bin/ holds the exact bytes build.rs embeds.
     cp -L "$source_path" "${stage_dir}/${filename}"
     metadata_rows+="${filename}"$'\t'"$(sha256_file "${stage_dir}/${filename}")"$'\n'
 done <<EOF

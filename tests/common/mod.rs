@@ -1,11 +1,9 @@
-//! GPU 統合テスト共通部。アダプターが無い環境ではテストを素通りさせる。
+//! Shared GPU test setup; tests skip when no adapter is available.
 
 use ngpu::api::{Device, Queue};
 use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 
-/// 既定アダプター上の [`Device`] と [`Queue`]。
-///
-/// フィールドは宣言順に破棄される。`Instance` を最後に置き、デバイスより先に落とさない。
+/// Fields drop in declaration order: `Instance` last, never before the device.
 pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
@@ -13,7 +11,6 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// 既定アダプターを開く。使用不能なら `None`。
     pub fn acquire() -> Option<Self> {
         let instance = Instance::new().ok()?;
         let runtime = instance

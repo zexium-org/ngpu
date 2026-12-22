@@ -1,9 +1,6 @@
-//! Compute ray query — a TLAS of one triangle, primary rays into the swapchain.
-//!
-//! Skips (exit 0) when `RuntimeCapabilities::ray_query` is false, or on WebGPU
-//! (Slang WGSL has no `TraceRayInline`).
-//!
-//! Run with: cargo run --example `ray_query` --features examples
+//! TLAS of one triangle, primary rays into the output. Skips (exit 0) without
+//! `RuntimeCapabilities::ray_query` or on WebGPU (no `TraceRayInline`).
+//! Run: `cargo run --example ray_query --features examples`
 
 use ngpu::api::{
     AccelBuild, Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline,
@@ -131,7 +128,6 @@ const fn usage(access: Access, stage: Stage) -> Usage {
     Usage { access, stage }
 }
 
-/// Storage texture the compute pass writes before it is copied to the output.
 fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
     let (width, height) = output.size();
     device.create_texture(&TextureDesc {

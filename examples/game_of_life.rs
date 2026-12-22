@@ -1,10 +1,5 @@
-//! Conway's Game of Life — compute ping-pong into a fullscreen render pass.
-//!
-//! Two cell buffers alternate as read and write. Each step records one encoder:
-//! compute (read → write), then a render pass that draws the written buffer.
-//! Idle redraws skip the step and leave the last present on the surface.
-//!
-//! Run with: `cargo run --example game_of_life`
+//! Compute ping-pong into a fullscreen render pass; idle redraws skip the step.
+//! Run: `cargo run --example game_of_life --features examples`
 
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
@@ -52,7 +47,6 @@ const fn write_to_read(buffer: &Buffer, stage: Stage) -> ResourceBarrier<'_> {
     }
 }
 
-/// Gosper glider gun cells relative to `GUN_OFFSET`.
 const GUN: [(u32, u32); 36] = [
     (1, 5),
     (1, 6),
@@ -93,7 +87,7 @@ const GUN: [(u32, u32); 36] = [
 ];
 const GUN_OFFSET: u32 = 10;
 
-/// Marks `(x, y)` alive; cells outside the grid are ignored.
+/// Cells outside the grid are ignored.
 fn set_alive(cells: &mut [u32], x: u32, y: u32) {
     if x >= GRID_WIDTH || y >= GRID_HEIGHT {
         return;

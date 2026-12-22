@@ -1,14 +1,11 @@
-//! Window creation and run limits for the example event loops.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
-/// Create a window that stays hidden until [`reveal_window`] runs after the first frame.
-///
-/// Logs the failure and stops the event loop when the window cannot be created.
+/// Hidden until [`reveal_window`] after the first frame.
+/// Logs the failure and stops the event loop on error.
 #[must_use]
 pub fn create_hidden_window(
     event_loop: &ActiveEventLoop,
@@ -30,12 +27,11 @@ pub fn create_hidden_window(
         .map(Arc::new)
 }
 
-/// Show a window after GPU init and an initial present path have completed.
 pub fn reveal_window(window: &Window) {
     window.set_visible(true);
 }
 
-/// Run limit in seconds from `NGPU_EXAMPLE_TIMEOUT` or `EXAMPLE_TIMEOUT`.
+/// From `NGPU_EXAMPLE_TIMEOUT` or `EXAMPLE_TIMEOUT`.
 #[must_use]
 pub fn run_limit_secs() -> Option<f64> {
     for key in ["NGPU_EXAMPLE_TIMEOUT", "EXAMPLE_TIMEOUT"] {
@@ -49,7 +45,6 @@ pub fn run_limit_secs() -> Option<f64> {
     None
 }
 
-/// Exit the event loop once the run limit elapses so `Drop` can print `NGPU_PERF`.
 pub fn exit_if_timed_out(event_loop: &ActiveEventLoop, start: Instant) {
     if let Some(limit) = run_limit_secs()
         && start.elapsed() >= Duration::from_secs_f64(limit)

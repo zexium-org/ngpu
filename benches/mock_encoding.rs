@@ -1,13 +1,6 @@
-//! Headless mock-backend benchmarks (no GPU, no criterion, std timing only).
-//!
-//! Run with:
-//!
-//! ```sh
-//! cargo bench --no-default-features --features mock --bench mock_encoding
-//! ```
-//!
-//! See `benches/README.md` for what is (and is not) measured.
-//! Set `NGPU_BENCH_QUICK=1` for a shorter smoke run.
+//! Headless mock-backend benchmarks (no GPU, std timing only).
+//! Run: `cargo bench --no-default-features --features mock --bench mock_encoding`
+//! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
 use ngpu::api::{
     Access, Buffer, BufferDesc, BufferFlags, BufferKind, CommandBuffer, ComputePipeline,
@@ -21,9 +14,7 @@ fn quick() -> bool {
     std::env::var_os("NGPU_BENCH_QUICK").is_some_and(|v| v != "0")
 }
 
-/// Exact `usize` count as `f64` for rate reporting. Bench counts stay far
-/// below `u32::MAX`; saturating there keeps the conversion lossless for
-/// every count this harness can produce.
+/// Counts stay far below `u32::MAX`; saturating keeps the conversion lossless here.
 fn count_f64(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }
@@ -64,9 +55,7 @@ fn make_pipeline(device: &Device) -> ComputePipeline {
         .expect("create bench pipeline")
 }
 
-/// Record `passes` compute passes (pipeline + one declared use + push
-/// constants + dispatch each) into one encoder and finish it. The command
-/// buffer is dropped, not submitted: this is pure recording cost.
+/// Command buffer is dropped, not submitted: pure recording cost.
 #[expect(
     clippy::expect_used,
     reason = "benchmark recording failure is fatal: there is no measurement to report"
@@ -89,9 +78,7 @@ fn median(samples: &mut [Duration]) -> Duration {
     samples.get(samples.len() / 2).copied().unwrap_or_default()
 }
 
-/// Fixed total work split across `threads` recording threads. Workers are
-/// spawned once per configuration and released together through a barrier,
-/// so thread-spawn cost is not part of the measurement.
+/// Workers spawn once and release through a barrier, excluding spawn cost.
 fn bench_parallel_encoding(device: &Device, pipeline: &ComputePipeline) {
     let total_passes: usize = if quick() { 4_096 } else { 16_384 };
     let batches: usize = if quick() { 3 } else { 10 };
@@ -139,7 +126,6 @@ fn bench_parallel_encoding(device: &Device, pipeline: &ComputePipeline) {
     }
 }
 
-/// One pre-recorded submission declaring `buffers` with `access`.
 #[expect(
     clippy::expect_used,
     reason = "benchmark recording failure is fatal: there is no measurement to report"
@@ -164,12 +150,8 @@ fn record_declared(
     encoder.finish().expect("finish bench encoder")
 }
 
-/// Barrier derivation on the submit path: command buffers are recorded
-/// outside the timed region, then submitted back to back. Access alternates
-/// write/read between submissions so every declared resource transitions and
-/// derivation must emit a barrier for it. The measured cost is the whole
-/// `Queue::submit` path (binding lowering, tracker clone + derivation,
-/// mock-backend submission), not derivation alone.
+/// Submissions pre-recorded outside the timed region, access alternating so every resource
+/// transitions. Measures the whole `Queue::submit` path, not derivation alone.
 #[expect(
     clippy::expect_used,
     reason = "benchmark submit failure is fatal: there is no measurement to report"
@@ -183,11 +165,10 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
     let mut baseline_ns: Option<f64> = None;
     for resources in [0_usize, 16, 64, 256, 1_024] {
         let declared = buffers.get(..resources).unwrap_or_default();
-        // Keep the total declared uses per round roughly constant.
+        // Keep total declared uses per round roughly constant.
         let submits = (262_144 / resources.max(1)).clamp(50, 2_000);
         let submits = if quick() { submits / 4 } else { submits };
-        // Prime the usage tracker so the first timed submission also
-        // transitions instead of starting from an unknown state.
+        // Prime the tracker so the first timed submission also transitions.
         for access in [Access::Write, Access::Read] {
             queue
                 .submit([record_declared(device, pipeline, declared, access)])
@@ -238,11 +219,9 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
 fn main() {
-    // `cargo bench` passes harness-style arguments (e.g. `--bench`); this
-    // harness=false binary ignores them.
+    // `cargo bench` passes harness-style arguments; this harness=false binary ignores them.
     let (device, queue) = ngpu::__private::mock_device().expect("mock device");
     let pipeline = make_pipeline(&device);
-    // Warm up shader/pipeline caches and allocator arenas before timing.
     let warmup = make_buffer(&device);
     record_passes(&device, &pipeline, &warmup, 1_024);
     bench_parallel_encoding(&device, &pipeline);

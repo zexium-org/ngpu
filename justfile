@@ -33,8 +33,6 @@ clippy_flags := "\
 default:
     @just --list
 
-# just build
-
 build: build-lin build-win build-mac
 
 build-lin:
@@ -60,8 +58,6 @@ build-mac:
         {{ mac_env }} cargo build --lib --target {{ target_mac }} {{ mac_build_std }}; \
     fi
 
-# just check
-
 check: check-lin check-win check-mac
 
 check-lin:
@@ -84,8 +80,6 @@ check-mac: _mac-stubs
     else \
         {{ mac_stub_env }} cargo check --all-targets --target {{ target_mac }} {{ mac_build_std }}; \
     fi
-
-# just clippy
 
 clippy: clippy-lin clippy-win clippy-mac
 
@@ -112,8 +106,6 @@ clippy-mac: _mac-stubs
         {{ mac_stub_env }} cargo clippy --all-targets --all-features --workspace --target {{ target_mac }} {{ mac_build_std }} -- {{ clippy_flags }}; \
     fi
 
-# just test
-
 test: test-lin test-win test-mac
 
 test-lin:
@@ -139,7 +131,7 @@ test-mac: _mac-stubs
         {{ mac_stub_env }} cargo check --tests --all-features --workspace --target {{ target_mac }} {{ mac_build_std }}; \
     fi
 
-# 非ネイティブ macOS の check 用スタブ（cc: -o の出力先に空ファイルを作る / ar: 空のアーカイブを作る）
+# Stubs for non-native macOS check (cc: empty output file, ar: empty archive)
 [private]
 _mac-stubs:
     #!/bin/sh

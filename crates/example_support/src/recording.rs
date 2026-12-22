@@ -1,5 +1,3 @@
-//! Raw-RGBA frame dump for book clips.
-
 use ngpu::api::TextureFormat;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -14,7 +12,6 @@ fn capture_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// True when this process should dump frames instead of opening a window.
 #[must_use]
 pub fn capture_requested() -> bool {
     capture_path().is_some()
@@ -36,7 +33,7 @@ fn env_f32(key: &str, default: f32) -> f32 {
         .unwrap_or(default)
 }
 
-/// Packed-RGBA dump for mdBook clips (`NGPU_EXAMPLE_CAPTURE`). Not a Ngpu type.
+/// Packed-RGBA dump for mdBook clips (`NGPU_EXAMPLE_CAPTURE`); not an ngpu type.
 pub struct CaptureDump {
     path: PathBuf,
     writer: BufWriter<File>,
@@ -49,11 +46,8 @@ pub struct CaptureDump {
 }
 
 impl CaptureDump {
-    /// File dump from `NGPU_EXAMPLE_CAPTURE`.
-    ///
     /// # Errors
-    ///
-    /// Fails when `NGPU_EXAMPLE_CAPTURE` is unset or its file cannot be created.
+    /// `NGPU_EXAMPLE_CAPTURE` unset, or its file cannot be created.
     pub fn from_env() -> ngpu::api::Result<Self> {
         let Some(path) = capture_path() else {
             return Err(ngpu::api::NgpuError::Validation(format!(
@@ -86,7 +80,7 @@ impl CaptureDump {
         TextureFormat::Rgba8Unorm
     }
 
-    /// Virtual clock advanced by one frame interval per written frame, so clips are deterministic.
+    /// Advanced one frame interval per written frame, so clips are deterministic.
     pub const fn time(&self) -> f32 {
         self.time
     }
@@ -99,11 +93,8 @@ impl CaptureDump {
         self.written >= self.frames
     }
 
-    /// Append one frame of packed RGBA pixels.
-    ///
     /// # Errors
-    ///
-    /// Fails when `pixels` does not match the capture size or the write fails.
+    /// `pixels` size mismatch, or the write fails.
     pub fn write_rgba(&mut self, pixels: &[u8]) -> ngpu::api::Result<()> {
         let expected = (self.width as usize)
             .saturating_mul(self.height as usize)

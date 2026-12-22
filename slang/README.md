@@ -1,82 +1,38 @@
-# Vendored Slang Binaries
+# Vendored Slang binaries
 
-This directory contains cached [Slang](https://github.com/shader-slang/slang) shader compiler binaries.
-
-## Structure
+Cached [Slang](https://github.com/shader-slang/slang) compiler binaries.
 
 ```
 slang/
-├── manifest.json      # Platform, repository, asset, and file patterns
-├── bin/
-│   ├── windows-x86_64/
-│   │   └── slang-compiler.dll, slang.dll, slang-rt.dll, ...
-│   ├── linux-x86_64/
-│   │   └── libslang-compiler.so, libslang.so, ...
-│   ├── macos-aarch64/
-│   │   └── libslang-compiler.dylib, libslang.dylib, ...
-│   └── ...
-├── include/
-│   └── slang.h
+├── manifest.json      # platform, repository, asset, and file patterns
+├── bin/{platform}/    # downloaded libraries (gitignored cache)
+├── include/slang.h    # unused; local reference for the FFI implementation
 ├── download.sh
 └── README.md
 ```
 
 ## Latest-release fetching
 
-No Slang version or SHA-256 is pinned in this repository.
+No Slang version or SHA-256 is pinned. Every `cargo build` runs `build.rs`, which queries the latest GitHub release (`shader-slang/slang`, or `zeozeozeo/slang-android` for Android), selects the exact platform asset, and verifies the archive against the GitHub API SHA-256 digest. A verified cache in `bin/{platform}/` (or `OUT_DIR` for read-only checkouts) matching the latest tag/digest, with every library matching its download-time hash, is not redownloaded; a newer release or a missing/tampered library triggers a fresh verified download.
 
-Every `cargo build` runs ngpu's `build.rs`, which queries the latest GitHub
-release for the target platform (`shader-slang/slang`, or
-`zeozeozeo/slang-android` for Android), selects the exact platform asset, and
-verifies the downloaded archive against the SHA-256 digest returned by the
-GitHub Releases API. If the verified cache in `bin/{platform}/` (or `OUT_DIR`
-for a read-only checkout) already matches the latest tag and digest and every
-cached library still matches the hash recorded when it was downloaded, the
-archive is not downloaded again. A newer release, or a missing/tampered cached
-library, triggers a fresh verified download.
-
-If the GitHub API cannot be reached, a previously verified cache is used with
-a warning. With no verified cache, missing, incomplete, unsupported, or
-mismatched binaries fail the build instead of silently embedding an empty
-module.
-
-Set `GITHUB_TOKEN` or `GH_TOKEN` to avoid unauthenticated GitHub API rate
-limits. For a build that intentionally embeds no Slang compiler, opt out
-explicitly:
+If the GitHub API is unreachable, a previously verified cache is used with a warning. With no verified cache, missing, incomplete, unsupported, or mismatched binaries fail the build. Set `GITHUB_TOKEN` or `GH_TOKEN` to avoid unauthenticated rate limits. To intentionally embed no compiler:
 
 ```bash
 NGPU_ALLOW_MISSING_SLANG=1 cargo build
 ```
 
-Run `download.sh` to prefetch the latest binaries for every platform, for
-example when preparing release artifacts that copy DLLs next to shipped
-binaries:
+`./download.sh` prefetches the latest binaries for every platform (e.g. for release artifacts); it takes no version argument and verifies each archive the same way.
 
-```bash
-./download.sh
-```
-
-`download.sh` takes no version argument; it always fetches the latest release
-and verifies each archive against the GitHub API digest.
-
-Because builds always track the latest Slang release, an upstream release can
-change compiler behavior or break compatibility without a change in this
-repository. That is intentional; reproducibility is traded for always using
-the newest Slang.
-
-## How is slang.h used
-
-It is actually unused. It is just a local reference for the ffi implementation.
+Tracking latest is intentional: an upstream release can change behavior or break compatibility without a change here; reproducibility is traded for always using the newest Slang.
 
 ## Runtime loading
 
-At runtime ngpu loads Slang dynamically (search order in `src/slang/loader.rs`):
+Search order in `src/slang/loader.rs`:
 
 1. `NGPU_SLANG_PATH` if set
 2. Slang DLLs next to the running executable
-3. Cache directory — extracted from bytes embedded at compile time
+3. Cache directory, extracted from bytes embedded at compile time
 
 ## License
 
-Slang is licensed under Apache 2.0 with LLVM exception.
-See https://github.com/shader-slang/slang/blob/master/LICENSE
+Slang is Apache 2.0 with the LLVM exception: https://github.com/shader-slang/slang/blob/master/LICENSE
