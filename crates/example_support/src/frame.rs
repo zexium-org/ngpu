@@ -1,5 +1,3 @@
-//! Frame destination: window swapchain or capture dump.
-
 use crate::recording::CaptureDump;
 use ngpu::api::readback::ReadbackRing;
 use ngpu::api::{
@@ -21,13 +19,11 @@ enum Sink {
     Capture(Box<Capture>),
 }
 
-/// Pixels copied into the frame destination.
 enum Source<'a> {
     Target,
     Texture(&'a Texture),
 }
 
-/// Frame destination: window swapchain or capture dump, fed from one offscreen target.
 pub struct Output {
     sink: Sink,
     target: RenderTarget,
@@ -50,22 +46,20 @@ impl Output {
         })
     }
 
-    /// Recreate the offscreen target with a depth attachment; kept across [`Self::resize`].
+    /// Kept across [`Self::resize`].
     ///
     /// # Errors
-    ///
-    /// Fails when the render target cannot be created.
+    /// Render target creation fails.
     pub fn with_depth(mut self, device: &Device, depth: DepthFormat) -> ngpu::api::Result<Self> {
         self.depth = Some(depth);
         self.target = Self::target_for(device, self.target.format(), self.size(), self.depth)?;
         Ok(self)
     }
 
-    /// Window output; `queue` must be the queue that submits its frames.
+    /// `queue` must be the queue that submits its frames.
     ///
     /// # Errors
-    ///
-    /// Fails when the surface or render target cannot be created.
+    /// Surface or render target creation fails.
     pub fn window(device: &Device, queue: &Queue, window: &Window) -> ngpu::api::Result<Self> {
         let surface = Surface::new(device, queue, window, &SurfaceConfig::default())?;
         let target = Self::target_for(device, surface.format()?, surface.size()?, None)?;
@@ -76,11 +70,10 @@ impl Output {
         })
     }
 
-    /// Capture output configured by `NGPU_EXAMPLE_CAPTURE*`.
+    /// Configured by `NGPU_EXAMPLE_CAPTURE*`.
     ///
     /// # Errors
-    ///
-    /// Fails when the dump file, capture texture, readback ring or render target cannot be created.
+    /// Dump file, capture texture, readback ring, or render target creation fails.
     pub fn capture(device: &Device, queue: &Queue) -> ngpu::api::Result<Self> {
         let dump = CaptureDump::from_env()?;
         let (width, height) = dump.size();
@@ -124,7 +117,6 @@ impl Output {
         matches!(self.sink, Sink::Capture(_))
     }
 
-    /// Virtual frame time in capture mode.
     #[must_use]
     pub fn capture_dt(&self) -> Option<f32> {
         match &self.sink {
@@ -133,7 +125,6 @@ impl Output {
         }
     }
 
-    /// Virtual elapsed time in capture mode.
     #[must_use]
     pub fn capture_time(&self) -> Option<f32> {
         match &self.sink {
@@ -150,11 +141,10 @@ impl Output {
         }
     }
 
-    /// Surface size in window mode; no-op in capture mode.
+    /// No-op in capture mode.
     ///
     /// # Errors
-    ///
-    /// Fails when the surface or render target cannot be resized.
+    /// Surface or render target resize fails.
     pub fn resize(&mut self, device: &Device, width: u32, height: u32) -> ngpu::api::Result<()> {
         if let Sink::Window(surface) = &self.sink {
             surface.resize(width, height)?;
@@ -169,12 +159,10 @@ impl Output {
         (self.target.width(), self.target.height())
     }
 
-    /// Append the render-target copy to `encoder`, submit, and present or dump the frame.
     /// Returns the frame's submission.
     ///
     /// # Errors
-    ///
-    /// Fails when recording, submission, presentation or the capture write fails.
+    /// Recording, submission, presentation, or capture write fails.
     pub fn present(
         &mut self,
         queue: &Queue,
@@ -183,11 +171,10 @@ impl Output {
         self.submit(queue, encoder, &Source::Target)
     }
 
-    /// Like [`Self::present`], copying `source` (output size and format) instead of the target.
+    /// Copying `source` (output size and format) instead of the target.
     ///
     /// # Errors
-    ///
-    /// Fails when recording, submission, presentation or the capture write fails.
+    /// Recording, submission, presentation, or capture write fails.
     pub fn present_texture(
         &mut self,
         queue: &Queue,

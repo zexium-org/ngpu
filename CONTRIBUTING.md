@@ -1,39 +1,38 @@
-## 名称
+# Contributing
 
-- クレート名: `ngpu`
-- `goldy`、`slangpu` の名称・用語は全廃（環境変数・ログ・シェーダープレフィックスも順次 `NGPU_*` へ統一）
-- 廃止用語: `Scheme`、`Parcel`、`Ledger`、`Fondaco`、`Deposit`、`Claim`、`Petition`
+## Naming
 
-## 目的
+- Crate name: `ngpu`
+- The `goldy` / `slangpu` names and terms are abolished (env vars, logs, and shader prefixes unified under `NGPU_*`)
+- Abolished vocabulary: `Scheme`, `Parcel`, `Ledger`, `Fondaco`, `Deposit`, `Claim`, `Petition`
 
-- UI クレート（9 パス Compute Shader UI）と動画編集ソフト（Zexium）の GPU 基盤
-- Slang ネイティブ版 `wgpu`
+## Purpose
 
-## コアコンセプト
+GPU foundation for a UI crate (9-pass compute-shader UI) and a video editor (Zexium): a Slang-native `wgpu`.
 
-### 1. Slang ネイティブ `wgpu`
+## Core concepts
 
-- 公開 API: `Instance` / `Adapter` / `Device` / `Queue` / `CommandEncoder` / `ComputePass` / `RenderPass` / `RayTracingPass`
-- シェーダー: Slang から SPIR-V / DXIL / MSL を直接生成
-- 禁止: `naga`、WGSL 変換
-- 活用: ジェネリクス、モジュール、HLSL 資産、ハードウェアレイトレーシング（BLAS/TLAS・Ray Query・Ray Tracing Pipeline）
+### 1. Slang-native
 
-### 2. モダンネイティブ・完全バインドレス
+- Public API: `Instance` / `Adapter` / `Device` / `Queue` / `CommandEncoder` / `ComputePass` / `RenderPass` / `RayTracingPass`
+- Shaders: Slang directly to SPIR-V / DXIL / MSL; no `naga`, no WGSL conversion
+- Use generics, modules, HLSL assets, and hardware ray tracing (BLAS/TLAS, ray query, RT pipeline)
 
-- 対象: Vulkan 1.4 / DX12 Enhanced Barriers / Metal Argument Buffers Tier 2
-- 非対象: Web、旧世代ハードウェア
-- 廃止: `BindGroup`、レイアウトオブジェクト
-- 資源参照: バインドレス ID（`BindlessId(u32)`）を Push Constants で直接渡す
+### 2. Modern, fully bindless
 
-### 3. 厳格・軽量コードベース
+- Targets: Vulkan 1.4 / DX12 Enhanced Barriers / Metal Argument Buffers Tier 2
+- Non-targets: Web, older hardware
+- No `BindGroup` or layout objects; resources are bindless IDs (`BindlessId(u32)`) passed in push constants
 
-- 廃止済み: LLM 推論、テンソル、カーネル融合、CPU ディスパッチ、yield/petition
-- 温存: `accel`、`rt_pipeline`（3D 表現・シャドウ・レイクエリ用途）
-- 廃止対象: proc-macro `derive`（`gpu_struct!` へ置換）
-- UI: 9 パス Compute Shader UI 向けの明示的コマンド記録・バリア制御（グラフ再構築なし）
-- 動画: NV12 / YUV420P / P010 のネイティブ保持、Slang 側の色空間変換、非同期リングバッファ・リードバック
+### 3. Strict, lean codebase
 
-## 品質ゲート
+- Removed: LLM inference, tensors, kernel fusion, CPU dispatch, yield/petition
+- Kept: `accel`, `rt_pipeline` (3D, shadows, ray query)
+- To remove: proc-macro `derive` (replaced by `gpu_struct!`)
+- UI: explicit command recording and barrier control for the 9-pass compute UI (no graph rebuild)
+- Video: native NV12 / YUV420P / P010, Slang-side color conversion, async ring-buffer readback
+
+## Quality gate
 
 ```sh
 cargo clippy --all-targets --all-features --workspace -- \
@@ -44,17 +43,13 @@ cargo clippy --all-targets --all-features --workspace -- \
   -D warnings
 ```
 
-- 警告はコード修正で解消
-- `#[allow]` 禁止
-- `unsafe` 箇所: ドキュメントコメントで安全性の根拠を記述
+- Fix warnings in code; `#[allow]` is banned
+- `unsafe` sites document their safety argument
 
-## コーディング規則
+## Coding rules
 
-- `pub` は必要最小限
-- trait bound は必要最小限
-- テストは `#[cfg(test)]` モジュールに隔離
-- エラーは `Result` と `?` で伝播
-- 借用（`&T`、`&str`、`&[T]`）を優先
-- 不正状態は `enum` と Newtype で型表現（例: `BindlessId(u32)`）
-- 意図は命名と型で表現
-- 1 ファイル 500 行、1 関数 50 行を目安に分割・簡潔化
+- Minimal `pub` and trait bounds
+- Tests isolated in `#[cfg(test)]` modules
+- Propagate errors with `Result` and `?`; prefer borrows (`&T`, `&str`, `&[T]`)
+- Model invalid states with `enum`s and newtypes (e.g. `BindlessId(u32)`); express intent in names and types
+- Aim for at most 500 lines per file, 50 per function

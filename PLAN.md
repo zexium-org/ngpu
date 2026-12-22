@@ -1,84 +1,45 @@
-# 最適化
+# Optimization plan
 
-## Q1: ロック（Mutex）の撤廃と「ロックフリー化」
+## Q1: Remove the backend mutex
 
-Goldy の変更履歴（CHANGELOG.md）では、`device.inner.backend.lock()` のようにバックエンド全体を守る巨大な Mutex があり、競合と毒化（poisoning）が問題だった。
+Goldy guarded the whole backend with one large mutex (`device.inner.backend.lock()`), causing contention and poisoning. With dynamic scheduling gone, the resource table (BindlessId allocation) can use atomics (an `AtomicU32` free list) and command recording can be thread-local, so parallel encoding of video tracks and UI passes waits on no CPU lock.
 
-- ngpu でできる最適化:
-	- Scheme による複雑な動的スケジューリングが消えたため、リソーステーブル（BindlessId の割り当て）を アトミック操作（AtomicU32 によるフリーリスト） に置き換え、コマンド記録（CommandEncoder）を完全にスレッドローカル（ロックなし）にできる。
-	- マルチスレッドで複数の動画トラックや UI パスを並列エンコードする際の CPU 待ち時間をゼロにできる。
+Measured at planning time: 522 lock sites (mostly internal `lock_unpoisoned()`, not the backend mutex itself); the `GpuBackend` trait had 98 methods, 58 `&mut self` and 40 `&self`; Vulkan was already partly internally mutable.
 
-### バックエンド Mutex 撤廃計画
+Design (fixed): the trait becomes `&self` + `Send + Sync`, held as `Arc<dyn GpuBackend>`. Mutable state is confined to per-resource-kind tables inside each backend:
 
-#### 計測結果
-- ロック箇所は 522。大半は `Arc<Mutex<Box<dyn GpuBackend>>>` 自体ではなく、バックエンド内部の `lock_unpoisoned()`（上位は metal/dx12/vulkan の compute・mod・types）。
-- `GpuBackend` トレイトは 98 メソッドで、`&mut self` が 58、`&self` が 40。
-- `VulkanBackend` は `state.contexts.read_unpoisoned()` など、すでに部分的に内部可変である。
+- Handle tables: sharded slot tables (`Vec<RwLock<Slab>>`) instead of `RwLock<HashMap>`
+- Per-context state: one `Mutex` per context (uncontended)
+- ID allocation: the lock-free `SlotAllocator` (Phase 0, done)
 
-#### 方針
-- 設計は 1 つに固定する。トレイトを `&self` + `Send + Sync` にして、`Arc<dyn GpuBackend>` に置換する。
-- 可変状態は、バックエンド内部の「リソース種別ごとの表」に閉じ込める。
-- ホットパスは次の 3 種類で扱う。
-  - ハンドル表: `RwLock<HashMap>` を、シャード化したスロット表（`Vec<RwLock<Slab>>`）に置き換える。
-  - 描画コンテキストごとの状態: コンテキスト単位の `Mutex`（競合なし）を使う。
-  - ID 払い出し: Phase 0 の `SlotAllocator`（実装済み）を使う。
-- 完全なロックフリーは目標にしない。「共有単一ロック」の撤廃を目標にし、表ごとの短いロックは許容する。
+Full lock-freedom is not the goal; removing the single shared lock is. Short per-table locks are acceptable.
 
-#### 工数最小化のルール
-1. 機械的変換を優先する。`&mut self` → `&self`、`lock_unpoisoned()` 呼び出しの除去は、正規表現置換で処理する。
-2. 手作業は「状態構造体の再設計」に限る。
-3. 各 Phase の終了時に `cargo check` を 1 回だけ実行し、エラーを一括で修正する。
-   - 58 メソッドの署名変更は、コンパイラなしでは誤りやすい。
-   - 重い処理を省略する指示は維持する。ただし、ここだけは `cargo check` を許可してほしい。
-4. 各 Phase の出力は 1 つの diff とする。
+Rules: prefer mechanical conversion (`&mut self` to `&self`, removing `lock_unpoisoned()` by regex); hand work only on state-struct redesign; one `cargo check` per phase, fixing errors in bulk; one diff per phase.
 
-#### Phase 一覧
-| Phase | 内容 | 対象 | 規模 |
+| Phase | Work | Scope | Size |
 |---|---|---|---|
-| 0 | `SlotAllocator` ロックフリー化 | shared.rs | 完了 |
-| 1 | トレイト `&self` 化と `Arc<dyn GpuBackend>` 置換。Mock のみ内部可変化して検証 | mod.rs, mock.rs, runtime.rs, api/*, resource.rs（`lock_backend` 全撤去） | 約 90 箇所 |
-| 2 | Vulkan の状態分割（devices / contexts / resources / descriptors / staging）、`ResourceRegistry` のシャード化 | vulkan/* | 約 100 箇所 |
-| 3 | DX12 に同じ分割を適用（devices / contexts / resources、`ResourceRegistry` シャード化は適用済み。RTV/DSV スロットを `LogicalDevice` 単位の `Mutex` へ移設） | dx12/* | 約 100 箇所 |
-| 4 | Metal に同じ分割を適用 | metal/* | 約 110 箇所 |
-| 5 | `submission_worker`、`Owned::drop`、`Instance` の残存 `lock` 除去と、並行性テスト追加 | submission_worker.rs, context.rs, api/surface.rs | 約 40 箇所 |
+| 0 | Lock-free `SlotAllocator` | shared.rs | done |
+| 1 | Trait to `&self` + `Arc<dyn GpuBackend>`; mock internally mutable first | mod.rs, mock.rs, runtime.rs, api/*, resource.rs | ~90 sites |
+| 2 | Vulkan state split (devices/contexts/resources/descriptors/staging), sharded `ResourceRegistry` | vulkan/* | ~100 sites |
+| 3 | Same split for DX12 (registry sharding already applied; RTV/DSV slots per `LogicalDevice`) | dx12/* | ~100 sites |
+| 4 | Same split for Metal | metal/* | ~110 sites |
+| 5 | Remaining locks in `submission_worker`, `Owned::drop`, `Instance`; concurrency tests | submission_worker.rs, context.rs, api/surface.rs | ~40 sites |
 
-#### リスクと対策
-- **ロック順序によるデッドロック**: 表ごとのロックが入れ子になる。取得順序を固定し、ドキュメントコメントに記載する。
-- **`Owned::drop` の再入**: Drop 経路で `destroy` が他の表のロックを要求する。破棄を遅延キュー（既存の `DeferredQueue`）経由に統一する。
-- **ポイズン**: `parking_lot` の `Mutex` / `RwLock` に統一し、ポイズンを構造的に排除する（`lock_unpoisoned` の置換も兼ねる）。
-- **Metal / DX12 の検証不能**: 現環境では実機がなく、`cargo check` も該当 OS 限定である。Phase 3、4 は型検査までの保証になる。
+Risks: lock-order deadlocks (fix acquisition order, document it); `Owned::drop` reentrancy (route destroys through the deferred queue); poisoning (unify on `parking_lot`); Metal/DX12 unverifiable locally (type-check only). Recommended order: 1, 2, 5, 3, 4 — Vulkan alone achieves parallel encoding.
 
-#### 推奨順序
-Phase 1 → 2 → 5 → 3 → 4 の順で進める。Vulkan までで主目的（マルチスレッド並列エンコード）が達成できる。
+## Q2: Slim push constants
 
-## Q2: Push Constants の「96 バイト制限」のさらなるスリム化
+Goldy shrank push constants from 128 to 96 bytes but kept a 64-byte reservation for fusion/routing. With fusion and tensor layouts gone, push constants carry only user `BindlessId(u32)`s and parameters; most passes fit in 16-32 bytes, staying on the fastest register path (narrow Vulkan push-constant space, costly DX12 root signatures).
 
-Goldy の履歴では Push Constants が 128 バイト → 96 バイトに縮小されたが、「自動カーネル融合やルーティング用の予約領域（64 バイト分）」が残っていた。
+## Q3: Allocators tuned for video/UI
 
-- ngpu でできる最適化:
-	- 自動融合やテンソルレイアウトの仕組みが廃止されたため、Push Constants には「ユーザーが渡す BindlessId(u32) とパラメータだけ」を詰めればよい。
-	- 多くの描画や Compute パスは 16〜32 バイト程度で収まる。全バックエンド（特に Push Constant 領域が狭い Vulkan 環境や Root Signature のコストがかかる DX12）で最も高速なレジスタ渡し経路に乗せられる。
+General GPU allocators (e.g. TLSF) assume unknown lifetimes; ngpu's access patterns are known:
 
-## Q3: メモリアロケータの「動画・UI 特化チューニング」
+- Frame-linear (bump) allocator: per-frame UI vertices/instances/constants reset in bulk at frame end.
+- Fixed-size ring pools for video frames: per-resolution buckets (4K, 1080p) for render targets and intermediates, avoiding VRAM fragmentation.
 
-汎用 GPU アロケータは「どんなサイズのバッファがいつ消えるか分からない」前提で汎用アルゴリズム（TLSF 等）を使う。ngpu の用途（contixion と Zexium）はアクセスパターンが明確。
+Implemented size-class pools: shared `src/backend/slot_heaps.rs` (`ClassKey`, equal slots, `2^n` growth, empty-block release); Vulkan `vulkan/image_heap.rs` (`VkDeviceMemory` blocks); DX12 `dx12/texture_heap.rs` (`ID3D12Heap` + `CreatePlacedResource`, for `texture::create` including render-target color; MSAA color and depth stay committed); Metal `metal/texture_class_heap.rs` (per-class `MTLHeap`, falling back to primary/overflow heaps).
 
-- フレーム単位のリニアアロケータ（Bump Allocator）:
-	- UI の頂点・インスタンスデータや毎フレーム変わる定数データは、フレーム終了時に一括リセットできる。ポインタ加算のみ（数ナノ秒）のリニアアロケータに一本化できる。
-- 動画フレーム用の固定サイズ・リングプール:
-	- 4K / 1080p といった決まった解像度のレンダーターゲットや中間バッファは、サイズごとの専用プール（バケット）で使い回し、VRAM の断片化を防ぐ。
+## Q4: Barrier batching and placement
 
-### 実装状況（動画フレーム用サイズ別プール）
-
-- 共有: `src/backend/slot_heaps.rs`（サイズクラス `ClassKey`、等分スロット、`2^n` 成長、空ブロック解放）。
-- Vulkan: `vulkan/image_heap.rs`（`VkDeviceMemory` ブロック）。
-- DX12: `dx12/texture_heap.rs`（`ID3D12Heap` ブロック + `CreatePlacedResource`）。対象は `texture::create`（レンダーターゲットの色テクスチャを含む）。MSAA 色と深度は委託リソースのまま。
-- Metal: `metal/texture_class_heap.rs`（クラス別 `MTLHeap`）。収まらない場合は従来の primary / overflow ヒープへ退避。
-
-## Q4: バリア（同期）のバッチ結合と最適配置
-
-Goldy では Scheme が裏側で自動的にバリアを挿入していたが、ngpu ではコマンド記録時に明示的な状態遷移を行う。
-
-- ngpu でできる最適化:
-	- 1 回の CommandEncoder 内で発生する複数のリソースバリアを配列にまとめ、1 回の API コール（`vkCmdPipelineBarrier2` や DX12 Barrier）で一括発行する。
-	- S3（MRT）や S5（MSAA）のように「パス終了時の StoreOp::Discard と resolve」をハードウェアのタイルメモリ（オンチップキャッシュ）内で完結させ、VRAM への往復帯域を削る。
+Goldy inserted barriers automatically; ngpu transitions explicitly at record time. Batch one encoder's resource barriers into a single API call (`vkCmdPipelineBarrier2`, DX12 barriers), and keep pass-end `StoreOp::Discard` + resolve (MRT, MSAA) in tile memory instead of round-tripping VRAM.

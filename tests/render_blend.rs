@@ -1,5 +1,3 @@
-//! ブレンド状態の統合テスト。2 枚の半透明矩形を重ねて描き、読み戻した画素を CPU 計算と比較する。
-
 mod common;
 
 use bytemuck::cast_slice;
@@ -20,7 +18,7 @@ const SIZE: u32 = 4;
 const CHANNELS: usize = 4;
 const ALPHA_CHANNEL: usize = 3;
 const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
-/// UNORM8 量子化と中間パスの丸めで許容する 8bit 単位の誤差。
+/// Allowed error in 8-bit units from UNORM8 quantization and intermediate rounding.
 const TOLERANCE: f32 = 2.0;
 const UNORM8_MAX: f32 = 255.0;
 
@@ -49,7 +47,7 @@ fn color_rgba(color: Color) -> Rgba {
     [color.r, color.g, color.b, color.a]
 }
 
-/// `BlendState::ALPHA` の CPU 参照: color = `src.rgb * a + dst.rgb * (1 - a)`、alpha = `a + dst.a * (1 - a)`。
+/// `BlendState::ALPHA` CPU reference: `src.rgb*a + dst.rgb*(1-a)`, `a + dst.a*(1-a)`.
 fn alpha_reference(src: Rgba, dst: Rgba) -> Rgba {
     let a = src[3];
     std::array::from_fn(|i| {
@@ -61,7 +59,7 @@ fn alpha_reference(src: Rgba, dst: Rgba) -> Rgba {
     })
 }
 
-/// `BlendState::ADDITIVE` の CPU 参照: color = `src.rgb * a + dst.rgb`、alpha = `a + dst.a`（飽和）。
+/// `BlendState::ADDITIVE` CPU reference: `src.rgb*a + dst.rgb`, `a + dst.a` (saturating).
 fn additive_reference(src: Rgba, dst: Rgba) -> Rgba {
     let a = src[3];
     std::array::from_fn(|i| {
@@ -74,7 +72,6 @@ fn additive_reference(src: Rgba, dst: Rgba) -> Rgba {
     })
 }
 
-/// 矩形 `x0..x1` × 全高を 2 三角形で表す（NDC）。
 fn rect(x0: f32, x1: f32, color: Color) -> [Vertex2D; 6] {
     let corner = |x, y| Vertex2D::new(x, y, color);
     [
@@ -87,7 +84,7 @@ fn rect(x0: f32, x1: f32, color: Color) -> [Vertex2D; 6] {
     ]
 }
 
-/// 列 0 は A のみ、列 1・2 は A→B の重なり、列 3 は B のみが覆う。
+/// Column 0: A only; 1-2: A then B overlap; 3: B only.
 fn expected_columns(blend: fn(Rgba, Rgba) -> Rgba) -> [Rgba; SIZE as usize] {
     let background = color_rgba(BACKGROUND);
     let (a, b) = (color_rgba(RECT_A), color_rgba(RECT_B));
@@ -221,7 +218,6 @@ fn additive_blend_matches_cpu_reference() -> Result<()> {
     assert_matches_reference(BlendState::ADDITIVE, additive_reference)
 }
 
-/// 画素境界に沿う矩形では、resolve 結果が単一サンプルと一致する。
 #[test]
 fn msaa_resolve_matches_single_sample() -> Result<()> {
     let Some(gpu) = Gpu::acquire() else {

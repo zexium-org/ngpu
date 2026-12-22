@@ -1,7 +1,4 @@
-//! 複数スレッドからの資源作成・破棄の統合テスト（`ngpu::api`）。
-//!
-//! 選択されたバックエンド（Vulkan / DX12 / Metal）上で、バッファの作成と
-//! 別スレッドでの Drop が競合しないことを確認する。
+//! Buffer creation and cross-thread `Drop` must not race on the selected backend.
 
 mod common;
 

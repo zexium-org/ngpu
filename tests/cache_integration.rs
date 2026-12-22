@@ -1,12 +1,9 @@
-//! Pipeline and shader bytecode cache integration checks.
-
 #[cfg(feature = "vulkan")]
 use ngpu::api::BackendType;
 use ngpu::api::shader_cache::{NGPU_SHADER_CACHE_MAGIC, ShaderBytecodeDiskCache};
 use ngpu::api::{
     ComputePipelineDesc, Device, Instance, RequestAdapterOptions, RuntimeDescriptor, ShaderModule,
 };
-/// Simple compute shader (same intent as [`compute_integration::DOUBLE_SHADER`]).
 const CACHE_TEST_COMPUTE: &str = r"
 import ngpu_std;
 
@@ -28,7 +25,7 @@ fn try_vulkan_gpu() -> Option<(Instance, ngpu::api::Runtime)> {
     (device.backend_type() == BackendType::Vulkan).then_some((instance, device))
 }
 
-/// [`VkPipelineCache`] is serialized on Vulkan device teardown.
+/// `VkPipelineCache` is serialized on Vulkan device teardown.
 #[cfg(feature = "vulkan")]
 #[test]
 fn vk_pipeline_cache_file_written_on_drop() {
@@ -65,7 +62,7 @@ fn vk_pipeline_cache_file_written_on_drop() {
     drop(instance);
 }
 
-/// Loading a serialized [`VkPipelineCache`] on a subsequent device must not fail.
+/// Loading a serialized `VkPipelineCache` on a later device must not fail.
 #[cfg(feature = "vulkan")]
 #[test]
 fn vk_pipeline_cache_survives_reload() {
@@ -106,8 +103,7 @@ fn vk_pipeline_cache_survives_reload() {
         .expect("compute pipeline after reload");
 }
 
-/// Compiled Slang shaders flush `shader_cache.bin.zst` on runtime/compiler teardown,
-/// and a fresh runtime can load the same file.
+/// Compiled shaders flush `shader_cache.bin.zst` on teardown; a fresh runtime loads it.
 #[test]
 fn shader_cache_survives_runtime_reload() {
     let Some(cache_root) = dirs::cache_dir() else {
@@ -184,7 +180,7 @@ fn shader_cache_survives_runtime_reload() {
     );
 }
 
-/// Wrong version line in envelope → cold [`ShaderBytecodeDiskCache`] (does not corrupt process cache).
+/// Wrong envelope version yields a cold cache without corrupting the process cache.
 #[test]
 fn shader_cache_stale_version_is_ignored() {
     let td = tempfile::TempDir::new().expect("tempdir");

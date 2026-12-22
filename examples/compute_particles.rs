@@ -1,8 +1,5 @@
-//! GPU Particle Simulation Example
-//!
-//! Demonstrates compute dispatch → offscreen render pass → copy to the output.
-//!
-//! Run with: `cargo run --example compute_particles`
+//! Compute dispatch, offscreen render, copy to output.
+//! Run: `cargo run --example compute_particles --features examples`
 
 use ngpu::api::ResourceAccess;
 use ngpu::api::{

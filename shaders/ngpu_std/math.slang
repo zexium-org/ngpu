@@ -26,8 +26,7 @@ public float2 to_polar(float2 uv) {
     return float2(dist, angle);
 }
 
-/// `a + b` rounded to float on its own: the device must not reassociate it with the
-/// operation that reads it, as by adding two constant offsets first.
+/// `a + b` rounded alone; the device must not reassociate it with its reader.
 public float ngpu_exact_add(float a, float b) {
     __target_switch
     {
@@ -47,7 +46,7 @@ public float ngpu_exact_add(float a, float b) {
     }
 }
 
-/// `a - b` rounded to float on its own, as `ngpu_exact_add`.
+/// `a - b` rounded alone, as `ngpu_exact_add`.
 public float ngpu_exact_sub(float a, float b) {
     __target_switch
     {
@@ -67,8 +66,7 @@ public float ngpu_exact_sub(float a, float b) {
     }
 }
 
-/// `a * b` rounded to float on its own: the device must not contract it into a
-/// multiply-add with the operation that reads it.
+/// `a * b` rounded alone; must not contract into a multiply-add with its reader.
 public float ngpu_exact_mul(float a, float b) {
     __target_switch
     {
@@ -88,11 +86,8 @@ public float ngpu_exact_mul(float a, float b) {
     }
 }
 
-/// Logistic sigmoid.
-///
-/// `|x| < 0.5` uses the odd Taylor series through `x^11`. Larger `|x|` uses the
-/// split `exp` form, which never evaluates `exp` of a large positive argument,
-/// so large inputs saturate to 0 or 1.
+/// `|x| < 0.5`: odd Taylor series through `x^11`. Else split `exp` form, never evaluating
+/// `exp` of a large positive argument, so inputs saturate to 0 or 1.
 public float ngpu_sigmoid(float x) {
     float a = abs(x);
     if (a < 0.5) {
@@ -106,12 +101,8 @@ public float ngpu_sigmoid(float x) {
     return e / (1.0 + e);
 }
 
-/// Hyperbolic tangent.
-///
-/// `|x| < 0.5` uses the odd Taylor series through `x^11`. The identity
-/// `(1 - exp(-2|x|)) / (1 + exp(-2|x|))` cancels in f32 near zero. `|x| >= 10`
-/// is already ±1 in f32, including the softcaps at 25 and 30, so those inputs
-/// skip `exp`.
+/// `|x| < 0.5`: odd Taylor series through `x^11` (the exp identity cancels in f32 near zero).
+/// `|x| >= 10` is already +/-1 in f32, so `exp` is skipped.
 public float ngpu_tanh(float x) {
     float a = abs(x);
     if (a < 0.5) {
@@ -132,8 +123,7 @@ public float ngpu_tanh(float x) {
     return t;
 }
 
-/// `a / b` rounded to float on its own: the device must not rewrite it, as into a
-/// multiply by the reciprocal of a constant divisor.
+/// `a / b` rounded alone; must not rewrite as multiply by a reciprocal.
 public float ngpu_exact_div(float a, float b) {
     __target_switch
     {
@@ -153,10 +143,8 @@ public float ngpu_exact_div(float a, float b) {
     }
 }
 
-/// `sqrt(x)` computed on its own: the device must not simplify it with the function
-/// or operation that reads it. `ngpu_exact_exp`, `ngpu_exact_log`, `ngpu_exact_sin`
-/// and `ngpu_exact_cos` do the same for their functions, so `log(exp(x))` stays two
-/// functions rather than `x`.
+/// `sqrt(x)` alone, unsimplified by its reader; `ngpu_exact_exp/log/sin/cos` likewise,
+/// so `log(exp(x))` stays two functions.
 public float ngpu_exact_sqrt(float x) {
     __target_switch
     {

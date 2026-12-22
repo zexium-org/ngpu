@@ -13,7 +13,6 @@ pub trait PendingSubmit: Send {
 }
 
 enum WorkerMessage {
-    /// Used by present-at-submit (graphics) and by real GPU backends (Vulkan/DX12/Metal).
     #[cfg_attr(
         not(any(
             feature = "graphics",
@@ -35,7 +34,6 @@ enum WorkerMessage {
 
 pub const SUBMISSION_QUEUE_CAPACITY: usize = 128;
 
-/// Wait for a pre-scheduled submission epoch without holding the backend mutex.
 pub struct SubmissionEpochWait {
     worker: std::sync::Arc<SubmissionWorker>,
     tv: u64,
@@ -57,9 +55,7 @@ impl SubmissionEpochWait {
         self.worker.check_error()
     }
 
-    /// Like [`Self::wait`], but returns `Ok(false)` when `deadline` passes
-    /// before the epoch is submitted. A latched submission failure is still
-    /// returned as an error rather than reported as a timeout.
+    /// Like [`Self::wait`], but `Ok(false)` at `deadline`; a latched failure is still an error, not a timeout.
     pub fn wait_timeout(self, deadline: Instant) -> Result<bool> {
         if !self
             .worker
@@ -72,15 +68,10 @@ impl SubmissionEpochWait {
     }
 }
 
-/// First worker error, consumed by exactly one caller through [`Self::take`].
-///
-/// A separate failure record is retained for epoch waiters: consuming the
-/// latched error must not leave other waiters on the failing timeline value
-/// believing that the submission succeeded. The error-free hot path
-/// ([`Self::is_set`], [`Self::take`]) is one atomic load; locks are taken only
-/// when an error is stored, consumed, or observed by a waiter.
-///
-/// Lock order: both locks are leaves. No other lock is taken while either is held.
+/// First worker error, consumed by exactly one caller via [`Self::take`]. A separate record
+/// is kept for epoch waiters so consuming the latch cannot make them see success. The
+/// error-free path is one atomic load; locks only on store/consume/observe. Both locks are
+/// leaves: no other lock is taken while either is held.
 #[derive(Default)]
 struct ErrorLatch {
     set: AtomicBool,
@@ -98,8 +89,6 @@ impl ErrorLatch {
         self.set.load(Ordering::Acquire)
     }
 
-    /// Store `error`, replacing any earlier one only when `replace`.
-    ///
     /// The flag is written while `slot` is locked, before the slot changes.
     fn store(&self, tv: u64, error: anyhow::Error, replace: bool) {
         let message: Arc<str> = format!("{error:#}").into();
@@ -117,7 +106,6 @@ impl ErrorLatch {
         *slot = Some(error);
     }
 
-    /// Error observed by a waiter for `tv`, without consuming the latch.
     fn failure_for(&self, tv: u64) -> Option<anyhow::Error> {
         let failure = self.failure.lock_unpoisoned();
         failure
@@ -126,8 +114,7 @@ impl ErrorLatch {
             .map(|failure| anyhow::anyhow!("{}", failure.message))
     }
 
-    /// Consume the stored error. The flag is cleared while `slot` is locked, so a
-    /// concurrent `store` is never left with a cleared flag.
+    /// Flag cleared while `slot` is locked, so a concurrent `store` is never left flagless.
     fn take(&self) -> Option<anyhow::Error> {
         if !self.is_set() {
             return None;
@@ -138,15 +125,11 @@ impl ErrorLatch {
     }
 }
 
-/// Per-device FIFO worker.
-///
-/// Synchronization: submit counters and the error flag are atomics. The only blocking
-/// primitive is `wait_notify` (a leaf `Condvar` pair), entered after the epoch check
-/// fails, and never held while user code runs. `ErrorLatch::slot` is locked only on
-/// the error path.
+/// Synchronization: counters and the error flag are atomics; the only blocking primitive is
+/// the leaf `wait_notify` condvar, entered after the epoch check fails, never held while
+/// user code runs. `ErrorLatch::slot` locks only on the error path.
 pub struct SubmissionWorker {
     submitted_epoch: Arc<AtomicU64>,
-    /// Submits enqueued and not yet executed.
     pending: Arc<AtomicU64>,
     latched_error: Arc<ErrorLatch>,
     wait_notify: Arc<(Mutex<()>, Condvar)>,
@@ -156,8 +139,6 @@ pub struct SubmissionWorker {
 }
 
 impl SubmissionWorker {
-    /// # Errors
-    /// Fails when the OS refuses to spawn the worker thread.
     pub fn new(capacity: usize) -> Result<Self> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(capacity.max(1));
         let submitted_epoch = Arc::new(AtomicU64::new(0));
@@ -194,8 +175,7 @@ impl SubmissionWorker {
         })
     }
 
-    /// Whether every submit enqueued so far has executed. A submit run on the calling
-    /// thread while this holds keeps FIFO order with everything enqueued before it.
+    /// A submit run on the calling thread while idle keeps FIFO order with all enqueued before it.
     pub fn is_idle(&self) -> bool {
         self.pending.load(Ordering::Acquire) == 0
     }
@@ -209,10 +189,6 @@ impl SubmissionWorker {
         self.latched_error.take().map_or(Ok(()), Err)
     }
 
-    /// Enqueue work on the FIFO worker thread.
-    ///
-    /// Dead only in mock-only builds (`--no-default-features`); real backends and
-    /// graphics present-at-submit always use this path.
     #[cfg_attr(
         not(any(
             feature = "graphics",
@@ -233,11 +209,8 @@ impl SubmissionWorker {
             })
     }
 
-    /// Run one submit job on the calling thread and advance the submitted epoch.
-    ///
-    /// Used by the mock backend for compute/transfer submits so unit tests do not spawn
-    /// blocking worker waits (and backend mutex holds) under parallel `cargo test`.
-    /// FIFO present-at-submit still uses [`Self::enqueue`] so ordering matches real backends.
+    /// Run one submit on the calling thread. The mock uses this for compute/transfer so tests
+    /// spawn no blocking worker waits; present-at-submit still enqueues for real-backend ordering.
     pub fn execute_immediately(&self, tv: u64, work: Box<dyn PendingSubmit>) -> Result<()> {
         self.check_error()?;
         if self
@@ -263,9 +236,7 @@ impl SubmissionWorker {
         }
     }
 
-    /// Advance the worker epoch for GPU work executed synchronously on the caller thread
-    /// (e.g. DX12 device DIRECT-queue render submits) so [`Self::wait_submitted`] matches
-    /// [`submission_horizon`](submission_horizon).
+    /// Advance the epoch for synchronous caller-thread GPU work so waits match [`submission_horizon`].
     #[cfg(all(feature = "dx12", target_os = "windows"))]
     pub fn record_synchronous_submit(&self, tv: u64) -> Result<()> {
         self.check_error()?;
@@ -290,7 +261,6 @@ impl SubmissionWorker {
         Ok(())
     }
 
-    /// Like [`wait_submitted`](Self::wait_submitted), but no-ops when `tv` was never scheduled.
     pub fn wait_submitted_if_scheduled(&self, tv: u64, scheduled_horizon: u64) -> Result<()> {
         if tv == 0 || tv > scheduled_horizon {
             return Ok(());
@@ -298,8 +268,6 @@ impl SubmissionWorker {
         self.wait_submitted(tv)
     }
 
-    /// Like [`wait_submitted_if_scheduled`](Self::wait_submitted_if_scheduled),
-    /// but returns `Ok(false)` when `deadline` passes first.
     pub fn wait_submitted_if_scheduled_timeout(
         &self,
         tv: u64,
@@ -386,8 +354,7 @@ fn advance_submitted_epoch(
     notify_waiters(wait_notify);
 }
 
-/// Advance the epoch, drop the pending guard, then wake waiters, so a waiter
-/// that returns from `wait_submitted` already observes `is_idle()`.
+/// Advance epoch and drop the pending guard before waking, so woken waiters observe `is_idle()`.
 fn finish_submitted_epoch(
     submitted_epoch: &AtomicU64,
     wait_notify: &Arc<(Mutex<()>, Condvar)>,
@@ -528,7 +495,6 @@ pub fn allocate_timeline_value(timeline_next: &AtomicU64) -> u64 {
     timeline_next.fetch_add(1, Ordering::AcqRel)
 }
 
-/// Highest timeline value pre-allocated on this device (may still be in the worker queue).
 #[cfg(any(feature = "vulkan", feature = "dx12"))]
 pub fn submission_horizon(timeline_next: &AtomicU64) -> u64 {
     timeline_next.load(Ordering::Acquire).saturating_sub(1)

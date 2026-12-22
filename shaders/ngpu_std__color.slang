@@ -34,7 +34,7 @@ public float3 gamma_correct(float3 color, float gamma) {
     return pow(color, float3(1.0 / gamma, 1.0 / gamma, 1.0 / gamma));
 }
 
-/// リミテッドレンジのサンプル (Y, Cb, Cr) を Y:[0,1], Cb/Cr:[-0.5,0.5] へ正規化する。
+/// Limited-range (Y, Cb, Cr) to Y [0,1], Cb/Cr [-0.5,0.5].
 public float3 ngpu_limited_range_to_ycbcr(float3 yuv, uint bits)
 {
     float scale = float((1u << bits) - 1u);
@@ -45,7 +45,7 @@ public float3 ngpu_limited_range_to_ycbcr(float3 yuv, uint bits)
     return float3(y, c.x, c.y);
 }
 
-/// 正規化 YCbCr を、輝度係数 (kr, kb) の非線形 RGB へ変換する。
+/// Normalized YCbCr to nonlinear RGB with luma coefficients (kr, kb).
 public float3 ngpu_ycbcr_to_rgb(float3 ycc, float kr, float kb)
 {
     float kg = 1.0 - kr - kb;
@@ -55,7 +55,7 @@ public float3 ngpu_ycbcr_to_rgb(float3 ycc, float kr, float kb)
     return float3(r, g, b);
 }
 
-/// BT.601 / BT.709 共通の逆 OETF (非線形 -> リニア)。
+/// Inverse OETF shared by BT.601/BT.709 (nonlinear to linear).
 public float3 ngpu_bt709_to_linear(float3 v)
 {
     float3 low = v / 4.5;
@@ -63,7 +63,7 @@ public float3 ngpu_bt709_to_linear(float3 v)
     return select(v < 0.081, low, high);
 }
 
-/// SMPTE ST 2084 (PQ) の EOTF。出力は 10000 nit を 1.0 とするリニア。
+/// SMPTE ST 2084 (PQ) EOTF; linear output with 10000 nit = 1.0.
 public float3 ngpu_pq_to_linear(float3 e)
 {
     const float m1 = 0.1593017578125;
@@ -77,7 +77,7 @@ public float3 ngpu_pq_to_linear(float3 e)
     return pow(num / den, float3(1.0 / m1));
 }
 
-/// ARIB STD-B67 (HLG) の逆 OETF。出力はシーンリニア [0,1]。
+/// ARIB STD-B67 (HLG) inverse OETF; scene-linear [0,1] output.
 public float3 ngpu_hlg_to_linear(float3 e)
 {
     const float a = 0.17883277;
@@ -88,7 +88,7 @@ public float3 ngpu_hlg_to_linear(float3 e)
     return select(e <= 0.5, low, high);
 }
 
-/// リニア BT.2020 -> リニア BT.709 (ITU-R BT.2407)。
+/// Linear BT.2020 to linear BT.709 (ITU-R BT.2407).
 public float3 ngpu_bt2020_to_bt709(float3 rgb)
 {
     float3x3 m = float3x3(
@@ -98,33 +98,33 @@ public float3 ngpu_bt2020_to_bt709(float3 rgb)
     return mul(m, rgb);
 }
 
-/// SDR BT.601 リミテッドレンジ -> リニア BT.709 原色 RGB。
+/// SDR BT.601 limited range to linear BT.709-primary RGB.
 public float3 ngpu_yuv_bt601_to_linear(float3 yuv, uint bits)
 {
     return ngpu_bt709_to_linear(ngpu_ycbcr_to_rgb(ngpu_limited_range_to_ycbcr(yuv, bits), 0.299, 0.114));
 }
 
-/// SDR BT.709 リミテッドレンジ -> リニア RGB。
+/// SDR BT.709 limited range to linear RGB.
 public float3 ngpu_yuv_bt709_to_linear(float3 yuv, uint bits)
 {
     return ngpu_bt709_to_linear(ngpu_ycbcr_to_rgb(ngpu_limited_range_to_ycbcr(yuv, bits), 0.2126, 0.0722));
 }
 
-/// HDR10 (BT.2020 + PQ) -> リニア BT.709 原色 RGB。10000 nit = 1.0。
+/// HDR10 (BT.2020 + PQ) to linear BT.709-primary RGB; 10000 nit = 1.0.
 public float3 ngpu_yuv_bt2020_pq_to_linear(float3 yuv, uint bits)
 {
     float3 rgb = ngpu_ycbcr_to_rgb(ngpu_limited_range_to_ycbcr(yuv, bits), 0.2627, 0.0593);
     return ngpu_bt2020_to_bt709(ngpu_pq_to_linear(rgb));
 }
 
-/// HLG (BT.2020) -> リニア BT.709 原色 RGB。シーンリニア。
+/// HLG (BT.2020) to linear BT.709-primary RGB, scene-linear.
 public float3 ngpu_yuv_bt2020_hlg_to_linear(float3 yuv, uint bits)
 {
     float3 rgb = ngpu_ycbcr_to_rgb(ngpu_limited_range_to_ycbcr(yuv, bits), 0.2627, 0.0593);
     return ngpu_bt2020_to_bt709(ngpu_hlg_to_linear(rgb));
 }
 
-/// P010 の生バイト (Rg8Unorm の lo, hi) から 10 bit コード比 (code10 / 1023 ≒ 0..1) を復元する。
+/// P010 raw bytes (Rg8Unorm lo, hi) to 10-bit code ratio (code10 / 1023).
 public float ngpu_p010_decode(float2 lo_hi)
 {
     float raw16 = lo_hi.x * 255.0 + lo_hi.y * 255.0 * 256.0;

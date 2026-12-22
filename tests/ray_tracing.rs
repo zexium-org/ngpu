@@ -1,7 +1,5 @@
-//! レイトレーシング統合テスト（`ngpu::api`）。BLAS/TLAS ビルド、ray query、RT パイプライン、結果の読み戻し。
-//!
-//! シーン: z = 0 平面上の三角形 1 枚。8 本の平行レイが `x = (i - 3.5) * 0.2`、`y = 0` から
-//! +z 方向へ飛ぶ。y = 0 での三角形の幅は |x| < 0.35。命中は i = 2..=5。
+//! One triangle at z = 0; 8 parallel rays from `x = (i - 3.5) * 0.2`, `y = 0` toward +z.
+//! Triangle half-width at y = 0 is 0.35, so hits are i = 2..=5.
 
 mod common;
 
@@ -19,7 +17,7 @@ const OPEN_MASK: u8 = 0xFF;
 const EXPECTED_HITS: [u32; 8] = [0, 0, 1, 1, 1, 1, 0, 0];
 const NO_HITS: [u32; 8] = [0; 8];
 
-/// `RAY_MASK` は [`ray_query_source`] が置換する。
+/// `RAY_MASK` is substituted by [`ray_query_source`].
 const RAY_QUERY_TEMPLATE: &str = r"
 import ngpu_std;
 
@@ -70,7 +68,6 @@ fn ray_query_source(ray_mask: u32) -> String {
     RAY_QUERY_TEMPLATE.replace("RAY_MASK", &format!("{ray_mask:#04x}"))
 }
 
-/// 三角形 1 枚の BLAS と、それを 1 インスタンス参照する TLAS。
 struct Scene {
     _blas: AccelerationStructure,
     tlas: AccelerationStructure,
@@ -84,15 +81,12 @@ impl Scene {
     }
 }
 
-/// Stage marker: nextest captures stderr, so the last marker before an
-/// abort names the crashing step.
+/// nextest captures stderr, so the last marker before an abort names the crashing step.
 fn stage(name: &str) {
     eprintln!("[rt-test] stage: {name}");
 }
 
-/// Turn on DX12 debug layer + GBV + info-queue dumps for this test process.
-/// Must run before `Gpu::acquire` creates the first DX12 device; overrides
-/// CI's `NGPU_DX12_NO_DEBUG=1` (explicit trace request wins in the backend).
+/// Must run before the first DX12 device; overrides CI's `NGPU_DX12_NO_DEBUG=1`.
 fn enable_rt_diagnostics() {
     // SAFETY: nextest runs each test in its own process; set before any
     // backend thread reads the environment.
@@ -173,7 +167,7 @@ fn read_hits(gpu: &Gpu, hits: &Buffer) -> Result<Vec<u32>> {
     Ok(words)
 }
 
-/// ray query カーネルを 1 回走らせ、レイごとの命中フラグを返す。`None` はアダプター非対応。
+/// One ray-query run, returning per-ray hit flags; `None` if unsupported.
 fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<Option<Vec<u32>>> {
     if !gpu
         .device

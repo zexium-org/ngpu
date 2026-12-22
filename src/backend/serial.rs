@@ -1,5 +1,4 @@
-//! Thread-safe backend facade: [`GpuBackend`] takes `&self`; [`SerialBackend`] adapts a
-//! [`GpuBackendMut`] backend behind one mutex until each backend is natively concurrent.
+//! `&self` backend facade; [`SerialBackend`] serializes a [`GpuBackendMut`] behind one mutex.
 
 use super::{
     AccelerationStructureHandle, AdapterInfo, Arc, BackendType, BufferFlags, BufferHandle,
@@ -19,18 +18,15 @@ use super::{
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
-/// Shared backend handle. Callers do not manage the backend mutex directly.
 pub type SharedBackend = Arc<dyn GpuBackend>;
 
-/// `&self` backend interface. Implementations own their synchronization.
+/// `&self` backend interface; implementations own their synchronization.
 ///
-/// Destroy methods must be safe to call from resource `Drop`, including while another
-/// backend operation (or a `with_any_mut` callback) holds the backend lock on the same
-/// thread. Implementations may therefore defer the concrete destroy until the lock is
-/// available; deferred destroys run before the next backend operation and on backend
-/// shutdown. The concrete backend remains responsible for GPU retirement deferral.
+/// Destroy methods must be safe from resource `Drop`, even while another operation
+/// (or a `with_any_mut` callback) holds the backend lock on the same thread, so
+/// destroys may defer until the lock is free. Deferred destroys run before the next
+/// backend operation and on shutdown; GPU retirement deferral stays with the backend.
 pub trait GpuBackend: Send + Sync {
-    /// Run `f` on the concrete backend (test hook for downcasting).
     #[cfg(test)]
     fn with_any_mut(&self, f: &mut dyn FnMut(&mut dyn std::any::Any));
 
@@ -57,7 +53,6 @@ pub trait GpuBackend: Send + Sync {
         ctx: ContextHandle,
     ) -> Option<Box<dyn ContextDestroyHandle>>;
 
-    /// Destroy a context, deferring if the backend lock is currently held.
     fn destroy_context(&self, ctx: ContextHandle) {
         if let Some(handle) = self.detach_context_for_destroy(ctx) {
             run_context_destroy(handle);
@@ -435,10 +430,7 @@ pub trait GpuBackend: Send + Sync {
 }
 
 /// A destroy deferred because the backend mutex was held when `Drop` ran.
-///
-/// The queue lives outside the backend mutex, so enqueueing never waits for a backend
-/// operation (or a `with_any_mut` callback) on another thread, and never deadlocks when
-/// the current thread already holds that mutex. Items are executed FIFO.
+/// The queue lives outside that mutex (enqueue never waits or deadlocks) and drains FIFO.
 enum DeferredDestroy {
     Device(DeviceHandle),
     Context(ContextHandle),
@@ -458,26 +450,21 @@ enum DeferredDestroy {
     RayTracingPipeline(RayTracingPipelineHandle),
 }
 
-/// Serializes a [`GpuBackendMut`] backend behind one mutex.
-///
-/// Non-destroy operations take the mutex directly. Destroy operations enqueue onto a
-/// separate FIFO queue and then try to drain it: if the mutex is free the destroy runs
-/// synchronously as before; if it is held (by this thread's `with_any_mut` callback or
-/// by another thread) the destroy runs before the next backend operation, after the
-/// callback returns, or when this backend is dropped, whichever comes first.
+/// Serializes a [`GpuBackendMut`] behind one mutex.
+/// Destroys enqueue on a separate FIFO queue and drain when the mutex is free:
+/// synchronously if possible, else before the next operation, after the holding
+/// callback returns, or on drop, whichever comes first.
 pub struct SerialBackend {
     inner: Arc<Mutex<Box<dyn GpuBackendMut>>>,
     deferred_destroys: Mutex<VecDeque<DeferredDestroy>>,
 }
 
 impl SerialBackend {
-    /// Wrap `backend` as a [`SharedBackend`].
     #[must_use]
     pub fn shared(backend: Box<dyn GpuBackendMut>) -> SharedBackend {
         Self::from_shared(Arc::new(Mutex::new(backend)))
     }
 
-    /// Wrap an already shared backend as a [`SharedBackend`].
     #[must_use]
     pub fn from_shared(inner: Arc<Mutex<Box<dyn GpuBackendMut>>>) -> SharedBackend {
         Arc::new(Self {
@@ -505,8 +492,7 @@ impl SerialBackend {
         }
     }
 
-    /// Execute queued destroys FIFO, returning the backend guard for the caller's own
-    /// operation so no queued destroy is overtaken by a later backend call.
+    /// Drain queued destroys FIFO, returning the guard so no destroy is overtaken.
     fn drain_deferred_destroys<'a>(
         &'a self,
         mut guard: MutexGuard<'a, Box<dyn GpuBackendMut>>,

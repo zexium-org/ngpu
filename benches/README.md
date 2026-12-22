@@ -1,44 +1,17 @@
 # Benchmarks
 
-Headless CPU-side benchmarks against the mock backend. No GPU is used and
-no benchmark framework is required (std timing only, no extra dependencies).
-
-## Running
+Headless CPU-side benchmarks against the mock backend: no GPU, no framework (std timing only).
 
 ```sh
 cargo bench --no-default-features --features mock --bench mock_encoding
+NGPU_BENCH_QUICK=1 cargo bench --no-default-features --features mock --bench mock_encoding  # smoke run
 ```
 
-The `mock` feature exposes the mock backend through the doc-hidden
-`ngpu::__private::mock_device` entry point; it is not part of the supported
-public API and is not enabled by default. Building still needs the usual
-Slang toolchain availability, because the benchmark creates one compute
-pipeline during setup (outside the timed regions).
+The `mock` feature exposes the doc-hidden `ngpu::__private::mock_device`; it is not public API and off by default. Building still needs the Slang toolchain (setup creates one compute pipeline, outside the timed regions). A full run takes a few seconds.
 
-A full run takes a few seconds. `NGPU_BENCH_QUICK=1` shrinks the workload
-for a smoke run:
+## Measured
 
-```sh
-NGPU_BENCH_QUICK=1 cargo bench --no-default-features --features mock --bench mock_encoding
-```
+1. **Parallel encoding throughput** — a fixed total of compute passes (bind, one declared use, push constants, dispatch) recorded across 1/2/4/8 threads, each with its own encoder and buffer. Buffers are finished and dropped, not submitted: pure recording cost and scaling. Workers spawn once per thread count and release through a barrier, excluding spawn cost.
+2. **Barrier derivation cost** — pre-recorded submissions declaring N buffers (0/16/64/256/1024), submitted back to back with alternating write/read access so every resource transitions each time. This is the whole `Queue::submit` path (binding lowering, tracker clone, derivation, mock submission); `incremental_ns/resource` subtracts the 0-resource overhead to approximate per-resource derivation.
 
-## What is measured
-
-1. **Parallel encoding throughput** — a fixed total number of compute
-   passes (pipeline bind, one declared use, push constants, dispatch) is
-   recorded across 1/2/4/8 threads, each with its own encoder and buffer.
-   Command buffers are finished and dropped, not submitted, so this is pure
-   recording cost and how it scales. Workers are spawned once per thread
-   count and released through a barrier, so spawn cost is excluded.
-2. **Barrier derivation cost** — submissions declaring N buffers
-   (0/16/64/256/1024) are pre-recorded outside the timed region and then
-   submitted back to back, alternating write/read access so every declared
-   resource transitions on every submission. This measures the whole
-   `Queue::submit` path (binding lowering, usage-tracker clone and barrier
-   derivation, mock-backend submission), not derivation in isolation; the
-   `incremental_ns/resource` column subtracts the 0-resource submit
-   overhead to approximate the per-resource derivation cost.
-
-Numbers are medians of repeated rounds. They describe this machine and the
-mock backend only: real backends add driver recording/submission work that
-these benchmarks deliberately exclude.
+Numbers are medians of repeated rounds, for this machine and the mock only: real backends add driver work these benchmarks exclude.

@@ -1,7 +1,4 @@
-//! Mock backend for testing.
-//!
-//! This backend validates command sequences without requiring GPU hardware,
-//! enabling unit tests to run in CI environments.
+//! Mock backend: validates command sequences without GPU hardware, for CI unit tests.
 
 use super::{
     AccelBuildCommand, AccelerationStructureHandle, AdapterInfo, BarrierResource, BufferHandle,
@@ -29,42 +26,25 @@ use std::sync::{
     Arc, Barrier as ThreadBarrier, Mutex, MutexGuard, RwLockReadGuard, RwLockWriteGuard,
 };
 
-/// Mock GPU backend for testing.
-///
-/// Tracks resource creation/destruction and command recording
-/// without actually performing GPU operations.
-///
-/// All mutable state lives in [`MockShared`] so a per-context
-/// [`MockSubmitSession`] can submit without the global backend mutex
-/// (mirroring the Vulkan/DX12 sessions). `MockBackend` itself only holds
-/// test-configuration knobs read on the `GpuBackendMut` path.
+/// All mutable state lives in [`MockShared`] so per-context sessions submit without the
+/// global backend mutex, mirroring Vulkan/DX12. `MockBackend` holds only test knobs.
 pub struct MockBackend {
     shared: Arc<MockShared>,
-    /// Barrier state-machine validation on submit (default `true`).
-    ///
-    /// Synced into the shared state when a submit session is cloned and on
-    /// every `GpuBackendMut` submit, so toggling it before context creation
-    /// (or before a direct backend submit) takes effect. Toggling it after
-    /// a session was cloned, without an intervening backend submit, does
-    /// not affect that session.
+    /// Barrier validation on submit (default `true`), synced into shared state at session clone
+    /// and on every direct submit; toggling after a clone, without a direct submit, does not
+    /// affect that session.
     pub barrier_validation: bool,
-    /// Default format for new surfaces (simulates GPU/display preference)
     #[cfg(feature = "graphics")]
     pub default_surface_format: TextureFormat,
-    /// Error returned by the next `begin_frame` call, then cleared.
+    /// Error returned by the next `begin_frame`, then cleared.
     #[cfg(feature = "graphics")]
     pub next_acquire_error: Option<crate::error::SurfaceError>,
-    /// When true, fresh/replay planners fuse upload partitions with the following compute
-    /// partition (Metal submit path tests).
+    /// Fuse upload partitions with the following compute partition (Metal submit path tests).
     pub fuse_upload_with_compute_partitions: bool,
-    /// Reported as [`crate::runtime::RuntimeCapabilities::subgroup_width`].
     pub subgroup_width: Option<u32>,
 }
 
-/// Resource tables shared between [`MockBackend`] and submit sessions.
-///
-/// Guarded by a [`SharedState`]: submits take it briefly (snapshot for barrier
-/// validation, then per-copy execution), never across a whole submit.
+/// Submits take this briefly (snapshot, then per-copy execution), never across a whole submit.
 struct MockTables {
     adapters: Vec<AdapterInfo>,
     devices: HashMap<DeviceHandle, MockDevice>,
@@ -93,10 +73,9 @@ struct MockTables {
     next_sampler_handle: SamplerHandle,
     accels: HashMap<AccelerationStructureHandle, u32>,
     next_accel_handle: AccelerationStructureHandle,
-    /// Next bindless index to assign (shared across buffers, textures, samplers).
-    /// Starts at 1: 0 is reserved (`video::UNUSED_PLANE_WORD`).
+    /// Shared across buffers/textures/samplers; starts at 1 (0 is `video::UNUSED_PLANE_WORD`).
     next_bindless_index: u32,
-    /// Runtime-global submission sequence (shared value space across contexts on one queue).
+    /// Shared value space across contexts on one queue.
     device_retired_floor: HashMap<DeviceHandle, Arc<std::sync::atomic::AtomicU64>>,
     #[cfg(feature = "graphics")]
     surface_pending_acquire: HashMap<SurfaceHandle, u32>,
@@ -104,66 +83,37 @@ struct MockTables {
     next_context_id: ContextHandle,
 }
 
-/// Recorded command log + counters, for test verification.
-///
-/// Behind its own `Mutex`, separate from the tables, so recording a submit
-/// never needs the tables lock. Read back through the `MockBackend`
-/// accessors (`recorded_commands()`, `compute_dispatch_count()`, ...),
-/// which clone out of the lock.
+/// Behind its own mutex, separate from the tables, so recording never needs the tables lock;
+/// accessors clone out of the lock.
 #[derive(Default)]
 struct MockLog {
-    /// Render commands recorded during render operations
     recorded_commands: Vec<Vec<RenderCommand>>,
-    /// Compute commands recorded during dispatch operations
     recorded_compute_commands: Vec<Vec<GpuCommand>>,
-    /// Targets that were created (for verification)
     targets_created: Vec<(u32, u32, TextureFormat)>,
-    /// Targets with depth buffer that were created (for verification)
     targets_with_depth_created: Vec<(u32, u32, TextureFormat, Option<DepthFormat>)>,
-    /// Color format list of every render target created, in creation order.
     target_format_lists_created: Vec<Vec<TextureFormat>>,
-    /// Count of surface presents performed
     surface_present_count: usize,
-    /// Count of textures created
     textures_created: usize,
-    /// Count of samplers created
     samplers_created: usize,
-    /// Count of compute/graph submits performed
     compute_dispatch_count: usize,
-    /// Cross-context epoch waits recorded per standalone/graph submit (mock tests).
     recorded_waits: Vec<Vec<crate::timeline::Epoch>>,
-    /// Host-observed epochs recorded per submit (mock tests / deferred host writes).
     recorded_host_observed_waits: Vec<Vec<crate::timeline::Epoch>>,
-    /// Deferred host writes recorded per submit (mock tests).
     recorded_deferred_host_writes: Vec<Vec<crate::backend::DeferredHostWrite>>,
-    /// Whether each `submit_graph` call received `sync = Some(...)`.
-    ///
-    /// When `Some`, the backend knows to suppress its legacy blanket-acquire barrier and
-    /// rely on the scoped prologue that was folded into the command list.
+    /// `Some` suppresses the legacy blanket acquire in favor of the scoped prologue.
     recorded_graph_syncs: Vec<bool>,
-    /// Count of `wait_until` calls (for verifying no CPU waits in unified paths)
     wait_until_count: usize,
-    /// Count of withdraw staging staging buffer allocations
     readback_alloc_count: usize,
-    /// Withdraw staging buffers freed via [`GpuBackendMut::free_readback_buffer`].
     readback_free_count: usize,
 }
 
-/// State shared between [`MockBackend`] and every [`MockSubmitSession`].
 struct MockShared {
     tables: SharedState<MockTables>,
     log: Mutex<MockLog>,
-    /// Barrier state machine. Locked only to clone-validate-commit a
-    /// submit stream, never across recording/execution.
+    /// Locked only to clone-validate-commit a submit stream, never across recording/execution.
     barrier: Mutex<MockBarrierState>,
-    /// Mirror of [`MockBackend::barrier_validation`] for sessions.
     barrier_validation: AtomicBool,
-    /// Test hook: when set, every top-level submit waits on this rendezvous
-    /// after barrier validation and before recording/execution, holding no
-    /// locks. Two concurrent submits must both reach it; under the old
-    /// `LockedSubmitSession` design (global backend mutex held across the
-    /// whole submit) the second submit could never arrive and the first
-    /// would wait forever.
+    /// Test hook: submits rendezvous here after validation, holding no locks. Two concurrent
+    /// submits must both arrive; under a global-mutex design the second never could.
     submit_rendezvous: Mutex<Option<Arc<ThreadBarrier>>>,
 }
 
@@ -190,7 +140,6 @@ impl crate::backend::submission_worker::PendingSubmit for MockPendingSubmit {
     }
 }
 
-/// Per-context submission stream state (mock timeline + signals).
 struct MockContextState {
     device: DeviceHandle,
     completed: u64,
@@ -223,14 +172,13 @@ impl ContextDestroyHandle for MockContextDestroyHandle {
 #[expect(dead_code)]
 struct MockBuffer {
     device_handle: DeviceHandle,
-    /// Logical byte size.
     size: u64,
-    /// Backing storage (`data.len()`).
+    /// Backing storage length, vs the logical `size`.
     alloc_size: u64,
     data: Vec<u8>,
     bindless_index: u32,
     flags: BufferFlags,
-    /// Grant-read staging buffer (persistently CPU-readable; no bindless slot).
+    /// Persistently CPU-readable; no bindless slot.
     is_withdraw_staging: bool,
     texture_copy_footprint: Option<crate::backend::TextureCopyFootprint>,
 }
@@ -258,11 +206,9 @@ struct MockRenderTarget {
     height: u32,
     formats: Vec<TextureFormat>,
     depth_format: Option<DepthFormat>,
-    /// Color attachments as mock textures (pixel data all zeros by default).
     textures: Vec<TextureHandle>,
 }
 
-/// One mip level of a [`MockTexture`].
 struct MockLevel {
     width: u32,
     height: u32,
@@ -272,11 +218,11 @@ struct MockLevel {
 struct MockTexture {
     device_handle: DeviceHandle,
     format: TextureFormat,
-    /// Pixel data per mip level; `levels[0]` is the largest.
+    /// `levels[0]` is the largest.
     levels: Vec<MockLevel>,
-    /// Storage (UAV) slots indexed by mip level. Empty for sampled-only textures.
+    /// Indexed by mip level; empty for sampled-only textures.
     storage_indices: Vec<u32>,
-    /// Sampled (SRV) slot covering all mip levels. `None` for storage-only textures.
+    /// Covering all mips; `None` for storage-only textures.
     sampled_bindless_index: Option<u32>,
 }
 
@@ -318,10 +264,7 @@ struct MockSampler {
     bindless_index: u32,
 }
 
-/// Simulated swapchain depth.
-///
-/// Real backends rotate a fixed `frame_slot` set (`MAX_FRAMES_IN_FLIGHT`); mock
-/// must do the same.
+/// Real backends rotate a fixed `frame_slot` set; the mock must do the same.
 #[cfg(feature = "graphics")]
 const MOCK_SWAPCHAIN_IMAGES: u32 = 2;
 
@@ -331,14 +274,12 @@ struct MockSurface {
     width: u32,
     height: u32,
     format: TextureFormat,
-    /// Next `frame_slot` / image index in `0..MOCK_SWAPCHAIN_IMAGES`.
     next_image: SwapchainImageHandle,
     current_texture_handle: Option<TextureHandle>,
     pending_frame_compute: Vec<GpuCommand>,
 }
 
 impl MockBackend {
-    /// Create a new mock backend with one simulated adapter.
     pub fn new() -> Self {
         Self {
             shared: Arc::new(MockShared {
@@ -410,11 +351,8 @@ impl MockBackend {
         self.shared.log.lock_unpoisoned()
     }
 
-    /// Retire a surface's current frame image: remove its texture and forget
-    /// its barrier state, mirroring present. Resize, present-mode change,
-    /// surface destruction, and a fresh acquire all retire the previous
-    /// image; without this the mock leaked the texture and kept stale
-    /// synced usage for a handle a real backend would reuse.
+    /// Retire the current frame image (texture + barrier state), as present does; resize,
+    /// present-mode change, destruction, and fresh acquire all retire the previous image.
     #[cfg(feature = "graphics")]
     fn retire_surface_texture(&self, surface: SurfaceHandle) {
         let texture = {
@@ -434,39 +372,32 @@ impl MockBackend {
         }
     }
 
-    /// Push [`Self::barrier_validation`] into the shared state sessions read.
     fn sync_barrier_validation(&self) {
         self.shared
             .barrier_validation
             .store(self.barrier_validation, Ordering::Relaxed);
     }
 
-    /// Install (or clear) the submit rendezvous test hook. See
-    /// `MockShared::submit_rendezvous`.
     #[cfg_attr(not(test), expect(dead_code, reason = "test hook"))]
     pub(crate) fn set_submit_rendezvous(&self, rendezvous: Option<Arc<ThreadBarrier>>) {
         *self.shared.submit_rendezvous.lock_unpoisoned() = rendezvous;
     }
 
-    /// Render commands recorded during render operations (clone).
     #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn recorded_commands(&self) -> Vec<Vec<RenderCommand>> {
         self.log_mut().recorded_commands.clone()
     }
 
-    /// Compute commands recorded during dispatch operations (clone).
     #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn recorded_compute_commands(&self) -> Vec<Vec<GpuCommand>> {
         self.log_mut().recorded_compute_commands.clone()
     }
 
-    /// Targets that were created (clone).
     #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn targets_created(&self) -> Vec<(u32, u32, TextureFormat)> {
         self.log_mut().targets_created.clone()
     }
 
-    /// Targets with depth buffer that were created (clone).
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn targets_with_depth_created(
         &self,
@@ -474,85 +405,71 @@ impl MockBackend {
         self.log_mut().targets_with_depth_created.clone()
     }
 
-    /// Color format list of every render target created (clone).
     #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn target_format_lists_created(&self) -> Vec<Vec<TextureFormat>> {
         self.log_mut().target_format_lists_created.clone()
     }
 
-    /// Count of surface presents performed.
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn surface_present_count(&self) -> usize {
         self.log_mut().surface_present_count
     }
 
-    /// Count of textures created.
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn textures_created(&self) -> usize {
         self.log_mut().textures_created
     }
 
-    /// Count of samplers created.
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn samplers_created(&self) -> usize {
         self.log_mut().samplers_created
     }
 
-    /// Count of compute/graph submits performed.
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn compute_dispatch_count(&self) -> usize {
         self.log_mut().compute_dispatch_count
     }
 
-    /// Cross-context epoch waits recorded per submit (clone).
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_waits(&self) -> Vec<Vec<crate::timeline::Epoch>> {
         self.log_mut().recorded_waits.clone()
     }
 
-    /// Host-observed epochs recorded per submit (clone).
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_host_observed_waits(&self) -> Vec<Vec<crate::timeline::Epoch>> {
         self.log_mut().recorded_host_observed_waits.clone()
     }
 
-    /// Deferred host writes recorded per submit (clone).
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_deferred_host_writes(&self) -> Vec<Vec<crate::backend::DeferredHostWrite>> {
         self.log_mut().recorded_deferred_host_writes.clone()
     }
 
-    /// Whether each `submit_graph` call received `sync = Some(...)` (clone).
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn recorded_graph_syncs(&self) -> Vec<bool> {
         self.log_mut().recorded_graph_syncs.clone()
     }
 
-    /// Count of `wait_until` calls.
     #[cfg_attr(not(test), expect(dead_code, reason = "test verification accessor"))]
     pub fn wait_until_count(&self) -> usize {
         self.log_mut().wait_until_count
     }
 
-    /// Count of withdraw staging buffer allocations.
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn readback_alloc_count(&self) -> usize {
         self.log_mut().readback_alloc_count
     }
 
-    /// Withdraw staging buffers freed via `free_readback_buffer`.
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn readback_free_count(&self) -> usize {
         self.log_mut().readback_free_count
     }
 
-    /// Live buffer count (destroy/deferral tests).
     #[cfg(test)]
     pub(crate) fn buffer_count(&self) -> usize {
         self.tables().buffers.len()
     }
 
-    /// Live texture count (destroy/deferral tests).
     #[cfg(test)]
     pub(crate) fn texture_count(&self) -> usize {
         self.tables().textures.len()
@@ -563,7 +480,6 @@ impl MockBackend {
         self.shared.context_arc(ctx)
     }
 
-    /// Max completed over live contexts on `device`, floored by `retired_floor`.
     #[cfg(test)]
     fn device_retired(&self, device: DeviceHandle) -> u64 {
         let tables = self.tables();
@@ -582,7 +498,6 @@ impl MockBackend {
         floor.max(max_ctx)
     }
 
-    /// Pixel data of one mip level (test verification).
     #[cfg(test)]
     fn texture_level_data(&self, texture: TextureHandle, mip_level: u32) -> Vec<u8> {
         let tables = self.tables();
@@ -593,7 +508,6 @@ impl MockBackend {
             .map_or_default(|level| level.data.clone())
     }
 
-    /// Whether a texture handle is live (test verification).
     #[cfg(test)]
     fn has_texture(&self, texture: TextureHandle) -> bool {
         self.tables().textures.contains_key(&texture)
@@ -611,17 +525,11 @@ impl MockBackend {
     }
 }
 
-/// Barrier tracker key: resource plus optional mip level.
-///
-/// `None` is the whole resource (declared uses, explicit barriers, whole
-/// copies); `Some(mip)` is a single mip (region copies/writes, storage-image
-/// bindless slots). Whole-resource and per-mip state cross-check each other
-/// in [`MockBarrierState`], so a whole-texture write still blocks a
-/// single-mip read and vice versa.
+/// `None` is the whole resource, `Some(mip)` one mip; whole and per-mip state cross-check,
+/// so a whole-texture write blocks a single-mip read and vice versa.
 type BarrierKey = (BarrierResource, Option<u32>);
 
-/// Barrier state machine: a [`UsageTracker`] plus the set of mip levels
-/// seen per texture (needed to expand whole-resource checks to mips).
+/// Usage tracker plus mip levels seen per texture (to expand whole-resource checks).
 #[derive(Clone, Default)]
 struct MockBarrierState {
     tracker: UsageTracker<BarrierKey>,
@@ -641,10 +549,8 @@ impl MockBarrierState {
         }
     }
 
-    /// Record a use, checking whole-resource state against per-mip uses and
-    /// per-mip state against whole-resource uses. On violation every key is
-    /// still applied (the caller discards the clone when enforcing, or
-    /// records an implicit use when not), and the first violation wins.
+    /// Check whole state against per-mip uses and vice versa. On violation every key still
+    /// applies (the caller discards the clone when enforcing); first violation wins.
     fn check_use(
         &mut self,
         key: BarrierKey,
@@ -682,8 +588,7 @@ impl MockBarrierState {
         first_err.map_or(Ok(()), Err)
     }
 
-    /// Record an explicit barrier. Barriers name the whole resource, so
-    /// they also advance every known mip.
+    /// Barriers name the whole resource, so they advance every known mip.
     fn check_barrier(
         &mut self,
         resource: BarrierResource,
@@ -702,9 +607,7 @@ impl MockBarrierState {
         first_err.map_or(Ok(()), Err)
     }
 
-    /// Implicit-sync use (copies, clears, batched writes, render
-    /// attachments): prior state is treated as synced, this use becomes
-    /// both synced and pending, so the next use is judged normally.
+    /// Prior state treated as synced; this use becomes synced and pending.
     fn record_implicit(&mut self, key: BarrierKey, usage: Usage) {
         let (resource, mip) = key;
         if mip.is_some() {
@@ -717,7 +620,6 @@ impl MockBarrierState {
         self.tracker.record_implicit_use(key, usage);
     }
 
-    /// Forget all state for a resource (host write, destroy).
     fn forget(&mut self, resource: BarrierResource) {
         for mip_key in self.mip_keys(resource) {
             self.tracker.forget(&mip_key);
@@ -730,9 +632,7 @@ impl MockBarrierState {
         self.tracker.submit_boundary();
     }
 
-    /// Apply one submit stream. When `enforce` is false, violations are
-    /// absorbed as implicit uses so the tracker stays roughly current and
-    /// re-enabling validation does not start from stale state.
+    /// With `enforce` false, violations absorb as implicit uses so re-enabling starts current.
     fn apply(&mut self, events: &[BarrierEvent], enforce: bool) -> Result<()> {
         for event in events {
             let outcome = match *event {
@@ -762,34 +662,25 @@ impl MockBarrierState {
                 if let BarrierEvent::Use(key, usage) = *event {
                     self.record_implicit(key, usage);
                 }
-                // Barrier violations already advanced the tracker to `after`.
             }
         }
         Ok(())
     }
 }
 
-/// One barrier-relevant step of a submit stream, in stream order.
 #[derive(Debug, Clone, Copy)]
 enum BarrierEvent {
-    /// A use that must be hazard-free against prior state.
     Use(BarrierKey, Usage),
-    /// A use with implicit synchronization before it (copy/clear/write).
     ImplicitUse(BarrierKey, Usage),
-    /// An explicit `ResourceBarrier` (whole resource).
     Barrier {
         resource: BarrierResource,
         before: Usage,
         after: Usage,
     },
-    /// A render segment declared a sampled/storage use of its own
-    /// color/depth attachment (feedback loop).
     FeedbackLoop(BarrierResource),
 }
 
-/// What a bindless index refers to, for reverse-mapping bound indices to
-/// resources during barrier inference. Samplers/accels are omitted (no
-/// barrier state); unknown indices are ignored by the builder.
+/// Reverse-maps bound indices for barrier inference; samplers/accels omitted, unknown ignored.
 #[derive(Debug, Clone, Copy)]
 enum BindlessRef {
     Buffer(BufferHandle),
@@ -797,16 +688,13 @@ enum BindlessRef {
     TextureSampled(TextureHandle),
 }
 
-/// Tables snapshot taken under a brief read lock before validation, so the
-/// stream walk itself holds no locks.
+/// Snapshot under a brief read lock so the stream walk holds no locks.
 struct BarrierSnapshot {
     bindless: HashMap<u32, BindlessRef>,
     #[cfg(feature = "graphics")]
-    /// Color attachment textures and whether the target has a depth buffer.
     render_targets: HashMap<RenderTargetHandle, (Vec<TextureHandle>, bool)>,
 }
 
-/// Shader stage a bound resource is inferred to be used from.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
     not(feature = "graphics"),
@@ -829,8 +717,7 @@ impl UseStage {
         }
     }
 
-    /// Conservative storage write (bindless buffers/storage images: the
-    /// mock cannot tell read from write, so assume write).
+    /// The mock cannot tell read from write for bindless resources, so assume write.
     fn storage_write(self) -> Usage {
         match self {
             Self::Compute => Usage::COMPUTE_STORAGE_WRITE,
@@ -861,7 +748,6 @@ impl UseStage {
     }
 }
 
-/// A resource bound for the next dispatch/draw, before stage is known.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
     not(feature = "graphics"),
@@ -905,9 +791,7 @@ impl BoundRef {
     }
 }
 
-/// Merge uses of the same key into their union (one dispatch may bind a
-/// texture as both storage and sampled; that is one use, not a hazard
-/// against itself).
+/// One dispatch binding a texture both ways is one use, not a hazard against itself.
 fn merge_uses(uses: Vec<(BarrierKey, Usage)>) -> Vec<(BarrierKey, Usage)> {
     let mut merged: Vec<(BarrierKey, Usage)> = Vec::with_capacity(uses.len());
     for (key, usage) in uses {
@@ -920,27 +804,14 @@ fn merge_uses(uses: Vec<(BarrierKey, Usage)>) -> Vec<(BarrierKey, Usage)> {
     merged
 }
 
-/// Walks a command stream and derives the barrier events it implies.
-///
-/// Inference rules:
-/// - `DeclaredUses` is authoritative for the next dispatch/trace: its uses
-///   are checked as-is and bindless inference for that dispatch is skipped.
-///   A marker immediately before a render segment is authoritative for the
-///   whole segment's draws the same way (the queue derives its barriers
-///   before the pass begins, so the declared uses are checked before the
-///   segment's attachment writes).
-/// - Copies/clears/batched writes are implicit-sync uses (`COPY_READ` /
-///   `COPY_WRITE` pending afterwards), mirroring the queue's tracker.
-/// - `DispatchIndirect` reads its argument buffer (`INDIRECT_READ`).
-/// - Render color attachments are implicit `COLOR_ATTACHMENT_WRITE`s and
-///   the depth attachment is an implicit use with the segment's recorded
-///   usage; a marker declaring a sampled/storage use of the segment's own
-///   color/depth attachment is a feedback loop. Vertex/index buffers are
-///   read at draw; bound resources are inferred
-///   at draw like at dispatch, unless the segment declared its uses.
-/// - Bindless indices reverse-map through the snapshot: textures keep
-///   their sampled/storage (and mip) identity, buffers are conservatively
-///   storage writes, unknown indices are ignored.
+/// Derive barrier events from a command stream:
+/// - `DeclaredUses` is authoritative for the next dispatch/trace or render segment; bindless
+///   inference for it is skipped, and segment declarations check before attachment writes.
+/// - Copies/clears/batched writes are implicit-sync uses, mirroring the queue tracker.
+/// - `DispatchIndirect` reads its argument buffer. Render attachments are implicit writes;
+///   declaring a sampled/storage use of the segment's own attachment is a feedback loop.
+/// - Bindless indices reverse-map via the snapshot; buffers are conservative storage writes,
+///   unknown indices ignored.
 #[cfg_attr(
     not(feature = "graphics"),
     expect(dead_code, reason = "vertex/index state needs render commands")
@@ -950,12 +821,9 @@ struct BarrierStreamBuilder {
     events: Vec<BarrierEvent>,
     bindings: Vec<BoundRef>,
     declared_for_next_dispatch: bool,
-    /// The current render segment declared its uses (marker right before
-    /// it): draw/mesh bound-resource inference is skipped for the segment.
+    /// Segment declared its uses: draw bound-resource inference is skipped.
     declared_for_draws: bool,
-    /// Uses from the most recent `DeclaredUses` marker, for the feedback
-    /// loop check when the next command is a render segment. Cleared by
-    /// any other command.
+    /// From the latest marker, for the feedback-loop check; cleared by any other command.
     last_declared: Vec<(BarrierResource, Usage)>,
     vertex_buffers: Vec<Option<BufferHandle>>,
     index_buffer: Option<BufferHandle>,
@@ -985,9 +853,7 @@ impl BarrierStreamBuilder {
         self.events.push(BarrierEvent::ImplicitUse(key, usage));
     }
 
-    /// Inferred bound-resource uses at a dispatch/draw, unless the dispatch
-    /// (or the enclosing render segment) declared its uses. Bindings are
-    /// consumed either way.
+    /// Unless declared uses apply. Bindings are consumed either way.
     fn dispatch_uses(&mut self, stage: UseStage) {
         let bindings = std::mem::take(&mut self.bindings);
         if !std::mem::take(&mut self.declared_for_next_dispatch) && !self.declared_for_draws {
@@ -1071,11 +937,8 @@ impl BarrierStreamBuilder {
         }
     }
 
-    /// Transfer/copy/clear arms of [`Self::gpu_command`]: implicit-sync
-    /// uses, split out only to keep each function within the line budget.
-    /// Called exclusively with the variants delegated above; the remaining
-    /// variants are listed so a new `GpuCommand` variant still fails to
-    /// compile here until it is classified.
+    /// Implicit-sync transfer arms, split out for the line budget. Remaining variants are listed
+    /// so a new `GpuCommand` variant fails to compile here until classified.
     fn gpu_transfer_command(&mut self, command: &GpuCommand) {
         let buffer = |handle| (BarrierResource::Buffer(handle), None);
         let texture = |handle| (BarrierResource::Texture(handle), None);
@@ -1169,7 +1032,6 @@ impl BarrierStreamBuilder {
         }
     }
 
-    /// Acceleration-structure build arm of [`Self::gpu_transfer_command`].
     fn gpu_accel_command(&mut self, accel: &AccelBuildCommand) {
         if let AccelBuildCommand::BlasTriangles {
             vertex_buffer,
@@ -1191,10 +1053,7 @@ impl BarrierStreamBuilder {
         }
     }
 
-    /// One render segment: attachments are implicit writes, then the
-    /// segment's commands are walked with fresh binding state. A
-    /// `DeclaredUses` marker immediately before the segment makes the
-    /// declared uses authoritative for its draws.
+    /// Attachments are implicit writes; a preceding marker makes declared uses authoritative.
     #[cfg(feature = "graphics")]
     fn render_segment(
         &mut self,
@@ -1207,8 +1066,6 @@ impl BarrierStreamBuilder {
         self.declared_for_draws = std::mem::take(&mut self.declared_for_next_dispatch);
         self.vertex_buffers.clear();
         self.index_buffer = None;
-        // Feedback loop: the marker right before this segment must not
-        // declare a sampled/storage use of the segment's own attachments.
         for (resource, usage) in std::mem::take(&mut self.last_declared) {
             let own_attachment = match resource {
                 BarrierResource::Texture(handle) => attachments.contains(&handle),
@@ -1295,8 +1152,7 @@ impl BarrierStreamBuilder {
         }
     }
 
-    /// Vertex (and optionally index) buffer reads plus inferred bound
-    /// uses at a draw, merged so one buffer bound both ways is one use.
+    /// Merged so one buffer bound both ways is one use.
     #[cfg(feature = "graphics")]
     fn draw_uses(&mut self, indexed: bool) {
         let mut uses: Vec<(BarrierKey, Usage)> = self
@@ -1381,7 +1237,6 @@ impl MockShared {
         })
     }
 
-    /// Runtime-scoped idle: advance every context on `device` to the scheduled horizon.
     fn complete_device_seq_on_all_contexts(&self, device: DeviceHandle, seq: u64) {
         let contexts: Vec<_> = self
             .tables
@@ -1413,7 +1268,7 @@ impl MockShared {
         })
     }
 
-    /// Present-at-submit path: enqueue on the FIFO worker so ordering matches real backends.
+    /// Enqueue on the FIFO worker so ordering matches real backends.
     #[cfg(feature = "graphics")]
     fn enqueue_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
         let device = self.context_device(ctx)?;
@@ -1422,14 +1277,13 @@ impl MockShared {
         worker.enqueue(tv, Box::new(self.pending_submit(ctx, tv)?))
     }
 
-    /// Compute/transfer path: run synchronously on the caller thread (no worker mutex wait).
+    /// Run synchronously on the caller thread (no worker mutex wait).
     fn execute_submit_immediately(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
         let device = self.context_device(ctx)?;
         let (_, worker) = self.device_parts(device)?;
         worker.execute_immediately(tv, Box::new(self.pending_submit(ctx, tv)?))
     }
 
-    /// Block until the worker has executed a mock submit (uses condvar, not spin-wait).
     fn await_submit(&self, ctx: ContextHandle, tv: u64) -> Result<()> {
         let device = self.context_device(ctx)?;
         let (_, worker) = self.device_parts(device)?;
@@ -1493,9 +1347,7 @@ impl MockShared {
         }
     }
 
-    /// Validate a whole submit stream against a clone of the barrier
-    /// state; commit the clone (with the submit boundary applied) only on
-    /// success. Nothing is recorded before this returns `Ok`.
+    /// Validate against a clone; commit only on success. Nothing records before `Ok`.
     fn validate_events(&self, events: &[BarrierEvent]) -> Result<()> {
         let enforce = self.barrier_validation.load(Ordering::Relaxed);
         let mut guard = self.barrier.lock_unpoisoned();
@@ -1507,8 +1359,6 @@ impl MockShared {
         Ok(())
     }
 
-    /// Test-hook rendezvous, reached with no locks held. See
-    /// `MockShared::submit_rendezvous`.
     fn await_rendezvous(&self) {
         let hook = self.submit_rendezvous.lock_unpoisoned().clone();
         if let Some(hook) = hook {
@@ -1667,8 +1517,7 @@ impl MockShared {
         if dst_buf.size < layout.staging_bytes {
             anyhow::bail!("CopyTextureToReadback: dst too small");
         }
-        // `level` and `dst_buf` borrow disjoint tables; stage through a
-        // temporary so the row loop needs no split-borrow gymnastics.
+        // Disjoint table borrows; stage through a temporary to avoid split-borrow gymnastics.
         let mut src_data = Vec::with_capacity(row_bytes * layout.height as usize);
         for row in 0..layout.height as usize {
             let src_off = row * row_bytes;
@@ -1685,7 +1534,6 @@ impl MockShared {
         Ok(())
     }
 
-    /// Execute a render segment (already barrier-validated by the caller).
     #[cfg(feature = "graphics")]
     fn render_to_target_execute(
         &self,
@@ -1749,7 +1597,6 @@ impl MockShared {
         Ok(())
     }
 
-    /// Standalone render: validate its own stream, then execute.
     #[cfg(feature = "graphics")]
     fn render_to_target(
         &self,
@@ -1780,17 +1627,13 @@ impl MockShared {
                     *has_depth,
                 )
             });
-        // Standalone render carries no recorded depth usage and the bound
-        // pipelines' depth-write state is not resolved here, so record the
-        // conservative attachment write when the target has depth.
+        // No recorded depth usage here, so record the conservative attachment write.
         let depth_attachment = has_depth.then_some(Usage::DEPTH_ATTACHMENT_WRITE);
         builder.render_segment(target, &attachments, depth_attachment, commands);
         self.validate_events(&builder.events)?;
         self.render_to_target_execute(device, target, colors, commands)
     }
 
-    /// Execute one compute batch (already barrier-validated as part of its
-    /// submit stream) and advance the context timeline.
     fn submit_standalone_execute(
         &self,
         ctx: ContextHandle,
@@ -1832,8 +1675,7 @@ impl MockShared {
         Ok(tv)
     }
 
-    /// Top-level standalone submit: validate the stream once, rendezvous
-    /// (test hook, lock-free), then record + execute.
+    /// Validate once, rendezvous lock-free, then record and execute.
     fn submit_standalone(
         &self,
         ctx: ContextHandle,
@@ -1851,10 +1693,8 @@ impl MockShared {
         self.submit_standalone_execute(ctx, commands, sync)
     }
 
-    /// Top-level graph submit: validate the whole stream once before any
-    /// batch executes, rendezvous (test hook, lock-free), then execute
-    /// batches. Shared by the `GpuBackendMut` path and submit sessions, so
-    /// neither needs the global backend mutex.
+    /// Validate the whole stream before any batch executes, rendezvous lock-free, then execute;
+    /// shared by direct and session paths so neither needs the global mutex.
     fn submit_graph(
         &self,
         ctx: ContextHandle,
@@ -1940,10 +1780,7 @@ impl MockShared {
     }
 }
 
-/// Per-context submit session cloned at context creation, like the
-/// Vulkan/DX12 sessions: submits run on shared state without the global
-/// backend mutex, so concurrent submits from different threads (or Queue
-/// clones of different contexts) overlap.
+/// Submits run on shared state without the global mutex, so concurrent submits overlap.
 struct MockSubmitSession {
     shared: Arc<MockShared>,
     ctx: ContextHandle,
@@ -2101,7 +1938,6 @@ impl crate::backend::GpuBackendSubmitSession for MockBackend {
         _backend: std::sync::Arc<std::sync::Mutex<Box<dyn crate::backend::GpuBackendMut>>>,
     ) -> anyhow::Result<std::sync::Arc<dyn crate::backend::ContextSubmitSession>> {
         self.sync_barrier_validation();
-        // Fail early on a bogus context, like the Vulkan/DX12 sessions.
         self.shared.context_arc(ctx)?;
         Ok(std::sync::Arc::new(MockSubmitSession {
             shared: Arc::clone(&self.shared),
@@ -2707,7 +2543,6 @@ impl GpuBackendMut for MockBackend {
         if let Some(error) = self.next_acquire_error.take() {
             anyhow::bail!(error);
         }
-        // A fresh acquire retires any previous unpresented image.
         self.retire_surface_texture(surface);
         let (frame_slot, tex_handle, device_handle) = {
             let mut tables = self.tables_mut();
@@ -2793,8 +2628,7 @@ impl GpuBackendMut for MockBackend {
         surface: SurfaceHandle,
         _mode: crate::types::PresentMode,
     ) -> Result<()> {
-        // The frontend invalidates the active frame on a present-mode
-        // change; retire its image the same way resize does.
+        // Present-mode change invalidates the frame; retire its image as resize does.
         self.retire_surface_texture(surface);
         Ok(())
     }
@@ -3776,7 +3610,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Each mip level of a storage texture owns its own slot; the sampled slot is separate.
     #[test]
     fn test_texture_bindless_slots_per_mip() {
         let mut backend = MockBackend::new();
@@ -3820,7 +3653,6 @@ mod tests {
         }
     }
 
-    /// A region write addresses one mip level, bounded by that level's extent.
     #[test]
     fn test_write_texture_region_targets_mip_level() {
         let mut backend = MockBackend::new();
@@ -4382,8 +4214,6 @@ mod tests {
         );
     }
 
-    // ---- Barrier state machine + parallel submit session ----
-
     fn barrier_setup() -> (MockBackend, DeviceHandle, ContextHandle, BufferHandle) {
         let mut backend = MockBackend::new();
         let device = backend.create_device(0).unwrap();
@@ -4443,8 +4273,7 @@ mod tests {
             )
             .expect_err("write -> read without barrier must fail");
         assert!(err.to_string().contains("barrier violation"), "{err}");
-        // Nothing recorded, tracker not committed: the corrected stream
-        // (same uses plus a barrier) succeeds on the same backend.
+        // Nothing recorded or committed: the corrected stream succeeds on the same backend.
         assert_eq!(
             backend.recorded_compute_commands(),
             Vec::<Vec<GpuCommand>>::new()
@@ -4606,8 +4435,7 @@ mod tests {
         backend
             .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
             .expect("first submit writes");
-        // The submit boundary syncs the write, but a differing next use
-        // still needs a barrier.
+        // The submit boundary syncs the write, but a differing next use still needs a barrier.
         let err = backend
             .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
             .expect_err("synced write -> read without barrier must fail");
@@ -4637,8 +4465,7 @@ mod tests {
             user: Vec::new(),
             frame_table_base: 0,
         };
-        // No DeclaredUses: the bound buffer is inferred as a storage
-        // write, so a second dispatch binding it needs a barrier.
+        // No declaration: the bound buffer infers as a storage write, so rebinding needs a barrier.
         backend
             .submit_standalone(ctx, &[bind.clone(), dispatch(), bind, dispatch()], None)
             .expect_err("inferred write -> inferred write must fail");
@@ -4656,12 +4483,8 @@ mod tests {
             .expect("host write forgets the synced write");
     }
 
-    /// Destroy forgets barrier state, so a handle reused by a new resource
-    /// starts clean: its first read needs no barrier against the old
-    /// incarnation's synced write, and validation still catches the missing
-    /// barrier for the new incarnation's own read->write transition. (Mock
-    /// handles are monotonic, so reuse is simulated by resubmitting against
-    /// the destroyed handle, which declared-use validation accepts.)
+    /// Destroy forgets barrier state, so a reused handle starts clean yet its own transitions
+    /// still validate. Mock handles are monotonic; reuse is simulated via the destroyed handle.
     #[test]
     fn barrier_destroy_forgets_state_for_reused_buffer_handle() {
         let (mut backend, _device, ctx, buffer) = barrier_setup();
@@ -4771,9 +4594,6 @@ mod tests {
         }
     }
 
-    /// Render attachment write -> compute sampled read: the derived stream
-    /// (attachment write, barrier, declared read) is accepted; without the
-    /// barrier/declaration the hazard is rejected.
     #[cfg(feature = "graphics")]
     #[test]
     fn barrier_render_attachment_then_compute_sampled_read() {
@@ -4784,8 +4604,7 @@ mod tests {
         let attachment = backend.render_target_texture(target, 0).unwrap();
         let segment = || render_segment_cmd(target, attachment, vec![draw_cmd()]);
 
-        // No barrier before the declared sampled read: rejected, and the
-        // tracker is not committed, so the corrected stream succeeds.
+        // No barrier: rejected and uncommitted, so the corrected stream succeeds.
         backend
             .submit_graph(
                 ctx,
@@ -4820,8 +4639,7 @@ mod tests {
             )
             .expect("attachment write -> barrier -> declared sampled read");
 
-        // Missing declaration: binding the attachment sampled in a dispatch
-        // with neither declaration nor barrier is inferred and rejected.
+        // Binding the attachment sampled with no declaration or barrier infers and is rejected.
         let sampled = backend.texture_bindless_sampled_index(attachment).unwrap();
         backend
             .submit_graph(
@@ -4840,11 +4658,6 @@ mod tests {
             .expect_err("undeclared sampled read after attachment write must fail");
     }
 
-    /// Depth attachment write -> compute sampled read: without the barrier
-    /// the hazard is rejected; with it the stream is accepted. A read-only
-    /// depth pass needs no barrier before a sampled read. Declaring a
-    /// sampled use of the segment's own depth attachment is a feedback
-    /// loop and is rejected.
     #[cfg(feature = "graphics")]
     #[test]
     fn barrier_depth_attachment_then_compute_sampled_read() {
@@ -4901,9 +4714,7 @@ mod tests {
             )
             .expect("depth write -> barrier -> declared sampled read");
 
-        // Read-only depth pass -> sampled read: no barrier needed. (The
-        // segment's implicit use also re-syncs the depth state left by the
-        // previous submit.)
+        // Read-only depth pass needs no barrier before a sampled read.
         backend
             .submit_graph(
                 ctx,
@@ -4916,7 +4727,6 @@ mod tests {
             )
             .expect("depth read -> sampled read needs no barrier");
 
-        // Feedback loop: sampled declaration of the own depth attachment.
         let render_read = Usage {
             access: Access::READ | Access::SAMPLED,
             stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
@@ -4933,10 +4743,6 @@ mod tests {
             .expect_err("declaring own depth attachment sampled must fail");
     }
 
-    /// Compute storage write -> render declared sampled read: the marker
-    /// before the segment plus its derived barrier is accepted; a draw
-    /// binding the texture without declaring is rejected. Declared uses are
-    /// authoritative: bound-resource inference is skipped for the segment.
     #[cfg(feature = "graphics")]
     #[test]
     fn barrier_compute_write_then_render_declared_read() {
@@ -4974,8 +4780,7 @@ mod tests {
             )
         };
 
-        // Draw binds the texture sampled but declares nothing: inferred
-        // fragment sampled read against the pending compute write fails.
+        // Inferred fragment sampled read against the pending compute write fails.
         backend
             .submit_graph(
                 ctx,
@@ -4988,11 +4793,8 @@ mod tests {
             )
             .expect_err("undeclared draw read after compute write must fail");
 
-        // Declared read with the derived barrier before the segment passes.
-        // The segment also binds `buffer` while declaring it read: if
-        // bindless inference (conservative storage write) ran on top of the
-        // declared read, it would violate, so this also proves declared
-        // uses are authoritative for the segment.
+        // Declared read with its barrier passes; the segment also binds `buffer` declared read,
+        // proving bindless inference (conservative write) did not run on top.
         let buffer_index = backend.buffer_bindless_index(buffer).unwrap();
         let render_buffer_read = Usage {
             access: Access::READ | Access::STORAGE | Access::UNIFORM,
@@ -5025,7 +4827,7 @@ mod tests {
             )
             .expect("compute write -> barrier -> render declared read");
 
-        // Read -> read across the segment boundary needs no barrier.
+        // Read-to-read across the segment boundary needs no barrier.
         backend
             .submit_graph(
                 ctx,
@@ -5056,13 +4858,8 @@ mod tests {
             .expect("validation disabled absorbs the hazard");
     }
 
-    /// Two submits on separate threads must overlap inside the submit path.
-    ///
-    /// The rendezvous hook sits after barrier validation, holding no locks:
-    /// both submits have to arrive before either proceeds. Under the old
-    /// `LockedSubmitSession` design the global backend mutex was held for
-    /// the whole submit, so the second thread could never reach the hook
-    /// and this test would time out by construction.
+    /// Both submits must reach the rendezvous, which holds no locks; under the old global-mutex
+    /// design the second could never arrive.
     #[test]
     fn parallel_submit_sessions_rendezvous() {
         use crate::backend::GpuBackendSubmitSession;

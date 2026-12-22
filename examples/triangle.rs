@@ -1,8 +1,5 @@
-//! Triangle example - render a colored triangle in an interactive window.
-//!
-//! Demonstrates an offscreen render pass copied to the window (or capture) output.
-//!
-//! Run with: `cargo run --example triangle --features examples`
+//! Offscreen render pass copied to the window (or capture) output.
+//! Run: `cargo run --example triangle --features examples`
 
 use ngpu::api::{
     Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
@@ -46,7 +43,7 @@ struct App {
     gpu: Option<Gpu>,
     window: Option<Arc<Window>>,
     frame_count: u64,
-    /// Set after GPU init; FPS excludes startup / shader compile.
+    /// Set after GPU init; FPS excludes startup and shader compile.
     perf_start: Option<Instant>,
     fps_window: FpsWindow,
 }
@@ -63,12 +60,11 @@ impl App {
         })
     }
 
-    /// Trailing FPS window in seconds.
     const fn fps_window_secs() -> f64 {
         5.0
     }
 
-    /// Soak duration before auto-exit (`NGPU_EXAMPLE_TIMEOUT` / `EXAMPLE_TIMEOUT` override).
+    /// `NGPU_EXAMPLE_TIMEOUT` / `EXAMPLE_TIMEOUT` override.
     fn soak_secs() -> f64 {
         run_limit_secs().unwrap_or(60.0)
     }

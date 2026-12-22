@@ -1,7 +1,6 @@
 import ngpu_std;
 
-/// Reduces one mip level into the next with a 2x2 box filter.
-/// SRC is level N-1 and DST is level N; sizes come from the bound views.
+/// 2x2 box filter from level N-1 (SRC) to N (DST); sizes from the bound views.
 /// Odd source extents clamp to the last texel.
 [ngpu_compute]
 [numthreads(8, 8, 1)]

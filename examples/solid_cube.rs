@@ -1,8 +1,5 @@
-//! Solid cube example - 3D filled cube with painter's algorithm.
-//!
-//! Indexed rendering of a CPU-projected cube; vertices and indices are rewritten each frame.
-//!
-//! Run with: `cargo run --example solid_cube --features examples`
+//! CPU-projected cube, painter's algorithm; vertices/indices rewritten each frame.
+//! Run: `cargo run --example solid_cube --features examples`
 
 use ngpu::api::{
     Buffer, BufferDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
@@ -123,9 +120,8 @@ fn project(p: [f32; 3]) -> [f32; 2] {
     [p[0] * scale, p[1] * scale]
 }
 
-/// A cube face after rotation and projection.
 struct ProjectedFace {
-    /// Summed view-space z of the corners; orders faces like their mean does.
+    /// Summed corner z; orders faces like their mean.
     depth: f32,
     vertices: [Vertex2D; VERTICES_PER_FACE],
 }
@@ -142,7 +138,6 @@ fn project_face(face: &Face, time: f32) -> ProjectedFace {
     }
 }
 
-/// Projected vertices and indices with faces ordered far to near.
 fn build_frame(cube: &[Face], time: f32) -> ngpu::api::Result<(Vec<Vertex2D>, Vec<u16>)> {
     let mut faces: Vec<ProjectedFace> = cube.iter().map(|face| project_face(face, time)).collect();
     faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));

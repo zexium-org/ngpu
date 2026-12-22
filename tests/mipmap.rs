@@ -1,5 +1,3 @@
-//! ミップ生成の統合テスト。全段を生成し、各段を読み戻して 2×2 平均の CPU 参照と比較する。
-
 mod common;
 
 use common::Gpu;
@@ -10,7 +8,7 @@ use ngpu::api::{TextureFlags, TextureFormat, TextureKind};
 
 const SIZE: u32 = 8;
 const CHANNELS: usize = 4;
-/// UNORM8 量子化で許容する 8bit 単位の誤差。
+/// Allowed error in 8-bit units from UNORM8 quantization.
 const TOLERANCE: i32 = 1;
 
 fn base_pixels() -> Vec<u8> {
@@ -27,7 +25,6 @@ fn base_pixels() -> Vec<u8> {
         .collect()
 }
 
-/// `level` の画素列から 2×2 平均で次段を作る。
 fn reduce(level: &[u8], size: usize) -> Vec<u8> {
     let next = (size / 2).max(1);
     let texel = |x: usize, y: usize, channel: usize| {

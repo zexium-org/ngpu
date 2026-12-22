@@ -1,314 +1,35 @@
-# Ngpu Shader Library
+# Ngpu shader library
 
-Slang shader sources for native GPU platforms (Vulkan, DX12, Metal).
+Slang sources for Vulkan, DX12, and Metal. The `ngpu_std` module is pre-registered when a `Runtime` is created; shaders just `import ngpu_std;`. Its API is experimental and unstable. Custom libraries register via `register_library` (see `src/shader.rs`).
 
-## Ngpu Idioms
+Compilation targets: SPIR-V (Vulkan), DXIL (DX12), MSL (Metal). Backend defines are passed as session-level macros, so they are visible inside imported modules (unlike `#define`s in source, which Slang isolates per module; macros do not export from modules — use functions):
 
-Ngpu encourages specific patterns that leverage modern GPU capabilities:
+| Define | Backend | For |
+| --- | --- | --- |
+| `__METAL__` | Metal | ParameterBlock argument buffers |
+| `__SPIRV__` | Vulkan | push constants, descriptor arrays |
+| `__DX12__` | DX12 | root constants, `ResourceDescriptorHeap` |
 
-### 1. Vertex-less Fullscreen Rendering
+## Module contents
 
-For fullscreen effects (plasma, mandelbrot, etc.), use `vs_fullscreen_triangle()` instead of vertex buffers:
+| File | Contents |
+| --- | --- |
+| `ngpu_std.slang` | Module entry point |
+| `ngpu_std/math.slang` | `PI`, `TAU`, `hash()`, `hash2()`, `center_uv()`, `scale_uv()`, `to_polar()`, `smootherstep()`, exact-arithmetic and sigmoid/tanh helpers |
+| `ngpu_std/color.slang` | `rainbow()`, `palette()`, `heat()`, `hsv_to_rgb()`, `luminance()`, `gamma_correct()` |
+| `ngpu_std/vertex.slang` | Fullscreen/colored vertex formats and shaders (below) |
+| `ngpu_std/types.slang` | `DispatchShape`, `Particle2D`, `Particle3D`, `FrameUniforms`, `Transform2D` |
+| `ngpu_std/primitives.slang` | Procedural geometry: `quad_local()`, `quad_uv()`, `quad_position()`, `quad_position_rotated()`, `billboard_position()`, `fullscreen_position()`, `fullscreen_uv()`, line helpers |
+| `ngpu_std/interlocked.slang` | `Interlocked<T>` atomics |
+| `ngpu_std/descriptor_handle.slang` | `getDescriptorFromHandle` override routing to ngpu's Vulkan layout |
+| `ngpu_std/bindless_resources.slang` | Metal Tier 2 `ParameterBlock` for bindless resources |
+| `ngpu_std/access.slang` | Resource aliases (`Scattered<T>`, `BufRO<T>`, `Interpolated<T>`, `DirectSpatial<T>`, `ByteAddress`, `Filter`, `Accel`) and SV types (`ThreadId`, `VertexId`, ...). A plain struct parameter is a constant-buffer broadcast. |
 
-```slang
-import ngpu_std;
+Vertex helpers: `vs_fullscreen_triangle(vertex_id)` (vertex-less fullscreen, preferred), `vs_fullscreen` (quad, legacy), `vs_colored`/`fs_colored`, `vs_fullscreen_time`. Generate geometry from `SV_VertexID`/`SV_InstanceID` and read instance data from buffers instead of vertex buffers where possible; compute and graphics shaders share buffers by bindless index.
 
-[shader("vertex")]
-FullscreenVarying vs_main(uint vertex_id : SV_VertexID) {
-    return vs_fullscreen_triangle(vertex_id);  // No vertex buffer needed!
-}
-```
+## Bindless entry points
 
-```rust
-// Rust side - no vertex buffer
-pass.draw_fullscreen();  // Draws 3 vertices using SV_VertexID
-```
-
-This is more efficient than a fullscreen quad (3 verts vs 6) and eliminates buffer creation overhead.
-
-### 2. Compute + Graphics Buffer Sharing
-
-For particle systems and instancing, let compute shaders update data that graphics shaders read:
-
-```slang
-// Compute shader updates instances
-[shader("compute")]
-void cs_main(uint3 id : SV_DispatchThreadID) {
-    Instance inst = INSTANCES[id.x];
-    inst.rotation += delta_time;
-    INSTANCES[id.x] = inst;
-}
-
-// Graphics shader reads instances, generates geometry
-[shader("vertex")]
-VSOutput vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
-    Instance inst = INSTANCES[instance_id];
-    float2 pos = quad_position_rotated(vertex_id, inst.position, inst.size, inst.rotation);
-    // ...
-}
-```
-
-```rust
-// Rust side
-compute_pass.dispatch(workgroups, 1, 1);
-render_pass.draw_quads(num_instances);  // 6 vertices per quad
-```
-
-### 3. Everything is a Buffer
-
-Ngpu's bindless architecture treats all GPU data as indexed buffers:
-
-- **Uniforms**: `ConstantBuffer<T>` arrays with resource bindings for indices
-- **Instance data**: `StructuredBuffer<T>` indexed by `SV_InstanceID`
-- **Geometry**: Generated from `SV_VertexID` + `quad_position()` helpers
-
-This minimizes CPU-GPU synchronization and enables GPU-driven rendering.
-
-## Ngpu Module (Experimental)
-
-> ⚠️ **EXPERIMENTAL**: This library's API is unstable and may change significantly
-> as we learn what abstractions work best for shader development.
-
-The `ngpu_std` module provides shared utilities that shaders can import:
-
-```slang
-import ngpu_std;
-
-[shader("vertex")]
-FullscreenVarying vs_main(uint vertex_id : SV_VertexID) {
-    return vs_fullscreen_triangle(vertex_id);
-}
-
-[shader("fragment")]
-float4 fs_main(FullscreenVarying input) : SV_Target {
-    float2 uv = center_uv(input.uv);
-    return float4(rainbow(uv.x), 1.0);
-}
-```
-
-### Module Contents
-
-| File                                | Contents                                                                                                                                                                                                                              |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ngpu_std.slang`                    | Primary module entry point                                                                                                                                                                                                            |
-| `ngpu_std/math.slang`               | Math utilities: `PI`, `TAU`, `hash()`, `hash2()`, `center_uv()`, `scale_uv()`, `to_polar()`, `smootherstep()`                                                                                                                         |
-| `ngpu_std/color.slang`              | Color utilities: `rainbow()`, `palette()`, `heat()`, `hsv_to_rgb()`, `luminance()`, `gamma_correct()`                                                                                                                                 |
-| `ngpu_std/vertex.slang`             | Vertex formats and shaders (see below)                                                                                                                                                                                                |
-| `ngpu_std/types.slang`              | Common data types: `Particle2D`, `Particle3D`, `FrameUniforms`, `Transform2D`                                                                                                                                                         |
-| `ngpu_std/primitives.slang`         | Procedural geometry: `quad_local()`, `quad_position()`, `quad_position_rotated()`, `billboard_position()`, `fullscreen_position()`, `fullscreen_uv()`                                                                                 |
-| `ngpu_std/descriptor_handle.slang`  | Cross-platform `DescriptorHandle<T>` support (routes by access pattern)                                                                                                                                                               |
-| `ngpu_std/access.slang`             | Resource type aliases (`Scattered<T>` = `StorageBuffer<T>`, `BufRO<T>`, `Interpolated<T>`, etc.) and SV types (`ThreadId`, `VertexId`, etc.). Declare any struct type directly as a parameter for implicit constant-buffer broadcast. |
-| `ngpu_std/bindless_resources.slang` | Metal Tier 2 ParameterBlock for bindless resources                                                                                                                                                                                    |
-
-### Vertex Formats
-
-**Fullscreen Triangle** (vertex-less, recommended):
-
-```slang
-FullscreenVarying          // Output: float4 position, float2 uv
-vs_fullscreen_triangle()   // Generates fullscreen triangle from SV_VertexID (no buffer needed!)
-```
-
-**Fullscreen Quad** (position + UV, legacy):
-
-```slang
-FullscreenVertex   // Input: float2 position, float2 uv
-FullscreenVarying  // Output: float4 position, float2 uv
-vs_fullscreen()    // Standard vertex shader (requires vertex buffer)
-```
-
-**Colored Vertices** (position + color):
-
-```slang
-ColoredVertex      // Input: float2 position, float4 color
-ColoredVarying     // Output: float4 position, float4 color
-vs_colored()       // Standard vertex shader
-fs_colored()       // Pass-through fragment shader
-```
-
-**Fullscreen with Time** (position + UV + time, legacy):
-
-```slang
-FullscreenTimeVertex   // Input: float2 position, float2 uv, float time
-FullscreenTimeVarying  // Output: float4 position, float2 uv, float time
-vs_fullscreen_time()   // Standard vertex shader
-```
-
-### Procedural Geometry (from ngpu_std.primitives)
-
-For instanced rendering, use these helpers instead of vertex buffers:
-
-```slang
-quad_local(vertex_id)                                  // Get quad vertex [-1,1]
-quad_uv(vertex_id)                                     // Get quad UV [0,1]
-quad_position(vertex_id, center, size)                 // Quad at position
-quad_position_rotated(vertex_id, center, size, rot)    // Rotated quad
-billboard_position(vertex_id, center, size, cam_right, cam_up)  // 3D billboard
-fullscreen_position(vertex_id)                         // Fullscreen clip-space
-fullscreen_uv(vertex_id)                               // Fullscreen UV
-```
-
-### Common Types (from ngpu_std.types)
-
-Shader-side layouts for shared CPU/GPU structs. Define matching Rust types in the
-example that uses them (see `examples/instance2d.rs` for instancing).
-
-```slang
-Particle2D     // float2 position, float2 velocity
-Particle3D     // float3 position, float3 velocity, float age, float lifetime
-FrameUniforms  // float time, float delta_time, uint frame, uint _pad
-Transform2D    // float2 position, float rotation, float2 scale, float _pad
-```
-
-## Usage
-
-**Native (Rust):**
-
-The `ngpu_std` library is automatically registered when you create a `Runtime`:
-
-```rust
-use ngpu::{RuntimeDescriptor, Instance, RequestAdapterOptions, ShaderModule, shaders};
-
-let instance = Instance::new()?;
-let device = instance
-    .request_adapter(&RequestAdapterOptions::default())?
-    .request_runtime(&RuntimeDescriptor::default())?;
-
-// The ngpu_std library is pre-registered - just use import ngpu_std;
-let shader = ShaderModule::from_slang(&device, shaders::PLASMA)?;
-```
-
-**Custom Libraries:**
-
-```rust
-use ngpu::ShaderLibrary;
-
-// Register your own library
-device.register_library(ShaderLibrary::from_source("myutils", r#"
-    module myutils;
-    public float3 effect() { return float3(1, 0, 0); }
-"#))?;
-
-// Now your shaders can use: import myutils;
-```
-
-## Shader Files
-
-| File                     | Description                                 | Uses Module         |
-| ------------------------ | ------------------------------------------- | ------------------- |
-| `plasma.slang`           | Classic demoscene plasma                    | ✓ `import ngpu_std` |
-| `mandelbrot.slang`       | Fractal explorer with zoom                  | ✓ `import ngpu_std` |
-| `gradient.slang`         | Animated color gradient                     | ✓ `import ngpu_std` |
-| `tunnel.slang`           | Demoscene tunnel effect                     | ✓ `import ngpu_std` |
-| `checkerboard.slang`     | Animated checker pattern                    | ✓ `import ngpu_std` |
-| `metaballs.slang`        | Blending distance fields                    | ✓ `import ngpu_std` |
-| `spinning_cube.slang`    | Wireframe 3D cube                           | ✓ `import ngpu_std` |
-| `particles.slang`        | Rain/snow particle rendering                | ✓ `import ngpu_std` |
-| `starfield_*.slang`      | 3D starfield (compute + render)             | ✓ `import ngpu_std` |
-| `game_of_life*.slang`    | Conway's Game of Life (compute + render)    | ✓ `import ngpu_std` |
-| `instancing_*.slang`     | Instanced quad rendering (compute + render) | ✓ `import ngpu_std` |
-| `bouncing_lines_*.slang` | Bouncing lines demo (compute + render)      | ✓ `import ngpu_std` |
-| `vertex_color_2d.slang`  | Basic 2D position + color                   | —                   |
-| `digital_clock.slang`    | 7-segment display shader                    | —                   |
-| `triangle.slang`         | Procedural triangle from vertex ID          | —                   |
-
-## Compilation Targets
-
-All shaders compile via native slang.dll:
-
-- **SPIR-V** → Vulkan
-- **DXIL** → DX12
-- **MSL** → Metal
-
-## Preprocessor Defines
-
-When compiling shaders, Ngpu passes backend-specific preprocessor defines:
-
-| Define      | When Set         | Use For                                                     |
-| ----------- | ---------------- | ----------------------------------------------------------- |
-| `__METAL__` | Targeting Metal  | Metal-specific code (ParameterBlock for argument buffers)   |
-| `__SPIRV__` | Targeting Vulkan | Vulkan-specific code (push constants, descriptor arrays)    |
-| `__DX12__`  | Targeting DX12   | DX12-specific code (root constants, ResourceDescriptorHeap) |
-
-### Metal Requirements
-
-Ngpu's supported Metal path is **Apple silicon** on macOS 13+ (Metal 3, Argument
-Buffers Tier 2, read-write texture tier 2). Intel and AMD Macs are unsupported
-and untested. A best-effort placement exists for Metal 3 GPUs outside the Apple
-family; Polaris and anything older than macOS 13 are outside that floor.
-
-<details>
-
-Metal's shader compiler has strict rules about pointer and type casts. The `as_type<>` intrinsic
-(Slang's `reinterpret<>`) is limited:
-
-- ❌ `as_type<device T*>(uint64)` — Cannot cast integers to pointers
-- ❌ `as_type<uint64>(device T*)` — Cannot cast pointers to integers
-- ✅ `(device T*)(device U*)` — C-style pointer-to-pointer casts ARE allowed
-- ✅ `as_type<T>(uint_data)` — Value-to-value reinterpretation is allowed
-
-**The Problem:**
-
-Slang's `DescriptorHandle<T>` and `reinterpret<ConstantBuffer<T>>()` generate intermediate
-integer conversions that Metal rejects:
-
-```metal
-// What Slang generated (FAILS):
-return *as_type<TimeUniforms device*>(as_type<ulong>(...));
-```
-
-**The Solution:**
-
-Store raw `uint*` pointers in the ParameterBlock, then:
-
-1. Read the data through the `uint*` pointer
-2. Use `reinterpret<T>` on the **data** (not the pointer)
-
-```slang
-// In bindless_resources.slang - store raw pointers
-struct NgpuBindlessResources {
-    uint* storageBuffers[NGPU_MAX_RESOURCES];  // Runtime pointers
-    uint* uniformBuffers[NGPU_MAX_RESOURCES];  // Runtime pointers
-    // ... textures, samplers ...
-};
-ParameterBlock<NgpuBindlessResources> gNgpu;
-
-// In access.slang - read data and reinterpret
-public T ngpu_broadcast<T>(uint slot) {
-    uint* basePtr = gNgpu.uniformBuffers[slot];
-    __target_switch {
-    case metal:
-        return reinterpret<T>(*basePtr);  // Reinterpret DATA, not pointer
-    default:
-        T* ptr = (T*)basePtr;
-        return *ptr;
-    }
-}
-```
-
-This works because:
-
-- Metal's ArgumentEncoder (`setBuffer()`) stores native device pointers in the argument buffer
-- Reading through `uint*` is valid Metal — it's just a pointer dereference
-- `reinterpret<T>(*basePtr)` generates valid `as_type<T>(uint)` for value types
-
-For `ngpu_scattered<T>()` (returning `RWStructuredBuffer<T>` for indexed access):
-
-```slang
-public RWStructuredBuffer<T> ngpu_scattered<T>(uint slot) {
-    uint* basePtr = gNgpu.storageBuffers[slot];
-    return reinterpret<RWStructuredBuffer<T>>(basePtr);
-}
-```
-
-Slang's `reinterpret<>` handles buffer types specially, avoiding the problematic integer casts.
-
-</details>
-
-### Cross-Platform Resource Binding
-
-Ngpu's bindless architecture passes resource slot indices as small `uniform uint` resource
-bindings. The preferred way to write bindless shaders is the **virtual main** system:
+Preferred form is the virtual-main system: `[ngpu_compute]` (likewise vertex/fragment) generates the real entry point, resolving resource handles and SV types. Plain structs broadcast as constant buffers; plain scalars are resource bindings too. Rust binds resources in declaration order.
 
 ```slang
 import ngpu_std;
@@ -316,9 +37,6 @@ import ngpu_std;
 struct TimeUniforms { float time; };
 struct Particle { float2 pos; float2 vel; };
 
-// [ngpu_compute] generates the real [shader("compute")] entry point automatically.
-// Resource handles and SV types are resolved automatically. Any plain struct type
-// is treated as a constant-buffer broadcast — no wrapper needed.
 [ngpu_compute]
 [numthreads(64, 1, 1)]
 void cs_main(TimeUniforms params, Scattered<Particle> particles, ThreadId id) {
@@ -328,188 +46,50 @@ void cs_main(TimeUniforms params, Scattered<Particle> particles, ThreadId id) {
 }
 ```
 
-Rust binds resources in declaration order (left to right):
+`uniform` entry-point parameters map to push constants / resource bindings on SPIR-V (std430, offset 0), root constants at `b0, space0` on DX12, and an `EntryPointParams` struct at `[[buffer(1)]]` on Metal. No manual `[[vk::push_constant]]` is needed.
 
-```rust
-pass.bind_resources_raw(&[
-    particles_buf.bindless_index().unwrap(),
-    params_buf.bindless_index().unwrap(),
-]);
-```
-
-Plain scalar params (e.g. `uint offset`) are also resource bindings — no wrapper needed:
+Direct `DescriptorHandle<T>` also works on SPIR-V and DX12 (Metal uses `ngpu_broadcast` instead):
 
 ```slang
-[ngpu_compute]
-[numthreads(64, 1, 1)]
-void cs_main(Scattered<uint> data, uint offset, ThreadId id) {
-    data[id.x + offset] += 1;
-}
-```
-
-**Platform support:**
-
-- **SPIR-V**: `uniform` entry-point params → push constants / resource bindings (std430 layout, offset 0)
-- **DX12**: `uniform` entry-point params → root constants at `b0, space0`
-- **Metal**: Slang wraps params in an `EntryPointParams` struct at `[[buffer(1)]]`
-
-#### Alternative: Direct `DescriptorHandle<T>`
-
-For more control, you can also use Slang's `DescriptorHandle<T>` directly:
-
-```slang
-// Works on SPIRV and DX12 (Metal uses ngpu_broadcast instead)
 uniform ConstantBuffer<TimeUniforms>.Handle uniforms;
-float t = (*uniforms).time;  // Dereference to access
+float t = (*uniforms).time;
 ```
 
-The `ngpu_std` module overrides `getDescriptorFromHandle` for SPIRV to route
-to Ngpu's binding layout. DX12 uses Slang's default `ResourceDescriptorHeap`.
+On Vulkan, `ngpu_std/descriptor_handle.slang` overrides `getDescriptorFromHandle<T>` because Slang's default bindings do not match ngpu's layout, which is organized by access pattern:
 
-<details>
-<summary>Technical Details: Vulkan Descriptor Override</summary>
+| Binding | Access | Slang types |
+| --- | --- | --- |
+| 0 | Scattered (any thread/address) | `RWStructuredBuffer<T>`, `StructuredBuffer<T>` |
+| 1 | Broadcast (same address, cache-optimized) | `ConstantBuffer<T>` |
+| 2 | Interpolated (hardware filtering) | `Texture2D<T>` with sampler |
+| 3 | Direct spatial (2D/3D, read/write) | `RWTexture2D<T>` |
+| 4 | Filter config | `SamplerState` |
 
-The `ngpu_std` module includes `ngpu_std/descriptor_handle.slang` which provides a custom
-`getDescriptorFromHandle<T>` override for SPIRV. Slang's default bindings don't match Ngpu's
-Vulkan descriptor layout.
+The override declares `__DynamicResource<T>` arrays at these bindings and routes by `T.kind` and `T.descriptorAccess`. DX12 uses Slang's default `ResourceDescriptorHeap`.
 
-**Ngpu's bindings are organized by ACCESS PATTERN:**
+DX12 caveat: use named indices, not arrays, in cbuffers holding buffer indices; array access fails on some configurations.
 
-| Binding | Access Pattern     | What Hardware Does                                | Slang Types                                                  |
-| ------- | ------------------ | ------------------------------------------------- | ------------------------------------------------------------ |
-| 0       | **Scattered**      | Any thread, any address (read/write or read-only) | `RWStructuredBuffer<T>`, `StructuredBuffer<T>` (NonWritable) |
-| 1       | **Broadcast**      | All threads same address (cache optimized)        | `ConstantBuffer<T>`                                          |
-| 2       | **Interpolated**   | Hardware filtering between neighbors              | `Texture2D<T>` with sampler                                  |
-| 3       | **Direct Spatial** | 2D/3D indexing, no filtering, read/write          | `RWTexture2D<T>`                                             |
-| 4       | **Filter Config**  | Settings for interpolated access (not data)       | `SamplerState`                                               |
+## Metal
 
-The custom `getDescriptorFromHandle<T>` uses Slang's `__DynamicResource<T>` type to declare
-arrays at Ngpu's specific bindings, then routes based on `T.kind` (Sampler, Texture,
-ConstantBuffer, StorageBuffer, etc.) and `T.descriptorAccess` (Read vs ReadWrite).
+Supported path: Apple silicon, macOS 13+ (Metal 3, Argument Buffers Tier 2, read-write texture tier 2). Intel/AMD Macs are unsupported and untested; a best-effort placement exists for other Metal 3 GPUs, and Polaris / pre-macOS 13 are below the floor.
 
-This is transparent to shader code — just `import ngpu_std` and use `DescriptorHandle<T>`.
+Metal uses a `ParameterBlock`, not push constants. Its compiler rejects integer-to-pointer and pointer-to-integer `as_type<>` casts (pointer-to-pointer and value-to-value reinterprets are allowed), and Slang's `DescriptorHandle<T>` / `reinterpret<ConstantBuffer<T>>()` generate the rejected forms. So `NgpuBindlessResources` stores raw `uint*` pointers (written by `ArgumentEncoder.setBuffer()`), and access functions dereference first, then `reinterpret<T>` the data:
 
-</details>
-
-### Tips
-
-1. **Preprocessor defines don't propagate to imported modules** — this is a deliberate design decision in Slang, not a limitation. The module system (`import`, `__include`) isolates preprocessor state to enable true separate compilation and clean module boundaries. Think of `import foo;` as closer to `using namespace foo;` in C++ rather than `#include`.
-
-   **However, session-level macros DO propagate!** Macros passed via `-D` flag or the API's `PreprocessorMacroDesc` are visible to ALL modules, including imports. This is why Ngpu's backend defines (`__METAL__`, `__SPIRV__`, `__DX12__`) work — they're passed at the session level.
-
-   | Macro Source               | Visible in Imports?           |
-   | -------------------------- | ----------------------------- |
-   | `#define` in source        | ❌ No — isolated to that file |
-   | `-D` flag / session macros | ✅ Yes — visible everywhere   |
-   | Traditional `#include`     | ✅ Yes — behaves like C/C++   |
-
-   **Solutions for module-level configuration:**
-   - Use session-level `-D` flags for feature toggles (Ngpu does this automatically)
-   - Use functions instead of macros (functions export, macros don't)
-   - Don't use guards in modules that are only imported when needed
-
-2. **Resource bindings** are expressed as `uniform` entry-point parameters — no manual
-   `[[vk::push_constant]]` declaration is needed:
-
-   ```slang
-   // Preferred: Slang maps uniform params to resource bindings on all backends
-   void cs_main(uniform uint slot, uint3 id : SV_DispatchThreadID) { ... }
-   ```
-
-3. **DX12: Use named indices, not arrays** in cbuffers for buffer indices:
-
-   ```slang
-   // WORKS - direct named indices
-   cbuffer BufferIndices : register(b0, space0) {
-       uint instanceBufferIndex;
-       uint paramsBufferIndex;
-   };
-   #define DATA (*DescriptorHandle<StructuredBuffer<T>>(uint2(instanceBufferIndex, 0)))
-
-   // MAY NOT WORK - array access has issues on some DX12 configurations
-   cbuffer BufferIndices : register(b0, space0) {
-       uint indices[16];
-   };
-   #define DATA (*DescriptorHandle<StructuredBuffer<T>>(uint2(indices[0], 0)))
-   ```
-
-4. **Macros don't export from modules**. Use functions instead:
-
-   ```slang
-   // In module - this WON'T be visible to importers:
-   #define GET_INDEX(slot) indices[slot]
-
-   // Use a function instead - this WILL be visible:
-   public uint getIndex(uint slot) { return indices[slot]; }
-   ```
-
-5. **Metal uses `ParameterBlock`, not push constants**. Unlike Vulkan/DX12 which use push/root constants to pass buffer indices, Metal uses `ParameterBlock` which Slang compiles to argument buffers. For indexed bindless access, use raw `uint*` pointers (see "Technical Details: Metal Tier 2 Bindless Implementation" above):
-
-   ```slang
-   struct NgpuBindlessResources {
-       uint* uniformBuffers[MAX_RESOURCES];  // Raw pointers, cast in access functions
-       Array<Texture2D<float4>, MAX_RESOURCES> textures;  // Textures work directly
-   };
-   ParameterBlock<NgpuBindlessResources> gNgpu;
-   ```
-
-   The Ngpu backend uses `ArgumentEncoder.setBuffer()` to write native device pointers to the argument buffer. When using `bind_resources()` in Rust with a Metal ParameterBlock shader, the backend automatically handles this translation.
-
-## Module System
-
-Ngpu uses Slang's module system for code sharing. Unlike `#include`, Slang modules provide true separate compilation — modules can be precompiled to `.slang-module` files and imported code behaves consistently regardless of where it's imported from.
-
-```
-shaders/
-├── ngpu_std.slang           # module ngpu_std;
-├── ngpu_std/
-│   ├── math.slang            # implementing ngpu_std;
-│   ├── color.slang           # implementing ngpu_std;
-│   └── vertex.slang          # implementing ngpu_std;
-├── plasma.slang              # import ngpu_std;
-└── mandelbrot.slang          # import ngpu_std;
-```
-
-### How Library Registration Works
-
-1. When a `Runtime` is created, the `ngpu_std` library is automatically registered
-2. The library source files are written to a temp directory
-3. The Slang compiler uses this directory to resolve `import` statements
-4. When the `Runtime` is dropped, the temp files are cleaned up
-
-### Creating a Shader That Uses the Library
-
-```rust
-// The ngpu_std library is pre-registered - just import it in your shader
-let shader = ShaderModule::from_slang(&device, r#"
-    import ngpu_std;
-
-    [shader("vertex")]
-    FullscreenVarying vs_main(FullscreenVertex input) {
-        return vs_fullscreen(input);
+```slang
+public T ngpu_broadcast<T>(uint slot) {
+    uint* basePtr = gNgpu.uniformBuffers[slot];
+    __target_switch {
+    case metal:
+        return reinterpret<T>(*basePtr);  // data, not the pointer
+    default:
+        T* ptr = (T*)basePtr;
+        return *ptr;
     }
-
-    [shader("fragment")]
-    float4 fs_main(FullscreenVarying input) : SV_Target {
-        return float4(rainbow(input.uv.x), 1.0);
-    }
-"#)?;
-```
-
-### Library Management API
-
-```rust
-// Check what libraries are available
-for name in device.list_libraries() {
-    println!("Library: {}", name);
 }
-
-// Query specific library
-assert!(device.has_library("ngpu_std"));
-
-// Register your own
-device.register_library(ShaderLibrary::from_source("mylib", "..."))?;
-
-// Unregister (not recommended for ngpu_std)
-device.unregister_library("mylib");
 ```
+
+`ngpu_scattered<T>()` returns `reinterpret<RWStructuredBuffer<T>>(basePtr)`; Slang handles buffer types specially there, avoiding the integer casts.
+
+## Shader files
+
+Example and test shaders in this directory (`triangle.slang`, `game_of_life*.slang`, `particle_*.slang`, `depth_test.slang`, `vertex_color_2d.slang`, `test_*.slang`) plus `generate_mipmap.slang` (internal 2x2 box filter) and `ngpu_std__color.slang` (color-space conversion helpers). Library registration writes `ngpu_std` sources to a temp directory for the Slang compiler to resolve imports, cleaned up when the `Runtime` drops.

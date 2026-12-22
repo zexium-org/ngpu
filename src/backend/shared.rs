@@ -1,11 +1,5 @@
-//! Shared primitives reused across the Vulkan, DX12, and Metal backends.
-//!
-//! Nothing here may import from a specific backend sub-module. All items are
-//! `pub(super)` so that sibling modules (`vulkan/`, `dx12/`, `metal/`) can
-//! re-export them locally without leaking internal details to crate consumers.
-//!
-//! When only the mock backend is enabled, most items here are unused except
-//! push-layout helpers consumed by task-graph `DispatchBatch` emission.
+//! Primitives shared by the Vulkan, DX12, and Metal backends.
+//! Nothing here may import a specific backend; items are `pub(super)` for sibling re-export.
 #![cfg_attr(
     not(any(
         feature = "vulkan",
@@ -29,34 +23,18 @@ use super::DeviceHandle;
 ))]
 use super::ShaderHandle;
 
-/// Resources one dispatch may bind. Independent of the push-layout size: the
-/// frame table holds the indices, not push constants.
+/// Resources one dispatch may bind; indices live in the frame table, not push constants.
 pub const MAX_DISPATCH_RESOURCES: usize = 24;
-/// Maximum number of `u32` user parameters in [`PushLayout`].
 pub const MAX_USER_SLOTS: usize = 8;
-/// Frame-table routing words in [`PushLayout`]: dispatch base, selector slot, table slot.
 pub const ROUTING_WORDS: usize = 3;
-/// Total size of [`PushLayout`] in bytes (must match the generated wrapper words
-/// `_uw0.._uw7`, `_rs0.._rs2`).
+/// Must match the generated wrapper words `_uw0.._uw7`, `_rs0.._rs2`.
 pub const TOTAL_PUSH_BYTES: usize = (MAX_USER_SLOTS + ROUTING_WORDS) * 4;
-/// Byte stride of one entry in a `DispatchBatch` argument buffer.
-///
-/// Layout per entry: `[PushLayout (TOTAL_PUSH_BYTES)] [wg_x u32] [wg_y u32] [wg_z u32]`
+/// Per entry: `[PushLayout] [wg_x] [wg_y] [wg_z]` (u32 each).
 pub const DISPATCH_BATCH_STRIDE: usize = TOTAL_PUSH_BYTES + 3 * 4;
 
-/// Packed 44-byte push-constant / root-constant / `set_bytes` layout shared by
-/// all three GPU backends.
-///
-/// ```text
-/// Bytes  0–31: 8 × u32  user parameters
-/// Bytes 32–43: 3 × u32  frame-table routing
-/// ```
-///
-/// - `user`: per-dispatch scalar params (`uint`, `float`, `int` …).
-/// - `routing`: word 0 is the dispatch base offset within the frame-table row, word 1 the
-///   selector slot, word 2 the table slot.
-///
-/// Resource descriptor indices live in the frame table and are not duplicated here.
+/// Packed 44-byte push/root-constant/`set_bytes` layout for all backends:
+/// bytes 0-31 user params (8 x u32), bytes 32-43 frame-table routing (dispatch base,
+/// selector slot, table slot). Resource indices live in the frame table, not here.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct PushLayout {
@@ -70,10 +48,6 @@ unsafe impl bytemuck::Pod for PushLayout {}
 unsafe impl bytemuck::Zeroable for PushLayout {}
 
 impl PushLayout {
-    /// Reinterpret the layout as a raw byte slice.
-    ///
-    /// Useful for Metal `set_bytes` and any backend that needs a `*const u8`.
-    /// Prefer `bytemuck::bytes_of(layout)` when `bytemuck` is already in scope.
     #[cfg(any(feature = "metal", feature = "vulkan"))]
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
@@ -81,10 +55,7 @@ impl PushLayout {
     }
 }
 
-/// Fill push layout for frame-table routing: indices live in the staging/table;
-/// `routing[0]` carries the dispatch base offset within the row.
-///
-/// Words of `user` beyond [`MAX_USER_SLOTS`] are dropped.
+/// Fill for frame-table routing; `routing[0]` is the dispatch base. User words past [`MAX_USER_SLOTS`] drop.
 #[inline]
 pub fn fill_frame_table_dispatch(layout: &mut PushLayout, dispatch_base: u32, user: &[u32]) {
     if let Some(word) = layout
@@ -98,31 +69,19 @@ pub fn fill_frame_table_dispatch(layout: &mut PushLayout, dispatch_base: u32, us
     }
 }
 
-/// `PushLayout.routing` word carrying the submitting context's selector
-/// bindless slot (`_rs1` in generated shader wrappers).
 pub const FRAME_TABLE_SELECTOR_SLOT_WORD: usize = 1;
-/// `PushLayout.routing` word carrying the submitting context's table
-/// bindless slot (`_rs2` in generated shader wrappers).
 pub const FRAME_TABLE_TABLE_SLOT_WORD: usize = 2;
 
-/// Record-time fill of the submitting context's per-context frame-table
-/// bindless slots (`_rs1`/`_rs2`).
-///
-/// Context-agnostic lowering (task-graph analysis) leaves these words zero;
-/// each backend sets them when recording for a known context so concurrent
-/// contexts on one device never share mutable descriptor slots.
+/// Record-time fill of the context's frame-table slots (`_rs1`/`_rs2`). Context-agnostic
+/// lowering leaves them zero; backends set them per context so concurrent contexts
+/// never share mutable descriptor slots.
 #[inline]
 pub const fn set_frame_table_slots(layout: &mut PushLayout, selector_slot: u32, table_slot: u32) {
     layout.routing[FRAME_TABLE_SELECTOR_SLOT_WORD] = selector_slot;
     layout.routing[FRAME_TABLE_TABLE_SLOT_WORD] = table_slot;
 }
 
-/// Patch the frame-table slot words of every entry in a `DispatchBatch`
-/// argument blob (entries are `DISPATCH_BATCH_STRIDE` bytes apart).
-///
-/// `DispatchBatch` arg data is built during context-agnostic lowering with the
-/// slot words zeroed; backends call this at record time for the submitting
-/// context.
+/// Patch frame-table slot words in every `DispatchBatch` entry (built zeroed; set at record time).
 pub fn patch_dispatch_batch_frame_table_slots(
     arg_data: &mut [u8],
     count: usize,
@@ -143,24 +102,15 @@ pub fn patch_dispatch_batch_frame_table_slots(
     }
 }
 
-/// Slots addressable by one [`SlotAllocator`]. Equals the per-category bindless heap limit
-/// of every backend (`MAX_BINDLESS_RESOURCES`, `MAX_BINDLESS_CBV_SRV_UAV`,
-/// `MAX_RESOURCES_PER_CATEGORY`).
+/// Equals every backend's per-category bindless heap limit.
 const SLOT_CAPACITY: usize = 16_384;
 
-/// Lock-free slot allocator (Treiber stack free list with ABA tag).
+/// Lock-free slot allocator (Treiber stack with ABA tag); recycles freed slots LIFO.
 ///
-/// Allocates monotonically-increasing `u32` indices, recycling freed slots
-/// via a LIFO free list so the live counter stays bounded under churn.
-///
-/// Concurrency proof:
-/// - `head` packs `(tag << 32) | (slot + 1)`; `0` in the low word means empty.
-///   Every successful CAS increments `tag`, so a stale `(head, below)` pair read
-///   before a concurrent pop/push of the same slot fails its CAS (no ABA).
-/// - `links[slot]` is written only by the thread that owns `slot` (between its pop
-///   and its next push), then published by the `Release` CAS in [`Self::free`] and
-///   observed through the `Acquire` load in [`Self::alloc`].
-/// - Fresh slots come from `fetch_add`, unique by atomicity.
+/// `head` packs `(tag << 32) | (slot + 1)`, low word 0 = empty; each successful CAS bumps
+/// `tag`, so a stale pair fails its CAS. `links[slot]` is written only by the slot's owner,
+/// published by the `Release` CAS in [`Self::free`], observed via the `Acquire` load in
+/// [`Self::alloc`]. Fresh slots come from `fetch_add`.
 pub struct SlotAllocator {
     next: AtomicU32,
     free_len: AtomicU32,
@@ -194,11 +144,7 @@ fn unpack_head(head: u64) -> (u32, u32) {
 }
 
 impl SlotAllocator {
-    /// Create an allocator whose first fresh slot is `start`.
-    ///
-    /// Use `start = 0` for the common case. Non-zero starts are used by the
-    /// Metal backend where each resource category is offset within a single
-    /// flat argument buffer.
+    /// First fresh slot is `start` (non-zero on Metal, where categories offset in one flat argument buffer).
     pub fn new(start: u32) -> Self {
         Self {
             next: AtomicU32::new(start),
@@ -208,17 +154,13 @@ impl SlotAllocator {
         }
     }
 
-    /// Allocate a slot. Pops a recycled slot if available, otherwise mints a
-    /// new one by incrementing the internal counter.
     #[inline]
     pub fn alloc(&self) -> u32 {
         self.pop_free()
             .unwrap_or_else(|| self.next.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Return a slot to the free list for future reuse.
-    ///
-    /// Slots outside the [`SLOT_CAPACITY`] range were never recyclable and are dropped.
+    /// Slots outside [`SLOT_CAPACITY`] were never recyclable and are dropped.
     #[inline]
     pub fn free(&self, slot: u32) {
         let Some(link) = self.links.get(slot as usize) else {
@@ -265,7 +207,6 @@ impl SlotAllocator {
         }
     }
 
-    /// Number of slots currently live (allocated and not yet freed).
     #[inline]
     pub fn live_count(&self) -> u32 {
         self.next
@@ -273,11 +214,6 @@ impl SlotAllocator {
             .saturating_sub(self.free_len.load(Ordering::Relaxed))
     }
 
-    /// Number of slots currently on the free list.
-    ///
-    /// Only compiled for tests and the Metal backend, which exercise slot
-    /// recycling; other backends' production code uses [`Self::alloc`] /
-    /// [`Self::free`] only.
     #[cfg(any(
         test,
         all(feature = "metal", any(target_os = "macos", target_os = "ios"))
@@ -287,7 +223,6 @@ impl SlotAllocator {
         self.free_len.load(Ordering::Relaxed) as usize
     }
 
-    /// The next fresh slot that would be minted if the free list were empty.
     #[cfg(any(
         test,
         all(feature = "metal", any(target_os = "macos", target_os = "ios"))
@@ -297,21 +232,14 @@ impl SlotAllocator {
         self.next.load(Ordering::Relaxed)
     }
 
-    /// Ensure the next allocated slot is at least `min` (reserves low indices).
     #[inline]
     pub fn ensure_minimum_next(&self, min: u32) {
         self.next.fetch_max(min, Ordering::Relaxed);
     }
 }
 
-/// A keyed queue of deferred values, drained once the key threshold is met.
-///
-/// Used to implement `DeletionQueue` on all three backends: values are
-/// GPU-owned resources tagged with a timeline key (fence value or
-/// [`crate::timeline::TimelineValue`]). The backend calls [`drain_up_to`] when
-/// the GPU timeline advances past the threshold.
-///
-/// [`drain_up_to`]: DeferredQueue::drain_up_to
+/// Keyed deferred-value queue, drained once the key threshold is met.
+/// Backs `DeletionQueue` on all backends: GPU resources tagged with a timeline key.
 pub struct DeferredQueue<K, V> {
     pending: Vec<(K, V)>,
 }
@@ -331,13 +259,11 @@ impl<K, V> DeferredQueue<K, V> {
         }
     }
 
-    /// Enqueue `value` to be released once the key threshold reaches `key`.
     #[inline]
     pub fn push(&mut self, key: K, value: V) {
         self.pending.push((key, value));
     }
 
-    /// Number of entries currently pending.
     #[inline]
     pub const fn len(&self) -> usize {
         self.pending.len()
@@ -345,13 +271,10 @@ impl<K, V> DeferredQueue<K, V> {
 }
 
 impl<K: PartialOrd + Copy, V> DeferredQueue<K, V> {
-    /// Drain all entries whose key is `<= threshold`, returning them as an
-    /// owned `Vec`. Entries with keys above `threshold` are kept in the queue.
     pub fn drain_up_to(&mut self, threshold: K) -> Vec<V> {
         self.drain_up_to_filtered(threshold, |_| true)
     }
 
-    /// Drain entries whose key is `<= threshold` and `can_take(&value)` is true.
     pub fn drain_up_to_filtered<F>(&mut self, threshold: K, can_take: F) -> Vec<V>
     where
         F: Fn(&V) -> bool,
@@ -374,16 +297,12 @@ impl<K: PartialOrd + Copy, V> DeferredQueue<K, V> {
 }
 
 impl<K, V> DeferredQueue<K, V> {
-    /// Drain all entries unconditionally (device teardown).
     pub fn flush_all(&mut self) -> impl Iterator<Item = V> + '_ {
         self.pending.drain(..).map(|(_, v)| v)
     }
 
-    /// Drain all entries whose key satisfies `ready`, returning them as an owned `Vec`.
-    ///
-    /// Unlike [`Self::drain_up_to`], this does not require `K: PartialOrd` — used when a
-    /// single entry's readiness depends on a multi-part requirement (e.g. a per-context
-    /// `(ContextHandle, u64)` snapshot) rather than one totally-ordered threshold.
+    /// Drain entries whose key satisfies `ready`. Unlike [`Self::drain_up_to`], no `K: PartialOrd`
+    /// needed (readiness may be a multi-part per-context snapshot).
     #[cfg(feature = "vulkan")]
     pub fn drain_where<F: Fn(&K) -> bool>(&mut self, ready: F) -> Vec<V> {
         self.drain_where_with_keys(ready)
@@ -392,7 +311,6 @@ impl<K, V> DeferredQueue<K, V> {
             .collect()
     }
 
-    /// Like [`Self::drain_where`], but returns `(key, value)` pairs for diagnostics.
     pub fn drain_where_with_keys<F: Fn(&K) -> bool>(&mut self, ready: F) -> Vec<(K, V)> {
         if self.pending.is_empty() {
             return Vec::new();
@@ -411,44 +329,26 @@ impl<K, V> DeferredQueue<K, V> {
     }
 }
 
-/// Byte alignment applied to every write offset in a staging belt chunk.
 pub const STAGING_COPY_ALIGN: u64 = 256;
-/// Default staging chunk size used by both Vulkan and DX12 belts.
 pub const DEFAULT_STAGING_CHUNK_SIZE: u64 = 256 * 1024;
 
-/// Backend-agnostic interface for a single staging-belt chunk.
-///
-/// Implementors own the GPU-visible upload buffer; the generic
-/// [`StagingBeltCore`] manages the bump-allocator bookkeeping on top.
 pub trait BeltChunk: Sized {
-    /// Total capacity of this chunk in bytes.
     fn capacity(&self) -> u64;
-    /// Current write cursor (bytes written so far, potentially unaligned).
     fn offset(&self) -> u64;
-    /// Mutable reference to the write cursor.
     fn offset_mut(&mut self) -> &mut u64;
-    /// Pointer to the start of the mapped host-visible memory region.
-    ///
     /// # Safety
-    /// The caller must only write within `[mapped_ptr(), mapped_ptr() + capacity())`.
+    /// Write only within `[mapped_ptr(), mapped_ptr() + capacity())`.
     fn mapped_ptr(&self) -> *mut u8;
 
-    /// Reset the write cursor to zero so the chunk can be reused.
     #[inline]
     fn reset(&mut self) {
         *self.offset_mut() = 0;
     }
 }
 
-/// Shared bump-allocator bookkeeping for staging belts.
-///
-/// Both the Vulkan and DX12 backends wrap this type, contributing only
-/// their backend-specific chunk allocation, reclaim, and resource-handle
-/// extraction.
 pub struct StagingBeltCore<C> {
     pub free: Vec<C>,
     pub active: Vec<C>,
-    /// Chunks in-flight, keyed by the fence/timeline token they must wait on.
     pub in_flight: Vec<(u64, Vec<C>)>,
     pub chunk_size: u64,
 }
@@ -463,12 +363,8 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         }
     }
 
-    /// Write `data` into the belt and return `(active_chunk_index, start_offset)`.
-    ///
-    /// If the current active chunk has insufficient space, a free chunk is
-    /// recycled or `alloc` is called to create a fresh one. The returned index
-    /// into `self.active` lets the caller extract the backend-specific resource
-    /// handle (e.g. `vk::Buffer` or `ID3D12Resource`).
+    /// Write `data`, returning `(active_chunk_index, start_offset)`; the index lets the caller
+    /// extract the backend resource handle. Recycles a free chunk or calls `alloc` if full.
     pub fn write(
         &mut self,
         data: &[u8],
@@ -518,7 +414,6 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         Ok((self.active.len() - 1, start))
     }
 
-    /// Move all active chunks to the in-flight list, tagged with `token`.
     pub fn finish(&mut self, token: u64) {
         if self.active.is_empty() {
             return;
@@ -527,10 +422,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
             .push((token, std::mem::take(&mut self.active)));
     }
 
-    /// Drop free chunks whose capacity exceeds `self.chunk_size`.
-    ///
-    /// Safe to call at any time: free chunks are only moved here after their
-    /// associated fence/timeline has signaled.
+    /// Safe anytime: free chunks arrive only after their fence/timeline signaled.
     pub fn trim_free(&mut self, mut destroy: impl FnMut(C)) {
         let limit = self.chunk_size;
         let mut i = 0;
@@ -543,7 +435,6 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         }
     }
 
-    /// Destroy all chunks in every list (device teardown).
     pub fn destroy_all(&mut self, mut destroy: impl FnMut(C)) {
         for ch in self.free.drain(..) {
             destroy(ch);
@@ -559,7 +450,6 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     }
 }
 
-/// Round `x` up to the next multiple of alignment `a`.
 #[inline]
 pub const fn align_up(x: u64, a: u64) -> u64 {
     x.div_ceil(a) * a
@@ -634,17 +524,10 @@ mod tests {
         }
     }
 
-    /// A minimal [`BeltChunk`] backed by a heap-allocated byte array.
-    ///
-    /// The heap allocation is stable across moves of the `MockChunk` struct
-    /// itself, so `mapped_ptr()` remains valid after the chunk is pushed into a
-    /// `Vec` inside [`StagingBeltCore`].
+    /// Heap allocation is stable across moves, so `mapped_ptr()` survives pushes into a `Vec`.
     struct MockChunk {
-        /// Owns the allocation behind `ptr`; only read after construction.
         backing: Vec<u8>,
-        /// Points into `backing`. Derived from `as_mut_ptr`, so writes are permitted.
-        /// Valid for the lifetime of the chunk: the heap buffer is never resized
-        /// or mutably reborrowed, and moving the chunk does not move it.
+        /// Into `backing`, never resized or mutably reborrowed; moving the chunk does not move it.
         ptr: *mut u8,
         offset: u64,
     }
@@ -679,9 +562,6 @@ mod tests {
         StagingBeltCore::new(chunk_size)
     }
 
-    /// `finish()` moves all active chunks to `in_flight` tagged with the given
-    /// token, leaving `active` empty.  A subsequent `write()` cannot touch the
-    /// in-flight chunk — it must open a new active chunk.
     #[test]
     fn staging_belt_finish_isolates_in_flight_chunk() {
         let mut core = new_core(256);
@@ -717,8 +597,6 @@ mod tests {
         );
     }
 
-    /// Once a chunk is moved from `in_flight` to `free` (simulating a reclaim),
-    /// the next `write()` reuses it without calling the allocation closure.
     #[test]
     fn staging_belt_reclaimed_chunk_is_reused() {
         let mut core = new_core(256);
@@ -751,7 +629,6 @@ mod tests {
     }
 }
 
-/// Deferred shader creation parameters shared by every GPU backend.
 #[derive(Debug)]
 pub struct ShaderDesc<'a> {
     pub device: DeviceHandle,
@@ -788,7 +665,6 @@ impl<'a> ShaderDesc<'a> {
     }
 }
 
-/// Slang compile inputs for a single shader stage (Metal path; same field set as other backends).
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
 #[derive(Debug, Clone, Copy)]
 pub struct ShaderStageCompileDesc<'a> {
@@ -801,7 +677,6 @@ pub struct ShaderStageCompileDesc<'a> {
     pub optimization_level: OptimizationLevel,
 }
 
-/// Rasterization state for a graphics pipeline, shared across Vulkan, DX12, and Metal.
 #[derive(Debug, Clone, Copy)]
 pub struct PipelineDesc<'a> {
     pub vertex_layout: &'a VertexBufferLayout,
@@ -844,7 +719,6 @@ impl<'a> PipelineDesc<'a> {
     }
 }
 
-/// Full graphics pipeline creation inputs for backends that resolve shaders by handle.
 #[cfg(any(
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
     all(feature = "dx12", target_os = "windows"),
@@ -857,7 +731,6 @@ pub struct GraphicsPipelineCreateDesc<'a> {
     pub raster: &'a PipelineDesc<'a>,
 }
 
-/// Transform authored Slang with a per-stage bindless slot remap, if any.
 pub fn shader_source_with_stage_remap<'a>(
     original: &'a str,
     stage: crate::slang::SlangStage,

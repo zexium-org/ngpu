@@ -1,9 +1,6 @@
-//! Textured quad example — stage-local resources and a sampled texture.
-//!
-//! The vertex stage has no bindless resources; the fragment stage declares `tex` and `smp`,
-//! bound in declaration order through `set_bindings`.
-//!
-//! Run with: `cargo run --example textured_quad --features examples`
+//! Stage-local resources and a sampled texture: the fragment stage declares `tex`/`smp`,
+//! bound in declaration order via `set_bindings`.
+//! Run: `cargo run --example textured_quad --features examples`
 
 use ngpu::api::{
     AddressMode, BufferFlags, BufferKind, Color, ColorTargetState, FilterMode, Instance, LoadOp,
@@ -44,7 +41,6 @@ float4 fs_main(Interpolated<float4> tex, Filter smp, FullscreenVarying input) : 
 }
 ";
 
-/// Generate a checkerboard texture in RGBA8 format
 fn generate_checkerboard(width: u32, height: u32, checker_size: u32) -> Vec<u8> {
     let mut data = Vec::with_capacity((width * height * 4) as usize);
 

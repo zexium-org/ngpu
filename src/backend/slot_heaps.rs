@@ -1,48 +1,30 @@
 //! Size-class placement blocks: equal-size resources share a few large memory blocks.
 //!
-//! One allocation per resource exhausts the per-device allocation limit and fragments VRAM under
-//! create/destroy churn. A block is cut into equal slots of `stride = align_up(size, alignment)`
-//! bytes, and a resource is placed at `index * stride`.
-//!
-//! Growth: a class with `n` live blocks grows by a block of `2^n` slots (capped by
-//! [`MAX_HEAP_SLOTS_LOG2`] and [`MAX_HEAP_BYTES`]), so one resource costs one resource of memory
-//! and N resources cost about `log2(N)` allocations. Sizing from the live block count instead of
-//! a historical high-water mark is also the decay: every emptied block that is freed shrinks the
-//! next block by one growth step, so a transient peak does not make every future block maximal.
-//!
-//! Retention: emptied blocks are kept for reuse only within a byte budget
-//! ([`MAX_RETAINED_EMPTY_BYTES_PER_CLASS`] per class, [`MAX_RETAINED_EMPTY_BYTES_TOTAL`] across
-//! classes); an emptied block that would exceed either budget is freed by the caller, and a
-//! class left with no blocks is removed. Without the budget the last block of every class ever
-//! seen (up to [`MAX_HEAP_BYTES`] each) would be held until device destruction.
-//!
-//! A block is only ever freed from [`SlotHeaps::release`], i.e. after the caller has destroyed
-//! the last resource placed in it and its GPU use has retired, so the budget never frees memory
-//! the GPU may still touch.
+//! One allocation per resource exhausts allocation limits and fragments VRAM. A block is
+//! cut into equal slots of `stride = align_up(size, alignment)`; a resource sits at `index * stride`.
+//! A class with `n` live blocks grows by `2^n` slots (capped by [`MAX_HEAP_SLOTS_LOG2`] and
+//! [`MAX_HEAP_BYTES`]); sizing from live blocks is also the decay, so a transient peak does
+//! not make every future block maximal. Emptied blocks are retained only within byte budgets
+//! ([`MAX_RETAINED_EMPTY_BYTES_PER_CLASS`], [`MAX_RETAINED_EMPTY_BYTES_TOTAL`]); over-budget
+//! blocks are freed by the caller and empty classes removed. Blocks are freed only from
+//! [`SlotHeaps::release`], after the last resource's GPU use retired.
 
 use crate::backend::shared::align_up;
 use anyhow::Result;
 use std::collections::HashMap;
 
-/// Largest slot count of one block is `1 << MAX_HEAP_SLOTS_LOG2`.
 const MAX_HEAP_SLOTS_LOG2: u32 = 5;
-/// Upper bound of one block, unless a single slot is larger.
 const MAX_HEAP_BYTES: u64 = 256 << 20;
-/// Empty bytes retained per class for reuse. Sized to hold one 4K RGBA8 slot (~33 MiB) with
-/// headroom, or several smaller blocks; a single slot larger than this is still retainable (see
-/// [`retained_empty_cap`]) so huge textures keep one slot of reuse.
+/// Empty bytes retained per class: one 4K RGBA8 slot (~33 MiB) with headroom; larger single slots still retain one (see [`retained_empty_cap`]).
 pub const MAX_RETAINED_EMPTY_BYTES_PER_CLASS: u64 = 64 << 20;
-/// Empty bytes retained across all classes: one maximal block's worth, shared by every class
-/// instead of held per class.
+/// Empty bytes retained across all classes: one maximal block, shared.
 pub const MAX_RETAINED_EMPTY_BYTES_TOTAL: u64 = 256 << 20;
 
-/// Per-class retention budget for a class with this slot size.
 pub fn retained_empty_cap(stride: u64) -> u64 {
     MAX_RETAINED_EMPTY_BYTES_PER_CLASS.max(stride)
 }
 
-/// Resources with equal keys are interchangeable in a slot. `kind` separates incompatible
-/// memory (Vulkan memory type, D3D12 heap flags).
+/// Equal keys are interchangeable in a slot; `kind` separates incompatible memory (Vulkan memory type, D3D12 heap flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassKey {
     kind: u32,
@@ -59,14 +41,12 @@ impl ClassKey {
         }
     }
 
-    /// Slot size. A multiple of `alignment`, so every slot offset satisfies the resource alignment.
     pub(crate) fn stride(self) -> u64 {
         align_up(self.size, self.alignment.max(1))
     }
 }
 
-/// Ownership of one slot. Not `Copy`: the owning pool's release method consumes it, so a slot
-/// cannot be released twice.
+/// Ownership of one slot. Not `Copy`: release consumes it, so a slot cannot be released twice.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Slot {
     class: ClassKey,
@@ -74,7 +54,6 @@ pub struct Slot {
     index: u32,
 }
 
-/// Memory block and offset a resource is placed at.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Placement<M> {
     pub(crate) memory: M,
@@ -101,17 +80,13 @@ impl<M> Heap<M> {
 
 struct Class<M> {
     heaps: Vec<Heap<M>>,
-    /// Numbers the blocks. Monotonic while the class lives so a live slot's heap id never
-    /// aliases another block; growth is driven by `heaps.len()` instead (see module docs).
+    /// Monotonic while the class lives, so a live slot's heap id never aliases another block.
     next_id: u32,
-    /// Bytes of this class's blocks that are empty and retained for reuse.
     retained_empty_bytes: u64,
 }
 
-/// Slot bookkeeping of equal-size placement blocks, independent of the graphics API.
 pub struct SlotHeaps<M> {
     classes: HashMap<ClassKey, Class<M>>,
-    /// Bytes of empty blocks retained across all classes.
     retained_empty_bytes: u64,
 }
 
@@ -124,7 +99,6 @@ impl<M> Default for SlotHeaps<M> {
     }
 }
 
-/// Slot count of the next block of a class that currently has `live_blocks` blocks.
 pub fn next_slot_count(live_blocks: u32, stride: u64) -> u32 {
     let by_growth = 1_u32 << live_blocks.min(MAX_HEAP_SLOTS_LOG2);
     let by_bytes = u32::try_from(MAX_HEAP_BYTES / stride.max(1))
@@ -134,16 +108,12 @@ pub fn next_slot_count(live_blocks: u32, stride: u64) -> u32 {
 }
 
 impl<M: Clone> SlotHeaps<M> {
-    /// Takes a free slot of `key`, creating a block through `allocate(bytes)` when none is free.
-    ///
-    /// If creating the growth-sized block fails, retries with half as many slots down to a
-    /// single slot, so memory pressure degrades to smaller blocks instead of failing a
-    /// placement that a one-slot block would satisfy. `allocate` must therefore tolerate
-    /// being called several times and leave nothing behind on failure.
+    /// Take a free slot of `key`, creating a block via `allocate(bytes)` when none is free.
+    /// On failure, retries with half as many slots down to one, so memory pressure degrades
+    /// instead of failing; `allocate` must tolerate repeated calls and leave nothing on failure.
     ///
     /// # Errors
-    /// Every `allocate` attempt failed or the block size overflows; no state changes in that
-    /// case (a class created by this call is removed again).
+    /// Every attempt failed or the size overflows; no state changes (a new class is removed).
     pub(crate) fn acquire(
         &mut self,
         key: ClassKey,
@@ -170,7 +140,6 @@ impl<M: Clone> SlotHeaps<M> {
         }
         if let Some((memory, heap, index, retained_bytes)) = reused {
             if let Some(bytes) = retained_bytes {
-                // The block was empty and retained; it no longer counts against the budget.
                 class.retained_empty_bytes = class.retained_empty_bytes.saturating_sub(bytes);
                 self.retained_empty_bytes = self.retained_empty_bytes.saturating_sub(bytes);
             }
@@ -223,8 +192,7 @@ impl<M: Clone> SlotHeaps<M> {
         })
     }
 
-    /// Returns `slot`. Yields the memory of a block that became empty and does not fit the
-    /// retention budget; the caller frees it. A class left with no blocks is removed.
+    /// Return `slot`; yields memory of a block that emptied over the retention budget for the caller to free.
     pub(crate) fn release(&mut self, slot: &Slot) -> Option<M> {
         let stride = slot.class.stride();
         let (position, emptied_bytes, class_retained) = {
@@ -259,7 +227,6 @@ impl<M: Clone> SlotHeaps<M> {
         Some(memory)
     }
 
-    /// Removes every block and yields its memory.
     pub(crate) fn drain(&mut self) -> Vec<M> {
         self.retained_empty_bytes = 0;
         self.classes
@@ -334,7 +301,6 @@ mod tests {
     fn failed_block_creation_shrinks_to_a_single_slot() {
         let mut heaps = SlotHeaps::<u32>::default();
         let k = key(64, 64);
-        // Fill blocks of 1, 2 and 4 slots so the next block would hold 8.
         for id in 1..=7 {
             // Occupancy is tracked by `heaps`; dropping the placement releases nothing.
             heaps.acquire(k, |_| Ok(id)).unwrap();
@@ -349,7 +315,6 @@ mod tests {
             .unwrap();
         assert_eq!(attempts, vec![512, 256, 128]);
         assert_eq!((shrunk.memory, shrunk.offset), (99, 0));
-        // The shrunk block really has 2 slots: one more placement reuses it.
         let reused = heaps
             .acquire(k, |_| anyhow::bail!("must not allocate"))
             .unwrap();
@@ -372,8 +337,7 @@ mod tests {
     #[test]
     fn emptied_blocks_are_retained_only_within_the_class_budget() {
         let mut heaps = SlotHeaps::<u32>::default();
-        // Stride 16 MiB: blocks of 1, 2, 4 slots hold 16, 32, 64 MiB. The 64 MiB class
-        // budget retains the first two emptied blocks (48 MiB) but not the third.
+        // Stride 16 MiB: blocks of 1, 2, 4 slots (16, 32, 64 MiB); the 64 MiB budget retains the first two emptied.
         let k = key(16 << 20, 1 << 20);
         let mut placed = Vec::new();
         for id in 1..=7 {
@@ -395,8 +359,7 @@ mod tests {
     #[test]
     fn retained_empty_bytes_are_capped_across_classes() {
         let mut heaps = SlotHeaps::<u32>::default();
-        // One 64 MiB slot per class: four classes fill the 256 MiB total budget, the fifth
-        // class's emptied block is freed and its class removed.
+        // Four classes fill the 256 MiB total budget; the fifth emptied block is freed, class removed.
         let mut placed = Vec::new();
         for class in 0..5_u32 {
             let k = ClassKey::new(class, 64 << 20, 1 << 20);
@@ -414,7 +377,7 @@ mod tests {
     #[test]
     fn a_single_oversized_slot_is_still_retained() {
         let mut heaps = SlotHeaps::<u32>::default();
-        // Stride 128 MiB exceeds the per-class budget, but one slot of reuse is kept.
+        // Stride exceeds the per-class budget, but one slot of reuse is kept.
         let k = key(128 << 20, 1 << 20);
         let placed = heaps.acquire(k, |_| Ok(1)).unwrap();
         assert_eq!(heaps.release(&placed.slot), None);
@@ -424,8 +387,7 @@ mod tests {
     #[test]
     fn growth_decays_after_a_peak_instead_of_staying_maximal() {
         let mut heaps = SlotHeaps::<u32>::default();
-        // Stride 16 MiB: a 31-slot peak needs blocks of 1..16 slots (496 MiB total), far
-        // beyond the retention budget, so releasing the peak frees the large blocks.
+        // A 31-slot peak (blocks of 1..16 slots) far exceeds retention, so releasing it frees the large blocks.
         let k = key(16 << 20, 1 << 20);
         let mut sizes = Vec::new();
         let mut placed = Vec::new();
@@ -446,8 +408,7 @@ mod tests {
         for placement in &placed {
             heaps.release(&placement.slot);
         }
-        // Retained blocks hold 3 slots (16 + 32 MiB); growing past them must restart from a
-        // small block (4 slots for the third live block), not another 16-slot block.
+        // Growing past retained blocks restarts small (4 slots), not another 16-slot block.
         sizes.clear();
         for _ in 0..4 {
             heaps
@@ -463,7 +424,6 @@ mod tests {
     #[test]
     fn class_is_removed_when_its_last_block_is_freed() {
         let mut heaps = SlotHeaps::<u32>::default();
-        // Fill the total budget with other classes so this class cannot retain anything.
         for class in 1..=4_u32 {
             let k = ClassKey::new(class, 64 << 20, 1 << 20);
             let placed = heaps.acquire(k, |_| Ok(class)).unwrap();
@@ -473,7 +433,6 @@ mod tests {
         let placed = heaps.acquire(k, |_| Ok(9)).unwrap();
         assert_eq!(heaps.release(&placed.slot), Some(9));
         assert!(!heaps.classes.contains_key(&k));
-        // A later acquire of the same class starts over with a one-slot block.
         let mut sizes = Vec::new();
         heaps
             .acquire(k, |bytes| {
