@@ -439,6 +439,37 @@ impl CommandEncoder {
         });
     }
 
+    /// Zero a buffer range with the backend's native fill.
+    ///
+    /// `size: None` clears to the end of the buffer. `offset` and the
+    /// resolved size must be multiples of 4 (the Vulkan fill granularity);
+    /// a zero size is invalid. Synchronization is implicit: the clear is
+    /// tracked as a copy write, so a following dispatch only needs its
+    /// usual `declare_uses` and no explicit barrier.
+    pub fn clear_buffer(&mut self, buffer: &Buffer, offset: u64, size: Option<u64>) {
+        if !self.check_buffer(buffer) {
+            return;
+        }
+        let size = size.unwrap_or_else(|| buffer.size().saturating_sub(offset));
+        if size == 0 {
+            self.fail_validation("clear_buffer size must be non-zero");
+            return;
+        }
+        if !offset.is_multiple_of(4) || !size.is_multiple_of(4) {
+            self.fail_validation("clear_buffer offset and size must be multiples of 4");
+            return;
+        }
+        if !self.check(buffer.check_range(offset, size)) {
+            return;
+        }
+        self.hold(buffer.keepalive());
+        self.push(GpuCommand::ClearBuffer {
+            buffer: buffer.raw(),
+            offset,
+            size,
+        });
+    }
+
     /// Copy a tightly packed buffer into a texture rectangle.
     pub fn copy_buffer_to_texture(
         &mut self,
@@ -905,6 +936,39 @@ mod tests {
         let mut invalid = device.create_command_encoder(None);
         invalid.copy_buffer_to_buffer(&a, 32, &b, 0, 64);
         assert!(invalid.finish().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn clear_buffer_records_and_validates() -> Result<()> {
+        let device = device()?;
+        let a = buffer(&device, 64)?;
+
+        let mut encoder = device.create_command_encoder(None);
+        encoder.clear_buffer(&a, 16, None);
+        encoder.clear_buffer(&a, 0, Some(8));
+        let recorded = encoder.finish()?;
+        assert!(matches!(
+            recorded.commands.as_slice(),
+            [
+                GraphCommand::Compute(GpuCommand::ClearBuffer {
+                    offset: 16,
+                    size: 48,
+                    ..
+                }),
+                GraphCommand::Compute(GpuCommand::ClearBuffer {
+                    offset: 0,
+                    size: 8,
+                    ..
+                })
+            ]
+        ));
+
+        for (offset, size) in [(2, Some(8)), (0, Some(6)), (0, Some(0)), (32, Some(64))] {
+            let mut invalid = device.create_command_encoder(None);
+            invalid.clear_buffer(&a, offset, size);
+            assert!(invalid.finish().is_err(), "offset {offset} size {size:?}");
+        }
         Ok(())
     }
 
