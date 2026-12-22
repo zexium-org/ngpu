@@ -463,7 +463,7 @@ pub(super) fn record_build_list(
     result
 }
 
-/// Acceleration-structure resources rest in AS_READ access (their creation
+/// Acceleration-structure resources rest in `AS_READ` access (their creation
 /// state), before the first build and between rebuilds alike.
 const fn as_access_before() -> D3D12_BARRIER_ACCESS {
     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
