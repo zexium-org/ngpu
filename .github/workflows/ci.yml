@@ -71,22 +71,7 @@ jobs:
             exit 1
           fi
 
-      - name: Clippy (no features)
-        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
-
-      - name: Clippy (graphics)
-        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
-
-      - name: Clippy (instrumentation)
-        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
-
-      - name: Clippy (tracy)
-        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
-
-      - name: Clippy (vulkan)
-        run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
-
-      - name: Clippy (default)
+      - name: Clippy (all features)
         run: cargo clippy --all-targets --all-features --workspace -- -W clippy::all -W clippy::pedantic -W clippy::nursery -W clippy::cargo -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::todo -W clippy::unimplemented -W clippy::allow_attributes -W clippy::string_slice -W clippy::unreachable -W clippy::indexing_slicing -D warnings
 
   test-mock:
@@ -259,7 +244,6 @@ jobs:
         run: cargo doc --no-deps --no-default-features --features vulkan
         env:
           RUSTDOCFLAGS: -D warnings
-
 
   test-dx12-warp:
     name: DX12 Tests (WARP)
