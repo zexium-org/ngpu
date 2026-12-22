@@ -196,12 +196,25 @@ pub(super) fn install_debug_layer_exception_handler() {
     });
 }
 
-/// True when the D3D12 debug layer will be enabled (debug build or `NGPU_DX12_DEBUG=1`).
+pub(super) fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// RT diagnostics requested (`NGPU_DX12_RT_TRACE=1`): debug layer, GBV, info-queue dumps.
+pub(super) fn rt_trace_enabled() -> bool {
+    env_flag("NGPU_DX12_RT_TRACE")
+}
+
+/// True when the D3D12 debug layer will be enabled.
+///
+/// Explicit `NGPU_DX12_DEBUG=1` / `NGPU_DX12_RT_TRACE=1` wins over
+/// `NGPU_DX12_NO_DEBUG=1` (CI sets the latter; diagnostics must still be
+/// switchable on per test process). Otherwise: debug builds only.
 pub fn is_debug_mode() -> bool {
-    let no_debug = std::env::var("NGPU_DX12_NO_DEBUG").is_ok_and(|v| v == "1" || v == "true");
-    !no_debug
-        && (cfg!(debug_assertions)
-            || std::env::var("NGPU_DX12_DEBUG").is_ok_and(|v| v == "1" || v == "true"))
+    if env_flag("NGPU_DX12_DEBUG") || rt_trace_enabled() {
+        return true;
+    }
+    !env_flag("NGPU_DX12_NO_DEBUG") && cfg!(debug_assertions)
 }
 
 pub fn env_enable_dred() -> bool {

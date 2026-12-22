@@ -84,8 +84,24 @@ impl Scene {
     }
 }
 
+/// Stage marker: nextest captures stderr, so the last marker before an
+/// abort names the crashing step.
+fn stage(name: &str) {
+    eprintln!("[rt-test] stage: {name}");
+}
+
+/// Turn on DX12 debug layer + GBV + info-queue dumps for this test process.
+/// Must run before `Gpu::acquire` creates the first DX12 device; overrides
+/// CI's `NGPU_DX12_NO_DEBUG=1` (explicit trace request wins in the backend).
+fn enable_rt_diagnostics() {
+    // SAFETY: nextest runs each test in its own process; set before any
+    // backend thread reads the environment.
+    unsafe { std::env::set_var("NGPU_DX12_RT_TRACE", "1") };
+}
+
 fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
     let device = &gpu.device;
+    stage("vertex buffer create");
     let positions: [[f32; 3]; 3] = [[0.0, 0.5, 0.0], [-0.7, -0.5, 0.0], [0.7, -0.5, 0.0]];
     let vertices = device.create_buffer_init(&BufferInitDesc {
         label: Some("triangle_positions"),
@@ -94,10 +110,13 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
         element_stride: Some(12),
         flags: BufferFlags::ACCEL_INPUT,
     })?;
+    stage("BLAS create");
     let blas = device.create_blas(1, 3, 12)?;
+    stage("TLAS create");
     let tlas = device.create_tlas(1)?;
 
-    let mut encoder = device.create_command_encoder(Some("build_scene"));
+    stage("BLAS build record");
+    let mut encoder = device.create_command_encoder(Some("build_blas"));
     encoder.build_acceleration_structure(&AccelBuild::Blas {
         dest: &blas,
         vertex_buffer: &vertices,
@@ -108,6 +127,13 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
         index_offset: 0,
         index_count: 0,
     });
+    stage("BLAS build submit");
+    let built = gpu.queue.submit([encoder.finish()?])?;
+    stage("BLAS build wait");
+    gpu.queue.poll(Maintain::WaitForSubmission(built))?;
+
+    stage("TLAS build record");
+    let mut encoder = device.create_command_encoder(Some("build_tlas"));
     encoder.build_acceleration_structure(&AccelBuild::Tlas {
         dest: &tlas,
         instances: &[AccelInstance {
@@ -117,8 +143,11 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
             custom_index: 0,
         }],
     });
+    stage("TLAS build submit");
     let built = gpu.queue.submit([encoder.finish()?])?;
+    stage("TLAS build wait");
     gpu.queue.poll(Maintain::WaitForSubmission(built))?;
+    stage("scene built");
     Ok(Scene { _blas: blas, tlas })
 }
 
@@ -174,12 +203,16 @@ fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<O
         pass.set_bindings(&[scene.tlas_binding()?, hit_binding(&hits)?], &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
+    stage("ray query dispatch submit");
     gpu.queue.submit([encoder.finish()?])?;
+    stage("ray query readback");
     read_hits(gpu, &hits).map(Some)
 }
 
 #[test]
 fn ray_query_hits_triangle_only_inside_its_extent() -> Result<()> {
+    enable_rt_diagnostics();
+    stage("device acquire");
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
@@ -191,6 +224,8 @@ fn ray_query_hits_triangle_only_inside_its_extent() -> Result<()> {
 
 #[test]
 fn ray_query_honors_matching_instance_mask() -> Result<()> {
+    enable_rt_diagnostics();
+    stage("device acquire");
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
@@ -202,6 +237,8 @@ fn ray_query_honors_matching_instance_mask() -> Result<()> {
 
 #[test]
 fn ray_query_skips_instance_excluded_by_mask() -> Result<()> {
+    enable_rt_diagnostics();
+    stage("device acquire");
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
@@ -213,6 +250,8 @@ fn ray_query_skips_instance_excluded_by_mask() -> Result<()> {
 
 #[test]
 fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
+    enable_rt_diagnostics();
+    stage("device acquire");
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
@@ -247,14 +286,18 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
         pass.set_bindings(&[scene.tlas_binding()?, hit_binding(&hits)?], &[]);
         pass.trace_rays(RAY_COUNT, 1, 1);
     }
+    stage("trace rays submit");
     gpu.queue.submit([encoder.finish()?])?;
 
+    stage("trace rays readback");
     assert_eq!(read_hits(&gpu, &hits)?, EXPECTED_HITS);
     Ok(())
 }
 
 #[test]
 fn ray_tracing_pass_without_pipeline_fails_at_finish() {
+    enable_rt_diagnostics();
+    stage("device acquire");
     let Some(gpu) = Gpu::acquire() else {
         return;
     };

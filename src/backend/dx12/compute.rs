@@ -834,6 +834,24 @@ fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// Dump pending debug-layer messages + device-removed reason to stderr (RT trace only).
+///
+/// Break-on-error stays off: messages are drained, not raised, so the log
+/// shows every violation up to the crash point instead of stopping at the first.
+pub(super) fn dump_info_queue(device: &ID3D12Device10, stage: &str) {
+    if !super::rt_trace_enabled() {
+        return;
+    }
+    match drain_info_queue(device) {
+        Some(messages) => eprintln!("[ngpu dx12 rt] info queue after {stage}:\n{messages}"),
+        None => eprintln!("[ngpu dx12 rt] info queue after {stage}: (no messages)"),
+    }
+    let reason = unsafe { device.GetDeviceRemovedReason() };
+    if reason.is_err() {
+        eprintln!("[ngpu dx12 rt] device removed after {stage}: {reason:?}");
+    }
+}
+
 /// Create the compute PSO; on failure with a disk-cached blob, drop the stale entry and retry
 /// once without `CachedPSO`.
 fn create_compute_pso(
@@ -2642,6 +2660,7 @@ fn execute_signal_and_finish(
         ));
     }
 
+    dump_info_queue(&scope.ld().device, "command list close");
     let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast command list")?;
 
     let logical_device = scope.ld();
@@ -2827,6 +2846,7 @@ fn execute_signal_and_finish_device(
         ));
     }
 
+    dump_info_queue(&scope.ld().device, "device command list close");
     let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast command list")?;
     let logical_device = scope.ld();
     let fence_value = {
