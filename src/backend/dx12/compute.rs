@@ -526,9 +526,9 @@ const fn layout_allowed_access(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_AC
         )
     } else if layout.0 == D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ.0 {
         D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ
-    } else if layout.0 == D3D12_BARRIER_LAYOUT_PRESENT.0 {
-        D3D12_BARRIER_ACCESS_NO_ACCESS
     } else {
+        // COMMON (0) is also PRESENT: same value, accepts any access.
+        // A present-only branch here would mask COMMON to NO_ACCESS.
         D3D12_BARRIER_ACCESS(!0)
     }
 }
