@@ -33,7 +33,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAGS,
-    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATES,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ,
+    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATES,
     D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
     D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
     ID3D12Device10, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList4,
@@ -250,6 +251,11 @@ fn prebuild_for_desc(device: &ID3D12Device10, desc: &GpuAccelCreate) -> Result<A
     })
 }
 
+fn rt_trace_enabled() -> bool {
+    super::is_debug_mode()
+        || std::env::var("NGPU_DX12_RT_TRACE").is_ok_and(|v| v == "1" || v == "true")
+}
+
 pub(super) fn create(
     state: &Dx12State,
     device_handle: DeviceHandle,
@@ -291,7 +297,9 @@ pub(super) fn create(
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
                 | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
         ),
-        D3D12_RESOURCE_STATE_COMMON,
+        // Resources flagged RAYTRACING_ACCELERATION_STRUCTURE must be created
+        // in (and remain in) this state; COMMON is invalid for them.
+        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
     )?;
     let scratch = create_committed(
         &ld.device,
@@ -303,6 +311,15 @@ pub(super) fn create(
         D3D12_RESOURCE_STATE_COMMON,
     )?;
     let gpu_va = unsafe { as_res.GetGPUVirtualAddress() };
+    if rt_trace_enabled() {
+        eprintln!(
+            "[ngpu dx12 rt] create {} tier={} result={} scratch={} va={gpu_va:#x}",
+            if is_tlas { "tlas" } else { "blas" },
+            raytracing_tier,
+            sizes.ResultDataMaxSizeInBytes,
+            sizes.ScratchDataSizeInBytes,
+        );
+    }
 
     let handle = state.resources.accels.write_unpoisoned().alloc_handle();
     let bindless_offset = {
@@ -446,13 +463,10 @@ pub(super) fn record_build_list(
     result
 }
 
-/// `ACCESS_COMMON` before the first build, acceleration-structure read when rebuilding.
-const fn as_access_before(rebuild: bool) -> D3D12_BARRIER_ACCESS {
-    if rebuild {
-        D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
-    } else {
-        D3D12_BARRIER_ACCESS_COMMON
-    }
+/// Acceleration-structure resources rest in AS_READ access (their creation
+/// state), before the first build and between rebuilds alike.
+const fn as_access_before() -> D3D12_BARRIER_ACCESS {
+    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
 }
 
 /// Barriers before a build: build input, scratch, and destination AS.
@@ -633,7 +647,7 @@ fn record_blas_triangles(
     let mut pre = pre_build_barriers(
         Some((&vb.resource, geom_access_before)),
         dest_as,
-        as_access_before(rebuild),
+        as_access_before(),
     );
     if let Some(idx) = index {
         pre.push(barriers::buffer_barrier_full(
@@ -739,10 +753,9 @@ fn record_tlas(
     let inst_res = upload_instances(env.device, &packed)?;
     let inst_va = unsafe { inst_res.GetGPUVirtualAddress() };
 
-    let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
     // Instance descriptors live on the upload heap (GENERIC_READ); upload
     // resources cannot transition, so no input barrier.
-    let mut pre = pre_build_barriers(None, dest_as, as_access_before(rebuild));
+    let mut pre = pre_build_barriers(None, dest_as, as_access_before());
     pre.extend(blases.iter().map(|blas| {
         barriers::buffer_barrier_full(
             &blas.resource,
