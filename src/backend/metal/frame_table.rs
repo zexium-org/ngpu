@@ -1,8 +1,5 @@
-//! Metal frame-table realization — UMA CPU write, no GPU copy.
-//!
-//! Selector (arg slot 0) and device table (arg slot 1) are encoded once at device
-//! init. Each submission CPU-memwrites the active row payload and selector cell;
-//! the N-frame ring guard prevents overwriting a row still read by in-flight GPU work.
+//! Frame table: selector (arg slot 0) and device table (arg slot 1) encoded once;
+//! each submission CPU-writes its ring row, guarded against in-flight reuse.
 
 use super::mtl;
 use super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
@@ -21,7 +18,6 @@ use mtl::{
     MTLCommandEncoder as _, MTLDevice as _,
 };
 
-/// Ring guard for N-frame table row reuse (pure bookkeeping — unit-tested first).
 pub(super) struct FrameTableRing {
     n: u32,
     counter: u64,
@@ -43,18 +39,16 @@ impl FrameTableRing {
         self.n
     }
 
-    /// Advance submission counter and return `counter % N` before the increment is visible
-    /// to the next caller (row for *this* submission).
+    /// Row for this submission (`counter % N`, pre-increment).
     ///
     /// # Errors
-    /// Fails when the row does not fit in `u32`, which `counter % n` with `n: u32` excludes.
+    /// Row does not fit in `u32` (excluded by `counter % n`).
     pub(super) fn next_row(&mut self) -> Result<u32> {
         let row = u32::try_from(self.counter % u64::from(self.n))?;
         self.counter += 1;
         Ok(row)
     }
 
-    /// If the prior writer of `row` is still in flight relative to `completed`, return its token.
     pub(super) fn wait_required(
         &self,
         row: u32,
@@ -71,7 +65,6 @@ impl FrameTableRing {
     }
 }
 
-/// Byte offset of ring row `row` within the device-local table buffer.
 pub(super) fn row_byte_offset(row: u32) -> u64 {
     u64::from(row) * u64::from(FRAME_TABLE_ROW_STRIDE) * 4
 }
@@ -81,7 +74,6 @@ fn row_word_offset(row: u32) -> Result<usize> {
     Ok(usize::try_from(row_byte_offset(row) / 4)?)
 }
 
-/// Per-device frame-table GPU resources (stable arg-buffer descriptors + ring).
 pub(super) struct MetalFrameTable {
     /// Kept alive for arg-buffer slot 0 encoding; not read at runtime on Metal.
     #[expect(dead_code)]
@@ -157,14 +149,9 @@ impl MetalFrameTable {
         &self.table
     }
 
-    /// CPU prologue: pick ring row, wait if needed, memcpy row payload into the table.
-    ///
-    /// The row number is returned so the record path can embed the absolute table
-    /// offset (`row * ROW_STRIDE + dispatch_base`) directly into `routing[0]`.
-    /// The selector buffer (slot 0) is intentionally left unwritten on Metal:
-    /// `ngpu_frame_table_index` on Metal bypasses the selector read entirely and
-    /// uses `dispatch_base` as the absolute offset, avoiding the shared-mutable-
-    /// selector race when multiple command buffers are in flight simultaneously.
+    /// Pick ring row, wait if needed, copy payload; returns the row so the record
+    /// path embeds the absolute offset. The selector slot stays unwritten: Metal
+    /// uses `dispatch_base` directly, avoiding the shared-selector race.
     pub(super) fn run_prologue(
         &mut self,
         staging_data: &[u32],
@@ -196,13 +183,11 @@ impl MetalFrameTable {
     }
 }
 
-/// Reserve user bindless storage slots and create frame-table buffers at device init.
 pub(super) fn init_device(ld: &LogicalDevice) {
     ld.resource_registry
         .ensure_storage_start(FRAME_TABLE_USER_SLOT_BASE);
 }
 
-/// Extract staging payload from a compute command slice (first `FrameTableStaging` wins).
 pub(super) fn extract_staging_from_commands(
     commands: &[GpuCommand],
 ) -> Option<std::sync::Arc<[u32]>> {
@@ -223,7 +208,6 @@ pub(super) fn extract_staging_from_graph(
     })
 }
 
-/// Lower render commands and build staging for standalone render passes.
 pub(super) fn prepare_render_commands(
     validation: crate::validation_env::Validation,
     buffers: &std::collections::HashMap<super::BufferHandle, super::types::BufferState>,
@@ -282,7 +266,6 @@ pub(super) fn prepare_render_commands(
     Ok((staging.data, lowered, has_bindings))
 }
 
-/// Run CPU prologue on a logical device, blocking on `device` timeline when the ring requires it.
 pub(super) fn run_prologue_for_device(
     state: &super::types::MetalState,
     device_handle: super::DeviceHandle,
@@ -306,7 +289,7 @@ pub(super) fn record_submission_for_device(ld: &LogicalDevice, row: u32, token: 
         .record_submission(row, token);
 }
 
-/// Merge graph-level staging with render-local staging (render non-zero wins).
+/// Merge staging; render non-zero words win.
 pub(super) fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Vec<u32> {
     let len = graph.len().max(render.len()).min(FRAME_TABLE_TABLE_U32S);
     (0..len)
@@ -321,9 +304,7 @@ pub(super) fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Ve
         .collect()
 }
 
-/// Copy CPU argument-buffer and frame-table bytes to their Private GPU buffers.
-///
-/// No-op on Apple silicon, where those buffers are already Shared.
+/// Copy argument-buffer/frame-table bytes to Private GPU buffers; no-op on Apple silicon.
 pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::CommandBufferRef) {
     let Some(arg_gpu) = ld.argument_device.as_ref() else {
         return;
@@ -358,7 +339,6 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
     blit.endEncoding();
 }
 
-/// Refresh the active row in the shared table without advancing the ring selector.
 pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u32) -> Result<()> {
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
@@ -454,15 +434,7 @@ mod tests {
         }
     }
 
-    /// A ring with `record_submission` called after each prologue should never
-    /// force a wait as long as `completed` keeps advancing monotonically.
-    ///
-    /// This catches the bug where `render_to` / surface `render` committed a
-    /// command buffer and returned without calling `record_submission`.  In that
-    /// scenario `wait_required` always returns None (no guard ever set), so the
-    /// same ring row can be overwritten while a prior GPU submission is still
-    /// reading it.  After the fix, `wait_required` returns the expected token,
-    /// and the test verifies that once `completed >= tok` the guard lifts.
+    /// Regression: a missing `record_submission` lets rows be overwritten in flight.
     #[test]
     fn record_submission_prevents_premature_row_reuse() {
         let mut ring = FrameTableRing::new(2);
@@ -495,9 +467,7 @@ mod tests {
         );
     }
 
-    /// `record_submission` with token equal to `completed` is the canonical
-    /// pattern used by synchronous paths (`render_to`, surface render with wait).
-    /// Token == completed must *not* stall — `wait_required` returns None.
+    /// Token == `completed` (synchronous paths) must not stall.
     #[test]
     fn record_with_completed_token_never_stalls() {
         let mut ring = FrameTableRing::new(4);
@@ -518,10 +488,7 @@ mod tests {
         );
     }
 
-    /// Without calling `record_submission` the ring guard for every row stays
-    /// None forever — reuse is allowed unconditionally even when the GPU might
-    /// still be reading.  This test documents the *pre-fix* behaviour to make
-    /// the regression obvious if the fix is accidentally reverted.
+    /// Documents pre-fix behaviour: no `record_submission`, no guard.
     #[test]
     fn without_record_no_guard_is_ever_set() {
         let mut ring = FrameTableRing::new(8);
@@ -535,11 +502,7 @@ mod tests {
         }
     }
 
-    /// `run_prologue` writes staging data into the correct ring row of the
-    /// device-table buffer (not always row 0).  Verifies the byte-offset math.
-    ///
-    /// This is a unit test for the `run_prologue` method on `MetalFrameTable`
-    /// that can run without a real GPU by using a heap-backed mock.
+    /// Payload lands in the selected ring row, not always row 0.
     #[test]
     fn run_prologue_writes_to_correct_ring_row() {
         let table_u32s = (FRAME_TABLE_ROWS * FRAME_TABLE_ROW_STRIDE) as usize;
@@ -575,8 +538,6 @@ mod tests {
         }
     }
 
-    /// For ring row 0, `row_offset == 0`.  Always-patching (adding 0) must
-    /// produce the same result as the unpatched layout.
     #[test]
     fn dispatch_batch_patch_row_zero_is_noop() {
         let mut layout = crate::backend::shared::PushLayout::default();
@@ -590,9 +551,7 @@ mod tests {
         );
     }
 
-    /// For ring row N > 0, patching `reserved[0]` must add the correct absolute
-    /// byte stride.  The shader reads `dispatch_base` as an absolute index into
-    /// the flat frame-table `u32` array.
+    /// Row `N > 0` patching adds the absolute byte stride the shader reads.
     #[test]
     fn dispatch_batch_patch_adds_correct_row_stride() {
         for row in 1u32..FRAME_TABLE_ROWS {

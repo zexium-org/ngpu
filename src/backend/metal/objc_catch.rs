@@ -1,6 +1,4 @@
-//! Catch Objective-C exceptions from Metal so libtest does not abort with
-//! "Rust cannot catch foreign exceptions".
-//!
+//! Catch Objective-C exceptions from Metal; Rust cannot catch foreign exceptions.
 //! Temporary diagnostics for the mesh-shader CI abort on macos-15.
 
 use anyhow::Result;

@@ -1,5 +1,3 @@
-//! Render target management logic.
-
 use super::super::TextureHandle;
 use super::super::{DeviceHandle, RenderTargetHandle};
 use super::mtl;
@@ -17,7 +15,7 @@ use mtl::{MTLStorageMode, MTLTextureUsage};
 /// Render texture, optional resolve destination and operations of one pass slot.
 pub(super) type ColorSlot = (mtl::Texture, Option<mtl::Texture>, ColorPassOps);
 
-/// Metal textures of the requested color attachments, in pass-slot order.
+/// Color attachments in pass-slot order.
 pub(super) fn color_attachments(
     state: &MetalState,
     render_target: &RenderTargetState,
@@ -162,7 +160,6 @@ pub(super) fn create_with_depth(
     Ok(handle)
 }
 
-/// Destroy a Metal offscreen render target (ARC drop frees GPU objects).
 pub(super) fn destroy(state: &mut MetalState, target: RenderTargetHandle) {
     if let Some(render_target) = state.resources.render_targets.remove(&target) {
         for color in render_target.colors {
@@ -171,7 +168,6 @@ pub(super) fn destroy(state: &mut MetalState, target: RenderTargetHandle) {
     }
 }
 
-/// Render into an offscreen render target.
 pub(super) fn render_to(
     state: &MetalState,
     device_handle: DeviceHandle,

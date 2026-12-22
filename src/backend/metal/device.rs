@@ -1,5 +1,3 @@
-//! Runtime management logic.
-
 use super::super::DeviceHandle;
 use super::mtl;
 use super::types::{
@@ -15,21 +13,12 @@ use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-/// Initial heap size for both the buffer and texture heaps.
-///
-/// TODO(#heap-config): This is a hardcoded starting point. It should be tuned
-/// based on `MTLDevice.recommendedMaxWorkingSetSize` or per-device heuristics.
-/// For a 16 GB M-series Mac the primary heap could be bumped to 256 MB to reduce
-/// the likelihood of overflow allocations. See types.rs `MAX_HEAP_SIZE` for the
-/// upper bound.
+/// TODO(#heap-config): tune from `MTLDevice.recommendedMaxWorkingSetSize`;
+/// see `MAX_HEAP_SIZE` in types.rs for the upper bound.
 const INITIAL_HEAP_SIZE: u64 = 64 * 1024 * 1024;
 use mtl::{MTLResourceOptions, MTLStorageMode};
 
-/// Enumerate Metal adapters that meet the hardware floor.
-///
-/// Unsupported GPUs (Polaris, the Intel CI paravirtual device, anything
-/// without Metal 3 or Tier 2) are omitted so adapter selection falls through
-/// to a GPU that can run.
+/// Adapters meeting the floor; GPUs without Metal 3 / Tier 2 are omitted.
 pub(super) fn enumerate(adapters: &[MetalAdapterInfo]) -> Vec<AdapterInfo> {
     adapters
         .iter()
@@ -63,7 +52,6 @@ pub(super) fn enumerate(adapters: &[MetalAdapterInfo]) -> Vec<AdapterInfo> {
         .collect()
 }
 
-/// Build the public capability snapshot for a physical adapter.
 pub(super) fn adapter_capabilities(
     adapters: &[MetalAdapterInfo],
     adapter_id: u32,
@@ -141,7 +129,6 @@ fn select_device(state: &MetalState, adapter_id: u32) -> Result<mtl::Device> {
         .context("No Metal device available")
 }
 
-/// Device facts, or an error when the device is below the supported floor.
 fn supported_facts(
     device: &mtl::Device,
 ) -> Result<crate::backend::metal_storage::MetalDeviceFacts> {
@@ -156,7 +143,6 @@ fn supported_facts(
     Ok(facts)
 }
 
-/// Create a logical device from an adapter ID.
 pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHandle> {
     let device = select_device(state, adapter_id)?;
 
@@ -350,14 +336,8 @@ pub(super) const fn texture_mtl_storage(storage: TextureStorage) -> MTLStorageMo
     }
 }
 
-/// Create the buffer and texture heap allocators for a logical device.
-///
-/// Both heaps use the same storage mode. Tracked (not Untracked): switching to
-/// Untracked was investigated as a potential perf win but broke frame
-/// pipelining. The explicit synchronisation Untracked requires (fences at
-/// blit/compute boundaries, shared-event waits, a written-buffer annotation)
-/// costs more than implicit hazard tracking for this workload. Textures are a
-/// harder case still — render-target hazards span multiple command buffers.
+/// Both heaps are tracked: untracked broke frame pipelining, and its explicit
+/// synchronisation costs more than implicit hazard tracking here.
 fn create_heaps(
     device: &mtl::Device,
     heap_size: u64,
@@ -382,8 +362,6 @@ fn create_heaps(
     Ok((heap_allocator, texture_heap))
 }
 
-/// Create the four argument encoders used for buffers, sampled textures, storage images,
-/// and samplers.
 pub(super) fn create_argument_encoders(
     device: &mtl::Device,
 ) -> Result<(
@@ -498,7 +476,6 @@ fn require_encoder_stride(name: &str, encoded_length: u64) -> Result<()> {
     Ok(())
 }
 
-/// Destroy a logical device and clean up resources owned by it.
 pub(super) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
     if let Some(ld) = state.devices.logical.remove(&device_handle) {
         let _ = ld.submission_worker.flush();
@@ -547,7 +524,6 @@ pub(super) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
     }
 }
 
-/// Check if a device handle is valid.
 pub(super) fn is_valid(state: &MetalState, device_handle: DeviceHandle) -> bool {
     state.devices.logical.contains_key(&device_handle)
 }

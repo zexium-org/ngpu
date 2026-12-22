@@ -1,5 +1,3 @@
-//! Sampler management logic.
-
 use super::super::{DeviceHandle, SamplerHandle};
 use super::mtl;
 use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry};
@@ -9,7 +7,6 @@ use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use mtl::MTLDevice as _;
 
-/// Create a sampler.
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -92,7 +89,6 @@ pub(super) fn create(
     Ok(handle)
 }
 
-/// Destroy a sampler.
 pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
     if let Some(sampler) = state.resources.samplers.remove(&sampler_handle) {
         let device_handle = sampler.device_handle;
@@ -123,7 +119,6 @@ pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
     }
 }
 
-/// Get the bindless index for a sampler.
 pub(super) fn bindless_index(state: &MetalState, sampler_handle: SamplerHandle) -> Option<u32> {
     state
         .resources

@@ -1,7 +1,3 @@
-//! Metal backend utility functions.
-//!
-//! Format conversion and helper functions for Metal types.
-
 use super::mtl;
 use crate::types::{
     AddressMode, BlendFactor, BlendOp, CompareFunction, DepthFormat, FilterMode, IndexFormat,
@@ -12,7 +8,6 @@ use mtl::{
     MTLPrimitiveType, MTLSamplerAddressMode, MTLSamplerMinMagFilter, MTLVertexFormat,
 };
 
-/// Convert ngpu `TextureFormat` to Metal `MTLPixelFormat`.
 pub const fn format_to_mtl(format: TextureFormat) -> MTLPixelFormat {
     match format {
         TextureFormat::R8Unorm => MTLPixelFormat::R8Unorm,
@@ -26,7 +21,6 @@ pub const fn format_to_mtl(format: TextureFormat) -> MTLPixelFormat {
     }
 }
 
-/// Convert ngpu `DepthFormat` to Metal `MTLPixelFormat`.
 pub const fn depth_format_to_mtl(format: DepthFormat) -> MTLPixelFormat {
     match format {
         DepthFormat::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
@@ -37,7 +31,6 @@ pub const fn depth_format_to_mtl(format: DepthFormat) -> MTLPixelFormat {
     }
 }
 
-/// Convert ngpu `VertexFormat` to Metal `MTLVertexFormat`.
 pub const fn vertex_format_to_mtl(format: VertexFormat) -> MTLVertexFormat {
     match format {
         VertexFormat::Float32 => MTLVertexFormat::Float,
@@ -51,7 +44,6 @@ pub const fn vertex_format_to_mtl(format: VertexFormat) -> MTLVertexFormat {
     }
 }
 
-/// Convert ngpu `PrimitiveTopology` to Metal `MTLPrimitiveType`.
 pub const fn topology_to_mtl(topology: PrimitiveTopology) -> MTLPrimitiveType {
     match topology {
         PrimitiveTopology::PointList => MTLPrimitiveType::Point,
@@ -62,7 +54,6 @@ pub const fn topology_to_mtl(topology: PrimitiveTopology) -> MTLPrimitiveType {
     }
 }
 
-/// Convert ngpu `IndexFormat` to Metal `MTLIndexType`.
 pub const fn index_format_to_mtl(format: IndexFormat) -> MTLIndexType {
     match format {
         IndexFormat::Uint16 => MTLIndexType::UInt16,
@@ -70,7 +61,6 @@ pub const fn index_format_to_mtl(format: IndexFormat) -> MTLIndexType {
     }
 }
 
-/// Convert ngpu `BlendFactor` to Metal `MTLBlendFactor`.
 pub const fn blend_factor_to_mtl(factor: BlendFactor) -> MTLBlendFactor {
     match factor {
         BlendFactor::Zero => MTLBlendFactor::Zero,
@@ -87,7 +77,6 @@ pub const fn blend_factor_to_mtl(factor: BlendFactor) -> MTLBlendFactor {
     }
 }
 
-/// Convert ngpu `BlendOp` to Metal `MTLBlendOperation`.
 pub const fn blend_op_to_mtl(op: BlendOp) -> MTLBlendOperation {
     match op {
         BlendOp::Add => MTLBlendOperation::Add,
@@ -98,7 +87,6 @@ pub const fn blend_op_to_mtl(op: BlendOp) -> MTLBlendOperation {
     }
 }
 
-/// Convert ngpu `CompareFunction` to Metal `MTLCompareFunction`.
 pub const fn compare_to_mtl(compare: CompareFunction) -> MTLCompareFunction {
     match compare {
         CompareFunction::Never => MTLCompareFunction::Never,
@@ -112,7 +100,6 @@ pub const fn compare_to_mtl(compare: CompareFunction) -> MTLCompareFunction {
     }
 }
 
-/// Convert ngpu `AddressMode` to Metal `MTLSamplerAddressMode`.
 pub const fn address_mode_to_mtl(mode: AddressMode) -> MTLSamplerAddressMode {
     match mode {
         AddressMode::ClampToEdge => MTLSamplerAddressMode::ClampToEdge,
@@ -121,7 +108,6 @@ pub const fn address_mode_to_mtl(mode: AddressMode) -> MTLSamplerAddressMode {
     }
 }
 
-/// Convert ngpu `FilterMode` to Metal `MTLSamplerMinMagFilter`.
 pub const fn filter_to_mtl(mode: FilterMode) -> MTLSamplerMinMagFilter {
     match mode {
         FilterMode::Nearest => MTLSamplerMinMagFilter::Nearest,
@@ -129,7 +115,6 @@ pub const fn filter_to_mtl(mode: FilterMode) -> MTLSamplerMinMagFilter {
     }
 }
 
-/// Convert ngpu `FilterMode` to Metal mipmap filter.
 pub const fn mipmap_mode_to_mtl(mode: FilterMode) -> mtl::MTLSamplerMipFilter {
     match mode {
         FilterMode::Nearest => mtl::MTLSamplerMipFilter::Nearest,

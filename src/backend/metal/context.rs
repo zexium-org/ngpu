@@ -1,5 +1,3 @@
-//! Per-context submission stream lifecycle (Metal).
-
 use super::mtl;
 use super::staging::{DEFAULT_STAGING_CHUNK_SIZE, StagingBelt, TextureStagingPool};
 use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter};
@@ -13,10 +11,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-/// Best-effort retirement horizon for one context without blocking.
-///
-/// `MTLSharedEvent::signaled_value` can lag completion handlers and individual
-/// command-buffer completion; task-graph re-record safety uses this value.
+/// Non-blocking retirement horizon; `signaled_value` can lag completion handlers,
+/// and task-graph re-record safety uses this value.
 pub(super) fn context_gpu_progress(sc: &MetalSubmissionContext) -> u64 {
     let mut progress = sc.timeline_event.signaledValue();
     progress = progress.max(sc.timeline_waiter.completed_value());
@@ -30,12 +26,8 @@ pub(super) fn context_gpu_progress(sc: &MetalSubmissionContext) -> u64 {
     progress
 }
 
-/// Latest device-global seq retired on `device` (max over live context shared events, floored).
-///
-/// Sound only because all contexts commit to a single `LogicalDevice::command_queue`
-/// (FIFO order guaranteed by Metal).  If contexts ever get their own queues, the
-/// `max`-over-contexts approach breaks: a slot freed once context A retires could
-/// still be live in context B.  See `LogicalDevice::command_queue` for details.
+/// Max retired seq over live contexts. Sound only because all contexts commit to
+/// one FIFO `LogicalDevice::command_queue`; per-context queues would break it.
 pub(super) fn device_retired(state: &MetalState, device: DeviceHandle) -> u64 {
     let floor = state
         .devices
@@ -59,11 +51,8 @@ pub(super) fn device_retired(state: &MetalState, device: DeviceHandle) -> u64 {
     floor.max(max_ctx)
 }
 
-/// Returns the `ContextHandle` whose reclamation context is installed on the current thread
-/// for a context on `device`, if any.
-///
-/// Used to route resource deletions into the owning context's deletion queue (rather than
-/// the device-wide queue) so they reclaim on the context's own clock.  See issue #190.
+/// Context whose reclamation scope is installed on this thread, if any; routes
+/// deletions to that context's queue. See issue #190.
 pub(super) fn context_handle_for_thread(
     state: &MetalState,
     device: DeviceHandle,
@@ -188,9 +177,7 @@ pub(super) fn context_device(state: &MetalState, ctx: ContextHandle) -> Result<D
         .device)
 }
 
-/// Block until the device-global submission sequence `seq` has retired.
-///
-/// Returns `false` if `timeout` elapses before retirement completes.
+/// Block until `seq` retires; `false` on timeout.
 pub(super) fn wait_until_device_seq_at_least(
     state: &MetalState,
     device: DeviceHandle,
@@ -239,7 +226,6 @@ pub(super) fn wait_until_device_seq_at_least(
     true
 }
 
-/// Oldest in-flight command buffer across all contexts on `device` (by timeline value).
 pub(super) fn oldest_in_flight_cb(
     state: &MetalState,
     device: DeviceHandle,
@@ -261,10 +247,7 @@ pub(super) fn oldest_in_flight_cb(
         .map(|(_, cb)| cb)
 }
 
-/// Snapshot completed timeline values for every context on `device`.
-///
-/// Call before locking descriptors so slot reclaim can evaluate last-use epochs
-/// without holding both locks.
+/// Snapshot before locking descriptors, so reclaim need not hold both locks.
 pub(super) fn snapshot_context_completed_values(
     state: &MetalState,
     device: DeviceHandle,
@@ -285,7 +268,6 @@ pub(super) fn snapshot_context_completed_values(
         .collect()
 }
 
-/// Reclamation epoch installed on the current thread for any context on `device`.
 pub(super) fn reclamation_barrier(state: &MetalState, device: DeviceHandle, gpu_idle: bool) -> u64 {
     if gpu_idle {
         return 0;

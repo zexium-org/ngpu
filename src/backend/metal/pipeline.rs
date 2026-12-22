@@ -1,5 +1,3 @@
-//! Graphics pipeline management logic.
-
 use super::super::shared::GraphicsPipelineCreateDesc;
 use super::super::{DeviceHandle, PipelineHandle, ShaderHandle};
 use super::mtl;
@@ -14,7 +12,6 @@ use crate::types::{ColorTargetState, ColorWrites, DepthStencilState};
 use anyhow::{Context, Result};
 use mtl::{MTLDevice as _, MTLLibrary as _};
 
-/// Enable blending on `attachment` per `blend`. `None` keeps Metal's default (blending disabled).
 fn write_mask_to_mtl(mask: ColorWrites) -> mtl::MTLColorWriteMask {
     [
         (ColorWrites::RED, mtl::MTLColorWriteMask::Red),
@@ -29,7 +26,7 @@ fn write_mask_to_mtl(mask: ColorWrites) -> mtl::MTLColorWriteMask {
     })
 }
 
-/// Pixel format, blend, and write mask of color attachment `slot` for each target.
+/// `None` blend keeps Metal's default (disabled).
 fn apply_color_targets(
     attachments: &mtl::RenderPipelineColorAttachmentDescriptorArrayRef,
     targets: &[ColorTargetState],
@@ -51,7 +48,6 @@ fn apply_color_targets(
     }
 }
 
-/// Entry function `entry` of the `stage` library of `shader`.
 fn stage_function(shader: &ShaderState, stage: SlangStage, entry: &str) -> Result<mtl::Function> {
     let library = super::shader::stage_library(shader, stage)
         .with_context(|| format!("{stage:?} library missing after compile"))?;
@@ -119,7 +115,6 @@ fn reflection_tables(
         })
 }
 
-/// Create a graphics pipeline (with optional depth stencil).
 pub(super) fn create_with_depth(
     state: &mut MetalState,
     desc: &GraphicsPipelineCreateDesc<'_>,
@@ -197,7 +192,6 @@ pub(super) fn create_with_depth(
     Ok(handle)
 }
 
-/// Destroy a graphics pipeline.
 pub(super) fn destroy(state: &mut MetalState, pipeline_handle: PipelineHandle) {
     state.resources.pipelines.remove(&pipeline_handle);
 }
@@ -217,7 +211,6 @@ fn threadgroup_from_source(source: &str) -> mtl::MTLSize {
     }
 }
 
-/// Create a mesh (+ optional object/amplification) graphics pipeline.
 pub(super) fn create_mesh(
     state: &mut MetalState,
     device_handle: DeviceHandle,

@@ -1,5 +1,3 @@
-//! Metal primitive / instance acceleration structures and bindless encoding.
-
 use super::mtl;
 use super::types::{AccelState, MetalState, ResourceRegistry};
 use super::{AccelerationStructureHandle, DeviceHandle};
