@@ -1,36 +1,5 @@
-//! Shader library system for reusable Slang modules.
-//!
-//! Shader libraries provide a way to package and distribute reusable Slang shader code.
-//! Libraries are registered with a [`Runtime`](crate::api::Runtime) and are automatically available for
-//! `import` statements in shaders.
-//!
-//! # Built-in Library
-//!
-//! Ngpu ships with the `ngpu` library, which is automatically registered:
-//!
-//! ```slang
-//! import ngpu;
-//!
-//! [shader("vertex")]
-//! FullscreenVarying vs_main(FullscreenVertex input) {
-//!     return vs_fullscreen(input);
-//! }
-//! ```
-//!
-//! # Custom Libraries
-//!
-//! You can create and register your own libraries:
-//!
-//! ```rust,ignore
-//! use ngpu::api::ShaderLibrary;
-//!
-//! let my_lib = ShaderLibrary::from_source("myutils", r#"
-//!     module myutils;
-//!     public float3 custom_effect(float2 uv) { return float3(uv, 0.5); }
-//! "#);
-//!
-//! device.register_library(my_lib)?;
-//! ```
+//! Reusable Slang modules registered with a [`Runtime`](crate::api::Runtime)
+//! and available to shader `import`s; `ngpu` is registered by default.
 
 use crate::error::Result;
 use crate::slang::GpuType;
@@ -38,51 +7,16 @@ use anyhow::Context;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// A shader library containing reusable Slang modules.
-///
-/// Libraries are named collections of Slang source files that can be imported
-/// by other shaders. The library name becomes the import name in Slang code.
-///
-/// # Example
-///
-/// ```rust
-/// use ngpu::api::ShaderLibrary;
-///
-/// // Create a simple single-module library
-/// let lib = ShaderLibrary::from_source("mylib", r#"
-///     module mylib;
-///     public float3 my_func() { return float3(1, 0, 0); }
-/// "#);
-///
-/// // The library can now be imported in shaders:
-/// // import mylib;
-/// // float3 color = my_func();
-/// ```
+/// Named Slang modules; the name is the import name.
 #[derive(Debug, Clone)]
 pub struct ShaderLibrary {
     name: String,
-    /// Map of module path to source code
-    /// The primary module uses the library name as key
-    /// Sub-modules use paths like "libname/submodule"
+    /// Module path to source; primary key is the library name.
     modules: HashMap<String, String>,
 }
 
 impl ShaderLibrary {
-    /// Create a library from a single source string.
-    ///
-    /// This is the simplest way to create a library with a single module.
-    /// The source should start with `module <name>;`.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use ngpu::api::ShaderLibrary;
-    ///
-    /// let lib = ShaderLibrary::from_source("effects", r#"
-    ///     module effects;
-    ///     public float3 glow(float intensity) { return float3(intensity, intensity, 0); }
-    /// "#);
-    /// ```
+    /// Single-module library; source starts with `module <name>;`.
     #[must_use]
     pub fn from_source(name: &str, source: &str) -> Self {
         let mut modules = HashMap::new();
@@ -95,11 +29,8 @@ impl ShaderLibrary {
 
     /// Create a library after injecting Slang declarations generated from Rust GPU types.
     ///
-    /// Use this when a shared module references a type whose ABI is owned by Rust
-    /// ([`gpu_struct!`](crate::gpu_struct)). The generated structs are prepended before `source`.
-    ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_source_with_gpu_types(
         name: &str,
         source: &str,
@@ -124,21 +55,7 @@ impl ShaderLibrary {
         Ok(Self::from_source(name, &generated))
     }
 
-    /// Create a library from multiple embedded source strings.
-    ///
-    /// Use this for libraries with multiple modules (primary + sub-modules).
-    /// The first entry should be the primary module with key equal to the library name.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use ngpu::api::ShaderLibrary;
-    ///
-    /// let lib = ShaderLibrary::from_embedded("mylib", &[
-    ///     ("mylib", "module mylib; __include \"mylib/utils\";"),
-    ///     ("mylib/utils", "implementing mylib; public float helper() { return 1.0; }"),
-    /// ]);
-    /// ```
+    /// Multi-module library; first entry is primary, keyed by name.
     #[must_use]
     pub fn from_embedded(name: &str, modules: &[(&str, &str)]) -> Self {
         let modules = modules
@@ -151,33 +68,10 @@ impl ShaderLibrary {
         }
     }
 
-    /// Create a library from a directory on the filesystem.
-    ///
-    /// Scans the directory for `.slang` files and includes them as modules.
-    /// The primary module should be `<name>.slang` in the directory.
-    ///
-    /// # Directory Structure
-    ///
-    /// ```text
-    /// mylib/
-    /// ├── mylib.slang        # Primary module: `module mylib;`
-    /// └── mylib/
-    ///     ├── utils.slang    # Sub-module: `implementing mylib;`
-    ///     └── effects.slang  # Sub-module: `implementing mylib;`
-    /// ```
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// use ngpu::api::ShaderLibrary;
-    /// use std::path::Path;
-    ///
-    /// let lib = ShaderLibrary::from_directory("mylib", Path::new("shaders/mylib"))?;
-    /// # Ok::<(), ngpu::api::NgpuError>(())
-    /// ```
+    /// Library from a directory of `.slang` files; primary is `<name>.slang`.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_directory(name: &str, path: &Path) -> Result<Self> {
         let mut modules = HashMap::new();
 
@@ -231,57 +125,27 @@ impl ShaderLibrary {
         Ok(())
     }
 
-    /// Get the library name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Get all module sources in this library.
     #[must_use]
     pub const fn modules(&self) -> &HashMap<String, String> {
         &self.modules
     }
 
-    /// Get source for a specific module path.
     #[must_use]
     pub fn get_module(&self, path: &str) -> Option<&str> {
         self.modules.get(path).map(std::string::String::as_str)
     }
 
-    /// Check if this library contains a module.
     #[must_use]
     pub fn has_module(&self, path: &str) -> bool {
         self.modules.contains_key(path)
     }
 
-    /// The built-in Ngpu shader library (experimental).
-    ///
-    /// **⚠️ EXPERIMENTAL**: This library's API is unstable and may change
-    /// significantly in future versions as we learn what abstractions work best.
-    ///
-    /// Provides common utilities for shader development:
-    /// - Math functions: `hash`, `center_uv`, `scale_uv`, `PI`, `TAU`
-    /// - Color utilities: `rainbow`, `palette`, `hsv_to_rgb`
-    /// - Vertex formats: `FullscreenVertex`, `ColoredVertex`
-    /// - Vertex shaders: `vs_fullscreen`, `vs_colored`
-    ///
-    /// # Example
-    ///
-    /// ```slang
-    /// import ngpu_std;
-    ///
-    /// [shader("vertex")]
-    /// FullscreenVarying vs_main(FullscreenVertex input) {
-    ///     return vs_fullscreen(input);
-    /// }
-    ///
-    /// [shader("fragment")]
-    /// float4 fs_main(FullscreenVarying input) : SV_Target {
-    ///     float2 uv = center_uv(input.uv);
-    ///     return float4(rainbow(uv.x), 1.0);
-    /// }
-    /// ```
+    /// Built-in `ngpu_std` library; API is experimental/unstable.
     #[must_use]
     pub fn ngpu_std() -> Self {
         Self::from_embedded(

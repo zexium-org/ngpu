@@ -1,16 +1,8 @@
-//! Frame-table protocol — record/execute index routing.
-//!
-//! Bindless indices are staged on the CPU and copied into a device-local table
-//! before each submission; shader preambles resolve `index = table[selector][base + k]`
-//! instead of reading baked push-constant words.
+//! Frame-table protocol: bindless indices staged on CPU, copied to a
+//! device-local table before submission; shaders resolve via the table.
 use crate::checked::sat_u32;
 
-/// Metal argument-buffer slot for the (unused) selector cell.
-///
-/// On DX12/Vulkan the selector/table slots are **per-context** (allocated from
-/// the device descriptor registry) and reach shaders via push constants
-/// `_rs1`/`_rs2`; these constants only describe Metal's fixed device-level
-/// argument-buffer layout.
+/// Metal argument-buffer selector slot (DX12/Vulkan slots are per-context).
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
     expect(dead_code)
@@ -33,15 +25,10 @@ pub const FRAME_TABLE_DEVICE_SLOT: u32 = 1;
 )]
 pub const FRAME_TABLE_USER_SLOT_BASE: u32 = 2;
 
-/// Address stride of one device-table row.
-///
-/// Staging and uploads copy only the indices a submission wrote. This stride is
-/// the reservation those indices are placed in, kept in sync with
-/// `NGPU_FRAME_TABLE_ROW_STRIDE` in `access.slang`. A submission that needs
-/// more indices than this is a record-time error.
+/// Row stride; sync with `NGPU_FRAME_TABLE_ROW_STRIDE` in `access.slang`.
+/// Submissions needing more indices are a record-time error.
 pub const FRAME_TABLE_ROW_STRIDE: u32 = 32768;
-/// In-flight rows. The ring wraps; a later submit waits until the GPU has
-/// finished with the row it is about to overwrite.
+/// In-flight rows; wrap waits for GPU to finish the overwritten row.
 pub const FRAME_TABLE_ROWS: u32 = 8;
 
 /// Total `u32` elements in staging and device-local table buffers.
@@ -101,11 +88,7 @@ pub const fn dispatch_table_base_word_index() -> usize {
     0
 }
 
-/// Accumulates the bindless indices one submission actually uses.
-///
-/// The device row is [`FRAME_TABLE_ROW_STRIDE`] words apart. This buffer is only
-/// the prefix that was written, so a small submission does not allocate or copy a
-/// whole row.
+/// Indices one submission uses; only the written prefix is copied.
 #[derive(Debug, Default, Clone)]
 pub struct FrameTableStaging {
     /// Indices at `dispatch_base + k`. Length is [`Self::used_words`].
@@ -128,11 +111,8 @@ impl FrameTableStaging {
         self.next_dispatch_base
     }
 
-    /// Reserve a contiguous run of table slots for one dispatch; returns the base offset.
-    ///
-    /// Past [`FRAME_TABLE_ROW_STRIDE`] the reservation is refused. Call
-    /// [`Self::check`] before submitting; the indices are not clamped into a
-    /// neighbour's row.
+    /// Reserve slots for one dispatch. Past the row stride, refused; call
+    /// [`Self::check`] before submitting (never clamped into the next row).
     pub fn alloc_dispatch(&mut self, slot_count: u32) -> u32 {
         let base = self.next_dispatch_base;
         let Some(end) = base.checked_add(slot_count) else {
@@ -164,9 +144,7 @@ impl FrameTableStaging {
         self.next_dispatch_base > 0
     }
 
-    /// Write bindless indices for one dispatch at `dispatch_base`.
-    ///
-    /// Indices past the reservation set the overflow flag and are not stored.
+    /// Write indices at `dispatch_base`; past the reservation sets overflow.
     pub fn write_dispatch_indices(&mut self, dispatch_base: u32, indices: &[u32]) {
         let base = dispatch_base as usize;
         for (i, &idx) in indices.iter().enumerate() {
@@ -266,9 +244,7 @@ mod tests {
         ));
     }
 
-    /// A bind-free stream (copies, uploads, barriers) must NOT receive a
-    /// `FrameTableStaging` prefix; doing so would bump the submission counter and
-    /// silently overwrite the selector with zeros, corrupting every in-flight frame.
+    /// Bind-free streams must not get staging (would corrupt selectors).
     #[test]
     fn lower_gpu_no_staging_for_bind_free_stream() {
         let mut cmds = vec![GpuCommand::CopyTexture {
@@ -284,8 +260,6 @@ mod tests {
         );
     }
 
-    /// `FrameTableStaging::has_bindings` must be false on a fresh instance and
-    /// true after any `alloc_dispatch` call.
     #[test]
     fn has_bindings_tracks_alloc_dispatch() {
         let mut s = FrameTableStaging::new();
@@ -297,8 +271,7 @@ mod tests {
         );
     }
 
-    /// A dispatch past the row is an error. It does not clamp into the next row
-    /// and it does not grow the staging buffer to the whole table.
+    /// Past-row dispatch errors; no clamping or growth.
     #[test]
     fn alloc_dispatch_reports_overflow_instead_of_clamping() {
         let mut s = FrameTableStaging::new();
@@ -321,8 +294,6 @@ mod tests {
         assert_eq!(s.as_arc().len(), FRAME_TABLE_ROW_STRIDE as usize);
     }
 
-    /// Indices live in the used prefix. A small submission's arc is that prefix,
-    /// not a row of zeros.
     #[test]
     fn as_arc_is_only_the_words_written() {
         let mut s = FrameTableStaging::new();
@@ -387,8 +358,6 @@ mod tests {
         }
     }
 
-    /// Successive `alloc_dispatch` calls within one staging instance produce
-    /// non-overlapping base offsets within a row.
     #[test]
     fn dispatch_bases_do_not_overlap_within_row() {
         let mut s = FrameTableStaging::new();

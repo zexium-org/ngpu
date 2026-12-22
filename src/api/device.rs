@@ -1,4 +1,4 @@
-//! 資源・パイプライン生成のエントリポイント。
+//! Resource and pipeline creation entry point.
 
 use super::Result;
 use super::encoder::CommandEncoder;
@@ -14,19 +14,19 @@ use crate::shader::ShaderModule;
 use crate::types::{ExternalTextureDesc, SamplerDesc};
 use std::sync::{Arc, OnceLock};
 
-/// 論理デバイス。複製は同一ランタイムへの参照。
+/// Logical device; clones share one runtime.
 #[derive(Clone)]
 pub struct Device {
     runtime: Runtime,
-    /// `generate_mipmaps` 用パイプライン。初回使用時に生成し、複製間で共有する。
+    /// Lazily created, shared across clones.
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
 }
 
 impl Device {
-    /// `runtime` から `Device` と、その提出コンテキストを担う [`Queue`] を作る。
+    /// Create a device and its submission [`Queue`] from `runtime`.
     ///
     /// # Errors
-    /// 提出コンテキストの作成に失敗した場合。
+    /// Submission-context creation fails.
     pub fn new(runtime: Runtime) -> Result<(Self, Queue)> {
         let context = runtime.create_context()?;
         Ok((
@@ -38,24 +38,23 @@ impl Device {
         ))
     }
 
-    /// 下層ランタイム。
     #[must_use]
     pub const fn runtime(&self) -> &Runtime {
         &self.runtime
     }
 
-    /// バッファを作る。
+    /// Create a buffer.
     ///
     /// # Errors
-    /// `size` が 0、またはバックエンドが作成に失敗した場合。
+    /// `size` is 0 or backend creation fails.
     pub fn create_buffer(&self, desc: &BufferDesc<'_>) -> Result<Buffer> {
         Buffer::create(&self.runtime, desc)
     }
 
-    /// 初期内容つきバッファを作る。サイズは `contents.len()`。
+    /// Create a buffer with initial contents; size is `contents.len()`.
     ///
     /// # Errors
-    /// `contents` が空、作成または書き込みに失敗した場合。
+    /// `contents` is empty, or creation/write fails.
     pub fn create_buffer_init(&self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
         let size =
             u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?;
@@ -74,18 +73,18 @@ impl Device {
         Ok(buffer)
     }
 
-    /// テクスチャを作る。
+    /// Create a texture.
     ///
     /// # Errors
-    /// 幅または高さが 0、またはバックエンドが作成に失敗した場合。
+    /// Width or height is 0, or backend creation fails.
     pub fn create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture> {
         Texture::create(&self.runtime, desc)
     }
 
-    /// 外部の単一プレーン画像を取り込み、sampled テクスチャとして返す。
+    /// Import an external single-plane image as a sampled texture.
     ///
     /// # Errors
-    /// `EXTERNAL_TEXTURE` 未対応、プレーン数が 1 でない、またはバックエンドが取り込みに失敗した場合。
+    /// `EXTERNAL_TEXTURE` unsupported, plane count is not 1, or import fails.
     pub fn import_texture(&self, desc: &ExternalTextureDesc<'_>) -> Result<Texture> {
         let mut planes = self.import_planes(desc)?;
         match (planes.pop(), planes.is_empty()) {
@@ -97,32 +96,32 @@ impl Device {
         }
     }
 
-    /// 外部画像をプレーンごとのテクスチャとして取り込む。
+    /// Import an external image as one texture per plane.
     pub(crate) fn import_planes(&self, desc: &ExternalTextureDesc<'_>) -> Result<Vec<Texture>> {
         Texture::import_planes(&self.runtime, desc)
     }
 
-    /// サンプラを作る。
+    /// Create a sampler.
     ///
     /// # Errors
-    /// バックエンドが作成に失敗した場合。
+    /// Backend creation fails.
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
         Sampler::create(&self.runtime, desc)
     }
 
-    /// Slang ソースからシェーダーを作る。
+    /// Create a shader from Slang source.
     ///
     /// # Errors
-    /// ソースのコンパイルに失敗した場合。
+    /// Compilation fails.
     pub fn create_shader(&self, desc: &ShaderDesc<'_>) -> Result<ShaderModule> {
         tracing::trace!(label = ?desc.label, "creating shader");
         ShaderModule::from_slang_with_gpu_types(&self.runtime, desc.source, desc.gpu_types)
     }
 
-    /// コンピュートパイプラインを作る。
+    /// Create a compute pipeline.
     ///
     /// # Errors
-    /// パイプライン作成に失敗した場合。
+    /// Pipeline creation fails.
     pub fn create_compute_pipeline(
         &self,
         desc: &ComputePipelineDesc<'_>,
@@ -130,10 +129,10 @@ impl Device {
         ComputePipeline::create(&self.runtime, desc)
     }
 
-    /// レンダーパイプラインを作る。
+    /// Create a render pipeline.
     ///
     /// # Errors
-    /// ステージ連結またはパイプライン作成に失敗した場合。
+    /// Stage linking or pipeline creation fails.
     #[cfg(feature = "graphics")]
     pub fn create_render_pipeline(
         &self,
@@ -142,10 +141,10 @@ impl Device {
         super::pipeline::RenderPipeline::create(&self.runtime, desc)
     }
 
-    /// メッシュシェーダーパイプラインを作る。
+    /// Create a mesh-shader pipeline.
     ///
     /// # Errors
-    /// アダプターが非対応、または作成に失敗した場合。
+    /// Adapter lacks support or creation fails.
     #[cfg(feature = "graphics")]
     pub fn create_mesh_pipeline(
         &self,
@@ -154,10 +153,10 @@ impl Device {
         super::pipeline::MeshPipeline::create(&self.runtime, desc)
     }
 
-    /// レイトレーシングパイプラインを作る。
+    /// Create a ray-tracing pipeline.
     ///
     /// # Errors
-    /// アダプターが非対応、または作成に失敗した場合。
+    /// Adapter lacks support or creation fails.
     pub fn create_ray_tracing_pipeline(
         &self,
         desc: &crate::rt_pipeline::RayTracingPipelineDesc<'_>,
@@ -165,10 +164,10 @@ impl Device {
         RayTracingPipeline::create(&self.runtime, desc)
     }
 
-    /// オフスクリーン描画先を作る。
+    /// Create an offscreen render target.
     ///
     /// # Errors
-    /// バックエンドが作成に失敗した場合。
+    /// Backend creation fails.
     #[cfg(feature = "graphics")]
     pub fn create_render_target(
         &self,
@@ -177,10 +176,10 @@ impl Device {
         super::pipeline::RenderTarget::create(&self.runtime, desc)
     }
 
-    /// 三角形メッシュ用 BLAS を作る。
+    /// Create a triangle-mesh BLAS.
     ///
     /// # Errors
-    /// アダプターが非対応、またはサイズが不正な場合。
+    /// Adapter lacks support or sizes are invalid.
     pub fn create_blas(
         &self,
         max_triangles: u32,
@@ -195,15 +194,15 @@ impl Device {
         )
     }
 
-    /// TLAS を作る。
+    /// Create a TLAS.
     ///
     /// # Errors
-    /// アダプターが非対応、または `max_instances` が 0 の場合。
+    /// Adapter lacks support or `max_instances` is 0.
     pub fn create_tlas(&self, max_instances: u32) -> Result<AccelerationStructure> {
         AccelerationStructure::tlas(&self.runtime, max_instances)
     }
 
-    /// コマンドエンコーダを作る。
+    /// Create a command encoder.
     #[must_use]
     pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder {
         CommandEncoder::new(&self.runtime, label, Arc::clone(&self.mip_pipeline))

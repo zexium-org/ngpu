@@ -1,14 +1,7 @@
-//! Frame-linear allocator core: lock-free bump cursor and a ring of frame slots.
+//! Frame-linear allocator core: lock-free bump cursor, ring of frame slots.
 //!
-//! No GPU or backend dependency. A slot's backing resource is a type parameter; the API layer
-//! supplies persistently host-visible buffers.
-//!
-//! Slot reuse rule: a slot is recycled only when its [`UseStamp`] is [`UseState::Idle`], that
-//! is, every recording that referenced the previous frame was submitted (or dropped) and the GPU
-//! timeline passed the last such submission. The open [`RingFrame`] itself holds a stamp guard,
-//! so a slot also stays [`UseState::Pending`] while its frame is alive, even after
-//! [`FrameRing::close`]: wrapping around cannot reset the cursor under a live frame.
-//!
+//! A slot recycles only when its [`UseStamp`] is [`UseState::Idle`]; the open
+//! [`RingFrame`]'s guard keeps it [`UseState::Pending`] while alive.
 //! Lock order: `FrameRing::state`, then `RingSlot::stamp`.
 
 use crate::backend::shared::align_up;
@@ -53,12 +46,7 @@ pub enum ArenaError {
     Exhausted { requested: u32, capacity: u32 },
 }
 
-/// Bump cursor over `capacity` bytes.
-///
-/// Uniqueness proof: `try_update` retries until its compare-exchange succeeds, so each
-/// successful update observes a distinct previous cursor value and claims `[start, end)` with
-/// `end` the new cursor. Claimed ranges therefore never overlap. A failed claim leaves the cursor
-/// unchanged; nothing is rolled back.
+/// Bump cursor; CAS claims are disjoint ranges, failures leave it unchanged.
 #[derive(Debug)]
 pub struct ArenaCursor {
     next: AtomicU64,
@@ -142,11 +130,8 @@ pub enum RingError {
     Empty,
 }
 
-/// Borrowed view of the slot opened by [`FrameRing::begin`].
-///
-/// Holds a [`StampGuard`] on `stamp` for its whole lifetime: until the frame is dropped the
-/// slot reads [`UseState::Pending`], so [`FrameRing::close`] plus wrapping back to this slot
-/// cannot reset the cursor while this frame can still allocate from it.
+/// Open slot view; its [`StampGuard`] keeps the slot [`UseState::Pending`],
+/// so wrap-around cannot reset the cursor under a live frame.
 pub struct RingFrame<'r, S> {
     pub(crate) resource: &'r S,
     pub(crate) cursor: &'r ArenaCursor,
@@ -183,9 +168,7 @@ impl<S> FrameRing<S> {
         })
     }
 
-    /// Opens the next slot. `completed` is the GPU progress of the submitting context.
-    ///
-    /// On [`RingError::Busy`] the caller waits for the returned value and retries.
+    /// Open next slot; on [`RingError::Busy`], wait for the value and retry.
     pub(crate) fn begin(&self, completed: TimelineValue) -> Result<RingFrame<'_, S>, RingError> {
         let mut state = self.state.lock_unpoisoned();
         if state.open {
@@ -203,8 +186,8 @@ impl<S> FrameRing<S> {
         let stamp = UseStamp::new();
         *slot_stamp = Arc::clone(&stamp);
         drop(slot_stamp);
-        // Acquire only after the idle check above, on the fresh stamp, while `state` is still
-        // held: the frame must block reuse of its own slot, never its own opening.
+        // Acquire after the idle check, while `state` is held: block reuse of
+        // the slot, never its own opening.
         let guard = stamp.acquire();
         slot.cursor.reset();
         state.sequence = state.sequence.saturating_add(1);
@@ -347,8 +330,7 @@ mod tests {
         let frame = ring.begin(0).unwrap();
         assert_eq!(frame.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 0);
         ring.close();
-        // The frame is still alive and allocatable, so wrapping to its only slot must not
-        // reset the cursor and hand out overlapping ranges.
+        // Live frame must not have its cursor reset by wrap-around.
         assert_eq!(ring.begin(0).err(), Some(RingError::Pending));
         assert_eq!(frame.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 8);
         drop(frame);

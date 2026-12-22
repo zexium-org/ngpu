@@ -17,26 +17,13 @@ use crate::types::{
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Description for creating a render pipeline.
-///
-/// # Format Matching
-///
-/// **Important**: `targets[i].format` must match the format of attachment `i` of the
-/// render pass you will render to. Mismatched formats cause undefined behavior or errors.
-///
-/// - For offscreen targets: use [`crate::api::RenderTargetDesc::color_formats`]
-///
-/// Constructed by `api::Device::create_render_pipeline` from
-/// [`crate::api::RenderPipelineDesc`].
+/// Render pipeline description; `targets[i].format` must match pass
+/// attachment `i`. Built from [`crate::api::RenderPipelineDesc`].
 #[derive(Clone, Debug)]
 pub struct RenderPipelineDesc {
-    /// Vertex buffer layout.
     pub vertex_layout: VertexBufferLayout,
-    /// Primitive topology.
     pub topology: PrimitiveTopology,
     /// Color targets (1 to [`MAX_COLOR_TARGETS`]); `targets[i]` is pass slot `i`.
-    ///
-    /// **Each format must match** the swapchain or offscreen render-target attachment bound to the slot.
     pub targets: Vec<ColorTargetState>,
     /// Depth/stencil state (optional, None = no depth testing).
     pub depth_stencil: Option<DepthStencilState>,
@@ -57,12 +44,7 @@ impl Default for RenderPipelineDesc {
 }
 
 impl Default for VertexBufferLayout {
-    /// Returns an empty layout (no vertex attributes, stride 0).
-    ///
-    /// Use this for passes whose vertex shader generates geometry from `SV_VertexID`
-    /// / `VertexId` without reading a vertex buffer (fullscreen quads, procedural
-    /// triangles, etc.). For typed vertex input use `Vertex2D::layout()` or
-    /// `VertexBufferLayout::from_formats::<T>(&[…])` explicitly.
+    /// Empty layout (no attributes, stride 0) for `SV_VertexID` geometry.
     fn default() -> Self {
         Self {
             stride: 0,
@@ -71,7 +53,6 @@ impl Default for VertexBufferLayout {
     }
 }
 
-/// A render pipeline.
 pub struct RenderPipeline {
     _device: Runtime,
     backend: SharedBackend,
@@ -83,13 +64,10 @@ pub struct RenderPipeline {
 }
 
 impl RenderPipeline {
-    /// Create a new render pipeline.
-    ///
-    /// Existing constructors link `[ngpu_vertex]` / `[ngpu_fragment]` stages automatically.
-    /// Prefer [`Self::builder`] when teaching the vertex → payload → fragment model.
+    /// Create, auto-linking `[ngpu_vertex]`/`[ngpu_fragment]` stages.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     #[cfg(test)]
     pub fn new(
         device: &Runtime,
@@ -135,15 +113,12 @@ impl RenderPipeline {
         self.sample_count
     }
 
-    /// Whether draws with this pipeline write depth (depth state present
-    /// and `depth_write_enabled`). Barrier derivation uses it to classify
-    /// the pass's implicit depth-attachment use.
+    /// Whether draws write depth; classifies implicit depth-attachment use.
     pub(crate) const fn depth_write_enabled(&self) -> bool {
         self.depth_write_enabled
     }
 }
 
-/// Additive builder for [`RenderPipeline`].
 pub struct RenderPipelineBuilder<'a> {
     device: &'a Runtime,
     vertex: Option<&'a ShaderModule>,
@@ -194,8 +169,7 @@ impl<'a> RenderPipelineBuilder<'a> {
         self
     }
 
-    /// Rejects an out-of-range color-target count and sample counts the
-    /// adapter does not support for a target format.
+    /// Rejects an out-of-range color-target count and sample counts the adapter does not support for a target format.
     fn validate_targets(&self) -> Result<()> {
         let desc = &self.desc;
         if !((1..=MAX_COLOR_TARGETS).contains(&desc.targets.len())) {
@@ -220,7 +194,7 @@ impl<'a> RenderPipelineBuilder<'a> {
     }
 
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn build(self) -> Result<RenderPipeline> {
         let vertex_shader = self.vertex.ok_or_else(|| {
             crate::error::NgpuError::Validation(
@@ -326,10 +300,7 @@ impl Drop for RenderPipeline {
     }
 }
 
-/// Mesh (+ optional amplification) graphics pipeline.
-///
-/// Replaces the vertex stage with a mesh shader. Record draws with
-/// the backend mesh-draw command.
+/// Mesh (+ optional amplification) pipeline; replaces the vertex stage.
 pub struct MeshPipeline {
     _device: Runtime,
     backend: SharedBackend,
@@ -358,7 +329,7 @@ impl MeshPipeline {
     /// Create a mesh pipeline when [`crate::runtime::RuntimeFeatures::MESH_SHADERS`] is set.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     #[cfg(test)]
     pub fn new(device: &Runtime, desc: &MeshPipelineDesc<'_>) -> Result<Self> {
         Self::builder(device)
@@ -393,14 +364,12 @@ impl MeshPipeline {
         self.target_format
     }
 
-    /// Whether draws with this pipeline write depth. See
-    /// [`RenderPipeline::depth_write_enabled`].
+    /// Whether draws with this pipeline write depth. See [`RenderPipeline::depth_write_enabled`].
     pub(crate) const fn depth_write_enabled(&self) -> bool {
         self.depth_write_enabled
     }
 }
 
-/// Additive builder for [`MeshPipeline`].
 pub struct MeshPipelineBuilder<'a> {
     device: &'a Runtime,
     mesh: Option<&'a ShaderModule>,
@@ -480,7 +449,7 @@ impl<'a> MeshPipelineBuilder<'a> {
     }
 
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn build(self) -> Result<MeshPipeline> {
         let mesh = self.mesh.ok_or_else(|| {
             crate::error::NgpuError::Validation(

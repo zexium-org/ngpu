@@ -1,21 +1,15 @@
-//! Slang shader source code - single source of truth for all shaders.
-//!
-//! All shaders are written in Slang and included at compile time from the
-//! `shaders/` directory.
+//! Built-in Slang sources, included from `shaders/` at compile time.
 
-/// Simple 2D vertex + fragment shader for colored vertices.
-/// Used by: triangle
+/// Simple 2D vertex + fragment shader for colored vertices. Used by: triangle
 pub const VERTEX_COLOR_2D: &str = include_str!("../shaders/vertex_color_2d.slang");
 
 /// Simple colored triangle shader (procedural vertices from vertex ID)
 pub const TRIANGLE: &str = include_str!("../shaders/triangle.slang");
 
-/// Depth-testing shader: vertex carries (x, y, z) position + RGBA color.
-/// Used by depth occlusion tests and the `depth_quads` example.
+/// Depth-testing shader: vertex carries (x, y, z) position + RGBA color. Used by depth occlusion tests and the `depth_quads` example.
 pub const DEPTH_TEST: &str = include_str!("../shaders/depth_test.slang");
 
-/// 2×2 ボックス平均でミップ 1 段を縮小する compute シェーダ。
-/// Used by: `CommandEncoder::generate_mipmaps`
+/// Compute shader downsampling one mip level by 2x2 box average.
 pub const GENERATE_MIPMAP: &str = include_str!("../shaders/generate_mipmap.slang");
 
 #[cfg(test)]
@@ -30,7 +24,6 @@ mod tests {
 
     use crate::types::OptimizationLevel;
 
-    /// Verify all shaders are non-empty and contain expected Slang syntax
     #[test]
     fn test_all_shaders_non_empty() {
         assert!(
@@ -40,7 +33,6 @@ mod tests {
         assert!(!TRIANGLE.is_empty(), "TRIANGLE shader is empty");
     }
 
-    /// Verify shaders contain Slang shader entry point markers
     #[test]
     fn test_shaders_have_entry_points() {
         let shaders = [("VERTEX_COLOR_2D", VERTEX_COLOR_2D), ("TRIANGLE", TRIANGLE)];
@@ -57,7 +49,6 @@ mod tests {
         }
     }
 
-    /// Verify shaders contain `vs_main` and `fs_main` functions
     #[test]
     fn test_shaders_have_main_functions() {
         let shaders = [("VERTEX_COLOR_2D", VERTEX_COLOR_2D), ("TRIANGLE", TRIANGLE)];
@@ -74,8 +65,6 @@ mod tests {
         }
     }
 
-    /// Test that DescriptorHandle-based shaders compile correctly
-    /// This tests the new preprocessor-free approach using custom getDescriptorFromHandle
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn test_descriptor_handle_compiles() {
@@ -139,14 +128,7 @@ mod tests {
         );
     }
 
-    /// Test the unified access pattern functions (`ngpu_broadcast`, etc.)
-    ///
-    /// Verifies that:
-    /// - SPIRV: `ngpu_broadcast`<T>() compiles and routes to Ngpu's bindings
-    /// - DX12: `ngpu_broadcast`<T>() compiles using `DescriptorHandle`
-    /// - Metal: `ngpu_broadcast`<T>() works via `ParameterBlock` (Tier 2 required)
-    ///
-    /// Requires `graphics` (shader uses `[ngpu_vertex]` / `[ngpu_fragment]`).
+    /// Unified access functions compile per backend; requires `graphics`.
     #[cfg(feature = "graphics")]
     #[test]
     fn test_access_functions_compiles() {
@@ -211,10 +193,6 @@ mod tests {
         );
     }
 
-    /// Test that `ngpu_std` math and primitives utilities compile for all targets.
-    ///
-    /// Covers: `positive_mod` (float and float2), `modelview_right`,
-    /// `billboard_cylindrical_offset`, `erf7`.
     #[test]
     fn test_ngpu_std_math_compiles() {
         use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};
@@ -282,8 +260,7 @@ mod tests {
         }
     }
 
-    /// Portable `Interlocked<T>` cells: native Interlocked* on a scalar field,
-    /// WGSL `Atomic<T>` methods. Covers storage + groupshared.
+    /// Portable `Interlocked<T>` cells, storage and groupshared.
     #[test]
     fn test_ngpu_std_interlocked_compiles() {
         use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};

@@ -1,15 +1,7 @@
-//! Submission-use tracking for resources that are recycled instead of destroyed.
+//! Reuse tracking: a [`UseStamp`] is reusable only in [`UseState::Idle`].
 //!
-//! A [`UseStamp`] answers one question: may the GPU, or a recording that is not yet
-//! submitted, still touch the resource? Reuse is allowed only in [`UseState::Idle`].
-//!
-//! Protocol:
-//! 1. A recorder calls [`UseStamp::acquire`] when it references the resource; the returned
-//!    [`StampGuard`] keeps the state [`UseState::Pending`].
-//! 2. `Queue::submit` calls [`StampGuard::mark`] with the submission's timeline value, then
-//!    drops the guard. A recording dropped without submission only drops the guard.
-//! 3. Once no guard is alive and the GPU timeline has reached the marked value, the state is
-//!    [`UseState::Idle`].
+//! Recorders hold a [`StampGuard`] ([`UseState::Pending`]); submit marks it
+//! with the timeline value; idle needs no guards and GPU past the mark.
 
 use crate::timeline::TimelineValue;
 use std::sync::Arc;
@@ -46,10 +38,8 @@ impl UseStamp {
         }
     }
 
-    /// State relative to the GPU progress `completed`.
-    ///
-    /// `pending` is read before `last_use`: a zero `pending` observed with `Acquire` makes every
-    /// `mark` that preceded the matching guard drops (`Release`) visible.
+    /// State vs GPU progress. `pending` reads before `last_use`: Acquire on
+    /// zero makes prior `mark`s (Release guard drops) visible.
     pub(crate) fn state(&self, completed: TimelineValue) -> UseState {
         if self.pending.load(Ordering::Acquire) != 0 {
             return UseState::Pending;

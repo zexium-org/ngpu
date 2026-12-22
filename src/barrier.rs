@@ -1,53 +1,43 @@
-//! 明示的バリアの語彙と使用状況トラッカー。公開 API とバックエンドが共有する。
+//! Barrier vocabulary and usage tracker, shared by API and backends.
 //!
-//! [`Usage`] は「方向（[`Access::READ`] / [`Access::WRITE`]）＋アクセス種別
-//! （`SAMPLED` / `STORAGE` / `ATTACHMENT` / …）」と「パイプライン段
-//! （[`Stage`]）」の組。種別を省略した旧来の書き方（`Access::Read` /
-//! `Access::Write` と `Stage::Compute` / `Stage::Transfer` / `Stage::Render`）は
-//! そのまま使え、[`Usage::resolved`] が資源種別と段から種別を補完する。
-//! バックエンドは補完済みの種別ビットを見てレイアウト／アクセスを決めること。
+//! [`Usage`] is direction+kind ([`Access`]) with pipeline [`Stage`];
+//! kind-less legacy forms are completed by [`Usage::resolved`], and
+//! backends decide layout/access from the resolved kind bits.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 
 bitflags::bitflags! {
-    /// バリア側のアクセス。方向ビット（`READ` / `WRITE`）と種別ビットの組。
-    ///
-    /// 旧来の `Access::Read` / `Access::Write` は方向のみのエイリアスで、
-    /// 種別は [`Usage::resolved`] で補完される。`Write` は読み書き両方を含む
-    /// （旧 enum の「書き込みを含む」意味を保存）。
+    /// Barrier access: direction bits plus kind bits. Legacy `Read`/`Write`
+    /// are direction-only (`Write` includes read); kind is resolved later.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Access: u32 {
-        /// 読み取り方向。
         const READ = 1 << 0;
-        /// 書き込み方向。
         const WRITE = 1 << 1;
-        /// サンプリング読み取り（テクスチャ）。
+        /// Sampled texture read.
         const SAMPLED = 1 << 2;
-        /// ストレージ（UAV / SSBO）アクセス。
+        /// Storage (UAV/SSBO) access.
         const STORAGE = 1 << 3;
-        /// レンダーアタッチメント（カラー／深度）アクセス。
+        /// Render attachment access.
         const ATTACHMENT = 1 << 4;
-        /// コピー元／コピー先アクセス。
+        /// Copy source/destination.
         const COPY = 1 << 5;
-        /// ユニフォーム（定数バッファ）読み取り。
+        /// Uniform (constant buffer) read.
         const UNIFORM = 1 << 6;
-        /// 間接引数バッファ読み取り。
+        /// Indirect-argument read.
         const INDIRECT = 1 << 7;
-        /// 頂点バッファ読み取り。
+        /// Vertex-buffer read.
         const VERTEX_FETCH = 1 << 8;
-        /// インデックスバッファ読み取り。
+        /// Index-buffer read.
         const INDEX_FETCH = 1 << 9;
 
-        /// 旧 API: 読み取りのみ（種別未指定）。
+        /// Legacy: read only, kind unspecified.
         const Read = Self::READ.bits();
-        /// 旧 API: 書き込みを含む（種別未指定）。
+        /// Legacy: includes write, kind unspecified.
         const Write = Self::READ.bits() | Self::WRITE.bits();
 
-        /// 方向ビット。
         const DIRECTION = Self::READ.bits() | Self::WRITE.bits();
-        /// 種別ビット全体。
         const KIND = Self::SAMPLED.bits()
             | Self::STORAGE.bits()
             | Self::ATTACHMENT.bits()
@@ -60,42 +50,28 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// バリア側のパイプライン段。複数段の同時指定が可能。
-    ///
-    /// 旧来の `Stage::Compute` / `Stage::Transfer` / `Stage::Render` は
-    /// 段の集合へのエイリアス。
+    /// Pipeline stages; legacy `Compute`/`Transfer`/`Render` are stage sets.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Stage: u32 {
-        /// コンピュートシェーダ。
         const COMPUTE = 1 << 0;
-        /// コピー／転送。
         const TRANSFER = 1 << 1;
-        /// 頂点シェーダ。
         const VERTEX = 1 << 2;
-        /// フラグメントシェーダ。
         const FRAGMENT = 1 << 3;
-        /// メッシュ（＋増幅）シェーダ。
         const MESH = 1 << 4;
-        /// レイトレーシングシェーダ。
         const RAY_TRACING = 1 << 5;
-        /// 間接引数の読み取り段。
+        /// Indirect-argument read stage.
         const INDIRECT = 1 << 6;
-        /// 頂点／インデックス入力段。
         const VERTEX_INPUT = 1 << 7;
-        /// カラー出力段。
         const COLOR_OUTPUT = 1 << 8;
-        /// 深度ステンシル段。
         const DEPTH_STENCIL = 1 << 9;
-        /// プレゼント段。
         const PRESENT = 1 << 10;
-        /// 加速構造ビルド段。
         const ACCEL_BUILD = 1 << 11;
 
-        /// 旧 API: コンピュート系（RT と間接引数を含む）。
+        /// Legacy: compute family (includes RT and indirect).
         const Compute = Self::COMPUTE.bits() | Self::RAY_TRACING.bits() | Self::INDIRECT.bits();
-        /// 旧 API: コピー。
+        /// Legacy: copy.
         const Transfer = Self::TRANSFER.bits();
-        /// 旧 API: レンダー系全段。
+        /// Legacy: all render stages.
         const Render = Self::VERTEX.bits()
             | Self::FRAGMENT.bits()
             | Self::MESH.bits()
@@ -103,7 +79,6 @@ bitflags::bitflags! {
             | Self::COLOR_OUTPUT.bits()
             | Self::DEPTH_STENCIL.bits();
 
-        /// シェーダ段全体。
         const SHADER = Self::COMPUTE.bits()
             | Self::VERTEX.bits()
             | Self::FRAGMENT.bits()
@@ -112,124 +87,101 @@ bitflags::bitflags! {
     }
 }
 
-/// バリアの片側の使用状況。
+/// One side of a barrier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Usage {
-    /// アクセス方向と種別。
     pub access: Access,
-    /// パイプライン段。
     pub stage: Stage,
 }
 
 impl Usage {
-    /// コンピュートのストレージ書き込み。
     pub const COMPUTE_STORAGE_WRITE: Self = Self {
         access: Access::READ.union(Access::WRITE).union(Access::STORAGE),
         stage: Stage::COMPUTE,
     };
-    /// コンピュートのストレージ読み取り。
     pub const COMPUTE_STORAGE_READ: Self = Self {
         access: Access::READ.union(Access::STORAGE),
         stage: Stage::COMPUTE,
     };
-    /// コンピュートのサンプリング読み取り（テクスチャ）。
     pub const COMPUTE_SAMPLED_READ: Self = Self {
         access: Access::READ.union(Access::SAMPLED),
         stage: Stage::COMPUTE,
     };
-    /// フラグメントのサンプリング読み取り（テクスチャ）。
     pub const FRAGMENT_SAMPLED_READ: Self = Self {
         access: Access::READ.union(Access::SAMPLED),
         stage: Stage::FRAGMENT,
     };
-    /// フラグメントのストレージ書き込み。
     pub const FRAGMENT_STORAGE_WRITE: Self = Self {
         access: Access::READ.union(Access::WRITE).union(Access::STORAGE),
         stage: Stage::FRAGMENT,
     };
-    /// 頂点シェーダのストレージ読み取り。
     pub const VERTEX_STORAGE_READ: Self = Self {
         access: Access::READ.union(Access::STORAGE),
         stage: Stage::VERTEX,
     };
-    /// 間接引数バッファの読み取り。
     pub const INDIRECT_READ: Self = Self {
         access: Access::READ.union(Access::INDIRECT),
         stage: Stage::INDIRECT,
     };
-    /// 頂点バッファの読み取り。
     pub const VERTEX_FETCH: Self = Self {
         access: Access::READ.union(Access::VERTEX_FETCH),
         stage: Stage::VERTEX_INPUT,
     };
-    /// インデックスバッファの読み取り。
     pub const INDEX_FETCH: Self = Self {
         access: Access::READ.union(Access::INDEX_FETCH),
         stage: Stage::VERTEX_INPUT,
     };
-    /// コピー元の読み取り。
     pub const COPY_READ: Self = Self {
         access: Access::READ.union(Access::COPY),
         stage: Stage::TRANSFER,
     };
-    /// コピー先の書き込み。
     pub const COPY_WRITE: Self = Self {
         access: Access::READ.union(Access::WRITE).union(Access::COPY),
         stage: Stage::TRANSFER,
     };
-    /// カラーアタッチメントへの書き込み。
     pub const COLOR_ATTACHMENT_WRITE: Self = Self {
         access: Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
         stage: Stage::COLOR_OUTPUT,
     };
-    /// 深度アタッチメントへの書き込み（クリア、または深度書き込み有効な描画）。
+    /// Depth write (clear, or depth-writing draw).
     pub const DEPTH_ATTACHMENT_WRITE: Self = Self {
         access: Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
         stage: Stage::DEPTH_STENCIL,
     };
-    /// 深度アタッチメントの読み取りのみ（ロード＋深度テスト、書き込みなし）。
+    /// Depth read only (load + depth test).
     pub const DEPTH_ATTACHMENT_READ: Self = Self {
         access: Access::READ.union(Access::ATTACHMENT),
         stage: Stage::DEPTH_STENCIL,
     };
-    /// プレゼント用の読み取り。
     pub const PRESENT_READ: Self = Self {
         access: Access::READ.union(Access::SAMPLED),
         stage: Stage::PRESENT,
     };
 
-    /// 書き込みを含むか。
     #[must_use]
     pub const fn writes(self) -> bool {
         self.access.contains(Access::WRITE)
     }
 
-    /// 種別ビット（方向を除くアクセス種別）。
+    /// Kind bits only.
     #[must_use]
     pub fn kind(self) -> Access {
         self.access & Access::KIND
     }
 
-    /// 種別が未指定なら、資源種別と段から補完した使用状況を返す。
+    /// Fill unspecified kind from resource type and stage.
     ///
-    /// 補完規則:
-    /// - 転送段 → `COPY`、間接段 → `INDIRECT`、頂点入力段 → `VERTEX_FETCH | INDEX_FETCH`
-    /// - テクスチャのアタッチメント段（カラー出力／深度）書き込み → `ATTACHMENT`
-    /// - テクスチャのレンダー／プレゼント段読み取り → `SAMPLED`
-    /// - テクスチャのコンピュート系読み取り → `SAMPLED | STORAGE`（どちらか不明なため両方）
-    /// - シェーダ書き込み → `STORAGE`
-    /// - バッファのシェーダ読み取り → `STORAGE | UNIFORM`（どちらか不明なため両方）
-    ///
-    /// 種別が指定済みならそのまま返す（冪等）。
+    /// Transfer->`COPY`, indirect->`INDIRECT`, vertex-input->
+    /// `VERTEX_FETCH|INDEX_FETCH`, texture attachment write->`ATTACHMENT`,
+    /// render/present read->`SAMPLED`, compute read->`SAMPLED|STORAGE`,
+    /// shader write->`STORAGE`, buffer read->`STORAGE|UNIFORM`. Idempotent.
     #[must_use]
     pub fn resolved(self, is_texture: bool) -> Self {
         if !self.kind().is_empty() {
             return self;
         }
-        // 旧エイリアスは複数段の集合（Compute = COMPUTE | RAY_TRACING |
-        // INDIRECT、Render は VERTEX_INPUT を含む）なので、else-if で
-        // 最初の段だけ拾うと種別が落ちる（例: Write + Compute が
-        // INDIRECT のみになり STORAGE が消える）。該当規則は全部和集合。
+        // Legacy aliases are stage sets, so union all matching rules; else-if
+        // would drop kinds (e.g. Write+Compute losing STORAGE).
         let mut kind = Access::empty();
         if self.stage.contains(Stage::TRANSFER) {
             kind |= Access::COPY;
@@ -267,7 +219,7 @@ impl Usage {
             kind |= Access::STORAGE | Access::UNIFORM;
         }
         if kind.is_empty() {
-            // 段から種別が決まらない場合の従来フォールバック。
+            // Legacy fallback when stage does not determine kind.
             kind = if self.writes() {
                 Access::STORAGE
             } else if is_texture {
@@ -282,11 +234,8 @@ impl Usage {
         }
     }
 
-    /// 2 つの使用状況の和集合（アクセスと段のビット和）。
-    ///
-    /// 種別が混ざる場合（例: `SAMPLED` 読み取りと `STORAGE` 書き込み）は
-    /// 両方のビットを保持する。[`Self::validate`] を通らない組み合わせも
-    /// あり得るが、内部の集約用であり、バックエンドは全ビットを見ること。
+    /// Union of access/stage bits; mixed kinds keep all bits, possibly
+    /// failing [`Self::validate`] (internal aggregation; backends see all).
     #[must_use]
     pub fn union(self, other: Self) -> Self {
         Self {
@@ -295,13 +244,10 @@ impl Usage {
         }
     }
 
-    /// 使用状況として妥当か検証する。
-    ///
-    /// 段が空、方向（`READ` / `WRITE`）が無い、`SAMPLED` と `WRITE` の
-    /// 同時指定（サンプリングは読み取り専用）は不正。
+    /// Validate: empty stage, no direction, or `SAMPLED|WRITE` is invalid.
     ///
     /// # Errors
-    /// 不正な組み合わせの場合、その理由を返す。
+    /// Returns the reason for an invalid combination.
     pub const fn validate(self) -> Result<(), &'static str> {
         if self.stage.is_empty() {
             return Err("usage stage must be non-empty");
@@ -316,30 +262,26 @@ impl Usage {
     }
 }
 
-/// バリア規約違反の種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarrierViolationKind {
-    /// 同期前の書き込み（pending write）の後に、バリアなしで次の使用が来た。
+    /// Use after a pending write without a barrier.
     PendingWrite,
-    /// 同期前の読み取り（pending read）の後に、バリアなしで書き込みが来た。
+    /// Write after a pending read without a barrier.
     PendingReadBlocksWrite,
-    /// 同期済み使用と異なる使用が、どちらかが書き込みを含むのにバリアなしで来た。
+    /// Use differing from synced use, either writing, without a barrier.
     SyncedMismatch,
-    /// バリアの `before` が直前の使用と一致しない
-    /// （直前が書き込み、または `after` が書き込みの場合に要求される）。
+    /// Barrier `before` mismatches prior use (required to match when prior
+    /// or `after` writes).
     BarrierBeforeMismatch,
 }
 
-/// [`UsageTracker`] が検出したバリア規約違反。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BarrierViolation<K> {
-    /// 対象資源。
     pub resource: K,
-    /// 違反の種別。
     pub kind: BarrierViolationKind,
-    /// 期待された使用状況（直前の使用）。記録が無ければ `None`。
+    /// Expected (prior) use; `None` if unrecorded.
     pub expected: Option<Usage>,
-    /// 実際に来た使用状況（バリア違反では `before`）。
+    /// Actual use (barrier `before` for barrier violations).
     pub actual: Usage,
 }
 
@@ -357,22 +299,17 @@ impl<K: fmt::Debug> std::error::Error for BarrierViolation<K> {}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct TrackedUse {
-    /// バリア（または提出境界）で同期済みの使用。次に許される使用の基準。
+    /// Use synced by barrier/submit boundary; basis for the next use.
     synced: Option<Usage>,
-    /// 最後のバリア以降に行われた未同期の使用。
+    /// Unsynced use since the last barrier.
     pending: Option<Usage>,
 }
 
-/// 資源ごとの使用状況を追跡し、バリアの要否と妥当性を判定する。
+/// Per-resource usage tracking.
 ///
-/// 意味論:
-/// - 未同期の書き込み（pending write）は次のあらゆる使用をブロックする。
-/// - 未同期の読み取り（pending read）は次の書き込みをブロックする。
-/// - 同期済み使用と異なる使用は、どちらかが書き込みを含む場合にブロックされる。
-/// - 読み取り → 読み取りは（種別・段が違っても）常に許される。
-/// - バリアの `before` は、直前の使用が書き込みの場合、または `after` が
-///   書き込みの場合に限り、直前の使用と一致しなければならない。
-///   読み取り → 読み取りのバリアは `before` の不一致を許す（冗長だが無害）。
+/// Pending write blocks any next use; pending read blocks writes; differing use blocks
+/// if either writes; read->read always allowed. Barrier `before` must match prior use
+/// only when prior or `after` writes.
 #[derive(Debug, Clone)]
 pub struct UsageTracker<K> {
     entries: HashMap<K, TrackedUse>,
@@ -387,13 +324,12 @@ impl<K> Default for UsageTracker<K> {
 }
 
 impl<K: Eq + Hash + Clone> UsageTracker<K> {
-    /// 空のトラッカーを作る。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 同期済み使用（記録が無ければ `None`）。
+    /// Synced use, if recorded.
     #[cfg_attr(
         not(any(test, feature = "mock")),
         expect(dead_code, reason = "diagnostics, mock backend, and tests")
@@ -403,7 +339,7 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         self.entries.get(resource).and_then(|entry| entry.synced)
     }
 
-    /// 未同期使用（記録が無ければ `None`）。
+    /// Pending use, if recorded.
     #[cfg_attr(
         not(any(test, feature = "mock")),
         expect(dead_code, reason = "diagnostics, mock backend, and tests")
@@ -413,10 +349,10 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         self.entries.get(resource).and_then(|entry| entry.pending)
     }
 
-    /// `usage` の使用がバリアなしで許されるか判定し、許されれば未同期使用として記録する。
+    /// Check `usage` is allowed without a barrier; record it as pending.
     ///
     /// # Errors
-    /// バリアが必要な遷移の場合、違反を返す（状態は変更しない）。
+    /// Violation if a barrier is required; state unchanged.
     pub fn check_use(&mut self, resource: K, usage: Usage) -> Result<(), BarrierViolation<K>> {
         let entry = self.entries.entry(resource.clone()).or_default();
         if let Some(pending) = entry.pending {
@@ -454,13 +390,11 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         Ok(())
     }
 
-    /// 明示的バリア `before -> after` を判定し、同期済み使用を `after` に進める。
-    ///
-    /// バリア自体は記録済みで実行されるため、違反時も状態は `after` へ進める
-    /// （呼び出し側がエラーとして扱うか、警告に留めるか決める）。
+    /// Check explicit barrier and advance synced use to `after` even on
+    /// violation (the barrier still executes).
     ///
     /// # Errors
-    /// `before` が直前の使用と一致すべき場面で一致しない場合、違反を返す。
+    /// `before` mismatch where matching is required.
     pub fn check_barrier(
         &mut self,
         resource: K,
@@ -485,10 +419,8 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         outcome
     }
 
-    /// `usage` の使用前に必要なバリア `(before, after)` を返す。不要なら `None`。
-    ///
-    /// 状態は変更しない。返ったバリアを [`Self::check_barrier`] に通してから
-    /// [`Self::check_use`] すると、必ず成功する。
+    /// Barrier needed before `usage`, if any; state unchanged. Feeding it
+    /// to [`Self::check_barrier`] then [`Self::check_use`] always succeeds.
     #[must_use]
     pub fn needed_barrier(&self, resource: &K, usage: Usage) -> Option<(Usage, Usage)> {
         let entry = self.entries.get(resource)?;
@@ -505,20 +437,14 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         None
     }
 
-    /// 暗黙同期を伴う使用（コピー等）を記録する。
-    ///
-    /// 直前の使用は暗黙に同期されたものとして扱い、`usage` を同期済みかつ
-    /// 未同期の使用にする（次の使用は通常の規則で判定される）。
+    /// Record an implicit-sync use (copy etc.) as synced and pending.
     pub fn record_implicit_use(&mut self, resource: K, usage: Usage) {
         let entry = self.entries.entry(resource).or_default();
         entry.synced = Some(usage);
         entry.pending = Some(usage);
     }
 
-    /// 提出境界: 未同期使用を同期済みへ繰り上げる。
-    ///
-    /// 同期済み使用は保持されるため、次の提出で書き込みと異なる使用が来れば
-    /// バリアが必要になる。
+    /// Submit boundary: pending becomes synced (synced use retained).
     pub fn submit_boundary(&mut self) {
         for entry in self.entries.values_mut() {
             if let Some(pending) = entry.pending.take() {
@@ -527,19 +453,17 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         }
     }
 
-    /// 資源の記録を忘れる（ホスト書き込みや破棄の後など）。
+    /// Forget a resource (after host write or destruction).
     pub fn forget(&mut self, resource: &K) {
         self.entries.remove(resource);
     }
 
-    /// 記録中の資源数（診断とテスト用）。
     #[cfg_attr(not(test), expect(dead_code, reason = "diagnostics and tests"))]
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 記録が空か（診断とテスト用）。
     #[expect(dead_code, reason = "diagnostics and tests; pairs with `len`")]
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -578,7 +502,7 @@ mod tests {
     #[test]
     fn resolved_fills_kind_when_unspecified() {
         let usage = |access, stage| Usage { access, stage };
-        // 転送・間接・頂点入力。
+        // Transfer, indirect, vertex input.
         assert_eq!(
             usage(Access::Write, Stage::Transfer).resolved(false),
             Usage::COPY_WRITE
@@ -593,7 +517,7 @@ mod tests {
                 .kind(),
             Access::VERTEX_FETCH | Access::INDEX_FETCH
         );
-        // テクスチャ: レンダー書き込みはアタッチメント、読み取りはサンプリング。
+        // Texture: render write is attachment, read is sampled.
         assert_eq!(
             usage(Access::Write, Stage::Render).resolved(true).kind(),
             Access::ATTACHMENT
@@ -606,7 +530,7 @@ mod tests {
             usage(Access::Read, Stage::FRAGMENT).resolved(true),
             Usage::FRAGMENT_SAMPLED_READ
         );
-        // テクスチャのコンピュート読み取りは両候補、書き込みはストレージ。
+        // Texture compute read is both candidates, write is storage.
         assert_eq!(
             usage(Access::Read, Stage::COMPUTE).resolved(true).kind(),
             Access::SAMPLED | Access::STORAGE
@@ -615,12 +539,12 @@ mod tests {
             usage(Access::Write, Stage::COMPUTE).resolved(true),
             Usage::COMPUTE_STORAGE_WRITE
         );
-        // バッファのシェーダ読み取りは両候補。
+        // Buffer shader read is both candidates.
         assert_eq!(
             usage(Access::Read, Stage::COMPUTE).resolved(false).kind(),
             Access::STORAGE | Access::UNIFORM
         );
-        // 旧 Stage::Compute は INDIRECT を含むが、STORAGE を落とさない。
+        // Legacy Stage::Compute includes INDIRECT but keeps STORAGE.
         assert!(
             usage(Access::Write, Stage::Compute)
                 .resolved(false)
@@ -639,7 +563,7 @@ mod tests {
                 .kind()
                 .contains(Access::STORAGE)
         );
-        // 指定済みは不変で冪等。
+        // Specified kind is unchanged and idempotent.
         assert_eq!(
             Usage::COMPUTE_SAMPLED_READ.resolved(true),
             Usage::COMPUTE_SAMPLED_READ
@@ -693,7 +617,7 @@ mod tests {
             tracker.needed_barrier(&1, Usage::COMPUTE_STORAGE_READ),
             Some((Usage::COMPUTE_STORAGE_WRITE, Usage::COMPUTE_STORAGE_READ))
         );
-        // バリアを挟めば読める。
+        // Readable after a barrier.
         tracker
             .check_barrier(1, Usage::COMPUTE_STORAGE_WRITE, Usage::COMPUTE_STORAGE_READ)
             .expect("barrier");
@@ -708,7 +632,7 @@ mod tests {
         tracker
             .check_use(1, Usage::FRAGMENT_SAMPLED_READ)
             .expect("first read");
-        // 読み取り → 読み取りは種別・段が違っても可。pending は和集合になる。
+        // Read->read allowed across kind/stage; pending unions.
         tracker
             .check_use(1, Usage::COMPUTE_SAMPLED_READ)
             .expect("read after read");
@@ -732,7 +656,7 @@ mod tests {
         tracker
             .check_barrier(1, Usage::COPY_WRITE, Usage::FRAGMENT_SAMPLED_READ)
             .expect("initial barrier");
-        // 同期済み読み取りと異なる読み取りは可。
+        // Read differing from synced read is allowed.
         tracker
             .check_use(1, Usage::COMPUTE_SAMPLED_READ)
             .expect("read after synced read");
@@ -742,7 +666,7 @@ mod tests {
         tracker
             .check_barrier(1, Usage::COPY_WRITE, Usage::COMPUTE_STORAGE_WRITE)
             .expect("initial barrier");
-        // 同期済み書き込みと同一使用は可、異なる使用は不可。
+        // Same use as synced write allowed, differing use is not.
         assert_eq!(
             tracker.needed_barrier(&1, Usage::COMPUTE_STORAGE_WRITE),
             None
@@ -764,7 +688,7 @@ mod tests {
 
     #[test]
     fn barrier_before_must_equal_pending_only_when_writing() {
-        // pending write: before 不一致は違反。ただし状態は after へ進む。
+        // Pending write: before mismatch violates, state still advances.
         let mut tracker = new_tracker();
         tracker
             .check_use(1, Usage::COMPUTE_STORAGE_WRITE)
@@ -778,7 +702,7 @@ mod tests {
         assert_eq!(tracker.synced_usage(&1), Some(Usage::FRAGMENT_SAMPLED_READ));
         assert_eq!(tracker.pending_usage(&1), None);
 
-        // pending read + after write: before 不一致は違反。
+        // Pending read + after write: before mismatch violates.
         let mut tracker = new_tracker();
         tracker
             .check_use(1, Usage::FRAGMENT_SAMPLED_READ)
@@ -789,7 +713,7 @@ mod tests {
                 .is_err()
         );
 
-        // pending read + after read: before 不一致でも可。
+        // Pending read + after read: before mismatch allowed.
         let mut tracker = new_tracker();
         tracker
             .check_use(1, Usage::FRAGMENT_SAMPLED_READ)
@@ -808,7 +732,7 @@ mod tests {
         tracker.submit_boundary();
         assert_eq!(tracker.pending_usage(&1), None);
         assert_eq!(tracker.synced_usage(&1), Some(Usage::COMPUTE_STORAGE_WRITE));
-        // 境界後も同期済み書き込みと異なる読み取りにはバリアが要る。
+        // After boundary, read differing from synced write needs a barrier.
         assert_eq!(
             tracker.needed_barrier(&1, Usage::FRAGMENT_SAMPLED_READ),
             Some((Usage::COMPUTE_STORAGE_WRITE, Usage::FRAGMENT_SAMPLED_READ))

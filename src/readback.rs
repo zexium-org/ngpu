@@ -1,7 +1,5 @@
-//! 3 スロットのテクスチャ読み戻しリング。GPU 完了を待たずに次フレームを記録できる。
-//!
-//! 手順: `ReadbackRing::record_copy` → `Queue::submit` → `ReadbackRing::commit`
-//! → 後続フレームで `ReadbackRing::try_read`。
+//! 3-slot texture readback ring: record next frame without waiting.
+//! `record_copy` -> submit -> `commit` -> later `try_read`.
 
 use crate::api::{
     CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, backend_of,
@@ -11,10 +9,9 @@ use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;
 use crate::types::TextureFormat;
 
-/// リングのスロット数。
 pub const READBACK_SLOTS: usize = 3;
 
-/// 記録済みコピーを指すチケット。
+/// Ticket for a recorded copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadbackTicket(usize);
 
@@ -30,7 +27,7 @@ struct Slot {
     state: SlotState,
 }
 
-/// 固定寸法・固定形式のテクスチャ読み戻しリング。
+/// Fixed-size/format texture readback ring.
 pub struct ReadbackRing {
     queue: Queue,
     layout: TextureCopyFootprint,
@@ -39,10 +36,10 @@ pub struct ReadbackRing {
 }
 
 impl ReadbackRing {
-    /// `width` × `height` の `format` 用リングを確保する。
+    /// Allocate a ring for `width` x `height` `format`.
     ///
     /// # Errors
-    /// 寸法が 0、またはステージング確保に失敗した場合。
+    /// Zero dimension or staging allocation fails.
     pub fn new(
         device: &Device,
         queue: &Queue,
@@ -53,10 +50,10 @@ impl ReadbackRing {
         Self::for_extent(device, queue, (width, height, format), 0)
     }
 
-    /// `texture` の `mip_level` 段用のリングを確保する。
+    /// Allocate a ring for `texture`'s `mip_level`.
     ///
     /// # Errors
-    /// `mip_level` が範囲外、またはステージング確保に失敗した場合。
+    /// `mip_level` out of range or staging allocation fails.
     pub fn for_mip(
         device: &Device,
         queue: &Queue,
@@ -111,19 +108,19 @@ impl ReadbackRing {
         Ok(ring)
     }
 
-    /// 読み戻しに必要な出力バイト数。
+    /// Output bytes needed.
     ///
     /// # Errors
-    /// サイズが `usize` に収まらない場合。
+    /// Size does not fit `usize`.
     pub fn byte_len(&self) -> Result<usize> {
         usize::try_from(self.layout.logical_bytes)
             .map_err(|error| NgpuError::Validation(error.to_string()))
     }
 
-    /// 次の空きスロットへ `texture` のコピーを記録する。`texture` は `COPY_SRC` 可能な状態であること。
+    /// Record a copy of `texture` (must be `COPY_SRC`-capable) to a free slot.
     ///
     /// # Errors
-    /// 寸法・形式がリングと不一致、または空きスロットが無い場合。
+    /// Size/format mismatch or no free slot.
     pub fn record_copy(
         &mut self,
         encoder: &mut CommandEncoder,
@@ -160,10 +157,10 @@ impl ReadbackRing {
         })
     }
 
-    /// 提出済みコピーを `index` に紐付ける。
+    /// Bind a submitted copy to `index`.
     ///
     /// # Errors
-    /// チケットが `record_copy` 直後の状態でない場合。
+    /// Ticket is not in post-`record_copy` state.
     pub fn commit(&mut self, ticket: ReadbackTicket, index: SubmissionIndex) -> Result<()> {
         let slot = self.slot_in(ticket, "a recorded ticket")?;
         if !matches!(slot.state, SlotState::Recorded) {
@@ -175,10 +172,11 @@ impl ReadbackRing {
         Ok(())
     }
 
-    /// 完了していれば `out` へ密詰めバイト列を読み出してスロットを解放する。未完了は `Ok(false)`。
+    /// If complete, read tightly packed bytes into `out`, free the slot,
+    /// return `true`; incomplete returns `Ok(false)`.
     ///
     /// # Errors
-    /// チケットが未コミット、`out` の長さが [`Self::byte_len`] と異なる、または読み出しに失敗した場合。
+    /// Uncommitted ticket, wrong `out` length, or read fails.
     pub fn try_read(&mut self, ticket: ReadbackTicket, out: &mut [u8]) -> Result<bool> {
         if out.len() != self.byte_len()? {
             return Err(NgpuError::Validation(format!(
@@ -218,10 +216,8 @@ impl Drop for ReadbackRing {
                 );
             }
         }
-        // Staging buffers entered the tracker as implicit copy writes;
-        // forget each before freeing so reused handles start clean. (While
-        // the ring lives, slot reuse keeps its state: it is the same
-        // physical buffer, like a pooled texture.)
+        // Forget staging before freeing; while the ring lives, slot reuse
+        // keeps state (same physical buffer, like a pooled texture).
         let runtime = self.queue.context().runtime();
         for slot in &self.slots {
             runtime.forget_barrier_resource(BarrierResource::Buffer(slot.staging));

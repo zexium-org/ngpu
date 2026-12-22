@@ -1,8 +1,7 @@
-//! 平面ビデオフレーム（NV12 / YUV420P / P010）のアップロードとバインドレス ID 供給。
+//! Planar video frames (NV12/YUV420P/P010): upload and bindless ids.
 //!
-//! 各プレーンは `Interpolated` テクスチャ。P010 は 16 bit ターゲット形式が無いため、
-//! 生バイトを `Rg8Unorm`（Y）/ `Rgba8Unorm`（UV）として保持する。
-//! シェーダー側は `ngpu_std` の色空間関数で復元・変換する。
+//! Planes are `Interpolated` textures. P010 raw bytes are held as
+//! `Rg8Unorm` (Y) / `Rgba8Unorm` (UV); shaders reconstruct via `ngpu_std`.
 
 use crate::api::{BindlessId, Device, Queue, Result, Texture, TextureDataLayout, TextureDesc};
 use crate::error::NgpuError;
@@ -11,20 +10,19 @@ use crate::types::{
     TextureFlags, TextureFormat, TextureKind,
 };
 
-/// 未使用プレーンスロットに入れる push constants 値。0 は予約済みで有効 ID にならない。
+/// Push word for unused plane slots; 0 is reserved, never a valid id.
 pub const UNUSED_PLANE_WORD: u32 = 0;
 
-/// 1 フレームが持つプレーン数の上限。
 pub const MAX_PLANES: usize = 3;
 
-/// ビデオのピクセル形式。幅と高さは偶数が必要。
+/// Video pixel format; width and height must be even.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoFormat {
-    /// Y（8 bit）+ UV インターリーブ（8 bit、半解像度）。
+    /// Y (8-bit) + interleaved UV (8-bit, half resolution).
     Nv12,
-    /// Y・U・V の 3 プレーン（各 8 bit、U/V は半解像度）。
+    /// Y, U, V planes (8-bit; U/V half resolution).
     Yuv420p,
-    /// Y（16 bit LE、上位 10 bit 有効）+ UV インターリーブ（16 bit LE、半解像度）。
+    /// Y (16-bit LE, top 10 bits) + interleaved UV (16-bit LE, half res).
     P010,
 }
 
@@ -59,7 +57,6 @@ impl VideoFormat {
         }
     }
 
-    /// プレーン数。
     #[must_use]
     pub const fn plane_count(self) -> usize {
         match self {
@@ -69,7 +66,7 @@ impl VideoFormat {
     }
 }
 
-/// GPU 上の平面ビデオフレーム。
+/// Planar video frame on the GPU.
 pub struct PlanarVideoFrame {
     format: VideoFormat,
     width: u32,
@@ -78,10 +75,10 @@ pub struct PlanarVideoFrame {
 }
 
 impl PlanarVideoFrame {
-    /// フレームを確保する。
+    /// Allocate a frame.
     ///
     /// # Errors
-    /// 幅または高さが 0 または奇数、あるいはテクスチャ作成に失敗した場合。
+    /// Width/height zero or odd, or texture creation fails.
     pub fn new(device: &Device, format: VideoFormat, width: u32, height: u32) -> Result<Self> {
         Self::check_extent(width, height)?;
         let planes = format
@@ -107,14 +104,14 @@ impl PlanarVideoFrame {
         })
     }
 
-    /// 外部画像（デコーダ出力）をコピーなしで取り込む。
+    /// Import an external image (decoder output) without copying.
     ///
-    /// NV12 は 1 枚の画像から Y（R8）と UV（Rg8）の plane view を作り、それぞれ bindless 登録する。
-    /// `acquire` があれば、その値への到達を待ってから使用可能にする。
-    /// 取り込み元の寿命は呼び出し側に残る。フレームは `handle` の指す画像より先に破棄すること。
+    /// NV12 yields Y (R8) and UV (Rg8) plane views, each bindless-registered;
+    /// `acquire`, if given, is waited on before use. Source lifetime stays with the
+    /// caller: drop the frame before the image behind `handle`.
     ///
     /// # Errors
-    /// 幅または高さが 0 または奇数、`EXTERNAL_TEXTURE` 未対応、またはバックエンドの取り込み失敗。
+    /// Width/height zero or odd, `EXTERNAL_TEXTURE` unsupported, or import fails.
     pub fn from_external(
         device: &Device,
         format: VideoFormat,
@@ -154,34 +151,32 @@ impl PlanarVideoFrame {
         Ok(())
     }
 
-    /// ピクセル形式。
     #[must_use]
     pub const fn format(&self) -> VideoFormat {
         self.format
     }
 
-    /// 幅（Y プレーン）。
+    /// Width (Y plane).
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
-    /// 高さ（Y プレーン）。
+    /// Height (Y plane).
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
     }
 
-    /// プレーンのテクスチャ。
     #[must_use]
     pub fn planes(&self) -> &[Texture] {
         &self.planes
     }
 
-    /// 各プレーンの密詰めバイト列を書き込む。`planes` はプレーン数と一致が必要。
+    /// Write tightly packed plane bytes; count must match the format.
     ///
     /// # Errors
-    /// プレーン数または各バイト長が不一致、あるいは書き込みに失敗した場合。
+    /// Plane count or byte length mismatch, or write fails.
     pub fn upload(&self, queue: &Queue, planes: &[&[u8]]) -> Result<()> {
         if planes.len() != self.planes.len() {
             return Err(NgpuError::Validation(format!(
@@ -208,10 +203,10 @@ impl PlanarVideoFrame {
             })
     }
 
-    /// プレーンの読み取り用バインドレス ID。
+    /// Read bindless ids per plane.
     ///
     /// # Errors
-    /// いずれかのプレーンが読み取り用記述子を持たない場合。
+    /// A plane has no read descriptor.
     pub fn bindless_ids(&self) -> Result<Vec<BindlessId>> {
         self.planes
             .iter()
@@ -223,14 +218,11 @@ impl PlanarVideoFrame {
             .collect()
     }
 
-    /// push constants 用の固定長ワード列。未使用スロットは [`UNUSED_PLANE_WORD`]。
-    ///
-    /// 生のスロット番号を返すため `set_bindings` の検証は通らない。ID は
-    /// 呼び出し時点で生きているプレーンから発行されるので、このフレームが
-    /// 生きている間だけ使うこと。
+    /// Fixed push words; unused slots are [`UNUSED_PLANE_WORD`]. Raw slots
+    /// bypass `set_bindings` validation: use only while the frame lives.
     ///
     /// # Errors
-    /// [`Self::bindless_ids`] と同じ。
+    /// As [`Self::bindless_ids`].
     pub fn push_words(&self) -> Result<[u32; MAX_PLANES]> {
         let mut words = [UNUSED_PLANE_WORD; MAX_PLANES];
         for (word, id) in words.iter_mut().zip(self.bindless_ids()?) {

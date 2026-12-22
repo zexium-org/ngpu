@@ -1,28 +1,6 @@
-//! Tracy profiler integration.
-//!
-//! Provides thin wrappers around the [`tracy-client`](https://docs.rs/tracy-client) crate
-//! that compile to no-ops when the `tracy` feature is disabled.
-//!
-//! # Quick start
-//!
-//! 1. Build with `--features tracy`
-//! 2. Launch the [Tracy profiler](https://github.com/wolfpld/tracy) GUI
-//! 3. It will auto-discover the running application via broadcast
-//!
-//! # Macros
-//!
-//! | Macro | Purpose |
-//! |-------|---------|
-//! | [`tracy_zone!()`][macro@crate::tracy_zone] | CPU zone — measures wall time of the enclosing scope |
-//! | [`tracy_frame_mark!()`][macro@crate::tracy_frame_mark] | Main frame boundary marker |
-//! | [`tracy_plot!()`][macro@crate::tracy_plot] | Numeric value plotted over time |
+//! Tracy integration; wrappers are no-ops without the `tracy` feature.
 
 /// Mark a CPU profiling zone that lasts until the binding is dropped.
-///
-/// ```rust,ignore
-/// let _z = tracy_zone!("submit");
-/// let _z = tracy_zone!("dispatch", "my_shader.slang");
-/// ```
 #[cfg(feature = "tracy")]
 #[macro_export]
 macro_rules! tracy_zone {

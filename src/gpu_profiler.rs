@@ -1,11 +1,5 @@
-//! GPU profiling helpers controlled by `NGPU_GPU_PROFILE`.
-//!
-//! - Any non-empty value enables structured [`tracing`] logs for GPU timings.
-//! - `chrome`, `chrome:`, `chrome=<path>`, or `chrome:<path>` additionally writes a
-//!   Perfetto-compatible Chrome trace JSON array to disk, appending each timing as it is read back.
-//!
-//! Callers live in backend modules, so much of this module is unused under
-//! `--no-default-features`.
+//! GPU profiling via `NGPU_GPU_PROFILE`: any value enables timing logs;
+//! `chrome[:|=path]` also appends a Perfetto-compatible trace JSON.
 #![allow(dead_code)]
 
 use crate::sync::MutexExt;
@@ -155,8 +149,7 @@ fn chrome_record_complete(backend: &str, timeline: u64, dispatch_label: Option<&
     }
 }
 
-/// Open trace file. Each append overwrites the closing `\n]`, so the file is a valid JSON
-/// array after every event without rewriting the earlier ones.
+/// Appends overwrite the closing `\n]`, keeping valid JSON per event.
 static CHROME_TRACE: Mutex<Option<File>> = Mutex::new(None);
 
 fn append_chrome_event(trace: &mut Option<File>, path: &Path, event: &str) -> std::io::Result<()> {

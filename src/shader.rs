@@ -1,45 +1,5 @@
-//! Shader module management.
-//!
-//! Ngpu provides two ways to work with shaders:
-//!
-//! 1. **Built-in shaders** (`shader::builtins`) - Complete, self-contained shaders
-//!    for common use cases. No imports, no file system access needed.
-//!
-//! 2. **Shader libraries** - Reusable Slang modules that your shaders can import.
-//!    The `ngpu` library is registered by default on every device.
-//!
-//! # Using Shader Libraries
-//!
-//! Shaders can import registered libraries:
-//!
-//! ```slang
-//! import ngpu;  // Uses the built-in ngpu library
-//!
-//! [shader("vertex")]
-//! FullscreenVarying vs_main(FullscreenVertex input) {
-//!     return vs_fullscreen(input);
-//! }
-//!
-//! [shader("fragment")]
-//! float4 fs_main(FullscreenVarying input) : SV_Target {
-//!     return float4(rainbow(input.uv.x), 1.0);
-//! }
-//! ```
-//!
-//! # Custom Libraries
-//!
-//! Register your own libraries with [`Runtime::register_library`](crate::api::Runtime::register_library):
-//!
-//! ```rust,ignore
-//! use ngpu::api::ShaderLibrary;
-//!
-//! device.register_library(ShaderLibrary::from_source("myutils", r#"
-//!     module myutils;
-//!     public float3 my_effect() { return float3(1, 0, 0); }
-//! "#))?;
-//!
-//! // Now your shaders can use: import myutils;
-//! ```
+//! Shader modules: built-ins plus registered Slang libraries (`ngpu`
+//! library registered by default on every device).
 
 use crate::backend::{ShaderHandle, SharedBackend};
 use crate::error::Result;
@@ -50,18 +10,14 @@ use anyhow::Context;
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-/// Internal compile marker for a kernel whose dispatch boundaries are observable
-/// floating-point rounding points.
+/// Marker for kernels whose dispatch boundaries are FP rounding points.
 #[cfg(any(test, all(target_os = "macos", feature = "metal")))]
 pub const PRECISE_MATH_DEFINE: &str = "_NGPU_PRECISE_MATH";
 
 /// Define carrying the device subgroup width, unless the caller already set it.
 pub const SUBGROUP_WIDTH_DEFINE: &str = "NGPU_SUBGROUP_WIDTH";
 
-/// The compile inputs a [`ShaderModule`] was built from.
-///
-/// Retained by every module so ngpu can compile *variants* of a shader after the fact.
-/// Cheap to share: every field is an `Arc`.
+/// Compile inputs retained for variants; fields are `Arc`-shared.
 pub struct ShaderProvenance {
     /// Author-facing Slang after optional `GpuType` preamble (before virtual-main rewrite).
     pub(crate) source: Arc<str>,
@@ -103,8 +59,7 @@ impl ShaderProvenance {
     }
 }
 
-/// `defines` plus the facts of `device` that generated kernels test at compile time,
-/// unless the caller already set them.
+/// `defines` plus the facts of `device` that generated kernels test at compile time, unless the caller already set them.
 fn with_device_defines(
     device: &Runtime,
     defines: Arc<[(String, String)]>,
@@ -121,7 +76,6 @@ fn with_device_defines(
     merged.into()
 }
 
-/// A compiled shader module.
 pub struct ShaderModule {
     device: Runtime,
     backend: SharedBackend,
@@ -133,34 +87,10 @@ pub struct ShaderModule {
 }
 
 impl ShaderModule {
-    /// Create a shader module from Slang source.
-    ///
-    /// The source is compiled using Slang and can import any registered
-    /// shader libraries (including the built-in `ngpu` library).
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// use ngpu::api::ShaderModule;
-    ///
-    /// let shader = ShaderModule::from_slang(&device, r#"
-    ///     import ngpu;
-    ///
-    ///     [shader("vertex")]
-    ///     FullscreenVarying vs_main(FullscreenVertex input) {
-    ///         return vs_fullscreen(input);
-    ///     }
-    ///
-    ///     [shader("fragment")]
-    ///     float4 fs_main(FullscreenVarying input) : SV_Target {
-    ///         return float4(rainbow(input.uv.x), 1.0);
-    ///     }
-    /// "#)?;
-    /// # Ok::<(), ngpu::api::NgpuError>(())
-    /// ```
+    /// Compile Slang source; registered libraries are importable.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_slang(device: &Runtime, source: &str) -> Result<Self> {
         Self::from_slang_with_options(device, source, &[], &[], OptimizationLevel::default(), &[])
     }
@@ -185,7 +115,7 @@ impl ShaderModule {
     /// Create a shader module after injecting Slang declarations generated from Rust GPU types.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_slang_with_gpu_types(
         device: &Runtime,
         source: &str,
@@ -202,28 +132,10 @@ impl ShaderModule {
         )
     }
 
-    /// Create a shader module with additional search paths.
-    ///
-    /// This is useful when your shaders also need to access modules from
-    /// additional filesystem directories, beyond the registered libraries.
-    ///
-    /// Registered libraries are always included automatically.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// use ngpu::api::ShaderModule;
-    ///
-    /// // Shader can import from both registered libraries AND the "my_project" directory
-    /// let shader = ShaderModule::from_slang_with_paths(
-    ///     &device,
-    ///     source,
-    ///     &["my_project/shaders"],
-    /// )?;
-    /// ```
+    /// Compile with extra search paths; registered libraries included.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_slang_with_paths(
         device: &Runtime,
         source: &str,
@@ -241,10 +153,8 @@ impl ShaderModule {
 
     /// Create a shader module with search paths and preprocessor defines.
     ///
-    /// Use for shader variants like MSAA (`msaa`, `msaa8`, `msaa16`).
-    ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_slang_with_paths_and_defines(
         device: &Runtime,
         source: &str,
@@ -261,18 +171,11 @@ impl ShaderModule {
         )
     }
 
-    /// Create a shader module with full control over compilation options.
-    ///
-    /// `layout_checks` declares Rust struct layouts to validate against Slang reflection.
-    /// Validation only runs when the runtime's [`crate::validation_env::Validation`] enables layout checks
-    /// (by default `NGPU_VALIDATE_LAYOUTS` or `NGPU_VALIDATION=layout`); otherwise the
-    /// checks are ignored (zero cost). Pass `&[]` when no validation is needed.
-    ///
-    /// Use `OptimizationLevel::None` to disable compiler optimizations for
-    /// shaders that hit driver bugs on software renderers (e.g. lavapipe).
+    /// Compile with full options. `layout_checks` run only when validation
+    /// enables them. `OptimizationLevel::None` works around driver bugs.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_slang_with_options(
         device: &Runtime,
         source: &str,
@@ -292,17 +195,11 @@ impl ShaderModule {
         )
     }
 
-    /// Create a shader module with full options and Rust-generated Slang struct declarations.
-    ///
-    /// Generated types are always reflection-validated. Authored `layout_checks` retain their
-    /// existing opt-in validation behavior.
-    /// Compile `source` and always validate `gpu_types` without injecting their declarations.
-    ///
-    /// Use this when the types already exist in `source` or an imported shader library
-    /// (for example after [`crate::api::ShaderLibrary::from_source_with_gpu_types`]).
+    /// Compile `source`, always validating `gpu_types` without injecting
+    /// declarations (types already in source/library).
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn validate_existing_gpu_types(
         device: &Runtime,
         source: &str,
@@ -349,7 +246,7 @@ impl ShaderModule {
     }
 
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn from_slang_with_gpu_types_and_options(
         device: &Runtime,
         source: &str,
@@ -435,21 +332,15 @@ impl ShaderModule {
         )
     }
 
-    /// New module with extra preprocessor defines merged into this module's defines.
-    ///
-    /// Keys in `extra_defines` override matching keys. Source, search paths (including
-    /// registered libraries), optimization level, and layout checks are reused. The
-    /// original module is unchanged.
+    /// Variant with merged defines (extra keys win); original unchanged.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn variant(&self, extra_defines: &[(&str, &str)]) -> Result<Self> {
         Self::from_provenance(&self.device, &self.provenance, extra_defines)
     }
 
     /// Compile a module from another module's retained inputs plus `extra_defines`.
-    ///
-    /// This is [`Self::variant`] over borrowed provenance instead of a module.
     pub(crate) fn from_provenance(
         device: &Runtime,
         provenance: &ShaderProvenance,
@@ -575,9 +466,6 @@ impl Drop for ShaderModule {
     }
 }
 
-/// Built-in shaders for common use cases.
-///
-/// All shaders are written in Slang (HLSL-like syntax).
 pub mod builtins {
     /// Simple 2D vertex + fragment shader for colored vertices.
     pub const VERTEX_COLOR_2D: &str = r#"

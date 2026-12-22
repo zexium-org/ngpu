@@ -1,4 +1,4 @@
-//! 提出とホスト書き込み。
+//! Submission and host writes.
 
 use super::Result;
 use super::encoder::{CommandBuffer, CommandEncoder};
@@ -18,40 +18,38 @@ use crate::use_stamp::StampGuard;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 提出の完了判定に使うタイムライン値。
+/// Timeline value for submission-completion checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubmissionIndex {
     value: TimelineValue,
     context_id: u64,
 }
 
-/// [`Queue::poll`] の動作。
+/// [`Queue::poll`] behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Maintain {
-    /// 完了済み作業の回収のみ。ブロックしない。
+    /// Reclaim completed work only; never blocks.
     Poll,
-    /// 指定提出の完了まで待つ。
+    /// Wait for the given submission.
     WaitForSubmission(SubmissionIndex),
-    /// 指定提出の完了まで、最大で `timeout` だけ待つ。
+    /// Wait for the given submission, at most `timeout`.
     WaitForSubmissionTimeout {
-        /// 待つ提出。
         index: SubmissionIndex,
-        /// 最大待機時間。期限切れは [`NgpuError::SubmitTimeout`]。
+        /// Maximum wait; expiry is [`NgpuError::SubmitTimeout`].
         timeout: Duration,
     },
-    /// 全提出の完了まで待つ。
+    /// Wait for all submissions.
     Wait,
 }
 
-/// 提出キュー。複製は同一コンテキストへの参照。
+/// Submission queue; clones share one context.
 #[derive(Clone)]
 pub struct Queue {
     context: Context,
 }
 
-/// 提出全体で 1 つの frame table staging を作り、コンピュートの束縛基点を確定する。
-///
-/// 描画パスの束縛はバックエンドが同じ staging へ統合する。
+/// Build one frame-table staging for the submission and fix compute
+/// binding bases; the backend merges render bindings into it.
 fn lower_compute_bindings(commands: &mut Vec<GraphCommand>) -> Result<()> {
     let mut staging = FrameTableStaging::new();
     for command in commands.iter_mut() {
@@ -78,7 +76,7 @@ fn lower_compute_bindings(commands: &mut Vec<GraphCommand>) -> Result<()> {
     Ok(())
 }
 
-/// バリア群を出力へ追加する。直前もバリアなら 1 コマンドへ結合する。
+/// Append barriers, merging into a preceding barrier command.
 fn push_barriers(commands: &mut Vec<GraphCommand>, barriers: Vec<ResourceBarrier>) {
     if barriers.is_empty() {
         return;
@@ -95,23 +93,13 @@ fn push_barriers(commands: &mut Vec<GraphCommand>, barriers: Vec<ResourceBarrier
     }
 }
 
-/// 提出コマンド列を走査し、宣言使用に対するバリアを導出して挿入する。
+/// Derive and insert barriers for declared uses.
 ///
-/// 明示的バリアとコピー（暗黙同期）はトラッカーを更新するだけであり、
-/// 明示的バリアの `before` 不一致は提出を失敗させない（バリア自体は実行され、
-/// トラッカーは `after` へ進む）。レンダー区間の宣言使用は区間直前の
-/// マーカーとして現れるため、導出バリアはパス開始前に置かれる。
-/// カラーアタッチメントは暗黙同期のアタッチメント書き込みとして記録され
-/// （パス自体が遷移を行い、終了後はサンプリングレイアウトで休む）、
-/// 後続の宣言読み取りにはアタッチメント書き込みからのバリアが導出される。
-/// 深度アタッチメントも区間の `depth_attachment` 使用（クリア／深度書き込みで
-/// 書き込み、ロード＋深度テストのみで読み取り）として同様に記録され、
-/// 後続のコンピュート／レンダーの宣言サンプリング読み取りへバリアが導出される。
-/// 区間直前のマーカーが自区間のカラー／深度アタッチメントをサンプリング／
-/// ストレージとして宣言していたらフィードバックループとして提出を失敗させる
-/// （`ATTACHMENT` 種別の宣言はパス開始前のバリア導出用として許す）。
-/// 区間を跨いでも他の資源の未同期使用は保持されるので、描画側の宣言
-/// 書き込みの後の宣言読み取りにもバリアが導出される。
+/// Explicit barriers/implicit-sync copies only update the tracker; a
+/// `before` mismatch does not fail submission. Render uses are a
+/// pre-segment marker, so barriers land before pass begin. Attachments
+/// record as implicit-sync uses; declaring own attachments sampled/storage
+/// fails (feedback loop, `ATTACHMENT` allowed). Unsynced uses persist.
 fn derive_barriers(
     commands: Vec<GraphCommand>,
     tracker: &mut UsageTracker<BarrierResource>,
@@ -131,8 +119,7 @@ fn derive_barriers(
                 push_barriers(&mut derived, barriers);
             }
             GraphCommand::Compute(GpuCommand::DeclaredUses(uses)) => {
-                // フィードバックループ: 直後のレンダー区間の自アタッチメントを
-                // サンプリング／ストレージとして宣言していたら弾く。
+                // Feedback loop: reject sampled/storage declaration of own attachments.
                 if let Some(GraphCommand::Render {
                     target,
                     attachments,
@@ -161,7 +148,7 @@ fn derive_barriers(
                         }
                     }
                 }
-                // 同一資源の宣言は和集合にまとめてから 1 回だけ判定する。
+                // Union same-resource declarations, then judge once.
                 let mut merged: Vec<(BarrierResource, Usage)> = Vec::new();
                 for declared in &uses {
                     if let Some((_, usage)) = merged
@@ -216,7 +203,7 @@ fn derive_barriers(
     Ok(derived)
 }
 
-/// コンピュートコマンドが名指しする資源を集める（`submit_resources` の一部）。
+/// Collect resources named by a compute command.
 fn collect_compute_resources(gpu: &GpuCommand, resources: &mut Vec<BarrierResource>) {
     let buffer = BarrierResource::Buffer;
     let texture = BarrierResource::Texture;
@@ -279,15 +266,11 @@ fn collect_compute_resources(gpu: &GpuCommand, resources: &mut Vec<BarrierResour
     }
 }
 
-/// Every resource a submission names in a form barrier derivation (or the
-/// backend's layout/state tracking) can observe: declared uses, explicit
-/// barriers, implicit-sync copies/writes/clears, indirect and accel-build
-/// buffers, render attachments, and render vertex/index/bind buffers.
-/// Bindless slot indices (`BindResourcesRaw` / `BindResourcesTyped`) do not
-/// name a resource handle, so resources reached only through them are
-/// covered by their declared uses, exactly as derivation sees them.
+/// Every resource a submission names observably (declared uses, explicit barriers,
+/// implicit-sync ops, indirect/accel buffers, attachments, vertex/index/bind buffers).
 ///
-/// Sorted and deduplicated, so callers can lock the set in a global order.
+/// Bindless-slot-only resources are covered by declared uses. Sorted/deduped for global
+/// lock ordering.
 fn submit_resources(commands: &[GraphCommand]) -> Vec<BarrierResource> {
     let buffer = BarrierResource::Buffer;
     let texture = BarrierResource::Texture;
@@ -337,7 +320,7 @@ fn submit_resources(commands: &[GraphCommand]) -> Vec<BarrierResource> {
     resources
 }
 
-/// コピー等の暗黙同期を伴うコマンドの使用をトラッカーへ記録する。
+/// Record implicit-sync command uses into the tracker.
 fn record_implicit_uses(command: &GpuCommand, tracker: &mut UsageTracker<BarrierResource>) {
     let buffer = BarrierResource::Buffer;
     let texture = BarrierResource::Texture;
@@ -415,10 +398,10 @@ impl Queue {
         &self.context
     }
 
-    /// コマンドバッファを順に提出する。`buffers` が空なら直近の提出を指す。
+    /// Submit command buffers in order; empty `buffers` means the latest submission.
     ///
     /// # Errors
-    /// 別デバイスのコマンドバッファを含む、またはバックエンドが提出に失敗した場合。
+    /// A buffer belongs to another device, or backend submission fails.
     pub fn submit(
         &self,
         buffers: impl IntoIterator<Item = CommandBuffer>,
@@ -426,11 +409,9 @@ impl Queue {
         let mut commands = Vec::new();
         let mut leases = Vec::new();
         let mut stamps: Vec<StampGuard> = Vec::new();
-        // Hold every recorded resource until derivation + backend submission
-        // are done. Dropping the keepalives with each `CommandBuffer` would
-        // destroy-request (and tracker-forget) a resource whose last user
-        // reference is gone *before* its own submission is derived, skipping
-        // barriers that submission still needs.
+        // Hold recorded resources through derivation + submission; dropping
+        // keepalives earlier would tracker-forget resources before their own
+        // submission derives, skipping needed barriers.
         let mut keepalive = Vec::new();
         for buffer in buffers {
             if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
@@ -465,18 +446,15 @@ impl Queue {
                     self.context.high_water_timeline(),
                 ));
             }
-            // 資源ごとの提出ロックを導出からバックエンド提出完了まで保持する。
-            // 導出は確定を先に行うため、同一資源に触れる提出同士では導出順と
-            // バックエンド提出（記録時のレイアウト読み書きを含む）順が一致
-            // しなければならない。一致しないと、後から導出された提出の
-            // バリアが先に実行され、遷移が失われる／oldLayout がずれる。
-            // 資源が重ならない提出は互いを待たず、記録は並行のまま。
+            // Hold per-resource submit locks from derivation through backend
+            // submission: derivation commits first, so derivation order must match
+            // backend order for shared resources or transitions are lost and
+            // oldLayout chains break. Disjoint submissions do not wait.
             let resources = submit_resources(&commands);
             let _resource_guards = self.context.runtime().lock_submit_resources(&resources);
             lower_compute_bindings(&mut commands)?;
-            // 導出と確定は短いトラッカーロック区間で済ませる。提出が失敗した
-            // 場合トラッカーは進んだままになるが、導出は保守的（余分な
-            // バリア）方向にしかずれない。
+            // Derive/commit under a short tracker lock. On submit failure the
+            // tracker stays advanced, but only conservatively (extra barriers).
             let commands = {
                 let mut tracker_guard = self.context.lock_usage_tracker();
                 let mut tracker = tracker_guard.clone();
@@ -502,10 +480,10 @@ impl Queue {
         Ok(SubmissionIndex::new(self.context.id(), value))
     }
 
-    /// バッファへホストデータを書き込む。
+    /// Write host data into a buffer.
     ///
     /// # Errors
-    /// 範囲外、またはバックエンドが書き込みに失敗した場合。
+    /// Out of range or backend write fails.
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
         buffer.check_runtime(self.context.runtime())?;
         let len =
@@ -515,20 +493,19 @@ impl Queue {
         backend
             .write_buffer(buffer.raw(), offset, data)
             .map_err(crate::error::NgpuError::from_backend)?;
-        // Host writes synchronize outside the barrier model; forget in every
-        // context, not just this queue, or another queue's tracker would
-        // derive a barrier with a stale `before` for the next use.
+        // Host writes sync outside the barrier model; forget in every context
+        // or another queue derives from a stale `before`.
         self.context
             .runtime()
             .forget_barrier_resource(BarrierResource::Buffer(buffer.raw()));
         Ok(())
     }
 
-    /// テクスチャの 1 ミップ段の矩形へ密詰めのホストデータを書き込む。
+    /// Write tightly packed host data into a texture mip rectangle.
     ///
     /// # Errors
-    /// ミップ段または矩形が範囲外、`data` の長さが `width * height * bytes_per_pixel` と異なる、
-    /// またはバックエンドが書き込みに失敗した場合。
+    /// Mip/rectangle out of range, `data` length is not
+    /// `width * height * bytes_per_pixel`, or backend write fails.
     pub fn write_texture(
         &self,
         texture: &Texture,
@@ -556,13 +533,13 @@ impl Queue {
         Ok(())
     }
 
-    /// `offset` から `out.len()` バイトを読み戻す。提出の完了まで待つブロッキング呼び出し。
+    /// Read `out.len()` bytes from `offset`; blocks until complete.
     ///
-    /// 直前のコンピュート書き込みとの順序付けは、バックエンドの `CopyBuffer` 内バリアが担う。
-    /// 呼び出しごとにステージングを確保・解放する。毎フレームの読み戻しには不向き。
+    /// Ordering vs prior compute writes is the backend `CopyBuffer` barrier's.
+    /// Allocates staging per call; not for per-frame readback.
     ///
     /// # Errors
-    /// 範囲外、またはバックエンドが確保・提出・待機・読み出しに失敗した場合。
+    /// Out of range, or backend allocation/submit/wait/read fails.
     pub fn read_buffer(&self, buffer: &Buffer, offset: u64, out: &mut [u8]) -> Result<()> {
         buffer.check_runtime(self.context.runtime())?;
         let size =
@@ -576,8 +553,7 @@ impl Queue {
             .alloc_readback_buffer(runtime.inner.handle, size)
             .map_err(crate::error::NgpuError::from_backend)?;
         let read = self.copy_and_read(buffer, offset, staging, out);
-        // The staging buffer entered the tracker as an implicit copy write;
-        // forget before freeing so a reused staging handle starts clean.
+        // Forget staging before freeing so a reused handle starts clean.
         runtime.forget_barrier_resource(BarrierResource::Buffer(staging));
         {
             let backend = backend_of(runtime);
@@ -606,64 +582,62 @@ impl Queue {
             .map_err(crate::error::NgpuError::from_backend)
     }
 
-    /// GPU実行時間の累積スナップショット。
+    /// Accumulated GPU-time snapshot.
     #[must_use]
     pub fn gpu_timing(&self) -> ContextGpuTiming {
         self.context.gpu_timing()
     }
 
-    /// バックエンドの保留シグナルを取り出し、境界到達分の回収も行う。
+    /// Drain pending backend signals, reclaiming reached boundaries.
     #[must_use]
     pub fn poll_signals(&self) -> Vec<Signal> {
         self.context.poll_signals_and_service()
     }
 
-    /// 実行中または完了待ちのコマンドバッファ数（診断用）。
+    /// Command buffers executing or awaiting completion (diagnostics).
     #[doc(hidden)]
     #[must_use]
     pub fn in_flight_command_buffer_count(&self) -> usize {
         self.context.in_flight_command_buffer_count()
     }
 
-    /// このキューのコンテキストが保持する遅延破棄の待ち件数（テスト用）。
+    /// Pending deferred deletions in this context (tests).
     #[doc(hidden)]
     #[must_use]
     pub fn deferred_deletion_pending_count(&self) -> usize {
         self.context.deferred_deletion_pending_count()
     }
 
-    /// `index` までの提出が GPU で完了したか。
+    /// Whether submissions up to `index` completed on the GPU.
     #[must_use]
     pub fn is_complete(&self, index: SubmissionIndex) -> bool {
         index.belongs_to(self.context.id()) && self.context.gpu_progress() >= index.value()
     }
 
-    /// `index` の完了まで最大で `timeout` だけ待ち、遅延破棄を回収する。
-    ///
-    /// 期限切れでも提出は取り消されず、後から再度待てる。
+    /// Wait at most `timeout` for `index`, reclaiming deferred deletions.
+    /// Expiry does not cancel the submission; waiting again is allowed.
     ///
     /// # Errors
-    /// 別キューの `index`、期限切れ（[`NgpuError::SubmitTimeout`]）、
-    /// または待機中にデバイスロストなどが発生した場合。
+    /// `index` is from another queue, timeout ([`NgpuError::SubmitTimeout`]),
+    /// or device loss while waiting.
     pub fn wait_timeout(&self, index: SubmissionIndex, timeout: Duration) -> Result<()> {
         self.poll(Maintain::WaitForSubmissionTimeout { index, timeout })
     }
 
-    /// 全提出の完了まで最大で `timeout` だけ待ち、遅延破棄を回収する。
+    /// Wait at most `timeout` for all submissions, reclaiming deletions.
     ///
     /// # Errors
-    /// 期限切れ（[`NgpuError::SubmitTimeout`]）、または待機中に
-    /// デバイスロストなどが発生した場合。
+    /// Timeout ([`NgpuError::SubmitTimeout`]) or device loss while waiting.
     pub fn wait_until_idle_timeout(&self, timeout: Duration) -> Result<()> {
         self.context.wait_until_idle_timeout(timeout)?;
         self.context.flush_deferred_deletions();
         Ok(())
     }
 
-    /// 完了待ちと遅延破棄の回収。
+    /// Wait for completion and reclaim deferred deletions.
     ///
     /// # Errors
-    /// 待機中にデバイスロストなどが発生した場合。
+    /// Device loss while waiting.
     pub fn poll(&self, maintain: Maintain) -> Result<()> {
         match maintain {
             Maintain::Poll => {}
@@ -776,11 +750,8 @@ mod tests {
         })
     }
 
-    /// Post-derivation pause for one resource: the first submit touching
-    /// `target` signals `entered` and blocks until `release` is sent;
-    /// later submits pass through. Forces the interleaving where one
-    /// submit has derived+committed its barriers but not yet reached the
-    /// backend while a concurrent submit runs.
+    /// Pauses the first submit touching `target` after derivation, forcing
+    /// the derive-before-backend interleaving; later submits pass.
     struct PauseFirstSubmit {
         target: BarrierResource,
         entered: std::sync::mpsc::Sender<()>,
@@ -822,13 +793,8 @@ mod tests {
         }
     }
 
-    /// Derivation order must match backend submission order for submits
-    /// touching the same resource. The write submit derives and commits
-    /// first, then pauses before the backend; the read submit (whose
-    /// derived barrier is write -> read) must not overtake it. If it did,
-    /// the backend would see the read first and then reject the write
-    /// (synced read -> write with no barrier: the lost transition), and on
-    /// Vulkan the recorded `oldLayout` chain would be wrong the same way.
+    /// Derivation order must match backend order for same-resource submits;
+    /// the read submit must not overtake the paused write submit.
     #[test]
     fn concurrent_same_texture_submits_keep_derivation_order() -> Result<()> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
@@ -862,9 +828,7 @@ mod tests {
                     .map_err(|error| error.to_string()),
             );
         });
-        // The read submit must wait behind the paused write submit. A
-        // completion here means it overtook (pre-fix behavior); the
-        // timeout only bounds how long we wait to observe that.
+        // Completion here means the read overtook (pre-fix behavior).
         let overtook = read_rx.recv_timeout(Duration::from_millis(300)).ok();
         let _ = release.send(());
         let write_result = write_rx
@@ -888,9 +852,7 @@ mod tests {
         Ok(())
     }
 
-    /// The same pause on one texture must not block a submit touching only
-    /// a different texture: serialization is per-resource, so disjoint
-    /// submits still record/submit in parallel.
+    /// Per-resource serialization must not block disjoint submits.
     #[test]
     fn concurrent_disjoint_texture_submits_still_overlap() -> Result<()> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
@@ -940,10 +902,8 @@ mod tests {
         Ok(())
     }
 
-    /// Same-handle reuse at the derivation level: after destroy-time forget,
-    /// the recreated resource's first use derives no spurious barrier with a
-    /// stale `before`, and the barrier its *own* write->read transition needs
-    /// is still derived (not skipped).
+    /// After destroy-time forget, a reused handle derives no stale barrier
+    /// but still derives its own write->read barrier.
     #[test]
     fn derive_after_forget_treats_reused_handle_as_fresh() -> Result<()> {
         let resource = BarrierResource::Buffer(7);
@@ -959,7 +919,7 @@ mod tests {
         let mut tracker = UsageTracker::new();
         tracker.record_implicit_use(resource, Usage::COMPUTE_STORAGE_WRITE);
         tracker.submit_boundary();
-        // Destroy request forgets; the handle is then reused.
+        // Destroy request forgets; handle is then reused.
         tracker.forget(&resource);
         let derived = derive_barriers(declared(Usage::COMPUTE_STORAGE_READ), &mut tracker)?;
         assert!(
@@ -975,9 +935,7 @@ mod tests {
         Ok(())
     }
 
-    /// Dropping the last reference forgets the handle in *every* context
-    /// tracker on the runtime, for buffers and textures alike, so whichever
-    /// queue a reused handle is submitted on it starts clean.
+    /// Last-reference drop forgets the handle in every context tracker.
     #[test]
     fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
         let runtime = (*crate::test_support::mock_runtime()).clone();
@@ -1022,10 +980,7 @@ mod tests {
         Ok(())
     }
 
-    /// A recorded-but-unsubmitted use keeps the resource alive, and submit
-    /// retains that keepalive through derivation: dropping the user's last
-    /// reference before submit must not forget the state the submission's
-    /// own barrier derivation depends on.
+    /// Submit retains keepalives through derivation despite user drop.
     #[test]
     fn submit_after_user_drop_still_derives_needed_barrier() -> Result<()> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
@@ -1040,14 +995,12 @@ mod tests {
         }
         let recorded = encoder.finish()?;
         drop(target);
-        // Mock validation would reject the read if derivation skipped the
-        // write->read barrier because the drop forgot the synced write.
+        // Mock validation rejects the read if the barrier was skipped.
         queue.submit([recorded])?;
         Ok(())
     }
 
-    /// `read_buffer`'s staging buffer is forgotten when freed; only the
-    /// source buffer's implicit copy-read remains tracked.
+    /// `read_buffer` staging is forgotten when freed.
     #[test]
     fn read_buffer_forgets_freed_staging() -> Result<()> {
         let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
@@ -1063,8 +1016,7 @@ mod tests {
         Ok(())
     }
 
-    /// Render-target color textures are borrowed: dropping a borrowed clone
-    /// must not forget (the handle is still live), dropping the target must.
+    /// Borrowed color clone drop must not forget; target drop must.
     #[cfg(feature = "graphics")]
     #[test]
     fn render_target_destroy_forgets_color_texture() -> Result<()> {
@@ -1103,13 +1055,12 @@ mod tests {
 
     use crate::barrier::Stage;
 
-    /// テクスチャ読み取りをレンダーパスで宣言したときの解決済み使用
-    /// （`RenderPass::declare_uses` が積む形）。
+    /// Resolved use for a texture read declared in a render pass.
     const RENDER_SAMPLED_READ: Usage = Usage {
         access: Access::READ.union(Access::SAMPLED),
         stage: Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
     };
-    /// バッファ書き込みをレンダーパスで宣言したときの解決済み使用。
+    /// Resolved use for a buffer write declared in a render pass.
     const RENDER_STORAGE_WRITE: Usage = Usage {
         access: Access::READ.union(Access::WRITE).union(Access::STORAGE),
         stage: Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
@@ -1171,8 +1122,7 @@ mod tests {
             ],
             &mut tracker,
         )?;
-        // アタッチメント書き込み -> コンピュートのサンプリング読み取りの
-        // バリアが宣言マーカー直前（ディスパッチ前）へ導出される。
+        // Attachment write -> compute sampled-read barrier before dispatch.
         assert!(matches!(
             derived.as_slice(),
             [
@@ -1206,7 +1156,7 @@ mod tests {
             ],
             &mut tracker,
         )?;
-        // バリアはレンダー区間直前の宣言マーカーの前（パス開始前）に入る。
+        // Barrier lands before the render segment's declared marker.
         assert!(matches!(
             derived.as_slice(),
             [
@@ -1247,8 +1197,7 @@ mod tests {
 
     #[test]
     fn derive_render_declared_write_then_compute_read() -> Result<()> {
-        // 描画側の宣言書き込みはレンダー区間を跨いでも保持され、
-        // 後続の宣言読み取りへバリアが導出される。
+        // Declared write persists across the render segment.
         let buffer = BarrierResource::Buffer(20);
         let mut tracker = UsageTracker::new();
         let derived = derive_barriers(
@@ -1273,8 +1222,7 @@ mod tests {
 
     #[test]
     fn derive_depth_write_then_compute_sampled_read() -> Result<()> {
-        // 深度アタッチメント書き込み -> コンピュートのサンプリング読み取りの
-        // バリアが宣言マーカー直前へ導出される。
+        // Depth write -> compute sampled-read barrier before the marker.
         let depth = BarrierResource::DepthAttachment(1);
         let mut tracker = UsageTracker::new();
         let derived = derive_barriers(
@@ -1307,8 +1255,7 @@ mod tests {
 
     #[test]
     fn derive_depth_write_then_render_sampled_read() -> Result<()> {
-        // 深度書き込み -> 次パスの宣言サンプリング読み取り: バリアは
-        // 次パス開始前（宣言マーカーの前）に入る。
+        // Depth write -> next pass declared read: barrier before pass begin.
         let depth = BarrierResource::DepthAttachment(1);
         let mut tracker = UsageTracker::new();
         let derived = derive_barriers(
@@ -1341,9 +1288,7 @@ mod tests {
 
     #[test]
     fn derive_depth_read_then_sampled_read_needs_no_barrier() -> Result<()> {
-        // ロード＋深度テストのみ（読み取り）-> サンプリング読み取りは
-        // 読み取り -> 読み取りでバリア不要。逆に深度読み取りの後の
-        // 宣言書き込みにはバリアが導出される。
+        // Depth read -> sampled read needs no barrier; declared write does.
         let depth = BarrierResource::DepthAttachment(1);
         let mut tracker = UsageTracker::new();
         let derived = derive_barriers(
@@ -1378,7 +1323,7 @@ mod tests {
 
     #[test]
     fn derive_feedback_loop_declaration_is_rejected() {
-        // 自パスの深度／カラーアタッチメントのサンプリング宣言は弾く。
+        // Declaring own depth/color attachments sampled is rejected.
         let depth = BarrierResource::DepthAttachment(1);
         let mut tracker = UsageTracker::new();
         assert!(
@@ -1402,7 +1347,7 @@ mod tests {
             )
             .is_err()
         );
-        // ATTACHMENT 種別の宣言はパス開始前のバリア導出用として許す。
+        // `ATTACHMENT`-kind declarations are allowed for pre-pass derivation.
         let mut tracker = UsageTracker::new();
         assert!(
             derive_barriers(

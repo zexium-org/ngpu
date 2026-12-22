@@ -1,15 +1,8 @@
-//! The sole public ngpu API.
+//! The sole public ngpu API: a thin, explicit, `wgpu`-style layer.
 //!
-//! This is a thin, explicit, `wgpu`-style layer over the crate-private
-//! backends. Recording preserves order; it performs no DAG analysis, hashing,
-//! or barrier inference. Resources are bound by [`BindlessId`] values through
-//! `set_bindings`, which validates the id's kind, device, and (for surface
-//! textures) lease generation; [`BindlessId::get`] is the explicit raw
-//! escape for push-constant user words.
-//!
-//! Entry points and canonical value types live directly in this module.
-//! Specialized functionality is grouped under [`readback`], [`video`],
-//! [`slang`], [`shader_cache`], [`instrumentation`], and [`tracy`].
+//! Recording preserves order with no DAG analysis or barrier inference.
+//! [`BindlessId`]s bind via `set_bindings`, which validates kind, device,
+//! and surface lease generation; [`BindlessId::get`] is the raw escape.
 
 mod device;
 mod encoder;

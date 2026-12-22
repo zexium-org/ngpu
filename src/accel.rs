@@ -1,8 +1,4 @@
-//! Ray-tracing acceleration structures (BLAS / TLAS) for inline `RayQuery`.
-//!
-//! Create with [`AccelerationStructure::blas_triangles`] or [`AccelerationStructure::tlas`],
-//! record [`crate::api::CommandEncoder::build_acceleration_structure`], then bind
-//! [`AccelerationStructure::bindless_id`].
+//! Ray-tracing acceleration structures (BLAS/TLAS) for inline `RayQuery`.
 
 use crate::backend::{GpuAccelCreate, SharedBackend};
 use crate::error::Result;
@@ -33,12 +29,8 @@ impl Drop for AccelerationStructureInner {
     }
 }
 
-/// Bottom-level (triangle) or top-level (instance) acceleration structure.
-///
-/// Cloning is cheap (`Arc`). GPU teardown runs on the last drop and is deferred
-/// until in-flight command buffers retire (same model as buffers/textures).
-/// A TLAS keeps clones of every BLAS passed to [`crate::api::CommandEncoder::build_acceleration_structure`],
-/// so dropping the caller's BLAS handle cannot invalidate a live TLAS.
+/// BLAS or TLAS; clones share one object. Teardown on last drop defers
+/// past in-flight work; a TLAS retains its BLASes.
 #[derive(Clone)]
 pub struct AccelerationStructure {
     inner: Arc<AccelerationStructureInner>,
@@ -46,19 +38,15 @@ pub struct AccelerationStructure {
     pub(crate) kind: AccelKind,
 }
 
-/// Which GPU object an [`AccelerationStructure`] wraps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccelKind {
-    /// Triangle BLAS.
     Blas,
-    /// Instance TLAS.
     Tlas,
 }
 
 /// One TLAS instance recorded by [`crate::api::CommandEncoder::build_acceleration_structure`].
 #[derive(Clone, Copy)]
 pub struct AccelInstance<'a> {
-    /// BLAS referenced by this instance.
     pub blas: &'a AccelerationStructure,
     /// Row-major 3×4 affine transform (same layout as DXR / Vulkan instance desc).
     pub transform: [f32; 12],
@@ -76,7 +64,7 @@ impl AccelerationStructure {
     /// Allocate an empty triangle BLAS sized for `max_triangles` (indexed or not).
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn blas_triangles(
         device: &Runtime,
         max_triangles: u32,
@@ -130,7 +118,7 @@ impl AccelerationStructure {
     /// Allocate an empty TLAS that can hold up to `max_instances` BLAS instances.
     ///
     /// # Errors
-    /// Returns an error if the operation fails.
+    /// Operation fails.
     pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
         if !(device.capabilities().features.intersects(
             crate::runtime::RuntimeFeatures::RAY_QUERY

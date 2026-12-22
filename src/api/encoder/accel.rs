@@ -1,4 +1,4 @@
-//! 加速構造ビルドの記録。
+//! Acceleration-structure build recording.
 
 use super::{CommandEncoder, Keepalive};
 use crate::accel::{AccelInstance, AccelKind, AccelerationStructure};
@@ -7,38 +7,32 @@ use crate::api::resource::check_same_runtime;
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuCommand};
 use std::sync::Arc;
 
-/// 加速構造ビルド。
 pub enum AccelBuild<'a> {
-    /// 三角形ジオメトリから BLAS を構築する。
+    /// Build a BLAS from triangle geometry.
     Blas {
-        /// 構築先（BLAS）。
         dest: &'a AccelerationStructure,
-        /// 頂点バッファ。
         vertex_buffer: &'a Buffer,
-        /// 頂点バッファ内オフセット（バイト）。
+        /// Byte offset in the vertex buffer.
         vertex_offset: u64,
-        /// 頂点数。
         vertex_count: u32,
-        /// 頂点ストライド（バイト）。
+        /// Vertex stride in bytes.
         vertex_stride: u32,
-        /// インデックスバッファ。`None` で非インデックス。
+        /// `None` for non-indexed geometry.
         index_buffer: Option<&'a Buffer>,
-        /// インデックスバッファ内オフセット（バイト）。
+        /// Byte offset in the index buffer.
         index_offset: u64,
-        /// インデックス数。
         index_count: u32,
     },
-    /// BLAS インスタンスから TLAS を構築する。
+    /// Build a TLAS from BLAS instances.
     Tlas {
-        /// 構築先（TLAS）。
         dest: &'a AccelerationStructure,
-        /// インスタンス（1 件以上）。
+        /// Instances (at least one).
         instances: &'a [AccelInstance<'a>],
     },
 }
 
 impl CommandEncoder {
-    /// 加速構造をビルドする。
+    /// Record an acceleration-structure build.
     pub fn build_acceleration_structure(&mut self, build: &AccelBuild<'_>) {
         match build {
             AccelBuild::Blas {

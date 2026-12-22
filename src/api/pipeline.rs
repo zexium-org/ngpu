@@ -1,4 +1,4 @@
-//! パイプラインとレンダーターゲット。既存実装を `Arc` で包み、記録済みコマンドが寿命を保持できるようにする。
+//! Pipelines and render targets, `Arc`-wrapped so recordings keep them alive.
 
 use super::Result;
 use super::encoder::Keepalive;
@@ -12,26 +12,23 @@ use crate::types::ResourceCategory;
 use crate::types::{TextureFlags, TextureKind};
 use std::sync::Arc;
 
-/// [`Device::create_compute_pipeline`](super::Device::create_compute_pipeline) の記述子。
 #[derive(Clone)]
 pub struct ComputePipelineDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// `cs_main` を持つシェーダー。
+    /// Shader with `cs_main`.
     pub shader: &'a ShaderModule,
 }
 
-/// スロットごとの期待種別。`None` はリフレクションで判明しないスロットで、
-/// `set_bindings` の種別検証を省く。
+/// Expected kind per slot; `None` skips `set_bindings` kind validation.
 pub(super) type ExpectedCategories = Arc<[Option<ResourceCategory>]>;
 
-/// シェーダーソースの `[ngpu_*]` 引数から期待種別を取り出す。バックエンドの
-/// push-constant 種別抽出と同じ規則で、宣言順のスロットに対応する。
+/// Extract expected kinds from `[ngpu_*]` arguments, in slot order,
+/// matching backend push-constant kind extraction.
 fn expected_categories(shader: &ShaderModule) -> ExpectedCategories {
     crate::slang::virtual_main::extract_push_constant_categories(shader.source()).into()
 }
 
-/// コンピュートパイプライン。複製は同一パイプラインへの参照。
+/// Compute pipeline; clones share one pipeline.
 #[derive(Clone)]
 pub struct ComputePipeline {
     runtime: Runtime,
@@ -67,12 +64,12 @@ impl ComputePipeline {
     }
 }
 
-/// レイトレーシングパイプライン。複製は同一パイプラインへの参照。
+/// Ray-tracing pipeline; clones share one pipeline.
 #[derive(Clone)]
 pub struct RayTracingPipeline {
     runtime: Runtime,
     inner: Arc<crate::rt_pipeline::RayTracingPipeline>,
-    /// 束縛スロットは raygen の署名で決まる。
+    /// Binding slots are fixed by the raygen signature.
     expected: ExpectedCategories,
 }
 
@@ -106,27 +103,23 @@ impl RayTracingPipeline {
     }
 }
 
-/// [`Device::create_render_pipeline`](super::Device::create_render_pipeline) の記述子。
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub struct RenderPipelineDesc<'a> {
-    /// 頂点ステージ。
     pub vertex: &'a ShaderModule,
-    /// フラグメントステージ。
     pub fragment: &'a ShaderModule,
-    /// 頂点バッファレイアウト（空なら頂点バッファなし）。
+    /// Empty means no vertex buffer.
     pub vertex_layout: crate::types::VertexBufferLayout,
-    /// プリミティブトポロジ。
     pub topology: crate::types::PrimitiveTopology,
-    /// カラー出力（1〜[`crate::types::MAX_COLOR_TARGETS`]）。`targets[i]` はパスのスロット `i` に対応する。
+    /// Color outputs (1 to [`crate::types::MAX_COLOR_TARGETS`]); `targets[i]` is pass slot `i`.
     pub targets: &'a [crate::types::ColorTargetState],
-    /// 深度ステンシル状態。`None` で深度テストなし。
+    /// `None` disables depth testing.
     pub depth_stencil: Option<crate::types::DepthStencilState>,
-    /// ピクセルあたりのサンプル数。パスのレンダーターゲットと一致させる。
+    /// Samples per pixel; must match the pass render target.
     pub sample_count: crate::types::SampleCount,
 }
 
-/// レンダーパイプライン。複製は同一パイプラインへの参照。
+/// Render pipeline; clones share one pipeline.
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub struct RenderPipeline {
@@ -170,8 +163,7 @@ impl RenderPipeline {
         self.inner.targets()
     }
 
-    /// 深度書き込みが有効か。深度アタッチメントの暗黙使用（書き込み／
-    /// 読み取りのみ）の判定に使う。
+    /// Whether depth writes are enabled; decides implicit depth-attachment use.
     pub(super) fn depth_write_enabled(&self) -> bool {
         self.inner.depth_write_enabled()
     }
@@ -185,25 +177,23 @@ impl RenderPipeline {
     }
 }
 
-/// [`Device::create_mesh_pipeline`](super::Device::create_mesh_pipeline) の記述子。
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub struct MeshPipelineDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// `[ngpu_mesh]` / `mesh_main` モジュール。
+    /// `[ngpu_mesh]` / `mesh_main` module.
     pub mesh: &'a ShaderModule,
-    /// `[ngpu_fragment]` / `fs_main` モジュール。
+    /// `[ngpu_fragment]` / `fs_main` module.
     pub fragment: &'a ShaderModule,
-    /// 任意の `[ngpu_amplification]` / `amp_main` モジュール。
+    /// Optional `[ngpu_amplification]` / `amp_main` module.
     pub amplification: Option<&'a ShaderModule>,
-    /// カラー出力形式。描画先スロット 0 と一致させる。
+    /// Must match destination slot 0.
     pub target_format: crate::types::TextureFormat,
-    /// 深度ステンシル状態。`None` で深度テストなし。
+    /// `None` disables depth testing.
     pub depth_stencil: Option<crate::types::DepthStencilState>,
 }
 
-/// メッシュシェーダーパイプライン。複製は同一パイプラインへの参照。
+/// Mesh-shader pipeline; clones share one pipeline.
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub struct MeshPipeline {
@@ -242,8 +232,7 @@ impl MeshPipeline {
         self.inner.target_format()
     }
 
-    /// 深度書き込みが有効か。深度アタッチメントの暗黙使用（書き込み／
-    /// 読み取りのみ）の判定に使う。
+    /// Whether depth writes are enabled; decides implicit depth-attachment use.
     pub(super) fn depth_write_enabled(&self) -> bool {
         self.inner.depth_write_enabled()
     }
@@ -257,26 +246,23 @@ impl MeshPipeline {
     }
 }
 
-/// [`Device::create_render_target`](super::Device::create_render_target) の記述子。
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone)]
 pub struct RenderTargetDesc {
-    /// 幅。
     pub width: u32,
-    /// 高さ。
     pub height: u32,
-    /// カラーアタッチメントの形式（1〜[`crate::types::MAX_COLOR_TARGETS`]）。
+    /// Color attachment formats (1 to [`crate::types::MAX_COLOR_TARGETS`]).
     pub color_formats: Vec<crate::types::TextureFormat>,
-    /// 深度形式。`None` で深度バッファなし。
+    /// `None` for no depth buffer.
     pub depth: Option<crate::types::DepthFormat>,
-    /// ピクセルあたりのサンプル数。2 以上ではパス終了時に [`RenderTarget::texture`] へ resolve する。
+    /// Samples per pixel; above 1, resolves into [`RenderTarget::texture`] at pass end.
     ///
-    /// `LoadOp::Load` はマルチサンプル側の内容を読むため、resolve 先への外部書き込みは反映しない。
-    /// `StoreOp::Discard` はマルチサンプル側のみを破棄し、resolve は行う。
+    /// `LoadOp::Load` reads the multisample side, ignoring external writes to
+    /// the resolve target; `StoreOp::Discard` discards only the multisample side.
     pub sample_count: crate::types::SampleCount,
 }
 
-/// オフスクリーン描画先。複製は同一ターゲットへの参照。
+/// Offscreen render target; clones share one target.
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub struct RenderTarget {
@@ -312,25 +298,22 @@ impl RenderTarget {
         Arc::clone(&self.inner) as Keepalive
     }
 
-    /// 幅。
     #[must_use]
     pub fn width(&self) -> u32 {
         self.inner.width()
     }
 
-    /// 高さ。
     #[must_use]
     pub fn height(&self) -> u32 {
         self.inner.height()
     }
 
-    /// カラーアタッチメント 0 の形式。
+    /// Format of color attachment 0.
     #[must_use]
     pub fn format(&self) -> crate::types::TextureFormat {
         self.inner.format()
     }
 
-    /// カラーアタッチメント数。
     #[must_use]
     pub fn color_count(&self) -> usize {
         self.inner.formats().len()
@@ -344,27 +327,26 @@ impl RenderTarget {
         self.inner.formats()
     }
 
-    /// 深度形式。`None` で深度バッファなし。バリア導出が深度アタッチメントの
-    /// 暗黙使用を記録するか判定するために使う。
+    /// Depth format, `None` for no depth buffer; decides whether barrier
+    /// derivation records implicit depth-attachment use.
     pub(super) fn depth_format(&self) -> Option<crate::types::DepthFormat> {
         self.inner.depth_format()
     }
 
-    /// カラーアタッチメント `index` のバックエンドテクスチャハンドル。
-    /// バリア導出がアタッチメント書き込みを記録するために使う。
+    /// Backend handle of color attachment `index`, for barrier derivation.
     pub(super) fn color_texture_raw(&self, index: u32) -> Option<u64> {
         usize::try_from(index)
             .ok()
             .and_then(|index| self.inner.color_texture(index))
     }
 
-    /// カラーアタッチメント `index` をコピーなしでサンプル可能なテクスチャとして返す。
+    /// Return color attachment `index` as a sampleable texture without copying.
     ///
-    /// 返したテクスチャはレンダーターゲットが所有する資源を参照し、生存中はレンダーターゲットを保持する。
-    /// 描画パスの完了後に `bindless_id(ResourceAccess::Read, 0)` で読める。
+    /// It references target-owned storage and keeps the target alive; read it
+    /// after the pass via `bindless_id(ResourceAccess::Read, 0)`.
     ///
     /// # Errors
-    /// `index` が範囲外、またはバックエンドが資源を公開しない場合。
+    /// `index` is out of range or the backend does not expose the resource.
     pub fn texture(&self, index: usize) -> Result<super::Texture> {
         let format = *self.inner.formats().get(index).ok_or_else(|| {
             NgpuError::Validation(format!("color attachment {index} out of range"))

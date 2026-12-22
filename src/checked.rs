@@ -1,5 +1,4 @@
-//! Bounds-checked element and range access reporting failures as errors,
-//! and saturating numeric narrowing for values bounded far below the target range.
+//! Bounds-checked access as errors; saturating narrowing for bounded values.
 
 use std::slice::SliceIndex;
 

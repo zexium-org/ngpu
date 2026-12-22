@@ -2,15 +2,10 @@
 
 use crate::types::TextureFormat;
 
-/// Linear buffer layout for copying a 2D texture subresource into a buffer.
-///
-/// `width` / `height` are the extent of the `mip_level` subresource.
-/// `logical_bytes` is the tight linear size clients observe (`width * height * bpp`).
-/// `staging_bytes`, `row_pitch`, and `footprint_offset` describe how rows are laid out in
-/// the destination buffer (DX12 may pad rows to alignment; Vulkan/Metal use tight rows).
+/// Linear layout for copying a mip subresource to a buffer: tight
+/// `logical_bytes` vs staged `row_pitch`/`footprint_offset` (DX12 pads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureCopyFootprint {
-    /// Source subresource mip level.
     pub mip_level: u32,
     pub width: u32,
     pub height: u32,
@@ -22,7 +17,7 @@ pub struct TextureCopyFootprint {
     pub footprint_offset: u64,
 }
 
-/// 幅 `width`・高さ `height` の画像が持つ全ミップ段数（1×1 まで）。0 を渡すと 0。
+/// Full mip-chain length to 1x1; 0 for zero extent.
 #[must_use]
 pub fn full_mip_chain_len(width: u32, height: u32) -> u32 {
     width.max(height).bit_width()

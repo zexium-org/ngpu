@@ -4,7 +4,7 @@ use crate::checked::{sat_u32, unorm8};
 use bitflags::bitflags;
 use bytemuck::{Pod, Zeroable};
 
-/// RGBA color with floating point components (0.0 - 1.0).
+/// RGBA color, components 0.0-1.0.
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct Color {
@@ -14,18 +14,14 @@ pub struct Color {
     pub a: f32,
 }
 
-/// Attachment load declared on [`crate::api::ColorAttachment`].
-///
-/// - [`Self::Load`] — preserve prior contents.
-/// - [`Self::Clear`] — clear to a value, then draw.
-/// - [`Self::Discard`] — prior contents irrelevant.
+/// Attachment load operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadOp<T> {
     /// Depend on prior contents.
     Load,
     /// Clear the attachment to this value at pass begin.
     Clear(T),
-    /// Discard prior contents (private-inaugural).
+    /// Discard prior contents.
     Discard,
 }
 
@@ -37,7 +33,6 @@ impl<T> LoadOp<T> {
     }
 }
 
-/// Attachment store at pass end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StoreOp {
     /// Keep the rendered contents.
@@ -47,21 +42,16 @@ pub enum StoreOp {
     Discard,
 }
 
-/// Upper bound of color attachments per render target and per pipeline.
+/// Max color attachments per target/pipeline.
 pub const MAX_COLOR_TARGETS: usize = 8;
 
-/// One color attachment of a render pass: render-target attachment `index`, load, store.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorPassOps {
-    /// Attachment index inside the render target.
     pub index: u32,
-    /// Load operation.
     pub load: LoadOp<Color>,
-    /// Store operation.
     pub store: StoreOp,
 }
 
-/// Backend-level render target creation parameters.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderTargetSpec<'a> {
     /// Width in pixels.
@@ -72,26 +62,20 @@ pub struct RenderTargetSpec<'a> {
     pub color_formats: &'a [TextureFormat],
     /// Depth format; `None` for no depth buffer.
     pub depth: Option<DepthFormat>,
-    /// Samples per pixel of the rendered attachments.
+    /// Samples per pixel.
     pub samples: SampleCount,
 }
 
-/// Samples per pixel.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum SampleCount {
-    /// No multisampling.
     #[default]
     X1,
-    /// 2x MSAA.
     X2,
-    /// 4x MSAA.
     X4,
-    /// 8x MSAA.
     X8,
 }
 
 impl SampleCount {
-    /// Number of samples.
     #[must_use]
     pub const fn get(self) -> u32 {
         match self {
@@ -115,16 +99,11 @@ impl SampleCount {
 }
 
 bitflags! {
-    /// Set of supported [`SampleCount`]s.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct SampleCounts: u8 {
-        /// 1 sample.
         const X1 = 1 << 0;
-        /// 2 samples.
         const X2 = 1 << 1;
-        /// 4 samples.
         const X4 = 1 << 2;
-        /// 8 samples.
         const X8 = 1 << 3;
     }
 }
@@ -204,7 +183,6 @@ impl Color {
         a: 1.0,
     };
 
-    /// Create a color from RGB values (0-255).
     #[must_use]
     pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self {
@@ -215,7 +193,6 @@ impl Color {
         }
     }
 
-    /// Create a color from RGBA values (0-255).
     #[must_use]
     pub const fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self {
@@ -226,7 +203,6 @@ impl Color {
         }
     }
 
-    /// Convert to RGBA u8 array.
     #[must_use]
     pub fn to_rgba8(&self) -> [u8; 4] {
         [
@@ -238,30 +214,20 @@ impl Color {
     }
 }
 
-/// Texture format for render targets and textures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextureFormat {
-    /// Single-channel 8-bit unsigned normalized (red only)
     R8Unorm,
-    /// Two-channel 8-bit unsigned normalized (red + green)
     Rg8Unorm,
-    /// 8-bit RGBA, sRGB color space
     Rgba8UnormSrgb,
-    /// 8-bit RGBA, linear color space
     #[default]
     Rgba8Unorm,
-    /// 8-bit BGRA, sRGB color space
     Bgra8UnormSrgb,
-    /// 8-bit BGRA, linear color space
     Bgra8Unorm,
-    /// 16-bit RGBA float
     Rgba16Float,
-    /// 32-bit RGBA float
     Rgba32Float,
 }
 
 impl TextureFormat {
-    /// Get the number of bytes per pixel.
     #[must_use]
     pub const fn bytes_per_pixel(&self) -> u32 {
         match self {
@@ -274,11 +240,8 @@ impl TextureFormat {
     }
 }
 
-/// Workgroup-count triple for compute dispatch (direct or indirect).
-///
-/// Matches `ngpu_std.types.DispatchShape` in shaders. When held in a device
-/// buffer, the first 12 bytes at the dispatch offset are consumed by
-/// indirect dispatch commands (`vkCmdDispatchIndirect` / DX12 `ExecuteIndirect`).
+/// Workgroup triple matching `ngpu_std.types.DispatchShape`; first 12
+/// bytes are consumed by indirect dispatch.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Pod, Zeroable)]
 pub struct DispatchShape {
@@ -288,7 +251,6 @@ pub struct DispatchShape {
 }
 
 impl DispatchShape {
-    /// Create a workgroup-count triple.
     #[must_use]
     pub const fn new(x: u32, y: u32, z: u32) -> Self {
         Self { x, y, z }
@@ -301,11 +263,7 @@ impl From<(u32, u32, u32)> for DispatchShape {
     }
 }
 
-/// Use-time access direction for a resource descriptor slot.
-///
-/// Passed to [`crate::api::Buffer::bindless_id`], [`crate::api::Texture::bindless_id`], and related
-/// accessors to select the correct descriptor pool entry for how the resource
-/// will be used in the current dispatch — read-only, write-only, or read-write.
+/// Descriptor access direction for `bindless_id` selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ResourceAccess {
     /// Read-only access (SRV, CBV, sampled texture, etc.).
@@ -317,10 +275,7 @@ pub enum ResourceAccess {
     ReadWrite,
 }
 
-/// DX12 bindless descriptor view kind for a push-constant slot.
-///
-/// Scattered buffers get separate SRV and UAV heap indices; binding the wrong
-/// one compiles but reads zeros on WARP (and may misbehave on hardware).
+/// DX12 descriptor view kind; wrong SRV/UAV index reads zeros on WARP.
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BindlessSlotKind {
@@ -343,39 +298,18 @@ impl BindlessSlotKind {
     }
 }
 
-/// Buffer kind / data access pattern for buffers.
-///
-/// This describes how threads will access the buffer, which determines
-/// hardware optimization strategies:
-///
-/// - `Scattered`: Any thread can access any address. No coherence assumptions.
-/// - `Broadcast`: All threads read the same address. Hardware can broadcast
-///   a single fetch to the entire wave (32-64 threads).
-///
-/// When creating buffers with [`crate::api::Device::create_buffer_init`], the inferred
-/// element stride must match what the shader expects. Passing `&[u8]` (e.g. from
-/// `bytemuck::bytes_of`) sets stride to 1 byte; for structured data use a typed slice or
-/// [`crate::api::Device::create_buffer`] with an explicit element stride.
+/// Buffer access pattern. `&[u8]` infers stride 1; use typed slices or
+/// explicit element stride for structured data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BufferKind {
-    /// Any thread, any address, read/write. No coherence assumptions.
-    ///
-    /// Structured-buffer views use the buffer's recorded **element stride** (from
-    /// [`crate::api::Device::create_buffer`]).
-    ///
-    /// Maps to storage buffers (`StructuredBuffer`, `RWStructuredBuffer` in shaders).
+    /// Any thread/address; views use the recorded element stride.
     #[default]
     Scattered,
-    /// All threads read the same address. Hardware can broadcast a single
-    /// fetch to the entire wave. Maps to uniform buffers (Vulkan/Metal) or
-    /// constant buffers (DX12/HLSL) depending on the backend.
+    /// All threads read one address (uniform/constant buffer).
     Broadcast,
 }
 
-/// How costly in-place buffer resize (`resize_to`) is on this device.
-///
-/// Phase 1 uses [`Self::Copy`] on all backends. Later phases may report
-/// [`Self::Constant`] (oversized + demand paging) or [`Self::PageBind`] (sparse).
+/// In-place resize cost on this device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BufferResizeCost {
     /// Handle is stable; growth within reserved capacity is metadata-only.
@@ -387,38 +321,26 @@ pub enum BufferResizeCost {
     Copy,
 }
 
-/// Category of a resource descriptor slot.
-///
-/// Ngpu's bindless argument buffers / descriptor heaps are organized into
-/// separate pools per access pattern. A resource index is only meaningful
-/// relative to its category — e.g. a `Scattered` slot #3 and a `Broadcast`
-/// slot #3 refer to different physical entries on Metal (`storageBuffers[3]`
-/// vs `uniformBuffers[3]`) even though the `u32` indices are identical.
-///
-/// Capturing the category alongside the index lets the CPU API and the
-/// shader-side `ngpu_std` access functions be type-checked against each
-/// other — see [`ResourceHandle`].
+/// Descriptor slot category; indices are meaningful only per category.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 pub enum ResourceCategory {
-    /// Storage-buffer slot. Used with `ngpu_scattered<T>` / `ngpu_buf_ro<T>`
-    /// (both shader functions index the same pool).
+    /// Storage-buffer slot (`ngpu_scattered`/`ngpu_buf_ro`).
     Scattered,
-    /// Uniform / constant-buffer slot. Used with `ngpu_broadcast<T>`.
+    /// Uniform slot (`ngpu_broadcast`).
     Broadcast,
-    /// Storage-image (writable texture) slot. Used with `ngpu_direct_spatial<T>`.
+    /// Storage-image slot (`ngpu_direct_spatial`).
     StorageImage,
-    /// Sampled-texture slot. Used with `ngpu_interpolated<T>`.
+    /// Sampled-texture slot (`ngpu_interpolated`).
     Texture,
-    /// Sampler slot. Used with `ngpu_filter`.
+    /// Sampler slot (`ngpu_filter`).
     Sampler,
-    /// Acceleration-structure slot. Used with `ngpu_accel` / `Accel`.
+    /// Acceleration-structure slot (`ngpu_accel`).
     Accel,
 }
 
 impl ResourceCategory {
-    /// Short human-readable name for diagnostics.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -431,11 +353,8 @@ impl ResourceCategory {
         }
     }
 
-    /// True if this handle can satisfy a shader slot declared as `expected`.
-    ///
-    /// `Scattered` and `Broadcast` are strictly distinct (different pools on Metal,
-    /// different descriptor types on Vulkan/DX12). `StorageImage`, `Texture`, and
-    /// `Sampler` are likewise non-interchangeable.
+    /// Whether this category satisfies an `expected` slot; categories are
+    /// not interchangeable.
     #[must_use]
     pub fn is_compatible_with(self, expected: Self) -> bool {
         self == expected
@@ -460,16 +379,7 @@ impl From<TextureKind> for ResourceCategory {
     }
 }
 
-/// Opaque typed resource descriptor identity: `(category, index)`.
-///
-/// Ngpu's resources (`Buffer`, `Texture`, `Sampler`) expose `handle(access)`
-/// which returns one of these. Equality and hashing are stable for a live
-/// descriptor identity, so callers may compare handles without observing the underlying heap slot.
-///
-/// The raw descriptor index is crate-private (`index`) so backends may
-/// reinterpret slots without a public heap-index contract.
-/// Push-constant / bind paths that accept `ResourceHandle` validate the
-/// handle's [`ResourceCategory`] against shader reflection.
+/// Typed descriptor identity `(category, index)`; raw index is private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResourceHandle {
     category: ResourceCategory,
@@ -477,172 +387,115 @@ pub struct ResourceHandle {
 }
 
 impl ResourceHandle {
-    /// Build a handle from a category and raw index.
     pub(crate) const fn new(category: ResourceCategory, index: u32) -> Self {
         Self { category, index }
     }
 
-    /// Raw descriptor index for this handle (crate-internal bindless plumbing).
     pub(crate) const fn index(self) -> u32 {
         self.index
     }
 
-    /// Category this handle was tagged with at creation.
     #[must_use]
     pub const fn category(self) -> ResourceCategory {
         self.category
     }
 }
 
-/// Presentation mode controlling how frames are displayed.
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PresentMode {
-    /// Vsync: wait for display refresh. No tearing, capped at display Hz.
-    /// Maps to Metal `displaySyncEnabled=YES`, Vulkan `FIFO`, DX12 `Present(1)`.
+    /// Vsync (Metal displaySync, Vulkan FIFO, DX12 `Present(1)`).
     Fifo,
-    /// Triple-buffered: latest frame queued, older frames dropped. Low latency + no tearing.
-    /// Maps to Vulkan `MAILBOX`. Falls back to Fifo on Metal and some DX12 configurations.
+    /// Latest frame wins, no tearing; falls back to Fifo where unsupported.
     Mailbox,
-    /// No sync: present immediately. May tear. Maximum throughput for benchmarks.
-    /// Maps to Metal `displaySyncEnabled=NO`, Vulkan `IMMEDIATE`, DX12 `Present(0)`.
+    /// No sync, may tear (Metal displaySync off, Vulkan IMMEDIATE, `Present(0)`).
     Immediate,
-    /// Let Ngpu choose (Mailbox if available, then Fifo).
+    /// Mailbox if available, else Fifo.
     #[default]
     Auto,
 }
 
-/// Preferred swapchain pixel format class.
-///
-/// A preference, not a requirement: when the surface reports no matching format, creation
-/// falls back to [`Self::Auto`]. Read the outcome with `Surface::format`.
+/// Format preference, not a requirement; falls back to [`Self::Auto`].
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SurfaceFormatPreference {
-    /// First 8-bit RGBA/BGRA format the surface reports (sRGB or UNORM).
+    /// First reported 8-bit RGBA/BGRA format.
     #[default]
     Auto,
-    /// 8-bit UNORM: shaders write display-encoded values unchanged.
+    /// 8-bit UNORM; values written unchanged.
     NonSrgb,
-    /// 8-bit sRGB: hardware encodes on write.
+    /// 8-bit sRGB; hardware encodes on write.
     Srgb,
-    /// 16-bit float in extended-range linear sRGB.
+    /// 16-bit float extended-range linear sRGB.
     Hdr,
 }
 
-/// How the window compositor treats the alpha channel of presented frames.
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SurfaceAlphaMode {
-    /// Opaque when supported, otherwise the first supported mode.
+    /// Opaque if supported, else first supported.
     #[default]
     Auto,
-    /// Alpha ignored.
     Opaque,
-    /// Color channels are premultiplied by alpha.
+    /// Premultiplied by alpha.
     PreMultiplied,
 }
 
-/// Formats, present modes and alpha modes a surface supports.
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SurfaceCapabilities {
-    /// Swapchain formats expressible as [`TextureFormat`], without duplicates.
+    /// Supported formats, deduplicated.
     pub formats: Vec<TextureFormat>,
-    /// Concrete present modes ([`PresentMode::Auto`] is never listed).
+    /// Concrete modes; [`PresentMode::Auto`] never listed.
     pub present_modes: Vec<PresentMode>,
-    /// Concrete alpha modes ([`SurfaceAlphaMode::Auto`] is never listed).
+    /// Concrete modes; [`SurfaceAlphaMode::Auto`] never listed.
     pub alpha_modes: Vec<SurfaceAlphaMode>,
 }
 
-/// Configuration for surface creation.
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Default)]
 pub struct SurfaceConfig {
-    /// Presentation mode (vsync strategy).
     pub present_mode: PresentMode,
-    /// Optional depth buffer for 3D rendering.
+    /// Optional depth buffer.
     pub depth_format: Option<DepthFormat>,
-    /// Preferred swapchain format class.
     pub format_preference: SurfaceFormatPreference,
-    /// Compositor alpha handling. An unsupported explicit mode fails surface creation.
+    /// Unsupported explicit mode fails creation.
     pub alpha_mode: SurfaceAlphaMode,
 }
 
-/// Texture kind / spatial access pattern for textures and images.
-///
-/// This describes how the texture will be accessed:
-///
-/// - `Interpolated`: Hardware filtering between neighbors (texture units).
-/// - `Direct`: Direct 2D/3D indexing without filtering, read/write.
-/// - `DirectInterpolated`: Both storage (UAV) and sampled (SRV) access on the same texture.
-///   Suitable for filter layers that are written by one pass and read with hardware bilinear
-///   by the next.
+/// Texture access pattern: filtered, direct, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextureKind {
-    /// Hardware filtering between neighbors (texture units).
-    /// Maps to sampled images (`Texture2D` with sampler in shaders).
+    /// Filtered sampled image (`Texture2D` + sampler).
     #[default]
     Interpolated,
-    /// Direct 2D/3D indexing, no filtering, read/write.
-    /// Maps to storage images (`RWTexture2D` in shaders).
+    /// Direct storage image (`RWTexture2D`), no filtering.
     Direct,
-    /// Both UAV (storage/write via `DirectSpatial`) and SRV (sampled/read via `Interpolated`)
-    /// access on the same underlying texture resource.
-    ///
-    /// The primary resource handle (returned by
-    /// `Texture::bindless_id(ResourceAccess::Write, mip)`) is the storage slot;
-    /// the secondary sampled handle is returned by
-    /// `Texture::bindless_id(ResourceAccess::Read, mip)`.
+    /// UAV write plus SRV read on one texture; `bindless_id` access selects.
     DirectInterpolated,
 }
 
 bitflags! {
-    /// Additional buffer flags for copy operations and CPU readback.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct BufferFlags: u32 {
-        /// Can be used as a copy source.
         const COPY_SRC = 1 << 0;
-        /// Can be used as a copy destination.
         const COPY_DST = 1 << 1;
-        /// Placement hint: expect host reads of this buffer. Backends that can may keep the
-        /// medium host-coherent so a read is a timeline wait plus a mapped pointer. Semantics are
-        /// identical without the flag (a staged copy). This is not a public readback API by itself.
-        ///
-        /// Query [`crate::runtime::RuntimeFeatures::ZERO_COPY_STORAGE_READBACK`] to
-        /// see whether this backend honors the hint with a mapped `take()`.
+        /// Host-read hint; semantics identical without it (staged copy). See
+        /// [`crate::runtime::RuntimeFeatures::ZERO_COPY_STORAGE_READBACK`].
         const CPU_READABLE = 1 << 2;
-        /// GPU-local storage (Metal: [`MTLStorageMode::Private`]), no CPU mapping.
-        ///
-        /// Intended for purely device-side buffers (e.g. frame scratch pools filled via blits /
-        /// compute only). Cannot be combined with [`Self::CPU_READABLE`].
-        ///
-        /// **Backends**: implemented on Metal. Other backends treat this flag as unused for now.
+        /// GPU-local, no CPU mapping (Metal private). Not with `CPU_READABLE`;
+        /// other backends ignore it.
         const GPU_ONLY = 1 << 3;
-        /// Host-visible storage buffer for per-frame CPU writes (staging uploads).
+        /// Host-visible staging.
         ///
-        /// On Vulkan/Metal the buffer is persistently mapped for [`crate::api::Queue::write_buffer`].
-        /// On Direct3D 12, storage buffers use a paired UPLOAD heap for CPU writes and
-        /// a DEFAULT heap UAV for GPU access; a staging → device copy runs each submission.
-        ///
-        /// **Write contract:** [`crate::api::Queue::write_buffer`] on a `CPU_WRITABLE` buffer does
-        /// **not** queue-order the host write behind in-flight GPU readers. Callers must
-        /// only write when the buffer is **settled** (host-observed GPU progress past its
-        /// last use) or **fresh** (never GPU-referenced). Arbitrary reuse with live GPU
-        /// readers is a race (Vulkan/Metal host-visible semantics; DX12 applies at copy time).
-        ///
-        /// Only valid for [`BufferKind::Scattered`].
-        /// Cannot be combined with [`Self::CPU_READABLE`] or [`Self::GPU_ONLY`].
+        /// `write_buffer` does not queue-order behind in-flight GPU readers: write only
+        /// when settled or fresh. Scattered only; not with `CPU_READABLE`/`GPU_ONLY`.
         const CPU_WRITABLE = 1 << 4;
-        /// Geometry buffer used as BLAS build input (vertex or index data).
-        ///
-        /// Vulkan adds `SHADER_DEVICE_ADDRESS` and acceleration-structure build-input
-        /// usage. Other backends ignore extra bits that are not required.
+        /// BLAS build input; Vulkan adds device-address/build-input usage.
         const ACCEL_INPUT = 1 << 5;
     }
 }
 
-/// Vertex attribute format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VertexFormat {
     Float32,
@@ -656,7 +509,6 @@ pub enum VertexFormat {
 }
 
 impl VertexFormat {
-    /// Get the size in bytes of this format.
     #[must_use]
     pub const fn size(&self) -> u32 {
         match self {
@@ -668,31 +520,24 @@ impl VertexFormat {
     }
 }
 
-/// Vertex attribute description.
 #[derive(Debug, Clone)]
 pub struct VertexAttribute {
-    /// Shader location (e.g., `layout(location = 0)`).
+    /// Shader location.
     pub location: u32,
-    /// Data format.
     pub format: VertexFormat,
-    /// Byte offset within the vertex.
+    /// Byte offset in the vertex.
     pub offset: u32,
 }
 
-/// Vertex buffer layout.
 #[derive(Debug, Clone)]
 pub struct VertexBufferLayout {
-    /// Stride in bytes between vertices.
+    /// Vertex stride in bytes.
     pub stride: u32,
-    /// Attribute descriptions.
     pub attributes: Vec<VertexAttribute>,
 }
 
 impl VertexBufferLayout {
-    /// Create an empty vertex layout.
-    ///
-    /// Use this when the shader doesn't read from vertex buffers
-    /// (e.g., when using only `SV_VertexID` and storage buffers).
+    /// Empty layout for `SV_VertexID`-only shaders.
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -701,37 +546,10 @@ impl VertexBufferLayout {
         }
     }
 
-    /// Build a layout from a list of formats, inferring offsets and locations.
-    ///
-    /// Locations are assigned sequentially (0, 1, 2, ...). Offsets are computed
-    /// by accumulating each format's byte size. The stride is taken from
-    /// `size_of::<T>()`, and the method panics if the summed format sizes don't
-    /// match — catching field-list mismatches immediately rather than producing
-    /// silent GPU corruption.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use ngpu::api::{VertexBufferLayout, VertexFormat};
-    ///
-    /// #[repr(C)]
-    /// struct MyVertex {
-    ///     pos: [f32; 3],
-    ///     uv: [f32; 2],
-    ///     color: u32,
-    /// }
-    ///
-    /// let layout = VertexBufferLayout::from_formats::<MyVertex>(&[
-    ///     VertexFormat::Float32x3, // pos
-    ///     VertexFormat::Float32x2, // uv
-    ///     VertexFormat::Uint32,    // color
-    /// ]);
-    /// assert_eq!(layout.stride, 24);
-    /// assert_eq!(layout.attributes.len(), 3);
-    /// ```
+    /// Layout from formats; sequential locations, stride `size_of::<T>()`.
     ///
     /// # Panics
-    /// Panics when the total size of `formats` differs from `size_of::<T>()`.
+    /// Format sizes do not sum to `size_of::<T>()`.
     #[must_use]
     pub fn from_formats<T>(formats: &[VertexFormat]) -> Self {
         let mut offset = 0u32;
@@ -763,7 +581,6 @@ impl VertexBufferLayout {
     }
 }
 
-/// Primitive topology for drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PrimitiveTopology {
     PointList,
@@ -774,18 +591,14 @@ pub enum PrimitiveTopology {
     TriangleStrip,
 }
 
-/// Index buffer format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum IndexFormat {
-    /// 16-bit unsigned indices (0-65535).
     #[default]
     Uint16,
-    /// 32-bit unsigned indices (0-4 billion).
     Uint32,
 }
 
 impl IndexFormat {
-    /// Get the size in bytes of one index.
     #[must_use]
     pub const fn size(&self) -> u32 {
         match self {
@@ -795,39 +608,27 @@ impl IndexFormat {
     }
 }
 
-/// Type of GPU device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceType {
-    /// Discrete GPU (dedicated graphics card).
     DiscreteGpu,
-    /// Integrated GPU (part of CPU).
     IntegratedGpu,
-    /// Software renderer (CPU).
     Cpu,
-    /// Other/unknown.
     Other,
 }
 
-/// Shader compiler optimization level.
-///
-/// Controls how aggressively the Slang compiler optimizes generated SPIR-V / DXIL / Metal IR.
-/// Use `None` to work around driver bugs in software renderers (e.g. lavapipe SSA corruption
-/// across barriers).
+/// Slang optimization level; `None` works around driver bugs.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum OptimizationLevel {
-    /// No optimization — preserves all loads and barriers exactly as written.
+    /// No optimization; loads/barriers preserved.
     None,
-    /// Default balanced optimization.
     #[default]
     Default,
-    /// Aggressive optimization.
     High,
-    /// Maximum optimization (may be very slow to compile).
+    /// Maximum optimization; slow to compile.
     Maximal,
 }
 
-/// Graphics backend type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackendType {
     Vulkan,
@@ -835,8 +636,7 @@ pub enum BackendType {
     Dx12,
 }
 
-/// A simple 2D vertex with position and color.
-/// Use for colored primitives (triangle, particles, etc.)
+/// 2D position+color vertex.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex2D {
@@ -853,7 +653,6 @@ impl Vertex2D {
         }
     }
 
-    /// Get the vertex buffer layout for this vertex type.
     #[must_use]
     pub fn layout() -> VertexBufferLayout {
         VertexBufferLayout::from_formats::<Self>(&[
@@ -863,8 +662,7 @@ impl Vertex2D {
     }
 }
 
-/// A 2D vertex with position and UV coordinates.
-/// Use for textured/shader effects (plasma, gradient, etc.)
+/// 2D position+UV vertex.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex2DUv {
@@ -881,7 +679,6 @@ impl Vertex2DUv {
         }
     }
 
-    /// Get the vertex buffer layout for this vertex type.
     #[must_use]
     pub fn layout() -> VertexBufferLayout {
         VertexBufferLayout::from_formats::<Self>(&[
@@ -895,114 +692,76 @@ use crate::buffer::StructuredBufferElement;
 impl StructuredBufferElement for Vertex2D {}
 impl StructuredBufferElement for Vertex2DUv {}
 
-/// Depth/stencil texture format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DepthFormat {
-    /// 16-bit depth, no stencil
     Depth16Unorm,
-    /// 24-bit depth, no stencil (platform may use 32-bit internally)
     Depth24Plus,
-    /// 24-bit depth + 8-bit stencil
     Depth24PlusStencil8,
-    /// 32-bit floating point depth, no stencil
     Depth32Float,
-    /// 32-bit floating point depth + 8-bit stencil
     Depth32FloatStencil8,
 }
 
 impl DepthFormat {
-    /// Returns true if this format includes a stencil component.
     #[must_use]
     pub const fn has_stencil(&self) -> bool {
         matches!(self, Self::Depth24PlusStencil8 | Self::Depth32FloatStencil8)
     }
 }
 
-/// Depth comparison function for depth testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CompareFunction {
-    /// Never passes.
     Never,
-    /// Passes if new < current.
     #[default]
     Less,
-    /// Passes if new == current.
     Equal,
-    /// Passes if new <= current.
     LessEqual,
-    /// Passes if new > current.
     Greater,
-    /// Passes if new != current.
     NotEqual,
-    /// Passes if new >= current.
     GreaterEqual,
-    /// Always passes.
     Always,
 }
 
-/// Multiplier applied to the source or destination term of a blend equation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BlendFactor {
-    /// `0`.
     Zero,
-    /// `1`.
     One,
-    /// Source color. On the alpha channel this is the source alpha on DX12.
+    /// Source color (source alpha on DX12 alpha channel).
     SrcColor,
-    /// `1 - source color`. On the alpha channel this is `1 - source alpha` on DX12.
+    /// `1 - source color` (DX12 alpha: `1 - source alpha`).
     OneMinusSrcColor,
-    /// Source alpha.
     SrcAlpha,
-    /// `1 - source alpha`.
     OneMinusSrcAlpha,
-    /// Destination color. On the alpha channel this is the destination alpha on DX12.
+    /// Destination color (destination alpha on DX12 alpha channel).
     DstColor,
-    /// `1 - destination color`. On the alpha channel this is `1 - destination alpha` on DX12.
+    /// `1 - destination color` (DX12 alpha: `1 - destination alpha`).
     OneMinusDstColor,
-    /// Destination alpha.
     DstAlpha,
-    /// `1 - destination alpha`.
     OneMinusDstAlpha,
     /// `min(source alpha, 1 - destination alpha)`.
     SrcAlphaSaturated,
 }
 
-/// Operator combining the weighted source and destination terms.
-///
-/// `Min` and `Max` ignore both factors.
+/// Blend operator; `Min`/`Max` ignore factors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BlendOp {
-    /// `src + dst`.
     Add,
-    /// `src - dst`.
     Subtract,
-    /// `dst - src`.
     ReverseSubtract,
-    /// `min(src, dst)`.
     Min,
-    /// `max(src, dst)`.
     Max,
 }
 
-/// Blend equation of one channel group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlendComponent {
-    /// Source multiplier.
     pub src_factor: BlendFactor,
-    /// Destination multiplier.
     pub dst_factor: BlendFactor,
-    /// Combining operator.
     pub op: BlendOp,
 }
 
-/// Blend equations for the color and alpha channels of the render target.
-///
-/// `None` in `ColorTargetState::blend` writes the fragment output unmodified.
+/// Color/alpha blend equations; `None` blend writes output unmodified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlendState {
-    /// RGB equation.
     pub color: BlendComponent,
-    /// Alpha equation.
     pub alpha: BlendComponent,
 }
 
@@ -1050,14 +809,11 @@ impl BlendState {
     };
 }
 
-/// Depth/stencil state for render pipelines.
 #[derive(Debug, Clone)]
 pub struct DepthStencilState {
-    /// Depth format to use. Must match the render target's depth format.
+    /// Must match the target depth format.
     pub format: DepthFormat,
-    /// Whether to write depth values.
     pub depth_write_enabled: bool,
-    /// Comparison function for depth test.
     pub depth_compare: CompareFunction,
 }
 
@@ -1072,18 +828,12 @@ impl Default for DepthStencilState {
 }
 
 bitflags! {
-    /// Channels written to a color target.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct ColorWrites: u8 {
-        /// Red channel.
         const RED = 1 << 0;
-        /// Green channel.
         const GREEN = 1 << 1;
-        /// Blue channel.
         const BLUE = 1 << 2;
-        /// Alpha channel.
         const ALPHA = 1 << 3;
-        /// All channels.
         const ALL = Self::RED.bits() | Self::GREEN.bits() | Self::BLUE.bits() | Self::ALPHA.bits();
     }
 }
@@ -1094,74 +844,53 @@ impl Default for ColorWrites {
     }
 }
 
-/// Format, blend, and write mask of one pipeline color target.
+/// One pipeline color target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ColorTargetState {
-    /// Target format; must equal the render-target attachment format.
+    /// Must equal the attachment format.
     pub format: TextureFormat,
-    /// Blend state; `None` replaces the target.
+    /// `None` replaces the target.
     pub blend: Option<BlendState>,
-    /// Written channels.
     pub write_mask: ColorWrites,
 }
 
 bitflags! {
-    /// Additional texture flags for copy and render operations.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct TextureFlags: u32 {
-        /// Can be used as a copy source.
         const COPY_SRC = 1 << 0;
-        /// Can be used as a copy destination.
         const COPY_DST = 1 << 1;
-        /// Can be used as a render attachment.
         const RENDER_TARGET = 1 << 2;
     }
 }
 
-/// Texture addressing mode for coordinates outside [0, 1].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AddressMode {
-    /// Clamp to edge color.
     #[default]
     ClampToEdge,
-    /// Repeat the texture.
     Repeat,
-    /// Mirror and repeat the texture.
     MirrorRepeat,
 }
 
-/// Texture filtering mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FilterMode {
-    /// Nearest-neighbor sampling (blocky).
     #[default]
     Nearest,
-    /// Linear interpolation (smooth).
     Linear,
 }
 
-/// Sampler descriptor for texture sampling.
 #[derive(Debug, Clone)]
 pub struct SamplerDesc {
-    /// Addressing mode for U (horizontal) coordinate.
     pub address_mode_u: AddressMode,
-    /// Addressing mode for V (vertical) coordinate.
     pub address_mode_v: AddressMode,
-    /// Addressing mode for W (depth) coordinate.
     pub address_mode_w: AddressMode,
-    /// Magnification filter (when texture is enlarged).
     pub mag_filter: FilterMode,
-    /// Minification filter (when texture is shrunk).
     pub min_filter: FilterMode,
-    /// Mipmap filter mode.
     pub mipmap_filter: FilterMode,
-    /// Maximum anisotropic filtering level (1.0 = disabled).
+    /// Max anisotropy (1.0 disables).
     pub max_anisotropy: f32,
-    /// Compare function for depth textures (None = no comparison).
+    /// Depth compare; `None` disables.
     pub compare: Option<CompareFunction>,
-    /// Minimum LOD clamp.
     pub lod_min_clamp: f32,
-    /// Maximum LOD clamp.
     pub lod_max_clamp: f32,
 }
 
@@ -1182,15 +911,13 @@ impl Default for SamplerDesc {
     }
 }
 
-/// 他 API が所有するネイティブ資源のハンドル値（非 0）。
-///
-/// 値の解釈（`HANDLE`・`IOSurfaceRef`）は [`ExternalHandle`] の各 variant が定める。
-/// ngpu は値を保持するだけで、参照カウントを増減しない。
+/// Nonzero native handle owned by another API; interpretation is per
+/// [`ExternalHandle`] variant. ngpu never refcounts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NativeHandle(std::num::NonZeroUsize);
 
 impl NativeHandle {
-    /// 0 以外の生値から作る。0 は `None`。
+    /// From a nonzero raw value; 0 is `None`.
     #[must_use]
     pub const fn new(raw: usize) -> Option<Self> {
         match std::num::NonZeroUsize::new(raw) {
@@ -1199,90 +926,79 @@ impl NativeHandle {
         }
     }
 
-    /// 生値。
     #[must_use]
     pub const fn get(self) -> usize {
         self.0.get()
     }
 }
 
-/// dma-buf のメモリプレーン配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaBufPlane {
-    /// `ExternalHandle::DmaBuf::fds` の添字。異なる添字が混在する画像は disjoint 取り込みになる。
+    /// Index into `ExternalHandle::DmaBuf::fds`; mixed indices are disjoint.
     pub fd_index: usize,
-    /// fd 内のバイトオフセット。
     pub offset: u64,
-    /// 行ピッチ（バイト）。
     pub row_pitch: u64,
 }
 
-/// 外部から取り込む資源の種別。
-///
-/// 所有権: ngpu は取り込み時に必要な複製（dma-buf は `dup`）だけを取る。
-/// 渡した fd / ハンドルの寿命と解放は呼び出し側（デコーダ）に残る。
+/// External resource kind. ngpu duplicates only what import needs
+/// (dma-buf `dup`); caller keeps ownership of fd/handle.
 #[derive(Debug)]
 pub enum ExternalHandle {
-    /// Linux dma-buf。全プレーンが同一 `fd_index` なら 1 メモリ、異なれば disjoint 画像。
+    /// Linux dma-buf; one `fd_index` is one memory, mixed is disjoint.
     #[cfg(unix)]
     DmaBuf {
-        /// 画像全体を裏付ける dma-buf の fd。
+        /// Fds backing the whole image.
         fds: Vec<std::os::fd::OwnedFd>,
-        /// DRM format modifier。
         modifier: u64,
-        /// メモリプレーン配置（形式のプレーン順）。
+        /// Plane layout in format plane order.
         planes: Vec<DmaBufPlane>,
     },
-    /// Windows 共有ハンドル（`ID3D12Device::OpenSharedHandle` 用）。
+    /// Windows shared handle (`OpenSharedHandle`).
     Win32Shared(NativeHandle),
-    /// macOS の `IOSurfaceRef`。
+    /// macOS `IOSurfaceRef`.
     IoSurface(NativeHandle),
 }
 
-/// 外部同期オブジェクトの種別。
+/// External synchronization object kind.
 #[derive(Debug)]
 pub enum ExternalFenceHandle {
-    /// Vulkan timeline semaphore の opaque fd。
+    /// Vulkan timeline semaphore opaque fd.
     #[cfg(unix)]
     OpaqueFd(std::os::fd::OwnedFd),
-    /// `ID3D12Fence` の共有ハンドル。
+    /// `ID3D12Fence` shared handle.
     Win32Shared(NativeHandle),
-    /// `MTLSharedEvent` のオブジェクトポインタ。
+    /// `MTLSharedEvent` pointer.
     MetalSharedEvent(NativeHandle),
 }
 
-/// 生成側（デコーダ）の完了を示す同期点。`value` に達するまで取り込み画像を使わない。
-///
-/// 取り込み時にホストで `value` 到達を待ってから、最初の GPU 使用を許可する。
+/// Producer completion point; host waits for `value` at import before
+/// first GPU use.
 #[derive(Debug)]
 pub struct ExternalFence {
-    /// 同期オブジェクト。
     pub handle: ExternalFenceHandle,
-    /// 待機するタイムライン値。
+    /// Timeline value to wait for.
     pub value: u64,
 }
 
-/// 外部画像の 1 プレーン。
+/// One external-image plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternalPlane {
-    /// プレーンの幅（ピクセル）。
+    /// Plane width in pixels.
     pub width: u32,
-    /// プレーンの高さ（ピクセル）。
+    /// Plane height in pixels.
     pub height: u32,
-    /// プレーンの読み取り形式。
+    /// Plane read format.
     pub format: TextureFormat,
 }
 
-/// 外部画像の取り込み記述子。`planes[0]` が画像全体の寸法を定める。
+/// External import descriptor; `planes[0]` sets image dimensions.
 #[derive(Debug)]
 pub struct ExternalTextureDesc<'a> {
-    /// デバッグ名。
     pub label: Option<&'a str>,
-    /// プレーン一覧（1 以上 3 以下）。
+    /// Planes (1 to 3).
     pub planes: &'a [ExternalPlane],
-    /// 取り込み元。
     pub handle: &'a ExternalHandle,
-    /// 画像の生成完了を示す同期点。`None` は同期済みとして扱う。
+    /// Producer completion; `None` means already synchronized.
     pub acquire: Option<&'a ExternalFence>,
 }
 

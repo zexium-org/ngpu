@@ -1,29 +1,8 @@
 //! # ngpu
 //!
 //! Slang-native bindless GPU API for Vulkan 1.4+, DX12, and Metal.
-//!
-//! [`api`] is the sole public API. Implementation modules are crate-private;
-//! canonical value types and entry points are re-exported from [`api`], with
-//! specialized functionality under [`api::readback`], [`api::video`],
-//! [`api::slang`], [`api::shader_cache`], [`api::instrumentation`], and
-//! [`api::tracy`]. The only root items besides [`api`] are macros, which Rust
-//! requires to be exported at the crate root.
-//!
-//! ## Quick start
-//!
-//! ```rust,no_run
-//! use ngpu::api::{Device, Instance, RequestAdapterOptions, RuntimeDescriptor};
-//!
-//! let instance = Instance::new().unwrap();
-//! let adapter = instance
-//!     .request_adapter(&RequestAdapterOptions::default())
-//!     .unwrap();
-//! let runtime = adapter
-//!     .request_runtime(&RuntimeDescriptor::default())
-//!     .unwrap();
-//! let (device, queue) = Device::new(runtime).unwrap();
-//! # let _ = (device, queue);
-//! ```
+//! [`api`] is the sole public API; implementation modules are crate-private.
+//! Root items besides [`api`] are macros, which must export at crate root.
 
 extern crate self as ngpu;
 
@@ -67,14 +46,11 @@ pub(crate) mod validation_env;
 pub mod __private {
     pub use bytemuck::{Pod, Zeroable};
 
-    /// Headless mock-backed device and queue (`mock` feature only).
-    ///
-    /// This is not part of the supported public API: it exists so benchmarks
-    /// and downstream tests can record and submit work without a GPU. The
-    /// mock executes nothing on hardware and validates barriers in software.
+    /// Headless mock device/queue (`mock` only, unsupported API); executes
+    /// nothing, validates barriers in software.
     ///
     /// # Errors
-    /// Mock device or submission-context creation fails.
+    /// Mock device or context creation fails.
     #[cfg(feature = "mock")]
     pub fn mock_device() -> crate::api::Result<(crate::api::Device, crate::api::Queue)> {
         let runtime = crate::runtime::Runtime::from_backend(Box::new(

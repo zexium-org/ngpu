@@ -2,19 +2,12 @@
 
 use std::borrow::Cow;
 
-/// Types allowed as structured-buffer elements.
+/// Structured-buffer element types.
 ///
-/// This is implemented for common multi-byte primitives, arrays of those types, and
-/// `#[repr(C)]` structs via [`gpu_struct!`](crate::gpu_struct) or an empty manual `impl`.
-///
-/// **Not** implemented for `u8` / `i8`: passing `&[u8]` (e.g. from `bytemuck::bytes_of`) would
-/// set element stride to 1 while shaders usually expect a larger struct stride. Use
-/// [`BufferDesc::element_stride`](crate::api::BufferDesc) with raw bytes instead.
-///
-/// Unit type `()` is included so empty slices type-check.
-///
-/// [`GpuType`](struct@crate::slang::GpuType) types pack into the Slang structured-buffer ABI in
-/// [`Self::gpu_encode_slice`] / [`Self::gpu_element_stride`]. Other types memcpy as `repr(C)`.
+/// Not for `u8`/`i8` (stride 1 mismatches shader structs; use raw bytes
+/// with explicit [`BufferDesc::element_stride`](crate::api::BufferDesc)).
+/// `()` allows empty slices. [`GpuType`](struct@crate::slang::GpuType)
+/// packs to the Slang ABI; other types memcpy as `repr(C)`.
 pub trait StructuredBufferElement: bytemuck::Pod {
     /// Element stride used for structured-buffer views.
     #[must_use]

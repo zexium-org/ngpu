@@ -1,7 +1,4 @@
-//! Opt-in wall-clock breakdown for shader compile / PSO create.
-//!
-//! Set `NGPU_SHADER_TIMING=1` to print per-phase lines and running totals.
-//! Used to validate [ngpu#175](https://github.com/koubaa/goldy/issues/175).
+//! Opt-in shader compile/PSO timing breakdown (`NGPU_SHADER_TIMING=1`).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
