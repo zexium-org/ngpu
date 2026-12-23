@@ -2,7 +2,8 @@
 //! checks read the value.
 //!
 //! `NGPU_VALIDATE_LAYOUTS=1` enables layout/stride checks. `NGPU_VALIDATION` takes
-//! categories (`layout`, `api`, `timeline`, `all`); bare `1` means GPU API only.
+//! categories (`layout`, `api`, `timeline`, `declare`, `all`); bare `1` means GPU
+//! API only.
 
 use bitflags::bitflags;
 
@@ -20,8 +21,13 @@ bitflags! {
         const TIMELINE = 1 << 2;
         /// GPU API validation errors fail Ngpu calls and panic on backend drop (`NGPU_VALIDATION_FATAL`; `all` does not imply it).
         const FATAL = 1 << 3;
+        /// Bound resources missing from a partial `declare_uses` (`declare`):
+        /// barriers derive only for declared resources, so a bound-but-undeclared
+        /// resource gets none. Off costs one flag check per bind/dispatch.
+        const DECLARE = 1 << 4;
         /// Every check `NGPU_VALIDATION=all` enables. Errors stay non-fatal.
-        const ALL = Self::LAYOUT.bits() | Self::GPU_API.bits() | Self::TIMELINE.bits();
+        const ALL = Self::LAYOUT.bits() | Self::GPU_API.bits() | Self::TIMELINE.bits()
+            | Self::DECLARE.bits();
     }
 }
 
@@ -80,6 +86,7 @@ fn parse_validation_list(raw: &str) -> Validation {
                 "layout" | "layouts" => out.insert(Validation::LAYOUT),
                 "api" => out.insert(Validation::GPU_API),
                 "timeline" => out.insert(Validation::TIMELINE),
+                "declare" => out.insert(Validation::DECLARE),
                 _ => {}
             }
         }
@@ -105,6 +112,7 @@ mod tests {
         assert!(p.contains(Validation::LAYOUT));
         assert!(p.contains(Validation::GPU_API));
         assert!(p.contains(Validation::TIMELINE));
+        assert!(p.contains(Validation::DECLARE));
 
         let p = parse_validation_list("api,fatal");
         assert!(p.contains(Validation::GPU_API));
@@ -113,6 +121,10 @@ mod tests {
         assert!(!p.contains(Validation::LAYOUT));
         assert!(!p.contains(Validation::GPU_API));
         assert!(p.contains(Validation::TIMELINE));
+
+        let p = parse_validation_list("declare");
+        assert!(p.contains(Validation::DECLARE));
+        assert!(!p.contains(Validation::GPU_API));
 
         let p = parse_validation_list("api; api");
         assert!(!p.contains(Validation::LAYOUT));

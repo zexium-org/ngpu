@@ -2,7 +2,7 @@
 
 use super::{Access, CommandEncoder, ResourceUse, Stage, Usage};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline, RenderTarget};
-use crate::backend::{DeclaredUse, GpuCommand, GraphCommand, RenderCommand};
+use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, RenderCommand};
 use crate::types::{
     Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, ResourceCategory, SampleCount,
     StoreOp, TextureFormat,
@@ -59,6 +59,25 @@ pub struct RenderPass<'a> {
     declared_uses: Vec<DeclaredUse>,
     /// Expected kind per slot of the current pipeline.
     expected: Vec<Option<ResourceCategory>>,
+    /// Latest binding set, for declare-miss validation; empty unless enabled.
+    bound_resources: Vec<BarrierResource>,
+    /// Vertex buffers by slot, for declare-miss validation.
+    vertex_buffers: Vec<Option<BarrierResource>>,
+    /// Index buffer, for declare-miss validation.
+    index_buffer: Option<BarrierResource>,
+    /// Union of resources bound by any draw, for declare-miss validation.
+    /// Declarations hoist before the pass and union, so the check at pass
+    /// end compares unions, not per-draw sets.
+    bound_union: Vec<BarrierResource>,
+}
+
+/// Which fixed-function buffers a draw reads, for declare-miss validation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawKind {
+    /// Mesh dispatch: no vertex/index fetch.
+    Mesh,
+    Draw,
+    Indexed,
 }
 
 /// Validate the descriptor; return shared target handle and slot formats.
@@ -174,6 +193,10 @@ impl CommandEncoder {
             staged_uses: Vec::new(),
             declared_uses: Vec::new(),
             expected: Vec::new(),
+            bound_resources: Vec::new(),
+            vertex_buffers: Vec::new(),
+            index_buffer: None,
+            bound_union: Vec::new(),
         }
     }
 }
@@ -212,7 +235,24 @@ impl RenderPass<'_> {
         );
     }
 
-    fn consume_declared_uses(&mut self) {
+    /// Consume the staged declarations; record this draw's bound set into
+    /// the pass union checked at pass end. Vertex buffers count only for
+    /// vertex draws, the index buffer only for indexed draws.
+    fn consume_declared_uses(&mut self, kind: DrawKind) {
+        if self.encoder.validate_declares {
+            let mut bound = self.bound_resources.clone();
+            if kind != DrawKind::Mesh {
+                bound.extend(self.vertex_buffers.iter().flatten());
+            }
+            if kind == DrawKind::Indexed {
+                bound.extend(self.index_buffer);
+            }
+            for resource in bound {
+                if !self.bound_union.contains(&resource) {
+                    self.bound_union.push(resource);
+                }
+            }
+        }
         self.declared_uses.append(&mut self.staged_uses);
     }
 
@@ -292,7 +332,7 @@ impl RenderPass<'_> {
         if !self.require_pipeline("draw_mesh_tasks") {
             return;
         }
-        self.consume_declared_uses();
+        self.consume_declared_uses(DrawKind::Mesh);
         self.commands.push(RenderCommand::DispatchMesh { x, y, z });
     }
 
@@ -319,6 +359,9 @@ impl RenderPass<'_> {
         if !self.encoder.validate_bindings(resources, &self.expected) {
             return;
         }
+        if self.encoder.validate_declares && !resources.is_empty() {
+            self.bound_resources = self.encoder.resolve_bound(resources);
+        }
         if !resources.is_empty() || !words.is_empty() {
             self.commands.push(RenderCommand::BindResourcesRaw {
                 indices: resources.iter().map(|id| id.get()).collect(),
@@ -337,6 +380,16 @@ impl RenderPass<'_> {
             return;
         }
         self.encoder.hold(buffer.keepalive());
+        if self.encoder.validate_declares
+            && let Ok(index) = usize::try_from(slot)
+        {
+            if self.vertex_buffers.len() <= index {
+                self.vertex_buffers.resize(index + 1, None);
+            }
+            if let Some(entry) = self.vertex_buffers.get_mut(index) {
+                *entry = Some(BarrierResource::Buffer(buffer.raw()));
+            }
+        }
         self.commands.push(RenderCommand::SetVertexBuffer {
             slot,
             buffer: buffer.raw(),
@@ -353,6 +406,9 @@ impl RenderPass<'_> {
             return;
         }
         self.encoder.hold(buffer.keepalive());
+        if self.encoder.validate_declares {
+            self.index_buffer = Some(BarrierResource::Buffer(buffer.raw()));
+        }
         self.commands.push(RenderCommand::SetIndexBuffer {
             buffer: buffer.raw(),
             offset,
@@ -369,7 +425,7 @@ impl RenderPass<'_> {
             self.count(&vertices, "vertex"),
             self.count(&instances, "instance"),
         ) {
-            self.consume_declared_uses();
+            self.consume_declared_uses(DrawKind::Draw);
             self.commands.push(RenderCommand::Draw {
                 vertex_count,
                 instance_count,
@@ -388,7 +444,7 @@ impl RenderPass<'_> {
             self.count(&indices, "index"),
             self.count(&instances, "instance"),
         ) {
-            self.consume_declared_uses();
+            self.consume_declared_uses(DrawKind::Indexed);
             self.commands.push(RenderCommand::DrawIndexed {
                 index_count,
                 instance_count,
@@ -402,10 +458,18 @@ impl RenderPass<'_> {
 
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
+        // Recorded bindings do not carry out of a render segment.
+        self.encoder.bound_resources.clear();
         if !self.staged_uses.is_empty() {
             self.encoder
                 .fail_validation("declared uses were not consumed by a draw");
         }
+        // Declarations hoist and union over the pass, so a bound resource
+        // declared for any draw is covered; one declared for none is a miss
+        // (unless nothing was declared at all: explicit-barrier style).
+        let bound_union = std::mem::take(&mut self.bound_union);
+        self.encoder
+            .check_declared_covers(&bound_union, &self.declared_uses, "draw");
         if !self.state.contains(RenderPassState::VALID) {
             return;
         }
@@ -463,7 +527,12 @@ mod tests {
     }
 
     fn make_fixture() -> Result<Fixture> {
-        let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        make_fixture_with(crate::validation_env::Validation::from_env())
+    }
+
+    fn make_fixture_with(validation: crate::validation_env::Validation) -> Result<Fixture> {
+        let (device, queue) =
+            Device::new((*crate::test_support::mock_runtime_with_validation(validation)).clone())?;
         let target = device.create_render_target(&RenderTargetDesc {
             width: 8,
             height: 8,
@@ -618,6 +687,90 @@ mod tests {
             pass.declare_uses(&[ResourceUse::texture(&sampled, Access::Read)]);
         }
         assert!(encoder.finish().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
+        use crate::validation_env::Validation;
+        // Bound sampled texture missing from the declarations.
+        let fixture = make_fixture_with(Validation::DECLARE)?;
+        let sampled = texture(&fixture.device)?;
+        let other = texture(&fixture.device)?;
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_draw(&mut encoder, Some(&other), Some(&sampled));
+        let error = encoder
+            .finish()
+            .err()
+            .expect("partial declaration must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("was not declared via declare_uses"),
+            "unexpected error: {error}"
+        );
+
+        // Declaring the bound texture records cleanly.
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_draw(&mut encoder, Some(&sampled), Some(&sampled));
+        encoder.finish()?;
+
+        // Validation off: the same partial declaration records cleanly.
+        let fixture = make_fixture_with(Validation::empty())?;
+        let sampled = texture(&fixture.device)?;
+        let other = texture(&fixture.device)?;
+        let mut encoder = fixture.device.create_command_encoder(None);
+        fixture.record_draw(&mut encoder, Some(&other), Some(&sampled));
+        encoder.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn declare_miss_render_checks_pass_union() -> Result<()> {
+        use crate::validation_env::Validation;
+        let fixture = make_fixture_with(Validation::DECLARE)?;
+        let sampled = texture(&fixture.device)?;
+        let other = texture(&fixture.device)?;
+        // Two draws binding sampled then other; the second declares only
+        // sampled. Covered iff the first draw also declared other, since
+        // declarations hoist and union over the pass.
+        let record = |declare_other_first: bool| -> Result<crate::api::CommandBuffer> {
+            let mut encoder = fixture.device.create_command_encoder(None);
+            {
+                let colors = [ColorAttachment {
+                    target: &fixture.target,
+                    index: 0,
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                }];
+                let desc = RenderPassDesc {
+                    label: None,
+                    colors: &colors,
+                    depth_clear: None,
+                };
+                let mut pass = encoder.begin_render_pass(&desc);
+                pass.set_pipeline(&fixture.render_pipeline);
+                let mut uses = vec![ResourceUse::texture(&sampled, Access::Read)];
+                if declare_other_first {
+                    uses.push(ResourceUse::texture(&other, Access::Read));
+                }
+                pass.declare_uses(&uses);
+                let id = sampled
+                    .bindless_id(ResourceAccess::Read, 0)
+                    .expect("sampled bindless id");
+                pass.set_bindings(&[id], &[]);
+                pass.draw(0..3, 0..1);
+                pass.declare_uses(&[ResourceUse::texture(&sampled, Access::Read)]);
+                let id = other
+                    .bindless_id(ResourceAccess::Read, 0)
+                    .expect("other bindless id");
+                pass.set_bindings(&[id], &[]);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.finish()
+        };
+        record(true)?;
+        assert!(record(false).is_err());
         Ok(())
     }
 
