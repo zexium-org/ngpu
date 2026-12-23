@@ -3088,6 +3088,43 @@ mod uniform_entry_point_param_binding_tests {
         );
     }
 
+    /// Regression: bindless sampled/storage textures whose texel type differs
+    /// from the argument-buffer storage type (`float4`) must not emit an
+    /// `as_type` cast between a texture handle and `uint2`; MSL rejects it.
+    #[test]
+    fn metal_bindless_texture_texel_types_compile() {
+        let compiler = SlangCompiler::new().expect("Slang unavailable");
+        let path = shader_path();
+        let src = r"
+            import ngpu_std;
+
+            [ngpu_compute]
+            [numthreads(8, 8, 1)]
+            void cs_main(Interpolated<float> atlas, DirectSpatial<float> dst,
+                         DirectSpatial<float4> color, Filter filter, ThreadId id) {
+                float v = atlas.Sample(filter, float2(0.5, 0.5));
+                dst[id.xy] = v;
+                color[id.xy] = float4(v);
+            }
+        ";
+        let output = compiler
+            .compile_bindless_with_reflection_and_defines(
+                src,
+                ShaderTarget::Metal,
+                &[("cs_main", SlangStage::Compute)],
+                &[&path],
+                &[],
+                &[],
+                OptimizationLevel::None,
+            )
+            .expect("Metal MSL compilation failed for bindless textures");
+        let msl = String::from_utf8_lossy(&output.shader.data);
+        assert!(
+            !msl.contains("as_type<texture2d") && !msl.contains("as_type<uint2>"),
+            "MSL must not cast texture handles through uint2:\n{msl}"
+        );
+    }
+
     /// Regression: compiled Metal output must not contain gNgpuDynamic or
     /// `NgpuDynamicSlots` — both were removed in the gNgpuDynamic migration.
     #[test]

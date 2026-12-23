@@ -279,14 +279,38 @@ public ByteAddressView ngpu_byte_address(uint slot)
     return ByteAddressView(ngpu_scattered<uint>(slot));
 }
 
+/// Argument-buffer texture fields are stored as `float4`; every supported
+/// texture format is float-family, so in MSL the stored handle and the
+/// requested `Texture2D<T>` are the same `texture2d<float, access::sample>`
+/// type regardless of texel arity. `reinterpret` would emit an `as_type`
+/// cast through `uint2`, which the Metal compiler rejects for texture
+/// handles, so pass the handle through unchanged.
+Texture2D<T> __ngpu_texture_handle<T : ITexelElement>(Texture2D<float4> tex)
+{
+    __target_switch
+    {
+    case metal: __intrinsic_asm "$0";
+    default: return reinterpret<Texture2D<T>>(tex);
+    }
+}
+
+RWTexture2D<T> __ngpu_storage_image_handle<T : ITexelElement>(RWTexture2D<float4> tex)
+{
+    __target_switch
+    {
+    case metal: __intrinsic_asm "$0";
+    default: return reinterpret<RWTexture2D<T>>(tex);
+    }
+}
+
 public Texture2D<T> ngpu_interpolated<T : ITexelElement>(uint slot)
 {
-    return reinterpret<Texture2D<T>>(gNgpu.textures[slot]);
+    return __ngpu_texture_handle<T>(gNgpu.textures[slot]);
 }
 
 public DirectSpatial<T> ngpu_direct_spatial<T : ITexelElement>(uint slot)
 {
-    return DirectSpatial<T>(reinterpret<RWTexture2D<T>>(gNgpu.storageImages[slot]));
+    return DirectSpatial<T>(__ngpu_storage_image_handle<T>(gNgpu.storageImages[slot]));
 }
 
 public SamplerState ngpu_filter(uint slot)
