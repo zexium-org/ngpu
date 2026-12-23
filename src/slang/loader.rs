@@ -315,20 +315,25 @@ impl SlangLibrary {
     /// 2. Next to executable (bundled distribution)
     /// 3. Cache directory (extracted from embedded binaries)
     fn find_library(cache_override: Option<&Path>) -> Result<(PathBuf, bool)> {
-        // 1. Check NGPU_SLANG_PATH environment variable (user override)
-        if let Ok(path) = std::env::var("NGPU_SLANG_PATH") {
-            let path = PathBuf::from(path);
-            if path.exists() {
-                tracing::debug!("Using Slang from NGPU_SLANG_PATH: {}", path.display());
+        // An explicit cache directory (tests reproducing a corrupt cache)
+        // must go straight to the cache path: NGPU_SLANG_PATH/vendored
+        // would load a different library and leave the cache unrepaired.
+        if cache_override.is_none() {
+            // 1. Check NGPU_SLANG_PATH environment variable (user override)
+            if let Ok(path) = std::env::var("NGPU_SLANG_PATH") {
+                let path = PathBuf::from(path);
+                if path.exists() {
+                    tracing::debug!("Using Slang from NGPU_SLANG_PATH: {}", path.display());
+                    return Ok((path, false));
+                }
+                tracing::warn!("NGPU_SLANG_PATH set but file not found: {}", path.display());
+            }
+
+            // 2. Check vendored binaries next to executable
+            if let Some(path) = Self::find_vendored_library() {
+                tracing::debug!("Using Slang from executable directory: {}", path.display());
                 return Ok((path, false));
             }
-            tracing::warn!("NGPU_SLANG_PATH set but file not found: {}", path.display());
-        }
-
-        // 2. Check vendored binaries next to executable
-        if let Some(path) = Self::find_vendored_library() {
-            tracing::debug!("Using Slang from executable directory: {}", path.display());
-            return Ok((path, false));
         }
 
         // 3. Check/extract from cache
@@ -409,7 +414,9 @@ impl SlangLibrary {
             return Some(primary_path);
         }
 
-        let extract_result = if force {
+        // EXTRACT_ONCE guards only the real cache; an override directory
+        // must extract even if a normal load already consumed the Once.
+        let extract_result = if force || cache_override.is_some() {
             Self::extract_to_cache(&cache_dir)
         } else {
             let mut result = Ok(());
