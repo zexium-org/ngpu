@@ -1514,6 +1514,12 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                     if let Some(tex_state) = state.resources.textures.get(&handle) {
                         let tex_ref: &mtl::TextureRef = &tex_state.texture;
                         resources.push(mtl::as_resource(tex_ref));
+                        // Dispatches access mip views, not the parent;
+                        // barrier the views they actually touched.
+                        for view in &tex_state.storage_views {
+                            let view_ref: &mtl::TextureRef = view;
+                            resources.push(mtl::as_resource(view_ref));
+                        }
                     }
                 }
                 // Depth is not a sampled texture; the render pass orders depth access.

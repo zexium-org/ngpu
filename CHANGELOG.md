@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Metal mip storage views are declared resident.** Each mip level's storage slot encodes a texture view, which is its own `MTLTexture` resource; residency, render-pass declaration, and compute memory barriers named only the parent texture, leaving the views non-resident for argument-buffer access (shader reads returned zero and writes were dropped, so `generate_mipmaps` produced zero levels on Metal). All three now include every storage view.
+
 - **DX12 direct-queue submits retire recorded resources on the submission fence.** Acceleration-structure builds and `DispatchRays` route to the DIRECT queue, whose finish path dropped pending deletions (the TLAS instance-descriptor upload buffer), staging-belt finishes, and GPU-profile resources immediately after `ExecuteCommandLists` instead of deferring them to the fence as the compute route does, freeing the instance buffer while the TLAS build could still read it. `NGPU_DX12_RT_TRACE=1` now also logs the submit route, every acceleration-structure barrier (VA, sync, access), TLAS instance/BLAS addresses, and deletion-drain timing.
 
 - **Windows DXIL compilation no longer needs a Windows SDK DXC on `PATH`.** `build.rs` fetches the latest DXC release alongside Slang and embeds `dxcompiler.dll`/`dxil.dll` next to the Slang libraries; previously DXIL compilation failed with `error[E52002]: pass-through compiler not found` outside ngpu's own CI, which added the SDK to `PATH`. The extracted-library cache sentinel now covers the embedded file set, so existing caches re-extract once.

@@ -30,16 +30,25 @@ enum TextureTier {
     ReadOnly,
 }
 
-#[inline]
-fn texture_tier_and_ptr(state: &TextureState) -> (TextureTier, usize) {
-    let tex_ref: &mtl::TextureRef = &state.texture;
-    let res_ref: &mtl::ResourceRef = mtl::as_resource(tex_ref);
+/// Parent plus every storage view: a mip view is its own `MTLTexture`
+/// resource, and declaring only the parent leaves the view non-resident
+/// for argument-buffer access (shader reads return zero, writes drop).
+fn texture_entries(state: &TextureState) -> Vec<(TextureTier, usize)> {
     let tier = if state.is_storage_image {
         TextureTier::ReadWrite
     } else {
         TextureTier::ReadOnly
     };
-    (tier, std::ptr::from_ref(res_ref) as usize)
+    let ptr = |texture: &mtl::TextureRef| std::ptr::from_ref(mtl::as_resource(texture)) as usize;
+    let mut entries = Vec::with_capacity(1 + state.storage_views.len());
+    entries.push((tier, ptr(&state.texture)));
+    entries.extend(
+        state
+            .storage_views
+            .iter()
+            .map(|view| (TextureTier::ReadWrite, ptr(view))),
+    );
+    entries
 }
 
 #[inline]
@@ -179,24 +188,20 @@ impl DeviceResidencyCore {
     fn on_texture_event(&self, event: &TableEvent<'_, TextureHandle, TextureState>) {
         let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
-            TableEvent::Inserted { value, .. } => {
-                let (tier, ptr) = texture_tier_and_ptr(value);
-                guard.insert_texture(tier, ptr)
-            }
-            TableEvent::Removed { value, .. } => {
-                let (tier, ptr) = texture_tier_and_ptr(value);
-                guard.remove_texture(tier, ptr)
-            }
+            TableEvent::Inserted { value, .. } => texture_entries(value)
+                .into_iter()
+                .fold(false, |c, (tier, ptr)| c | guard.insert_texture(tier, ptr)),
+            TableEvent::Removed { value, .. } => texture_entries(value)
+                .into_iter()
+                .fold(false, |c, (tier, ptr)| c | guard.remove_texture(tier, ptr)),
             TableEvent::Replaced { old, new, .. } => {
-                let old_entry = texture_tier_and_ptr(old);
-                let new_entry = texture_tier_and_ptr(new);
-                if old_entry == new_entry {
-                    false
-                } else {
-                    let mut c = guard.remove_texture(old_entry.0, old_entry.1);
-                    c |= guard.insert_texture(new_entry.0, new_entry.1);
-                    c
-                }
+                let mut c = texture_entries(old)
+                    .into_iter()
+                    .fold(false, |c, (tier, ptr)| c | guard.remove_texture(tier, ptr));
+                c |= texture_entries(new)
+                    .into_iter()
+                    .fold(false, |c, (tier, ptr)| c | guard.insert_texture(tier, ptr));
+                c
             }
         };
         self.finish_mutation(guard, changed);
