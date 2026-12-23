@@ -336,7 +336,8 @@ impl RenderPass<'_> {
         self.commands.push(RenderCommand::DispatchMesh { x, y, z });
     }
 
-    /// Set push constants (user words); empty records nothing.
+    /// Set push constants (user words); empty records nothing. At most 8
+    /// words; more is a validation error at [`CommandEncoder::finish`].
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.require_pipeline("set_push_constants") {
             return;
@@ -346,7 +347,8 @@ impl RenderPass<'_> {
 
     /// Set resources and user words; `resources` maps to declared slots in order.
     ///
-    /// Foreign, kind-mismatched, or expired ids are validation errors returned by
+    /// More than 8 user words, and foreign, kind-mismatched, or expired ids,
+    /// are validation errors returned by
     /// [`CommandEncoder::finish`](super::CommandEncoder::finish).
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.require_pipeline("set_bindings") {
@@ -356,7 +358,9 @@ impl RenderPass<'_> {
     }
 
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
-        if !self.encoder.validate_bindings(resources, &self.expected) {
+        if !self.encoder.check_user_words(words)
+            || !self.encoder.validate_bindings(resources, &self.expected)
+        {
             return;
         }
         if self.encoder.validate_declares && !resources.is_empty() {
@@ -642,6 +646,49 @@ mod tests {
             }
             pass.dispatch_workgroups(1, 1, 1);
         }
+    }
+
+    #[test]
+    fn user_words_over_limit_are_validation_errors() -> Result<()> {
+        let fixture = make_fixture()?;
+        let record = |words: &[u32], push_only: bool| -> Result<crate::api::CommandBuffer> {
+            let mut encoder = fixture.device.create_command_encoder(None);
+            {
+                let colors = [ColorAttachment {
+                    target: &fixture.target,
+                    index: 0,
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                }];
+                let desc = RenderPassDesc {
+                    label: None,
+                    colors: &colors,
+                    depth_clear: None,
+                };
+                let mut pass = encoder.begin_render_pass(&desc);
+                pass.set_pipeline(&fixture.render_pipeline);
+                if push_only {
+                    pass.set_push_constants(words);
+                } else {
+                    pass.set_bindings(&[], words);
+                }
+                pass.draw(0..3, 0..1);
+            }
+            encoder.finish()
+        };
+        let limit = crate::backend::shared::MAX_USER_SLOTS;
+        record(&vec![0; limit], false)?;
+        record(&vec![0; limit], true)?;
+        for push_only in [false, true] {
+            let error = record(&vec![0; limit + 1], push_only)
+                .err()
+                .expect("user-word overflow must be rejected, not dropped");
+            assert!(
+                error.to_string().contains("set_bindings uses 9 user words"),
+                "unexpected error: {error}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

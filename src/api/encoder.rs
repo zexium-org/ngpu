@@ -271,13 +271,21 @@ impl CommandEncoder {
         true
     }
 
+    /// Reject user words past the fixed push-constant slots; recording
+    /// nothing and failing at [`CommandEncoder::finish`], like other
+    /// binding validation. Shared by compute, ray-tracing, and render binds.
+    fn check_user_words(&mut self, words: &[u32]) -> bool {
+        let outcome = crate::backend::shared::check_user_word_count(words.len(), "set_bindings");
+        self.check(outcome)
+    }
+
     fn bind(
         &mut self,
         resources: &[BindlessId],
         words: &[u32],
         expected: &[Option<ResourceCategory>],
     ) {
-        if !self.validate_bindings(resources, expected) {
+        if !self.check_user_words(words) || !self.validate_bindings(resources, expected) {
             return;
         }
         self.track_bound(resources);
@@ -845,7 +853,8 @@ impl ComputePass<'_> {
     }
 
     /// Set push constants (user words, e.g. `BindlessId::get` values).
-    /// Empty records nothing; persists until the next set.
+    /// Empty records nothing; persists until the next set. At most 8 words;
+    /// more is a validation error returned by [`CommandEncoder::finish`].
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -858,8 +867,9 @@ impl ComputePass<'_> {
     /// Set resources and user words.
     ///
     /// `resources` maps to shader-declared slots in order; frame-table placement
-    /// happens at submit. Both empty records nothing. Foreign, kind-mismatched, or
-    /// expired ids are validation errors returned by [`CommandEncoder::finish`].
+    /// happens at submit. Both empty records nothing. More than 8 user words,
+    /// and foreign, kind-mismatched, or expired ids, are validation errors
+    /// returned by [`CommandEncoder::finish`].
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -941,7 +951,8 @@ impl RayTracingPass<'_> {
         self.expected = pipeline.expected_categories();
     }
 
-    /// Set push constants (user words).
+    /// Set push constants (user words). At most 8 words; more is a
+    /// validation error returned by [`CommandEncoder::finish`].
     pub fn set_push_constants(&mut self, words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -954,8 +965,9 @@ impl RayTracingPass<'_> {
     /// Set resources and user words.
     ///
     /// `resources` maps to shader-declared slots in order; frame-table placement
-    /// happens at submit. Both empty records nothing. Foreign, kind-mismatched, or
-    /// expired ids are validation errors returned by [`CommandEncoder::finish`].
+    /// happens at submit. Both empty records nothing. More than 8 user words,
+    /// and foreign, kind-mismatched, or expired ids, are validation errors
+    /// returned by [`CommandEncoder::finish`].
     pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
         if !self.pipeline_bound {
             self.encoder
@@ -1465,6 +1477,44 @@ mod tests {
         };
         assert!(record(false).is_err());
         record(true)?;
+        Ok(())
+    }
+
+    #[test]
+    fn user_words_over_limit_are_validation_errors() -> Result<()> {
+        let device = device()?;
+        let pipeline = scattered_pipeline(&device)?;
+        let scattered = buffer(&device, 64)?;
+        let id = scattered
+            .bindless_id(ResourceAccess::ReadWrite)
+            .expect("scattered bindless id");
+        let record = |words: &[u32], push_only: bool| -> Result<CommandBuffer> {
+            let mut encoder = device.create_command_encoder(None);
+            {
+                let mut pass = encoder.begin_compute_pass(None);
+                pass.set_pipeline(&pipeline);
+                if push_only {
+                    pass.set_push_constants(words);
+                } else {
+                    pass.set_bindings(&[id], words);
+                }
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.finish()
+        };
+        let limit = crate::backend::shared::MAX_USER_SLOTS;
+        record(&vec![0; limit], false)?;
+        record(&vec![0; limit], true)?;
+        for push_only in [false, true] {
+            let error = record(&vec![0; limit + 1], push_only)
+                .err()
+                .expect("user-word overflow must be rejected, not dropped");
+            assert!(
+                matches!(&error, NgpuError::Validation(message)
+                    if message.contains("set_bindings uses 9 user words")),
+                "unexpected error: {error}"
+            );
+        }
         Ok(())
     }
 

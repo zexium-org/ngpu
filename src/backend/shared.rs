@@ -25,7 +25,23 @@ use super::ShaderHandle;
 
 /// Resources one dispatch may bind; indices live in the frame table, not push constants.
 pub const MAX_DISPATCH_RESOURCES: usize = 24;
+/// User words in [`PushLayout`]; entry scalar parameters and `set_bindings`
+/// words beyond this are validation errors, never silently dropped.
 pub const MAX_USER_SLOTS: usize = 8;
+
+/// Reject `count` user words past [`MAX_USER_SLOTS`]; `what` names the source
+/// (an entry point or a recording call) for the diagnostic.
+pub fn check_user_word_count(count: usize, what: &str) -> Result<(), crate::error::NgpuError> {
+    if count > MAX_USER_SLOTS {
+        return Err(crate::error::NgpuError::Validation(format!(
+            "{what} uses {count} user words, but push constants provide at most \
+             {MAX_USER_SLOTS} (_uw0.._uw{}); move the excess into a broadcast struct",
+            MAX_USER_SLOTS - 1
+        )));
+    }
+    Ok(())
+}
+
 pub const ROUTING_WORDS: usize = 3;
 /// Must match the generated wrapper words `_uw0.._uw7`, `_rs0.._rs2`.
 pub const TOTAL_PUSH_BYTES: usize = (MAX_USER_SLOTS + ROUTING_WORDS) * 4;
@@ -55,7 +71,9 @@ impl PushLayout {
     }
 }
 
-/// Fill for frame-table routing; `routing[0]` is the dispatch base. User words past [`MAX_USER_SLOTS`] drop.
+/// Fill for frame-table routing; `routing[0]` is the dispatch base. Callers
+/// validate with [`check_user_word_count`]; excess words truncate here only
+/// as a defensive bound, unreachable through the public API.
 #[inline]
 pub fn fill_frame_table_dispatch(layout: &mut PushLayout, dispatch_base: u32, user: &[u32]) {
     if let Some(word) = layout
@@ -494,6 +512,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn user_word_count_over_limit_is_validation_error() {
+        assert!(check_user_word_count(MAX_USER_SLOTS, "set_bindings").is_ok());
+        let error = check_user_word_count(MAX_USER_SLOTS + 1, "set_bindings")
+            .expect_err("overflow must be rejected");
+        assert!(
+            matches!(&error, crate::error::NgpuError::Validation(message)
+                if message.contains("set_bindings uses 9 user words")),
+            "unexpected error: {error}"
+        );
+    }
 
     #[test]
     fn compact_push_layout_keeps_user_and_routing_words_disjoint() {

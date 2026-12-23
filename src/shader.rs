@@ -205,6 +205,7 @@ impl ShaderModule {
         source: &str,
         gpu_types: &[GpuType<'_>],
     ) -> Result<()> {
+        crate::slang::virtual_main::validate_entry_user_words(source)?;
         let mut generated_checks = Vec::with_capacity(gpu_types.len());
         let mut names = std::collections::HashSet::with_capacity(gpu_types.len());
         for gpu_type in gpu_types {
@@ -364,6 +365,11 @@ impl ShaderModule {
         optimization_level: crate::types::OptimizationLevel,
         layout_checks: Arc<[OwnedLayoutCheck]>,
     ) -> Result<Self> {
+        // Every entry kind (compute/render/RT/mesh) shares the fixed
+        // `_uw0.._uw7` push-constant user words; reject overflow before any
+        // backend compiles a wrapper referencing nonexistent words. This
+        // also covers backends that never compile (mock).
+        crate::slang::virtual_main::validate_entry_user_words(&source)?;
         let defines = with_device_defines(device, defines);
         let path_refs: Vec<&str> = search_paths
             .iter()
@@ -529,6 +535,22 @@ mod tests {
 
     fn mock_runtime() -> Runtime {
         Runtime::from_backend(Box::new(MockBackend::new())).expect("mock device")
+    }
+
+    #[test]
+    fn entry_scalar_overflow_is_rejected_at_module_creation() {
+        let device = mock_runtime();
+        let source = "[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
+                      void cs_main(uint a, uint b, uint c, uint d, uint e, uint f, uint g, \
+                      uint h, uint i) {}";
+        let error = ShaderModule::from_slang(&device, source)
+            .err()
+            .expect("scalar overflow must be rejected before backend compile");
+        assert!(
+            matches!(&error, crate::error::NgpuError::Validation(message)
+                if message.contains("entry point `cs_main` (Compute) uses 9 user words")),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]
