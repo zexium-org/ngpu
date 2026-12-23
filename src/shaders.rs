@@ -193,6 +193,40 @@ mod tests {
         );
     }
 
+    /// Manual YCbCr plane sampling and conversion compile per backend.
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn test_ngpu_std_color_compiles() {
+        use crate::slang::{ShaderTarget, SlangCompiler};
+
+        let compiler = SlangCompiler::new().expect("Failed to create Slang compiler");
+        let test_shader = include_str!("../shaders/test_ngpu_std_color.slang");
+        let shader_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("shaders")
+            .to_string_lossy()
+            .to_string();
+
+        let targets = [ShaderTarget::Spirv, ShaderTarget::Metal];
+        #[cfg(windows)]
+        let targets = [ShaderTarget::Spirv, ShaderTarget::Metal, ShaderTarget::Dxil];
+        for target in targets {
+            let result = compiler.compile_bindless_with_reflection_and_defines(
+                test_shader,
+                target,
+                &[],
+                &[shader_path.as_str()],
+                &[],
+                &[],
+                OptimizationLevel::Default,
+            );
+            assert!(
+                result.is_ok(),
+                "test_ngpu_std_color failed to compile for {target:?}: {:?}",
+                result.err()
+            );
+        }
+    }
+
     #[test]
     fn test_ngpu_std_math_compiles() {
         use crate::slang::{ShaderTarget, SlangCompiler, SlangStage};
