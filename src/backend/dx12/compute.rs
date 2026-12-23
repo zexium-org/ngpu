@@ -2702,7 +2702,28 @@ fn finish_staging(
     }
 }
 
-#[expect(clippy::too_many_arguments)]
+/// The direct queue runs asynchronously: resources recorded into the list
+/// (e.g. the TLAS instance-descriptor upload) must retire on the submission
+/// fence, exactly as on the compute route. Dropping them at submit freed
+/// the instance buffer while the build could still read it.
+fn retire_pending_deletions(
+    scope: &Dx12SubmitScope<'_>,
+    fence_value: TimelineValue,
+    pending_deletions: Vec<super::types::PendingDeletion>,
+) {
+    if super::rt_trace_enabled() && !pending_deletions.is_empty() {
+        eprintln!(
+            "[ngpu dx12 rt] direct-queue submit fence={fence_value} \
+             deferring {} pending deletions",
+            pending_deletions.len()
+        );
+    }
+    let mut sc = scope.sc.lock_unpoisoned();
+    for resource in pending_deletions {
+        sc.deletion_queue.queue(fence_value, resource);
+    }
+}
+
 fn execute_signal_and_finish_device(
     scope: &Dx12SubmitScope<'_>,
     command_list: &ID3D12GraphicsCommandList,
@@ -2796,23 +2817,7 @@ fn execute_signal_and_finish_device(
         registry.drain_ready_slot_reclamations(&fences);
     }
 
-    // The direct queue runs asynchronously: resources recorded into this
-    // list (e.g. the TLAS instance-descriptor upload) must retire on the
-    // submission fence, exactly as on the compute route. Dropping them
-    // here freed the instance buffer while the build could still read it.
-    if super::rt_trace_enabled() && !pending_deletions.is_empty() {
-        eprintln!(
-            "[ngpu dx12 rt] direct-queue submit fence={fence_value} \
-             deferring {} pending deletions",
-            pending_deletions.len()
-        );
-    }
-    {
-        let mut sc = scope.sc.lock_unpoisoned();
-        for resource in pending_deletions {
-            sc.deletion_queue.queue(fence_value, resource);
-        }
-    }
+    retire_pending_deletions(scope, fence_value, pending_deletions);
     finish_staging(
         scope,
         fence_value,
