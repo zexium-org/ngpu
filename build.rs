@@ -1,6 +1,9 @@
 //! Embeds Slang compiler binaries via `include_bytes!`. Each run queries the latest GitHub
 //! release and downloads it if the cache does not match; the archive SHA-256 is verified
-//! against the GitHub API digest (no version or hash pinned). Reruns only when an input
+//! against the GitHub API digest (no version or hash pinned). On Windows the latest DXC
+//! release (`dxcompiler.dll`/`dxil.dll`, Slang's DXIL pass-through compiler) is fetched the
+//! same way and embedded next to the Slang libraries, so DXIL compilation does not depend
+//! on a Windows SDK install being on `PATH`. Reruns only when an input
 //! changes (env, `slang/manifest.json`, `ngpu_std` sources); touch the manifest to recheck.
 //! Cache hits compare metadata and file sizes; library hashes verify once, at download.
 //! Missing/incomplete/mismatched binaries fail the build unless `NGPU_ALLOW_MISSING_SLANG=1`.
@@ -24,6 +27,29 @@ struct PlatformInfo {
     asset_template: String,
     file_templates: Vec<String>,
     primary_template: String,
+    dxc: Option<DxcInfo>,
+}
+
+/// DXC pass-through compiler fetched alongside Slang (Windows DXIL target).
+/// `files` are archive paths (the DXC zip ships several architectures under
+/// `bin/{arch}/`); libraries land in the cache under their basename.
+#[derive(Debug)]
+struct DxcInfo {
+    repository: String,
+    files: Vec<String>,
+}
+
+impl DxcInfo {
+    fn basenames(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|file| archive_basename(file).to_owned())
+            .collect()
+    }
+}
+
+fn archive_basename(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +80,7 @@ struct CacheMetadata {
     tag: String,
     asset: String,
     digest: String,
+    dxc: Option<ReleaseAsset>,
     files: FileRecords,
 }
 
@@ -438,18 +465,34 @@ fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
         )
     })?;
 
-    match query_latest_release(platform_info, &platform_dir) {
-        Ok(release) => {
-            let resolved =
+    let queried = query_latest_release(platform_info, &platform_dir).and_then(|release| {
+        let dxc = match &platform_info.dxc {
+            Some(dxc_info) => Some(query_latest_dxc(dxc_info)?),
+            None => None,
+        };
+        Ok((release, dxc))
+    });
+    match queried {
+        Ok((release, dxc)) => {
+            let mut resolved =
                 resolve_platform(platform_info, &platform_dir, &release.tag, &release.version);
+            if let Some(dxc_info) = &platform_info.dxc {
+                resolved.files.extend(dxc_info.basenames());
+            }
             if !resolved.files.contains(&resolved.primary) {
                 return Err(invalid_data(format!(
                     "primary Slang library {} is not in the file list for {platform_dir}",
                     resolved.primary
                 )));
             }
-            let slang_bin_dir =
-                resolve_slang_bin_dir(manifest_dir, &platform_dir, &release, &resolved)?;
+            let slang_bin_dir = resolve_slang_bin_dir(
+                manifest_dir,
+                &platform_dir,
+                &release,
+                dxc.as_ref(),
+                platform_info,
+                &resolved,
+            )?;
             generate_embedded_module(&release.version, &slang_bin_dir, &resolved, &platform_dir)?;
             Ok(release.version)
         }
@@ -460,8 +503,16 @@ fn embed_slang(manifest_dir: &Path) -> io::Result<String> {
                     .strip_prefix('v')
                     .unwrap_or(&metadata.tag)
                     .to_owned();
-                let resolved =
+                let mut resolved =
                     resolve_platform(platform_info, &platform_dir, &metadata.tag, &version);
+                if let Some(dxc_info) = &platform_info.dxc {
+                    resolved.files.extend(dxc_info.basenames());
+                }
+                // An older cache may predate a required file (e.g. DXC); embed
+                // only what the verified cache actually holds.
+                resolved
+                    .files
+                    .retain(|file| metadata.files.contains_key(file));
                 println!(
                     "cargo:warning=Could not query latest Slang release ({error}); using previously verified cached Slang {} from {}",
                     metadata.tag,
@@ -499,19 +550,40 @@ fn find_verified_cache(
 }
 
 /// Downloads into the gitignored cache, falling back to `OUT_DIR` for read-only checkouts.
+fn cache_matches(
+    dir: &Path,
+    release: &ReleaseAsset,
+    dxc: Option<&ReleaseAsset>,
+    resolved: &ResolvedPlatform,
+) -> bool {
+    let Ok(metadata) = read_cache_metadata(dir) else {
+        return false;
+    };
+    let dxc_matches = match (&metadata.dxc, dxc) {
+        (None, None) => true,
+        (Some(cached), Some(latest)) => {
+            (&cached.tag, &cached.name, &cached.digest)
+                == (&latest.tag, &latest.name, &latest.digest)
+        }
+        _ => false,
+    };
+    dxc_matches
+        && (&metadata.tag, &metadata.asset, &metadata.digest)
+            == (&release.tag, &release.name, &release.digest)
+        && check_slang_dir_sizes(dir, &resolved.files, &metadata.files).is_ok()
+}
+
 fn resolve_slang_bin_dir(
     manifest_dir: &Path,
     platform_dir: &str,
     release: &ReleaseAsset,
+    dxc: Option<&ReleaseAsset>,
+    platform_info: &PlatformInfo,
     resolved: &ResolvedPlatform,
 ) -> io::Result<PathBuf> {
     let [vendored_dir, fallback_dir] = cache_candidates(manifest_dir, platform_dir)?;
     for dir in [&vendored_dir, &fallback_dir] {
-        if let Ok(metadata) = read_cache_metadata(dir)
-            && (&metadata.tag, &metadata.asset, &metadata.digest)
-                == (&release.tag, &release.name, &release.digest)
-            && check_slang_dir_sizes(dir, &resolved.files, &metadata.files).is_ok()
-        {
+        if cache_matches(dir, release, dxc, resolved) {
             println!(
                 "cargo:warning=Using cached latest Slang {} ({}) from {}",
                 release.tag,
@@ -536,11 +608,7 @@ fn resolve_slang_bin_dir(
     // download so renames and metadata writes cannot interleave, then recheck
     // the cache in case another build populated it while we waited.
     let _lock = DownloadLock::acquire(&destination);
-    if let Ok(metadata) = read_cache_metadata(&destination)
-        && (&metadata.tag, &metadata.asset, &metadata.digest)
-            == (&release.tag, &release.name, &release.digest)
-        && check_slang_dir_sizes(&destination, &resolved.files, &metadata.files).is_ok()
-    {
+    if cache_matches(&destination, release, dxc, resolved) {
         return Ok(destination);
     }
     println!(
@@ -550,7 +618,49 @@ fn resolve_slang_bin_dir(
         platform_dir,
         destination.display()
     );
-    download_slang(&destination, release, resolved)?;
+    let slang_files: Vec<String> = resolved
+        .files
+        .iter()
+        .filter(|file| {
+            platform_info
+                .dxc
+                .as_ref()
+                .is_none_or(|dxc_info| !dxc_info.basenames().contains(file))
+        })
+        .cloned()
+        .collect();
+    let mut files = download_archive_files(&destination, release, &slang_files, "Slang")?;
+    if let (Some(dxc_release), Some(dxc_info)) = (dxc, &platform_info.dxc) {
+        println!(
+            "cargo:warning=Downloading latest DXC {} ({}) for {} into {}",
+            dxc_release.tag,
+            dxc_release.name,
+            platform_dir,
+            destination.display()
+        );
+        files.extend(download_archive_files(
+            &destination,
+            dxc_release,
+            &dxc_info.files,
+            "DXC",
+        )?);
+    }
+    let previous_metadata = read_cache_metadata(&destination).ok();
+    let metadata = CacheMetadata {
+        tag: release.tag.clone(),
+        asset: release.name.clone(),
+        digest: release.digest.clone(),
+        dxc: dxc.cloned(),
+        files,
+    };
+    write_cache_metadata(&destination, &metadata)?;
+    if let Some(previous) = &previous_metadata {
+        for old_file in previous.files.keys() {
+            if !resolved.files.contains(old_file) {
+                let _ = fs::remove_file(destination.join(old_file));
+            }
+        }
+    }
     Ok(destination)
 }
 
@@ -569,6 +679,26 @@ fn read_cache_metadata(dir: &Path) -> io::Result<CacheMetadata> {
             path.display()
         )));
     }
+    let dxc = match (
+        extract_json_string(&content, "dxc_tag"),
+        extract_json_string(&content, "dxc_asset"),
+        extract_json_string(&content, "dxc_digest"),
+    ) {
+        (Some(tag), Some(name), Some(digest)) if is_sha256(&digest) => Some(ReleaseAsset {
+            version: tag.strip_prefix('v').unwrap_or(&tag).to_owned(),
+            tag,
+            name,
+            url: String::new(),
+            digest,
+        }),
+        (None, None, None) => None,
+        _ => {
+            return Err(invalid_data(format!(
+                "{} has incomplete DXC cache metadata",
+                path.display()
+            )));
+        }
+    };
     let sizes = read_string_map(&content, "sizes", &path)?
         .into_iter()
         .map(|(file, size)| {
@@ -603,6 +733,7 @@ fn read_cache_metadata(dir: &Path) -> io::Result<CacheMetadata> {
         tag,
         asset,
         digest,
+        dxc,
         files,
     })
 }
@@ -628,9 +759,15 @@ fn write_cache_metadata(dir: &Path, metadata: &CacheMetadata) -> io::Result<()> 
     };
     let hashes_json = object_body(|record| record.sha256.clone());
     let sizes_json = object_body(|record| record.size.to_string());
+    let dxc_json = metadata.dxc.as_ref().map_or_else(String::new, |dxc| {
+        format!(
+            "  \"dxc_tag\": \"{}\",\n  \"dxc_asset\": \"{}\",\n  \"dxc_digest\": \"{}\",\n",
+            dxc.tag, dxc.name, dxc.digest
+        )
+    });
     let content = format!(
-        "{{\n  \"tag\": \"{}\",\n  \"asset\": \"{}\",\n  \"digest\": \"{}\",\n  \"files\": {{\n{}\n  }},\n  \"sizes\": {{\n{}\n  }}\n}}\n",
-        metadata.tag, metadata.asset, metadata.digest, hashes_json, sizes_json
+        "{{\n  \"tag\": \"{}\",\n  \"asset\": \"{}\",\n  \"digest\": \"{}\",\n{}  \"files\": {{\n{}\n  }},\n  \"sizes\": {{\n{}\n  }}\n}}\n",
+        metadata.tag, metadata.asset, metadata.digest, dxc_json, hashes_json, sizes_json
     );
     let path = dir.join(CACHE_METADATA_FILE);
     let temp = unique_temp_path(dir, "ngpu-slang-cache");
@@ -708,12 +845,30 @@ fn take_json_string(input: &str) -> Option<(String, &str)> {
 }
 
 fn query_latest_release(info: &PlatformInfo, platform_dir: &str) -> io::Result<ReleaseAsset> {
+    let json = fetch_latest_release_json(&info.repository)?;
+    parse_latest_release(&json, &info.repository, |name, tag, version| {
+        name == expand_template(&info.asset_template, platform_dir, tag, version)
+    })
+}
+
+/// DXC assets are date-named (`dxc_YYYY_MM_DD.zip`), so match by shape, not template.
+fn query_latest_dxc(info: &DxcInfo) -> io::Result<ReleaseAsset> {
+    let json = fetch_latest_release_json(&info.repository)?;
+    parse_latest_release(&json, &info.repository, |name, _, _| {
+        name.starts_with("dxc_")
+            && Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    })
+}
+
+fn fetch_latest_release_json(repository: &str) -> io::Result<String> {
     let api_base = env::var("NGPU_SLANG_GITHUB_API_URL")
         .unwrap_or_else(|_| "https://api.github.com".to_owned());
     let url = format!(
         "{}/repos/{}/releases/latest",
         api_base.trim_end_matches('/'),
-        info.repository
+        repository
     );
     let mut command = std::process::Command::new("curl");
     command.args([
@@ -739,48 +894,54 @@ fn query_latest_release(info: &PlatformInfo, platform_dir: &str) -> io::Result<R
     if !output.status.success() {
         return Err(io::Error::other(format!(
             "GitHub latest-release query failed for {} with status {}: {}",
-            info.repository,
+            repository,
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    let json = String::from_utf8(output.stdout)
-        .map_err(|e| invalid_data(format!("GitHub API returned non-UTF-8 JSON: {e}")))?;
-    parse_latest_release(&json, info, platform_dir)
+    String::from_utf8(output.stdout)
+        .map_err(|e| invalid_data(format!("GitHub API returned non-UTF-8 JSON: {e}")))
 }
 
 fn parse_latest_release(
     json: &str,
-    info: &PlatformInfo,
-    platform_dir: &str,
+    repository: &str,
+    asset_matches: impl Fn(&str, &str, &str) -> bool,
 ) -> io::Result<ReleaseAsset> {
     let tag = extract_json_string(json, "tag_name").ok_or_else(|| {
         invalid_data(format!(
-            "GitHub latest release for {} has no tag_name",
-            info.repository
+            "GitHub latest release for {repository} has no tag_name"
         ))
     })?;
     let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
-    let asset_name = expand_template(&info.asset_template, platform_dir, &tag, &version);
 
-    let name_marker = format!("\"name\": \"{asset_name}\"");
-    let name_marker_compact = format!("\"name\":\"{asset_name}\"");
-    let asset_start = json
-        .find(&name_marker)
-        .or_else(|| json.find(&name_marker_compact))
-        .ok_or_else(|| {
-            invalid_data(format!(
-                "latest {} release {tag} has no asset {asset_name}",
-                info.repository
-            ))
-        })?;
-    let asset_section = json.get(asset_start..).unwrap_or_default();
-    let asset_section = asset_section
-        .get(1..)
-        .and_then(|tail| tail.find("\"name\":"))
-        .map_or(asset_section, |next| {
-            asset_section.get(..=next).unwrap_or(asset_section)
-        });
+    let mut found: Option<(String, &str)> = None;
+    let mut rest = json;
+    while let Some(name_at) = rest.find("\"name\":") {
+        let after = rest.get(name_at + 7..).unwrap_or_default();
+        let Some((name, _)) = take_json_string(after) else {
+            break;
+        };
+        let section = rest.get(name_at..).unwrap_or_default();
+        let section = section
+            .get(1..)
+            .and_then(|tail| tail.find("\"name\":"))
+            .map_or(section, |next| section.get(..=next).unwrap_or(section));
+        if asset_matches(&name, &tag, &version) {
+            if found.is_some() {
+                return Err(invalid_data(format!(
+                    "latest {repository} release {tag} has multiple matching assets"
+                )));
+            }
+            found = Some((name, section));
+        }
+        rest = after;
+    }
+    let (asset_name, asset_section) = found.ok_or_else(|| {
+        invalid_data(format!(
+            "latest {repository} release {tag} has no matching asset"
+        ))
+    })?;
     let url = extract_json_string(asset_section, "browser_download_url").ok_or_else(|| {
         invalid_data(format!(
             "GitHub asset {asset_name} has no browser_download_url"
@@ -931,31 +1092,60 @@ fn extract_json_string(json: &str, key: &str) -> Option<String> {
     Some(value)
 }
 
-fn extract_platform_info(json: &str, platform: &str) -> Option<PlatformInfo> {
-    let (_, section) = json.split_once(&format!("\"{platform}\""))?;
-    let repository = extract_json_string(section, "repository")?;
-    let asset_template = extract_json_string(section, "asset")?;
+fn parse_file_array(section: &str) -> Option<Vec<String>> {
     let (_, after_files) = section.split_once("\"files\"")?;
     let (_, after_open) = after_files.split_once('[')?;
     let (array_content, _) = after_open.split_once(']')?;
-    let mut file_templates = Vec::new();
+    let mut files = Vec::new();
     let mut rest = array_content;
     while let Some((file, after)) = take_json_string(rest) {
-        if file.contains(['/', '\\']) {
+        if file.contains('\\') || file.split('/').any(|part| part == ".." || part.is_empty()) {
             return None;
         }
-        file_templates.push(file);
+        files.push(file);
         rest = after;
     }
-    if file_templates.is_empty() {
+    if files.is_empty() {
         return None;
     }
+    Some(files)
+}
+
+fn extract_platform_info(json: &str, platform: &str) -> Option<PlatformInfo> {
+    let (_, section) = json.split_once(&format!("\"{platform}\""))?;
+    // Bound the section at the next platform so nested blocks (e.g. "dxc")
+    // cannot leak into a following platform's parse.
+    let section_end = [
+        "windows-x86_64",
+        "linux-x86_64",
+        "linux-aarch64",
+        "macos-x86_64",
+        "macos-aarch64",
+        "android-aarch64",
+    ]
+    .iter()
+    .filter(|&&other| other != platform)
+    .filter_map(|other| section.find(&format!("\"{other}\"")))
+    .min()
+    .unwrap_or(section.len());
+    let section = section.get(..section_end)?;
+    let repository = extract_json_string(section, "repository")?;
+    let asset_template = extract_json_string(section, "asset")?;
+    let file_templates = parse_file_array(section)?;
     let primary_template = extract_json_string(section, "primary")?;
+    let dxc = match section.split_once("\"dxc\"") {
+        Some((_, dxc_section)) => Some(DxcInfo {
+            repository: extract_json_string(dxc_section, "repository")?,
+            files: parse_file_array(dxc_section)?,
+        }),
+        None => None,
+    };
     Some(PlatformInfo {
         repository,
         asset_template,
         file_templates,
         primary_template,
+        dxc,
     })
 }
 
@@ -990,11 +1180,12 @@ fn get_platform_dir() -> io::Result<String> {
 
 /// Archive hash checked before extraction; libraries are staged, hashed, renamed, and recorded,
 /// so a partial or tampered download is never embedded or trusted as cache.
-fn download_slang(
+fn download_archive_files(
     destination: &Path,
     release: &ReleaseAsset,
-    resolved: &ResolvedPlatform,
-) -> io::Result<()> {
+    file_names: &[String],
+    label: &str,
+) -> io::Result<FileRecords> {
     fs::create_dir_all(destination)?;
     let out_dir = cargo_dir("OUT_DIR")?;
     fs::create_dir_all(&out_dir)?;
@@ -1002,12 +1193,11 @@ fn download_slang(
     let extract_dir = unique_temp_path(&out_dir, "slang-extract");
     let destination_parent = destination.parent().ok_or_else(|| {
         invalid_data(format!(
-            "Slang destination has no parent directory: {}",
+            "{label} destination has no parent directory: {}",
             destination.display()
         ))
     })?;
     let stage_dir = unique_temp_path(destination_parent, "ngpu-slang-stage");
-    let previous_metadata = read_cache_metadata(destination).ok();
 
     let result = (|| {
         let status = std::process::Command::new("curl")
@@ -1034,63 +1224,52 @@ fn download_slang(
                 release.url
             )));
         }
-        verify_sha256(&zip_part, &release.digest, "Slang archive")?;
+        verify_sha256(&zip_part, &release.digest, &format!("{label} archive"))?;
 
         fs::create_dir_all(&extract_dir)?;
-        extract_archive(&zip_part, &extract_dir)?;
+        extract_archive(&zip_part, &extract_dir, label)?;
         fs::create_dir_all(&stage_dir)?;
 
         let mut files = FileRecords::new();
-        for file_name in &resolved.files {
+        for file_name in file_names {
             let src_path = find_file_recursive(&extract_dir, file_name).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
                     format!(
-                        "required Slang library {file_name} not found in {}",
+                        "required {label} library {file_name} not found in {}",
                         release.name
                     ),
                 )
             })?;
-            let staged = stage_dir.join(file_name);
+            let staged = stage_dir.join(archive_basename(file_name));
             fs::copy(&src_path, &staged)?;
             files.insert(
-                file_name.clone(),
+                archive_basename(file_name).to_owned(),
                 FileRecord {
                     sha256: sha256_file(&staged)?,
                     size: fs::metadata(&staged)?.len(),
                 },
             );
         }
-        verify_slang_dir(&stage_dir, &resolved.files, &files)?;
+        let basenames: Vec<String> = file_names
+            .iter()
+            .map(|file| archive_basename(file).to_owned())
+            .collect();
+        verify_slang_dir(&stage_dir, &basenames, &files)?;
 
-        for file_name in &resolved.files {
-            fs::rename(stage_dir.join(file_name), destination.join(file_name))?;
+        for basename in &basenames {
+            fs::rename(stage_dir.join(basename), destination.join(basename))?;
         }
-        verify_slang_dir(destination, &resolved.files, &files)?;
+        verify_slang_dir(destination, &basenames, &files)?;
 
-        let metadata = CacheMetadata {
-            tag: release.tag.clone(),
-            asset: release.name.clone(),
-            digest: release.digest.clone(),
-            files,
-        };
-        write_cache_metadata(destination, &metadata)?;
-
-        if let Some(previous) = &previous_metadata {
-            for old_file in previous.files.keys() {
-                if !resolved.files.contains(old_file) {
-                    let _ = fs::remove_file(destination.join(old_file));
-                }
-            }
-        }
         println!(
-            "cargo:warning=Downloaded and verified {}/{} Slang {} libraries to {}",
-            resolved.files.len(),
-            resolved.files.len(),
+            "cargo:warning=Downloaded and verified {}/{} {label} {} libraries to {}",
+            file_names.len(),
+            file_names.len(),
             release.tag,
             destination.display()
         );
-        Ok(())
+        Ok(files)
     })();
 
     let _ = fs::remove_file(&zip_part);
@@ -1134,7 +1313,7 @@ impl Drop for DownloadLock {
     }
 }
 
-fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
+fn extract_archive(zip_path: &Path, extract_dir: &Path, label: &str) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     let status = {
         let system_tar = std::env::var_os("SystemRoot").map(|root| {
@@ -1153,10 +1332,18 @@ fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
             .arg(extract_dir)
             .status()
     };
-    // Minimal containers (e.g. lavapipe CI) may lack unzip; fall back to
-    // python3 zipfile, then tar, only when the tool itself is missing.
+    // Minimal containers (e.g. lavapipe CI) may lack unzip, and unzip rejects
+    // archives with backslash path separators (the DXC zip); fall back to
+    // python3 zipfile, then tar, when a tool is missing or fails.
     #[cfg(not(target_os = "windows"))]
     let status = {
+        let attempt = |program: &str, args: &[&str]| {
+            std::process::Command::new(program)
+                .args(args)
+                .arg(zip_path)
+                .arg(extract_dir)
+                .status()
+        };
         let unzip = std::process::Command::new("unzip")
             .args(["-o", "-q"])
             .arg(zip_path)
@@ -1164,25 +1351,16 @@ fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
             .arg(extract_dir)
             .status();
         match unzip {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let python = std::process::Command::new("python3")
-                    .args(["-m", "zipfile", "-e"])
+            Ok(status) if status.success() => Ok(status),
+            _ => match attempt("python3", &["-m", "zipfile", "-e"]) {
+                Ok(status) if status.success() => Ok(status),
+                _ => std::process::Command::new("tar")
+                    .arg("-xf")
                     .arg(zip_path)
+                    .arg("-C")
                     .arg(extract_dir)
-                    .status();
-                match python {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        std::process::Command::new("tar")
-                            .arg("-xf")
-                            .arg(zip_path)
-                            .arg("-C")
-                            .arg(extract_dir)
-                            .status()
-                    }
-                    other => other,
-                }
-            }
-            other => other,
+                    .status(),
+            },
         }
     };
 
@@ -1190,7 +1368,7 @@ fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
         io::Error::new(
             e.kind(),
             format!(
-                "failed to extract Slang archive {}: {e}",
+                "failed to extract {label} archive {}: {e}",
                 zip_path.display()
             ),
         )
@@ -1199,7 +1377,7 @@ fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!(
-            "failed to extract Slang archive {} with status {status}",
+            "failed to extract {label} archive {} with status {status}",
             zip_path.display()
         )))
     }
@@ -1210,8 +1388,18 @@ fn find_file_recursive(dir: &Path, name: &str) -> Option<PathBuf> {
         for entry in entries.filter_map(std::result::Result::ok) {
             let path = entry.path();
             if path.is_file() {
-                if let Some(file_name) = path.file_name()
-                    && file_name.to_string_lossy() == name
+                // Archive entries may use backslash separators (DXC zip) or
+                // nest the library under an architecture directory; match the
+                // normalized path suffix so `bin/x64/dxcompiler.dll` does not
+                // resolve to the arm64 or x86 build.
+                let normalized = path.to_string_lossy().replace('\\', "/");
+                if normalized == name
+                    || normalized.ends_with(&format!("/{name}"))
+                    || (!name.contains('/')
+                        && normalized
+                            .rsplit('/')
+                            .next()
+                            .is_some_and(|base| base == name))
                 {
                     return Some(path);
                 }

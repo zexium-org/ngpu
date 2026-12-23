@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows DXIL compilation no longer needs a Windows SDK DXC on `PATH`.** `build.rs` fetches the latest DXC release alongside Slang and embeds `dxcompiler.dll`/`dxil.dll` next to the Slang libraries; previously DXIL compilation failed with `error[E52002]: pass-through compiler not found` outside ngpu's own CI, which added the SDK to `PATH`. The extracted-library cache sentinel now covers the embedded file set, so existing caches re-extract once.
+
 - **`Scheme::compiles_pending` follows the fusion phases with work outstanding.** A never-submitted scheme is not pending, and recording before the first submit leaves it so. After a submit, fusion is unplanned until the next submit plans, then compiling until compiles land and a later submit promotes them; only those two phases report pending. A structural change returns to settling, not pending until the following submit survives. Submits never wait on background compiles, and phases are per scheme.
 - **A fused sequential reduction shared by every element is computed once per workgroup** when fusion may reassociate: threads split the extent, combine partials in shared memory, and broadcast. Exact fusion still reduces sequentially per thread. Successive shared reductions fence the scratch between broadcast and next partial; reached barriers are what the fusion cost model prices. On lavapipe the norm-plus-product kernel is still about 1.5x the unfused dispatches (follow-up).
 
