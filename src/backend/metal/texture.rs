@@ -178,6 +178,25 @@ pub(super) fn import_external(
     }
     let surface = surface.get() as *mut AnyObject;
     let mut handles = Vec::with_capacity(desc.planes.len());
+    let result = import_planes(state, device_handle, desc, surface, &mut handles);
+    if result.is_err() {
+        // Do not leak already-registered planes (textures + bindless slots).
+        for handle in handles.iter().copied() {
+            destroy(state, handle);
+        }
+    }
+    result?;
+    Ok(handles)
+}
+
+fn import_planes(
+    state: &mut MetalState,
+    device_handle: DeviceHandle,
+    desc: &crate::types::ExternalTextureDesc<'_>,
+    surface: *mut objc2::runtime::AnyObject,
+    handles: &mut Vec<TextureHandle>,
+) -> Result<()> {
+    use objc2::runtime::AnyObject;
     for (plane_index, plane) in (0u64..).zip(desc.planes) {
         let descriptor = mtl::MTLTextureDescriptor::new();
         descriptor.setTextureType(mtl::MTLTextureType::Type2D);
@@ -239,7 +258,7 @@ pub(super) fn import_external(
         );
         handles.push(handle);
     }
-    Ok(handles)
+    Ok(())
 }
 
 fn texture_usage(access: TextureKind, flags: TextureFlags) -> MTLTextureUsage {

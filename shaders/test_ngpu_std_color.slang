@@ -21,6 +21,7 @@ float4 fs_main(
     float3 nv12_sited = ngpu_sample_nv12(y8, uv8, filter, uv, uv * 0.5);
     float3 yuv420p = ngpu_sample_yuv420p(y8, u8, v8, filter, uv);
     float3 p010 = ngpu_sample_p010(y16, uv16, filter, uv);
+    p010 += ngpu_sample_p010_unorm(y8, uv8, filter, uv);
 
     float3 rgb = ngpu_yuv_bt601_to_linear(nv12, 8u);
     rgb += ngpu_yuv_bt601_full_to_linear(nv12_sited, 8u);

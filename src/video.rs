@@ -3,9 +3,11 @@
 //! Planes are `Interpolated` textures. No backend sets
 //! [`RuntimeFeatures::YCBCR_SAMPLER`], so conversion is manual: sample the
 //! planes and convert in shader via the `ngpu_sample_*` / `ngpu_yuv_*`
-//! helpers in `ngpu_std`. P010 raw bytes are held as `Rg8Unorm` (Y) /
-//! `Rgba8Unorm` (UV) and must be sampled with a nearest filter, since
-//! filtering the packed lo/hi bytes separately corrupts the 10-bit code.
+//! helpers in `ngpu_std`. Uploaded P010 raw bytes are held as `Rg8Unorm`
+//! (Y) / `Rgba8Unorm` (UV) and must be sampled with a nearest filter,
+//! since filtering the packed lo/hi bytes separately corrupts the 10-bit
+//! code. An imported P010 image instead exposes true `R16Unorm` /
+//! `Rg16Unorm` plane views (sample with `ngpu_sample_p010_unorm`).
 
 use crate::api::{BindlessId, Device, Queue, Result, Texture, TextureDataLayout, TextureDesc};
 use crate::error::NgpuError;
@@ -67,6 +69,23 @@ struct PlaneLayout {
 }
 
 impl VideoFormat {
+    /// Plane layout of an imported image; P010 planes are 16-bit views,
+    /// unlike the packed-byte upload layout.
+    fn external_layout(self, width: u32, height: u32) -> Vec<PlaneLayout> {
+        if self != Self::P010 {
+            return self.layout(width, height);
+        }
+        let plane = |width, height, format| PlaneLayout {
+            width,
+            height,
+            format,
+        };
+        vec![
+            plane(width, height, TextureFormat::R16Unorm),
+            plane(width / 2, height / 2, TextureFormat::Rg16Unorm),
+        ]
+    }
+
     fn layout(self, width: u32, height: u32) -> Vec<PlaneLayout> {
         let (half_width, half_height) = (width / 2, height / 2);
         let plane = |width, height, format| PlaneLayout {
@@ -140,7 +159,8 @@ impl PlanarVideoFrame {
 
     /// Import an external image (decoder output) without copying.
     ///
-    /// NV12 yields Y (R8) and UV (Rg8) plane views, each bindless-registered;
+    /// NV12 yields Y (R8) and UV (Rg8) plane views, P010 Y (R16) and UV
+    /// (Rg16) views, each bindless-registered;
     /// `acquire`, if given, is waited on before use. Source lifetime stays with the
     /// caller: drop the frame before the image behind `handle`.
     ///
@@ -154,7 +174,7 @@ impl PlanarVideoFrame {
     ) -> Result<Self> {
         Self::check_extent(width, height)?;
         let planes = format
-            .layout(width, height)
+            .external_layout(width, height)
             .into_iter()
             .map(|plane| ExternalPlane {
                 width: plane.width,
@@ -337,6 +357,29 @@ mod tests {
         assert_eq!(frame.planes()[1].width(), 2);
         assert!(frame.push_words()?[0] != UNUSED_PLANE_WORD);
         assert_eq!(frame.push_words()?[2], UNUSED_PLANE_WORD);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p010_import_yields_16_bit_planes() -> Result<()> {
+        use crate::types::{DmaBufPlane, ExternalHandle};
+        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
+        let plane = DmaBufPlane {
+            fd_index: 0,
+            offset: 0,
+            row_pitch: 8,
+        };
+        let handle = ExternalHandle::DmaBuf {
+            fds: vec![file.into()],
+            modifier: 0,
+            planes: vec![plane, plane],
+        };
+        let frame =
+            PlanarVideoFrame::from_external(&device, VideoFormat::P010, (4, 2), (&handle, None))?;
+        assert_eq!(frame.planes()[0].format(), TextureFormat::R16Unorm);
+        assert_eq!(frame.planes()[1].format(), TextureFormat::Rg16Unorm);
         Ok(())
     }
 }

@@ -18,6 +18,8 @@ pub const fn format_to_mtl(format: TextureFormat) -> MTLPixelFormat {
         TextureFormat::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
         TextureFormat::Rgba16Float => MTLPixelFormat::RGBA16Float,
         TextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
+        TextureFormat::R16Unorm => MTLPixelFormat::R16Unorm,
+        TextureFormat::Rg16Unorm => MTLPixelFormat::RG16Unorm,
     }
 }
 

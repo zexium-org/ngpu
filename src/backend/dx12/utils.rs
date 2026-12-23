@@ -25,6 +25,8 @@ pub const fn format_to_dxgi(format: TextureFormat) -> Dxgi::Common::DXGI_FORMAT 
         TextureFormat::Bgra8Unorm => Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         TextureFormat::Rgba16Float => Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT,
         TextureFormat::Rgba32Float => Dxgi::Common::DXGI_FORMAT_R32G32B32A32_FLOAT,
+        TextureFormat::R16Unorm => Dxgi::Common::DXGI_FORMAT_R16_UNORM,
+        TextureFormat::Rg16Unorm => Dxgi::Common::DXGI_FORMAT_R16G16_UNORM,
     }
 }
 
@@ -38,6 +40,8 @@ pub const fn dxgi_to_format(format: Dxgi::Common::DXGI_FORMAT) -> Option<Texture
         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM => Some(TextureFormat::Bgra8Unorm),
         Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT => Some(TextureFormat::Rgba16Float),
         Dxgi::Common::DXGI_FORMAT_R32G32B32A32_FLOAT => Some(TextureFormat::Rgba32Float),
+        Dxgi::Common::DXGI_FORMAT_R16_UNORM => Some(TextureFormat::R16Unorm),
+        Dxgi::Common::DXGI_FORMAT_R16G16_UNORM => Some(TextureFormat::Rg16Unorm),
         _ => None,
     }
 }

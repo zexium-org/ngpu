@@ -214,3 +214,20 @@ public float3 ngpu_sample_p010(Texture2D<float2> y_plane, Texture2D<float4> uv_p
 {
     return ngpu_sample_p010(y_plane, uv_plane, filter, uv, uv);
 }
+
+/// Sample imported P010 planes (R16Unorm Y, Rg16Unorm UV views) to a
+/// (Y, Cb, Cr) 10-bit code-ratio triple. The 16-bit unorm sample holds
+/// code10 << 6, so the ratio is sample * 65535 / (64 * 1023). Unlike the
+/// packed-byte form, linear filtering is valid here.
+public float3 ngpu_sample_p010_unorm(Texture2D<float> y_plane, Texture2D<float2> uv_plane, SamplerState filter, float2 uv, float2 chroma_uv)
+{
+    const float scale = 65535.0 / (64.0 * 1023.0);
+    float y = y_plane.Sample(filter, uv) * scale;
+    float2 c = uv_plane.Sample(filter, chroma_uv) * scale;
+    return float3(y, c.x, c.y);
+}
+
+public float3 ngpu_sample_p010_unorm(Texture2D<float> y_plane, Texture2D<float2> uv_plane, SamplerState filter, float2 uv)
+{
+    return ngpu_sample_p010_unorm(y_plane, uv_plane, filter, uv, uv);
+}
