@@ -355,8 +355,41 @@ fn verify_slang_dir(dir: &Path, files: &[String], records: &FileRecords) -> io::
             invalid_data(format!("Slang cache metadata has no SHA-256 for {file}"))
         })?;
         verify_sha256(&dir.join(file), &record.sha256, "Slang library")?;
+        verify_library_magic(&dir.join(file))?;
     }
     Ok(())
+}
+
+/// Rejects extractor-mangled libraries whose hash was recorded after mangling,
+/// so hash verification alone cannot catch them: `python3 -m zipfile` turns a
+/// symlink entry (e.g. `libslang-compiler.so` -> `libslang-compiler.so.0.<ver>`)
+/// into a regular file holding the link target text, and that 32-byte file was
+/// hashed, cached, embedded, and only failed at dlopen with "file too short".
+fn verify_library_magic(path: &Path) -> io::Result<()> {
+    let mut file = fs::File::open(path)?;
+    let mut magic = [0u8; 4];
+    let read = file.read(&mut magic)?;
+    let magic = magic.get(..read).unwrap_or_default();
+    let known = magic.starts_with(b"\x7fELF")
+        || magic.starts_with(b"MZ")
+        || matches!(
+            magic,
+            b"\xfe\xed\xfa\xce"
+                | b"\xfe\xed\xfa\xcf"
+                | b"\xce\xfa\xed\xfe"
+                | b"\xcf\xfa\xed\xfe"
+                | b"\xca\xfe\xba\xbe"
+        );
+    if known {
+        Ok(())
+    } else {
+        Err(invalid_data(format!(
+            "Slang library {} is not an ELF/Mach-O/PE binary ({} bytes, starts {magic:02x?}); \
+             the archive extractor likely mangled a symlink entry",
+            path.display(),
+            fs::metadata(path).map_or(0, |m| m.len())
+        )))
+    }
 }
 
 fn unique_temp_path(parent: &Path, stem: &str) -> PathBuf {
@@ -1287,6 +1320,23 @@ impl Drop for DownloadLock {
     }
 }
 
+/// Extracts a zip recreating symlink entries (`S_IFLNK` in the unix mode) as
+/// symlinks. Args: archive path, destination directory.
+#[cfg(not(target_os = "windows"))]
+const EXTRACT_WITH_SYMLINKS: &str = r"
+import os, stat, sys, zipfile
+archive, dest = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(archive) as z:
+    z.extractall(dest)
+    for info in z.infolist():
+        if stat.S_ISLNK(info.external_attr >> 16):
+            target = z.read(info).decode()
+            path = os.path.join(dest, info.filename)
+            if os.path.lexists(path):
+                os.remove(path)
+            os.symlink(target, path)
+";
+
 fn extract_archive(zip_path: &Path, extract_dir: &Path, label: &str) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     let status = {
@@ -1308,7 +1358,9 @@ fn extract_archive(zip_path: &Path, extract_dir: &Path, label: &str) -> io::Resu
     };
     // Minimal containers (e.g. lavapipe CI) may lack unzip, and unzip rejects
     // archives with backslash path separators (the DXC zip); fall back to
-    // python3 zipfile, then tar, when a tool is missing or fails.
+    // python3, then tar, when a tool is missing or fails. The python path must
+    // recreate symlink entries as symlinks: plain `zipfile -e` writes the link
+    // target as file content, embedding a 32-byte text file as the library.
     #[cfg(not(target_os = "windows"))]
     let status = {
         let attempt = |program: &str, args: &[&str]| {
@@ -1326,7 +1378,7 @@ fn extract_archive(zip_path: &Path, extract_dir: &Path, label: &str) -> io::Resu
             .status();
         match unzip {
             Ok(status) if status.success() => Ok(status),
-            _ => match attempt("python3", &["-m", "zipfile", "-e"]) {
+            _ => match attempt("python3", &["-c", EXTRACT_WITH_SYMLINKS]) {
                 Ok(status) if status.success() => Ok(status),
                 _ => std::process::Command::new("tar")
                     .arg("-xf")
