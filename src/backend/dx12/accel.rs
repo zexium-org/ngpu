@@ -529,6 +529,21 @@ fn post_build_barriers(dest_as: &AccelState) -> [D3D12_BUFFER_BARRIER; 2] {
 
 /// Records `buffer_barriers`, then releases the references they hold.
 fn submit_barriers(cl7: &ID3D12GraphicsCommandList7, buffer_barriers: &mut [D3D12_BUFFER_BARRIER]) {
+    if rt_trace_enabled() {
+        for barrier in buffer_barriers.iter() {
+            eprintln!(
+                "[ngpu dx12 rt] barrier va={:#x} sync {:#x}->{:#x} access {:#x}->{:#x}",
+                barrier
+                    .pResource
+                    .as_ref()
+                    .map_or(0, |r| unsafe { r.GetGPUVirtualAddress() }),
+                barrier.SyncBefore.0,
+                barrier.SyncAfter.0,
+                barrier.AccessBefore.0,
+                barrier.AccessAfter.0,
+            );
+        }
+    }
     unsafe {
         barriers::barrier_buffers(cl7, buffer_barriers);
         barriers::drop_buffer_barriers(buffer_barriers);
@@ -793,6 +808,13 @@ fn record_tlas(
     dest_as
         .built
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    if rt_trace_enabled() {
+        eprintln!(
+            "[ngpu dx12 rt] tlas instances={} inst_va={inst_va:#x} blas_vas={:?}",
+            instances.len(),
+            blases.iter().map(|b| b.gpu_va).collect::<Vec<_>>()
+        );
+    }
     pending_deletions.push(super::types::PendingDeletion::StandaloneResource(inst_res));
     Ok(())
 }
