@@ -867,6 +867,9 @@ impl SlangCompiler {
         layout_checks: &[OwnedLayoutCheck],
         optimization_level: OptimizationLevel,
     ) -> Result<CompiledShaderWithReflection> {
+        // Direct compiles bypassing `ShaderModule` get the same explicit
+        // user-word overflow error instead of Slang's undefined `_uw8+`.
+        super::virtual_main::validate_entry_user_words(original_source)?;
         let t1 = std::time::Instant::now();
         let cache_key = crate::shader_cache::compile_cache_key(
             effective_source,

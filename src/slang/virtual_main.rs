@@ -407,6 +407,42 @@ pub fn transform_virtual_main_with_remaps(source: &str, remaps: Option<&StageRem
     wrapper_block + "#line 1\n" + &modified
 }
 
+/// Reject entries whose scalar parameters exceed the push-constant user
+/// words (`_uw0.._uw7`); generating the wrapper would reference nonexistent
+/// `_uw8+` words. Counts per entry (each entry owns its user words);
+/// conditional parameter blocks count their wider branch, matching the
+/// wrapper's index advance. Covers every stage: compute, vertex/fragment,
+/// ray tracing, and mesh/amplification.
+///
+/// # Errors
+/// [`NgpuError::Validation`] naming the first overflowing entry.
+pub(crate) fn validate_entry_user_words(source: &str) -> Result<(), NgpuError> {
+    fn scalar_count(params: &[Param]) -> usize {
+        params
+            .iter()
+            .filter(|param| param.kind == ParamKind::Scalar)
+            .count()
+    }
+    for entry in find_all_entries(source) {
+        let mut count = 0usize;
+        for item in &entry.params {
+            count += match item {
+                ParamItem::Single(param) => usize::from(param.kind == ParamKind::Scalar),
+                ParamItem::Conditional {
+                    then_params,
+                    else_params,
+                    ..
+                } => scalar_count(then_params).max(scalar_count(else_params)),
+            };
+        }
+        crate::backend::shared::check_user_word_count(
+            count,
+            &format!("entry point `{}` ({:?})", entry.fn_name, entry.stage),
+        )?;
+    }
+    Ok(())
+}
+
 /// How a `[ngpu_compute]` resource parameter is bound on the WebGPU prototype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WgpuComputeResourceKind {
@@ -3034,7 +3070,7 @@ fn emit_entry_attributes(out: &mut String, entry: &EntryDef) {
 /// (`_rs1`/`_rs2` = `routing[1]`/`routing[2]`), so push constant offsets are fixed regardless
 /// of how many params are used.
 fn wrapper_word_names() -> Vec<String> {
-    (0..8u32)
+    (0..crate::backend::shared::MAX_USER_SLOTS)
         .map(|i| format!("_uw{i}"))
         .chain(["_rs0", "_rs1", "_rs2"].map(str::to_owned))
         .collect()
@@ -4034,6 +4070,61 @@ void second(Scattered<uint> data, ThreadId id, uint base) {
         // The stage attribute has to stay adjacent to the function it decorates.
         assert!(!result.contains("#endif\nvoid first"));
         assert!(result.contains("#endif\n[shader(\"compute\")]"));
+    }
+
+    #[test]
+    fn entry_scalar_overflow_is_validation_error_for_every_stage() {
+        let scalars = |count: usize| {
+            (0..count)
+                .map(|i| format!("uint w{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        // Exactly the user-word limit records cleanly; one more would
+        // generate a macro defaulting to the nonexistent `_uw8`.
+        let at_limit = format!(
+            "[ngpu_compute]\n[numthreads(1, 1, 1)]\nvoid cs_main({}) {{}}",
+            scalars(crate::backend::shared::MAX_USER_SLOTS)
+        );
+        assert!(validate_entry_user_words(&at_limit).is_ok());
+
+        let over = scalars(crate::backend::shared::MAX_USER_SLOTS + 1);
+        let mut sources = vec![
+            format!("[ngpu_compute]\n[numthreads(1, 1, 1)]\nvoid cs_main({over}) {{}}"),
+            format!("[ngpu_raygen]\nvoid rgen_main({over}) {{}}"),
+            format!("[ngpu_miss]\nvoid rmiss_main({over}) {{}}"),
+            format!("[ngpu_closesthit]\nvoid rchit_main({over}) {{}}"),
+            format!("[ngpu_anyhit]\nvoid rahit_main({over}) {{}}"),
+            format!("[ngpu_intersection]\nvoid rint_main({over}) {{}}"),
+            format!("[ngpu_mesh]\n[numthreads(1, 1, 1)]\nvoid mesh_main({over}) {{}}"),
+            format!("[ngpu_amplification]\n[numthreads(1, 1, 1)]\nvoid amp_main({over}) {{}}"),
+            // Conditional blocks count their wider branch.
+            format!(
+                "[ngpu_compute]\n[numthreads(1, 1, 1)]\nvoid cs_main(\n#ifdef WIDE\n{over}\n#else\nuint w0\n#endif\n) {{}}"
+            ),
+        ];
+        #[cfg(feature = "graphics")]
+        {
+            sources.push(format!("[ngpu_vertex]\nvoid vs_main({over}) {{}}"));
+            sources.push(format!("[ngpu_fragment]\nvoid fs_main({over}) {{}}"));
+        }
+        for source in &sources {
+            let error =
+                validate_entry_user_words(source).expect_err("scalar overflow must be rejected");
+            assert!(
+                matches!(&error, NgpuError::Validation(message)
+                    if message.contains("uses 9 user words")),
+                "unexpected error for {source:?}: {error}"
+            );
+        }
+        // Entries own their user words independently.
+        let two_entries = format!(
+            "[ngpu_compute]\n[numthreads(1, 1, 1)]\nvoid first({}) {{}}\n\
+             [ngpu_compute]\n[numthreads(1, 1, 1)]\nvoid second({}) {{}}",
+            scalars(crate::backend::shared::MAX_USER_SLOTS),
+            scalars(crate::backend::shared::MAX_USER_SLOTS)
+        );
+        assert!(validate_entry_user_words(&two_entries).is_ok());
     }
 
     #[test]

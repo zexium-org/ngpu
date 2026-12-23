@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **User-word overflow is a validation error.** Entry scalar parameters and `set_bindings`/`set_push_constants` words are limited to the 8 push-constant user words (`_uw0.._uw7`); more previously generated wrappers referencing nonexistent `_uw8+` (Slang undefined-identifier errors) or silently dropped excess words at dispatch. Both now fail explicitly, naming the entry or call and the count; move excess parameters into a broadcast struct.
+
 - **P010 external import.** `TextureFormat::{R16Unorm, Rg16Unorm}` (all backends) and true 16-bit plane views for imported P010: Vulkan `VK_FORMAT_G16_B16R16_2PLANE_420_UNORM` dma-buf, DX12 `DXGI_FORMAT_P010` plane SRVs, Metal `R16Unorm`/`RG16Unorm` IOSurface planes. `PlanarVideoFrame::from_external` now yields those views (uploaded P010 keeps the packed-byte layout); sample them with the new `ngpu_sample_p010_unorm` helper. DX12 import rejects a shared resource whose format does not match the descriptor planes, Vulkan rejects zero `row_pitch` and acquires ownership before registering planes, and Metal destroys already-registered planes when a later plane fails, so a failed import leaks no textures or bindless slots.
 
 - **Declare-miss validation (`NGPU_VALIDATION=declare`, included in `all`).** A dispatch/trace/draw that declares some but not all bound resources (latest `set_bindings`, plus vertex/index/indirect buffers; render passes check the pass union) is a validation error at `finish`, since barriers derive only for declared resources. Declaring nothing stays legal (explicit-barrier style). Off, it costs one flag test per bind/dispatch and tracks nothing.
