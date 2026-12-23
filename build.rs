@@ -532,6 +532,17 @@ fn resolve_slang_bin_dir(
         );
         fallback_dir
     };
+    // Parallel cargo builds share the vendored cache directory; serialize the
+    // download so renames and metadata writes cannot interleave, then recheck
+    // the cache in case another build populated it while we waited.
+    let _lock = DownloadLock::acquire(&destination);
+    if let Ok(metadata) = read_cache_metadata(&destination)
+        && (&metadata.tag, &metadata.asset, &metadata.digest)
+            == (&release.tag, &release.name, &release.digest)
+        && check_slang_dir_sizes(&destination, &resolved.files, &metadata.files).is_ok()
+    {
+        return Ok(destination);
+    }
     println!(
         "cargo:warning=Downloading latest Slang {} ({}) for {} into {}",
         release.tag,
@@ -1088,6 +1099,41 @@ fn download_slang(
     result
 }
 
+/// Directory-creation lock serializing Slang downloads into a shared cache.
+/// Best effort: after a timeout the lock is treated as stale and removed, so a
+/// crashed build cannot wedge later builds forever.
+struct DownloadLock {
+    path: PathBuf,
+}
+
+impl DownloadLock {
+    fn acquire(destination: &Path) -> Self {
+        let parent = destination.parent().unwrap_or(destination);
+        let _ = fs::create_dir_all(parent);
+        let path = parent.join(".ngpu-slang-download.lock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        loop {
+            match fs::create_dir(&path) {
+                Ok(()) => return Self { path },
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Err(_) => {
+                    let _ = fs::remove_dir_all(&path);
+                    let _ = fs::create_dir(&path);
+                    return Self { path };
+                }
+            }
+        }
+    }
+}
+
+impl Drop for DownloadLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     let status = {
@@ -1107,13 +1153,38 @@ fn extract_archive(zip_path: &Path, extract_dir: &Path) -> io::Result<()> {
             .arg(extract_dir)
             .status()
     };
+    // Minimal containers (e.g. lavapipe CI) may lack unzip; fall back to
+    // python3 zipfile, then tar, only when the tool itself is missing.
     #[cfg(not(target_os = "windows"))]
-    let status = std::process::Command::new("unzip")
-        .args(["-o", "-q"])
-        .arg(zip_path)
-        .arg("-d")
-        .arg(extract_dir)
-        .status();
+    let status = {
+        let unzip = std::process::Command::new("unzip")
+            .args(["-o", "-q"])
+            .arg(zip_path)
+            .arg("-d")
+            .arg(extract_dir)
+            .status();
+        match unzip {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let python = std::process::Command::new("python3")
+                    .args(["-m", "zipfile", "-e"])
+                    .arg(zip_path)
+                    .arg(extract_dir)
+                    .status();
+                match python {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        std::process::Command::new("tar")
+                            .arg("-xf")
+                            .arg(zip_path)
+                            .arg("-C")
+                            .arg(extract_dir)
+                            .status()
+                    }
+                    other => other,
+                }
+            }
+            other => other,
+        }
+    };
 
     let status = status.map_err(|e| {
         io::Error::new(
