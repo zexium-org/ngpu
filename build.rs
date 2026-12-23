@@ -5,7 +5,7 @@
 //! same way and embedded next to the Slang libraries, so DXIL compilation does not depend
 //! on a Windows SDK install being on `PATH`. Reruns only when an input
 //! changes (env, `slang/manifest.json`, `ngpu_std` sources); touch the manifest to recheck.
-//! Cache hits compare metadata and file sizes; library hashes verify once, at download.
+//! Cache hits verify library SHA-256 hashes, so a truncated cache restored by CI is re-downloaded instead of embedded.
 //! Missing/incomplete/mismatched binaries fail the build unless `NGPU_ALLOW_MISSING_SLANG=1`.
 
 #![allow(clippy::uninlined_format_args)]
@@ -359,32 +359,6 @@ fn verify_slang_dir(dir: &Path, files: &[String], records: &FileRecords) -> io::
     Ok(())
 }
 
-/// Compares sizes recorded at download; reads metadata only.
-fn check_slang_dir_sizes(dir: &Path, files: &[String], records: &FileRecords) -> io::Result<()> {
-    for file in files {
-        let record = records
-            .get(file)
-            .ok_or_else(|| invalid_data(format!("Slang cache metadata has no size for {file}")))?;
-        let path = dir.join(file);
-        let actual = fs::metadata(&path)
-            .map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("cannot stat Slang library {}: {e}", path.display()),
-                )
-            })?
-            .len();
-        if actual != record.size {
-            return Err(invalid_data(format!(
-                "size mismatch for Slang library {}: expected {} bytes, got {actual}",
-                path.display(),
-                record.size
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn unique_temp_path(parent: &Path, stem: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -541,7 +515,7 @@ fn find_verified_cache(
     for dir in cache_candidates(manifest_dir, platform_dir).ok()? {
         if let Ok(metadata) = read_cache_metadata(&dir) {
             let files: Vec<String> = metadata.files.keys().cloned().collect();
-            if !files.is_empty() && check_slang_dir_sizes(&dir, &files, &metadata.files).is_ok() {
+            if !files.is_empty() && verify_slang_dir(&dir, &files, &metadata.files).is_ok() {
                 return Some((dir, metadata));
             }
         }
@@ -570,7 +544,7 @@ fn cache_matches(
     dxc_matches
         && (&metadata.tag, &metadata.asset, &metadata.digest)
             == (&release.tag, &release.name, &release.digest)
-        && check_slang_dir_sizes(dir, &resolved.files, &metadata.files).is_ok()
+        && verify_slang_dir(dir, &resolved.files, &metadata.files).is_ok()
 }
 
 fn resolve_slang_bin_dir(
