@@ -206,6 +206,7 @@ mod tests {
             .to_string_lossy()
             .to_string();
 
+        #[cfg(not(windows))]
         let targets = [ShaderTarget::Spirv, ShaderTarget::Metal];
         #[cfg(windows)]
         let targets = [ShaderTarget::Spirv, ShaderTarget::Metal, ShaderTarget::Dxil];
