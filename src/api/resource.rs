@@ -54,6 +54,7 @@ impl BindlessId {
         category: ResourceCategory,
         index: u32,
         lease: Option<&Arc<TextureLease>>,
+        resource: Option<BarrierResource>,
     ) -> Option<Self> {
         let (lease_token, generation) = match lease {
             Some(lease) => {
@@ -68,6 +69,18 @@ impl BindlessId {
             }
             None => (0, 0),
         };
+        // Declare-miss validation resolves slots through the runtime registry;
+        // registering only when it is on keeps `BindlessId` (and normal mode)
+        // free of the resource handle. Samplers/accel pass `None`: they cannot
+        // be named by `declare_uses`, so they are never misses. After the lease
+        // check, so an expired lease cannot overwrite a reused slot's entry.
+        if let Some(resource) = resource
+            && runtime
+                .validation()
+                .contains(crate::validation_env::Validation::DECLARE)
+        {
+            runtime.register_bindless_resource(category, index, resource);
+        }
         Some(Self {
             index,
             category,
@@ -387,7 +400,15 @@ impl Buffer {
                 (ResourceCategory::Scattered, self.shared.uav)
             }
         };
-        index.and_then(|index| BindlessId::issue(&self.shared.owned.runtime, category, index, None))
+        index.and_then(|index| {
+            BindlessId::issue(
+                &self.shared.owned.runtime,
+                category,
+                index,
+                None,
+                Some(BarrierResource::Buffer(self.raw())),
+            )
+        })
     }
 }
 
@@ -802,6 +823,7 @@ impl Texture {
                 category,
                 index,
                 self.shared.lease.as_ref(),
+                Some(BarrierResource::Texture(self.raw())),
             )
         })
     }
@@ -854,6 +876,7 @@ impl Sampler {
                 ResourceCategory::Sampler,
                 index,
                 None,
+                None,
             )
         })
     }
@@ -867,6 +890,7 @@ impl crate::accel::AccelerationStructure {
                 self.runtime(),
                 ResourceCategory::Accel,
                 handle.index(),
+                None,
                 None,
             )
         })

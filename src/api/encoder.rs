@@ -53,6 +53,16 @@ pub enum ResourceBarrier<'a> {
 /// Via `declare_uses`, the queue derives barriers at submit (before
 /// render-pass begin). `access` may give direction only; kind is inferred
 /// from stage/resource, or specify e.g. `Access::READ | Access::SAMPLED`.
+///
+/// With `NGPU_VALIDATION=declare` (or `all`), a dispatch/trace/draw that
+/// declares some but not all bound resources is a validation error: barriers
+/// derive only for declared resources, so the rest would race unsynchronized.
+/// The bound set is the latest `set_bindings` (plus vertex/index/indirect
+/// buffers); render passes check the union over the pass, matching how their
+/// declarations hoist. Declaring nothing stays legal (explicit-barrier
+/// style), as do samplers and acceleration structures, which cannot be
+/// declared. Off, the check costs one flag test per bind/dispatch and
+/// tracks nothing.
 pub enum ResourceUse<'a> {
     Buffer {
         buffer: &'a Buffer,
@@ -100,6 +110,35 @@ pub struct CommandEncoder {
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
     /// Declared uses consumed by the next dispatch/trace.
     declared_uses: Vec<DeclaredUse>,
+    /// `Validation::DECLARE` at creation; gates all bound-resource tracking.
+    validate_declares: bool,
+    /// Resources of the latest non-empty `set_bindings`, for declare-miss
+    /// validation. Empty unless `validate_declares`.
+    bound_resources: Vec<BarrierResource>,
+}
+
+/// First bound resource absent from `declared`, if any. No declarations at
+/// all is explicit-barrier style, not a miss.
+fn declare_miss(bound: &[BarrierResource], declared: &[DeclaredUse]) -> Option<BarrierResource> {
+    if declared.is_empty() {
+        return None;
+    }
+    bound
+        .iter()
+        .find(|resource| !declared.iter().any(|use_| use_.resource == **resource))
+        .copied()
+}
+
+fn declare_miss_message(resource: BarrierResource, operation: &str) -> String {
+    let (kind, handle) = match resource {
+        BarrierResource::Buffer(handle) => ("buffer", handle),
+        BarrierResource::Texture(handle) => ("texture", handle),
+        BarrierResource::DepthAttachment(handle) => ("depth attachment", handle),
+    };
+    format!(
+        "bound {kind} {handle} was not declared via declare_uses for this {operation}; \
+         barriers are derived only for declared resources"
+    )
 }
 
 /// Recorded commands ready to submit.
@@ -130,6 +169,10 @@ impl CommandEncoder {
             error: None,
             mip_pipeline,
             declared_uses: Vec::new(),
+            validate_declares: runtime
+                .validation()
+                .contains(crate::validation_env::Validation::DECLARE),
+            bound_resources: Vec::new(),
         }
     }
 
@@ -237,12 +280,62 @@ impl CommandEncoder {
         if !self.validate_bindings(resources, expected) {
             return;
         }
+        self.track_bound(resources);
         if !resources.is_empty() || !words.is_empty() {
             self.push(GpuCommand::BindResourcesRaw {
                 indices: resources.iter().map(|id| id.get()).collect(),
                 user: words.to_vec(),
                 frame_table_base: 0,
             });
+        }
+    }
+
+    /// Resources behind `resources`, for declare-miss validation. Callers
+    /// gate on `validate_declares`; samplers/accel resolve to nothing.
+    pub(super) fn resolve_bound(&self, resources: &[BindlessId]) -> Vec<BarrierResource> {
+        let slots: Vec<_> = resources
+            .iter()
+            .map(|id| (id.category(), id.get()))
+            .collect();
+        self.runtime.bindless_resources(&slots)
+    }
+
+    /// Remember the latest binding set for declare-miss validation.
+    /// Words-only binds (push constants) keep the previous set.
+    fn track_bound(&mut self, resources: &[BindlessId]) {
+        if self.validate_declares && !resources.is_empty() {
+            self.bound_resources = self.resolve_bound(resources);
+        }
+    }
+
+    /// Flag a partial declaration: bound resources the staged declared uses
+    /// do not cover. Render passes check against their own bound set.
+    pub(super) fn check_declared_covers(
+        &mut self,
+        bound: &[BarrierResource],
+        declared: &[DeclaredUse],
+        operation: &str,
+    ) {
+        if self.validate_declares
+            && let Some(missing) = declare_miss(bound, declared)
+        {
+            self.fail_validation(&declare_miss_message(missing, operation));
+        }
+    }
+
+    /// `extra` is a resource the operation reads outside `set_bindings`
+    /// (the indirect-arguments buffer).
+    fn check_dispatch_declares(&mut self, operation: &str, extra: Option<BarrierResource>) {
+        if !self.validate_declares {
+            return;
+        }
+        // The bound set persists across dispatches until the next non-empty
+        // `set_bindings`, matching recorded binding state.
+        let mut bound = self.bound_resources.clone();
+        bound.extend(extra);
+        let missing = declare_miss(&bound, &self.declared_uses);
+        if let Some(missing) = missing {
+            self.fail_validation(&declare_miss_message(missing, operation));
         }
     }
 
@@ -783,6 +876,7 @@ impl ComputePass<'_> {
                 .fail_validation("dispatch_workgroups before set_pipeline");
             return;
         }
+        self.encoder.check_dispatch_declares("dispatch", None);
         self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::Dispatch {
             label: None,
@@ -807,6 +901,8 @@ impl ComputePass<'_> {
             return;
         }
         self.encoder.hold(buffer.keepalive());
+        self.encoder
+            .check_dispatch_declares("dispatch", Some(BarrierResource::Buffer(buffer.raw())));
         self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::DispatchIndirect {
             label: None,
@@ -876,6 +972,7 @@ impl RayTracingPass<'_> {
                 .fail_validation("trace_rays before set_pipeline");
             return;
         }
+        self.encoder.check_dispatch_declares("trace", None);
         self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::TraceRays {
             label: None,
@@ -1250,6 +1347,124 @@ mod tests {
         let sampler = device.create_sampler(&crate::types::SamplerDesc::default())?;
         let wrong = sampler.bindless_id().expect("sampler bindless id");
         assert!(record_binding(&device, &pipeline, wrong).is_err());
+        Ok(())
+    }
+
+    fn device_with(validation: crate::validation_env::Validation) -> Result<Device> {
+        Ok(
+            Device::new((*crate::test_support::mock_runtime_with_validation(validation)).clone())?
+                .0,
+        )
+    }
+
+    #[test]
+    fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
+        use crate::validation_env::Validation;
+        // Record one dispatch binding a+b, declaring the first `declared`.
+        let record = |validation: Validation, declared: usize| -> Result<CommandBuffer> {
+            let device = device_with(validation)?;
+            let pipeline = scattered_pipeline(&device)?;
+            let buffers = [buffer(&device, 64)?, buffer(&device, 64)?];
+            let ids: Vec<_> = buffers
+                .iter()
+                .map(|buffer| {
+                    buffer
+                        .bindless_id(ResourceAccess::ReadWrite)
+                        .expect("bindless id")
+                })
+                .collect();
+            let mut encoder = device.create_command_encoder(None);
+            {
+                let mut pass = encoder.begin_compute_pass(None);
+                pass.set_pipeline(&pipeline);
+                pass.set_bindings(&ids, &[]);
+                if declared > 0 {
+                    let uses: Vec<_> = buffers
+                        .iter()
+                        .take(declared)
+                        .map(|buffer| ResourceUse::buffer(buffer, Access::Write))
+                        .collect();
+                    pass.declare_uses(&uses);
+                }
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.finish()
+        };
+
+        // Partial declaration: b is bound but undeclared, so no barrier
+        // would be derived for it.
+        let error = record(Validation::DECLARE, 1)
+            .err()
+            .expect("partial declaration must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("was not declared via declare_uses"),
+            "unexpected error: {error}"
+        );
+        // Full declaration, no declaration (explicit-barrier style), and
+        // validation off all record cleanly.
+        record(Validation::DECLARE, 2)?;
+        record(Validation::DECLARE, 0)?;
+        record(Validation::empty(), 1)?;
+        Ok(())
+    }
+
+    #[test]
+    fn declare_miss_bound_set_persists_across_dispatches() -> Result<()> {
+        let device = device_with(crate::validation_env::Validation::DECLARE)?;
+        let pipeline = scattered_pipeline(&device)?;
+        let (a, b) = (buffer(&device, 64)?, buffer(&device, 64)?);
+        let ids = [
+            a.bindless_id(ResourceAccess::ReadWrite)
+                .expect("a bindless id"),
+            b.bindless_id(ResourceAccess::ReadWrite)
+                .expect("b bindless id"),
+        ];
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let mut pass = encoder.begin_compute_pass(None);
+            pass.set_pipeline(&pipeline);
+            pass.set_bindings(&ids, &[]);
+            pass.declare_uses(&[
+                ResourceUse::buffer(&a, Access::Write),
+                ResourceUse::buffer(&b, Access::Write),
+            ]);
+            pass.dispatch_workgroups(1, 1, 1);
+            // Bindings persist; declaring only a for the second dispatch
+            // leaves b undeclared.
+            pass.declare_uses(&[ResourceUse::buffer(&a, Access::Write)]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        assert!(encoder.finish().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
+        let device = device_with(crate::validation_env::Validation::DECLARE)?;
+        let pipeline = scattered_pipeline(&device)?;
+        let (data, args) = (buffer(&device, 64)?, buffer(&device, 64)?);
+        let id = data
+            .bindless_id(ResourceAccess::ReadWrite)
+            .expect("data bindless id");
+        let record = |declare_args: bool| -> Result<CommandBuffer> {
+            let mut encoder = device.create_command_encoder(None);
+            {
+                let mut pass = encoder.begin_compute_pass(None);
+                pass.set_pipeline(&pipeline);
+                pass.set_bindings(&[id], &[]);
+                let mut uses = vec![ResourceUse::buffer(&data, Access::Write)];
+                if declare_args {
+                    uses.push(ResourceUse::buffer(&args, Access::READ | Access::INDIRECT));
+                }
+                pass.declare_uses(&uses);
+                pass.dispatch_workgroups_indirect(&args, 0);
+            }
+            encoder.finish()
+        };
+        assert!(record(false).is_err());
+        record(true)?;
         Ok(())
     }
 

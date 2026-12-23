@@ -34,6 +34,8 @@ pub struct MockBackend {
     /// and on every direct submit; toggling after a clone, without a direct submit, does not
     /// affect that session.
     pub barrier_validation: bool,
+    /// Validation categories reported to the runtime (default from env).
+    pub validation: crate::validation_env::Validation,
     #[cfg(feature = "graphics")]
     pub default_surface_format: TextureFormat,
     /// Error returned by the next `begin_frame`, then cleared.
@@ -330,6 +332,7 @@ impl MockBackend {
                 submit_rendezvous: Mutex::new(None),
             }),
             barrier_validation: true,
+            validation: crate::validation_env::Validation::from_env(),
             #[cfg(feature = "graphics")]
             default_surface_format: TextureFormat::Bgra8UnormSrgb,
             #[cfg(feature = "graphics")]
@@ -1957,7 +1960,7 @@ impl GpuBackendMut for MockBackend {
     }
 
     fn validation(&self) -> crate::validation_env::Validation {
-        crate::validation_env::Validation::from_env()
+        self.validation
     }
 
     fn enumerate_adapters(&self) -> Vec<AdapterInfo> {

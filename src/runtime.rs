@@ -339,6 +339,7 @@ impl Adapter {
                 usage_trackers: Mutex::new(Vec::new()),
                 bindless_device_id: NEXT_BINDLESS_DEVICE_ID.fetch_add(1, Ordering::Relaxed),
                 bindless_leases: Mutex::new(HashMap::new()),
+                bindless_resources: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -627,6 +628,10 @@ pub struct DeviceInner {
     /// Weak lease refs by token (`BindlessId` is `Copy`); generation compared
     /// at record time. Dead entries pruned on register/lookup.
     bindless_leases: Mutex<HashMap<u64, Weak<dyn std::any::Any + Send + Sync>>>,
+    /// Slot -> resource for declare-miss validation (`Validation::DECLARE`).
+    /// Populated at `bindless_id` issue only when that check is on, so normal
+    /// mode never locks or allocates here; empty otherwise.
+    bindless_resources: Mutex<HashMap<(ResourceCategory, u32), BarrierResource>>,
 }
 
 impl Clone for Runtime {
@@ -823,6 +828,35 @@ impl Runtime {
             leases.remove(&token);
         }
         lease
+    }
+
+    /// Record the resource behind a bindless slot for declare-miss
+    /// validation. Callers gate on `Validation::DECLARE`. Slot reuse
+    /// overwrites: a stale non-leased id already references the new resource
+    /// in the shader, so resolving to it is the accurate answer.
+    pub(crate) fn register_bindless_resource(
+        &self,
+        category: ResourceCategory,
+        index: u32,
+        resource: BarrierResource,
+    ) {
+        self.inner
+            .bindless_resources
+            .lock_unpoisoned()
+            .insert((category, index), resource);
+    }
+
+    /// Resources behind `slots`, skipping unregistered ones (samplers and
+    /// acceleration structures, which `declare_uses` cannot name).
+    pub(crate) fn bindless_resources(
+        &self,
+        slots: &[(ResourceCategory, u32)],
+    ) -> Vec<BarrierResource> {
+        let registry = self.inner.bindless_resources.lock_unpoisoned();
+        slots
+            .iter()
+            .filter_map(|slot| registry.get(slot).copied())
+            .collect()
     }
 
     /// Forget in every context tracker, at destroy-request time before backend destroy:
@@ -1127,6 +1161,7 @@ impl Runtime {
                 usage_trackers: Mutex::new(Vec::new()),
                 bindless_device_id: NEXT_BINDLESS_DEVICE_ID.fetch_add(1, Ordering::Relaxed),
                 bindless_leases: Mutex::new(HashMap::new()),
+                bindless_resources: Mutex::new(HashMap::new()),
             }),
         })
     }

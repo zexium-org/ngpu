@@ -75,4 +75,12 @@ pub(crate) mod test_support {
     pub fn mock_runtime() -> Arc<Runtime> {
         Arc::new(Runtime::from_backend(Box::new(MockBackend::new())).expect("mock device"))
     }
+
+    pub fn mock_runtime_with_validation(
+        validation: crate::validation_env::Validation,
+    ) -> Arc<Runtime> {
+        let mut backend = MockBackend::new();
+        backend.validation = validation;
+        Arc::new(Runtime::from_backend(Box::new(backend)).expect("mock device"))
+    }
 }
