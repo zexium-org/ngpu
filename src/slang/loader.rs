@@ -7,7 +7,8 @@ use crate::error::Result;
 use anyhow::Context;
 use libloading::Library;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use super::ffi::{
@@ -216,23 +217,19 @@ impl SlangLibrary {
     pub fn load() -> Result<Self> {
         let _span = ngpu_span!("slang.library.load").entered();
 
-        let lib_path = Self::find_library()?;
-        tracing::info!("Loading Slang library from: {}", lib_path.display());
-
-        #[cfg(windows)]
-        set_dll_directory_for_slang_dependencies(&lib_path)
-            .with_context(|| {
-                format!(
-                    "SetDllDirectoryW failed for Slang dependency search ({})",
-                    lib_path.display()
-                )
-            })
-            .map_err(crate::error::NgpuError::from_backend)?;
-
-        // Safety: We're loading a known library with a stable C ABI
-        let library = unsafe { Library::new(&lib_path) }
-            .with_context(|| format!("Failed to load Slang library from {}", lib_path.display()))
-            .map_err(crate::error::NgpuError::from_backend)?;
+        let (lib_path, from_cache) = Self::find_library()?;
+        let library = match Self::open_library(&lib_path) {
+            Ok(library) => library,
+            Err(error) if from_cache => {
+                // A cache restored from CI artifacts can hold a truncated
+                // library that passes existence checks but fails dlopen
+                // ("file too short"). Force one re-extraction and retry.
+                tracing::warn!("Cached Slang library failed to load ({error:#}); re-extracting");
+                let lib_path = Self::ensure_cached_library(true).ok_or(error)?;
+                Self::open_library(&lib_path)?
+            }
+            Err(error) => return Err(error),
+        };
 
         ngpu_event!(
             "slang.library.load",
@@ -251,19 +248,40 @@ impl SlangLibrary {
         })
     }
 
-    /// Find the Slang library path.
+    /// Open the Slang library at `lib_path`.
+    fn open_library(lib_path: &Path) -> Result<Library> {
+        tracing::info!("Loading Slang library from: {}", lib_path.display());
+
+        #[cfg(windows)]
+        set_dll_directory_for_slang_dependencies(lib_path)
+            .with_context(|| {
+                format!(
+                    "SetDllDirectoryW failed for Slang dependency search ({})",
+                    lib_path.display()
+                )
+            })
+            .map_err(crate::error::NgpuError::from_backend)?;
+
+        // Safety: We're loading a known library with a stable C ABI
+        unsafe { Library::new(lib_path) }
+            .with_context(|| format!("Failed to load Slang library from {}", lib_path.display()))
+            .map_err(crate::error::NgpuError::from_backend)
+    }
+
+    /// Find the Slang library path, and whether it came from the extraction
+    /// cache (the only source we may repair by re-extracting).
     ///
     /// Search order:
     /// 1. `NGPU_SLANG_PATH` environment variable (user override)
     /// 2. Next to executable (bundled distribution)
     /// 3. Cache directory (extracted from embedded binaries)
-    fn find_library() -> Result<PathBuf> {
+    fn find_library() -> Result<(PathBuf, bool)> {
         // 1. Check NGPU_SLANG_PATH environment variable (user override)
         if let Ok(path) = std::env::var("NGPU_SLANG_PATH") {
             let path = PathBuf::from(path);
             if path.exists() {
                 tracing::debug!("Using Slang from NGPU_SLANG_PATH: {}", path.display());
-                return Ok(path);
+                return Ok((path, false));
             }
             tracing::warn!("NGPU_SLANG_PATH set but file not found: {}", path.display());
         }
@@ -271,13 +289,13 @@ impl SlangLibrary {
         // 2. Check vendored binaries next to executable
         if let Some(path) = Self::find_vendored_library() {
             tracing::debug!("Using Slang from executable directory: {}", path.display());
-            return Ok(path);
+            return Ok((path, false));
         }
 
         // 3. Check/extract from cache
-        if let Some(path) = Self::ensure_cached_library() {
+        if let Some(path) = Self::ensure_cached_library(false) {
             tracing::debug!("Using Slang from cache: {}", path.display());
-            return Ok(path);
+            return Ok((path, true));
         }
 
         Err(crate::error::NgpuError::from_backend(anyhow::anyhow!(
@@ -329,8 +347,10 @@ impl SlangLibrary {
 
     /// Ensure Slang libraries are extracted to the cache directory.
     ///
-    /// Returns the path to the primary library if successful.
-    fn ensure_cached_library() -> Option<PathBuf> {
+    /// With `force`, re-extract even if the cache looks valid; used to repair
+    /// a cache whose library failed to load. Returns the path to the primary
+    /// library if successful.
+    fn ensure_cached_library(force: bool) -> Option<PathBuf> {
         // Cache is missing or stale — extract. Multiple processes (e.g. nextest
         // workers) may race here; extract_to_cache uses PID-unique temp files so
         // concurrent extractions don't interfere with each other.
@@ -342,30 +362,27 @@ impl SlangLibrary {
 
         let cache_dir = Self::cache_dir()?;
         let primary_path = cache_dir.join(SLANG_PRIMARY);
-        let sentinel_path = cache_dir.join("version.txt");
 
-        // Cache is valid only if the sentinel matches the embedded version and
-        // file set, so adding a library (e.g. DXC on Windows) re-extracts
-        // instead of reusing a cache that lacks it.
-        let cache_valid =
-            fs::read_to_string(&sentinel_path).is_ok_and(|v| v.trim() == Self::sentinel());
-
-        if cache_valid && primary_path.exists() {
+        if !force && cache_is_valid(&cache_dir, SLANG_FILES, &Self::sentinel()) {
             return Some(primary_path);
         }
 
-        let mut extract_result = Ok(());
-
-        EXTRACT_ONCE.call_once(|| {
-            extract_result = Self::extract_to_cache(&cache_dir);
-        });
+        let extract_result = if force {
+            Self::extract_to_cache(&cache_dir)
+        } else {
+            let mut result = Ok(());
+            EXTRACT_ONCE.call_once(|| {
+                result = Self::extract_to_cache(&cache_dir);
+            });
+            result
+        };
 
         if let Err(ref e) = extract_result {
             tracing::warn!("Slang extraction failed: {e:#}");
         }
 
         // Even if *our* extraction failed, another process may have succeeded.
-        if primary_path.exists() {
+        if cache_is_valid(&cache_dir, SLANG_FILES, &Self::sentinel()) {
             Some(primary_path)
         } else {
             None
@@ -382,57 +399,15 @@ impl SlangLibrary {
     }
 
     /// Extract all embedded Slang files to the cache directory.
-    fn extract_to_cache(cache_dir: &PathBuf) -> Result<()> {
+    fn extract_to_cache(cache_dir: &Path) -> Result<()> {
         tracing::info!(
             "Extracting Slang {} to cache: {}",
             SLANG_VERSION,
             cache_dir.display()
         );
 
-        // Create cache directory
-        fs::create_dir_all(cache_dir)
-            .with_context(|| format!("Failed to create cache directory: {}", cache_dir.display()))
+        extract_files(cache_dir, SLANG_FILES, &Self::sentinel())
             .map_err(crate::error::NgpuError::from_backend)?;
-
-        // Extract each file. PID-scoped temp names avoid conflicts when multiple
-        // processes extract concurrently (e.g. cargo-nextest parallel workers).
-        let pid = std::process::id();
-        for (filename, bytes) in SLANG_FILES {
-            let dest_path = cache_dir.join(filename);
-            let temp_path = cache_dir.join(format!("{filename}.{pid}.tmp"));
-
-            fs::write(&temp_path, bytes)
-                .with_context(|| format!("Failed to write Slang library: {}", temp_path.display()))
-                .map_err(crate::error::NgpuError::from_backend)?;
-
-            // rename is atomic on POSIX; on Windows it replaces the target.
-            // If another process already placed the file, that's fine.
-            if let Err(e) = fs::rename(&temp_path, &dest_path) {
-                if dest_path.exists() {
-                    let _ = fs::remove_file(&temp_path);
-                    tracing::debug!("Extracted by another process: {filename}");
-                } else {
-                    return Err::<(), anyhow::Error>(e.into())
-                        .with_context(|| {
-                            format!(
-                                "Failed to rename {} to {}",
-                                temp_path.display(),
-                                dest_path.display()
-                            )
-                        })
-                        .map_err(crate::error::NgpuError::from_backend);
-                }
-            } else {
-                tracing::debug!("Extracted: {filename} ({} bytes)", bytes.len());
-            }
-        }
-
-        // Write the sentinel last so a partial extraction never leaves a valid marker.
-        let sentinel_tmp = cache_dir.join(format!("version.{pid}.txt"));
-        fs::write(&sentinel_tmp, Self::sentinel())
-            .context("Failed to write Slang version sentinel")
-            .map_err(crate::error::NgpuError::from_backend)?;
-        let _ = fs::rename(&sentinel_tmp, cache_dir.join("version.txt"));
 
         ngpu_event!(
             "slang.cache.extracted",
@@ -442,5 +417,140 @@ impl SlangLibrary {
         );
 
         Ok(())
+    }
+}
+
+/// Whether the cache at `cache_dir` holds exactly `files`.
+///
+/// The sentinel must match the embedded version and file set, so adding a
+/// library (e.g. DXC on Windows) re-extracts instead of reusing a cache that
+/// lacks it. Every file's size must also match the embedded bytes: a cache
+/// restored from CI artifacts can contain a truncated library that exists
+/// and carries a valid sentinel yet fails dlopen with "file too short".
+fn cache_is_valid(cache_dir: &Path, files: &[(&str, &[u8])], sentinel: &str) -> bool {
+    let sentinel_matches =
+        fs::read_to_string(cache_dir.join("version.txt")).is_ok_and(|v| v.trim() == sentinel);
+    sentinel_matches
+        && files.iter().all(|(filename, bytes)| {
+            fs::metadata(cache_dir.join(filename))
+                .is_ok_and(|m| m.len() == u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        })
+}
+
+/// Extract `files` into `cache_dir`, writing the sentinel last so a partial
+/// extraction never leaves a valid marker.
+fn extract_files(cache_dir: &Path, files: &[(&str, &[u8])], sentinel: &str) -> anyhow::Result<()> {
+    fs::create_dir_all(cache_dir)
+        .with_context(|| format!("Failed to create cache directory: {}", cache_dir.display()))?;
+
+    // PID-scoped temp names avoid conflicts when multiple processes extract
+    // concurrently (e.g. cargo-nextest parallel workers).
+    let pid = std::process::id();
+    for (filename, bytes) in files {
+        let dest_path = cache_dir.join(filename);
+        let temp_path = cache_dir.join(format!("{filename}.{pid}.tmp"));
+
+        write_synced(&temp_path, bytes)
+            .with_context(|| format!("Failed to write Slang library: {}", temp_path.display()))?;
+
+        // rename is atomic on POSIX; on Windows it replaces the target.
+        if let Err(first_error) = fs::rename(&temp_path, &dest_path) {
+            let dest_size_ok = fs::metadata(&dest_path)
+                .is_ok_and(|m| m.len() == u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            if dest_size_ok {
+                // Another process already placed the same file.
+                let _ = fs::remove_file(&temp_path);
+                tracing::debug!("Extracted by another process: {filename}");
+                continue;
+            }
+            // The destination is corrupt (e.g. truncated by a cache restore)
+            // or locked. Remove it and retry once instead of keeping it.
+            let _ = fs::remove_file(&dest_path);
+            fs::rename(&temp_path, &dest_path).with_context(|| {
+                format!(
+                    "Failed to rename {} to {} (first attempt: {first_error})",
+                    temp_path.display(),
+                    dest_path.display()
+                )
+            })?;
+        }
+        tracing::debug!("Extracted: {filename} ({} bytes)", bytes.len());
+    }
+
+    let sentinel_tmp = cache_dir.join(format!("version.{pid}.txt"));
+    write_synced(&sentinel_tmp, sentinel.as_bytes())
+        .context("Failed to write Slang version sentinel")?;
+    let sentinel_path = cache_dir.join("version.txt");
+    if fs::rename(&sentinel_tmp, &sentinel_path).is_err() {
+        let _ = fs::remove_file(&sentinel_path);
+        fs::rename(&sentinel_tmp, &sentinel_path)
+            .context("Failed to place Slang version sentinel")?;
+    }
+
+    Ok(())
+}
+
+/// Write `bytes` to `path` and fsync before returning, so a rename never
+/// publishes a file whose contents are still only in flight.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cache_is_valid, extract_files};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_cache(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ngpu-slang-cache-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn truncated_cached_library_is_invalid_and_repaired() {
+        let dir = temp_cache("truncated");
+        let files: &[(&str, &[u8])] = &[
+            ("libslang-compiler.so", b"full library bytes"),
+            ("libslang.so", b"other"),
+        ];
+        let sentinel = "1.0\nlibslang-compiler.so\nlibslang.so";
+
+        extract_files(&dir, files, sentinel).expect("extract");
+        assert!(cache_is_valid(&dir, files, sentinel));
+
+        // Simulate a CI cache restore truncating the primary library while
+        // leaving the sentinel intact.
+        fs::write(dir.join("libslang-compiler.so"), b"full").expect("truncate");
+        assert!(!cache_is_valid(&dir, files, sentinel));
+
+        extract_files(&dir, files, sentinel).expect("re-extract");
+        assert!(cache_is_valid(&dir, files, sentinel));
+        assert_eq!(
+            fs::read(dir.join("libslang-compiler.so")).expect("read"),
+            b"full library bytes"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_file_and_stale_sentinel_are_invalid() {
+        let dir = temp_cache("missing");
+        let files: &[(&str, &[u8])] = &[("libslang.so", b"bytes")];
+
+        extract_files(&dir, files, "1.0\nlibslang.so").expect("extract");
+        assert!(!cache_is_valid(&dir, files, "2.0\nlibslang.so"));
+
+        fs::remove_file(dir.join("libslang.so")).expect("remove");
+        assert!(!cache_is_valid(&dir, files, "1.0\nlibslang.so"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
