@@ -203,13 +203,15 @@ const fn shader_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC 
     D3D12_BARRIER_SYNC(sync)
 }
 
-/// Present-only sides are `SYNC_NONE`/`NO_ACCESS`; graphics scopes drop out on
+/// Buffer barrier sync. The present (initial/resting) side is
+/// `SYNC_ALL`/`ACCESS_COMMON`: `SYNC_NONE` must pair with `NO_ACCESS`, which
+/// would discard the COMMON resting state. Graphics scopes drop out on
 /// COMPUTE lists with a compute-shading fallback.
 fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC {
     // Resolve so filled-in kinds imply their scopes.
     let usage = usage.resolved(false);
     if usage.stage == Stage::PRESENT {
-        return D3D12_BARRIER_SYNC_NONE;
+        return D3D12_BARRIER_SYNC_ALL;
     }
     let mut sync = 0;
     if usage.stage.intersects(Stage::SHADER) {
@@ -512,7 +514,8 @@ const fn union_before_state(
     if sync == D3D12_BARRIER_SYNC_NONE.0 {
         (D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS)
     } else if access == 0 {
-        (D3D12_BARRIER_SYNC(sync), D3D12_BARRIER_ACCESS_NO_ACCESS)
+        // Zero access is `COMMON`; `NO_ACCESS` would require `SYNC_NONE`.
+        (D3D12_BARRIER_SYNC(sync), D3D12_BARRIER_ACCESS_COMMON)
     } else {
         (D3D12_BARRIER_SYNC(sync), D3D12_BARRIER_ACCESS(access))
     }
@@ -3540,6 +3543,22 @@ mod barrier_lowering_tests {
     }
 
     #[test]
+    fn present_buffer_side_pairs_sync_all_with_common() {
+        // Regression: SYNC_NONE/ACCESS_COMMON panicked in
+        // assert_sync_access_pairing on WARP (declared first write).
+        for on_direct in [true, false] {
+            assert_eq!(
+                usage_to_dx12_sync(Usage::PRESENT_READ, on_direct),
+                D3D12_BARRIER_SYNC_ALL
+            );
+        }
+        assert_eq!(
+            usage_to_dx12_access_for_buffer(Usage::PRESENT_READ, true),
+            D3D12_BARRIER_ACCESS_COMMON
+        );
+    }
+
+    #[test]
     fn fetch_and_indirect_buffer_access_bits() {
         let vertex = usage_to_dx12_access_for_buffer(Usage::VERTEX_FETCH, true);
         assert_ne!(vertex.0 & D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0, 0);
@@ -3594,6 +3613,18 @@ mod barrier_lowering_tests {
         assert_eq!(access, D3D12_BARRIER_ACCESS_COPY_DEST);
         assert_ne!(sync.0 & D3D12_BARRIER_SYNC_COPY.0, 0);
         assert_ne!(sync.0 & D3D12_BARRIER_SYNC_COMPUTE_SHADING.0, 0);
+    }
+
+    #[test]
+    fn before_union_common_access_keeps_sync() {
+        // COMMON (0) must not become NO_ACCESS beside a nonzero sync.
+        let (sync, access) = union_before_state(
+            (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON),
+            (D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS),
+            D3D12_BARRIER_LAYOUT_COMMON,
+        );
+        assert_eq!(sync, D3D12_BARRIER_SYNC_ALL);
+        assert_eq!(access, D3D12_BARRIER_ACCESS_COMMON);
     }
 
     #[test]
