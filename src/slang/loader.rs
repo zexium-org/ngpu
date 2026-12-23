@@ -50,7 +50,8 @@ unsafe extern "system" {
 }
 
 /// On Windows, dependent DLLs (`slang-glslang.dll`, `spirv-opt`, etc.) live next to the primary
-/// Slang DLL. `LoadLibraryW` does not search that directory for dependencies unless we add it via
+/// Slang DLL, as does `dxcompiler.dll`, which Slang loads by name as its DXIL pass-through
+/// compiler. `LoadLibraryW` does not search that directory unless we add it via
 /// [`SetDllDirectoryW`] (see DLL search order).
 #[cfg(windows)]
 fn set_dll_directory_for_slang_dependencies(lib_path: &std::path::Path) -> std::io::Result<()> {
@@ -343,9 +344,11 @@ impl SlangLibrary {
         let primary_path = cache_dir.join(SLANG_PRIMARY);
         let sentinel_path = cache_dir.join("version.txt");
 
-        // Cache is valid only if the sentinel matches the embedded version.
+        // Cache is valid only if the sentinel matches the embedded version and
+        // file set, so adding a library (e.g. DXC on Windows) re-extracts
+        // instead of reusing a cache that lacks it.
         let cache_valid =
-            fs::read_to_string(&sentinel_path).is_ok_and(|v| v.trim() == SLANG_VERSION);
+            fs::read_to_string(&sentinel_path).is_ok_and(|v| v.trim() == Self::sentinel());
 
         if cache_valid && primary_path.exists() {
             return Some(primary_path);
@@ -367,6 +370,15 @@ impl SlangLibrary {
         } else {
             None
         }
+    }
+
+    fn sentinel() -> String {
+        let mut sentinel = SLANG_VERSION.to_owned();
+        for (filename, _) in SLANG_FILES {
+            sentinel.push('\n');
+            sentinel.push_str(filename);
+        }
+        sentinel
     }
 
     /// Extract all embedded Slang files to the cache directory.
@@ -417,7 +429,7 @@ impl SlangLibrary {
 
         // Write the sentinel last so a partial extraction never leaves a valid marker.
         let sentinel_tmp = cache_dir.join(format!("version.{pid}.txt"));
-        fs::write(&sentinel_tmp, SLANG_VERSION)
+        fs::write(&sentinel_tmp, Self::sentinel())
             .context("Failed to write Slang version sentinel")
             .map_err(crate::error::NgpuError::from_backend)?;
         let _ = fs::rename(&sentinel_tmp, cache_dir.join("version.txt"));

@@ -12,7 +12,14 @@
         "slang-glsl-module.dll",
         "slang-llvm.dll"
       ],
-      "primary": "slang-compiler.dll"
+      "primary": "slang-compiler.dll",
+      "dxc": {
+        "repository": "microsoft/DirectXShaderCompiler",
+        "files": [
+          "bin/x64/dxcompiler.dll",
+          "bin/x64/dxil.dll"
+        ]
+      }
     },
     "linux-x86_64": {
       "repository": "shader-slang/slang",

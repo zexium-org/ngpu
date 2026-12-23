@@ -146,10 +146,12 @@ import sys
 
 tag, asset, digest = sys.argv[1:4]
 files = {}
+sizes = {}
 for line in sys.stdin:
-    filename, file_hash = line.rstrip("\n").split("\t")
+    filename, file_hash, size = line.rstrip("\n").split("\t")
     files[filename] = file_hash
-json.dump({"tag": tag, "asset": asset, "digest": digest, "files": files}, open(sys.argv[4], "w"), indent=2, sort_keys=True)
+    sizes[filename] = size
+json.dump({"tag": tag, "asset": asset, "digest": digest, "files": files, "sizes": sizes}, open(sys.argv[4], "w"), indent=2, sort_keys=True)
 open(sys.argv[4], "a").write("\n")
 ' "$current_tag" "$current_asset" "$current_digest" "$destination_dir/.ngpu-slang-cache.json"
     echo "  ✓ ${current_platform} (${current_tag})"
@@ -188,12 +190,99 @@ while IFS=$'\t' read -r platform tag asset url digest filename; do
 
     # Dereference so bin/ holds the exact bytes build.rs embeds.
     cp -L "$source_path" "${stage_dir}/${filename}"
-    metadata_rows+="${filename}"$'\t'"$(sha256_file "${stage_dir}/${filename}")"$'\n'
+    metadata_rows+="${filename}"$'\t'"$(sha256_file "${stage_dir}/${filename}")"$'\t'"$(wc -c < "${stage_dir}/${filename}" | tr -d ' ')"$'\n'
 done <<EOF
 $MANIFEST_ROWS
 EOF
 
 install_staged_platform
+
+# DXC is Slang's DXIL pass-through compiler on Windows; fetch the latest
+# release (date-named dxc_*.zip asset) into the windows-x86_64 cache and
+# record it in that platform's cache metadata, mirroring build.rs.
+echo "  Downloading DXC (windows-x86_64)..."
+DXC_ROW="$(python3 - <<'PY'
+import json
+import os
+import sys
+import urllib.request
+
+manifest = json.load(open("manifest.json"))
+dxc = manifest["platforms"]["windows-x86_64"]["dxc"]
+api_base = os.environ.get("NGPU_SLANG_GITHUB_API_URL", "https://api.github.com").rstrip("/")
+token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+request = urllib.request.Request(
+    f"{api_base}/repos/{dxc['repository']}/releases/latest",
+    headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ngpu-download",
+        **({"Authorization": f"Bearer {token}"} if token else {}),
+    },
+)
+with urllib.request.urlopen(request) as response:
+    release = json.load(response)
+assets = [
+    asset for asset in release.get("assets", [])
+    if asset.get("name", "").startswith("dxc_") and asset["name"].endswith(".zip")
+]
+if len(assets) != 1:
+    sys.exit(f"error: latest {dxc['repository']} release {release['tag_name']} has no unique dxc_*.zip asset")
+asset = assets[0]
+digest = asset.get("digest") or ""
+if not digest.startswith("sha256:") or len(digest) != len("sha256:") + 64:
+    sys.exit(f"error: GitHub asset {asset['name']} has no SHA-256 digest; refusing unverified download")
+print("\t".join([
+    release["tag_name"],
+    asset["name"],
+    asset["browser_download_url"],
+    digest.removeprefix("sha256:").lower(),
+    ",".join(dxc["files"]),
+]))
+PY
+)"
+IFS=$'\t' read -r dxc_tag dxc_asset dxc_url dxc_digest dxc_files <<< "$DXC_ROW"
+curl -fsSL --retry 3 -H "User-Agent: ngpu-download" -o "${WORK_DIR}/dxc.zip.part" "$dxc_url"
+verify_sha256 "${WORK_DIR}/dxc.zip.part" "$dxc_digest" "DXC archive"
+mv -f "${WORK_DIR}/dxc.zip.part" "${WORK_DIR}/dxc.zip"
+# DXC zip entries use backslash separators; extract by basename via python3.
+python3 - "${WORK_DIR}/dxc.zip" "bin/windows-x86_64" "$dxc_files" <<'PY'
+import os
+import sys
+import zipfile
+
+archive, destination, files = sys.argv[1], sys.argv[2], sys.argv[3].split(",")
+os.makedirs(destination, exist_ok=True)
+with zipfile.ZipFile(archive) as zf:
+    # Manifest entries are archive paths (bin/x64/...): the zip also ships
+    # arm64/x86 builds under the same basenames.
+    by_path = {name.replace("\\", "/"): name for name in zf.namelist()}
+    for filename in files:
+        if filename not in by_path:
+            sys.exit(f"error: required DXC library {filename} not found in archive")
+        basename = filename.rsplit("/", 1)[-1]
+        with zf.open(by_path[filename]) as src, open(os.path.join(destination, basename), "wb") as dst:
+            dst.write(src.read())
+PY
+python3 - "bin/windows-x86_64/.ngpu-slang-cache.json" "bin/windows-x86_64" "$dxc_tag" "$dxc_asset" "$dxc_digest" "$dxc_files" <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+metadata_path, destination, tag, asset, digest, files = sys.argv[1:7]
+metadata = json.load(open(metadata_path))
+metadata["dxc_tag"] = tag
+metadata["dxc_asset"] = asset
+metadata["dxc_digest"] = digest
+for filename in files.split(","):
+    basename = filename.rsplit("/", 1)[-1]
+    path = os.path.join(destination, basename)
+    metadata["files"][basename] = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    metadata.setdefault("sizes", {})[basename] = str(os.path.getsize(path))
+json.dump(metadata, open(metadata_path, "w"), indent=2, sort_keys=True)
+open(metadata_path, "a").write("\n")
+PY
+echo "  ✓ dxc (${dxc_tag})"
 
 echo ""
 echo "Done! Latest verified libraries downloaded to bin/"
