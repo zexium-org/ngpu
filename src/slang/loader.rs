@@ -215,18 +215,32 @@ impl SlangLibrary {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn load() -> Result<Self> {
+        Self::load_from_cache_dir(None)
+    }
+
+    /// [`Self::load`] with an explicit extraction cache directory, so tests
+    /// can reproduce a corrupt CI cache without touching the real one.
+    fn load_from_cache_dir(cache_override: Option<&Path>) -> Result<Self> {
         let _span = ngpu_span!("slang.library.load").entered();
 
-        let (lib_path, from_cache) = Self::find_library()?;
+        let (lib_path, from_cache) = Self::find_library(cache_override)?;
         let library = match Self::open_library(&lib_path) {
             Ok(library) => library,
             Err(error) if from_cache => {
                 // A cache restored from CI artifacts can hold a truncated
                 // library that passes existence checks but fails dlopen
-                // ("file too short"). Force one re-extraction and retry.
+                // ("file too short"). Force one re-extraction and retry;
+                // if the cache directory itself cannot be repaired (full
+                // disk, locked files), extract to a fresh directory instead
+                // of surfacing the original dlopen error alone.
                 tracing::warn!("Cached Slang library failed to load ({error:#}); re-extracting");
-                let lib_path = Self::ensure_cached_library(true).ok_or(error)?;
-                Self::open_library(&lib_path)?
+                match Self::ensure_cached_library(true, cache_override) {
+                    Some(lib_path) => match Self::open_library(&lib_path) {
+                        Ok(library) => library,
+                        Err(retry_error) => Self::load_from_fresh_dir(&error, &retry_error)?,
+                    },
+                    None => Self::load_from_fresh_dir(&error, &error)?,
+                }
             }
             Err(error) => return Err(error),
         };
@@ -245,6 +259,31 @@ impl SlangLibrary {
         Ok(Self {
             _library: library,
             symbols,
+        })
+    }
+
+    /// Extract the embedded libraries to a fresh unique directory and load
+    /// from there. Last resort when the cache directory cannot be repaired;
+    /// the returned error chains every failure so CI logs show why repair
+    /// did not work instead of only the first dlopen error.
+    fn load_from_fresh_dir(
+        first_error: &crate::error::NgpuError,
+        retry_error: &crate::error::NgpuError,
+    ) -> Result<Library> {
+        let dir = std::env::temp_dir().join(format!(
+            "ngpu-slang-{}-{}",
+            SLANG_VERSION,
+            std::process::id()
+        ));
+        let extracted = extract_files(&dir, SLANG_FILES, &Self::sentinel())
+            .map_err(crate::error::NgpuError::from_backend)
+            .and_then(|()| Self::open_library(&dir.join(SLANG_PRIMARY)));
+        extracted.map_err(|fresh_error| {
+            crate::error::NgpuError::from_backend(anyhow::anyhow!(
+                "cached Slang library failed to load ({first_error:#}); \
+                 re-extraction retry failed ({retry_error:#}); \
+                 fresh-directory extraction failed ({fresh_error:#})"
+            ))
         })
     }
 
@@ -275,7 +314,7 @@ impl SlangLibrary {
     /// 1. `NGPU_SLANG_PATH` environment variable (user override)
     /// 2. Next to executable (bundled distribution)
     /// 3. Cache directory (extracted from embedded binaries)
-    fn find_library() -> Result<(PathBuf, bool)> {
+    fn find_library(cache_override: Option<&Path>) -> Result<(PathBuf, bool)> {
         // 1. Check NGPU_SLANG_PATH environment variable (user override)
         if let Ok(path) = std::env::var("NGPU_SLANG_PATH") {
             let path = PathBuf::from(path);
@@ -293,7 +332,7 @@ impl SlangLibrary {
         }
 
         // 3. Check/extract from cache
-        if let Some(path) = Self::ensure_cached_library(false) {
+        if let Some(path) = Self::ensure_cached_library(false, cache_override) {
             tracing::debug!("Using Slang from cache: {}", path.display());
             return Ok((path, true));
         }
@@ -350,7 +389,7 @@ impl SlangLibrary {
     /// With `force`, re-extract even if the cache looks valid; used to repair
     /// a cache whose library failed to load. Returns the path to the primary
     /// library if successful.
-    fn ensure_cached_library(force: bool) -> Option<PathBuf> {
+    fn ensure_cached_library(force: bool, cache_override: Option<&Path>) -> Option<PathBuf> {
         // Cache is missing or stale — extract. Multiple processes (e.g. nextest
         // workers) may race here; extract_to_cache uses PID-unique temp files so
         // concurrent extractions don't interfere with each other.
@@ -360,7 +399,10 @@ impl SlangLibrary {
             return None;
         }
 
-        let cache_dir = Self::cache_dir()?;
+        let cache_dir = match cache_override {
+            Some(dir) => dir.to_owned(),
+            None => Self::cache_dir()?,
+        };
         let primary_path = cache_dir.join(SLANG_PRIMARY);
 
         if !force && cache_is_valid(&cache_dir, SLANG_FILES, &Self::sentinel()) {
@@ -536,6 +578,31 @@ mod tests {
             fs::read(dir.join("libslang-compiler.so")).expect("read"),
             b"full library bytes"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_repairs_truncated_cache_with_old_sentinel() {
+        use super::{SLANG_FILES, SLANG_PRIMARY, SLANG_VERSION, SlangLibrary};
+        if SLANG_FILES.is_empty() {
+            return;
+        }
+        let dir = temp_cache("load-repair");
+        fs::create_dir_all(&dir).expect("create cache dir");
+        // Exact CI scenario: sentinel from an older extraction (version
+        // only, no file list) and a truncated primary library.
+        fs::write(dir.join("version.txt"), SLANG_VERSION).expect("old sentinel");
+        fs::write(dir.join(SLANG_PRIMARY), b"truncated").expect("truncate primary");
+
+        let library = SlangLibrary::load_from_cache_dir(Some(&dir))
+            .expect("load must repair the truncated cache");
+        drop(library);
+        assert!(super::cache_is_valid(
+            &dir,
+            SLANG_FILES,
+            &SlangLibrary::sentinel()
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }
