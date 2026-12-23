@@ -182,6 +182,15 @@ fn declare_render_textures(
             usage,
             render_stages,
         );
+        // Mip views are separate MTLTexture resources; the parent
+        // declaration does not make them resident (see residency.rs).
+        for view in &tex_state.storage_views {
+            encoder.useResource_usage_stages(
+                mtl::as_resource(&**view),
+                mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
+                render_stages,
+            );
+        }
     }
 }
 
