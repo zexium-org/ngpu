@@ -264,6 +264,11 @@ fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC
 /// buffers, so those degrade to shader-resource access. Storage keeps SRV with
 /// UAV (either view may bind); uniform reads use SRV (no CB access is emitted).
 fn usage_to_dx12_access_for_buffer(usage: Usage, is_storage: bool) -> D3D12_BARRIER_ACCESS {
+    // Initial-state side of a derived first-write barrier: buffers rest in
+    // COMMON, not shader-resource.
+    if usage.stage == Stage::PRESENT {
+        return D3D12_BARRIER_ACCESS_COMMON;
+    }
     let resolved = usage.resolved(false);
     let access = resolved.access;
     let mut out = 0;

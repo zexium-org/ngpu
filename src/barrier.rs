@@ -404,6 +404,11 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         let entry = self.entries.entry(resource.clone()).or_default();
         let previous = entry.pending.or(entry.synced);
         let outcome = match previous {
+            // Initial-state side: the resource may rest in any prior state
+            // (fresh, host-written, or used through another context whose
+            // tracker this one cannot see); backends transition from the
+            // layout they actually track.
+            _ if before == Usage::PRESENT_READ => Ok(()),
             Some(previous) if (previous.writes() || after.writes()) && before != previous => {
                 Err(BarrierViolation {
                     resource,
@@ -423,14 +428,25 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
     /// to [`Self::check_barrier`] then [`Self::check_use`] always succeeds.
     #[must_use]
     pub fn needed_barrier(&self, resource: &K, usage: Usage) -> Option<(Usage, Usage)> {
-        let entry = self.entries.get(resource)?;
+        // Untracked (fresh, or forgotten after a host write): a declared
+        // write still needs a transition out of the initial state. DX12
+        // storage buffers rest in COMMON, where UAV writes are invalid and
+        // WARP drops them silently; Vulkan images rest in UNDEFINED.
+        // `PRESENT_READ` is the initial-state side (no sync, common access).
+        // Reads need none: COMMON promotes to shader-resource/copy reads,
+        // and a host write's own post-copy barrier already made it visible.
+        let Some(entry) = self.entries.get(resource) else {
+            return usage.writes().then_some((Usage::PRESENT_READ, usage));
+        };
         if let Some(pending) = entry.pending {
             if pending.writes() || usage.writes() {
                 return Some((pending, usage));
             }
             return None;
         }
-        let synced = entry.synced?;
+        let Some(synced) = entry.synced else {
+            return usage.writes().then_some((Usage::PRESENT_READ, usage));
+        };
         if synced != usage && (synced.writes() || usage.writes()) {
             return Some((synced, usage));
         }
@@ -746,6 +762,30 @@ mod tests {
         tracker
             .check_use(1, Usage::FRAGMENT_SAMPLED_READ)
             .expect("use after forget");
+    }
+
+    #[test]
+    fn untracked_write_needs_initial_barrier_but_read_does_not() {
+        let tracker = new_tracker();
+        assert_eq!(
+            tracker.needed_barrier(&1, Usage::COMPUTE_STORAGE_WRITE),
+            Some((Usage::PRESENT_READ, Usage::COMPUTE_STORAGE_WRITE))
+        );
+        assert_eq!(
+            tracker.needed_barrier(&1, Usage::COMPUTE_STORAGE_READ),
+            None
+        );
+        // Applying the derived initial barrier then the use succeeds.
+        let mut tracker = new_tracker();
+        let (before, after) = tracker
+            .needed_barrier(&1, Usage::COMPUTE_STORAGE_WRITE)
+            .expect("initial barrier");
+        tracker
+            .check_barrier(1, before, after)
+            .expect("derived initial barrier");
+        tracker
+            .check_use(1, Usage::COMPUTE_STORAGE_WRITE)
+            .expect("use after initial barrier");
     }
 
     #[test]

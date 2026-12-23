@@ -1156,10 +1156,12 @@ mod tests {
             ],
             &mut tracker,
         )?;
-        // Barrier lands before the render segment's declared marker.
+        // Initial barrier before the first dispatch; the write->read
+        // barrier lands before the render segment's declared marker.
         assert!(matches!(
             derived.as_slice(),
             [
+                GraphCommand::Compute(GpuCommand::ResourceBarrier(_)),
                 GraphCommand::Compute(GpuCommand::DeclaredUses(_)),
                 GraphCommand::Compute(GpuCommand::Dispatch { .. }),
                 GraphCommand::Compute(GpuCommand::ResourceBarrier(_)),
@@ -1169,11 +1171,18 @@ mod tests {
         ));
         assert_eq!(
             barriers(&derived),
-            vec![ResourceBarrier {
-                resource: texture,
-                before: Usage::COMPUTE_STORAGE_WRITE,
-                after: RENDER_SAMPLED_READ,
-            }]
+            vec![
+                ResourceBarrier {
+                    resource: texture,
+                    before: Usage::PRESENT_READ,
+                    after: Usage::COMPUTE_STORAGE_WRITE,
+                },
+                ResourceBarrier {
+                    resource: texture,
+                    before: Usage::COMPUTE_STORAGE_WRITE,
+                    after: RENDER_SAMPLED_READ,
+                },
+            ]
         );
         Ok(())
     }
@@ -1211,11 +1220,18 @@ mod tests {
         )?;
         assert_eq!(
             barriers(&derived),
-            vec![ResourceBarrier {
-                resource: buffer,
-                before: RENDER_STORAGE_WRITE,
-                after: Usage::COMPUTE_STORAGE_READ,
-            }]
+            vec![
+                ResourceBarrier {
+                    resource: buffer,
+                    before: Usage::PRESENT_READ,
+                    after: RENDER_STORAGE_WRITE,
+                },
+                ResourceBarrier {
+                    resource: buffer,
+                    before: RENDER_STORAGE_WRITE,
+                    after: Usage::COMPUTE_STORAGE_READ,
+                },
+            ]
         );
         Ok(())
     }
