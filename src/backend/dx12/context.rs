@@ -349,6 +349,12 @@ pub(super) fn drain_context_deletion_queue_up_to(
     completed: u64,
 ) {
     let batch = sc.deletion_queue.drain_up_to_completed(completed);
+    if super::rt_trace_enabled() && !batch.is_empty() {
+        eprintln!(
+            "[ngpu dx12 rt] deletion drain completed={completed} releasing {}",
+            batch.len()
+        );
+    }
     if batch.is_empty() {
         return;
     }

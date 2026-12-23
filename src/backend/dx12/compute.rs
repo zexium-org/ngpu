@@ -2706,13 +2706,24 @@ fn finish_staging(
 fn execute_signal_and_finish_device(
     scope: &Dx12SubmitScope<'_>,
     command_list: &ID3D12GraphicsCommandList,
-    device_handle: DeviceHandle,
+    gpu_profile: Option<Dx12GpuProfileResources>,
+    finish: SubmitFinish,
+    staging: StagingFinish,
     stamp_ctx: ContextHandle,
-    slot_idx: usize,
-    used_slots: &[super::types::DeferredSlot],
-    frame_table_row: Option<u32>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
+    let SubmitFinish {
+        device_handle,
+        slot_idx,
+        used_slots,
+        frame_table_row,
+        pending_deletions,
+        ..
+    } = finish;
+    let StagingFinish {
+        texture_uploads: staged_texture_uploads,
+        ..
+    } = staging;
     if let Err(e) = unsafe { command_list.Close() } {
         return Err(close_failure_error(
             scope,
@@ -2784,6 +2795,30 @@ fn execute_signal_and_finish_device(
         let mut registry = descriptors_arc.lock_unpoisoned();
         registry.drain_ready_slot_reclamations(&fences);
     }
+
+    // The direct queue runs asynchronously: resources recorded into this
+    // list (e.g. the TLAS instance-descriptor upload) must retire on the
+    // submission fence, exactly as on the compute route. Dropping them
+    // here freed the instance buffer while the build could still read it.
+    if super::rt_trace_enabled() && !pending_deletions.is_empty() {
+        eprintln!(
+            "[ngpu dx12 rt] direct-queue submit fence={fence_value} \
+             deferring {} pending deletions",
+            pending_deletions.len()
+        );
+    }
+    {
+        let mut sc = scope.sc.lock_unpoisoned();
+        for resource in pending_deletions {
+            sc.deletion_queue.queue(fence_value, resource);
+        }
+    }
+    finish_staging(
+        scope,
+        fence_value,
+        pooled_upload_entries(staged_texture_uploads),
+    );
+    publish_submission(scope, fence_value, gpu_profile);
 
     logical_device
         .submission_worker
@@ -3005,6 +3040,17 @@ fn finish_submission(
     staging: StagingFinish,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
+    if super::rt_trace_enabled() {
+        eprintln!(
+            "[ngpu dx12 rt] submit route={} pending_deletions={}",
+            if device_owner_missing_msg.is_some() {
+                "direct"
+            } else {
+                "compute"
+            },
+            finish.pending_deletions.len()
+        );
+    }
     let Some(msg) = device_owner_missing_msg else {
         return execute_signal_and_finish(scope, command_list, gpu_profile, finish, staging, sync);
     };
@@ -3012,11 +3058,10 @@ fn finish_submission(
     execute_signal_and_finish_device(
         scope,
         command_list,
-        finish.device_handle,
+        gpu_profile,
+        finish,
+        staging,
         stamp_ctx,
-        finish.slot_idx,
-        &finish.used_slots,
-        finish.frame_table_row,
         sync,
     )
 }
