@@ -261,3 +261,45 @@ fn clear_buffer_zeroes_range_then_dispatch_sees_it() -> Result<()> {
     assert_eq!(read_words(&gpu.queue, &buffer, 0, 16)?, expected);
     Ok(())
 }
+
+/// A fresh storage buffer rests in DX12 COMMON, where UAV writes are
+/// invalid (WARP drops them, readback stays zero). The declared first
+/// write must derive the initial-state transition. Regression: ephekta
+/// readback staging and geometry scratch buffers were all-zero on WARP.
+#[test]
+fn declared_write_to_fresh_buffer_lands() -> Result<()> {
+    let Some(gpu) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let buffer = gpu.device.create_buffer(&BufferDesc {
+        label: Some("fresh"),
+        size: u64::from(GROUP_SIZE) * WORD_BYTES,
+        kind: BufferKind::Scattered,
+        element_stride: Some(4),
+        flags: BufferFlags::COPY_SRC,
+    })?;
+    let shader = gpu.device.create_shader(&ShaderDesc {
+        label: Some("fill"),
+        source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(64, 1, 1)]\nvoid cs_main(Scattered<uint> data, ThreadId id) { data[id.x] = id.x + 1; }\n",
+        gpu_types: &[],
+    })?;
+    let pipeline = gpu.device.create_compute_pipeline(&ComputePipelineDesc {
+        label: Some("fill"),
+        shader: &shader,
+    })?;
+    let mut encoder = gpu.device.create_command_encoder(Some("fill"));
+    {
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.declare_uses(&[ngpu::api::ResourceUse::buffer(&buffer, Access::WRITE)]);
+        pass.set_pipeline(&pipeline);
+        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    gpu.queue.submit([encoder.finish()?])?;
+    let expected: Vec<u32> = (1..=GROUP_SIZE).collect();
+    assert_eq!(
+        read_words(&gpu.queue, &buffer, 0, GROUP_SIZE as usize)?,
+        expected
+    );
+    Ok(())
+}
