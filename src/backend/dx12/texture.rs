@@ -304,38 +304,15 @@ fn create_texture_views(
     (sampled, storage)
 }
 
-/// `OpenSharedHandle` takes its own COM reference (caller keeps the `HANDLE`);
-/// each plane holds a clone. No release barrier: the producer's shared fence is
-/// waited on before first GPU use.
-pub(super) fn import_external(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
+/// Plane SRVs are only valid for the resource's real format: NV12/P010
+/// resources take R8/Rg8 resp. R16/Rg16 plane views, anything else must
+/// match the single plane exactly. A mismatch is a debug-layer error
+/// and undefined sampling, so reject it before creating views.
+fn validate_external_planes(
     desc: &crate::types::ExternalTextureDesc<'_>,
-) -> Result<Vec<TextureHandle>> {
-    use crate::types::{ExternalFenceHandle, ExternalHandle};
-    let ExternalHandle::Win32Shared(shared) = desc.handle else {
-        anyhow::bail!("DX12 imports Win32 shared handles only");
-    };
+    resource_desc: &D3D12_RESOURCE_DESC,
+) -> Result<()> {
     let first = desc.planes.first().context("external planes are empty")?;
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?;
-    let raw = windows::Win32::Foundation::HANDLE(shared.get() as *mut std::ffi::c_void);
-    let mut resource: Option<ID3D12Resource> = None;
-    unsafe {
-        logical_device
-            .device
-            .OpenSharedHandle(raw, &raw mut resource)
-    }
-    .context("OpenSharedHandle failed for the external texture")?;
-    let resource = resource.context("OpenSharedHandle returned no external texture")?;
-    let resource_desc = unsafe { resource.GetDesc() };
-    // Plane SRVs are only valid for the resource's real format: NV12/P010
-    // resources take R8/Rg8 resp. R16/Rg16 plane views, anything else must
-    // match the single plane exactly. A mismatch is a debug-layer error
-    // and undefined sampling, so reject it before creating views.
     let plane_formats = desc
         .planes
         .iter()
@@ -360,21 +337,59 @@ pub(super) fn import_external(
         first.width,
         first.height
     );
+    Ok(())
+}
+
+fn wait_external_fence(
+    logical_device: &super::types::LogicalDevice,
+    fence: &crate::types::ExternalFence,
+) -> Result<()> {
+    use crate::types::ExternalFenceHandle;
+    let ExternalFenceHandle::Win32Shared(fence_handle) = &fence.handle else {
+        anyhow::bail!("DX12 imports Win32 shared fences only");
+    };
+    let fence_raw = windows::Win32::Foundation::HANDLE(fence_handle.get() as *mut std::ffi::c_void);
+    let mut shared_fence: Option<ID3D12Fence> = None;
+    unsafe {
+        logical_device
+            .device
+            .OpenSharedHandle(fence_raw, &raw mut shared_fence)
+    }
+    .context("OpenSharedHandle failed for the external fence")?;
+    let shared_fence = shared_fence.context("OpenSharedHandle returned no external fence")?;
+    wait_for_fence(&shared_fence, fence.value)
+}
+
+/// `OpenSharedHandle` takes its own COM reference (caller keeps the `HANDLE`);
+/// each plane holds a clone. No release barrier: the producer's shared fence is
+/// waited on before first GPU use.
+pub(super) fn import_external(
+    state: &Dx12State,
+    device_handle: DeviceHandle,
+    desc: &crate::types::ExternalTextureDesc<'_>,
+) -> Result<Vec<TextureHandle>> {
+    use crate::types::ExternalHandle;
+    let ExternalHandle::Win32Shared(shared) = desc.handle else {
+        anyhow::bail!("DX12 imports Win32 shared handles only");
+    };
+    let logical_device = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+    let raw = windows::Win32::Foundation::HANDLE(shared.get() as *mut std::ffi::c_void);
+    let mut resource: Option<ID3D12Resource> = None;
+    unsafe {
+        logical_device
+            .device
+            .OpenSharedHandle(raw, &raw mut resource)
+    }
+    .context("OpenSharedHandle failed for the external texture")?;
+    let resource = resource.context("OpenSharedHandle returned no external texture")?;
+    let resource_desc = unsafe { resource.GetDesc() };
+    validate_external_planes(desc, &resource_desc)?;
     if let Some(fence) = desc.acquire {
-        let ExternalFenceHandle::Win32Shared(fence_handle) = &fence.handle else {
-            anyhow::bail!("DX12 imports Win32 shared fences only");
-        };
-        let fence_raw =
-            windows::Win32::Foundation::HANDLE(fence_handle.get() as *mut std::ffi::c_void);
-        let mut shared_fence: Option<ID3D12Fence> = None;
-        unsafe {
-            logical_device
-                .device
-                .OpenSharedHandle(fence_raw, &raw mut shared_fence)
-        }
-        .context("OpenSharedHandle failed for the external fence")?;
-        let shared_fence = shared_fence.context("OpenSharedHandle returned no external fence")?;
-        wait_for_fence(&shared_fence, fence.value)?;
+        wait_external_fence(logical_device, fence)?;
     }
 
     let mut handles = Vec::with_capacity(desc.planes.len());
