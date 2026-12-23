@@ -60,11 +60,12 @@ pub(super) fn import(
 
 #[cfg(unix)]
 fn image_format(planes: &[ExternalPlane]) -> Result<sys::VkFormat> {
-    use crate::types::TextureFormat::{R8Unorm, Rg8Unorm};
+    use crate::types::TextureFormat::{R8Unorm, R16Unorm, Rg8Unorm, Rg16Unorm};
     let formats = planes.iter().map(|plane| plane.format).collect::<Vec<_>>();
     match formats.as_slice() {
         [single] => Ok(super::utils::format_to_vk(*single)),
         [R8Unorm, Rg8Unorm] => Ok(sys::VkFormat::FORMAT_G8_B8R8_2PLANE_420_UNORM),
+        [R16Unorm, Rg16Unorm] => Ok(sys::VkFormat::FORMAT_G16_B16R16_2PLANE_420_UNORM),
         [R8Unorm, R8Unorm, R8Unorm] => Ok(sys::VkFormat::FORMAT_G8_B8_R8_3PLANE_420_UNORM),
         other => anyhow::bail!("unsupported external plane formats: {other:?}"),
     }
@@ -203,6 +204,10 @@ mod dma_buf {
             memory_planes.iter().all(|plane| plane.fd_index < fds.len()),
             "dma-buf plane refers to a missing fd"
         );
+        anyhow::ensure!(
+            memory_planes.iter().all(|plane| plane.row_pitch > 0),
+            "dma-buf plane row_pitch must be non-zero for an explicit DRM modifier layout"
+        );
         let first = desc.planes.first().context("external planes are empty")?;
         let first_fd_index = memory_planes.first().map(|plane| plane.fd_index);
         let disjoint = memory_planes
@@ -262,8 +267,10 @@ mod dma_buf {
         if let Some(fence) = desc.acquire {
             wait_acquire_fence(ld, fence)?;
         }
-        let handles = register_planes(ld, device_handle, textures, desc, image, &owner)?;
+        // Acquire before registering: a barrier failure after registration
+        // would leak the plane textures and their bindless slots.
         acquire_from_external(ld, image, aspects)?;
+        let handles = register_planes(ld, device_handle, textures, desc, image, &owner)?;
         tracing::debug!(
             "Imported dma-buf {}x{} planes={} disjoint={disjoint} modifier={modifier:#x}",
             first.width,
@@ -511,5 +518,47 @@ mod dma_buf {
                 .reclaim_texture_slots(handle);
             unsafe { views.destroy_all(&ld.device) };
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::image_format;
+    use crate::types::{ExternalPlane, TextureFormat};
+
+    fn planes(formats: &[TextureFormat]) -> Vec<ExternalPlane> {
+        formats
+            .iter()
+            .map(|&format| ExternalPlane {
+                width: 4,
+                height: 2,
+                format,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn multiplanar_formats_map_to_vulkan() {
+        use crate::backend::vulkan::sys::VkFormat;
+        assert_eq!(
+            image_format(&planes(&[TextureFormat::R8Unorm, TextureFormat::Rg8Unorm]))
+                .expect("nv12"),
+            VkFormat::FORMAT_G8_B8R8_2PLANE_420_UNORM
+        );
+        assert_eq!(
+            image_format(&planes(&[
+                TextureFormat::R16Unorm,
+                TextureFormat::Rg16Unorm
+            ]))
+            .expect("p010"),
+            VkFormat::FORMAT_G16_B16R16_2PLANE_420_UNORM
+        );
+        assert!(
+            image_format(&planes(&[
+                TextureFormat::Rg8Unorm,
+                TextureFormat::Rgba8Unorm
+            ]))
+            .is_err()
+        );
     }
 }

@@ -31,7 +31,7 @@ use windows::Win32::Graphics::{
         D3D12_UNORDERED_ACCESS_VIEW_DESC, D3D12_UNORDERED_ACCESS_VIEW_DESC_0, ID3D12CommandList,
         ID3D12Fence, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
     },
-    Dxgi::Common::DXGI_SAMPLE_DESC,
+    Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_SAMPLE_DESC},
 };
 use windows::core::Interface;
 
@@ -332,6 +332,26 @@ pub(super) fn import_external(
     .context("OpenSharedHandle failed for the external texture")?;
     let resource = resource.context("OpenSharedHandle returned no external texture")?;
     let resource_desc = unsafe { resource.GetDesc() };
+    // Plane SRVs are only valid for the resource's real format: NV12/P010
+    // resources take R8/Rg8 resp. R16/Rg16 plane views, anything else must
+    // match the single plane exactly. A mismatch is a debug-layer error
+    // and undefined sampling, so reject it before creating views.
+    let plane_formats = desc
+        .planes
+        .iter()
+        .map(|plane| plane.format)
+        .collect::<Vec<_>>();
+    let expected = match plane_formats.as_slice() {
+        [TextureFormat::R8Unorm, TextureFormat::Rg8Unorm] => DXGI_FORMAT_NV12,
+        [TextureFormat::R16Unorm, TextureFormat::Rg16Unorm] => DXGI_FORMAT_P010,
+        [single] => format_to_dxgi(*single),
+        other => anyhow::bail!("unsupported external plane formats for DX12: {other:?}"),
+    };
+    anyhow::ensure!(
+        resource_desc.Format == expected,
+        "shared resource format {:?} does not match descriptor planes {plane_formats:?}",
+        resource_desc.Format
+    );
     anyhow::ensure!(
         resource_desc.Width == u64::from(first.width) && resource_desc.Height == first.height,
         "shared resource is {}x{}, descriptor says {}x{}",

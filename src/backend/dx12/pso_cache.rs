@@ -175,6 +175,8 @@ const fn texture_format_tag(f: TextureFormat) -> u8 {
         TextureFormat::Bgra8Unorm => 6,
         TextureFormat::Rgba16Float => 7,
         TextureFormat::Rgba32Float => 8,
+        TextureFormat::R16Unorm => 9,
+        TextureFormat::Rg16Unorm => 10,
     }
 }
 

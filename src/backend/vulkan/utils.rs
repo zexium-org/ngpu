@@ -14,6 +14,8 @@ pub const fn format_to_vk(format: TextureFormat) -> sys::VkFormat {
         TextureFormat::Bgra8Unorm => sys::VkFormat::FORMAT_B8G8R8A8_UNORM,
         TextureFormat::Rgba16Float => sys::VkFormat::FORMAT_R16G16B16A16_SFLOAT,
         TextureFormat::Rgba32Float => sys::VkFormat::FORMAT_R32G32B32A32_SFLOAT,
+        TextureFormat::R16Unorm => sys::VkFormat::FORMAT_R16_UNORM,
+        TextureFormat::Rg16Unorm => sys::VkFormat::FORMAT_R16G16_UNORM,
     }
 }
 
@@ -61,6 +63,8 @@ pub const fn vk_to_format(format: sys::VkFormat) -> Option<TextureFormat> {
         sys::VkFormat::FORMAT_B8G8R8A8_UNORM => Some(TextureFormat::Bgra8Unorm),
         sys::VkFormat::FORMAT_R16G16B16A16_SFLOAT => Some(TextureFormat::Rgba16Float),
         sys::VkFormat::FORMAT_R32G32B32A32_SFLOAT => Some(TextureFormat::Rgba32Float),
+        sys::VkFormat::FORMAT_R16_UNORM => Some(TextureFormat::R16Unorm),
+        sys::VkFormat::FORMAT_R16G16_UNORM => Some(TextureFormat::Rg16Unorm),
         _ => None,
     }
 }
