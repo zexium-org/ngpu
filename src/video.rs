@@ -1,10 +1,15 @@
 //! Planar video frames (NV12/YUV420P/P010): upload and bindless ids.
 //!
-//! Planes are `Interpolated` textures. P010 raw bytes are held as
-//! `Rg8Unorm` (Y) / `Rgba8Unorm` (UV); shaders reconstruct via `ngpu_std`.
+//! Planes are `Interpolated` textures. No backend sets
+//! [`RuntimeFeatures::YCBCR_SAMPLER`], so conversion is manual: sample the
+//! planes and convert in shader via the `ngpu_sample_*` / `ngpu_yuv_*`
+//! helpers in `ngpu_std`. P010 raw bytes are held as `Rg8Unorm` (Y) /
+//! `Rgba8Unorm` (UV) and must be sampled with a nearest filter, since
+//! filtering the packed lo/hi bytes separately corrupts the 10-bit code.
 
 use crate::api::{BindlessId, Device, Queue, Result, Texture, TextureDataLayout, TextureDesc};
 use crate::error::NgpuError;
+use crate::runtime::RuntimeFeatures;
 use crate::types::{
     ExternalFence, ExternalHandle, ExternalPlane, ExternalTextureDesc, ResourceAccess,
     TextureFlags, TextureFormat, TextureKind,
@@ -14,6 +19,35 @@ use crate::types::{
 pub const UNUSED_PLANE_WORD: u32 = 0;
 
 pub const MAX_PLANES: usize = 3;
+
+/// How a planar frame becomes RGB on a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum YcbcrConversion {
+    /// Hardware sampler conversion; one multiplanar texture sampled to RGB.
+    HardwareSampler,
+    /// Per-plane textures sampled and converted in shader (`ngpu_std`
+    /// `ngpu_sample_nv12` / `ngpu_sample_yuv420p` / `ngpu_sample_p010`,
+    /// then `ngpu_yuv_*_to_linear`).
+    ManualShader,
+}
+
+impl YcbcrConversion {
+    /// Path for `features`; manual unless the hardware sampler is reported.
+    #[must_use]
+    pub const fn from_features(features: RuntimeFeatures) -> Self {
+        if features.contains(RuntimeFeatures::YCBCR_SAMPLER) {
+            Self::HardwareSampler
+        } else {
+            Self::ManualShader
+        }
+    }
+
+    /// Path for `device`. Currently [`Self::ManualShader`] everywhere.
+    #[must_use]
+    pub fn for_device(device: &Device) -> Self {
+        Self::from_features(device.runtime().capabilities().features)
+    }
+}
 
 /// Video pixel format; width and height must be even.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -242,6 +276,35 @@ mod tests {
             assert_eq!(format.layout(4, 2).len(), format.plane_count());
             assert!(format.plane_count() <= MAX_PLANES);
         }
+    }
+
+    #[test]
+    fn conversion_path_follows_ycbcr_sampler_feature() {
+        assert_eq!(
+            YcbcrConversion::from_features(RuntimeFeatures::empty()),
+            YcbcrConversion::ManualShader
+        );
+        assert_eq!(
+            YcbcrConversion::from_features(RuntimeFeatures::YCBCR_SAMPLER),
+            YcbcrConversion::HardwareSampler
+        );
+    }
+
+    #[test]
+    fn mock_device_uses_manual_shader_conversion() -> Result<()> {
+        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        assert!(
+            !device
+                .runtime()
+                .capabilities()
+                .features
+                .contains(RuntimeFeatures::YCBCR_SAMPLER)
+        );
+        assert_eq!(
+            YcbcrConversion::for_device(&device),
+            YcbcrConversion::ManualShader
+        );
+        Ok(())
     }
 
     #[test]

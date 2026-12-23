@@ -16,7 +16,7 @@ Compilation targets: SPIR-V (Vulkan), DXIL (DX12), MSL (Metal). Backend defines 
 | --- | --- |
 | `ngpu_std.slang` | Module entry point |
 | `ngpu_std/math.slang` | `PI`, `TAU`, `hash()`, `hash2()`, `center_uv()`, `scale_uv()`, `to_polar()`, `smootherstep()`, exact-arithmetic and sigmoid/tanh helpers |
-| `ngpu_std/color.slang` | `rainbow()`, `palette()`, `heat()`, `hsv_to_rgb()`, `luminance()`, `gamma_correct()` |
+| `ngpu_std/color.slang` | `rainbow()`, `palette()`, `heat()`, `hsv_to_rgb()`, `luminance()`, `gamma_correct()`, manual YCbCr conversion (`ngpu_sample_nv12/yuv420p/p010()`, `ngpu_yuv_*_to_linear()`) |
 | `ngpu_std/vertex.slang` | Fullscreen/colored vertex formats and shaders (below) |
 | `ngpu_std/types.slang` | `DispatchShape`, `Particle2D`, `Particle3D`, `FrameUniforms`, `Transform2D` |
 | `ngpu_std/primitives.slang` | Procedural geometry: `quad_local()`, `quad_uv()`, `quad_position()`, `quad_position_rotated()`, `billboard_position()`, `fullscreen_position()`, `fullscreen_uv()`, line helpers |
@@ -92,4 +92,4 @@ public T ngpu_broadcast<T>(uint slot) {
 
 ## Shader files
 
-Example and test shaders in this directory (`triangle.slang`, `game_of_life*.slang`, `particle_*.slang`, `depth_test.slang`, `vertex_color_2d.slang`, `test_*.slang`) plus `generate_mipmap.slang` (internal 2x2 box filter) and `ngpu_std__color.slang` (color-space conversion helpers). Library registration writes `ngpu_std` sources to a temp directory for the Slang compiler to resolve imports, cleaned up when the `Runtime` drops.
+Example and test shaders in this directory (`triangle.slang`, `game_of_life*.slang`, `particle_*.slang`, `depth_test.slang`, `vertex_color_2d.slang`, `test_*.slang`) plus `generate_mipmap.slang` (internal 2x2 box filter). Library registration writes `ngpu_std` sources to a temp directory for the Slang compiler to resolve imports, cleaned up when the `Runtime` drops.

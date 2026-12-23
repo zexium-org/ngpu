@@ -445,8 +445,22 @@ bitflags! {
         const MESH_SHADERS = 1 << 6;
         /// Amplification shaders; [`crate::api::MeshPipelineDesc::amplification`] may be set.
         const AMPLIFICATION_SHADERS = 1 << 7;
-        /// External image import (Vulkan dma-buf; clear on DX12/Metal).
+        /// External image import without copying.
         const EXTERNAL_TEXTURE = 1 << 8;
+        /// Hardware sampler YCbCr conversion (multiplanar image sampled
+        /// straight to RGB). Clear on every backend today. Vulkan
+        /// (`VK_KHR_sampler_ycbcr_conversion`) conversion is baked into an
+        /// immutable sampler in a descriptor set layout and needs a
+        /// combined image-sampler over a multiplanar view, per
+        /// format/model/range conversion objects, and format-feature
+        /// queries; the bindless heap holds separate texture and sampler
+        /// arrays updated after bind, so it cannot express that, and
+        /// external import exposes per-plane views only. DX12 and Metal
+        /// have no sampler-level equivalent (plane SRVs / IOSurface plane
+        /// textures; conversion lives in separate video-processor APIs).
+        /// Use the manual shader path in [`crate::api::video`] instead;
+        /// see [`crate::api::video::YcbcrConversion`].
+        const YCBCR_SAMPLER = 1 << 9;
     }
 }
 
