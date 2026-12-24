@@ -143,6 +143,34 @@ fn supported_facts(
     Ok(facts)
 }
 
+fn create_argument_buffers(
+    device: &mtl::Device,
+    discrete: bool,
+) -> Result<(mtl::Buffer, Option<mtl::Buffer>)> {
+    let argument_buffer = device
+        .newBufferWithLength_options(
+            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+            MTLResourceOptions::StorageModeShared,
+        )
+        .map(mtl::Buffer::from)
+        .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
+    let argument_device = if discrete {
+        Some(
+            device
+                .newBufferWithLength_options(
+                    mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+                    MTLResourceOptions::StorageModePrivate,
+                )
+                .map(mtl::Buffer::from)
+                .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?,
+        )
+    } else {
+        None
+    };
+    tracing::info!("Created argument buffer");
+    Ok((argument_buffer, argument_device))
+}
+
 pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHandle> {
     let device = select_device(state, adapter_id)?;
 
@@ -167,27 +195,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         "Metal storage plan"
     );
 
-    let argument_buffer = device
-        .newBufferWithLength_options(
-            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
-            MTLResourceOptions::StorageModeShared,
-        )
-        .map(mtl::Buffer::from)
-        .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
-    let argument_device = if memory.discrete {
-        Some(
-            device
-                .newBufferWithLength_options(
-                    mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
-                    MTLResourceOptions::StorageModePrivate,
-                )
-                .map(mtl::Buffer::from)
-                .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?,
-        )
-    } else {
-        None
-    };
-    tracing::info!("Created argument buffer");
+    let (argument_buffer, argument_device) = create_argument_buffers(&device, memory.discrete)?;
 
     let heap_size = INITIAL_HEAP_SIZE;
     crate::backend::metal_storage::debug_refuse_shared_resource(
