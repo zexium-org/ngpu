@@ -4,8 +4,8 @@ use super::{Access, CommandEncoder, ResourceUse, Stage, Usage};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline, RenderTarget};
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, RenderCommand};
 use crate::types::{
-    Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, ResourceCategory, SampleCount,
-    StoreOp, TextureFormat,
+    Color, ColorPassOps, IndexFormat, LoadOp, MAX_COLOR_TARGETS, ResourceAccess, ResourceCategory,
+    SampleCount, StoreOp, TextureFormat,
 };
 use std::ops::Range;
 
@@ -58,7 +58,7 @@ pub struct RenderPass<'a> {
     /// Consumed declared uses, emitted as a pre-pass marker on drop.
     declared_uses: Vec<DeclaredUse>,
     /// Expected kind per slot of the current pipeline.
-    expected: Vec<Option<ResourceCategory>>,
+    expected: Vec<Option<(ResourceCategory, ResourceAccess)>>,
     /// Latest binding set, for declare-miss validation; empty unless enabled.
     bound_resources: Vec<BarrierResource>,
     /// Vertex buffers by slot, for declare-miss validation.
@@ -301,7 +301,7 @@ impl RenderPass<'_> {
         self.commands
             .push(RenderCommand::SetPipeline(pipeline.raw()));
         self.state.insert(RenderPassState::PIPELINE_BOUND);
-        self.expected = pipeline.interface().resources.categories();
+        self.expected = pipeline.interface().resources.expected();
     }
 
     pub fn set_mesh_pipeline(&mut self, pipeline: &MeshPipeline) {
@@ -325,7 +325,7 @@ impl RenderPass<'_> {
         self.commands
             .push(RenderCommand::SetMeshPipeline(pipeline.raw()));
         self.state.insert(RenderPassState::PIPELINE_BOUND);
-        self.expected = pipeline.interface().resources.categories();
+        self.expected = pipeline.interface().resources.expected();
     }
 
     pub fn draw_mesh_tasks(&mut self, x: u32, y: u32, z: u32) {

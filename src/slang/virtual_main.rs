@@ -40,6 +40,7 @@
 
 use crate::checked::{CheckedAt, CheckedSpan};
 use crate::error::NgpuError;
+use crate::types::ResourceCategory;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -173,13 +174,83 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
 pub fn extract_push_constant_categories(
     source: &str,
 ) -> Vec<Option<crate::types::ResourceCategory>> {
-    fn extract_from_params(params: &[ParamItem]) -> Vec<Option<ResourceCategory>> {
-        let mut cats: Vec<Option<ResourceCategory>> = Vec::new();
+    extract_push_constant_expectations(source, category_for_param)
+}
+
+/// Extract per-bindless-slot [`ResourceAccess`](crate::types::ResourceAccess)
+/// expectations from the `[ngpu_*]` entry points in `source`.
+///
+/// `Scattered<T>` expects a UAV (`Write`/`ReadWrite` id), `BufRO<T>` an
+/// SRV (`Read` id); binding the other descriptor kind reads zeros on
+/// DX12/WARP, so `set_bindings` validates this unconditionally.
+/// Merging rules match [`extract_push_constant_categories`].
+#[must_use]
+pub fn extract_push_constant_accesses(source: &str) -> Vec<Option<crate::types::ResourceAccess>> {
+    extract_push_constant_expectations(source, access_for_param)
+}
+
+fn category_for_param(param: &Param) -> Option<ResourceCategory> {
+    match &param.kind {
+        ParamKind::Resource => {
+            let ty = param.ty.trim();
+            if ty.starts_with("Scattered<") || ty.starts_with("BufRO<") || ty == "ByteAddress" {
+                Some(ResourceCategory::Scattered)
+            } else if ty.starts_with("Interpolated<") {
+                Some(ResourceCategory::Texture)
+            } else if ty.starts_with("DirectSpatial<") {
+                Some(ResourceCategory::StorageImage)
+            } else if ty == "Filter" {
+                Some(ResourceCategory::Sampler)
+            } else if ty == "Accel" {
+                Some(ResourceCategory::Accel)
+            } else {
+                None
+            }
+        }
+        ParamKind::Broadcast => Some(ResourceCategory::Broadcast),
+        _ => None,
+    }
+}
+
+fn access_for_param(param: &Param) -> Option<crate::types::ResourceAccess> {
+    use crate::types::ResourceAccess;
+    match &param.kind {
+        ParamKind::Resource => {
+            let ty = param.ty.trim();
+            if ty.starts_with("Scattered<")
+                || ty == "ByteAddress"
+                || ty.starts_with("DirectSpatial<")
+            {
+                Some(ResourceAccess::ReadWrite)
+            } else if ty.starts_with("BufRO<")
+                || ty.starts_with("Interpolated<")
+                || ty == "Filter"
+                || ty == "Accel"
+            {
+                Some(ResourceAccess::Read)
+            } else {
+                None
+            }
+        }
+        ParamKind::Broadcast => Some(ResourceAccess::Read),
+        _ => None,
+    }
+}
+
+fn extract_push_constant_expectations<T: Copy + PartialEq>(
+    source: &str,
+    map: fn(&Param) -> Option<T>,
+) -> Vec<Option<T>> {
+    fn extract_from_params<T: Copy + PartialEq>(
+        params: &[ParamItem],
+        map: fn(&Param) -> Option<T>,
+    ) -> Vec<Option<T>> {
+        let mut cats: Vec<Option<T>> = Vec::new();
         for item in params {
             match item {
                 ParamItem::Single(p) => {
                     if matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast) {
-                        cats.push(category_for_param(p));
+                        cats.push(map(p));
                     }
                 }
                 ParamItem::Conditional {
@@ -203,14 +274,14 @@ pub fn extract_push_constant_categories(
                                 matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
                             })
                             .nth(i)
-                            .and_then(category_for_param);
+                            .and_then(map);
                         let else_cat = else_params
                             .iter()
                             .filter(|p| {
                                 matches!(p.kind, ParamKind::Resource | ParamKind::Broadcast)
                             })
                             .nth(i)
-                            .and_then(category_for_param);
+                            .and_then(map);
                         if then_cat == else_cat {
                             cats.push(then_cat);
                         } else {
@@ -222,29 +293,6 @@ pub fn extract_push_constant_categories(
         }
         cats
     }
-    fn category_for_param(param: &Param) -> Option<ResourceCategory> {
-        match &param.kind {
-            ParamKind::Resource => {
-                let ty = param.ty.trim();
-                if ty.starts_with("Scattered<") || ty.starts_with("BufRO<") || ty == "ByteAddress" {
-                    Some(ResourceCategory::Scattered)
-                } else if ty.starts_with("Interpolated<") {
-                    Some(ResourceCategory::Texture)
-                } else if ty.starts_with("DirectSpatial<") {
-                    Some(ResourceCategory::StorageImage)
-                } else if ty == "Filter" {
-                    Some(ResourceCategory::Sampler)
-                } else if ty == "Accel" {
-                    Some(ResourceCategory::Accel)
-                } else {
-                    None
-                }
-            }
-            ParamKind::Broadcast => Some(ResourceCategory::Broadcast),
-            _ => None,
-        }
-    }
-    use crate::types::ResourceCategory;
 
     let entries = find_all_entries(source);
     if entries.is_empty() {
@@ -252,11 +300,11 @@ pub fn extract_push_constant_categories(
     }
 
     // Fragment shader expectations take precedence (resource binding typically lives there).
-    let mut fragment_cats: Option<Vec<Option<ResourceCategory>>> = None;
-    let mut fallback_cats: Option<Vec<Option<ResourceCategory>>> = None;
+    let mut fragment_cats: Option<Vec<Option<T>>> = None;
+    let mut fallback_cats: Option<Vec<Option<T>>> = None;
 
     for entry in &entries {
-        let cats = extract_from_params(&entry.params);
+        let cats = extract_from_params(&entry.params, map);
         if !cats.is_empty() {
             if entry.stage == Stage::Fragment {
                 fragment_cats = Some(cats);
