@@ -175,6 +175,89 @@ pub fn is_debug_mode() -> bool {
     !env_flag("NGPU_DX12_NO_DEBUG") && cfg!(debug_assertions)
 }
 
+pub(super) fn gbv_enabled() -> bool {
+    (env_flag("NGPU_DX12_GBV") || rt_trace_enabled()) && !env_flag("NGPU_DX12_NO_GBV")
+}
+
+/// Process-wide device create/drop counters for diagnosing concurrent
+/// `D3D12CreateDevice` failures (e.g. `DXGI_ERROR_INVALID_CALL` under WARP
+/// with many parallel test devices). Diagnostics only: printed in debug
+/// mode, no behaviour change.
+static DEVICE_CREATE_ATTEMPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DEVICE_CREATE_SUCCESSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LIVE_LOGICAL_DEVICES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn device_diag_counts() -> (u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        DEVICE_CREATE_ATTEMPTS.load(Relaxed),
+        DEVICE_CREATE_SUCCESSES.load(Relaxed),
+        LIVE_LOGICAL_DEVICES.load(Relaxed),
+    )
+}
+
+pub(super) fn device_diag_attempt(
+    adapter_id: u32,
+    adapter_name: &str,
+    vendor_id: u32,
+    device_id: u32,
+    warp: bool,
+) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let attempt = DEVICE_CREATE_ATTEMPTS.fetch_add(1, Relaxed) + 1;
+    if is_debug_mode() {
+        let (_, successes, live) = device_diag_counts();
+        eprintln!(
+            "[ngpu dx12] device create attempt={attempt} thread={:?} adapter_id={adapter_id} \
+             adapter={adapter_name:?} vendor=0x{vendor_id:04x} device=0x{device_id:04x} \
+             warp={warp} debug={} dred={} gbv={} successes={successes} live={live}",
+            std::thread::current().id(),
+            is_debug_mode(),
+            env_enable_dred(),
+            gbv_enabled(),
+        );
+    }
+    attempt
+}
+
+pub(super) fn device_diag_created(attempt: u64, adapter_id: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    DEVICE_CREATE_SUCCESSES.fetch_add(1, Relaxed);
+    let live = LIVE_LOGICAL_DEVICES.fetch_add(1, Relaxed) + 1;
+    if is_debug_mode() {
+        eprintln!(
+            "[ngpu dx12] device create ok attempt={attempt} thread={:?} \
+             adapter_id={adapter_id} live={live}",
+            std::thread::current().id(),
+        );
+    }
+}
+
+pub(super) fn device_diag_failed(attempt: u64, adapter_id: u32, error: &str) {
+    if is_debug_mode() {
+        let (_, successes, live) = device_diag_counts();
+        eprintln!(
+            "[ngpu dx12] device create FAILED attempt={attempt} thread={:?} \
+             adapter_id={adapter_id} successes={successes} live={live} error={error}",
+            std::thread::current().id(),
+        );
+    }
+}
+
+/// Called from `LogicalDevice::drop`, i.e. when the last `Arc` clone goes
+/// away and the COM device is about to be released, which can happen
+/// outside `DEVICE_LIFETIME_LOCK`.
+pub(super) fn device_diag_dropped(adapter_id: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let live = LIVE_LOGICAL_DEVICES.fetch_sub(1, Relaxed).saturating_sub(1);
+    if is_debug_mode() {
+        eprintln!(
+            "[ngpu dx12] logical device dropped thread={:?} adapter_id={adapter_id} live={live}",
+            std::thread::current().id(),
+        );
+    }
+}
+
 pub fn env_enable_dred() -> bool {
     if std::env::var("NGPU_DX12_NO_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
