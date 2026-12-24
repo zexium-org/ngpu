@@ -3134,6 +3134,14 @@ mod uniform_entry_point_param_binding_tests {
             !msl.contains("array<texture2d<float, access::read_write>"),
             "MSL bindless storage array must not be access::read_write:\n{msl}"
         );
+        // The sampled-to-read_write conversion must go through a
+        // thread-space copy: the argument buffer is `constant`, and the
+        // conversion operator is `device`-qualified, so converting the
+        // constant-space handle directly fails Metal compilation.
+        assert!(
+            msl.contains("texture2d<float, access::read_write>(texture2d<float, access::sample>("),
+            "MSL storage cast must copy via thread space:\n{msl}"
+        );
     }
 
     /// Regression: compiled Metal output must not contain gNgpuDynamic or
