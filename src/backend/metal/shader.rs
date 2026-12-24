@@ -283,13 +283,13 @@ fn log_parameter_blocks(reflection: &crate::slang::ShaderReflection, entry_point
     }
 }
 
-fn patch_msl_for_stage(stage: SlangStage, entry_point: &str, raw_msl: String) -> String {
+fn patch_msl_for_stage(stage: SlangStage, entry_point: &str, raw_msl: &str) -> String {
     let log_if_changed = |before: &str, after: &str, what: &str| {
         if before != after {
             tracing::debug!("Applied {what} for {entry_point}");
         }
     };
-    let raw_msl = patch_bindless_argument_buffer_device(&raw_msl);
+    let raw_msl = patch_bindless_argument_buffer_device(raw_msl);
     match stage {
         SlangStage::Vertex => {
             let patched = patch_vertex_msl_entry_point_params(&raw_msl);
@@ -379,11 +379,7 @@ fn compile_stage_with_reflection(
 
     log_parameter_blocks(&result.reflection, desc.entry_point);
 
-    let raw_msl = result
-        .shader
-        .as_str()
-        .context("Failed to get MSL source")?
-        .to_string();
+    let raw_msl = result.shader.as_str().context("Failed to get MSL source")?;
     let precise_math = desc.stage == SlangStage::Compute
         && desc
             .extra_defines
