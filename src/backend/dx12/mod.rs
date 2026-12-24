@@ -1,5 +1,9 @@
 //! DirectX 12 backend (Feature Level 12.0+, Slang to DXIL SM 6.6).
 //!
+//! `NGPU_DX12_TRACE=1` enables the debug layer plus barrier/dispatch stage
+//! markers and info-queue drains (debug builds drain the info queue after
+//! command-list close, execute, and fence waits even without it, printing
+//! only actual debug-layer messages and device-removed reasons);
 //! `NGPU_DX12_FORCE_WARP=1` forces the WARP software rasterizer (headless CI);
 //! `NGPU_DX12_DISABLE_RESERVED_BUFFERS=1` uses committed resources instead of
 //! reserved/tiled buffers. Contexts own COMPUTE queues; graphics and present run
@@ -157,10 +161,15 @@ pub(super) fn rt_trace_enabled() -> bool {
     env_flag("NGPU_DX12_RT_TRACE")
 }
 
-/// `NGPU_DX12_DEBUG=1`/`NGPU_DX12_RT_TRACE=1` override `NGPU_DX12_NO_DEBUG=1`;
-/// otherwise debug builds only.
+/// General DX12 stage tracing; the RT trace implies it.
+pub(super) fn dx12_trace_enabled() -> bool {
+    env_flag("NGPU_DX12_TRACE") || rt_trace_enabled()
+}
+
+/// `NGPU_DX12_DEBUG=1`/`NGPU_DX12_TRACE=1`/`NGPU_DX12_RT_TRACE=1` override
+/// `NGPU_DX12_NO_DEBUG=1`; otherwise debug builds only.
 pub fn is_debug_mode() -> bool {
-    if env_flag("NGPU_DX12_DEBUG") || rt_trace_enabled() {
+    if env_flag("NGPU_DX12_DEBUG") || dx12_trace_enabled() {
         return true;
     }
     !env_flag("NGPU_DX12_NO_DEBUG") && cfg!(debug_assertions)
@@ -427,7 +436,18 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
             .context("Invalid context handle")?
             .1
             .clone();
-        Ok(Some(Box::new(Dx12TimelineBlockingWait { fence, value })))
+        let device_handle = context::context_device(&self.state, ctx)?;
+        let device = self
+            .state
+            .devices
+            .logical
+            .get(&device_handle)
+            .map(|ld| ld.device.clone());
+        Ok(Some(Box::new(Dx12TimelineBlockingWait {
+            fence,
+            value,
+            device,
+        })))
     }
 
     fn finish_timeline_wait(
@@ -462,6 +482,9 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
                 anyhow::bail!("GPU device removed (TDR): {reason:?}");
             }
             anyhow::bail!("GPU device removed (TDR)");
+        }
+        if let Some(ld) = self.state.devices.logical.get(&device_handle) {
+            compute::dump_info_queue(&ld.device, &format!("finish timeline wait {value}"));
         }
         let drain_to = value.min(completed);
         if let Some(ld) = self.state.devices.logical.get(&device_handle) {
@@ -1307,11 +1330,16 @@ impl crate::backend::GpuBackendSubmitSession for Dx12Backend {
 struct Dx12TimelineBlockingWait {
     fence: windows::Win32::Graphics::Direct3D12::ID3D12Fence,
     value: crate::timeline::TimelineValue,
+    device: Option<windows::Win32::Graphics::Direct3D12::ID3D12Device10>,
 }
 
 impl crate::backend::TimelineBlockingWait for Dx12TimelineBlockingWait {
     fn block(self: Box<Self>) -> Result<()> {
-        utils::wait_for_fence(&self.fence, self.value)
+        let result = utils::wait_for_fence(&self.fence, self.value);
+        if let Some(device) = &self.device {
+            compute::dump_info_queue(device, &format!("timeline wait {}", self.value));
+        }
+        result
     }
 }
 

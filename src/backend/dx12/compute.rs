@@ -782,17 +782,52 @@ fn drain_info_queue(device: &ID3D12Device10) -> Option<String> {
 }
 
 /// Break-on-error stays off so every violation up to the crash is logged.
+///
+/// Debug mode (debug builds, or `NGPU_DX12_DEBUG`/`NGPU_DX12_TRACE`/
+/// `NGPU_DX12_RT_TRACE`) drains after command-list close, execute, and fence
+/// waits. Only actual messages and a device-removed reason print, so a clean
+/// debug run stays silent; the trace flags additionally report empty drains,
+/// which proves the drain ran. Without this, a downstream crate's debug CI
+/// (which sets none of the trace flags) showed zero-output failures with no
+/// debug-layer evidence at all.
 pub(super) fn dump_info_queue(device: &ID3D12Device10, stage: &str) {
-    if !super::rt_trace_enabled() {
+    if !super::is_debug_mode() {
         return;
     }
     match drain_info_queue(device) {
-        Some(messages) => eprintln!("[ngpu dx12 rt] info queue after {stage}:\n{messages}"),
-        None => eprintln!("[ngpu dx12 rt] info queue after {stage}: (no messages)"),
+        Some(messages) => eprintln!("[ngpu dx12] info queue after {stage}:\n{messages}"),
+        None if super::dx12_trace_enabled() => {
+            eprintln!("[ngpu dx12] info queue after {stage}: (no messages)");
+        }
+        None => {}
     }
     let reason = unsafe { device.GetDeviceRemovedReason() };
     if reason.is_err() {
-        eprintln!("[ngpu dx12 rt] device removed after {stage}: {reason:?}");
+        eprintln!("[ngpu dx12] device removed after {stage}: {reason:?}");
+    }
+}
+
+/// Barrier/dispatch stage marker for localising where recording stopped or
+/// which stage a debug-layer message belongs to. Trace flags print every
+/// marker; plain debug mode prints only the first
+/// 256 per process so a downstream debug CI log shows
+/// the opening submits without flooding on dispatch-heavy workloads.
+pub(super) fn stage_marker(message: impl FnOnce() -> String) {
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    const DEBUG_STAGE_MARKER_CAP: usize = 256;
+    static MARKERS_PRINTED: AtomicUsize = AtomicUsize::new(0);
+    static DEBUG_MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+    if super::dx12_trace_enabled() {
+        eprintln!("[ngpu dx12] {}", message());
+        return;
+    }
+    if !*DEBUG_MODE.get_or_init(super::is_debug_mode) {
+        return;
+    }
+    if MARKERS_PRINTED.fetch_add(1, AtomicOrdering::Relaxed) < DEBUG_STAGE_MARKER_CAP {
+        eprintln!("[ngpu dx12] {}", message());
     }
 }
 
@@ -1469,12 +1504,19 @@ fn record_gpu_command(
             }
         }
         GpuCommand::Dispatch {
-            label: _,
+            label,
             workgroups_x,
             workgroups_y,
             workgroups_z,
         } => {
             let _tz = tracy_zone!("dx12.dispatch");
+            stage_marker(|| {
+                format!(
+                    "dispatch label={label:?} workgroups=({workgroups_x}, {workgroups_y}, \
+                     {workgroups_z}) direct_queue={}",
+                    ctx.on_direct_queue
+                )
+            });
             if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
                 unsafe { cl.EndQuery(&prof.heap, D3D12_QUERY_TYPE_TIMESTAMP, base) };
@@ -1489,9 +1531,10 @@ fn record_gpu_command(
         GpuCommand::DispatchIndirect {
             buffer,
             offset,
-            label: _,
+            label,
         } => {
             let _tz = tracy_zone!("dx12.dispatch_indirect");
+            stage_marker(|| format!("dispatch_indirect label={label:?} offset={offset}"));
             let logical_device = scope
                 .devices()
                 .get(&device_handle)
@@ -1541,11 +1584,12 @@ fn record_gpu_command(
             drop(buffers_read);
         }
         GpuCommand::DispatchBatch {
-            label: _,
+            label,
             arg_data,
             count,
         } => {
             let _tz = tracy_zone!("dx12.dispatch_batch");
+            stage_marker(|| format!("dispatch_batch label={label:?} count={count}"));
             let logical_device = scope
                 .devices()
                 .get(&device_handle)
@@ -1739,6 +1783,14 @@ fn record_gpu_command(
                 }
             }
 
+            stage_marker(|| {
+                format!(
+                    "barrier buffers={} textures={} direct_queue={}",
+                    buf_barriers.len(),
+                    tex_barriers.len(),
+                    ctx.on_direct_queue
+                )
+            });
             unsafe { barriers::barrier_groups(cl7, &buf_barriers, &tex_barriers) };
             unsafe { barriers::drop_buffer_barriers(&mut buf_barriers) };
             unsafe { barriers::drop_texture_barriers(&mut tex_barriers) };

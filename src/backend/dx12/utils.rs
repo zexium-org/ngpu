@@ -310,11 +310,18 @@ pub(super) fn execute_with_waits_and_signal_device(
     if api_log_on {
         super::api_log::log_execute_command_lists(queue_id, command_lists.len());
     }
+    super::compute::stage_marker(|| {
+        format!(
+            "execute device queue lists={} fence={fence_value}",
+            command_lists.len()
+        )
+    });
     unsafe {
         logical_device
             .command_queue
             .ExecuteCommandLists(command_lists);
     }
+    super::compute::dump_info_queue(&logical_device.device, "execute (device queue)");
     unsafe {
         logical_device
             .command_queue
@@ -336,7 +343,7 @@ pub(super) fn execute_with_waits_and_signal_device(
 
 /// Caller must pre-allocate `tv` via `allocate_timeline_value`.
 pub(super) fn execute_preallocated_context_submit(
-    _logical_device: &LogicalDevice,
+    logical_device: &LogicalDevice,
     queue: &ID3D12CommandQueue,
     queue_lock: &Arc<Mutex<()>>,
     ctx_fence: &ID3D12Fence,
@@ -357,9 +364,16 @@ pub(super) fn execute_preallocated_context_submit(
     }
     {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.dx12.execute_and_signal");
+        super::compute::stage_marker(|| {
+            format!(
+                "execute context queue lists={} fence={tv}",
+                command_lists.len()
+            )
+        });
         unsafe {
             queue.ExecuteCommandLists(command_lists);
         }
+        super::compute::dump_info_queue(&logical_device.device, "execute (context queue)");
         unsafe {
             queue
                 .Signal(ctx_fence, tv)
@@ -388,6 +402,7 @@ pub(super) fn wait_for_fence_on_device(
     let completed = unsafe { fence.GetCompletedValue() };
     if completed == u64::MAX {
         if let Some(ld) = ld {
+            super::compute::dump_info_queue(&ld.device, "fence wait (device removed)");
             super::diagnostic::first_touch_device_removed(
                 &ld.device,
                 &ld.device_removed,
@@ -411,6 +426,7 @@ pub(super) fn wait_for_fence_on_device(
     let completed_after = unsafe { fence.GetCompletedValue() };
     if completed_after == u64::MAX {
         if let Some(ld) = ld {
+            super::compute::dump_info_queue(&ld.device, "fence wait (device removed)");
             super::diagnostic::first_touch_device_removed(
                 &ld.device,
                 &ld.device_removed,
@@ -420,6 +436,12 @@ pub(super) fn wait_for_fence_on_device(
             );
         }
         anyhow::bail!("GPU device removed after waiting for fence value {value}");
+    }
+    // GPU-execution (GBV) messages only exist once the work has run, so the
+    // post-execute drain can miss them; this is the first point they are
+    // guaranteed visible before a readback result is judged.
+    if let Some(ld) = ld {
+        super::compute::dump_info_queue(&ld.device, &format!("fence wait {value}"));
     }
     Ok(())
 }
