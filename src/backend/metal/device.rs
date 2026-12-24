@@ -163,6 +163,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         heap = ?memory.heap,
         host_buffers = ?memory.host_visible_buffer,
         textures = ?memory.texture,
+        traits = ?facts.traits,
         "Metal storage plan"
     );
 

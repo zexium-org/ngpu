@@ -3126,6 +3126,14 @@ mod uniform_entry_point_param_binding_tests {
             !msl.contains("as_type<texture2d") && !msl.contains("as_type<uint2>"),
             "MSL must not cast texture handles through uint2:\n{msl}"
         );
+        // The bindless storage array is declared sampled and cast to
+        // read-write at the accessor: an argument-buffer array of
+        // access::read_write textures silently reads/writes zero on the
+        // Apple Paravirtual device (array-of-write requires Apple6).
+        assert!(
+            !msl.contains("array<texture2d<float, access::read_write>"),
+            "MSL bindless storage array must not be access::read_write:\n{msl}"
+        );
     }
 
     /// Regression: compiled Metal output must not contain gNgpuDynamic or
