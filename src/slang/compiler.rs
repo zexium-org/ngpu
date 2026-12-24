@@ -3134,16 +3134,16 @@ mod uniform_entry_point_param_binding_tests {
             !msl.contains("array<texture2d<float, access::read_write>"),
             "MSL bindless storage array must not be access::read_write:\n{msl}"
         );
-        // The sampled-to-read_write conversion must go through a
-        // thread-space parameter: the argument buffer is `constant`, and
-        // the conversion operator is not `constant`-qualified, so
-        // converting the constant-space handle directly fails Metal
-        // compilation. Texture handles have no copy constructor, so a
+        // The sampled-to-read_write conversion operator is not
+        // `constant`-qualified and Slang inlines the accessor helper, so
+        // the Metal backend rewrites the bindless argument buffer to
+        // `device*` before handing MSL to Metal (unit-tested there).
+        // Texture handles have no copy constructor, so a
         // `texture2d<float, access::sample>(...)` copy also fails.
         assert!(
             msl.contains("texture2d<float, access::read_write> __ngpu_storage_image_cast(")
                 && !msl.contains("texture2d<float, access::sample>("),
-            "MSL storage cast must pass via thread space:\n{msl}"
+            "MSL storage cast must use the prelude helper:\n{msl}"
         );
     }
 

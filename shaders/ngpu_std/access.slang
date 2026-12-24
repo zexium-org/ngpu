@@ -295,13 +295,12 @@ Texture2D<T> __ngpu_texture_handle<T : ITexelElement>(Texture2D<float4> tex)
 }
 
 /// The storage array is declared sampled (see bindless_resources.slang).
-/// In MSL the argument buffer lives in `constant` address space, and the
-/// sampled-to-read_write texture conversion operator is not
-/// `constant`-qualified, so converting the constant-space handle directly
-/// does not compile. Texture handles have no copy constructor either, so
-/// the handle cannot be copied to thread space with a constructor call.
-/// A prelude helper function takes the handle by value into a thread-space
-/// parameter, where the conversion operator applies.
+/// The sampled-to-read_write texture conversion operator is not
+/// `constant`-qualified, and Slang inlines this accessor, so the Metal
+/// backend rewrites the bindless argument buffer from `constant*` to
+/// `device*` in the generated MSL (patch_bindless_argument_buffer_device);
+/// converting the device-space handle then applies. Texture handles have
+/// no copy constructor, so a thread-space copy cannot substitute.
 RWTexture2D<T> __ngpu_storage_image_handle<T : ITexelElement>(Texture2D<float4> tex)
 {
     __target_switch
