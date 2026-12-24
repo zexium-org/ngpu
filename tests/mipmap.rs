@@ -158,16 +158,89 @@ void cs_main(DirectSpatial<float4> SRC, DirectSpatial<float4> DST,
 }
 ";
 
+const SAMPLED_READ_SHADER: &str = r"
+import ngpu_std;
+
+[ngpu_compute]
+[numthreads(8, 8, 1)]
+void cs_main(Interpolated<float4> SRC, Scattered<uint> OUT, ThreadId id) {
+    if (id.x == 0 && id.y == 0) {
+        float4 texel = SRC[uint2(0, 0)];
+        OUT[0] = uint(texel.x * 255.0 + 0.5);
+        OUT[1] = uint(texel.y * 255.0 + 0.5);
+        OUT[2] = uint(texel.z * 255.0 + 0.5);
+        OUT[3] = uint(texel.w * 255.0 + 0.5);
+    }
+}
+";
+
+const WRITE_READ_SHADER: &str = r"
+import ngpu_std;
+
+[ngpu_compute]
+[numthreads(8, 8, 1)]
+void cs_main(DirectSpatial<float4> DST, Scattered<uint> OUT, ThreadId id) {
+    uint width, height;
+    DST.GetDimensions(width, height);
+    if (id.x >= width || id.y >= height) return;
+    DST[id.xy] = float4(0.25, 0.5, 0.75, 1.0);
+    if (id.x == 0 && id.y == 0) {
+        float4 texel = DST[uint2(0, 0)];
+        OUT[0] = uint(texel.x * 255.0 + 0.5);
+        OUT[1] = uint(texel.y * 255.0 + 0.5);
+        OUT[2] = uint(texel.z * 255.0 + 0.5);
+        OUT[3] = uint(texel.w * 255.0 + 0.5);
+    }
+}
+";
+
 fn diag_texture(gpu: &Gpu, size: u32, mip_levels: u32) -> Result<ngpu::api::Texture> {
+    diag_texture_format(
+        gpu,
+        size,
+        mip_levels,
+        TextureFormat::Rgba8Unorm,
+        TextureKind::Direct,
+    )
+}
+
+fn diag_texture_format(
+    gpu: &Gpu,
+    size: u32,
+    mip_levels: u32,
+    format: TextureFormat,
+    kind: TextureKind,
+) -> Result<ngpu::api::Texture> {
     gpu.device.create_texture(&TextureDesc {
         label: Some("mip_diag"),
         width: size,
         height: size,
-        format: TextureFormat::Rgba8Unorm,
-        kind: TextureKind::Direct,
+        format,
+        kind,
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
         mip_levels,
     })
+}
+
+fn diag_out_buffer(gpu: &Gpu) -> Result<(ngpu::api::Buffer, ngpu::api::BindlessId)> {
+    let out = gpu.device.create_buffer(&BufferDesc {
+        label: Some("mip_diag_out"),
+        size: 32,
+        kind: BufferKind::Scattered,
+        element_stride: Some(4),
+        flags: BufferFlags::COPY_SRC,
+    })?;
+    let slot = out
+        .bindless_id(ResourceAccess::ReadWrite)
+        .ok_or_else(|| NgpuError::Validation("no storage slot for probe buffer".to_string()))?;
+    Ok((out, slot))
+}
+
+fn diag_read_words(gpu: &Gpu, out: &ngpu::api::Buffer) -> Result<[u32; 8]> {
+    let mut words = [0u32; 8];
+    gpu.queue
+        .read_buffer(out, 0, bytemuck::cast_slice_mut(&mut words))?;
+    Ok(words)
 }
 
 fn diag_read_level(gpu: &Gpu, texture: &ngpu::api::Texture, level: u32) -> Result<Vec<u8>> {
@@ -225,18 +298,120 @@ fn first_texel(bytes: &[u8]) -> [u8; CHANNELS] {
     texel
 }
 
+fn diag_round2(gpu: &Gpu) -> Result<String> {
+    let mut report = String::new();
+    // Stage E: sampled (read-only argument-buffer array) read of an uploaded
+    // texel. Separates "texture array access is broken" from "read-write
+    // storage access is broken" (e.g. a device without read-write texture
+    // tier 2 / write texture arrays, where dimensions still resolve).
+    let sampled = diag_texture_format(
+        gpu,
+        SIZE,
+        1,
+        TextureFormat::Rgba8Unorm,
+        TextureKind::DirectInterpolated,
+    )?;
+    gpu.queue.write_texture(
+        &sampled,
+        &base_pixels(),
+        &TextureDataLayout {
+            mip_level: 0,
+            x: 0,
+            y: 0,
+            width: SIZE,
+            height: SIZE,
+        },
+    )?;
+    let (out_e, sampled_out_slot) = diag_out_buffer(gpu)?;
+    diag_dispatch(
+        gpu,
+        SAMPLED_READ_SHADER,
+        &[
+            diag_slot(&sampled, ResourceAccess::Read, 0)?,
+            sampled_out_slot,
+        ],
+    )?;
+    let sampled_words = diag_read_words(gpu, &out_e)?;
+    let _ = write!(
+        report,
+        "E sampled read words={:?} expect=[0, 0, 0, 255]; ",
+        &sampled_words[..4]
+    );
+
+    // Stage F: Rgba32Float storage write. Same read-write tier requirement
+    // as Rgba8Unorm, different format family; separates format conversion
+    // from storage access itself.
+    let float_tex =
+        diag_texture_format(gpu, 4, 1, TextureFormat::Rgba32Float, TextureKind::Direct)?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&float_tex, ResourceAccess::Write, 0)?],
+    )?;
+    let f_bytes = diag_read_level(gpu, &float_tex, 0)?;
+    let mut float_texel = [0f32; 4];
+    for (dst, chunk) in float_texel.iter_mut().zip(f_bytes.as_chunks::<4>().0) {
+        *dst = f32::from_le_bytes(*chunk);
+    }
+    let _ = write!(
+        report,
+        "F rgba32float write texel={float_texel:?} expect=[0.25, 0.5, 0.75, 1.0]; "
+    );
+
+    // Stage G: Rgba16Float storage write, reported as raw half bits
+    // (0.25=0x3400, 0.5=0x3800, 0.75=0x3a00, 1.0=0x3c00).
+    let half_tex = diag_texture_format(gpu, 4, 1, TextureFormat::Rgba16Float, TextureKind::Direct)?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&half_tex, ResourceAccess::Write, 0)?],
+    )?;
+    let g_bytes = diag_read_level(gpu, &half_tex, 0)?;
+    let mut half_bits = [0u16; 4];
+    for (dst, chunk) in half_bits.iter_mut().zip(g_bytes.as_chunks::<2>().0) {
+        *dst = u16::from_le_bytes(*chunk);
+    }
+    let _ = write!(
+        report,
+        "G rgba16float write bits={half_bits:#06x?} expect=[0x3400, 0x3800, 0x3a00, 0x3c00]; "
+    );
+
+    // Stage H: write then read back inside one dispatch. Separates the
+    // storage write landing from cross-submission visibility / readback.
+    let same = diag_texture(gpu, 4, 1)?;
+    let (out_h, same_out_slot) = diag_out_buffer(gpu)?;
+    diag_dispatch(
+        gpu,
+        WRITE_READ_SHADER,
+        &[
+            diag_slot(&same, ResourceAccess::ReadWrite, 0)?,
+            same_out_slot,
+        ],
+    )?;
+    let same_words = diag_read_words(gpu, &out_h)?;
+    let _ = write!(
+        report,
+        "H same-dispatch write-read words={:?} expect=[64, 128, 191, 255]",
+        &same_words[..4]
+    );
+    Ok(report)
+}
+
 /// Stage-by-stage probe for the Metal mipmap failure (level 1 read back as
-/// zero after the residency fix in #76). Each stage isolates one suspect:
-/// plain storage write, mip-view write, mip-view read + dimensions, and
-/// `generate_mipmaps` itself. Fails with the full stage report only when
-/// the generated level is wrong, so a passing backend stays green and a
-/// failing CI log names the first broken stage.
+/// zero after the residency fix in #76; stage A then showed even a plain
+/// single-level storage write lands as zero while dimensions resolve, so
+/// residency of mip views is not the cause). Round 2 stages isolate the
+/// remaining suspects: sampled-array read (E), other storage formats
+/// (F/G), and same-dispatch write-then-read (H), with the adapter name.
+/// Fails with the full stage report only when the generated level is
+/// wrong, so a passing backend stays green and a failing CI log names
+/// the first broken stage.
 #[test]
 fn mip_stage_diagnostics() -> Result<()> {
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
-    let mut report = String::new();
+    let mut report = format!("adapter={:?}; ", gpu.adapter_name);
 
     // Stage A: single-level storage write (no mip view involved).
     let single = diag_texture(&gpu, 4, 1)?;
@@ -329,6 +504,8 @@ fn mip_stage_diagnostics() -> Result<()> {
         report,
         "D generate level0={d0:?} expect=[0, 0, 0, 255] level1={d1:?} expect=[15, 15, 15, 255]"
     );
+
+    report.push_str(&diag_round2(&gpu)?);
 
     if d1[0].abs_diff(15) > 1 {
         return Err(NgpuError::Validation(format!(
