@@ -3118,7 +3118,7 @@ mod uniform_entry_point_param_binding_tests {
                 &[&path],
                 &[],
                 &[],
-                OptimizationLevel::None,
+                OptimizationLevel::Default,
             )
             .expect("Metal MSL compilation failed for bindless textures");
         let msl = String::from_utf8_lossy(&output.shader.data);
@@ -3135,12 +3135,15 @@ mod uniform_entry_point_param_binding_tests {
             "MSL bindless storage array must not be access::read_write:\n{msl}"
         );
         // The sampled-to-read_write conversion must go through a
-        // thread-space copy: the argument buffer is `constant`, and the
-        // conversion operator is `device`-qualified, so converting the
-        // constant-space handle directly fails Metal compilation.
+        // thread-space parameter: the argument buffer is `constant`, and
+        // the conversion operator is not `constant`-qualified, so
+        // converting the constant-space handle directly fails Metal
+        // compilation. Texture handles have no copy constructor, so a
+        // `texture2d<float, access::sample>(...)` copy also fails.
         assert!(
-            msl.contains("texture2d<float, access::read_write>(texture2d<float, access::sample>("),
-            "MSL storage cast must copy via thread space:\n{msl}"
+            msl.contains("texture2d<float, access::read_write> __ngpu_storage_image_cast(")
+                && !msl.contains("texture2d<float, access::sample>("),
+            "MSL storage cast must pass via thread space:\n{msl}"
         );
     }
 
