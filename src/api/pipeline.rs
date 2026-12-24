@@ -7,7 +7,7 @@ use super::resource::check_same_runtime;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
-use crate::types::ResourceCategory;
+use crate::types::{ResourceAccess, ResourceCategory};
 #[cfg(feature = "graphics")]
 use crate::types::{TextureFlags, TextureKind};
 use std::sync::Arc;
@@ -19,13 +19,21 @@ pub struct ComputePipelineDesc<'a> {
     pub shader: &'a ShaderModule,
 }
 
-/// Expected kind per slot; `None` skips `set_bindings` kind validation.
-pub(super) type ExpectedCategories = Arc<[Option<ResourceCategory>]>;
+/// Expected kind and descriptor access per slot; `None` skips
+/// `set_bindings` validation for that slot.
+pub(super) type ExpectedCategories = Arc<[Option<(ResourceCategory, ResourceAccess)>]>;
 
-/// Extract expected kinds from `[ngpu_*]` arguments, in slot order,
-/// matching backend push-constant kind extraction.
+/// Extract expected kinds/accesses from `[ngpu_*]` arguments, in slot
+/// order, matching backend push-constant kind extraction.
 fn expected_categories(shader: &ShaderModule) -> ExpectedCategories {
-    crate::slang::virtual_main::extract_push_constant_categories(shader.source()).into()
+    let categories = crate::slang::virtual_main::extract_push_constant_categories(shader.source());
+    let accesses = crate::slang::virtual_main::extract_push_constant_accesses(shader.source());
+    categories
+        .into_iter()
+        .zip(accesses)
+        .map(|(category, access)| category.zip(access))
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// Compute pipeline; clones share one pipeline.

@@ -38,6 +38,9 @@ pub struct BindlessId {
     /// Backend bindless slot; independent space per category.
     index: u32,
     category: ResourceCategory,
+    /// Descriptor kind the slot holds (SRV vs UAV); validated against
+    /// the shader parameter type at `set_bindings`.
+    access: ResourceAccess,
     /// Issuing device (`Runtime::bindless_device_id`).
     device: u64,
     /// Expirable lease token; 0 means never expires.
@@ -52,6 +55,7 @@ impl BindlessId {
     pub(super) fn issue(
         runtime: &Runtime,
         category: ResourceCategory,
+        access: ResourceAccess,
         index: u32,
         lease: Option<&Arc<TextureLease>>,
         resource: Option<BarrierResource>,
@@ -84,6 +88,7 @@ impl BindlessId {
         Some(Self {
             index,
             category,
+            access,
             device: runtime.bindless_device_id(),
             lease: lease_token,
             generation,
@@ -113,21 +118,30 @@ impl BindlessId {
         self,
         runtime: &Runtime,
         slot: usize,
-        expected: Option<ResourceCategory>,
+        expected: Option<(ResourceCategory, ResourceAccess)>,
     ) -> Result<Option<Arc<TextureLease>>> {
         if self.device != runtime.bindless_device_id() {
             return Err(NgpuError::Validation(
                 "bindless id was created on a different device".to_owned(),
             ));
         }
-        if let Some(expected) = expected
-            && expected != self.category
-        {
-            return Err(NgpuError::Validation(format!(
-                "bindless id kind mismatch at slot {slot}: shader expects {}, got {}",
-                expected.name(),
-                self.category.name()
-            )));
+        if let Some((expected_category, expected_access)) = expected {
+            if expected_category != self.category {
+                return Err(NgpuError::Validation(format!(
+                    "bindless id kind mismatch at slot {slot}: shader expects {}, got {}",
+                    expected_category.name(),
+                    self.category.name()
+                )));
+            }
+            if !self.access.satisfies(expected_access) {
+                return Err(NgpuError::Validation(format!(
+                    "bindless id access mismatch at slot {slot}: shader expects {} \
+                     but id is {}; `Scattered<T>` needs a Write/ReadWrite (UAV) id, \
+                     `BufRO<T>` a Read (SRV) id",
+                    expected_access.name(),
+                    self.access.name()
+                )));
+            }
         }
         if self.lease == 0 {
             return Ok(None);
@@ -404,6 +418,7 @@ impl Buffer {
             BindlessId::issue(
                 &self.shared.owned.runtime,
                 category,
+                access,
                 index,
                 None,
                 Some(BarrierResource::Buffer(self.raw())),
@@ -821,6 +836,7 @@ impl Texture {
             BindlessId::issue(
                 &self.shared.owned.runtime,
                 category,
+                access,
                 index,
                 self.shared.lease.as_ref(),
                 Some(BarrierResource::Texture(self.raw())),
@@ -874,6 +890,7 @@ impl Sampler {
             BindlessId::issue(
                 &self.shared.owned.runtime,
                 ResourceCategory::Sampler,
+                ResourceAccess::Read,
                 index,
                 None,
                 None,
@@ -889,6 +906,7 @@ impl crate::accel::AccelerationStructure {
             BindlessId::issue(
                 self.runtime(),
                 ResourceCategory::Accel,
+                ResourceAccess::Read,
                 handle.index(),
                 None,
                 None,

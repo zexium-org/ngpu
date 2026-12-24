@@ -285,6 +285,30 @@ pub enum ResourceAccess {
     ReadWrite,
 }
 
+impl ResourceAccess {
+    /// Short name for validation messages.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read (SRV)",
+            Self::Write => "write (UAV)",
+            Self::ReadWrite => "read-write (UAV)",
+        }
+    }
+
+    /// True when an id issued with `self` can fill a slot expecting
+    /// `expected`: UAV ids (`Write`/`ReadWrite`) are interchangeable,
+    /// SRV (`Read`) ids only fill read slots. Mixing them reads zeros
+    /// on DX12/WARP instead of erroring.
+    #[must_use]
+    pub const fn satisfies(self, expected: Self) -> bool {
+        match expected {
+            Self::Read => matches!(self, Self::Read),
+            Self::Write | Self::ReadWrite => matches!(self, Self::Write | Self::ReadWrite),
+        }
+    }
+}
+
 /// DX12 descriptor view kind; wrong SRV/UAV index reads zeros on WARP.
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

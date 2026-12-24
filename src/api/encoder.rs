@@ -255,7 +255,7 @@ impl CommandEncoder {
     pub(super) fn validate_bindings(
         &mut self,
         resources: &[BindlessId],
-        expected: &[Option<ResourceCategory>],
+        expected: &[Option<(ResourceCategory, crate::types::ResourceAccess)>],
     ) -> bool {
         for (slot, id) in resources.iter().enumerate() {
             let expected = expected.get(slot).copied().flatten();
@@ -283,7 +283,7 @@ impl CommandEncoder {
         &mut self,
         resources: &[BindlessId],
         words: &[u32],
-        expected: &[Option<ResourceCategory>],
+        expected: &[Option<(ResourceCategory, crate::types::ResourceAccess)>],
     ) {
         if !self.check_user_words(words) || !self.validate_bindings(resources, expected) {
             return;
@@ -1352,6 +1352,19 @@ mod tests {
             .expect("wrong-kind bindless id must be rejected");
         assert!(
             error.to_string().contains("kind mismatch"),
+            "unexpected error: {error}"
+        );
+
+        // Read (SRV) id into a Scattered (UAV) slot: same category,
+        // wrong descriptor kind; reads zeros on DX12/WARP.
+        let srv = scattered
+            .bindless_id(ResourceAccess::Read)
+            .expect("scattered SRV bindless id");
+        let error = record_binding(&device, &pipeline, srv)
+            .err()
+            .expect("SRV id in Scattered slot must be rejected");
+        assert!(
+            error.to_string().contains("access mismatch"),
             "unexpected error: {error}"
         );
 

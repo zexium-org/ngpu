@@ -186,6 +186,16 @@ impl PipelineResourceContract {
         self.resources.iter().map(|r| Some(r.category)).collect()
     }
 
+    /// Expected kind and descriptor access per slot, for
+    /// `set_bindings` validation.
+    #[must_use]
+    pub fn expected(&self) -> Vec<Option<(ResourceCategory, ResourceAccess)>> {
+        self.resources
+            .iter()
+            .map(|r| r.slot_access().map(|access| (r.category, access)))
+            .collect()
+    }
+
     #[must_use]
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.resources.iter().position(|r| r.name == name)
