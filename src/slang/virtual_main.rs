@@ -163,7 +163,7 @@ pub fn extract_binding_element_type_names(source: &str) -> Vec<Option<String>> {
     fragment_names.or(fallback_names).unwrap_or_default()
 }
 
-/// Extract per-bindless-slot [`ResourceCategory`](crate::types::ResourceCategory) expectations from the
+/// Extract per-bindless-slot [`ResourceCategory`] expectations from the
 /// `[ngpu_*]` entry points in `source`.
 ///
 /// Returns a vector indexed by bindless slot. Each element is `Some(category)`
