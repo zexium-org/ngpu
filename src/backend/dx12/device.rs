@@ -248,9 +248,23 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         .find(|a| a.adapter_id == adapter_id)
         .context("Invalid adapter ID")?;
 
+    let adapter_name = String::from_utf16_lossy(&adapter.desc.Description)
+        .trim_end_matches('\0')
+        .to_string();
+    let diag_attempt = super::device_diag_attempt(
+        adapter_id,
+        &adapter_name,
+        adapter.desc.VendorId,
+        adapter.desc.DeviceId,
+        adapter_id == super::WARP_ADAPTER_ID,
+    );
     let mut device: Option<ID3D12Device> = None;
-    unsafe { D3D12CreateDevice(&adapter.adapter, D3D_FEATURE_LEVEL_12_0, &raw mut device) }
-        .context("Failed to create D3D12 device")?;
+    if let Err(e) =
+        unsafe { D3D12CreateDevice(&adapter.adapter, D3D_FEATURE_LEVEL_12_0, &raw mut device) }
+    {
+        super::device_diag_failed(diag_attempt, adapter_id, &format!("{e:?}"));
+        return Err(e).context("Failed to create D3D12 device");
+    }
 
     let device = device.context("D3D12CreateDevice returned null")?;
     let device = device_with_enhanced_barriers(&device)?;
@@ -619,6 +633,7 @@ pub(super) fn create(state: &mut Dx12State, adapter_id: u32) -> Result<DeviceHan
         );
         super::compute::dump_info_queue(&ld.device, "device create");
     }
+    super::device_diag_created(diag_attempt, adapter_id);
     tracing::info!(
         "Created DX12 device {} for adapter {} (raytracing tier {})",
         handle,

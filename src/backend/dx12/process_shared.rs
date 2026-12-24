@@ -4,9 +4,7 @@
 use super::cast::saturating_u32;
 use super::device;
 use super::types::DxgiAdapterInfo;
-use super::{
-    WARP_ADAPTER_ID, env_allow_warp, env_enable_dred, env_flag, is_debug_mode, rt_trace_enabled,
-};
+use super::{WARP_ADAPTER_ID, env_allow_warp, env_enable_dred, is_debug_mode, rt_trace_enabled};
 use anyhow::{Context, Result};
 use std::sync::{Arc, Once, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{D3D12GetDebugInterface, ID3D12Debug, ID3D12Debug1};
@@ -65,8 +63,7 @@ fn init_debug_layer() {
             super::diagnostic::enable_dred_settings();
         }
 
-        let enable_gbv =
-            (env_flag("NGPU_DX12_GBV") || rt_trace_enabled()) && !env_flag("NGPU_DX12_NO_GBV");
+        let enable_gbv = super::gbv_enabled();
         if !enable_gbv {
             return;
         }

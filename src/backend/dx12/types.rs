@@ -689,6 +689,12 @@ pub struct LogicalDevice {
     pub submission_worker: std::sync::Arc<super::super::submission_worker::SubmissionWorker>,
 }
 
+impl Drop for LogicalDevice {
+    fn drop(&mut self) {
+        super::device_diag_dropped(self.adapter_id);
+    }
+}
+
 pub type SharedLogicalDevice = Arc<LogicalDevice>;
 
 pub type SharedSubmissionContext = Arc<Mutex<Dx12SubmissionContext>>;
