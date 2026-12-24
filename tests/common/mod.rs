@@ -7,7 +7,6 @@ use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
-    pub adapter_name: String,
     _instance: Instance,
 }
 
@@ -17,7 +16,7 @@ impl Gpu {
         let adapter = instance
             .request_adapter(&RequestAdapterOptions::default())
             .ok()?;
-        let adapter_name = adapter.get_info().name;
+        eprintln!("adapter: {}", adapter.get_info().name);
         let runtime = adapter
             .request_runtime(&RuntimeDescriptor::default())
             .ok()?;
@@ -25,7 +24,6 @@ impl Gpu {
         Some(Self {
             device,
             queue,
-            adapter_name,
             _instance: instance,
         })
     }

@@ -402,7 +402,7 @@ fn diag_round2(gpu: &Gpu) -> Result<String> {
 /// single-level storage write lands as zero while dimensions resolve, so
 /// residency of mip views is not the cause). Round 2 stages isolate the
 /// remaining suspects: sampled-array read (E), other storage formats
-/// (F/G), and same-dispatch write-then-read (H), with the adapter name.
+/// (F/G), and same-dispatch write-then-read (H).
 /// Fails with the full stage report only when the generated level is
 /// wrong, so a passing backend stays green and a failing CI log names
 /// the first broken stage.
@@ -411,7 +411,7 @@ fn mip_stage_diagnostics() -> Result<()> {
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
-    let mut report = format!("adapter={:?}; ", gpu.adapter_name);
+    let mut report = String::from("mip stages: ");
 
     // Stage A: single-level storage write (no mip view involved).
     let single = diag_texture(&gpu, 4, 1)?;
