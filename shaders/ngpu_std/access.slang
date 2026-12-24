@@ -296,15 +296,25 @@ Texture2D<T> __ngpu_texture_handle<T : ITexelElement>(Texture2D<float4> tex)
 
 /// The storage array is declared sampled (see bindless_resources.slang).
 /// In MSL the argument buffer lives in `constant` address space, and the
-/// sampled-to-read_write texture conversion operator is `device`-qualified,
-/// so converting the constant-space handle directly does not compile.
-/// Copy the handle to a thread-space temporary first (the inner sampled
-/// constructor), then convert that temporary to read-write.
+/// sampled-to-read_write texture conversion operator is not
+/// `constant`-qualified, so converting the constant-space handle directly
+/// does not compile. Texture handles have no copy constructor either, so
+/// the handle cannot be copied to thread space with a constructor call.
+/// A prelude helper function takes the handle by value into a thread-space
+/// parameter, where the conversion operator applies.
 RWTexture2D<T> __ngpu_storage_image_handle<T : ITexelElement>(Texture2D<float4> tex)
 {
     __target_switch
     {
-    case metal: __intrinsic_asm "texture2d<float, access::read_write>(texture2d<float, access::sample>($0))";
+    case metal:
+        __requirePrelude(R"(
+            texture2d<float, access::read_write> __ngpu_storage_image_cast(
+                texture2d<float, access::sample> tex)
+            {
+                return texture2d<float, access::read_write>(tex);
+            }
+        )");
+        __intrinsic_asm "__ngpu_storage_image_cast($0)";
     default: return reinterpret<RWTexture2D<T>>(tex);
     }
 }
