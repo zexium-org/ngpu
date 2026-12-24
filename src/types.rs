@@ -234,6 +234,12 @@ pub enum TextureFormat {
 }
 
 impl TextureFormat {
+    /// sRGB-encoded formats; they have no typed storage (UAV) view, so
+    /// texture creation rejects them with a storage kind.
+    pub(crate) const fn is_srgb(self) -> bool {
+        matches!(self, Self::Rgba8UnormSrgb | Self::Bgra8UnormSrgb)
+    }
+
     #[must_use]
     pub const fn bytes_per_pixel(&self) -> u32 {
         match self {

@@ -76,7 +76,9 @@ impl Device {
     /// Create a texture.
     ///
     /// # Errors
-    /// Width or height is 0, or backend creation fails.
+    /// Width or height is 0, an sRGB format is combined with a storage kind
+    /// (`Direct`/`DirectInterpolated`; sRGB has no typed UAV/storage view),
+    /// or backend creation fails.
     pub fn create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture> {
         Texture::create(&self.runtime, desc)
     }

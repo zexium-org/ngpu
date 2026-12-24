@@ -434,6 +434,9 @@ pub struct TextureDesc<'a> {
     pub width: u32,
     /// Height in pixels (nonzero).
     pub height: u32,
+    /// sRGB formats are sampled/render only: combining one with a storage
+    /// kind (`Direct`/`DirectInterpolated`) is a validation error, since
+    /// sRGB has no typed UAV/storage view.
     pub format: TextureFormat,
     pub kind: TextureKind,
     pub flags: TextureFlags,
@@ -532,6 +535,26 @@ impl Texture {
         desc: &TextureDesc<'_>,
         stamp: Option<Arc<UseStamp>>,
     ) -> Result<Self> {
+        // sRGB formats have no typed UAV/storage view: DX12 creating one
+        // (R8G8B8A8_UNORM_SRGB) is a debug-layer error that removes the
+        // device, and Vulkan/Metal storage images likewise cannot carry
+        // sRGB encoding. Reject on every backend before any native call.
+        // The surface compute-scratch texture is created inside the
+        // backends (and exposed via `borrowed`), so it never passes here.
+        if desc.format.is_srgb()
+            && matches!(
+                desc.kind,
+                TextureKind::Direct | TextureKind::DirectInterpolated
+            )
+        {
+            return Err(NgpuError::Validation(format!(
+                "sRGB texture format {:?} cannot be used with {:?} (storage/UAV): \
+                 sRGB formats have no typed storage view; use the non-sRGB UNORM \
+                 format for storage and convert in the shader, or Interpolated \
+                 for sampled sRGB",
+                desc.format, desc.kind
+            )));
+        }
         if desc.width == 0 || desc.height == 0 {
             return Err(NgpuError::Validation(
                 "texture extent must be non-zero".to_owned(),
@@ -931,6 +954,51 @@ mod tests {
             element_stride: Some(4),
             flags: BufferFlags::empty(),
         }
+    }
+
+    fn texture_desc(format: TextureFormat, kind: TextureKind) -> TextureDesc<'static> {
+        TextureDesc {
+            label: None,
+            width: 4,
+            height: 4,
+            format,
+            kind,
+            flags: TextureFlags::empty(),
+            mip_levels: 1,
+        }
+    }
+
+    /// sRGB + storage kind is rejected before the backend sees it (a typed
+    /// sRGB UAV removes the DX12 device); sampled sRGB and storage UNORM
+    /// stay legal.
+    #[test]
+    fn srgb_storage_texture_is_a_validation_error() -> Result<()> {
+        let runtime = (*crate::test_support::mock_runtime()).clone();
+        let (device, _queue) = Device::new(runtime.clone())?;
+        let mut kept = Vec::new();
+        for format in [TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8UnormSrgb] {
+            for kind in [TextureKind::Direct, TextureKind::DirectInterpolated] {
+                let Err(error) = device.create_texture(&texture_desc(format, kind)) else {
+                    return Err(NgpuError::Validation(format!(
+                        "{format:?} + {kind:?} was not rejected"
+                    )));
+                };
+                assert!(
+                    matches!(&error, NgpuError::Validation(message) if message.contains("sRGB")),
+                    "{format:?} + {kind:?}: unexpected error {error:?}"
+                );
+            }
+            kept.push(device.create_texture(&texture_desc(format, TextureKind::Interpolated))?);
+        }
+        for format in [TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Unorm] {
+            for kind in [TextureKind::Direct, TextureKind::DirectInterpolated] {
+                kept.push(device.create_texture(&texture_desc(format, kind))?);
+            }
+        }
+        // Only the six legal creations reached the backend.
+        assert_eq!(kept.len(), 6);
+        runtime.with_mock_backend(|mock| assert_eq!(mock.texture_count(), 6))?;
+        Ok(())
     }
 
     /// Dropping inside `with_mock_backend` defers destroy until closure exit.
