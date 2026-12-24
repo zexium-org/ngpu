@@ -294,7 +294,10 @@ Texture2D<T> __ngpu_texture_handle<T : ITexelElement>(Texture2D<float4> tex)
     }
 }
 
-RWTexture2D<T> __ngpu_storage_image_handle<T : ITexelElement>(RWTexture2D<float4> tex)
+/// The storage array is declared sampled (see bindless_resources.slang);
+/// the handle itself is the same 8-byte resource id, so pass it through
+/// unchanged and let the local type carry read-write access.
+RWTexture2D<T> __ngpu_storage_image_handle<T : ITexelElement>(Texture2D<float4> tex)
 {
     __target_switch
     {
