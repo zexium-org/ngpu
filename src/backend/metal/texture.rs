@@ -323,11 +323,17 @@ fn register_texture_slots(
         }
     }
 
-    let has_sampled = matches!(
-        access,
-        TextureKind::Interpolated | TextureKind::DirectInterpolated
-    );
-    let sampled_arg_buffer_index = has_sampled.then(|| {
+    // Every kind also gets a sampled slot, including Direct (whose sampled
+    // slot stays internal: `bindless_id(Read)` still returns `None`).
+    // Round-4 stage diagnostics on the Apple Paravirtual device
+    // (rw_texture_tier2, argument_buffers_tier2, apple6=false, mac2=true)
+    // showed the only landing storage write was stage L, a
+    // DirectInterpolated texture, while every Direct storage write read
+    // back zero and Direct storage reads worked. The sole encode-path
+    // difference between the kinds is this sampled-slot registration, so
+    // Direct textures now take the same path. Hypothesis, judged by CI:
+    // stages A/F/G/H/P/S/T and `generated_levels_match_box_filter` land.
+    let sampled_arg_buffer_index = {
         let local = logical_device.resource_registry.register_texture(handle);
         encode_texture_slot(
             &logical_device.argument_buffer,
@@ -335,8 +341,8 @@ fn register_texture_slots(
             ResourceRegistry::texture_global_index(local),
             texture,
         );
-        local
-    });
+        Some(local)
+    };
     Ok(TextureSlots {
         storage_arg_indices,
         storage_views,
