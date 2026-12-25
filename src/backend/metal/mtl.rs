@@ -298,6 +298,33 @@ const _: () = assert!(
 
 /// Host integer to `NSUInteger`; negative/oversized saturates to
 /// `NSUInteger::MAX`, which Metal validation rejects instead of wrapping.
+/// CPU-written staging read back by a blit: Managed on macOS so
+/// `didModifyRange` can publish host writes (a persistent Shared buffer's
+/// host writes are not ordered before GPU reads; stale slot encodes and
+/// frame-table rows were observed on the paravirtual device). Shared
+/// elsewhere, where Managed does not exist.
+pub const fn staging_options() -> MTLResourceOptions {
+    #[cfg(target_os = "macos")]
+    {
+        MTLResourceOptions::StorageModeManaged
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        MTLResourceOptions::StorageModeShared
+    }
+}
+
+/// Publish host writes to a [`staging_options`] buffer before the command
+/// buffer that reads it is committed.
+pub fn flush_staging(buffer: &BufferRef, length: u64) {
+    #[cfg(target_os = "macos")]
+    buffer.didModifyRange(NSRange::new(0, ns_uint(length)));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (buffer, length);
+    }
+}
+
 pub fn ns_uint<T: TryInto<NSUInteger>>(value: T) -> NSUInteger {
     value.try_into().unwrap_or(NSUInteger::MAX)
 }
