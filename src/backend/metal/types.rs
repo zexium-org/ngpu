@@ -650,9 +650,6 @@ pub struct LogicalDevice {
     pub argument_buffer: mtl::Buffer,
     /// Private GPU-read snapshot, blit-copied per command buffer.
     pub argument_device: mtl::Buffer,
-    /// Orders the snapshot blit before the encoder that reads it; hazard
-    /// tracking alone left first-use dispatches reading stale slots.
-    pub snapshot_fence: mtl::Fence,
     pub argument_encoder: SyncArgumentEncoder,
     pub texture_encoder: SyncArgumentEncoder,
     pub storage_image_encoder: SyncArgumentEncoder,

@@ -87,11 +87,6 @@ ngpu-example-support = { path = "crates/example_support" }
 tempfile = "3"
 winit = "0.30"
 
-# Raw-Metal diagnosis test (tests/metal_minrepro.rs) bypasses ngpu.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2 = { version = "0.6", features = ["exception"] }
-objc2-metal = "0.3"
-objc2-foundation = "0.3"
 
 [lints]
 workspace = true
