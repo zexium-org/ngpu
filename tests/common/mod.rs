@@ -5,6 +5,9 @@ use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 
 /// Fields drop in declaration order: `Instance` last, never before the device.
 pub struct Gpu {
+    /// For tests that skip on specific devices (e.g. mipmap on the
+    /// Apple Paravirtual device).
+    pub adapter_name: String,
     pub device: Device,
     pub queue: Queue,
     _instance: Instance,
@@ -16,15 +19,18 @@ impl Gpu {
         let adapter = instance
             .request_adapter(&RequestAdapterOptions::default())
             .ok()?;
-        eprintln!("adapter: {}", adapter.get_info().name);
+        let adapter_name = adapter.get_info().name;
         let runtime = adapter
             .request_runtime(&RuntimeDescriptor::default())
             .ok()?;
         let (device, queue) = Device::new(runtime).ok()?;
-        Some(Self {
+        let gpu = Self {
+            adapter_name,
             device,
             queue,
             _instance: instance,
-        })
+        };
+        eprintln!("adapter: {}", gpu.adapter_name);
+        Some(gpu)
     }
 }
