@@ -295,6 +295,12 @@ pub struct Dx12SubmissionContext {
     /// Serializes queue operations (externally synchronized in D3D12), per context.
     pub queue_lock: Arc<Mutex<()>>,
     pub last_submitted_seq: Arc<AtomicU64>,
+    /// Queue of the previous submit (`true` = device DIRECT, `false` =
+    /// this context's COMPUTE queue). A route switch must enqueue a
+    /// `Wait` on the context fence: same-queue ordering does not span
+    /// queues, and the shared frame table / deletion drain assume
+    /// submissions retire in fence order (debug errors 1047/921).
+    pub last_submit_on_device_queue: bool,
     pub signal_queue: std::sync::Arc<crate::signal::SignalQueue>,
     pub fence_shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub fence_thread: Option<std::thread::JoinHandle<()>>,

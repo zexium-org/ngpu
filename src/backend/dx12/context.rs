@@ -83,6 +83,7 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
             command_queue,
             queue_lock,
             last_submitted_seq,
+            last_submit_on_device_queue: false,
             signal_queue,
             fence_shutdown,
             fence_thread,
