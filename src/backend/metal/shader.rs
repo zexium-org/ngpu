@@ -10,12 +10,11 @@ use objc2::runtime::Bool;
 use objc2::{msg_send, sel};
 use std::collections::HashMap;
 
-/// The bindless argument buffer must be `device`, not `constant`: its storage
-/// array is declared sampled (array-of-write is unsupported on the Apple
-/// Paravirtual device) and cast to read-write at the accessor, and the
-/// sampled-to-read_write conversion operator is not `constant`-qualified.
-/// Slang inlines the accessor helper, so a thread-space parameter does not
-/// help; the handle stays a `constant` lvalue and Metal rejects the cast.
+/// The bindless argument buffer is rewritten to `device`, not `constant`.
+/// This was for the sampled-to-read_write cast at the storage accessor;
+/// that cast turned out not to exist in MSL at all and now reinterprets
+/// the handle storage (see access.slang). Kept for now so the cast change
+/// is judged alone; reverting to `constant*` is a follow-up once green.
 fn patch_bindless_argument_buffer_device(msl: &str) -> String {
     const STRUCT: &str = "NgpuBindlessResources";
     if !msl.contains(STRUCT) {

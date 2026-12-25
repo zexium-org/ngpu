@@ -295,12 +295,11 @@ Texture2D<T> __ngpu_texture_handle<T : ITexelElement>(Texture2D<float4> tex)
 }
 
 /// The storage array is declared sampled (see bindless_resources.slang).
-/// The sampled-to-read_write texture conversion operator is not
-/// `constant`-qualified, and Slang inlines this accessor, so the Metal
-/// backend rewrites the bindless argument buffer from `constant*` to
-/// `device*` in the generated MSL (patch_bindless_argument_buffer_device);
-/// converting the device-space handle then applies. Texture handles have
-/// no copy constructor, so a thread-space copy cannot substitute.
+/// MSL has no sampled-to-read_write texture conversion at all (the Metal
+/// compiler rejects the functional cast in every address space), so
+/// reinterpret the handle's storage: both types wrap the same
+/// `__metal_texture_2d_t`, and dereferencing the reinterpreted pointer
+/// copy-constructs the read_write handle.
 RWTexture2D<T> __ngpu_storage_image_handle<T : ITexelElement>(Texture2D<float4> tex)
 {
     __target_switch
@@ -310,7 +309,7 @@ RWTexture2D<T> __ngpu_storage_image_handle<T : ITexelElement>(Texture2D<float4> 
             texture2d<float, access::read_write> __ngpu_storage_image_cast(
                 texture2d<float, access::sample> tex)
             {
-                return texture2d<float, access::read_write>(tex);
+                return *reinterpret_cast<texture2d<float, access::read_write> thread*>(&tex);
             }
         )");
         __intrinsic_asm "__ngpu_storage_image_cast($0)";
