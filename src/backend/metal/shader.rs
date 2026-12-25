@@ -10,38 +10,6 @@ use objc2::runtime::Bool;
 use objc2::{msg_send, sel};
 use std::collections::HashMap;
 
-/// The bindless argument buffer is rewritten to `device`, not `constant`.
-/// This was for the sampled-to-read_write cast at the storage accessor;
-/// that cast turned out not to exist in MSL at all and now reinterprets
-/// the handle storage (see access.slang). Kept for now so the cast change
-/// is judged alone; reverting to `constant*` is a follow-up once green.
-fn patch_bindless_argument_buffer_device(msl: &str) -> String {
-    const STRUCT: &str = "NgpuBindlessResources";
-    if !msl.contains(STRUCT) {
-        return msl.to_string();
-    }
-    let mut out = String::with_capacity(msl.len());
-    let mut rest = msl;
-    while let Some(idx) = rest.find(STRUCT) {
-        let (head, tail) = rest.split_at(idx);
-        out.push_str(head);
-        // Struct name plus generated suffix, then ` constant*`.
-        let name_len = tail
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(tail.len());
-        let (name, after) = tail.split_at(name_len);
-        out.push_str(name);
-        if let Some(after) = after.strip_prefix(" constant*") {
-            out.push_str(" device*");
-            rest = after;
-        } else {
-            rest = after;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Fix Slang MSL codegen bugs on Metal: (A) `EntryPointParams_0` emitted without
 /// `constant*`/`[[buffer(1)]]` (wave intrinsics + cross-module `[ForceInline]`
 /// `groupshared` param) — restore both, pointer member access, deref copy;
@@ -288,7 +256,7 @@ fn patch_msl_for_stage(stage: SlangStage, entry_point: &str, raw_msl: &str) -> S
             tracing::debug!("Applied {what} for {entry_point}");
         }
     };
-    let raw_msl = patch_bindless_argument_buffer_device(raw_msl);
+    let raw_msl = raw_msl.to_string();
     match stage {
         SlangStage::Vertex => {
             let patched = patch_vertex_msl_entry_point_params(&raw_msl);
@@ -658,8 +626,7 @@ pub(super) fn destroy(
 #[cfg(test)]
 mod tests {
     use super::{
-        patch_bindless_argument_buffer_device, patch_compute_msl,
-        patch_compute_msl_entry_point_params, patch_mesh_msl_user_semantics,
+        patch_compute_msl, patch_compute_msl_entry_point_params, patch_mesh_msl_user_semantics,
         patch_msl_threadgroup_copies, patch_vertex_msl_entry_point_params,
         patch_vertex_stage_in_pointer,
     };
@@ -722,27 +689,6 @@ mod tests {
             out, msl,
             "MSL without [[stage_in]] must pass through unchanged"
         );
-    }
-
-    #[test]
-    fn bindless_argument_buffer_is_device() {
-        let msl = concat!(
-            "struct KernelContext_0 { NgpuBindlessResources_default_0 constant* gNgpu_0; };\n",
-            "[[kernel]] void cs_main(NgpuBindlessResources_default_0 constant* gNgpu_1 [[buffer(0)]], ",
-            "EntryPointParams_0 constant* ep [[buffer(1)]]) {}\n",
-        );
-        let out = patch_bindless_argument_buffer_device(msl);
-        assert!(
-            !out.contains("NgpuBindlessResources_default_0 constant*"),
-            "{out}"
-        );
-        assert_eq!(
-            out.matches("NgpuBindlessResources_default_0 device*")
-                .count(),
-            2
-        );
-        assert!(out.contains("EntryPointParams_0 constant*"), "{out}");
-        assert_eq!(patch_bindless_argument_buffer_device(&out), out);
     }
 
     #[test]
