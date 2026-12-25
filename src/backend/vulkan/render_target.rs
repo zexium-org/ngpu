@@ -363,13 +363,10 @@ fn color_ops_msaa(
         .zip(0_u32..)
         .map(|(attachment, index)| {
             let used = ops.iter().any(|ops| ops.index == index);
-            let initialized = if used {
-                attachment
+            let initialized = used
+                && attachment
                     .initialized
-                    .swap(true, std::sync::atomic::Ordering::Relaxed)
-            } else {
-                false
-            };
+                    .swap(true, std::sync::atomic::Ordering::Relaxed);
             (attachment.image, attachment.view, initialized)
         })
         .collect()
