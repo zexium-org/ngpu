@@ -1,5 +1,10 @@
-//! Staging for uploads: permanently mapped `StorageModeShared` chunks, recycled
-//! only once the timeline value tagging their GPU copy has signaled.
+//! Staging for uploads: permanently mapped chunks (Managed on macOS, see
+//! [`mtl::staging_options`]), recycled only once the timeline value tagging
+//! their GPU copy has signaled. Host writes are published with
+//! `didModifyRange` before the blit that reads them: a persistent Shared
+//! buffer's host writes are not ordered before GPU reads (stale upload
+//! bytes were observed on the paravirtual device, same hazard as the
+//! argument-buffer staging).
 
 use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
 use super::mtl;
@@ -37,10 +42,7 @@ impl BeltChunkTrait for MetalBeltChunk {
 
 fn allocate_chunk(device: &mtl::DeviceRef, size: u64) -> Result<MetalBeltChunk> {
     let buffer = device
-        .newBufferWithLength_options(
-            mtl::ns_uint(size),
-            mtl::MTLResourceOptions::StorageModeShared,
-        )
+        .newBufferWithLength_options(mtl::ns_uint(size), mtl::staging_options())
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let mapped = buffer.contents().cast::<u8>().as_ptr();
@@ -82,7 +84,9 @@ impl StagingBelt {
 
     pub fn write(&mut self, device: &mtl::DeviceRef, data: &[u8]) -> Result<(mtl::Buffer, u64)> {
         let (idx, start) = self.core.write(data, |size| allocate_chunk(device, size))?;
-        Ok((self.core.active.at(idx)?.buffer.clone(), start))
+        let buffer = self.core.active.at(idx)?.buffer.clone();
+        mtl::flush_staging_range(&buffer, start, data.len() as u64);
+        Ok((buffer, start))
     }
 
     /// Tag active chunks with `token`; call right after commit.
@@ -115,6 +119,11 @@ impl TextureStagingEntry {
     pub const fn mapped_ptr(&self) -> *mut u8 {
         self.mapped
     }
+
+    /// Publish host writes to the first `len` bytes before the upload blit.
+    pub fn flush(&self, len: usize) {
+        mtl::flush_staging(&self.buffer, len as u64);
+    }
 }
 
 fn allocate_texture_staging_entry(
@@ -122,10 +131,7 @@ fn allocate_texture_staging_entry(
     size: u64,
 ) -> Result<TextureStagingEntry> {
     let buffer = device
-        .newBufferWithLength_options(
-            mtl::ns_uint(size),
-            mtl::MTLResourceOptions::StorageModeShared,
-        )
+        .newBufferWithLength_options(mtl::ns_uint(size), mtl::staging_options())
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let mapped = buffer.contents().cast::<u8>().as_ptr();
