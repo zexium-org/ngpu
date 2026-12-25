@@ -587,6 +587,77 @@ fn diag_round4(gpu: &Gpu) -> Result<String> {
     Ok(report)
 }
 
+/// Round 5: race discrimination. #100 (sampled slot for Direct) was
+/// refuted and reverted: E/J/L regressed to zero while G landed, and
+/// L/G flipped between runs, so a single pass per stage cannot separate
+/// a deterministic encode defect from timing (slot reuse, residency
+/// snapshot, argument-buffer CPU writes racing in-flight work, or the
+/// parallel sibling test on the same paravirtual GPU). Each probe below
+/// repeats four times on fresh textures and reports its bindless slot:
+/// variance within one run, or correlation with slot index, points at
+/// timing/reuse; a uniform per-kind result points back at encoding.
+/// U = Direct write (A), V = `DirectInterpolated` write+storage read (L),
+/// W = sampled read (E), X = `Rgba16Float` Direct write (G).
+fn diag_round5(gpu: &Gpu) -> Result<String> {
+    let mut report = String::new();
+    for round in 0..4 {
+        let direct = diag_texture(gpu, 4, 1)?;
+        let slot = diag_slot(&direct, ResourceAccess::Write, 0)?;
+        diag_dispatch(gpu, WRITE_CONST_SHADER, &[slot])?;
+        let u = first_texel(&diag_read_level(gpu, &direct, 0)?);
+        let _ = write!(report, "U{round}[slot={}]={u:?} ", slot.get());
+
+        let di = diag_texture_format(
+            gpu,
+            4,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureKind::DirectInterpolated,
+        )?;
+        let slot = diag_slot(&di, ResourceAccess::Write, 0)?;
+        diag_dispatch(gpu, WRITE_CONST_SHADER, &[slot])?;
+        let (out, out_slot) = diag_out_buffer(gpu)?;
+        diag_dispatch(
+            gpu,
+            STORAGE_READ_SHADER,
+            &[diag_slot(&di, ResourceAccess::ReadWrite, 0)?, out_slot],
+        )?;
+        let v = diag_read_words(gpu, &out)?;
+        let _ = write!(report, "V{round}[slot={}]={:?} ", slot.get(), &v[..4]);
+
+        let sampled = diag_texture_format(
+            gpu,
+            SIZE,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureKind::DirectInterpolated,
+        )?;
+        gpu.queue.write_texture(
+            &sampled,
+            &base_pixels(),
+            &TextureDataLayout {
+                mip_level: 0,
+                x: 0,
+                y: 0,
+                width: SIZE,
+                height: SIZE,
+            },
+        )?;
+        let (out, out_slot) = diag_out_buffer(gpu)?;
+        let slot = diag_slot(&sampled, ResourceAccess::Read, 0)?;
+        diag_dispatch(gpu, SAMPLED_READ_SHADER, &[slot, out_slot])?;
+        let w = diag_read_words(gpu, &out)?;
+        let _ = write!(report, "W{round}[slot={}]={:?} ", slot.get(), &w[..4]);
+
+        let half = diag_texture_format(gpu, 4, 1, TextureFormat::Rgba16Float, TextureKind::Direct)?;
+        let slot = diag_slot(&half, ResourceAccess::Write, 0)?;
+        diag_dispatch(gpu, WRITE_CONST_SHADER, &[slot])?;
+        let x = first_texel(&diag_read_level(gpu, &half, 0)?);
+        let _ = write!(report, "X{round}[slot={}]={x:?}; ", slot.get());
+    }
+    Ok(report)
+}
+
 /// Stage-by-stage probe for the Metal mipmap failure (level 1 read back as
 /// zero after the residency fix in #76; stage A then showed even a plain
 /// single-level storage write lands as zero while dimensions resolve, so
@@ -698,6 +769,7 @@ fn mip_stage_diagnostics() -> Result<()> {
     report.push_str(&diag_round2(&gpu)?);
     report.push_str(&diag_round3(&gpu)?);
     report.push_str(&diag_round4(&gpu)?);
+    report.push_str(&diag_round5(&gpu)?);
 
     if d1[0].abs_diff(15) > 1 {
         return Err(NgpuError::Validation(format!(
