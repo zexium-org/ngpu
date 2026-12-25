@@ -673,6 +673,19 @@ fn diag_round5(gpu: &Gpu) -> Result<String> {
     Ok(report)
 }
 
+/// Round 5 first in the report (execution order unchanged): CI logs
+/// truncate the tail, and the repeat/variance stages are the ones
+/// that discriminate the remaining hypotheses.
+fn diag_report(gpu: &Gpu, head: &str) -> Result<String> {
+    let round2 = diag_round2(gpu)?;
+    let round3 = diag_round3(gpu)?;
+    let round4 = diag_round4(gpu)?;
+    let round5 = diag_round5(gpu)?;
+    Ok(format!(
+        "mip stages round5: {round5}{head}{round2}{round3}{round4}"
+    ))
+}
+
 /// Stage-by-stage probe for the Metal mipmap failure (level 1 read back as
 /// zero after the residency fix in #76; stage A then showed even a plain
 /// single-level storage write lands as zero while dimensions resolve, so
@@ -782,10 +795,7 @@ fn mip_stage_diagnostics() -> Result<()> {
         "D generate level0={d0:?} expect=[0, 0, 0, 255] level1={d1:?} expect=[15, 15, 15, 255]"
     );
 
-    report.push_str(&diag_round2(&gpu)?);
-    report.push_str(&diag_round3(&gpu)?);
-    report.push_str(&diag_round4(&gpu)?);
-    report.push_str(&diag_round5(&gpu)?);
+    report = diag_report(&gpu, &report)?;
 
     if d1[0].abs_diff(15) > 1 {
         return Err(NgpuError::Validation(format!(

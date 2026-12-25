@@ -519,9 +519,9 @@ fn resolve_context_residency(
 pub(super) fn begin_compute_encoder(
     command_buffer: &mtl::CommandBufferRef,
     pass: Option<&mtl::ComputePassDescriptorRef>,
-    _state: &MetalState,
+    state: &MetalState,
+    ctx: ContextHandle,
     logical_device: &super::types::LogicalDevice,
-    residency: &super::residency::ResidencyLists,
 ) -> Result<mtl::ComputeCommandEncoder> {
     const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
 
@@ -541,16 +541,31 @@ pub(super) fn begin_compute_encoder(
         .lock_unpoisoned()
         .use_heaps_for_compute(&encoder);
 
+    // Resolve residency at encoder-open time, not once per submission:
+    // recording can create/destroy resources (staging, accel scratch,
+    // slot reuse) after a submission-level snapshot, and declaring a
+    // stale list leaves argument-buffer accesses non-resident (reads
+    // return zero, writes drop, varying by run). The context cache makes
+    // this a dirty-flag check in steady state.
+    let residency = resolve_context_residency(state, ctx, logical_device);
     unsafe {
         residency.declare_for_compute(&encoder);
     }
 
+    // The snapshot blit above wrote the GPU argument buffer and frame
+    // table; declare both (and the selector encoded at slot 0) on this
+    // encoder so hazard tracking orders those writes before dispatch
+    // reads. Only the table was declared before, as read-only.
     let frame_table = logical_device.frame_table.lock_unpoisoned();
-    let table_resource: &mtl::ResourceRef = mtl::as_resource(frame_table.table_buffer());
+    let bindless_resources: [&mtl::ResourceRef; 3] = [
+        mtl::as_resource(&**logical_device.gpu_argument_buffer()),
+        mtl::as_resource(frame_table.table_buffer()),
+        mtl::as_resource(frame_table.selector_buffer()),
+    ];
     unsafe {
         encoder.useResources_count_usage(
-            std::ptr::NonNull::from(&[table_resource]).cast(),
-            [table_resource].len(),
+            std::ptr::NonNull::from(&bindless_resources).cast(),
+            bindless_resources.len(),
             mtl::MTLResourceUsage::Read,
         );
     }
@@ -596,7 +611,7 @@ struct RecordContext<'a> {
     state: &'a MetalState,
     command_buffer: &'a mtl::CommandBufferRef,
     logical_device: &'a super::types::LogicalDevice,
-    residency: &'a super::residency::ResidencyLists,
+    ctx: ContextHandle,
     gpu_idle: bool,
 }
 
@@ -841,8 +856,8 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             self.cx.command_buffer,
             pass.as_deref(),
             self.cx.state,
+            self.cx.ctx,
             self.cx.logical_device,
-            self.cx.residency,
         )?;
         if let Some(pipeline) = self.current_pipeline {
             encoder.setComputePipelineState(&pipeline.pipeline);
@@ -1922,14 +1937,13 @@ fn submit_inner(
 
     let (belt_slices, texture_scratches, gpu_idle) =
         stage_uploads(state, ctx, device_handle, commands)?;
-    let residency = resolve_context_residency(state, ctx, ld);
     let mut uploads = SubmissionUploads::new(&belt_slices, &texture_scratches);
     record_commands_to_buffer(
         RecordContext {
             state,
             command_buffer: command_buffer.as_ref(),
             logical_device: ld,
-            residency: &residency,
+            ctx,
             gpu_idle,
         },
         commands,
@@ -2117,13 +2131,12 @@ fn submit_graph_inner(
     let (belt_slices, texture_scratches, gpu_idle) =
         stage_uploads(state, ctx, device_handle, &all_compute_cmds)?;
 
-    let residency = resolve_context_residency(state, ctx, ld);
     let mut recording = GraphRecording {
         cx: RecordContext {
             state,
             command_buffer: command_buffer.as_ref(),
             logical_device: ld,
-            residency: &residency,
+            ctx,
             gpu_idle,
         },
         graph: commands,

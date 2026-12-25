@@ -129,6 +129,16 @@ pub(super) fn declare_pass_resources(
                 mtl::MTLResourceUsage::Read,
                 render_stages,
             );
+            encoder.useResource_usage_stages(
+                mtl::as_resource(ft.selector_buffer()),
+                mtl::MTLResourceUsage::Read,
+                render_stages,
+            );
+            encoder.useResource_usage_stages(
+                mtl::as_resource(&**logical_device.gpu_argument_buffer()),
+                mtl::MTLResourceUsage::Read,
+                render_stages,
+            );
         })?;
     } else {
         logical_device
@@ -156,7 +166,17 @@ pub(super) fn declare_pass_resources(
                 mtl::MTLResourceUsage::Read,
                 render_stages,
             );
+            encoder.useResource_usage_stages(
+                mtl::as_resource(ft.selector_buffer()),
+                mtl::MTLResourceUsage::Read,
+                render_stages,
+            );
         }
+        encoder.useResource_usage_stages(
+            mtl::as_resource(&**logical_device.gpu_argument_buffer()),
+            mtl::MTLResourceUsage::Read,
+            render_stages,
+        );
     }
     bind_ngpu_argument_buffer(encoder, logical_device.gpu_argument_buffer(), is_mesh)?;
     Ok(())
