@@ -532,6 +532,7 @@ pub(super) fn begin_compute_encoder(
             |pass| command_buffer.computeCommandEncoderWithDescriptor(pass),
         )
         .context("computeCommandEncoder returned nil")?;
+    encoder.waitForFence(&logical_device.snapshot_fence);
     logical_device
         .heap_allocator
         .lock_unpoisoned()
@@ -2231,6 +2232,10 @@ fn record_render_pass_to_buffer(
             .renderCommandEncoderWithDescriptor(&render_pass)
             .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?
     };
+    encoder.waitForFence_beforeStages(
+        &logical_device.snapshot_fence,
+        mtl::MTLRenderStages::Vertex | mtl::MTLRenderStages::Fragment,
+    );
     super::render_commands::declare_pass_resources(
         &encoder,
         logical_device,

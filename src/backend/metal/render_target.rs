@@ -235,6 +235,10 @@ pub(super) fn render_to(
         .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?;
 
     let is_mesh = super::render_commands::commands_use_mesh(commands);
+    encoder.waitForFence_beforeStages(
+        &logical_device.snapshot_fence,
+        mtl::MTLRenderStages::Vertex | mtl::MTLRenderStages::Fragment,
+    );
     super::render_commands::declare_pass_resources(
         &encoder,
         logical_device,

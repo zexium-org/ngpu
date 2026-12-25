@@ -205,6 +205,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
     );
 
     let (argument_buffer, argument_device) = create_argument_buffers(&device)?;
+    let snapshot_fence = device.newFence().context("newFence returned nil")?;
 
     let heap_size = INITIAL_HEAP_SIZE;
     crate::backend::metal_storage::debug_refuse_shared_resource(
@@ -242,6 +243,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         texture_heap: Mutex::new(texture_heap),
         argument_buffer,
         argument_device,
+        snapshot_fence,
         argument_encoder: mtl::SyncArgumentEncoder::new(argument_encoder),
         texture_encoder: mtl::SyncArgumentEncoder::new(texture_encoder),
         storage_image_encoder: mtl::SyncArgumentEncoder::new(storage_image_encoder),
