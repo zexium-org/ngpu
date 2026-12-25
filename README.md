@@ -49,6 +49,10 @@ Every build checks the latest GitHub release and refetches Slang if a newer one 
 - With no network and no verified cache, the build fails (`NGPU_ALLOW_MISSING_SLANG=1` only for builds intentionally without Slang).
 - Tracking latest means no reproducibility guarantee: an upstream breaking change can break the build without an ngpu change.
 
+## Testing
+
+One test is skipped on the Apple Paravirtual device used by hosted macOS CI: `generated_levels_match_box_filter` in `tests/mipmap.rs`. That device does not land shader texture accesses reliably — a raw-Metal control with no ngpu code (direct binding, CPU-uploaded texel read back through a shader) failed 32/32, while CPU upload + blit readback and buffer-writing kernels passed 32/32. Mipmap generation is shader texture access, so it cannot be judged on that device. The test still runs on real hardware; a green macOS CI run therefore does not cover mipmap generation.
+
 ## License
 
 | Scope | License |
