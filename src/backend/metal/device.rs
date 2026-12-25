@@ -180,6 +180,23 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
 
     let facts = supported_facts(&device)?;
 
+    // Raw capability dump for the storage-texture diagnosis: the mipmap
+    // stage report is only interpretable next to the read-write texture
+    // tier and GPU family the device actually reports.
+    eprintln!(
+        "metal device traits: name={} unified={} rw_texture_tier2={} \
+         argument_buffers_tier2={} apple1={} apple6={} apple7={} mac2={} metal3={}",
+        device.name(),
+        device.hasUnifiedMemory(),
+        device.readWriteTextureSupport() == mtl::MTLReadWriteTextureTier::Tier2,
+        device.argumentBuffersSupport() == mtl::MTLArgumentBuffersTier::Tier2,
+        device.supportsFamily(mtl::MTLGPUFamily::Apple1),
+        device.supportsFamily(mtl::MTLGPUFamily::Apple6),
+        device.supportsFamily(mtl::MTLGPUFamily::Apple7),
+        device.supportsFamily(mtl::MTLGPUFamily::Mac2),
+        device.supportsFamily(mtl::MTLGPUFamily::Metal3),
+    );
+
     let features = facts.memory_features();
     let memory = features.plan();
     tracing::info!(
