@@ -483,6 +483,110 @@ fn diag_round3(gpu: &Gpu) -> Result<String> {
     Ok(report)
 }
 
+/// Round 4: discriminate read-write texture tier from slot aliasing and
+/// access kind. Round 3 left: storage read on Direct works (J), storage
+/// read on `DirectInterpolated` is zero (K), every storage write is zero.
+/// Slots are encoded at texture creation, so aliasing cannot be toggled
+/// from the test; these stages vary what can be varied:
+/// L = `DirectInterpolated` storage write then storage read,
+/// N = `DirectInterpolated` storage write read back by copy,
+/// P = Direct storage write bound `ReadWrite` instead of write-only
+/// (access-kind mismatch), S = `Rgba16Float` storage write bound
+/// `ReadWrite` (G was write-only and landed only under the `device*`
+/// argument-buffer rewrite), T = Direct storage write into the level-0
+/// view of a mipped texture (view vs texture itself; A is single-level,
+/// B is the level-1 view). If P or S lands, the write-only access kind
+/// is the cause; if all stay zero while the printed device traits show
+/// no tier-2 read-write textures, the tier is; if tier 2 is present and
+/// all stay zero, the encoding/residency path is.
+fn diag_round4(gpu: &Gpu) -> Result<String> {
+    let mut report = String::new();
+
+    let l_tex = diag_texture_format(
+        gpu,
+        4,
+        1,
+        TextureFormat::Rgba8Unorm,
+        TextureKind::DirectInterpolated,
+    )?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&l_tex, ResourceAccess::Write, 0)?],
+    )?;
+    let (out_l, out_l_slot) = diag_out_buffer(gpu)?;
+    diag_dispatch(
+        gpu,
+        STORAGE_READ_SHADER,
+        &[diag_slot(&l_tex, ResourceAccess::ReadWrite, 0)?, out_l_slot],
+    )?;
+    let l_words = diag_read_words(gpu, &out_l)?;
+    let _ = write!(
+        report,
+        "L DI storage-write storage-read words={:?} expect=[64, 128, 191, 255]; ",
+        &l_words[..4]
+    );
+
+    let n_tex = diag_texture_format(
+        gpu,
+        4,
+        1,
+        TextureFormat::Rgba8Unorm,
+        TextureKind::DirectInterpolated,
+    )?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&n_tex, ResourceAccess::Write, 0)?],
+    )?;
+    let n = first_texel(&diag_read_level(gpu, &n_tex, 0)?);
+    let _ = write!(
+        report,
+        "N DI write copy-readback texel={n:?} expect=[64, 128, 191, 255]; "
+    );
+
+    let p_tex = diag_texture(gpu, 4, 1)?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&p_tex, ResourceAccess::ReadWrite, 0)?],
+    )?;
+    let p = first_texel(&diag_read_level(gpu, &p_tex, 0)?);
+    let _ = write!(
+        report,
+        "P Direct ReadWrite-bound write texel={p:?} expect=[64, 128, 191, 255]; "
+    );
+
+    let s_tex = diag_texture_format(gpu, 4, 1, TextureFormat::Rgba16Float, TextureKind::Direct)?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&s_tex, ResourceAccess::ReadWrite, 0)?],
+    )?;
+    let s_bytes = diag_read_level(gpu, &s_tex, 0)?;
+    let mut s_bits = [0u16; 4];
+    for (dst, chunk) in s_bits.iter_mut().zip(s_bytes.as_chunks::<2>().0) {
+        *dst = u16::from_le_bytes(*chunk);
+    }
+    let _ = write!(
+        report,
+        "S rgba16float ReadWrite-bound write bits={s_bits:#06x?} expect=[0x3400, 0x3800, 0x3a00, 0x3c00]; "
+    );
+
+    let t_tex = diag_texture(gpu, SIZE, 0)?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&t_tex, ResourceAccess::Write, 0)?],
+    )?;
+    let t = first_texel(&diag_read_level(gpu, &t_tex, 0)?);
+    let _ = write!(
+        report,
+        "T mipped level0-view write texel={t:?} expect=[64, 128, 191, 255]; "
+    );
+    Ok(report)
+}
+
 /// Stage-by-stage probe for the Metal mipmap failure (level 1 read back as
 /// zero after the residency fix in #76; stage A then showed even a plain
 /// single-level storage write lands as zero while dimensions resolve, so
@@ -593,6 +697,7 @@ fn mip_stage_diagnostics() -> Result<()> {
 
     report.push_str(&diag_round2(&gpu)?);
     report.push_str(&diag_round3(&gpu)?);
+    report.push_str(&diag_round4(&gpu)?);
 
     if d1[0].abs_diff(15) > 1 {
         return Err(NgpuError::Validation(format!(
