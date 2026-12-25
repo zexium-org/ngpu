@@ -318,11 +318,16 @@ pub const fn staging_options() -> MTLResourceOptions {
 /// Publish host writes to a [`staging_options`] buffer before the command
 /// buffer that reads it is committed.
 pub fn flush_staging(buffer: &BufferRef, length: u64) {
+    flush_staging_range(buffer, 0, length);
+}
+
+/// Publish host writes to a byte range of a [`staging_options`] buffer.
+pub fn flush_staging_range(buffer: &BufferRef, offset: u64, length: u64) {
     #[cfg(target_os = "macos")]
-    buffer.didModifyRange(NSRange::new(0, ns_uint(length)));
+    buffer.didModifyRange(NSRange::new(ns_uint(offset), ns_uint(length)));
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (buffer, length);
+        let _ = (buffer, offset, length);
     }
 }
 

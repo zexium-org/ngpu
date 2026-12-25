@@ -1638,6 +1638,7 @@ impl UploadStager<'_> {
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.mapped_ptr(), bytes.len());
         }
+        entry.flush(bytes.len());
         self.texture_scratches.push(entry);
         self.has_gpu_work = true;
         Ok(())

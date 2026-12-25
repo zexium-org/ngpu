@@ -153,10 +153,6 @@ impl HeapAllocator {
         buf
     }
 
-    pub const fn has_buffers(&self) -> bool {
-        self.buffer_count > 0
-    }
-
     pub const fn buffer_count(&self) -> u32 {
         self.buffer_count
     }
@@ -175,9 +171,9 @@ impl HeapAllocator {
     }
 
     pub fn use_heaps_for_compute(&self, encoder: &mtl::ComputeCommandEncoderRef) {
-        if !self.has_buffers() {
-            return;
-        }
+        // Unconditional: a count gate can skip a heap whose resources were
+        // allocated before a primary-heap replacement, leaving them
+        // non-resident for argument-buffer access.
         encoder.useHeap(&self.primary);
         for heap in &self.overflow {
             encoder.useHeap(heap);
@@ -189,9 +185,6 @@ impl HeapAllocator {
         encoder: &mtl::RenderCommandEncoderRef,
         stages: mtl::MTLRenderStages,
     ) {
-        if !self.has_buffers() {
-            return;
-        }
         encoder.useHeap_stages(&self.primary, stages);
         for heap in &self.overflow {
             encoder.useHeap_stages(heap, stages);
@@ -405,10 +398,6 @@ impl TextureHeapAllocator {
         }
     }
 
-    pub const fn has_textures(&self) -> bool {
-        self.texture_count > 0
-    }
-
     pub const fn texture_count(&self) -> u32 {
         self.texture_count
     }
@@ -418,9 +407,6 @@ impl TextureHeapAllocator {
     }
 
     pub fn use_heaps_for_compute(&self, encoder: &mtl::ComputeCommandEncoderRef) {
-        if !self.has_textures() {
-            return;
-        }
         encoder.useHeap(&self.primary);
         for heap in self.overflow.iter().chain(self.classes.heaps()) {
             encoder.useHeap(heap);
@@ -432,9 +418,6 @@ impl TextureHeapAllocator {
         encoder: &mtl::RenderCommandEncoderRef,
         stages: mtl::MTLRenderStages,
     ) {
-        if !self.has_textures() {
-            return;
-        }
         encoder.useHeap_stages(&self.primary, stages);
         for heap in self.overflow.iter().chain(self.classes.heaps()) {
             encoder.useHeap_stages(heap, stages);

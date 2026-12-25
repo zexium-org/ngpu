@@ -366,11 +366,12 @@ pub(super) fn write(
         logical_device.device.newBufferWithBytes_length_options(
             std::ptr::NonNull::from(data).cast(),
             mtl::ns_uint(data.len()),
-            MTLResourceOptions::StorageModeShared,
+            mtl::staging_options(),
         )
     }
     .map(mtl::Buffer::from)
     .ok_or_else(|| anyhow::anyhow!("newBufferWithBytes_length_options returned nil"))?;
+    mtl::flush_staging(&staging, data.len() as u64);
 
     let command_buffer = logical_device
         .command_queue
