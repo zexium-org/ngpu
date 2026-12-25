@@ -20,8 +20,6 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
     D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE, D3D12_BARRIER_ACCESS_INDEX_BUFFER,
     D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT, D3D12_BARRIER_ACCESS_NO_ACCESS,
-    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
-    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
     D3D12_BARRIER_ACCESS_RENDER_TARGET, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
     D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_ACCESS_VERTEX_BUFFER,
     D3D12_BARRIER_LAYOUT, D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE,
@@ -31,18 +29,17 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_PRESENT,
     D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
     D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL,
-    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-    D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
-    D3D12_BARRIER_SYNC_INDEX_INPUT, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_PIXEL_SHADING,
-    D3D12_BARRIER_SYNC_RAYTRACING, D3D12_BARRIER_SYNC_RENDER_TARGET,
-    D3D12_BARRIER_SYNC_VERTEX_SHADING, D3D12_BOX, D3D12_BUFFER_BARRIER,
-    D3D12_CACHED_PIPELINE_STATE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_GLOBAL_BARRIER, D3D12_HEAP_FLAG_NONE,
-    D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_MESSAGE,
-    D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_INFO,
-    D3D12_MESSAGE_SEVERITY_MESSAGE, D3D12_MESSAGE_SEVERITY_WARNING, D3D12_PIPELINE_STATE_FLAG_NONE,
-    D3D12_QUERY_HEAP_DESC, D3D12_QUERY_HEAP_TYPE_TIMESTAMP, D3D12_QUERY_TYPE_TIMESTAMP,
-    D3D12_RANGE, D3D12_RAYTRACING_GEOMETRY_DESC, D3D12_RESOURCE_DESC,
+    D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+    D3D12_BARRIER_SYNC_EXECUTE_INDIRECT, D3D12_BARRIER_SYNC_INDEX_INPUT, D3D12_BARRIER_SYNC_NONE,
+    D3D12_BARRIER_SYNC_PIXEL_SHADING, D3D12_BARRIER_SYNC_RAYTRACING,
+    D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_VERTEX_SHADING, D3D12_BOX,
+    D3D12_BUFFER_BARRIER, D3D12_CACHED_PIPELINE_STATE, D3D12_COMMAND_LIST_TYPE_COMPUTE,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_GLOBAL_BARRIER,
+    D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD,
+    D3D12_MESSAGE, D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR,
+    D3D12_MESSAGE_SEVERITY_INFO, D3D12_MESSAGE_SEVERITY_MESSAGE, D3D12_MESSAGE_SEVERITY_WARNING,
+    D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_QUERY_HEAP_DESC, D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+    D3D12_QUERY_TYPE_TIMESTAMP, D3D12_RANGE, D3D12_RAYTRACING_GEOMETRY_DESC, D3D12_RESOURCE_DESC,
     D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
     D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_SHADER_BYTECODE, D3D12_TEXTURE_BARRIER,
     D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
@@ -242,7 +239,9 @@ fn usage_to_dx12_sync(usage: Usage, on_direct_queue: bool) -> D3D12_BARRIER_SYNC
         sync |= D3D12_BARRIER_SYNC_RENDER_TARGET.0 | D3D12_BARRIER_SYNC_DEPTH_STENCIL.0;
     }
     if usage.stage.contains(Stage::ACCEL_BUILD) {
-        sync |= D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0;
+        // Geometry buffers are plain buffers: `SYNC_BUILD_...` requires
+        // `AS_WRITE` access, which only AS resources may carry (1332).
+        return D3D12_BARRIER_SYNC_ALL;
     }
     if usage
         .access
@@ -305,11 +304,12 @@ fn usage_to_dx12_access_for_buffer(usage: Usage, is_storage: bool) -> D3D12_BARR
         out |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
     }
     if resolved.stage.contains(Stage::ACCEL_BUILD) {
-        out |= if resolved.writes() {
-            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE.0
-        } else {
-            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ.0
-        };
+        // Build inputs are read as shader resources; AS access bits on a
+        // plain buffer are INCOMPATIBLE_BARRIER_ACCESS (1332).
+        out |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
+        if resolved.writes() && is_storage {
+            out |= D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0;
+        }
     }
     if out == 0 {
         out = D3D12_BARRIER_ACCESS_COMMON.0;
@@ -2646,6 +2646,7 @@ fn execute_signal_and_finish(
         vec![Some(cmd_list)],
         sync,
         fence_value,
+        route_switch_wait(scope, false),
     ) {
         if let Some(slot) = scope
             .sc
@@ -2657,7 +2658,7 @@ fn execute_signal_and_finish(
         }
         return Err(err);
     }
-    publish_submission(scope, fence_value, gpu_profile);
+    publish_submission(scope, fence_value, gpu_profile, false);
 
     finish_staging(scope, fence_value, staged_texture_entries);
 
@@ -2686,12 +2687,31 @@ fn register_submission(
     }
 }
 
+/// `(ctx_fence, previous_value)` to `Wait` on when this submit switches
+/// queue relative to the context's previous submit; `None` otherwise.
+fn route_switch_wait(
+    scope: &Dx12SubmitScope<'_>,
+    on_device_queue: bool,
+) -> Option<(ID3D12Fence, u64)> {
+    let sc = scope.sc.lock_unpoisoned();
+    if sc.last_submit_on_device_queue == on_device_queue {
+        return None;
+    }
+    let previous = sc
+        .last_submitted_seq
+        .load(std::sync::atomic::Ordering::Relaxed);
+    drop(sc);
+    (previous > 0).then(|| (scope.ctx_fence.clone(), previous))
+}
+
 fn publish_submission(
     scope: &Dx12SubmitScope<'_>,
     fence_value: TimelineValue,
     gpu_profile: Option<Dx12GpuProfileResources>,
+    on_device_queue: bool,
 ) {
     let mut sc = scope.sc.lock_unpoisoned();
+    sc.last_submit_on_device_queue = on_device_queue;
     sc.last_submitted_seq
         .store(fence_value, std::sync::atomic::Ordering::Relaxed);
     if let Some(prof) = gpu_profile {
@@ -2820,7 +2840,8 @@ fn execute_signal_and_finish_device(
     let logical_device = scope.ld();
     let fence_value = {
         let _tz = tracy_zone!("dx12.execute_and_signal_device");
-        let waits = resolve_epoch_waits(scope, sync)?;
+        let mut waits = resolve_epoch_waits(scope, sync)?;
+        waits.extend(route_switch_wait(scope, true));
         match super::utils::execute_with_waits_and_signal_device(
             logical_device,
             &waits,
@@ -2883,7 +2904,7 @@ fn execute_signal_and_finish_device(
         fence_value,
         pooled_upload_entries(staged_texture_uploads),
     );
-    publish_submission(scope, fence_value, gpu_profile);
+    publish_submission(scope, fence_value, gpu_profile, true);
 
     logical_device
         .submission_worker
@@ -3608,6 +3629,17 @@ mod barrier_lowering_tests {
             usage_to_dx12_access_for_buffer(Usage::PRESENT_READ, true),
             D3D12_BARRIER_ACCESS_COMMON
         );
+    }
+
+    #[test]
+    fn accel_build_geometry_buffer_lowering_is_plain_buffer_legal() {
+        // Regression (WARP 1332): SYNC_BUILD requires AS_WRITE access and
+        // AS access bits require an AS resource; geometry buffers are
+        // plain buffers, so both must lower to ALL/SRV.
+        let read = usage(Access::Read, Stage::ACCEL_BUILD);
+        assert_eq!(usage_to_dx12_sync(read, true), D3D12_BARRIER_SYNC_ALL);
+        let access = usage_to_dx12_access_for_buffer(read, true);
+        assert_eq!(access, D3D12_BARRIER_ACCESS_SHADER_RESOURCE);
     }
 
     #[test]

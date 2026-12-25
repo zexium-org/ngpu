@@ -476,11 +476,16 @@ fn pre_build_barriers(
     dest_access_before: D3D12_BARRIER_ACCESS,
 ) -> Vec<D3D12_BUFFER_BARRIER> {
     let mut out = Vec::with_capacity(3);
+    // `SYNC_BUILD_...` requires the corresponding access to carry
+    // `AS_WRITE` (enhanced-barriers spec), so only the destination barrier
+    // may use it; geometry/scratch/BLAS-input barriers use `SYNC_ALL`.
+    // Pairing it with SRV/UAV/AS_READ is debug-layer error 1332
+    // (INCOMPATIBLE_BARRIER_ACCESS) and the build then runs unbarriered.
     if let Some((input, input_access_before)) = input {
         out.push(barriers::buffer_barrier_full(
             input,
             D3D12_BARRIER_SYNC_ALL,
-            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC_ALL,
             input_access_before,
             D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
         ));
@@ -489,7 +494,7 @@ fn pre_build_barriers(
         barriers::buffer_barrier_full(
             &dest_as.scratch,
             D3D12_BARRIER_SYNC_ALL,
-            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC_ALL,
             D3D12_BARRIER_ACCESS_COMMON,
             D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
         ),
@@ -510,16 +515,14 @@ fn post_build_barriers(dest_as: &AccelState) -> [D3D12_BUFFER_BARRIER; 2] {
             &dest_as.resource,
             D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
             D3D12_BARRIER_SYNC(
-                D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0
-                    | D3D12_BARRIER_SYNC_COMPUTE_SHADING.0
-                    | D3D12_BARRIER_SYNC_RAYTRACING.0,
+                D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_RAYTRACING.0,
             ),
             D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
             D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
         ),
         barriers::buffer_barrier_full(
             &dest_as.scratch,
-            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC_ALL,
             D3D12_BARRIER_SYNC_ALL,
             D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
             D3D12_BARRIER_ACCESS_COMMON,
@@ -679,7 +682,7 @@ fn record_blas_triangles(
         pre.push(barriers::buffer_barrier_full(
             &idx.resource,
             D3D12_BARRIER_SYNC_ALL,
-            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC_ALL,
             geom_access_before,
             D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
         ));
@@ -784,7 +787,7 @@ fn record_tlas(
         barriers::buffer_barrier_full(
             &blas.resource,
             D3D12_BARRIER_SYNC_ALL,
-            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC_ALL,
             D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
             D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
         )
