@@ -323,6 +323,7 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
             mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
         );
     }
+    blit.updateFence(&ld.snapshot_fence);
     blit.endEncoding();
 }
 

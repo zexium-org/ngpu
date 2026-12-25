@@ -40,6 +40,7 @@ pub type DepthStencilState = Retained<ProtocolObject<dyn MTLDepthStencilState>>;
 pub type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 pub type DeviceRef = ProtocolObject<dyn MTLDevice>;
 pub type DrawableRef = ProtocolObject<dyn MTLDrawable>;
+pub type Fence = Retained<ProtocolObject<dyn MTLFence>>;
 pub type Function = Retained<ProtocolObject<dyn MTLFunction>>;
 pub type Heap = Shared<ProtocolObject<dyn MTLHeap>>;
 pub type Library = Retained<ProtocolObject<dyn MTLLibrary>>;
