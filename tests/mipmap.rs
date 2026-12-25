@@ -11,6 +11,20 @@ use ngpu::api::{
 };
 use ngpu::api::{TextureFlags, TextureFormat, TextureKind};
 
+/// Round-6 diagnosis: stage results vary between runs of identical code
+/// (E/J/L landed in one run, zero in the next), so serialize the two
+/// mipmap tests in-process. Stable results after this point at parallel
+/// interference between the two devices; continued variance points at a
+/// race inside a single device.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial_guard() -> std::sync::MutexGuard<'static, ()> {
+    match SERIAL.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 const SIZE: u32 = 8;
 const CHANNELS: usize = 4;
 /// Allowed error in 8-bit units from UNORM8 quantization.
@@ -50,6 +64,7 @@ fn reduce(level: &[u8], size: usize) -> Vec<u8> {
 
 #[test]
 fn generated_levels_match_box_filter() -> Result<()> {
+    let _serial = serial_guard();
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
@@ -669,6 +684,7 @@ fn diag_round5(gpu: &Gpu) -> Result<String> {
 /// the first broken stage.
 #[test]
 fn mip_stage_diagnostics() -> Result<()> {
+    let _serial = serial_guard();
     let Some(gpu) = Gpu::acquire() else {
         return Ok(());
     };
