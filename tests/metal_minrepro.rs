@@ -8,6 +8,14 @@
 //! suspects: if a variant fails here, the failure reproduces without
 //! ngpu; if every variant passes repeatedly, the defect is in how
 //! ngpu drives Metal, not in the device.
+//!
+//! Round 1 failed every variant 0/32, including direct binding,
+//! which contradicts ngpu writes landing in some runs. Round 2 adds
+//! controls that isolate each leg: CPU upload then blit readback
+//! (no shader), a buffer-writing kernel (no texture), CPU upload
+//! then shader readback, and storage write then shader readback
+//! (no blit). A failing control names the broken leg instead of
+//! blaming storage writes.
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -22,8 +30,9 @@ mod macos {
         MTLCommandQueue, MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineDescriptor,
         MTLComputePipelineState, MTLDataType, MTLDevice, MTLGPUFamily, MTLHazardTrackingMode,
         MTLHeap, MTLHeapDescriptor, MTLHeapType, MTLLibrary, MTLOrigin, MTLPipelineOption,
-        MTLPixelFormat, MTLReadWriteTextureTier, MTLResource, MTLResourceOptions, MTLResourceUsage,
-        MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
+        MTLPixelFormat, MTLReadWriteTextureTier, MTLRegion, MTLResource, MTLResourceOptions,
+        MTLResourceUsage, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
+        MTLTextureType, MTLTextureUsage,
     };
 
     type Device = Retained<ProtocolObject<dyn MTLDevice>>;
@@ -57,6 +66,20 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
                             uint2 gid [[thread_position_in_grid]]) {
     args.tex[idx].write(float4(0.25, 0.5, 0.75, 1.0), gid);
 }
+kernel void write_buffer(device uint* out [[buffer(0)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    out[gid.y * 8 + gid.x] = 0xffbf8040u;
+}
+kernel void read_tex(texture2d<float, access::read> tex [[texture(0)]],
+                     device uint* out [[buffer(0)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    float4 c = tex.read(gid);
+    uint r = uint(round(c.r * 255.0));
+    uint g = uint(round(c.g * 255.0));
+    uint b = uint(round(c.b * 255.0));
+    uint a = uint(round(c.a * 255.0));
+    out[gid.y * 8 + gid.x] = r | (g << 8) | (b << 16) | (a << 24);
+}
 ";
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +103,8 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
         direct: Pipeline,
         arg: Pipeline,
         arg_array: Pipeline,
+        write_buffer: Pipeline,
+        read_tex: Pipeline,
         encoder: ArgumentEncoder,
         argument_buffer: Buffer,
         readback: Buffer,
@@ -166,6 +191,8 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
             direct: pipeline(&device, &library, "write_direct")?,
             arg: pipeline(&device, &library, "write_arg")?,
             arg_array: pipeline(&device, &library, "write_arg_array")?,
+            write_buffer: pipeline(&device, &library, "write_buffer")?,
+            read_tex: pipeline(&device, &library, "read_tex")?,
             heap_shared: heap(&device, MTLStorageMode::Shared)?,
             heap_private: heap(&device, MTLStorageMode::Private)?,
             device,
@@ -206,6 +233,165 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
         unsafe { &*std::ptr::from_ref(&**texture).cast::<ProtocolObject<dyn MTLResource>>() }
     }
 
+    type CommandBuffer = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
+
+    fn zero_readback(ctx: &Context) {
+        // Zero the readback so a dropped write cannot pass on stale bytes.
+        // SAFETY: shared buffer of SIZE*SIZE*4 bytes.
+        unsafe {
+            std::ptr::write_bytes(
+                ctx.readback.contents().cast::<u8>().as_ptr(),
+                0,
+                SIZE * SIZE * 4,
+            );
+        }
+    }
+
+    fn command_buffer(ctx: &Context) -> Result<CommandBuffer, String> {
+        ctx.queue
+            .commandBuffer()
+            .ok_or_else(|| "commandBuffer returned nil".to_owned())
+    }
+
+    fn finish(ctx: &Context, command_buffer: &CommandBuffer) -> Result<[u8; 4], String> {
+        command_buffer.commit();
+        command_buffer.waitUntilCompleted();
+        if let Some(error) = command_buffer.error() {
+            return Err(format!("command buffer error: {error}"));
+        }
+        check_readback(ctx)
+    }
+
+    fn dispatch_grid(compute: &ProtocolObject<dyn MTLComputeCommandEncoder>) {
+        compute.dispatchThreadgroups_threadsPerThreadgroup(
+            MTLSize {
+                width: 1,
+                height: 1,
+                depth: 1,
+            },
+            MTLSize {
+                width: SIZE,
+                height: SIZE,
+                depth: 1,
+            },
+        );
+    }
+
+    fn blit_readback(
+        ctx: &Context,
+        command_buffer: &CommandBuffer,
+        tex: &Texture,
+    ) -> Result<(), String> {
+        let blit = command_buffer
+            .blitCommandEncoder()
+            .ok_or_else(|| "blitCommandEncoder returned nil".to_owned())?;
+        // SAFETY: 8x8 RGBA8 into an equally sized shared buffer.
+        unsafe {
+            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(
+                tex,
+                0,
+                0,
+                MTLOrigin { x: 0, y: 0, z: 0 },
+                MTLSize { width: SIZE, height: SIZE, depth: 1 },
+                &ctx.readback,
+                0,
+                SIZE * EXPECTED.len(),
+                SIZE * SIZE * EXPECTED.len(),
+                MTLBlitOption::empty(),
+            );
+        }
+        blit.endEncoding();
+        Ok(())
+    }
+
+    fn cpu_upload(tex: &Texture) {
+        let pixels = [EXPECTED; SIZE * SIZE];
+        // SAFETY: shared 8x8 RGBA8 texture, equally sized source.
+        unsafe {
+            tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                MTLRegion {
+                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                    size: MTLSize {
+                        width: SIZE,
+                        height: SIZE,
+                        depth: 1,
+                    },
+                },
+                0,
+                std::ptr::NonNull::from(&pixels).cast(),
+                SIZE * EXPECTED.len(),
+            );
+        }
+    }
+
+    /// Control: no shader at all. Failure means texture allocation,
+    /// CPU upload, blit readback, or CPU visibility is broken.
+    fn control_cpu_upload_blit(ctx: &Context) -> Result<[u8; 4], String> {
+        let tex = texture(ctx, Placement::DeviceShared)?;
+        cpu_upload(&tex);
+        zero_readback(ctx);
+        let command_buffer = command_buffer(ctx)?;
+        blit_readback(ctx, &command_buffer, &tex)?;
+        finish(ctx, &command_buffer)
+    }
+
+    /// Control: compute dispatch writing a buffer, no texture.
+    /// Failure means dispatch or buffer visibility is broken.
+    fn control_buffer_write(ctx: &Context) -> Result<[u8; 4], String> {
+        zero_readback(ctx);
+        let command_buffer = command_buffer(ctx)?;
+        let compute = command_buffer
+            .computeCommandEncoder()
+            .ok_or_else(|| "computeCommandEncoder returned nil".to_owned())?;
+        compute.setComputePipelineState(&ctx.write_buffer);
+        // SAFETY: buffer(0) in write_buffer.
+        unsafe { compute.setBuffer_offset_atIndex(Some(&ctx.readback), 0, 0) };
+        dispatch_grid(&compute);
+        compute.endEncoding();
+        finish(ctx, &command_buffer)
+    }
+
+    /// Control: shader reads the texture into a buffer, no blit.
+    /// With `upload_first` the texels come from the CPU, isolating
+    /// shader texture reads; without it they come from a direct
+    /// storage write in the same command buffer, isolating whether
+    /// the write lands when blit readback is removed.
+    fn control_shader_readback(ctx: &Context, upload_first: bool) -> Result<[u8; 4], String> {
+        let tex = texture(ctx, Placement::DeviceShared)?;
+        if upload_first {
+            cpu_upload(&tex);
+        }
+        zero_readback(ctx);
+        let command_buffer = command_buffer(ctx)?;
+        if !upload_first {
+            let compute = command_buffer
+                .computeCommandEncoder()
+                .ok_or_else(|| "computeCommandEncoder returned nil".to_owned())?;
+            compute.useResource_usage(
+                as_resource(&tex),
+                MTLResourceUsage::Read | MTLResourceUsage::Write,
+            );
+            compute.setComputePipelineState(&ctx.direct);
+            // SAFETY: texture(0) in write_direct.
+            unsafe { compute.setTexture_atIndex(Some(&tex), 0) };
+            dispatch_grid(&compute);
+            compute.endEncoding();
+        }
+        let compute = command_buffer
+            .computeCommandEncoder()
+            .ok_or_else(|| "computeCommandEncoder returned nil".to_owned())?;
+        compute.useResource_usage(as_resource(&tex), MTLResourceUsage::Read);
+        compute.setComputePipelineState(&ctx.read_tex);
+        // SAFETY: texture(0)/buffer(0) in read_tex.
+        unsafe {
+            compute.setTexture_atIndex(Some(&tex), 0);
+            compute.setBuffer_offset_atIndex(Some(&ctx.readback), 0, 0);
+        }
+        dispatch_grid(&compute);
+        compute.endEncoding();
+        finish(ctx, &command_buffer)
+    }
+
     fn run_once(
         ctx: &Context,
         mode: Mode,
@@ -221,20 +407,8 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
                 ctx.encoder.setTexture_atIndex(Some(&tex), slot);
             }
         }
-        // Zero the readback so a dropped blit cannot pass on stale bytes.
-        // SAFETY: shared buffer of SIZE*SIZE*4 bytes.
-        unsafe {
-            std::ptr::write_bytes(
-                ctx.readback.contents().cast::<u8>().as_ptr(),
-                0,
-                SIZE * SIZE * 4,
-            );
-        }
-
-        let command_buffer = ctx
-            .queue
-            .commandBuffer()
-            .ok_or_else(|| "commandBuffer returned nil".to_owned())?;
+        zero_readback(ctx);
+        let command_buffer = command_buffer(ctx)?;
         let compute = command_buffer
             .computeCommandEncoder()
             .ok_or_else(|| "computeCommandEncoder returned nil".to_owned())?;
@@ -275,45 +449,10 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
                 }
             }
         }
-        compute.dispatchThreadgroups_threadsPerThreadgroup(
-            MTLSize {
-                width: 1,
-                height: 1,
-                depth: 1,
-            },
-            MTLSize {
-                width: SIZE,
-                height: SIZE,
-                depth: 1,
-            },
-        );
+        dispatch_grid(&compute);
         compute.endEncoding();
-
-        let blit = command_buffer
-            .blitCommandEncoder()
-            .ok_or_else(|| "blitCommandEncoder returned nil".to_owned())?;
-        // SAFETY: 8x8 RGBA8 into an equally sized shared buffer.
-        unsafe {
-            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(
-                &tex,
-                0,
-                0,
-                MTLOrigin { x: 0, y: 0, z: 0 },
-                MTLSize { width: SIZE, height: SIZE, depth: 1 },
-                &ctx.readback,
-                0,
-                SIZE * EXPECTED.len(),
-                SIZE * SIZE * EXPECTED.len(),
-                MTLBlitOption::empty(),
-            );
-        }
-        blit.endEncoding();
-        command_buffer.commit();
-        command_buffer.waitUntilCompleted();
-        if let Some(error) = command_buffer.error() {
-            return Err(format!("command buffer error: {error}"));
-        }
-        check_readback(ctx)
+        blit_readback(ctx, &command_buffer, &tex)?;
+        finish(ctx, &command_buffer)
     }
 
     fn check_readback(ctx: &Context) -> Result<[u8; 4], String> {
@@ -341,14 +480,57 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
         }
     }
 
+    fn tally(
+        summary: &mut String,
+        name: &str,
+        mut run: impl FnMut(usize) -> Result<[u8; 4], String>,
+    ) -> usize {
+        let mut passed = 0_usize;
+        let mut first_failure = String::new();
+        for iteration in 0..ITERATIONS {
+            match run(iteration) {
+                Ok(_) => passed += 1,
+                Err(detail) => {
+                    if first_failure.is_empty() {
+                        first_failure = format!("iter {iteration}: {detail}");
+                    }
+                }
+            }
+        }
+        let _ = writeln!(
+            summary,
+            "{name}: {passed}/{ITERATIONS} passed; {first_failure}"
+        );
+        ITERATIONS - passed
+    }
+
     #[test]
     fn raw_metal_argument_buffer_storage_write() -> Result<(), String> {
         let ctx = context()?;
-        let variants: [(&str, Mode, Placement); 7] = [
+        let mut summary = String::new();
+        let mut failures = 0_usize;
+        failures += tally(&mut summary, "control/cpu-upload-blit", |_| {
+            control_cpu_upload_blit(&ctx)
+        });
+        failures += tally(&mut summary, "control/buffer-write", |_| {
+            control_buffer_write(&ctx)
+        });
+        failures += tally(&mut summary, "control/cpu-upload-shader-read", |_| {
+            control_shader_readback(&ctx, true)
+        });
+        failures += tally(&mut summary, "control/storage-write-shader-read", |_| {
+            control_shader_readback(&ctx, false)
+        });
+        let variants: [(&str, Mode, Placement); 8] = [
             (
                 "direct/device-shared",
                 Mode::Direct,
                 Placement::DeviceShared,
+            ),
+            (
+                "direct/device-private",
+                Mode::Direct,
+                Placement::DevicePrivate,
             ),
             ("arg/device-shared", Mode::Arg, Placement::DeviceShared),
             (
@@ -373,38 +555,22 @@ kernel void write_arg_array(constant ArrayArgs& args [[buffer(0)]],
             ),
             ("direct/heap-shared", Mode::Direct, Placement::HeapShared),
         ];
-        let mut summary = String::new();
-        let mut failures = 0_usize;
         for (name, mode, placement) in variants {
-            let mut passed = 0_usize;
-            let mut first_failure = String::new();
-            for iteration in 0..ITERATIONS {
+            failures += tally(&mut summary, name, |iteration| {
                 let slot = if mode == Mode::ArgArray {
                     iteration % SLOTS
                 } else {
                     0
                 };
-                match run_once(&ctx, mode, placement, slot) {
-                    Ok(_) => passed += 1,
-                    Err(detail) => {
-                        if first_failure.is_empty() {
-                            first_failure = format!("iter {iteration} slot {slot}: {detail}");
-                        }
-                    }
-                }
-            }
-            failures += ITERATIONS - passed;
-            let _ = writeln!(
-                summary,
-                "{name}: {passed}/{ITERATIONS} passed; {first_failure}"
-            );
+                run_once(&ctx, mode, placement, slot)
+            });
         }
         println!("minrepro summary:\n{summary}");
         if failures == 0 {
             Ok(())
         } else {
             Err(format!(
-                "raw Metal storage writes failed {failures} times without ngpu:\n{summary}"
+                "raw Metal minrepro failed {failures} times without ngpu:\n{summary}"
             ))
         }
     }
