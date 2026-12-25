@@ -149,10 +149,7 @@ fn supported_facts(
 /// `stage_bindless_uploads` blit-copies in command-buffer order.
 fn create_argument_buffers(device: &mtl::Device) -> Result<(mtl::Buffer, mtl::Buffer)> {
     let argument_buffer = device
-        .newBufferWithLength_options(
-            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
-            MTLResourceOptions::StorageModeShared,
-        )
+        .newBufferWithLength_options(mtl::ns_uint(ARGUMENT_BUFFER_SIZE), mtl::staging_options())
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let argument_device = device

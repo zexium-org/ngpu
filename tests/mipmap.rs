@@ -667,8 +667,12 @@ fn diag_round5(gpu: &Gpu) -> Result<String> {
         let half = diag_texture_format(gpu, 4, 1, TextureFormat::Rgba16Float, TextureKind::Direct)?;
         let slot = diag_slot(&half, ResourceAccess::Write, 0)?;
         diag_dispatch(gpu, WRITE_CONST_SHADER, &[slot])?;
-        let x = first_texel(&diag_read_level(gpu, &half, 0)?);
-        let _ = write!(report, "X{round}[slot={}]={x:?}; ", slot.get());
+        let x_bytes = diag_read_level(gpu, &half, 0)?;
+        let mut x_bits = [0u16; 4];
+        for (dst, chunk) in x_bits.iter_mut().zip(x_bytes.as_chunks::<2>().0) {
+            *dst = u16::from_le_bytes(*chunk);
+        }
+        let _ = write!(report, "X{round}[slot={}]={x_bits:#06x?}; ", slot.get());
     }
     Ok(report)
 }

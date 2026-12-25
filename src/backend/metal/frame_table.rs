@@ -100,11 +100,8 @@ impl MetalFrameTable {
             FRAME_TABLE_TABLE_BYTES,
             MTLResourceOptions::StorageModePrivate,
         )?;
-        let staging = new_buffer(
-            FRAME_TABLE_TABLE_BYTES,
-            MTLResourceOptions::StorageModeShared,
-        )?;
-        let selector = new_buffer(256, MTLResourceOptions::StorageModeShared)?;
+        let staging = new_buffer(FRAME_TABLE_TABLE_BYTES, mtl::staging_options())?;
+        let selector = new_buffer(256, mtl::staging_options())?;
 
         let encoded_length = mtl::u64_from_ns(argument_encoder.encodedLength());
         for (slot, buf) in [(0u32, &selector), (1, &table)] {
@@ -303,6 +300,8 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
     let table_cpu = ft.staging.clone();
     let gpu_table = ft.table.clone();
     drop(ft);
+    mtl::flush_staging(&ld.argument_buffer, ARGUMENT_BUFFER_SIZE);
+    mtl::flush_staging(&table_cpu, FRAME_TABLE_TABLE_BYTES);
     let Some(blit) = command_buffer.blitCommandEncoder() else {
         return;
     };
