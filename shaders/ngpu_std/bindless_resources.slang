@@ -12,13 +12,13 @@ struct NgpuBindlessResources {
 
     Array<Texture2D<float4>, NGPU_MAX_RESOURCES> textures;
 
-    // Declared sampled; the accessor reinterprets the handle as RWTexture2D
-    // (MSL has no sampled-to-read_write conversion). Slot encoding,
-    // argument-encoder access (ReadWrite), and residency usage (Read|Write)
-    // are unchanged. On the Apple Paravirtual device only Rgba16Float
-    // storage writes land so far (Rgba8Unorm/Rgba32Float read back zero),
-    // which points at the device read-write texture tier, not this layout.
-    Array<Texture2D<float4>, NGPU_MAX_RESOURCES> storageImages;
+    // Declared read-write, matching the argument encoder's ReadWrite access.
+    // Narrowing this array to sampled (with a reinterpret at the accessor)
+    // was tried and refuted on the Apple Paravirtual device: storage writes
+    // still read back zero and the sampled-array read (stage E) regressed
+    // from correct to zero, so the sampled declaration is not the fix and
+    // the root cause is still undetermined. This is the baseline layout.
+    Array<RWTexture2D<float4>, NGPU_MAX_RESOURCES> storageImages;
 
     Array<SamplerState, NGPU_MAX_RESOURCES> samplers;
     Array<RaytracingAccelerationStructure, NGPU_MAX_RESOURCES> accelerationStructures;

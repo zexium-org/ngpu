@@ -3126,22 +3126,14 @@ mod uniform_entry_point_param_binding_tests {
             !msl.contains("as_type<texture2d") && !msl.contains("as_type<uint2>"),
             "MSL must not cast texture handles through uint2:\n{msl}"
         );
-        // The bindless storage array is declared sampled and cast to
-        // read-write at the accessor: an argument-buffer array of
-        // access::read_write textures silently reads/writes zero on the
-        // Apple Paravirtual device (array-of-write requires Apple6).
+        // The bindless storage array is declared read-write (baseline).
+        // Narrowing it to sampled with a reinterpret at the accessor was
+        // refuted on the Apple Paravirtual device (writes still zero,
+        // sampled read regressed), so no cast helper may reappear.
         assert!(
-            !msl.contains("array<texture2d<float, access::read_write>"),
-            "MSL bindless storage array must not be access::read_write:\n{msl}"
-        );
-        // MSL has no sampled-to-read_write texture conversion (the Metal
-        // compiler rejects the functional cast in every address space),
-        // so the prelude helper reinterprets the handle storage.
-        assert!(
-            msl.contains("texture2d<float, access::read_write> __ngpu_storage_image_cast(")
-                && msl.contains("reinterpret_cast<texture2d<float, access::read_write> thread*>")
-                && !msl.contains("texture2d<float, access::read_write>(tex)"),
-            "MSL storage cast must reinterpret the handle:\n{msl}"
+            msl.contains("array<texture2d<float, access::read_write>")
+                && !msl.contains("__ngpu_storage_image_cast"),
+            "MSL bindless storage array must stay access::read_write:\n{msl}"
         );
     }
 

@@ -194,6 +194,22 @@ void cs_main(DirectSpatial<float4> DST, Scattered<uint> OUT, ThreadId id) {
 }
 ";
 
+const STORAGE_READ_SHADER: &str = r"
+import ngpu_std;
+
+[ngpu_compute]
+[numthreads(8, 8, 1)]
+void cs_main(DirectSpatial<float4> SRC, Scattered<uint> OUT, ThreadId id) {
+    if (id.x == 0 && id.y == 0) {
+        float4 texel = SRC[uint2(0, 0)];
+        OUT[0] = uint(texel.x * 255.0 + 0.5);
+        OUT[1] = uint(texel.y * 255.0 + 0.5);
+        OUT[2] = uint(texel.z * 255.0 + 0.5);
+        OUT[3] = uint(texel.w * 255.0 + 0.5);
+    }
+}
+";
+
 fn diag_texture(gpu: &Gpu, size: u32, mip_levels: u32) -> Result<ngpu::api::Texture> {
     diag_texture_format(
         gpu,
@@ -391,9 +407,79 @@ fn diag_round2(gpu: &Gpu) -> Result<String> {
     let same_words = diag_read_words(gpu, &out_h)?;
     let _ = write!(
         report,
-        "H same-dispatch write-read words={:?} expect=[64, 128, 191, 255]",
+        "H same-dispatch write-read words={:?} expect=[64, 128, 191, 255]; ",
         &same_words[..4]
     );
+    Ok(report)
+}
+
+/// Round 3: cross-array and storage-read stages. The sampled-narrowing
+/// experiment was refuted (writes still zero, stage E regressed), so the
+/// storage array is back to the read-write baseline; these stages separate
+/// the remaining suspects without changing the layout again:
+/// I = storage write then sampled read of the same texture (write landing
+/// vs readback path), J = storage read of an uploaded texel on a Direct
+/// texture (read side of the storage array alone), K = same on a
+/// `DirectInterpolated` texture (texture kind / usage flags).
+fn diag_round3(gpu: &Gpu) -> Result<String> {
+    let mut report = String::new();
+    let cross = diag_texture_format(
+        gpu,
+        4,
+        1,
+        TextureFormat::Rgba8Unorm,
+        TextureKind::DirectInterpolated,
+    )?;
+    diag_dispatch(
+        gpu,
+        WRITE_CONST_SHADER,
+        &[diag_slot(&cross, ResourceAccess::Write, 0)?],
+    )?;
+    let (out_i, out_i_slot) = diag_out_buffer(gpu)?;
+    diag_dispatch(
+        gpu,
+        SAMPLED_READ_SHADER,
+        &[diag_slot(&cross, ResourceAccess::Read, 0)?, out_i_slot],
+    )?;
+    let i_words = diag_read_words(gpu, &out_i)?;
+    let _ = write!(
+        report,
+        "I storage-write sampled-read words={:?} expect=[64, 128, 191, 255]; ",
+        &i_words[..4]
+    );
+
+    for (label, kind) in [
+        ("J", TextureKind::Direct),
+        ("K", TextureKind::DirectInterpolated),
+    ] {
+        let uploaded = diag_texture_format(gpu, SIZE, 1, TextureFormat::Rgba8Unorm, kind)?;
+        gpu.queue.write_texture(
+            &uploaded,
+            &base_pixels(),
+            &TextureDataLayout {
+                mip_level: 0,
+                x: 0,
+                y: 0,
+                width: SIZE,
+                height: SIZE,
+            },
+        )?;
+        let (out, out_slot) = diag_out_buffer(gpu)?;
+        diag_dispatch(
+            gpu,
+            STORAGE_READ_SHADER,
+            &[
+                diag_slot(&uploaded, ResourceAccess::ReadWrite, 0)?,
+                out_slot,
+            ],
+        )?;
+        let words = diag_read_words(gpu, &out)?;
+        let _ = write!(
+            report,
+            "{label} storage-read {kind:?} words={:?} expect=[0, 0, 0, 255]; ",
+            &words[..4]
+        );
+    }
     Ok(report)
 }
 
@@ -506,6 +592,7 @@ fn mip_stage_diagnostics() -> Result<()> {
     );
 
     report.push_str(&diag_round2(&gpu)?);
+    report.push_str(&diag_round3(&gpu)?);
 
     if d1[0].abs_diff(15) > 1 {
         return Err(NgpuError::Validation(format!(
