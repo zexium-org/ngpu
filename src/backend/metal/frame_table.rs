@@ -75,8 +75,7 @@ fn row_word_offset(row: u32) -> Result<usize> {
 }
 
 pub(super) struct MetalFrameTable {
-    /// Kept alive for arg-buffer slot 0 encoding; not read at runtime on Metal.
-    #[expect(dead_code)]
+    /// Encoded at arg-buffer slot 0; declared resident on each encoder.
     selector: mtl::Buffer,
     /// GPU-visible table: Private snapshot, blit-copied per command buffer.
     pub table: mtl::Buffer,
@@ -134,6 +133,10 @@ impl MetalFrameTable {
 
     pub(super) fn table_buffer(&self) -> &mtl::BufferRef {
         &self.table
+    }
+
+    pub(super) fn selector_buffer(&self) -> &mtl::BufferRef {
+        &self.selector
     }
 
     /// Pick ring row, wait if needed, copy payload; returns the row so the record
