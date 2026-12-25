@@ -457,7 +457,7 @@ bitflags! {
         /// queries; the bindless heap holds separate texture and sampler
         /// arrays updated after bind, so it cannot express that, and
         /// external import exposes per-plane views only. DX12 and Metal
-        /// have no sampler-level equivalent (plane SRVs / IOSurface plane
+        /// have no sampler-level equivalent (plane SRVs / `IOSurface` plane
         /// textures; conversion lives in separate video-processor APIs).
         /// Use the manual shader path in [`crate::api::video`] instead;
         /// see [`crate::api::video::YcbcrConversion`].

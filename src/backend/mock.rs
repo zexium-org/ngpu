@@ -2686,7 +2686,7 @@ impl GpuBackendMut for MockBackend {
         let handle = self.tables_mut().next_texture_handle;
         self.tables_mut().next_texture_handle += 1;
 
-        let mut next_slot = || {
+        let next_slot = || {
             let slot = self.tables_mut().next_bindless_index;
             self.tables_mut().next_bindless_index += 1;
             slot
@@ -2704,7 +2704,7 @@ impl GpuBackendMut for MockBackend {
         } else {
             Vec::new()
         };
-        let sampled_bindless_index = has_sampled.then(&mut next_slot);
+        let sampled_bindless_index = has_sampled.then(next_slot);
 
         self.tables_mut().textures.insert(
             handle,
