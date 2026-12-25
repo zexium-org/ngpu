@@ -663,10 +663,10 @@ pub struct LogicalDevice {
 
     pub heap_allocator: Mutex<HeapAllocator>,
     pub texture_heap: Mutex<TextureHeapAllocator>,
-    /// CPU-visible; on Apple silicon also the GPU-read copy.
+    /// CPU staging for slot encodes; never bound to the GPU directly.
     pub argument_buffer: mtl::Buffer,
-    /// GPU-read copy when discrete; `None` on Apple silicon.
-    pub argument_device: Option<mtl::Buffer>,
+    /// Private GPU-read snapshot, blit-copied per command buffer.
+    pub argument_device: mtl::Buffer,
     pub argument_encoder: SyncArgumentEncoder,
     pub texture_encoder: SyncArgumentEncoder,
     pub storage_image_encoder: SyncArgumentEncoder,
@@ -698,11 +698,9 @@ pub struct LogicalDevice {
 }
 
 impl LogicalDevice {
-    /// `[[buffer(0)]]` copy: Private when discrete staging is used.
+    /// `[[buffer(0)]]` copy: the Private snapshot, never CPU staging.
     pub(crate) fn gpu_argument_buffer(&self) -> &mtl::Buffer {
-        self.argument_device
-            .as_ref()
-            .unwrap_or(&self.argument_buffer)
+        &self.argument_device
     }
 
     /// `completed_by_context: None` must not free slots against a partial view.

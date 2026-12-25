@@ -143,10 +143,11 @@ fn supported_facts(
     Ok(facts)
 }
 
-fn create_argument_buffers(
-    device: &mtl::Device,
-    discrete: bool,
-) -> Result<(mtl::Buffer, Option<mtl::Buffer>)> {
+/// The Shared buffer is CPU staging only. Host encodes into it are not
+/// ordered before later dispatches (stale GPU reads, same hazard as
+/// `buffer::write`), so the GPU always reads a Private snapshot that
+/// `stage_bindless_uploads` blit-copies in command-buffer order.
+fn create_argument_buffers(device: &mtl::Device) -> Result<(mtl::Buffer, mtl::Buffer)> {
     let argument_buffer = device
         .newBufferWithLength_options(
             mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
@@ -154,19 +155,13 @@ fn create_argument_buffers(
         )
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
-    let argument_device = if discrete {
-        Some(
-            device
-                .newBufferWithLength_options(
-                    mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
-                    MTLResourceOptions::StorageModePrivate,
-                )
-                .map(mtl::Buffer::from)
-                .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?,
+    let argument_device = device
+        .newBufferWithLength_options(
+            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+            MTLResourceOptions::StorageModePrivate,
         )
-    } else {
-        None
-    };
+        .map(mtl::Buffer::from)
+        .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     tracing::info!("Created argument buffer");
     Ok((argument_buffer, argument_device))
 }
@@ -212,7 +207,7 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         "Metal storage plan"
     );
 
-    let (argument_buffer, argument_device) = create_argument_buffers(&device, memory.discrete)?;
+    let (argument_buffer, argument_device) = create_argument_buffers(&device)?;
 
     let heap_size = INITIAL_HEAP_SIZE;
     crate::backend::metal_storage::debug_refuse_shared_resource(
@@ -229,7 +224,6 @@ pub(super) fn create(state: &mut MetalState, adapter_id: u32) -> Result<DeviceHa
         device.as_ref(),
         argument_buffer.as_ref(),
         argument_encoder.as_ref(),
-        memory.discrete,
     )?;
 
     let handle = state.devices.next_handle;
