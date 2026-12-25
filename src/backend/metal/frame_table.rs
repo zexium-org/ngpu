@@ -78,10 +78,10 @@ pub(super) struct MetalFrameTable {
     /// Kept alive for arg-buffer slot 0 encoding; not read at runtime on Metal.
     #[expect(dead_code)]
     selector: mtl::Buffer,
-    /// GPU-visible table. Shared on Apple silicon; Private when placement is discrete.
+    /// GPU-visible table: Private snapshot, blit-copied per command buffer.
     pub table: mtl::Buffer,
-    /// CPU staging copy. `None` on Apple silicon, where `table` itself is Shared.
-    staging: Option<mtl::Buffer>,
+    /// CPU staging copy; host writes here are not GPU-ordered by themselves.
+    staging: mtl::Buffer,
     ring: FrameTableRing,
 }
 
@@ -90,7 +90,6 @@ impl MetalFrameTable {
         device: &mtl::DeviceRef,
         argument_buffer: &mtl::BufferRef,
         argument_encoder: &mtl::ArgumentEncoderRef,
-        discrete: bool,
     ) -> Result<Self> {
         let new_buffer = |length: u64, options: MTLResourceOptions| {
             device
@@ -98,26 +97,14 @@ impl MetalFrameTable {
                 .map(mtl::Buffer::from)
                 .context("newBufferWithLength_options returned nil")
         };
-        let (table, staging) = if discrete {
-            (
-                new_buffer(
-                    FRAME_TABLE_TABLE_BYTES,
-                    MTLResourceOptions::StorageModePrivate,
-                )?,
-                Some(new_buffer(
-                    FRAME_TABLE_TABLE_BYTES,
-                    MTLResourceOptions::StorageModeShared,
-                )?),
-            )
-        } else {
-            (
-                new_buffer(
-                    FRAME_TABLE_TABLE_BYTES,
-                    MTLResourceOptions::StorageModeShared,
-                )?,
-                None,
-            )
-        };
+        let table = new_buffer(
+            FRAME_TABLE_TABLE_BYTES,
+            MTLResourceOptions::StorageModePrivate,
+        )?;
+        let staging = new_buffer(
+            FRAME_TABLE_TABLE_BYTES,
+            MTLResourceOptions::StorageModeShared,
+        )?;
         let selector = new_buffer(256, MTLResourceOptions::StorageModeShared)?;
 
         let encoded_length = mtl::u64_from_ns(argument_encoder.encodedLength());
@@ -141,8 +128,8 @@ impl MetalFrameTable {
     }
 
     #[expect(dead_code)]
-    pub(super) fn staging_buffer(&self) -> Option<&mtl::BufferRef> {
-        self.staging.as_deref()
+    pub(super) fn staging_buffer(&self) -> &mtl::BufferRef {
+        &self.staging
     }
 
     pub(super) fn table_buffer(&self) -> &mtl::BufferRef {
@@ -167,7 +154,7 @@ impl MetalFrameTable {
         let copy_u32s = staging_data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
         let src = staging_data.span(..copy_u32s)?;
 
-        let writable = self.staging.as_ref().unwrap_or(&self.table);
+        let writable = &self.staging;
         let table_ptr = writable.contents().cast::<u32>();
         let word_offset = row_word_offset(row)?;
         let dest_ptr = unsafe { table_ptr.add(word_offset) };
@@ -304,11 +291,11 @@ pub(super) fn merge_staging_for_render_sync(graph: &[u32], render: &[u32]) -> Ve
         .collect()
 }
 
-/// Copy argument-buffer/frame-table bytes to Private GPU buffers; no-op on Apple silicon.
+/// Snapshot CPU staging into the Private GPU buffers, in command-buffer
+/// order before any encoder that reads them. Host encodes/writes into the
+/// Shared staging are not ordered before dispatches on their own.
 pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::CommandBufferRef) {
-    let Some(arg_gpu) = ld.argument_device.as_ref() else {
-        return;
-    };
+    let arg_gpu = &ld.argument_device;
     let ft = ld.frame_table.lock_unpoisoned();
     let table_cpu = ft.staging.clone();
     let gpu_table = ft.table.clone();
@@ -325,16 +312,14 @@ pub(super) fn stage_bindless_uploads(ld: &LogicalDevice, command_buffer: &mtl::C
             mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
         );
     }
-    if let Some(cpu) = table_cpu {
-        unsafe {
-            blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
-                &cpu,
-                0,
-                &gpu_table,
-                0,
-                mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
-            );
-        }
+    unsafe {
+        blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+            &table_cpu,
+            0,
+            &gpu_table,
+            0,
+            mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
+        );
     }
     blit.endEncoding();
 }
@@ -346,7 +331,7 @@ pub(super) fn sync_table_row_to_device(ld: &LogicalDevice, data: &[u32], row: u3
 
     let dest_ptr = {
         let ft = ld.frame_table.lock_unpoisoned();
-        let writable = ft.staging.as_ref().unwrap_or(&ft.table);
+        let writable = &ft.staging;
         let table_ptr = writable.contents().cast::<u32>();
         drop(ft);
         let word_offset = row_word_offset(row)?;
