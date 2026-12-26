@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
     D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-    D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL,
+    D3D12_BARRIER_LAYOUT_UNDEFINED, D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL,
     D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
     D3D12_BARRIER_SYNC_RAYTRACING, D3D12_BUFFER_BARRIER,
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_ELEMENTS_LAYOUT_ARRAY,
     D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD, D3D12_MEMORY_POOL_UNKNOWN,
+    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD, D3D12_MEMORY_POOL_UNKNOWN, D3D12_MIP_REGION,
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE,
@@ -30,11 +30,10 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RAYTRACING_GEOMETRY_DESC_0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
     D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC, D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
     D3D12_RAYTRACING_INSTANCE_DESC, D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE,
-    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DESC1, D3D12_RESOURCE_DIMENSION_BUFFER,
     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAGS,
-    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ,
-    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATES,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATES,
     D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
     D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
     ID3D12Device10, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList4,
@@ -102,6 +101,53 @@ fn create_committed(
     }
     .context("CreateCommittedResource (accel)")?;
     resource.context("CreateCommittedResource returned null")
+}
+
+/// Creates an acceleration-structure buffer through the enhanced-barrier
+/// creation API. The device requires enhanced barriers, and a buffer created
+/// in the legacy `RAYTRACING_ACCELERATION_STRUCTURE` state may not be
+/// referenced by an enhanced barrier until it transitions to `COMMON` —
+/// which an AS buffer can never do (`COMMON` is invalid `AccessAfter` for
+/// it). That left the build destination in an incompatible access state
+/// (debug-layer 1332 at `BuildRaytracingAccelerationStructure`) even though
+/// the pre-build barrier itself was spec-legal. The raytracing spec's
+/// enhanced-barrier form is `CreateCommittedResource3` with
+/// `D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE` (plus
+/// `ALLOW_UNORDERED_ACCESS`) and initial layout `UNDEFINED`.
+fn create_as_resource(device: &ID3D12Device10, size: u64) -> Result<ID3D12Resource> {
+    let heap = default_heap();
+    let desc = D3D12_RESOURCE_DESC1 {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 0,
+        Width: size.max(1),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+            | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+        SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
+    };
+    let mut resource: Option<ID3D12Resource> = None;
+    unsafe {
+        device.CreateCommittedResource3(
+            &raw const heap,
+            D3D12_HEAP_FLAG_NONE,
+            &raw const desc,
+            D3D12_BARRIER_LAYOUT_UNDEFINED,
+            None,
+            None::<&windows::Win32::Graphics::Direct3D12::ID3D12ProtectedResourceSession>,
+            None,
+            &raw mut resource,
+        )
+    }
+    .context("CreateCommittedResource3 (accel)")?;
+    resource.context("CreateCommittedResource3 returned null")
 }
 
 fn write_as_srv(ld: &super::types::LogicalDevice, gpu_va: u64, offset: u32) {
@@ -288,17 +334,7 @@ pub(super) fn create(
         vertex_stride,
     } = prebuild_for_desc(&ld.device, desc)?;
 
-    let as_res = create_committed(
-        &ld.device,
-        default_heap(),
-        buffer_desc(
-            sizes.ResultDataMaxSizeInBytes,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
-                | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
-        ),
-        // AS resources must be created in and remain in this state; `COMMON` is invalid.
-        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-    )?;
+    let as_res = create_as_resource(&ld.device, sizes.ResultDataMaxSizeInBytes)?;
     let scratch = create_committed(
         &ld.device,
         default_heap(),
@@ -688,6 +724,7 @@ fn record_blas_triangles(
         ));
     }
     submit_barriers(env.cl7, &mut pre);
+    super::compute::dump_info_queue(env.device, "BLAS pre-build barriers");
 
     geom_keep.push(Box::new(triangle_geometry(
         dest_as,
@@ -711,7 +748,9 @@ fn record_blas_triangles(
             },
         },
     );
+    super::compute::dump_info_queue(env.device, "BLAS build");
     submit_barriers(env.cl7, &mut post_build_barriers(dest_as));
+    super::compute::dump_info_queue(env.device, "BLAS post-build barriers");
     dest_as
         .built
         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -793,6 +832,7 @@ fn record_tlas(
         )
     }));
     submit_barriers(env.cl7, &mut pre);
+    super::compute::dump_info_queue(env.device, "TLAS pre-build barriers");
 
     issue_build(
         env,
@@ -807,7 +847,9 @@ fn record_tlas(
             },
         },
     );
+    super::compute::dump_info_queue(env.device, "TLAS build");
     submit_barriers(env.cl7, &mut post_build_barriers(dest_as));
+    super::compute::dump_info_queue(env.device, "TLAS post-build barriers");
     dest_as
         .built
         .store(true, std::sync::atomic::Ordering::Relaxed);
