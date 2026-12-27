@@ -1,0 +1,125 @@
+use super::super::CommandEncoder;
+use super::{ColorAttachment, RenderPass, RenderPassDesc, RenderPassState};
+use crate::backend::RenderCommand;
+use crate::types::{ColorPassOps, MAX_COLOR_TARGETS, SampleCount, TextureFormat};
+
+/// Validate the descriptor; return shared target handle and slot formats.
+fn validate_colors(colors: &[ColorAttachment<'_>]) -> Result<(u64, Vec<TextureFormat>), String> {
+    let first = colors
+        .first()
+        .ok_or("render pass requires at least one color attachment")?;
+    if colors.len() > MAX_COLOR_TARGETS {
+        return Err(format!(
+            "render pass supports at most {MAX_COLOR_TARGETS} color attachments"
+        ));
+    }
+    let target = first.target.raw();
+    let mut used = 0_u32;
+    let mut formats = Vec::with_capacity(colors.len());
+    for attachment in colors {
+        if attachment.target.raw() != target {
+            return Err("all color attachments must belong to one render target".to_owned());
+        }
+        let format = usize::try_from(attachment.index)
+            .ok()
+            .and_then(|index| attachment.target.formats().get(index).copied())
+            .ok_or_else(|| format!("color attachment index {} out of range", attachment.index))?;
+        let bit = 1_u32 << attachment.index;
+        if used & bit != 0 {
+            return Err(format!(
+                "color attachment index {} used twice",
+                attachment.index
+            ));
+        }
+        used |= bit;
+        formats.push(format);
+    }
+    Ok((target, formats))
+}
+
+impl CommandEncoder {
+    /// Begin a render pass; dropping it finalizes the pass.
+    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_>) -> RenderPass<'_> {
+        tracing::trace!(label = ?desc.label, "begin render pass");
+        for attachment in desc.colors {
+            let outcome = attachment.target.check_runtime(&self.runtime);
+            if !self.check(outcome) {
+                break;
+            }
+        }
+        let validated = validate_colors(desc.colors);
+        let (target, slot_formats, attachments, valid) = match validated {
+            Ok((target, formats)) => {
+                if let Some(first) = desc.colors.first() {
+                    self.hold(first.target.keepalive());
+                }
+                // Resolve attachment handles for barrier derivation; an unresolvable
+                // attachment would leave later declared reads without barriers, so it
+                // is a validation error.
+                let attachments: Option<Vec<u64>> = desc
+                    .colors
+                    .iter()
+                    .map(|attachment| attachment.target.color_texture_raw(attachment.index))
+                    .collect();
+                if let Some(attachments) = attachments {
+                    (target, formats, attachments, true)
+                } else {
+                    self.fail_validation(
+                        "render target color attachment has no texture for barrier tracking",
+                    );
+                    (target, formats, Vec::new(), false)
+                }
+            }
+            Err(message) => {
+                self.fail_validation(&message);
+                (0, Vec::new(), Vec::new(), false)
+            }
+        };
+        let commands = desc
+            .depth_clear
+            .map(RenderCommand::ClearDepth)
+            .into_iter()
+            .collect();
+        let colors = desc
+            .colors
+            .iter()
+            .map(|attachment| ColorPassOps {
+                index: attachment.index,
+                load: attachment.load,
+                store: attachment.store,
+            })
+            .collect();
+        let sample_count = desc
+            .colors
+            .first()
+            .map_or(SampleCount::X1, |first| first.target.sample_count());
+        // Depth belongs to the target and is always attached (load clear or
+        // existing contents, store always Store).
+        let mut state = RenderPassState::empty();
+        state.set(
+            RenderPassState::HAS_DEPTH,
+            desc.colors
+                .first()
+                .is_some_and(|first| first.target.depth_format().is_some()),
+        );
+        state.set(RenderPassState::DEPTH_CLEAR, desc.depth_clear.is_some());
+        state.set(RenderPassState::VALID, valid);
+        RenderPass {
+            sample_count,
+            encoder: self,
+            target,
+            colors,
+            attachments,
+            state,
+            slot_formats,
+            commands,
+            staged_uses: Vec::new(),
+            declared_uses: Vec::new(),
+            expected: Vec::new(),
+            bound_resources: Vec::new(),
+            vertex_buffers: Vec::new(),
+            index_buffer: None,
+            bound_union: Vec::new(),
+        }
+    }
+}
