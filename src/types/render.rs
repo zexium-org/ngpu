@@ -1,0 +1,257 @@
+use crate::checked::unorm8;
+use bitflags::bitflags;
+use bytemuck::{Pod, Zeroable};
+
+use super::DepthFormat;
+
+/// RGBA color, components 0.0-1.0.
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+/// Attachment load operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadOp<T> {
+    /// Depend on prior contents.
+    Load,
+    /// Clear the attachment to this value at pass begin.
+    Clear(T),
+    /// Discard prior contents.
+    Discard,
+}
+
+impl<T> LoadOp<T> {
+    /// True when the pass does not depend on prior contents.
+    #[must_use]
+    pub const fn overwrites(&self) -> bool {
+        matches!(self, Self::Clear(_) | Self::Discard)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoreOp {
+    /// Keep the rendered contents.
+    #[default]
+    Store,
+    /// Contents are undefined after the pass.
+    Discard,
+}
+
+/// Max color attachments per target/pipeline.
+pub const MAX_COLOR_TARGETS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorPassOps {
+    pub index: u32,
+    pub load: LoadOp<Color>,
+    pub store: StoreOp,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RenderTargetSpec<'a> {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Color attachment formats (1 to [`MAX_COLOR_TARGETS`]).
+    pub color_formats: &'a [TextureFormat],
+    /// Depth format; `None` for no depth buffer.
+    pub depth: Option<DepthFormat>,
+    /// Samples per pixel.
+    pub samples: SampleCount,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SampleCount {
+    #[default]
+    X1,
+    X2,
+    X4,
+    X8,
+}
+
+impl SampleCount {
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        match self {
+            Self::X1 => 1,
+            Self::X2 => 2,
+            Self::X4 => 4,
+            Self::X8 => 8,
+        }
+    }
+
+    /// The set containing only this count.
+    #[must_use]
+    pub const fn flag(self) -> SampleCounts {
+        match self {
+            Self::X1 => SampleCounts::X1,
+            Self::X2 => SampleCounts::X2,
+            Self::X4 => SampleCounts::X4,
+            Self::X8 => SampleCounts::X8,
+        }
+    }
+}
+
+bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct SampleCounts: u8 {
+        const X1 = 1 << 0;
+        const X2 = 1 << 1;
+        const X4 = 1 << 2;
+        const X8 = 1 << 3;
+    }
+}
+
+/// Per-format multisample support of an adapter.
+#[derive(Debug, Clone, Copy)]
+pub struct SampleSupport([(TextureFormat, SampleCounts); 10]);
+
+impl Default for SampleSupport {
+    fn default() -> Self {
+        Self::probe(|_| SampleCounts::X1)
+    }
+}
+
+impl SampleSupport {
+    /// Build from a per-format query. [`SampleCounts::X1`] is always included.
+    pub(crate) fn probe(query: impl Fn(TextureFormat) -> SampleCounts) -> Self {
+        use TextureFormat as F;
+        Self(
+            [
+                F::R8Unorm,
+                F::Rg8Unorm,
+                F::Rgba8UnormSrgb,
+                F::Rgba8Unorm,
+                F::Bgra8UnormSrgb,
+                F::Bgra8Unorm,
+                F::Rgba16Float,
+                F::Rgba32Float,
+                F::R16Unorm,
+                F::Rg16Unorm,
+            ]
+            .map(|format| (format, query(format) | SampleCounts::X1)),
+        )
+    }
+
+    pub(crate) fn get(&self, format: TextureFormat) -> SampleCounts {
+        self.0
+            .iter()
+            .find(|(candidate, _)| *candidate == format)
+            .map_or(SampleCounts::X1, |(_, counts)| *counts)
+    }
+}
+
+impl Color {
+    pub const BLACK: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    pub const WHITE: Self = Self {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    pub const RED: Self = Self {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    pub const GREEN: Self = Self {
+        r: 0.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    pub const BLUE: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    pub const CORNFLOWER_BLUE: Self = Self {
+        r: 0.392,
+        g: 0.584,
+        b: 0.929,
+        a: 1.0,
+    };
+
+    #[must_use]
+    pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: 1.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: a as f32 / 255.0,
+        }
+    }
+
+    #[must_use]
+    pub fn to_rgba8(&self) -> [u8; 4] {
+        [
+            unorm8(self.r),
+            unorm8(self.g),
+            unorm8(self.b),
+            unorm8(self.a),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextureFormat {
+    R8Unorm,
+    Rg8Unorm,
+    Rgba8UnormSrgb,
+    #[default]
+    Rgba8Unorm,
+    Bgra8UnormSrgb,
+    Bgra8Unorm,
+    Rgba16Float,
+    Rgba32Float,
+    /// 16-bit unorm; P010 Y plane view of an external image.
+    R16Unorm,
+    /// 16-bit unorm pair; P010 UV plane view of an external image.
+    Rg16Unorm,
+}
+
+impl TextureFormat {
+    /// sRGB-encoded formats; they have no typed storage (UAV) view, so
+    /// texture creation rejects them with a storage kind.
+    pub(crate) const fn is_srgb(self) -> bool {
+        matches!(self, Self::Rgba8UnormSrgb | Self::Bgra8UnormSrgb)
+    }
+
+    #[must_use]
+    pub const fn bytes_per_pixel(&self) -> u32 {
+        match self {
+            Self::R8Unorm => 1,
+            Self::Rg8Unorm | Self::R16Unorm => 2,
+            Self::Rgba8UnormSrgb
+            | Self::Rgba8Unorm
+            | Self::Bgra8UnormSrgb
+            | Self::Bgra8Unorm
+            | Self::Rg16Unorm => 4,
+            Self::Rgba16Float => 8,
+            Self::Rgba32Float => 16,
+        }
+    }
+}

@@ -1,0 +1,92 @@
+use super::TextureFormat;
+
+/// Nonzero native handle owned by another API; interpretation is per
+/// [`ExternalHandle`] variant. ngpu never refcounts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NativeHandle(std::num::NonZeroUsize);
+
+impl NativeHandle {
+    /// From a nonzero raw value; 0 is `None`.
+    #[must_use]
+    pub const fn new(raw: usize) -> Option<Self> {
+        match std::num::NonZeroUsize::new(raw) {
+            Some(raw) => Some(Self(raw)),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaBufPlane {
+    /// Index into `ExternalHandle::DmaBuf::fds`; mixed indices are disjoint.
+    pub fd_index: usize,
+    pub offset: u64,
+    pub row_pitch: u64,
+}
+
+/// External resource kind. ngpu duplicates only what import needs
+/// (dma-buf `dup`); caller keeps ownership of fd/handle.
+#[derive(Debug)]
+pub enum ExternalHandle {
+    /// Linux dma-buf; one `fd_index` is one memory, mixed is disjoint.
+    #[cfg(unix)]
+    DmaBuf {
+        /// Fds backing the whole image.
+        fds: Vec<std::os::fd::OwnedFd>,
+        modifier: u64,
+        /// Plane layout in format plane order.
+        planes: Vec<DmaBufPlane>,
+    },
+    /// Windows shared handle (`OpenSharedHandle`).
+    Win32Shared(NativeHandle),
+    /// macOS `IOSurfaceRef`.
+    IoSurface(NativeHandle),
+}
+
+/// External synchronization object kind.
+#[derive(Debug)]
+pub enum ExternalFenceHandle {
+    /// Vulkan timeline semaphore opaque fd.
+    #[cfg(unix)]
+    OpaqueFd(std::os::fd::OwnedFd),
+    /// `ID3D12Fence` shared handle.
+    Win32Shared(NativeHandle),
+    /// `MTLSharedEvent` pointer.
+    MetalSharedEvent(NativeHandle),
+}
+
+/// Producer completion point; host waits for `value` at import before
+/// first GPU use.
+#[derive(Debug)]
+pub struct ExternalFence {
+    pub handle: ExternalFenceHandle,
+    /// Timeline value to wait for.
+    pub value: u64,
+}
+
+/// One external-image plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalPlane {
+    /// Plane width in pixels.
+    pub width: u32,
+    /// Plane height in pixels.
+    pub height: u32,
+    /// Plane read format.
+    pub format: TextureFormat,
+}
+
+/// External import descriptor; `planes[0]` sets image dimensions.
+#[derive(Debug)]
+pub struct ExternalTextureDesc<'a> {
+    pub label: Option<&'a str>,
+    /// Planes (1 to 3).
+    pub planes: &'a [ExternalPlane],
+    pub handle: &'a ExternalHandle,
+    /// Producer completion; `None` means already synchronized.
+    pub acquire: Option<&'a ExternalFence>,
+}
