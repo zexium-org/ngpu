@@ -1,0 +1,147 @@
+use super::super::super::types::TextureState;
+use super::super::super::{RenderTargetHandle, TextureHandle};
+use super::super::{
+    Context, Result, RwLockExt, record_transfer_write_visible_barrier, sys, tracy_zone,
+};
+use super::{COLOR_LAYERS, GpuCommandRecorder, copy_dst_layout};
+
+struct RenderTargetCopy {
+    src_image: sys::Image,
+    /// Layout the source rests in outside the copy; restored afterwards.
+    src_layout: sys::VkImageLayout,
+    dst_image: sys::Image,
+    dst_layout: sys::VkImageLayout,
+    extent: sys::VkExtent3D,
+}
+
+impl RenderTargetCopy {
+    fn src_barrier(
+        &self,
+        old: sys::VkImageLayout,
+        new: sys::VkImageLayout,
+    ) -> sys::VkImageMemoryBarrier2 {
+        sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+            srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+            srcAccessMask: sys::AccessFlags2::MEMORY_WRITE.bits(),
+            dstStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+            dstAccessMask: (sys::AccessFlags2::MEMORY_READ | sys::AccessFlags2::MEMORY_WRITE)
+                .bits(),
+            oldLayout: old,
+            newLayout: new,
+            image: self.src_image.raw(),
+            subresourceRange: TextureState::full_range()
+        })
+    }
+
+    const fn region(&self) -> sys::VkImageCopy {
+        sys::VkImageCopy {
+            srcSubresource: COLOR_LAYERS,
+            srcOffset: sys::VkOffset3D { x: 0, y: 0, z: 0 },
+            dstSubresource: COLOR_LAYERS,
+            dstOffset: sys::VkOffset3D { x: 0, y: 0, z: 0 },
+            extent: self.extent,
+        }
+    }
+}
+
+impl GpuCommandRecorder<'_, '_, '_> {
+    pub(super) fn copy_render_target(
+        &self,
+        (src, dst): (&RenderTargetHandle, &TextureHandle),
+    ) -> Result<()> {
+        let _tz = tracy_zone!("vk.copy_render_target");
+        let copy = self.resolve_render_target_copy(*src, *dst)?;
+        self.record_render_target_copy(&copy);
+        Ok(())
+    }
+
+    fn resolve_render_target_copy(
+        &self,
+        src: RenderTargetHandle,
+        dst: TextureHandle,
+    ) -> Result<RenderTargetCopy> {
+        let view = &self.scope.view;
+
+        let render_targets = view.render_targets.read_unpoisoned();
+        let rt = render_targets
+            .entries
+            .get(&src)
+            .context("CopyRenderTarget: src render target not found")?;
+        let src_texture = *rt
+            .colors
+            .first()
+            .context("CopyRenderTarget: render target has no color attachment")?;
+        let extent = sys::vk_plain!(sys::VkExtent3D {
+            width: rt.width,
+            height: rt.height,
+            depth: 1
+        });
+        drop(render_targets);
+
+        let textures = view.textures.read_unpoisoned();
+        let src_state = textures
+            .entries
+            .get(&src_texture)
+            .context("CopyRenderTarget: src color texture not found")?;
+        let dst_state = textures
+            .entries
+            .get(&dst)
+            .context("CopyRenderTarget: dst texture not found")?;
+        let copy = RenderTargetCopy {
+            src_image: src_state.image,
+            src_layout: src_state.image_layout(),
+            dst_image: dst_state.image,
+            dst_layout: copy_dst_layout(dst_state.image_layout()),
+            extent,
+        };
+        drop(textures);
+        Ok(copy)
+    }
+
+    fn record_render_target_copy(&self, copy: &RenderTargetCopy) {
+        let to_src = copy.src_barrier(
+            copy.src_layout,
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        );
+        let from_src = copy.src_barrier(
+            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            copy.src_layout,
+        );
+        let read_before_write = sys::vk_struct!(sys::VkMemoryBarrier2 {
+            srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+            srcAccessMask: sys::AccessFlags2::TRANSFER_READ.bits(),
+            dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+            dstAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits()
+        });
+        let region = copy.region();
+
+        self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
+            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&to_src)),
+            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&to_src))
+        }));
+        self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
+            memoryBarrierCount: sys::slice_len(std::slice::from_ref(&read_before_write)),
+            pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&read_before_write))
+        }));
+        unsafe {
+            self.logical_device.device.cmd_copy_image(
+                self.cmd,
+                copy.src_image,
+                sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                copy.dst_image,
+                copy.dst_layout,
+                std::slice::from_ref(&region),
+            );
+        }
+        record_transfer_write_visible_barrier(
+            &self.logical_device.device,
+            self.cmd,
+            self.on_graphics_queue,
+            true,
+        );
+        self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
+            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&from_src)),
+            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&from_src))
+        }));
+    }
+}
