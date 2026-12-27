@@ -3,8 +3,8 @@
 pub(super) use super::{
     AccelBuildCommand, AccelerationStructureHandle, AdapterInfo, BarrierResource, BufferHandle,
     ComputePipelineHandle, ContextDestroyHandle, ContextHandle, DeviceHandle, GpuAccelCreate,
-    GpuBackendMut, GpuCommand, GraphCommand, RenderCommand, SamplerHandle, ShaderHandle,
-    SubmitSync, TextureHandle,
+    GpuBackendGraphicsMut, GpuBackendMut, GpuCommand, GraphCommand, RenderCommand, SamplerHandle,
+    ShaderHandle, SubmitSync, TextureHandle,
 };
 #[cfg(feature = "graphics")]
 pub(super) use super::{
