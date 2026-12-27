@@ -2,9 +2,9 @@ use super::types_a::MockBackend;
 
 use super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferFlags, BufferHandle, BufferKind,
-    ComputePipelineHandle, ContextHandle, DeviceHandle, GpuAccelCreate, GpuBackendMut, GpuCommand,
-    GraphCommand, RenderCommand, Result, SamplerDesc, SamplerHandle, ShaderHandle, TextureFlags,
-    TextureFormat, TextureHandle, TextureKind,
+    ComputePipelineHandle, ContextHandle, DeviceHandle, GpuAccelCreate, GpuBackendGraphicsMut,
+    GpuBackendMut, GpuCommand, GraphCommand, RenderCommand, Result, SamplerDesc, SamplerHandle,
+    ShaderHandle, TextureFlags, TextureFormat, TextureHandle, TextureKind,
 };
 #[cfg(feature = "graphics")]
 use super::{DepthStencilState, FrameToken, PipelineHandle, RenderTargetHandle, SurfaceHandle};
@@ -165,128 +165,6 @@ impl GpuBackendMut for MockBackend {
         self.destroy_shader_impl(shader);
     }
 
-    #[cfg(feature = "graphics")]
-    fn create_pipeline(
-        &mut self,
-        device: DeviceHandle,
-        vertex_shader: ShaderHandle,
-        fragment_shader: ShaderHandle,
-        raster: &crate::backend::shared::PipelineDesc<'_>,
-    ) -> Result<PipelineHandle> {
-        self.create_pipeline_impl(device, vertex_shader, fragment_shader, raster)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn destroy_pipeline(&mut self, pipeline: PipelineHandle) {
-        self.destroy_pipeline_impl(pipeline);
-    }
-
-    #[cfg(feature = "graphics")]
-    fn create_mesh_pipeline(
-        &mut self,
-        device: DeviceHandle,
-        desc: crate::backend::GpuMeshPipelineDesc,
-        raster: &crate::backend::shared::PipelineDesc<'_>,
-        depth_stencil: Option<&DepthStencilState>,
-        debug_name: Option<&str>,
-    ) -> Result<PipelineHandle> {
-        self.create_mesh_pipeline_impl(device, desc, raster, depth_stencil, debug_name)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn create_render_target_with_depth(
-        &mut self,
-        device: DeviceHandle,
-        spec: &crate::types::RenderTargetSpec<'_>,
-    ) -> Result<RenderTargetHandle> {
-        self.create_render_target_with_depth_impl(device, spec)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn render_target_texture(
-        &self,
-        target: RenderTargetHandle,
-        index: u32,
-    ) -> Option<TextureHandle> {
-        self.render_target_texture_impl(target, index)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn destroy_render_target(&mut self, target: RenderTargetHandle) {
-        self.destroy_render_target_impl(target);
-    }
-
-    #[cfg(feature = "graphics")]
-    fn render_to_target(
-        &mut self,
-        device: DeviceHandle,
-        target: RenderTargetHandle,
-        colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
-    ) -> Result<()> {
-        self.render_to_target_impl(device, target, colors, commands)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn create_surface(
-        &mut self,
-        device: DeviceHandle,
-        window: &dyn raw_window_handle::HasWindowHandle,
-        display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
-    ) -> Result<SurfaceHandle> {
-        self.create_surface_impl(device, window, display, config)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn destroy_surface(&mut self, surface: SurfaceHandle) {
-        self.destroy_surface_impl(surface);
-    }
-
-    #[cfg(feature = "graphics")]
-    fn begin_frame(
-        &mut self,
-        surface: SurfaceHandle,
-        ctx: ContextHandle,
-    ) -> Result<(FrameToken, TextureHandle)> {
-        self.begin_frame_impl(surface, ctx)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn surface_resize(&mut self, surface: SurfaceHandle, width: u32, height: u32) -> Result<()> {
-        self.surface_resize_impl(surface, width, height)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn surface_set_present_mode(
-        &mut self,
-        surface: SurfaceHandle,
-        mode: crate::types::PresentMode,
-    ) -> Result<()> {
-        {
-            self.surface_set_present_mode_impl(surface, mode);
-            Ok(())
-        }
-    }
-
-    #[cfg(feature = "graphics")]
-    fn surface_size(&self, surface: SurfaceHandle) -> (u32, u32) {
-        self.surface_size_impl(surface)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn surface_capabilities(
-        &self,
-        surface: SurfaceHandle,
-    ) -> Result<crate::types::SurfaceCapabilities> {
-        self.surface_capabilities_impl(surface)
-    }
-
-    #[cfg(feature = "graphics")]
-    fn surface_format(&self, surface: SurfaceHandle) -> TextureFormat {
-        self.surface_format_impl(surface)
-    }
-
     fn create_texture(
         &mut self,
         device: DeviceHandle,
@@ -389,11 +267,6 @@ impl GpuBackendMut for MockBackend {
         self.submit_graph_impl(ctx, commands, sync)
     }
 
-    #[cfg(feature = "graphics")]
-    fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
-        self.submit_frame_impl(frame)
-    }
-
     fn create_compute_pipeline(
         &mut self,
         device: DeviceHandle,
@@ -405,5 +278,119 @@ impl GpuBackendMut for MockBackend {
 
     fn destroy_compute_pipeline(&mut self, pipeline: ComputePipelineHandle) {
         self.destroy_compute_pipeline_impl(pipeline);
+    }
+}
+
+impl GpuBackendGraphicsMut for MockBackend {
+    #[cfg(feature = "graphics")]
+    fn create_pipeline(
+        &mut self,
+        device: DeviceHandle,
+        vertex_shader: ShaderHandle,
+        fragment_shader: ShaderHandle,
+        raster: &crate::backend::shared::PipelineDesc<'_>,
+    ) -> Result<PipelineHandle> {
+        self.create_pipeline_impl(device, vertex_shader, fragment_shader, raster)
+    }
+    #[cfg(feature = "graphics")]
+    fn destroy_pipeline(&mut self, pipeline: PipelineHandle) {
+        self.destroy_pipeline_impl(pipeline);
+    }
+    #[cfg(feature = "graphics")]
+    fn create_render_target_with_depth(
+        &mut self,
+        device: DeviceHandle,
+        spec: &crate::types::RenderTargetSpec<'_>,
+    ) -> Result<RenderTargetHandle> {
+        self.create_render_target_with_depth_impl(device, spec)
+    }
+    #[cfg(feature = "graphics")]
+    fn render_target_texture(
+        &self,
+        target: RenderTargetHandle,
+        index: u32,
+    ) -> Option<TextureHandle> {
+        self.render_target_texture_impl(target, index)
+    }
+    #[cfg(feature = "graphics")]
+    fn destroy_render_target(&mut self, target: RenderTargetHandle) {
+        self.destroy_render_target_impl(target);
+    }
+    #[cfg(feature = "graphics")]
+    fn render_to_target(
+        &mut self,
+        device: DeviceHandle,
+        target: RenderTargetHandle,
+        colors: &[crate::types::ColorPassOps],
+        commands: &[RenderCommand],
+    ) -> Result<()> {
+        self.render_to_target_impl(device, target, colors, commands)
+    }
+    #[cfg(feature = "graphics")]
+    fn create_surface(
+        &mut self,
+        device: DeviceHandle,
+        window: &dyn raw_window_handle::HasWindowHandle,
+        display: &dyn raw_window_handle::HasDisplayHandle,
+        config: &crate::types::SurfaceConfig,
+    ) -> Result<SurfaceHandle> {
+        self.create_surface_impl(device, window, display, config)
+    }
+    #[cfg(feature = "graphics")]
+    fn destroy_surface(&mut self, surface: SurfaceHandle) {
+        self.destroy_surface_impl(surface);
+    }
+    #[cfg(feature = "graphics")]
+    fn surface_resize(&mut self, surface: SurfaceHandle, width: u32, height: u32) -> Result<()> {
+        self.surface_resize_impl(surface, width, height)
+    }
+    #[cfg(feature = "graphics")]
+    fn surface_size(&self, surface: SurfaceHandle) -> (u32, u32) {
+        self.surface_size_impl(surface)
+    }
+    #[cfg(feature = "graphics")]
+    fn surface_format(&self, surface: SurfaceHandle) -> TextureFormat {
+        self.surface_format_impl(surface)
+    }
+    #[cfg(feature = "graphics")]
+    fn surface_capabilities(
+        &self,
+        surface: SurfaceHandle,
+    ) -> Result<crate::types::SurfaceCapabilities> {
+        self.surface_capabilities_impl(surface)
+    }
+    #[cfg(feature = "graphics")]
+    fn surface_set_present_mode(
+        &mut self,
+        surface: SurfaceHandle,
+        mode: crate::types::PresentMode,
+    ) -> Result<()> {
+        {
+            self.surface_set_present_mode_impl(surface, mode);
+            Ok(())
+        }
+    }
+    #[cfg(feature = "graphics")]
+    fn begin_frame(
+        &mut self,
+        surface: SurfaceHandle,
+        ctx: ContextHandle,
+    ) -> Result<(FrameToken, TextureHandle)> {
+        self.begin_frame_impl(surface, ctx)
+    }
+    #[cfg(feature = "graphics")]
+    fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
+        self.submit_frame_impl(frame)
+    }
+    #[cfg(feature = "graphics")]
+    fn create_mesh_pipeline(
+        &mut self,
+        device: DeviceHandle,
+        desc: crate::backend::GpuMeshPipelineDesc,
+        raster: &crate::backend::shared::PipelineDesc<'_>,
+        depth_stencil: Option<&DepthStencilState>,
+        debug_name: Option<&str>,
+    ) -> Result<PipelineHandle> {
+        self.create_mesh_pipeline_impl(device, desc, raster, depth_stencil, debug_name)
     }
 }
