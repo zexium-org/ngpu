@@ -66,7 +66,7 @@ pub struct ParameterBlockLayout {
 pub struct ShaderReflection {
     /// All parameter blocks found in the shader
     pub parameter_blocks: Vec<ParameterBlockLayout>,
-    /// Per push-constant slot, the [`ResourceCategory`]
+    /// Per push-constant slot, the [`crate::types::ResourceCategory`]
     /// the shader expects. Populated from `[ngpu_*]` entry-point analysis at compile time.
     /// Used by backend validation when `BindResourcesTyped` is used to catch category
     /// mismatches against the shader's reflected expectations.
