@@ -1,0 +1,445 @@
+use super::super::types;
+use super::super::{DeviceHandle, VulkanState};
+use super::query::RtMeshFeatures;
+use crate::backend::vulkan::sys;
+use crate::checked::{CheckedAt, sat_u32};
+use crate::sync::RwLockExt;
+use anyhow::{Context, Result};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
+
+#[expect(clippy::struct_excessive_bools)]
+pub(super) struct FinishParams<'a> {
+    pub(super) adapter_id: u32,
+    pub(super) device: sys::Device,
+    pub(super) physical_device_handle: sys::PhysicalDevice,
+    pub(super) queue_family_index: u32,
+    pub(super) compute_queue_family: u32,
+    pub(super) compute_pool_size: u32,
+    pub(super) compute_queue_topology: types::ComputeQueueTopology,
+    pub(super) sparse_queue_family_index: u32,
+    pub(super) supports_sparse: bool,
+    pub(super) available_device_exts: &'a std::collections::HashSet<String>,
+    pub(super) has_pipeline_robustness: bool,
+    pub(super) enable_accel: bool,
+    pub(super) enable_rtp: bool,
+    pub(super) enable_mesh: bool,
+    pub(super) rt_mesh: RtMeshFeatures,
+    #[cfg_attr(not(unix), expect(dead_code))]
+    pub(super) external_texture: bool,
+    pub(super) max_storage_buffer_range: u64,
+    pub(super) vk_timestamp_compute_and_graphics: bool,
+    pub(super) vk_timestamp_period_ns: f32,
+}
+
+#[expect(clippy::too_many_lines)]
+pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Result<DeviceHandle> {
+    let FinishParams {
+        adapter_id,
+        device,
+        physical_device_handle,
+        queue_family_index,
+        compute_queue_family,
+        compute_pool_size,
+        compute_queue_topology,
+        sparse_queue_family_index,
+        supports_sparse,
+        available_device_exts,
+        has_pipeline_robustness,
+        enable_accel,
+        enable_rtp,
+        enable_mesh,
+        rt_mesh,
+        max_storage_buffer_range,
+        vk_timestamp_compute_and_graphics,
+        vk_timestamp_period_ns,
+        ..
+    } = params;
+    let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
+
+    let mut compute_queues = Vec::with_capacity(compute_pool_size as usize);
+    if compute_queue_topology == types::ComputeQueueTopology::SharedWithGraphics {
+        for _ in 0..compute_pool_size {
+            compute_queues.push(queue);
+        }
+    } else if compute_queue_family == queue_family_index {
+        for i in 1..=compute_pool_size {
+            compute_queues.push(unsafe { device.get_device_queue(compute_queue_family, i) });
+        }
+    } else {
+        for i in 0..compute_pool_size {
+            compute_queues.push(unsafe { device.get_device_queue(compute_queue_family, i) });
+        }
+    }
+    let free_compute_queue_indices: VecDeque<usize> = (0..compute_queues.len()).collect();
+
+    let sparse_binding_queue = if supports_sparse {
+        unsafe { device.get_device_queue(sparse_queue_family_index, 0) }
+    } else {
+        sys::Queue::default()
+    };
+
+    if supports_sparse {
+        let sparse_buffer_block_size =
+            super::super::sparse::query_sparse_buffer_block_size(&device)
+                .context("query_sparse_buffer_block_size")?;
+        debug_assert_eq!(
+            sparse_buffer_block_size,
+            64 * 1024,
+            "sparse_buffer_block_size deviates from the 64 KiB assumed by RuntimeCapabilities::buffer_page_size"
+        );
+    }
+
+    let map_memory2_loader = sys::ext::MapMemory2::new(&device);
+
+    let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
+        queueFamilyIndex: queue_family_index,
+        flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
+    });
+
+    let command_pool = unsafe { device.create_command_pool(&pool_info) }
+        .context("Failed to create command pool")?;
+
+    let (
+        bindless_descriptor_pool,
+        bindless_descriptor_set_layout,
+        bindless_descriptor_set,
+        bindless_pipeline_layout,
+    ) = {
+        let mut binding_flags = vec![
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+        ];
+        if enable_accel {
+            binding_flags.push(
+                sys::DescriptorBinding::PARTIALLY_BOUND | sys::DescriptorBinding::UPDATE_AFTER_BIND,
+            );
+        }
+
+        let mut binding_flags_info =
+            sys::vk_struct!(sys::VkDescriptorSetLayoutBindingFlagsCreateInfo {
+                bindingCount: sys::slice_len(&binding_flags),
+                pBindingFlags: sys::slice_ptr(&binding_flags).cast()
+            });
+
+        let mut bindings = vec![
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::STORAGE_BUFFERS,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::UNIFORM_BUFFERS,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::SAMPLED_IMAGES,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::STORAGE_IMAGES,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+            sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::SAMPLERS,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }),
+        ];
+        if enable_accel {
+            bindings.push(sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
+                binding: types::bindless_bindings::ACCEL,
+                descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                stageFlags: sys::ShaderStage::ALL.bits()
+            }));
+        }
+
+        let layout_info = sys::chain!(sys::vk_struct!(sys::VkDescriptorSetLayoutCreateInfo { bindingCount: sys::slice_len(&bindings), pBindings: sys::slice_ptr(&bindings), flags: sys::DescriptorSetLayoutCreate::UPDATE_AFTER_BIND_POOL.bits() }); &mut binding_flags_info);
+
+        let descriptor_set_layout = unsafe { device.create_descriptor_set_layout(&layout_info) }
+            .context("Failed to create bindless descriptor set layout")?;
+
+        let mut pool_sizes = vec![
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+            sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLER,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }),
+        ];
+        if enable_accel {
+            pool_sizes.push(sys::vk_plain!(sys::VkDescriptorPoolSize {
+                r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                descriptorCount: types::MAX_BINDLESS_RESOURCES
+            }));
+        }
+
+        let pool_info = sys::vk_struct!(sys::VkDescriptorPoolCreateInfo {
+            poolSizeCount: sys::slice_len(&pool_sizes),
+            pPoolSizes: sys::slice_ptr(&pool_sizes),
+            maxSets: 1,
+            flags: sys::DescriptorPoolCreate::UPDATE_AFTER_BIND.bits()
+        });
+
+        let descriptor_pool = unsafe { device.create_descriptor_pool(&pool_info) }
+            .context("Failed to create bindless descriptor pool")?;
+
+        let set_layouts = [descriptor_set_layout];
+        let alloc_info = sys::vk_struct!(sys::VkDescriptorSetAllocateInfo {
+            descriptorPool: descriptor_pool.raw(),
+            descriptorSetCount: sys::slice_len(&set_layouts),
+            pSetLayouts: sys::slice_ptr(&set_layouts).cast()
+        });
+
+        let descriptor_sets = unsafe { device.allocate_descriptor_sets(&alloc_info) }
+            .context("Failed to allocate bindless descriptor set")?;
+
+        let descriptor_set = *descriptor_sets.at(0)?;
+
+        let layouts = [descriptor_set_layout];
+
+        let slot_range = sys::vk_plain!(sys::VkPushConstantRange {
+            stageFlags: sys::ShaderStage::ALL.bits(),
+            offset: 0,
+            size: sat_u32(types::TOTAL_PUSH_BYTES)
+        });
+
+        let pipeline_layout_info = sys::vk_struct!(sys::VkPipelineLayoutCreateInfo {
+            setLayoutCount: sys::slice_len(&layouts),
+            pSetLayouts: sys::slice_ptr(&layouts).cast(),
+            pushConstantRangeCount: sys::slice_len(std::slice::from_ref(&slot_range)),
+            pPushConstantRanges: sys::slice_ptr(std::slice::from_ref(&slot_range))
+        });
+
+        let pipeline_layout = unsafe { device.create_pipeline_layout(&pipeline_layout_info) }
+            .context("Failed to create bindless pipeline layout")?;
+
+        tracing::info!(
+            "Pipeline layout includes {} bytes of push constants for resource slot indices",
+            slot_range.size
+        );
+
+        tracing::info!("Created descriptor infrastructure: pool, layout, set, pipeline layout");
+
+        (
+            Some(descriptor_pool),
+            Some(descriptor_set_layout),
+            Some(descriptor_set),
+            Some(pipeline_layout),
+        )
+    };
+
+    let initial_pipeline_cache_bytes = dirs::cache_dir()
+        .map(|d| {
+            d.join("ngpu")
+                .join(format!("pipeline_cache_{adapter_id}.bin"))
+        })
+        .and_then(|path| std::fs::read(path).ok())
+        .unwrap_or_default();
+    let pipeline_cache_ci = sys::vk_struct!(sys::VkPipelineCacheCreateInfo {
+        initialDataSize: sys::slice_bytes(&initial_pipeline_cache_bytes),
+        pInitialData: sys::slice_ptr(&initial_pipeline_cache_bytes).cast()
+    });
+    let pipeline_cache = unsafe { device.create_pipeline_cache(&pipeline_cache_ci) }
+        .context("Failed to create VkPipelineCache")?;
+
+    let handle = state.devices.next_handle;
+    state.devices.next_handle += 1;
+
+    let accel_khr = enable_accel
+        .then(|| sys::ext::AccelerationStructure::new(&device))
+        .transpose()
+        .context("Failed to load VK_KHR_acceleration_structure")?;
+    let rtp_khr = enable_rtp
+        .then(|| sys::ext::RayTracingPipeline::new(&device))
+        .transpose()
+        .context("Failed to load VK_KHR_ray_tracing_pipeline")?;
+    let mesh_ext = enable_mesh
+        .then(|| sys::ext::MeshShader::new(&device))
+        .transpose()
+        .context("Failed to load VK_EXT_mesh_shader")?;
+    let (
+        rt_shader_group_handle_size,
+        rt_shader_group_handle_alignment,
+        rt_shader_group_base_alignment,
+    ) = if enable_rtp {
+        let mut rtp_props =
+            sys::vk_struct!(sys::VkPhysicalDeviceRayTracingPipelinePropertiesKHR {});
+        let mut props2 =
+            sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceProperties2 {  }); &mut rtp_props);
+        unsafe {
+            state
+                .instance
+                .get_physical_device_properties2(physical_device_handle, &mut props2);
+        }
+        (
+            rtp_props.shaderGroupHandleSize,
+            rtp_props.shaderGroupHandleAlignment.max(1),
+            rtp_props.shaderGroupBaseAlignment.max(1),
+        )
+    } else {
+        (0, 1, 1)
+    };
+
+    let resource_registry = Arc::new(types::ResourceRegistry::new());
+    state.devices.logical.insert(
+        handle,
+        Arc::new(types::LogicalDevice {
+            device,
+            physical_device: physical_device_handle,
+            adapter_id,
+            queue,
+            queue_family: queue_family_index,
+            compute_queue_family,
+            compute_queues,
+            compute_queue_topology,
+            free_compute_queue_indices: Mutex::new(free_compute_queue_indices),
+            free_device_cmd_buffers: Mutex::new(Vec::new()),
+            sparse_binding_queue,
+            command_pool,
+            enabled_extensions: {
+                let mut exts = types::EnabledDeviceExtensions::empty();
+                exts.set(
+                    types::EnabledDeviceExtensions::SWAPCHAIN,
+                    available_device_exts.contains("VK_KHR_swapchain"),
+                );
+                exts.set(
+                    types::EnabledDeviceExtensions::PIPELINE_ROBUSTNESS,
+                    has_pipeline_robustness,
+                );
+                exts
+            },
+            map_memory2: map_memory2_loader,
+            rt_mesh,
+            #[cfg(unix)]
+            external_texture: params.external_texture,
+            accel_khr,
+            rtp_khr,
+            mesh_ext,
+            rt_shader_group_handle_size,
+            rt_shader_group_handle_alignment,
+            rt_shader_group_base_alignment,
+            bindless_descriptor_pool,
+            bindless_descriptor_set_layout,
+            bindless_descriptor_set,
+            storage_binding_range: std::sync::atomic::AtomicU64::new(max_storage_buffer_range),
+            bindless_pipeline_layout,
+            descriptors: Arc::new(Mutex::new(types::DescriptorRegistry::new(Arc::clone(
+                &resource_registry,
+            )))),
+            resource_registry,
+            deletion_queue: Mutex::new(types::DeviceDeletionQueue::new()),
+            image_heaps: super::super::image_heap::ImageHeaps::default(),
+            pending_buffer_gpu_releases: Mutex::new(Vec::new()),
+            timeline_next: Arc::new(AtomicU64::new(1)),
+            retired_floor: AtomicU64::new(0),
+            timeline_wait_targets: Mutex::new(BTreeMap::new()),
+            timeline_retired: AtomicU64::new(0),
+            queue_lock: Arc::new(Mutex::new(())),
+            active_context_queue_locks: Mutex::new(Vec::new()),
+            pipeline_cache,
+            vk_timestamp_compute_and_graphics,
+            vk_timestamp_period_ns,
+            legacy_frame_table: Mutex::new(None),
+            submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
+                crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
+            )?),
+        }),
+    );
+
+    tracing::info!(
+        "Created Vulkan device {} for adapter {} (compute pool: {} slots, family {}, topology={:?})",
+        handle,
+        adapter_id,
+        compute_pool_size,
+        compute_queue_family,
+        compute_queue_topology
+    );
+    if let Some(ld) = state.devices.logical.get(&handle).cloned() {
+        super::super::frame_table::reserve_device_bindless_slots(&ld);
+        create_device_owner_context(state, handle, &ld)?;
+    }
+    Ok(handle)
+}
+
+fn create_device_owner_context(
+    state: &mut VulkanState,
+    device_handle: DeviceHandle,
+    ld: &types::SharedLogicalDevice,
+) -> Result<()> {
+    let mut timeline_sem_type = sys::vk_struct!(sys::VkSemaphoreTypeCreateInfo {
+        semaphoreType: sys::VkSemaphoreType::SEMAPHORE_TYPE_TIMELINE,
+        initialValue: 0
+    });
+    let timeline_sem_ci =
+        sys::chain!(sys::vk_struct!(sys::VkSemaphoreCreateInfo {  }); &mut timeline_sem_type);
+    let timeline_semaphore = unsafe { ld.device.create_semaphore(&timeline_sem_ci) }
+        .context("Failed to create device-owner Vulkan timeline semaphore")?;
+
+    let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
+        queueFamilyIndex: ld.queue_family,
+        flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
+    });
+    let command_pool = unsafe { ld.device.create_command_pool(&pool_info) }
+        .context("Failed to create device-owner command pool")?;
+
+    let owner_id = state.contexts.next_id;
+    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+
+    state.contexts.map.write_unpoisoned().insert(
+        owner_id,
+        Arc::new(Mutex::new(types::SubmissionContext {
+            device: device_handle,
+            is_device_owner: true,
+            queue: ld.queue,
+            queue_family: ld.queue_family,
+            queue_index: None,
+            queue_lock: Arc::clone(&ld.queue_lock),
+            timeline_semaphore,
+            last_submitted_seq: 0,
+            signal_queue: Arc::new(crate::signal::SignalQueue::new()),
+            fence_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fence_thread: None,
+            command_pool,
+            free_cmd_buffers: Vec::new(),
+            timeline_cmd_buffers: std::collections::HashMap::new(),
+            graphics_timeline_cmd_buffers: std::collections::HashMap::new(),
+            staging_belt: super::super::staging::StagingBelt::new(
+                super::super::staging::DEFAULT_STAGING_CHUNK_SIZE,
+            ),
+            texture_staging_pool: super::super::staging::TextureStagingPool::new(),
+            deletion_queue: types::DeletionQueue::new(),
+            frame_table: super::super::frame_table::device_owner_frame_table_stub(),
+            pending_gpu_profiles: Vec::new(),
+        })),
+    );
+    state.devices.owners.insert(device_handle, owner_id);
+    Ok(())
+}
