@@ -1,0 +1,306 @@
+//! `Queue` submission, host writes, and completion polling.
+
+use super::super::Result;
+use super::super::encoder::{CommandBuffer, CommandEncoder};
+use super::super::resource::{Buffer, Texture, TextureDataLayout, backend_of};
+use super::derive::{derive_barriers, lower_compute_bindings, submit_resources};
+use super::{Maintain, Queue, SubmissionIndex};
+use crate::backend::BarrierResource;
+use crate::context::{Context, ContextGpuTiming};
+use crate::error::NgpuError;
+use crate::signal::Signal;
+use crate::timeline::TimelineValue;
+use crate::use_stamp::StampGuard;
+use std::sync::Arc;
+use std::time::Duration;
+
+impl SubmissionIndex {
+    pub(crate) const fn new(context_id: u64, value: TimelineValue) -> Self {
+        Self { value, context_id }
+    }
+
+    pub(crate) const fn value(self) -> TimelineValue {
+        self.value
+    }
+
+    pub(crate) const fn belongs_to(self, context_id: u64) -> bool {
+        self.context_id == context_id
+    }
+}
+
+impl Queue {
+    pub(in super::super) const fn new(context: Context) -> Self {
+        Self { context }
+    }
+
+    pub(crate) const fn context(&self) -> &Context {
+        &self.context
+    }
+
+    /// Submit command buffers in order; empty `buffers` means the latest submission.
+    ///
+    /// # Errors
+    /// A buffer belongs to another device, or backend submission fails.
+    pub fn submit(
+        &self,
+        buffers: impl IntoIterator<Item = CommandBuffer>,
+    ) -> Result<SubmissionIndex> {
+        let mut commands = Vec::new();
+        let mut leases = Vec::new();
+        let mut stamps: Vec<StampGuard> = Vec::new();
+        // Hold recorded resources through derivation + submission; dropping
+        // keepalives earlier would tracker-forget resources before their own
+        // submission derives, skipping needed barriers.
+        let mut keepalive = Vec::new();
+        for buffer in buffers {
+            if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
+                return Err(NgpuError::Validation(
+                    "command buffer was recorded on a different device".to_owned(),
+                ));
+            }
+            commands.extend(buffer.commands);
+            keepalive.extend(buffer.keepalive);
+            for lease in buffer.leases {
+                if !leases
+                    .iter()
+                    .any(|held: &Arc<super::super::resource::TextureLease>| {
+                        Arc::ptr_eq(held, &lease)
+                    })
+                {
+                    leases.push(lease);
+                }
+            }
+            for guard in buffer.stamps {
+                if !stamps.iter().any(|held| held.same_stamp(&guard)) {
+                    stamps.push(guard);
+                }
+            }
+        }
+        let value = {
+            let _lease_guards = leases
+                .iter()
+                .map(|lease| lease.lock_valid())
+                .collect::<Result<Vec<_>>>()?;
+            if commands.is_empty() {
+                return Ok(SubmissionIndex::new(
+                    self.context.id(),
+                    self.context.high_water_timeline(),
+                ));
+            }
+            // Hold per-resource submit locks from derivation through backend
+            // submission: derivation commits first, so derivation order must match
+            // backend order for shared resources or transitions are lost and
+            // oldLayout chains break. Disjoint submissions do not wait.
+            let resources = submit_resources(&commands);
+            let _resource_guards = self.context.runtime().lock_submit_resources(&resources);
+            lower_compute_bindings(&mut commands)?;
+            // Derive/commit under a short tracker lock. On submit failure the
+            // tracker stays advanced, but only conservatively (extra barriers).
+            let commands = {
+                let mut tracker_guard = self.context.lock_usage_tracker();
+                let mut tracker = tracker_guard.clone();
+                let commands = derive_barriers(commands, &mut tracker)?;
+                tracker.submit_boundary();
+                *tracker_guard = tracker;
+                commands
+            };
+            #[cfg(test)]
+            self.context.run_submit_hook(&resources);
+            let value = self
+                .context
+                .submit_session()?
+                .submit_graph(self.context.backend_handle(), &commands, None)
+                .map_err(|error| self.context.classify(error))?;
+            self.context.advance_high_water_timeline(value);
+            for guard in &stamps {
+                guard.mark(value);
+            }
+            value
+        };
+        drop(keepalive);
+        Ok(SubmissionIndex::new(self.context.id(), value))
+    }
+
+    /// Write host data into a buffer.
+    ///
+    /// # Errors
+    /// Out of range or backend write fails.
+    pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
+        buffer.check_runtime(self.context.runtime())?;
+        let len =
+            u64::try_from(data.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
+        buffer.check_range(offset, len)?;
+        let backend = backend_of(self.context.runtime());
+        backend
+            .write_buffer(buffer.raw(), offset, data)
+            .map_err(crate::error::NgpuError::from_backend)?;
+        // Host writes sync outside the barrier model; forget in every context
+        // or another queue derives from a stale `before`.
+        self.context
+            .runtime()
+            .forget_barrier_resource(BarrierResource::Buffer(buffer.raw()));
+        Ok(())
+    }
+
+    /// Write tightly packed host data into a texture mip rectangle.
+    ///
+    /// # Errors
+    /// Mip/rectangle out of range, `data` length is not
+    /// `width * height * bytes_per_pixel`, or backend write fails.
+    pub fn write_texture(
+        &self,
+        texture: &Texture,
+        data: &[u8],
+        region: &TextureDataLayout,
+    ) -> Result<()> {
+        texture.check_runtime(self.context.runtime())?;
+        let _lease_guard = texture.lock_lease()?;
+        texture.check_region(region)?;
+        let expected = texture.region_bytes(region);
+        let actual =
+            u64::try_from(data.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
+        if actual != expected {
+            return Err(NgpuError::Validation(format!(
+                "texture data is {actual} bytes, expected {expected}"
+            )));
+        }
+        let backend = backend_of(self.context.runtime());
+        backend
+            .write_texture_region(texture.raw(), region.into(), data)
+            .map_err(crate::error::NgpuError::from_backend)?;
+        self.context
+            .runtime()
+            .forget_barrier_resource(BarrierResource::Texture(texture.raw()));
+        Ok(())
+    }
+
+    /// Read `out.len()` bytes from `offset`; blocks until complete.
+    ///
+    /// Ordering vs prior compute writes is the backend `CopyBuffer` barrier's.
+    /// Allocates staging per call; not for per-frame readback.
+    ///
+    /// # Errors
+    /// Out of range, or backend allocation/submit/wait/read fails.
+    pub fn read_buffer(&self, buffer: &Buffer, offset: u64, out: &mut [u8]) -> Result<()> {
+        buffer.check_runtime(self.context.runtime())?;
+        let size =
+            u64::try_from(out.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
+        if size == 0 {
+            return Ok(());
+        }
+        buffer.check_range(offset, size)?;
+        let runtime = self.context.runtime();
+        let staging = backend_of(runtime)
+            .alloc_readback_buffer(runtime.inner.handle, size)
+            .map_err(crate::error::NgpuError::from_backend)?;
+        let read = self.copy_and_read(buffer, offset, staging, out);
+        // Forget staging before freeing so a reused handle starts clean.
+        runtime.forget_barrier_resource(BarrierResource::Buffer(staging));
+        {
+            let backend = backend_of(runtime);
+            backend.free_readback_buffer(staging);
+        }
+        read
+    }
+
+    fn copy_and_read(
+        &self,
+        buffer: &Buffer,
+        offset: u64,
+        staging: u64,
+        out: &mut [u8],
+    ) -> Result<()> {
+        let size =
+            u64::try_from(out.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
+        let mut encoder =
+            CommandEncoder::new(self.context.runtime(), Some("read_buffer"), Arc::default());
+        encoder.copy_buffer_to_staging(buffer, offset, staging, size);
+        let index = self.submit([encoder.finish()?])?;
+        self.poll(Maintain::WaitForSubmission(index))?;
+        let backend = backend_of(self.context.runtime());
+        backend
+            .read_readback_buffer(staging, out)
+            .map_err(crate::error::NgpuError::from_backend)
+    }
+
+    /// Accumulated GPU-time snapshot.
+    #[must_use]
+    pub fn gpu_timing(&self) -> ContextGpuTiming {
+        self.context.gpu_timing()
+    }
+
+    /// Drain pending backend signals, reclaiming reached boundaries.
+    #[must_use]
+    pub fn poll_signals(&self) -> Vec<Signal> {
+        self.context.poll_signals_and_service()
+    }
+
+    /// Command buffers executing or awaiting completion (diagnostics).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn in_flight_command_buffer_count(&self) -> usize {
+        self.context.in_flight_command_buffer_count()
+    }
+
+    /// Pending deferred deletions in this context (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn deferred_deletion_pending_count(&self) -> usize {
+        self.context.deferred_deletion_pending_count()
+    }
+
+    /// Whether submissions up to `index` completed on the GPU.
+    #[must_use]
+    pub fn is_complete(&self, index: SubmissionIndex) -> bool {
+        index.belongs_to(self.context.id()) && self.context.gpu_progress() >= index.value()
+    }
+
+    /// Wait at most `timeout` for `index`, reclaiming deferred deletions.
+    /// Expiry does not cancel the submission; waiting again is allowed.
+    ///
+    /// # Errors
+    /// `index` is from another queue, timeout ([`NgpuError::SubmitTimeout`]),
+    /// or device loss while waiting.
+    pub fn wait_timeout(&self, index: SubmissionIndex, timeout: Duration) -> Result<()> {
+        self.poll(Maintain::WaitForSubmissionTimeout { index, timeout })
+    }
+
+    /// Wait at most `timeout` for all submissions, reclaiming deletions.
+    ///
+    /// # Errors
+    /// Timeout ([`NgpuError::SubmitTimeout`]) or device loss while waiting.
+    pub fn wait_until_idle_timeout(&self, timeout: Duration) -> Result<()> {
+        self.context.wait_until_idle_timeout(timeout)?;
+        self.context.flush_deferred_deletions();
+        Ok(())
+    }
+
+    /// Wait for completion and reclaim deferred deletions.
+    ///
+    /// # Errors
+    /// Device loss while waiting.
+    pub fn poll(&self, maintain: Maintain) -> Result<()> {
+        match maintain {
+            Maintain::Poll => {}
+            Maintain::WaitForSubmission(index) => {
+                if !index.belongs_to(self.context.id()) {
+                    return Err(NgpuError::Validation(
+                        "submission index belongs to a different queue".to_owned(),
+                    ));
+                }
+                self.context.wait_until(index.value())?;
+            }
+            Maintain::WaitForSubmissionTimeout { index, timeout } => {
+                if !index.belongs_to(self.context.id()) {
+                    return Err(NgpuError::Validation(
+                        "submission index belongs to a different queue".to_owned(),
+                    ));
+                }
+                self.context.wait_until_timeout(index.value(), timeout)?;
+            }
+            Maintain::Wait => self.context.wait_until_idle()?,
+        }
+        self.context.flush_deferred_deletions();
+        Ok(())
+    }
+}
