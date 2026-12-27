@@ -1,0 +1,322 @@
+use super::super::super::{
+    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
+    RayTracingPipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle,
+    TextureHandle,
+};
+use super::device::{LogicalDevice, PhysicalDeviceInfo, SubmissionContext};
+use super::resource_state::{
+    AccelState, BufferState, ComputePipelineState, PipelineState, RayTracingPipelineState,
+    RenderTargetState, SamplerState, ShaderState, TextureState,
+};
+use crate::backend::vulkan::sys;
+use crate::types::DepthFormat;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
+
+pub struct FrameSync {
+    pub command_buffer: sys::CommandBuffer,
+    /// Recorded fresh each present (`ONE_TIME_SUBMIT`) for the scratch copy.
+    pub copy_command_buffer: sys::CommandBuffer,
+    pub image_available_semaphore: sys::Semaphore,
+    /// Graphics present path only.
+    pub work_done_semaphore: sys::Semaphore,
+    pub render_finished_semaphore: sys::Semaphore,
+    pub in_flight_fence: sys::Fence,
+    /// Only the render path submits this fence; check before waiting, or a slot
+    /// last used by compute would hang `acquire`.
+    pub fence_pending: bool,
+    /// Set by the graphics path; compute presentation uses the scratch copy.
+    pub render_pass_submitted: bool,
+    /// Consumed when presenting.
+    pub frame_timeline_value: Option<u64>,
+    /// Not consumed when presenting.
+    pub last_compute_timeline_value: u64,
+    /// Gates scratch-slot reuse until the copy read completes.
+    pub copy_timeline_value: Option<u64>,
+}
+
+/// Per-slot compute target, copied to the swapchain at present; decouples
+/// rendering from WSI availability.
+pub struct ScratchTextureSlot {
+    pub image: sys::Image,
+    pub memory: sys::DeviceMemory,
+    /// Equals the texture-table index, so shaders need no WSI knowledge.
+    pub texture_handle: super::super::TextureHandle,
+}
+
+pub struct SurfaceState {
+    pub device_handle: DeviceHandle,
+    pub surface: sys::Surface,
+    pub swapchain: sys::Swapchain,
+    pub swapchain_images: Vec<sys::Image>,
+    pub swapchain_image_views: Vec<sys::ImageView>,
+    /// `UNDEFINED` old layout discards prior contents; rebuilt on recreation.
+    pub swapchain_prep_command_buffers: Vec<sys::CommandBuffer>,
+    /// Second submit in the compute path, so the fence can fire first.
+    pub swapchain_compute_present_command_buffers: Vec<sys::CommandBuffer>,
+    /// Second submit in the graphics path.
+    pub swapchain_render_present_command_buffers: Vec<sys::CommandBuffer>,
+    /// Persistent per image, avoiding per-frame view/descriptor churn; rebuilt on resize.
+    pub swapchain_texture_handles: Vec<super::super::TextureHandle>,
+    pub width: u32,
+    pub height: u32,
+    pub format: sys::VkFormat,
+    /// Reused when the swapchain is recreated.
+    pub color_space: sys::VkColorSpaceKHR,
+    /// Reused when the swapchain is recreated.
+    pub composite_alpha: sys::CompositeAlpha,
+    /// Cleared by `surface_take_suboptimal`.
+    pub suboptimal: bool,
+    /// `present_mode_dirty` forces recreation even at unchanged size.
+    pub present_mode: sys::VkPresentModeKHR,
+    pub present_mode_dirty: bool,
+    pub depth_format: Option<DepthFormat>,
+    pub depth_image: Option<sys::Image>,
+    pub depth_memory: Option<sys::DeviceMemory>,
+    pub depth_view: Option<sys::ImageView>,
+    pub current_frame: usize,
+    pub current_image_index: Option<u32>,
+    pub frame_sync: Vec<FrameSync>,
+    /// Lazily created on first acquire, reused every frame.
+    pub scratch_texture_slots: Vec<Option<ScratchTextureSlot>>,
+    /// Cleared at present; the slot persists.
+    pub current_texture_handle: Option<super::super::TextureHandle>,
+    pub frame_pending_gpu_commands: Vec<super::super::GpuCommand>,
+    pub pending_acquire_count: u32,
+    /// Waiting for GPU completion before `SwapchainReturned`.
+    pub pending_swapchain_returns: Vec<(u32, crate::timeline::TimelineValue)>,
+}
+
+#[derive(Clone)]
+#[expect(dead_code)]
+pub struct PendingBuffer {
+    pub buffer: BufferHandle,
+    pub slot: u32,
+    pub offset: u64,
+}
+
+/// Released after the descriptor registry lock is dropped.
+pub struct PendingBufferGpuRelease {
+    pub buffer: sys::Buffer,
+    pub memory: sys::DeviceMemory,
+    pub staging_buffer: Option<sys::Buffer>,
+    pub staging_memory: Option<sys::DeviceMemory>,
+    pub sparse_teardown: Option<SparseBufferTeardown>,
+}
+
+/// Unbind, recycle, and destroy after the timeline barrier.
+#[expect(dead_code)]
+pub struct SparseBufferTeardown {
+    pub allocation_size: u64,
+    pub block_size: u64,
+    pub binds: Vec<(u64, sys::DeviceMemory, sys::VkDeviceSize)>,
+}
+
+/// Shared by every plane state; the last reference (after deferred deletion
+/// retires) destroys the image and frees importer-side memory only.
+pub struct ExternalImageOwner {
+    device: sys::Device,
+    image: sys::Image,
+    memories: Vec<sys::DeviceMemory>,
+    aspects: sys::ImageAspect,
+}
+
+#[cfg(unix)]
+impl ExternalImageOwner {
+    /// Takes ownership of `image`; add memory via `push_memory`.
+    ///
+    /// # Safety
+    /// `image` was created on `device` and is destroyed nowhere else.
+    pub const unsafe fn new(
+        device: sys::Device,
+        image: sys::Image,
+        aspects: sys::ImageAspect,
+    ) -> Self {
+        Self {
+            device,
+            image,
+            memories: Vec::new(),
+            aspects,
+        }
+    }
+
+    /// Takes ownership of `memory` (allocated on `device`).
+    pub fn push_memory(&mut self, memory: sys::DeviceMemory) {
+        self.memories.push(memory);
+    }
+
+    pub const fn image(&self) -> sys::Image {
+        self.image
+    }
+
+    pub fn memories(&self) -> &[sys::DeviceMemory] {
+        &self.memories
+    }
+}
+
+impl ExternalImageOwner {
+    /// All plane aspects; the ownership-barrier range.
+    pub const fn aspects(&self) -> sys::ImageAspect {
+        self.aspects
+    }
+}
+
+impl Drop for ExternalImageOwner {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_image(self.image);
+            for &memory in &self.memories {
+                self.device.free_memory(memory);
+            }
+        }
+    }
+}
+
+/// Cloned out before dropping the global backend lock.
+pub type SharedLogicalDevice = Arc<LogicalDevice>;
+
+/// Lets submit paths lock one context, not all state.
+pub type SharedSubmissionContext = Arc<Mutex<SubmissionContext>>;
+
+/// Kept alive until completion.
+pub(in super::super) type ComputeFencePoolEntry =
+    (DeviceHandle, sys::Fence, Option<sys::CommandBuffer>);
+
+pub(in super::super) type ComputeFencePool = Mutex<HashMap<u64, ComputeFencePoolEntry>>;
+
+/// Cloned into submit sessions.
+pub(in super::super) type SharedComputeFencePool = Arc<ComputeFencePool>;
+
+/// Read/written independently of the global backend mutex.
+pub type SharedContextMap =
+    Arc<RwLock<HashMap<super::super::ContextHandle, SharedSubmissionContext>>>;
+
+/// Cloned into submit sessions at context creation.
+pub type SharedContextFrameTable = Arc<super::super::frame_table::ContextFrameTable>;
+
+/// `Arc<RwLock<_>>` so recording takes read guards without the global mutex.
+macro_rules! handle_table {
+    ($table:ident, $shared:ident, $handle:ty, $value:ty) => {
+        #[derive(Default)]
+        pub struct $table {
+            pub entries: HashMap<$handle, $value>,
+            pub next_handle: $handle,
+        }
+
+        impl $table {
+            pub fn new() -> Self {
+                Self {
+                    entries: HashMap::new(),
+                    next_handle: 1,
+                }
+            }
+
+            pub const fn alloc_handle(&mut self) -> $handle {
+                let h = self.next_handle;
+                self.next_handle += 1;
+                h
+            }
+        }
+
+        pub type $shared = Arc<RwLock<$table>>;
+    };
+}
+
+handle_table!(BufferTable, SharedBufferTable, BufferHandle, BufferState);
+handle_table!(ShaderTable, SharedShaderTable, ShaderHandle, ShaderState);
+handle_table!(
+    PipelineTable,
+    SharedPipelineTable,
+    PipelineHandle,
+    PipelineState
+);
+handle_table!(
+    ComputePipelineTable,
+    SharedComputePipelineTable,
+    ComputePipelineHandle,
+    ComputePipelineState
+);
+handle_table!(
+    RenderTargetTable,
+    SharedRenderTargetTable,
+    RenderTargetHandle,
+    RenderTargetState
+);
+handle_table!(
+    TextureTable,
+    SharedTextureTable,
+    TextureHandle,
+    TextureState
+);
+handle_table!(
+    SamplerTable,
+    SharedSamplerTable,
+    SamplerHandle,
+    SamplerState
+);
+handle_table!(
+    AccelTable,
+    SharedAccelTable,
+    AccelerationStructureHandle,
+    AccelState
+);
+handle_table!(
+    RayTracingPipelineTable,
+    SharedRayTracingPipelineTable,
+    RayTracingPipelineHandle,
+    RayTracingPipelineState
+);
+
+pub(in super::super) struct DeviceState {
+    pub logical: HashMap<DeviceHandle, SharedLogicalDevice>,
+    pub next_handle: DeviceHandle,
+    pub owners: HashMap<DeviceHandle, super::super::ContextHandle>,
+}
+
+pub(in super::super) struct ContextState {
+    pub map: SharedContextMap,
+    pub next_id: super::super::ContextHandle,
+}
+
+pub(in super::super) struct ResourceTables {
+    pub buffers: SharedBufferTable,
+    pub shaders: SharedShaderTable,
+    pub pipelines: SharedPipelineTable,
+    pub compute_pipelines: SharedComputePipelineTable,
+    pub rt_pipelines: SharedRayTracingPipelineTable,
+    pub render_targets: SharedRenderTargetTable,
+    pub surfaces: HashMap<SurfaceHandle, SurfaceState>,
+    pub next_surface_handle: SurfaceHandle,
+    pub textures: SharedTextureTable,
+    pub samplers: SharedSamplerTable,
+    pub accels: SharedAccelTable,
+}
+
+pub(in super::super) struct StagingState {
+    /// Command buffer kept alive until the fence signals (must not free pending).
+    pub compute_fences: SharedComputeFencePool,
+}
+
+/// Bindless descriptors are per device.
+pub(in super::super) struct VulkanState {
+    pub validation: crate::validation_env::Validation,
+    pub instance: sys::Instance,
+    pub physical_devices: Vec<PhysicalDeviceInfo>,
+    pub devices: DeviceState,
+    pub contexts: ContextState,
+    pub resources: ResourceTables,
+    pub staging: StagingState,
+    /// Per-backend instance, avoiding global state in tests.
+    pub slang_compiler: crate::slang::SlangCompiler,
+    /// Set on `VK_ERROR_DEVICE_LOST`; polled without locks.
+    pub device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Guards debug naming so a null function pointer is never called.
+    pub enable_validation: bool,
+    pub debug_utils: Option<sys::ext::DebugUtils>,
+    pub debug_messenger: sys::DebugUtilsMessenger,
+    pub validation_sink: Option<std::sync::Arc<super::super::debug_utils::ValidationSink>>,
+    /// Surface extensions were enabled.
+    pub surface_extensions: bool,
+}
