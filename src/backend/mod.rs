@@ -128,6 +128,11 @@ impl TextureExtent {
 }
 
 mod serial;
+#[expect(
+    unused_imports,
+    reason = "graphics facet of GpuBackend; named for concrete-type callers, dyn callers need no import"
+)]
+pub use serial::GpuBackendGraphicsShared;
 pub use serial::{GpuBackend, SerialBackend, SharedBackend};
 pub mod shared;
 
