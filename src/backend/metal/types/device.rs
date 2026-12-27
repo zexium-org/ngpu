@@ -1,0 +1,146 @@
+use super::{
+    Arc, AtomicU64, BufferKind, CommandQueue, DeletionQueue, DescriptorRegistry, HashMap,
+    HeapAllocator, Mutex, MutexExt, ResourceRegistry, SharedEvent, SyncArgumentEncoder,
+    TextureHeapAllocator, TextureState, TimelineWaiter, VecDeque, mtl,
+};
+
+pub struct MetalSubmissionContext {
+    pub device: super::super::DeviceHandle,
+    pub timeline_event: SharedEvent,
+    pub timeline_waiter: TimelineWaiter,
+    pub gpu_timing: Arc<crate::context::GpuTimingAccumulator>,
+    /// Nanoseconds the last host wait took.
+    pub host_wait_estimate_ns: Arc<std::sync::atomic::AtomicU64>,
+    pub signal_queue: std::sync::Arc<crate::signal::SignalQueue>,
+    pub last_submitted_seq: u64,
+    pub in_flight_command_buffers:
+        VecDeque<(crate::timeline::TimelineValue, mtl::CommandBufferWait)>,
+    pub reclamation_context: Option<(std::thread::ThreadId, u64)>,
+    /// Drained on `poll_signals`.
+    pub pending_swapchain_returns: Arc<Mutex<Vec<(super::super::SurfaceHandle, u32)>>>,
+    /// `WriteBuffer` fast-path gate.
+    pub last_committed_timeline: Option<crate::timeline::TimelineValue>,
+    pub staging_belt: super::super::staging::StagingBelt,
+    pub texture_staging_pool: super::super::staging::TextureStagingPool,
+    /// Drained on this context's timeline, not the device horizon; deletions under
+    /// an installed reclamation context route here. See issue #190.
+    pub deletion_queue: DeletionQueue,
+    pub residency: super::super::residency::ContextResidencySlot,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum MetalSlotKey {
+    StorageBuffer(u32),
+    UniformBuffer(u32),
+    Texture(u32),
+    StorageImage(u32),
+    Accel(u32),
+}
+
+impl MetalSlotKey {
+    pub(crate) const fn from_buffer(access: BufferKind, local_index: u32) -> Self {
+        match access {
+            BufferKind::Scattered => Self::StorageBuffer(local_index),
+            BufferKind::Broadcast => Self::UniformBuffer(local_index),
+        }
+    }
+}
+
+pub struct PendingSlotReclamation {
+    pub slot: MetalSlotKey,
+    pub requirements: Vec<(super::super::ContextHandle, u64)>,
+}
+
+/// Requires Argument Buffers Tier 2.
+pub struct LogicalDevice {
+    pub device: mtl::Device,
+    /// Single queue for all contexts: FIFO commit order. Slot recycling uses
+    /// per-slot `slot_last_seen` epochs; teardown barrier is their max.
+    pub command_queue: CommandQueue,
+
+    /// Shared heaps on Apple silicon; Private on Intel/discrete.
+    pub memory: crate::backend::metal_storage::MetalStoragePlan,
+
+    pub heap_allocator: Mutex<HeapAllocator>,
+    pub texture_heap: Mutex<TextureHeapAllocator>,
+    /// CPU staging for slot encodes; never bound to the GPU directly.
+    pub argument_buffer: mtl::Buffer,
+    /// Private GPU-read snapshot, blit-copied per command buffer.
+    pub argument_device: mtl::Buffer,
+    pub argument_encoder: SyncArgumentEncoder,
+    pub texture_encoder: SyncArgumentEncoder,
+    pub storage_image_encoder: SyncArgumentEncoder,
+    /// Samplers; `encoded_length()` is the authoritative slot stride, never 8.
+    pub sampler_encoder: SyncArgumentEncoder,
+    pub accel_encoder: Option<SyncArgumentEncoder>,
+    pub frame_table: Mutex<super::super::frame_table::MetalFrameTable>,
+    pub descriptors: Arc<Mutex<DescriptorRegistry>>,
+    /// Registration uses this directly, never [`Self::descriptors`].
+    pub resource_registry: Arc<ResourceRegistry>,
+    /// Contexts signal their own shared events.
+    pub timeline_next: Arc<AtomicU64>,
+    /// Idle/flush horizon.
+    pub timeline_scheduled_max: AtomicU64,
+    /// Never lowers `device_retired`.
+    pub retired_floor: AtomicU64,
+    /// `Mutex` so `process_deletion_queue_up_to` can take `&self` on the shared device.
+    pub deletion_queue: Mutex<DeletionQueue>,
+    /// Serializes `commit()` in timeline order; held only for the commit call.
+    /// Cloned out before recording so the backend lock can drop first.
+    pub queue_lock: Arc<Mutex<()>>,
+    /// Serializes timeline allocation with worker enqueue, so allocation, FIFO, and
+    /// signal order agree. Held only for the commit tail; distinct from
+    /// [`Self::queue_lock`], which the inline path takes while this is held.
+    /// Lock order: this, then `descriptors`/context mutex/`queue_lock`.
+    pub commit_order_lock: Mutex<()>,
+    pub submission_worker: Arc<crate::backend::submission_worker::SubmissionWorker>,
+    pub residency: super::super::residency::DeviceResidency,
+}
+
+impl LogicalDevice {
+    /// `[[buffer(0)]]` copy: the Private snapshot, never CPU staging.
+    pub(crate) fn gpu_argument_buffer(&self) -> &mtl::Buffer {
+        &self.argument_device
+    }
+
+    /// `completed_by_context: None` must not free slots against a partial view.
+    pub(crate) fn process_deletion_queue_up_to(
+        &self,
+        completed: u64,
+        completed_by_context: Option<&HashMap<super::super::ContextHandle, u64>>,
+    ) {
+        self.deletion_queue
+            .lock_unpoisoned()
+            .process_up_to(completed);
+        if let Some(map) = completed_by_context {
+            self.descriptors
+                .lock_unpoisoned()
+                .drain_ready_slot_reclamations(map);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct MetalTextureSlots {
+    /// Covers all mip levels.
+    pub sampled: Option<u32>,
+    pub storage: Vec<u32>,
+}
+
+impl TextureState {
+    /// Extent of `mip_level`.
+    ///
+    /// # Errors
+    /// `mip_level >= mip_levels`.
+    pub fn level_extent(&self, mip_level: u32) -> anyhow::Result<(u32, u32)> {
+        anyhow::ensure!(
+            mip_level < self.mip_levels,
+            "mip_level {mip_level} out of range for {} mip levels",
+            self.mip_levels
+        );
+        Ok((
+            (self.width >> mip_level).max(1),
+            (self.height >> mip_level).max(1),
+        ))
+    }
+}
