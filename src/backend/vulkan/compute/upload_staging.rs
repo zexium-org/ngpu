@@ -1,6 +1,5 @@
-use super::{
-    Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope, reap_signaled_fences,
-};
+use super::profile::reap_signaled_fences;
+use super::{Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope};
 use crate::backend::TextureRegion;
 use crate::backend::vulkan::sys;
 
