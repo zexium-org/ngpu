@@ -1,0 +1,124 @@
+use super::super::types::{LogicalDevice, SharedRenderTargetTable, SharedTextureTable};
+use super::super::{DeviceHandle, PipelineHandle, RenderTargetHandle};
+use super::record::record_render_pass_to_buffer;
+use crate::backend::RenderCommand;
+use crate::backend::vulkan::sys;
+use crate::sync::RwLockExt;
+use crate::types::ColorPassOps;
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "legacy render_to_target path retained for backend parity"
+    )
+)]
+pub(in crate::backend::vulkan) struct RenderToResources<'a> {
+    pub(in super::super) devices:
+        &'a HashMap<DeviceHandle, super::super::types::SharedLogicalDevice>,
+    pub(in super::super) textures: &'a SharedTextureTable,
+    pub(in super::super) frame_table: &'a super::super::types::SharedContextFrameTable,
+    pub(in super::super) buffers: &'a super::super::types::SharedBufferTable,
+    pub(in super::super) pipelines: &'a super::super::types::SharedPipelineTable,
+    pub(in super::super) validation: crate::validation_env::Validation,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "legacy render_to_target path retained for backend parity"
+    )
+)]
+pub(in crate::backend::vulkan) fn render_to<F>(
+    resources: RenderToResources<'_>,
+    render_targets: &SharedRenderTargetTable,
+    device_handle: DeviceHandle,
+    target: RenderTargetHandle,
+    color_ops: &[ColorPassOps],
+    commands: &[RenderCommand],
+    record_commands_fn: F,
+) -> Result<()>
+where
+    F: FnOnce(
+        sys::CommandBuffer,
+        &[RenderCommand],
+        &LogicalDevice,
+        &mut Option<PipelineHandle>,
+    ) -> Result<()>,
+{
+    let logical_device = resources
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+
+    let (staging_data, lowered, has_bindings) = super::super::frame_table::prepare_render_commands(
+        resources.validation,
+        resources.buffers,
+        resources.pipelines,
+        commands,
+    )?;
+
+    let cmd = render_targets
+        .read_unpoisoned()
+        .entries
+        .get(&target)
+        .context("Invalid render target handle")?
+        .command_buffer;
+
+    let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+    });
+    unsafe { logical_device.device.begin_command_buffer(cmd, &begin_info) }
+        .context("Failed to begin command buffer")?;
+
+    let mut row_guard = super::super::frame_table::RowReservation::new(resources.frame_table);
+    if has_bindings {
+        let row = super::super::frame_table::record_prologue_legacy(
+            resources.frame_table,
+            resources.buffers,
+            logical_device,
+            cmd,
+            &staging_data,
+        )?;
+        row_guard.set(row);
+    }
+
+    record_render_pass_to_buffer(
+        resources.devices,
+        render_targets,
+        resources.textures,
+        device_handle,
+        target,
+        color_ops,
+        &lowered,
+        cmd,
+        record_commands_fn,
+    )?;
+
+    let logical_device = resources
+        .devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+
+    unsafe { logical_device.device.end_command_buffer(cmd) }
+        .context("Failed to end command buffer")?;
+
+    let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
+        commandBufferCount: sys::slice_len(std::slice::from_ref(&cmd)),
+        pCommandBuffers: sys::slice_ptr(std::slice::from_ref(&cmd)).cast()
+    });
+    logical_device
+        .synchronized_queue_submit(std::slice::from_ref(&submit_info), sys::Fence::NULL)
+        .context("Failed to submit command buffer")?;
+
+    logical_device
+        .synchronized_queue_wait_idle()
+        .context("Failed to wait for queue")?;
+    row_guard.commit(0);
+
+    Ok(())
+}
