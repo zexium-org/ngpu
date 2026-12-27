@@ -1,0 +1,325 @@
+use super::super::Result;
+use super::super::pipeline::{ComputePipeline, ComputePipelineDesc};
+use super::super::resource::{Buffer, Texture, TextureDataLayout};
+use super::{CommandBuffer, CommandEncoder, ResourceBarrier, TextureCopyRegion, Usage};
+use crate::backend::{GpuCommand, TextureRegion};
+use crate::error::NgpuError;
+use crate::types::{ResourceAccess, TextureKind};
+
+impl CommandEncoder {
+    /// Copy buffer to buffer.
+    pub fn copy_buffer_to_buffer(
+        &mut self,
+        src: &Buffer,
+        src_offset: u64,
+        dst: &Buffer,
+        dst_offset: u64,
+        size: u64,
+    ) {
+        if !self.check_buffer(src) || !self.check_buffer(dst) {
+            return;
+        }
+        let in_range = src
+            .check_range(src_offset, size)
+            .and_then(|()| dst.check_range(dst_offset, size));
+        if !self.check(in_range) {
+            return;
+        }
+        if size == 0 {
+            self.fail_validation("copy_buffer_to_buffer size must be non-zero");
+            return;
+        }
+        self.hold(src.keepalive());
+        self.hold(dst.keepalive());
+        self.push(GpuCommand::CopyBuffer {
+            src: src.raw(),
+            src_offset,
+            dst: dst.raw(),
+            dst_offset,
+            size,
+        });
+    }
+
+    /// Zero a buffer range with the backend's native fill.
+    ///
+    /// `size: None` clears to the end of the buffer. `offset` and the
+    /// resolved size must be multiples of 4 (the Vulkan fill granularity);
+    /// a zero size is invalid. Synchronization is implicit: the clear is
+    /// tracked as a copy write, so a following dispatch only needs its
+    /// usual `declare_uses` and no explicit barrier.
+    pub fn clear_buffer(&mut self, buffer: &Buffer, offset: u64, size: Option<u64>) {
+        if !self.check_buffer(buffer) {
+            return;
+        }
+        let size = size.unwrap_or_else(|| buffer.size().saturating_sub(offset));
+        if size == 0 {
+            self.fail_validation("clear_buffer size must be non-zero");
+            return;
+        }
+        if !offset.is_multiple_of(4) || !size.is_multiple_of(4) {
+            self.fail_validation("clear_buffer offset and size must be multiples of 4");
+            return;
+        }
+        if !self.check(buffer.check_range(offset, size)) {
+            return;
+        }
+        self.hold(buffer.keepalive());
+        self.push(GpuCommand::ClearBuffer {
+            buffer: buffer.raw(),
+            offset,
+            size,
+        });
+    }
+
+    /// Copy a tightly packed buffer into a texture rectangle.
+    pub fn copy_buffer_to_texture(
+        &mut self,
+        src: &Buffer,
+        src_offset: u64,
+        dst: &Texture,
+        region: &TextureDataLayout,
+    ) {
+        if !self.check_buffer(src) || !self.check_texture(dst) {
+            return;
+        }
+        let valid = dst
+            .check_region(region)
+            .and_then(|()| src.check_range(src_offset, dst.region_bytes(region)));
+        if !self.check(valid) {
+            return;
+        }
+        self.hold(src.keepalive());
+        self.hold(dst.keepalive());
+        self.push(GpuCommand::CopyBufferToTexture {
+            src: src.raw(),
+            src_offset,
+            src_row_pitch: 0,
+            dst: dst.raw(),
+            region: region.into(),
+        });
+    }
+
+    /// Copy texture to texture; same-texture copies are invalid.
+    pub fn copy_texture_to_texture(
+        &mut self,
+        src: &Texture,
+        dst: &Texture,
+        region: &TextureCopyRegion,
+    ) {
+        if !self.check_texture(src) || !self.check_texture(dst) {
+            return;
+        }
+        let src_rect = TextureDataLayout {
+            mip_level: 0,
+            x: region.src_x,
+            y: region.src_y,
+            width: region.width,
+            height: region.height,
+        };
+        let dst_rect = TextureDataLayout {
+            mip_level: 0,
+            x: region.dst_x,
+            y: region.dst_y,
+            width: region.width,
+            height: region.height,
+        };
+        let valid = src
+            .check_region(&src_rect)
+            .and_then(|()| dst.check_region(&dst_rect));
+        if !self.check(valid) {
+            return;
+        }
+        if src.raw() == dst.raw() {
+            self.fail_validation("copy_texture_to_texture requires distinct textures");
+            return;
+        }
+        if src.format() != dst.format() {
+            self.fail_validation("copy_texture_to_texture requires equal formats");
+            return;
+        }
+        self.hold(src.keepalive());
+        self.hold(dst.keepalive());
+        self.push(GpuCommand::CopyTextureRegion {
+            src: src.raw(),
+            src_region: TextureRegion::base_level(
+                region.src_x,
+                region.src_y,
+                region.width,
+                region.height,
+            ),
+            dst: dst.raw(),
+            dst_region: TextureRegion::base_level(
+                region.dst_x,
+                region.dst_y,
+                region.width,
+                region.height,
+            ),
+        });
+    }
+
+    /// Generate all mip levels from mip 0 by 2x2 box averaging (Slang compute, all
+    /// backends).
+    ///
+    /// Target must be `Direct`/`DirectInterpolated`; barriers between levels are
+    /// automatic, odd edges clamp to the last texel. Readers afterwards must insert
+    /// their own barrier.
+    pub fn generate_mipmaps(&mut self, texture: &Texture) {
+        if !self.check_texture(texture) {
+            return;
+        }
+        if !matches!(
+            texture.kind(),
+            TextureKind::Direct | TextureKind::DirectInterpolated
+        ) {
+            self.fail_validation(
+                "generate_mipmaps requires a Direct or DirectInterpolated texture",
+            );
+            return;
+        }
+        if texture.mip_levels() < 2 {
+            return;
+        }
+        let pipeline = match self.mip_pipeline() {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+        self.hold(texture.keepalive());
+        for level in 1..texture.mip_levels() {
+            let slots = (
+                texture.bindless_id(ResourceAccess::ReadWrite, level - 1),
+                texture.bindless_id(ResourceAccess::Write, level),
+                texture.mip_extent(level),
+            );
+            let (Some(src), Some(dst), Some((width, height))) = slots else {
+                self.fail_validation(
+                    "generate_mipmaps: texture lacks a storage slot for a mip level",
+                );
+                return;
+            };
+            // Both mip operands are storage and the barrier is whole-texture, so
+            // `after` must stay Write; Compute/Read would move the texture to a
+            // sampled layout (DX12 SRV) just before the UAV dispatch writes dst.
+            self.barrier(&[ResourceBarrier::Texture {
+                texture,
+                before: Usage::COMPUTE_STORAGE_WRITE,
+                after: Usage::COMPUTE_STORAGE_WRITE,
+            }]);
+            let mut pass = self.begin_compute_pass(Some("generate_mipmaps"));
+            pass.set_pipeline(&pipeline);
+            pass.set_bindings(&[src, dst], &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+    }
+
+    fn mip_pipeline(&self) -> Result<ComputePipeline> {
+        if let Some(pipeline) = self.mip_pipeline.get() {
+            return Ok(pipeline.clone());
+        }
+        let shader = crate::shader::ShaderModule::from_slang_with_gpu_types(
+            &self.runtime,
+            crate::shaders::GENERATE_MIPMAP,
+            &[],
+        )?;
+        let created = ComputePipeline::create(
+            &self.runtime,
+            &ComputePipelineDesc {
+                label: Some("generate_mipmap"),
+                shader: &shader,
+            },
+        )?;
+        Ok(self.mip_pipeline.get_or_init(|| created).clone())
+    }
+
+    /// Copy a completed render target to a texture; size and format must match.
+    #[cfg(feature = "graphics")]
+    pub fn copy_render_target_to_texture(
+        &mut self,
+        src: &super::super::pipeline::RenderTarget,
+        dst: &Texture,
+    ) {
+        if !self.check(src.check_runtime(&self.runtime)) || !self.check_texture(dst) {
+            return;
+        }
+        if src.width() != dst.width()
+            || src.height() != dst.height()
+            || src.format() != dst.format()
+        {
+            self.fail_validation("copy_render_target_to_texture requires equal extent and format");
+            return;
+        }
+        self.hold(src.keepalive());
+        self.hold(dst.keepalive());
+        self.push(GpuCommand::CopyRenderTarget {
+            src: src.raw(),
+            dst: dst.raw(),
+        });
+    }
+
+    /// Record a texture copy to host-visible staging (for `ReadbackRing`).
+    pub(crate) fn copy_texture_to_staging(
+        &mut self,
+        src: &Texture,
+        staging: u64,
+        layout: crate::texture::TextureCopyFootprint,
+    ) {
+        if !self.check_texture(src) {
+            return;
+        }
+        self.hold(src.keepalive());
+        self.push(GpuCommand::CopyTextureToReadback {
+            src: src.raw(),
+            dst: staging,
+            layout,
+        });
+    }
+
+    /// Record a buffer-range copy to host-visible staging (for
+    /// `Queue::read_buffer`); caller validates the range.
+    pub(in super::super) fn copy_buffer_to_staging(
+        &mut self,
+        src: &Buffer,
+        src_offset: u64,
+        staging: u64,
+        size: u64,
+    ) {
+        if !self.check_buffer(src) {
+            return;
+        }
+        self.hold(src.keepalive());
+        self.push(GpuCommand::CopyBuffer {
+            src: src.raw(),
+            src_offset,
+            dst: staging,
+            dst_offset: 0,
+            size,
+        });
+    }
+
+    /// Finish recording.
+    ///
+    /// # Errors
+    /// Returns the first invalid recording detected, if any.
+    pub fn finish(self) -> Result<CommandBuffer> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        if !self.declared_uses.is_empty() {
+            return Err(NgpuError::Validation(
+                "declared uses were not consumed by a dispatch, trace, or draw".to_owned(),
+            ));
+        }
+        for lease in &self.leases {
+            lease.check()?;
+        }
+        Ok(CommandBuffer {
+            runtime: self.runtime,
+            commands: self.commands,
+            leases: self.leases,
+            stamps: self.stamps,
+            keepalive: self.keepalive,
+        })
+    }
+}
