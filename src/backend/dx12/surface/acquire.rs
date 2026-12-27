@@ -1,0 +1,235 @@
+use super::helpers::wait_for_fence;
+use super::{
+    Context, ContextHandle, DeviceHandle, Dx12State, FrameToken, INFINITE, MAX_FRAMES_IN_FLIGHT,
+    MutexExt, Result, RwLockExt, SendSyncHandle, SurfaceHandle, SwapchainImageHandle, TextureFlags,
+    TextureFormat, TextureHandle, TextureKind, WaitForSingleObject, dxgi_to_format, saturating_u32,
+    texture,
+};
+
+/// Binds the per-buffer UAV scratch texture for `frame.texture()`; backbuffers
+/// cannot be UAVs, so `present` copies scratch to backbuffer.
+pub(in crate::backend::dx12) fn acquire(
+    state: &mut Dx12State,
+    surface_handle: SurfaceHandle,
+    ctx: ContextHandle,
+) -> Result<(SwapchainImageHandle, u32)> {
+    if state
+        .resources
+        .surfaces
+        .get(&surface_handle)
+        .and_then(|s| s.current_texture_handle)
+        .is_some()
+    {
+        tracing::warn!("Previous surface frame was not presented; continuing acquire");
+    }
+
+    let (present_slot, device_handle, waitable, prev_fence) = {
+        let surface = state
+            .resources
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
+        let present_slot = surface.current_frame;
+        (
+            present_slot,
+            surface.device_handle,
+            surface.frame_latency_waitable,
+            surface.frame_sync(present_slot)?.fence_value,
+        )
+    };
+
+    if let Some(SendSyncHandle(waitable_handle)) = waitable {
+        let _tz = crate::tracy_zone!("surface.acquire.dxgi_wait");
+        unsafe { WaitForSingleObject(waitable_handle, INFINITE) };
+    }
+
+    if prev_fence > 0 {
+        {
+            let _tz = crate::tracy_zone!("surface.acquire.fence_wait");
+            let logical_device = state
+                .devices
+                .logical
+                .get(&device_handle)
+                .context("Surface's device is invalid")?;
+            wait_for_fence(&logical_device.fence, prev_fence)?;
+        }
+        if let Some(sync) = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .and_then(|surf| surf.frame_sync.get_mut(present_slot))
+        {
+            sync.fence_value = 0;
+        }
+    }
+
+    if let Some(device) = state.devices.logical.get(&device_handle) {
+        let _tz = crate::tracy_zone!("surface.acquire.deletion_queue");
+        device.process_deletion_queue_up_to(&state.contexts.fences);
+    }
+
+    let surface = state
+        .resources
+        .surfaces
+        .get_mut(&surface_handle)
+        .context("Invalid surface handle")?;
+
+    surface.frame_sync_mut(present_slot)?.render_pass_submitted = false;
+    surface.pending_frame_compute.clear();
+
+    let image_index = unsafe { surface.swapchain.GetCurrentBackBufferIndex() };
+    surface.current_image_index = Some(image_index);
+
+    let width = surface.width;
+    let height = surface.height;
+    let dxgi_format = surface.format;
+    let ngpu_format = dxgi_to_format(dxgi_format).unwrap_or(TextureFormat::Bgra8Unorm);
+    let idx = image_index as usize;
+
+    let tex_handle = {
+        let _tz = crate::tracy_zone!("surface.acquire.ensure_scratch");
+        ensure_compute_scratch_texture(
+            state,
+            surface_handle,
+            idx,
+            width,
+            height,
+            ngpu_format,
+            device_handle,
+        )?
+    };
+
+    {
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
+        surface.current_texture_handle = Some(tex_handle);
+        surface.pending_acquire_count = surface.pending_acquire_count.saturating_add(1);
+        surface.current_frame = (present_slot + 1) % MAX_FRAMES_IN_FLIGHT;
+    }
+
+    if let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx) {
+        sc_arc
+            .lock_unpoisoned()
+            .signal_queue
+            .push(crate::signal::Signal::SwapchainAcquired { image_index });
+    }
+
+    Ok((
+        image_index as SwapchainImageHandle,
+        saturating_u32(present_slot),
+    ))
+}
+
+pub(in crate::backend::dx12) fn submit_frame(
+    state: &mut Dx12State,
+    frame: &FrameToken,
+) -> Result<u64> {
+    let device_handle = state
+        .resources
+        .surfaces
+        .get(&frame.surface)
+        .context("Invalid surface handle")?
+        .device_handle;
+
+    let pending = {
+        let surf = state
+            .resources
+            .surfaces
+            .get_mut(&frame.surface)
+            .context("Invalid surface handle")?;
+        std::mem::take(&mut surf.pending_frame_compute)
+    };
+
+    if !pending.is_empty() {
+        return super::super::compute::submit(state, frame.context, &pending, None);
+    }
+
+    let dev = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Surface's device is invalid")?;
+    Ok(dev
+        .timeline_next
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .saturating_sub(1))
+}
+
+pub(in crate::backend::dx12) fn frame_texture(
+    state: &Dx12State,
+    surface_handle: SurfaceHandle,
+) -> Option<TextureHandle> {
+    state
+        .resources
+        .surfaces
+        .get(&surface_handle)
+        .and_then(|s| s.current_texture_handle)
+}
+
+fn ensure_compute_scratch_texture(
+    state: &mut Dx12State,
+    surface_handle: SurfaceHandle,
+    idx: usize,
+    width: u32,
+    height: u32,
+    format: TextureFormat,
+    device_handle: DeviceHandle,
+) -> Result<TextureHandle> {
+    let reuse = {
+        let surface = state
+            .resources
+            .surfaces
+            .get(&surface_handle)
+            .context("Invalid surface handle")?;
+        let slot = surface.compute_scratch_textures.get(idx).copied().flatten();
+        if let Some(h) = slot {
+            {
+                let textures_read = state.resources.textures.read_unpoisoned();
+                if let Some(tex) = textures_read.entries.get(&h)
+                    && tex.width == width
+                    && tex.height == height
+                    && tex.format == format
+                {
+                    return Ok(h);
+                }
+            }
+            Some(h)
+        } else {
+            None
+        }
+    };
+
+    if let Some(old) = reuse {
+        texture::destroy(state, old);
+        let surface = state
+            .resources
+            .surfaces
+            .get_mut(&surface_handle)
+            .context("Invalid surface handle")?;
+        if let Some(entry) = surface.compute_scratch_textures.get_mut(idx) {
+            *entry = None;
+        }
+    }
+
+    let h = texture::create(
+        state,
+        device_handle,
+        crate::backend::TextureExtent::single_level(width, height),
+        format,
+        TextureKind::Direct,
+        TextureFlags::empty(),
+    )?;
+    let surface = state
+        .resources
+        .surfaces
+        .get_mut(&surface_handle)
+        .context("Invalid surface handle")?;
+    *surface
+        .compute_scratch_textures
+        .get_mut(idx)
+        .context("Scratch texture index out of range")? = Some(h);
+    Ok(h)
+}
