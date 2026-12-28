@@ -6,7 +6,6 @@ Cached [Slang](https://github.com/shader-slang/slang) compiler binaries.
 slang/
 ├── manifest.json      # platform, repository, asset, and file patterns
 ├── bin/{platform}/    # downloaded libraries (gitignored cache)
-├── include/slang.h    # unused; local reference for the FFI implementation
 ├── download.sh
 └── README.md
 ```
