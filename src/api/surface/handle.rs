@@ -1,0 +1,193 @@
+use super::super::queue::Queue;
+use super::super::resource::{Texture, TextureLease, backend_of};
+use super::super::{Device, Result};
+use super::frame::SurfaceFrame;
+use super::inner::{SurfaceInner, SurfaceState};
+use crate::error::{NgpuError, SurfaceError};
+use crate::sync::MutexExt;
+use crate::types::{
+    PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureFormat, TextureKind,
+};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use std::sync::{Arc, Mutex, Weak};
+
+/// GPU surface presenting directly to a window, tied to `queue`'s timeline.
+pub struct Surface {
+    inner: Arc<SurfaceInner>,
+}
+
+impl Surface {
+    /// Create a surface for `window`; submit and wait on the same `queue`.
+    ///
+    /// # Errors
+    /// Backend cannot create the surface.
+    pub fn new<W>(
+        device: &Device,
+        queue: &Queue,
+        window: &W,
+        config: &SurfaceConfig,
+    ) -> Result<Self>
+    where
+        W: HasWindowHandle + HasDisplayHandle,
+    {
+        if !std::sync::Arc::ptr_eq(&device.runtime().inner, &queue.context().runtime().inner) {
+            return Err(NgpuError::Validation(
+                "surface device and queue belong to different devices".to_owned(),
+            ));
+        }
+        let runtime = device.runtime().clone();
+        let handle = {
+            let backend = backend_of(&runtime);
+            backend.create_surface(runtime.inner.handle, window, window, config)
+        }
+        .map_err(crate::error::NgpuError::from_backend)?;
+        let surface = Self {
+            inner: Arc::new(SurfaceInner {
+                runtime,
+                context: queue.context().clone(),
+                handle,
+                lifecycle: Mutex::new(SurfaceState::default()),
+            }),
+        };
+        if config.present_mode != PresentMode::Auto {
+            surface.set_present_mode(config.present_mode)?;
+        }
+        Ok(surface)
+    }
+
+    /// Acquire the next swapchain image and open a frame.
+    ///
+    /// # Errors
+    /// Recoverable failures are [`NgpuError::Surface`]: retry after `resize`
+    /// on [`SurfaceError::Outdated`], recreate on [`SurfaceError::Lost`], skip
+    /// the frame on [`SurfaceError::Timeout`] / [`SurfaceError::Occluded`].
+    pub fn begin_frame(&self) -> Result<SurfaceFrame> {
+        let mut state = self.inner.lifecycle.lock_unpoisoned();
+        if state.destroyed {
+            return Err(NgpuError::Validation(
+                "surface has been destroyed".to_owned(),
+            ));
+        }
+        if state.occluded {
+            return Err(SurfaceError::Occluded.into());
+        }
+        if state
+            .active_lease
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|lease| lease.is_valid())
+        {
+            return Err(NgpuError::Validation(
+                "surface already has an active frame".to_owned(),
+            ));
+        }
+        let backend = backend_of(&self.inner.runtime);
+        let (token, texture_handle) = backend
+            .begin_frame(self.inner.handle, self.inner.context.backend_handle())
+            .map_err(NgpuError::from_backend)?;
+        let suboptimal = backend.surface_take_suboptimal(self.inner.handle);
+        let (width, height) = backend.surface_size(self.inner.handle);
+        let format = backend.surface_format(self.inner.handle);
+        let lease = TextureLease::new();
+        state.active_lease = Some(Arc::downgrade(&lease));
+        state.active_texture = Some(texture_handle);
+        drop(state);
+        let texture = Texture::borrowed(
+            &self.inner.runtime,
+            texture_handle,
+            (width, height, format),
+            (TextureKind::Direct, TextureFlags::empty()),
+            Some(Arc::clone(&self.inner) as super::super::encoder::Keepalive),
+            Some(Arc::clone(&lease)),
+        );
+        Ok(SurfaceFrame {
+            inner: Arc::clone(&self.inner),
+            lease,
+            token,
+            texture,
+            suboptimal,
+            presented: false,
+        })
+    }
+
+    /// Recreate the swapchain. At zero width or height, does not recreate
+    /// and `begin_frame` returns [`SurfaceError::Occluded`].
+    ///
+    /// # Errors
+    /// Recreation fails.
+    pub fn resize(&self, width: u32, height: u32) -> Result<()> {
+        let mut state = self.inner.lifecycle.lock_unpoisoned();
+        if state.destroyed {
+            return Err(NgpuError::Validation(
+                "surface has been destroyed".to_owned(),
+            ));
+        }
+        self.inner.invalidate_active(&mut state);
+        let zero_area = width == 0 || height == 0;
+        state.occluded = zero_area;
+        if zero_area {
+            return Ok(());
+        }
+        let backend = backend_of(&self.inner.runtime);
+        let result = backend
+            .surface_resize(self.inner.handle, width, height)
+            .map_err(crate::error::NgpuError::from_backend);
+        drop(state);
+        result
+    }
+
+    /// Current pixel size.
+    ///
+    /// # Errors
+    /// Backend lock fails.
+    pub fn size(&self) -> Result<(u32, u32)> {
+        Ok(backend_of(&self.inner.runtime).surface_size(self.inner.handle))
+    }
+
+    /// Swapchain pixel format; match pipeline `target_format` to it.
+    ///
+    /// # Errors
+    /// Backend lock fails.
+    pub fn format(&self) -> Result<TextureFormat> {
+        Ok(backend_of(&self.inner.runtime).surface_format(self.inner.handle))
+    }
+
+    /// Supported formats, present modes, and alpha modes.
+    ///
+    /// # Errors
+    /// Backend query fails.
+    pub fn capabilities(&self) -> Result<SurfaceCapabilities> {
+        backend_of(&self.inner.runtime)
+            .surface_capabilities(self.inner.handle)
+            .map_err(crate::error::NgpuError::from_backend)
+    }
+
+    /// Change the present mode.
+    ///
+    /// # Errors
+    /// Backend does not support `mode`.
+    pub fn set_present_mode(&self, mode: PresentMode) -> Result<()> {
+        let mut state = self.inner.lifecycle.lock_unpoisoned();
+        if state.destroyed {
+            return Err(NgpuError::Validation(
+                "surface has been destroyed".to_owned(),
+            ));
+        }
+        self.inner.invalidate_active(&mut state);
+        let backend = backend_of(&self.inner.runtime);
+        let result = backend
+            .surface_set_present_mode(self.inner.handle, mode)
+            .map_err(crate::error::NgpuError::from_backend);
+        drop(state);
+        result
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        let mut state = self.inner.lifecycle.lock_unpoisoned();
+        state.destroyed = true;
+        self.inner.invalidate_active(&mut state);
+        drop(state);
+    }
+}
