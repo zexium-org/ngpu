@@ -1,0 +1,157 @@
+use super::super::types::{self, AccelState, VulkanState};
+use super::super::{AccelerationStructureHandle, DeviceHandle};
+use super::common::{
+    AccelUpload, create_geometry, create_gpu_buffer, query_build_sizes, write_accel_descriptor,
+};
+use crate::backend::GpuAccelCreate;
+use crate::backend::vulkan::sys;
+use crate::sync::{MutexExt, RwLockExt};
+use anyhow::{Context, Result};
+
+pub(in crate::backend::vulkan) fn create(
+    state: &VulkanState,
+    device_handle: DeviceHandle,
+    desc: &GpuAccelCreate,
+) -> Result<AccelerationStructureHandle> {
+    let ld = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle")?
+        .clone();
+    let accel_khr = ld
+        .accel_khr
+        .as_ref()
+        .context("Vulkan device has no acceleration structures")?;
+
+    let (ty, geom, max_primitives) = create_geometry(desc);
+    let size_info = query_build_sizes(accel_khr, ty, geom, max_primitives)?;
+
+    let as_size = size_info.accelerationStructureSize.max(256);
+    let scratch_size = size_info.buildScratchSize.max(256);
+    let (buffer, memory) = create_gpu_buffer(
+        &state.instance,
+        &ld,
+        as_size,
+        sys::BufferUsage::ACCELERATION_STRUCTURE_STORAGE_KHR
+            | sys::BufferUsage::SHADER_DEVICE_ADDRESS
+            | sys::BufferUsage::STORAGE_BUFFER,
+    )?;
+    let (scratch, scratch_memory) = create_gpu_buffer(
+        &state.instance,
+        &ld,
+        scratch_size,
+        sys::BufferUsage::STORAGE_BUFFER | sys::BufferUsage::SHADER_DEVICE_ADDRESS,
+    )?;
+
+    let create_info = sys::vk_struct!(sys::VkAccelerationStructureCreateInfoKHR {
+        buffer: buffer.raw(),
+        size: as_size,
+        r#type: ty
+    });
+    let as_handle = unsafe { accel_khr.create_acceleration_structure(&create_info) }
+        .context("vkCreateAccelerationStructureKHR")?;
+
+    let handle = state.resources.accels.write_unpoisoned().alloc_handle();
+    let bindless_index = (ty
+        == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
+        .then(|| {
+            let index = ld.resource_registry.register_accel(handle);
+            write_accel_descriptor(&ld, as_handle, index);
+            index
+        });
+
+    let device_address = {
+        let info = sys::vk_struct!(sys::VkAccelerationStructureDeviceAddressInfoKHR {
+            accelerationStructure: as_handle.raw()
+        });
+        unsafe { accel_khr.get_acceleration_structure_device_address(&info) }
+    };
+
+    state.resources.accels.write_unpoisoned().entries.insert(
+        handle,
+        AccelState {
+            device_handle,
+            kind: ty,
+            buffer,
+            memory,
+            as_handle,
+            device_address,
+            bindless_index,
+            scratch,
+            scratch_memory,
+            max_primitives,
+        },
+    );
+    Ok(handle)
+}
+
+pub(in crate::backend::vulkan) fn destroy(
+    state: &VulkanState,
+    handle: AccelerationStructureHandle,
+) {
+    let Some(accel) = state
+        .resources
+        .accels
+        .write_unpoisoned()
+        .entries
+        .remove(&handle)
+    else {
+        return;
+    };
+    let Some(ld) = state.devices.logical.get(&accel.device_handle) else {
+        return;
+    };
+    let ctx_h = super::super::context::destroy_attribution_context(state, accel.device_handle);
+    let base = super::super::context::reclamation_requirements(state, accel.device_handle, ctx_h);
+    let requirements = {
+        let registry = ld.descriptors.lock_unpoisoned();
+        registry.bindless_retirement_requirements_for_accel(handle, base)
+    };
+    ld.deletion_queue.lock_unpoisoned().queue(
+        requirements,
+        types::PendingDeletion::Accel {
+            accel_handle: handle,
+            as_handle: accel.as_handle,
+            buffer: accel.buffer,
+            memory: accel.memory,
+            scratch: accel.scratch,
+            scratch_memory: accel.scratch_memory,
+        },
+    );
+}
+
+pub(in crate::backend::vulkan) fn bindless_index(
+    state: &VulkanState,
+    handle: AccelerationStructureHandle,
+) -> Option<u32> {
+    state
+        .resources
+        .accels
+        .read_unpoisoned()
+        .entries
+        .get(&handle)
+        .and_then(|a| a.bindless_index)
+}
+
+pub(in crate::backend::vulkan) fn queue_uploads(
+    scope: &super::super::submit_session::VulkanSubmitScope<'_>,
+    signal_value: u64,
+    uploads: Vec<AccelUpload>,
+) {
+    if uploads.is_empty() {
+        return;
+    }
+    let mut sc = scope.sc.lock_unpoisoned();
+    for (buffer, memory) in uploads {
+        sc.deletion_queue.queue(
+            signal_value,
+            types::PendingDeletion::ReplacedBufferGpu {
+                buffer,
+                memory,
+                staging_buffer: None,
+                staging_memory: None,
+            },
+        );
+    }
+}
