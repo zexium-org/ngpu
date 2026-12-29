@@ -39,6 +39,10 @@ pub struct SubmissionContext {
     pub queue_lock: std::sync::Arc<std::sync::Mutex<()>>,
     pub timeline_semaphore: sys::Semaphore,
     pub last_submitted_seq: u64,
+    /// `VkQueue` and timeline value of the latest submission. Submissions of
+    /// one context alternate between its compute queue and the device graphics
+    /// queue, which are unordered without a semaphore wait.
+    pub last_queue_submit: Option<(sys::Queue, u64)>,
     pub signal_queue: std::sync::Arc<crate::signal::SignalQueue>,
     pub fence_shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub fence_thread: Option<std::thread::JoinHandle<()>>,

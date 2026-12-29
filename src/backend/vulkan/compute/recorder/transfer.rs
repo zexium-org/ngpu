@@ -143,8 +143,9 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 .entries
                 .get(dst)
                 .context("CopyTexture: dst texture not found")?;
-            let src_layout = copy_src_layout(ts.image_layout());
-            let dst_layout = copy_dst_layout(dst_state.image_layout());
+            let src_layout = self.enter_layout(ts, copy_src_layout(ts.image_layout()));
+            let dst_layout =
+                self.enter_layout(dst_state, copy_dst_layout(dst_state.image_layout()));
             let copied = (
                 ts.image,
                 ts.width,
@@ -250,8 +251,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             let copied = (
                 ts.image,
                 dst_state.image,
-                copy_src_layout(ts.image_layout()),
-                copy_dst_layout(dst_state.image_layout()),
+                self.enter_layout(ts, copy_src_layout(ts.image_layout())),
+                self.enter_layout(dst_state, copy_dst_layout(dst_state.image_layout())),
             );
             drop(textures_read);
             copied

@@ -91,7 +91,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
             src_image: src_state.image,
             src_layout: src_state.image_layout(),
             dst_image: dst_state.image,
-            dst_layout: copy_dst_layout(dst_state.image_layout()),
+            dst_layout: self.enter_layout(dst_state, copy_dst_layout(dst_state.image_layout())),
             extent,
         };
         drop(textures);

@@ -198,6 +198,13 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
             completed,
         );
     }
+    let after = scope
+        .sc
+        .lock_unpoisoned()
+        .last_queue_submit
+        .replace((queue, signal_value))
+        .filter(|&(previous, _)| previous != queue)
+        .map(|(_, value)| (timeline_sem, value));
     super::super::pending_submit::enqueue_vulkan_submit(
         ld,
         view.contexts,
@@ -209,6 +216,7 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
         signals,
         cmd,
         sync,
+        after,
     )?;
     if let Some(prof) = gpu_profile {
         scope

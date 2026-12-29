@@ -67,6 +67,37 @@ mod render_pass;
 mod transfer;
 
 impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
+    /// Moves `state` into `layout` and tracks it. A copy may only name the
+    /// layout the image is really in: without the transition a later barrier
+    /// would start from the stale tracked layout (`UNDEFINED` discards).
+    fn enter_layout(
+        &self,
+        state: &super::super::types::TextureState,
+        layout: sys::VkImageLayout,
+    ) -> sys::VkImageLayout {
+        let old = state.image_layout();
+        if old == layout {
+            return layout;
+        }
+        let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+            srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+            srcAccessMask: sys::AccessFlags2::MEMORY_WRITE.bits(),
+            dstStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+            dstAccessMask: (sys::AccessFlags2::MEMORY_READ | sys::AccessFlags2::MEMORY_WRITE)
+                .bits(),
+            oldLayout: old,
+            newLayout: layout,
+            image: state.image.raw(),
+            subresourceRange: super::super::types::TextureState::full_range()
+        });
+        self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
+            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+        }));
+        state.set_image_layout(layout);
+        layout
+    }
+
     pub(super) fn for_compute(
         scope: &'a VulkanSubmitScope<'s>,
         cmd: sys::CommandBuffer,

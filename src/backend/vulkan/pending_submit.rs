@@ -378,9 +378,11 @@ pub(super) fn enqueue_vulkan_submit(
     signals: Vec<SemaphoreSignal>,
     cmd: Option<sys::CommandBuffer>,
     sync: Option<&SubmitSync>,
+    after: Option<(sys::Semaphore, u64)>,
 ) -> Result<()> {
     ld.submission_worker.check_error()?;
-    let wait_semaphores = resolve_cross_submit_waits(contexts, sync)?;
+    let mut wait_semaphores = resolve_cross_submit_waits(contexts, sync)?;
+    wait_semaphores.extend(after);
     let host_waits = resolve_host_waits(contexts, sync)?;
     let deferred_host_writes = sync.map_or_default(|s| s.deferred_host_writes.clone());
     let inline =

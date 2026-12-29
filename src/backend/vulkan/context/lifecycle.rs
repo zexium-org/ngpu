@@ -89,6 +89,7 @@ pub(in crate::backend::vulkan) fn create(
             queue_lock,
             timeline_semaphore,
             last_submitted_seq: 0,
+            last_queue_submit: None,
             signal_queue,
             fence_shutdown,
             fence_thread,

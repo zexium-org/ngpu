@@ -424,6 +424,7 @@ fn create_device_owner_context(
             queue_lock: Arc::clone(&ld.queue_lock),
             timeline_semaphore,
             last_submitted_seq: 0,
+            last_queue_submit: None,
             signal_queue: Arc::new(crate::signal::SignalQueue::new()),
             fence_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fence_thread: None,
