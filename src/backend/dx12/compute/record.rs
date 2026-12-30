@@ -87,6 +87,7 @@ pub(in crate::backend::dx12) fn record_gpu_command(
         | GpuCommand::CopyToCpuReadableTwin { .. }
         | GpuCommand::CopyTextureToReadback { .. }
         | GpuCommand::CopyRenderTarget { .. }
+        | GpuCommand::CopyRenderTargetDepth { .. }
         | GpuCommand::BuildAccelerationStructure(_)
         | GpuCommand::SetRayTracingPipeline(_)
         | GpuCommand::TraceRays { .. } => {

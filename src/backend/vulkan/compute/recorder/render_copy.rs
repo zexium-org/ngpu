@@ -1,5 +1,5 @@
 use super::super::super::types::TextureState;
-use super::super::super::{RenderTargetHandle, TextureHandle};
+use super::super::super::{BufferHandle, RenderTargetHandle, TextureHandle};
 use super::super::{
     Context, Result, RwLockExt, record_transfer_write_visible_barrier, sys, tracy_zone,
 };
@@ -143,5 +143,98 @@ impl GpuCommandRecorder<'_, '_, '_> {
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&from_src)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&from_src))
         }));
+    }
+
+    pub(super) fn copy_render_target_depth(
+        &self,
+        (src, dst): (&RenderTargetHandle, &BufferHandle),
+    ) -> Result<()> {
+        let _tz = tracy_zone!("vk.copy_render_target_depth");
+        let view = &self.scope.view;
+        let (image, width, height) = {
+            let render_targets = view.render_targets.read_unpoisoned();
+            let target = render_targets
+                .entries
+                .get(src)
+                .context("CopyRenderTargetDepth: src render target not found")?;
+            if !target
+                .depth_initialized
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                anyhow::bail!("CopyRenderTargetDepth: depth has not been rendered");
+            }
+            let image = target
+                .depth_image
+                .context("CopyRenderTargetDepth: render target has no depth")?;
+            let found = (image, target.width, target.height);
+            drop(render_targets);
+            found
+        };
+        let buffer = view
+            .buffers
+            .read_unpoisoned()
+            .entries
+            .get(dst)
+            .context("CopyRenderTargetDepth: dst buffer not found")?
+            .buffer;
+        // 描画パスの後の深度は `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` にあり、戻して終える。
+        let barrier = |old, new| {
+            sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+                srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+                srcAccessMask: sys::AccessFlags2::MEMORY_WRITE.bits(),
+                dstStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+                dstAccessMask: (sys::AccessFlags2::MEMORY_READ | sys::AccessFlags2::MEMORY_WRITE)
+                    .bits(),
+                oldLayout: old,
+                newLayout: new,
+                image: image.raw(),
+                subresourceRange: sys::VkImageSubresourceRange {
+                    aspectMask: sys::ImageAspect::DEPTH.bits(),
+                    ..TextureState::full_range()
+                }
+            })
+        };
+        let submit = |barrier: sys::VkImageMemoryBarrier2| {
+            self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
+                imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+                pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+            }));
+        };
+        let attachment = sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        let source = sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        let region = sys::vk_plain!(sys::VkBufferImageCopy {
+            bufferOffset: 0,
+            bufferRowLength: crate::types::depth_row_bytes(width) / 4,
+            bufferImageHeight: 0,
+            imageSubresource: sys::VkImageSubresourceLayers {
+                aspectMask: sys::ImageAspect::DEPTH.bits(),
+                ..COLOR_LAYERS
+            },
+            imageOffset: sys::VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: sys::vk_plain!(sys::VkExtent3D {
+                width: width,
+                height: height,
+                depth: 1
+            })
+        });
+        submit(barrier(attachment, source));
+        // SAFETY: `image` は上のバリアで転送元になり、`buffer` の大きさは API で検査済み。
+        unsafe {
+            self.logical_device.device.cmd_copy_image_to_buffer(
+                self.cmd,
+                image,
+                source,
+                buffer,
+                std::slice::from_ref(&region),
+            );
+        }
+        record_transfer_write_visible_barrier(
+            &self.logical_device.device,
+            self.cmd,
+            self.on_graphics_queue,
+            true,
+        );
+        submit(barrier(source, attachment));
+        Ok(())
     }
 }

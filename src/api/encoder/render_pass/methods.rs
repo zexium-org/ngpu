@@ -132,6 +132,26 @@ impl RenderPass<'_> {
         self.expected = pipeline.interface().resources.expected();
     }
 
+    /// Limit later draws to a rectangle of the target, in pixels from the
+    /// top left. A rectangle reaching past the target is a validation error.
+    pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        let [target_width, target_height] = self.extent;
+        let fits = x.checked_add(width).is_some_and(|end| end <= target_width)
+            && y.checked_add(height)
+                .is_some_and(|end| end <= target_height);
+        if !fits {
+            self.encoder
+                .fail_validation("scissor rectangle reaches past the render target");
+            return;
+        }
+        self.commands.push(RenderCommand::SetScissorRect {
+            x,
+            y,
+            width,
+            height,
+        });
+    }
+
     pub fn draw_mesh_tasks(&mut self, x: u32, y: u32, z: u32) {
         if !self.require_pipeline("draw_mesh_tasks") {
             return;

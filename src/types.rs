@@ -19,8 +19,8 @@ pub use pipeline_state::{
     CompareFunction, DepthFormat, DepthStencilState, FilterMode, SamplerDesc, TextureFlags,
 };
 pub use render::{
-    Color, ColorPassOps, LoadOp, MAX_COLOR_TARGETS, RenderTargetSpec, SampleCount, SampleCounts,
-    SampleSupport, StoreOp, TextureFormat,
+    Color, ColorPassOps, DEPTH_ROW_ALIGNMENT, LoadOp, MAX_COLOR_TARGETS, RenderTargetSpec,
+    SampleCount, SampleCounts, SampleSupport, StoreOp, TextureFormat, depth_row_bytes,
 };
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 pub use resource::BindlessSlotKind;

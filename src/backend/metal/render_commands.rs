@@ -230,6 +230,20 @@ impl RenderRecorder<'_> {
     fn record(&mut self, cmd: &RenderCommand) -> Result<()> {
         match cmd {
             RenderCommand::ClearDepth(_) => Ok(()),
+            RenderCommand::SetScissorRect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                self.encoder.setScissorRect(mtl::MTLScissorRect {
+                    x: mtl::ns_uint(*x),
+                    y: mtl::ns_uint(*y),
+                    width: mtl::ns_uint(*width),
+                    height: mtl::ns_uint(*height),
+                });
+                Ok(())
+            }
             RenderCommand::SetPipeline(handle) | RenderCommand::SetMeshPipeline(handle) => {
                 self.set_pipeline(*handle)
             }

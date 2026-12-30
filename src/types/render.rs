@@ -258,3 +258,12 @@ impl TextureFormat {
         }
     }
 }
+
+/// Row alignment of depth copied into a buffer (the D3D12 requirement).
+pub const DEPTH_ROW_ALIGNMENT: u32 = 256;
+
+/// Bytes per row of a `Depth32Float` target copied into a buffer.
+#[must_use]
+pub const fn depth_row_bytes(width: u32) -> u32 {
+    (width * 4).next_multiple_of(DEPTH_ROW_ALIGNMENT)
+}

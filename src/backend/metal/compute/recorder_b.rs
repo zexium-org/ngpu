@@ -383,6 +383,39 @@ impl CommandRecorder<'_, '_> {
         Ok(())
     }
 
+    pub(in super::super) fn copy_render_target_depth(
+        &mut self,
+        src: super::super::super::RenderTargetHandle,
+        dst: BufferHandle,
+    ) -> Result<()> {
+        let state = self.cx.state;
+        let encoder = self.blit_for_buffer(dst)?;
+        let src_rt = state
+            .resources
+            .render_targets
+            .get(&src)
+            .context("CopyRenderTargetDepth: src render target not found")?;
+        let depth = src_rt
+            .depth_texture
+            .as_deref()
+            .context("CopyRenderTargetDepth: render target has no depth")?;
+        let dst_state = state
+            .resources
+            .buffers
+            .get(&dst)
+            .context("CopyRenderTargetDepth: invalid dst")?;
+        let row = crate::types::depth_row_bytes(src_rt.width);
+        // SAFETY: コピー元は描画先全体で、コピー先の大きさは API で検査済み。
+        unsafe {
+            encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(depth, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 }, MTLSize {
+                width: src_rt.width as usize,
+                height: src_rt.height as usize,
+                depth: 1,
+            }, &dst_state.buffer, 0, mtl::ns_uint(row), mtl::ns_uint(u64::from(row) * u64::from(src_rt.height)), MTLBlitOption::empty());
+        };
+        Ok(())
+    }
+
     pub(in super::super) fn build_acceleration_structure(
         &mut self,
         build: &AccelBuildCommand,

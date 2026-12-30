@@ -169,7 +169,8 @@ pub(in crate::backend::vulkan) fn create_with_depth(
                 &AttachmentSpec {
                     label: "depth buffer",
                     format: depth_format_to_vk(df),
-                    usage: sys::ImageUsage::DEPTH_STENCIL_ATTACHMENT,
+                    usage: sys::ImageUsage::DEPTH_STENCIL_ATTACHMENT
+                        | sys::ImageUsage::TRANSFER_SRC,
                     aspect: depth_aspect_mask(df),
                     samples: samples_to_vk(spec.samples),
                 },

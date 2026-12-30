@@ -311,6 +311,13 @@ impl RenderTarget {
         self.inner.width()
     }
 
+    /// Bytes per row of the depth copied by
+    /// [`CommandEncoder::copy_render_target_depth_to_buffer`](super::CommandEncoder::copy_render_target_depth_to_buffer).
+    #[must_use]
+    pub fn depth_row_bytes(&self) -> u32 {
+        crate::types::depth_row_bytes(self.inner.width())
+    }
+
     #[must_use]
     pub fn height(&self) -> u32 {
         self.inner.height()

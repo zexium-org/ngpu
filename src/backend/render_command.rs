@@ -73,6 +73,13 @@ pub enum RenderCommand {
         y: u32,
         z: u32,
     },
+    /// Pixels draws may write, from the top left; the whole target until set.
+    SetScissorRect {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// Depth clear value, or `None` to keep previous contents. Backends must not substitute a

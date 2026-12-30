@@ -277,6 +277,9 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 self.copy_texture_to_readback((src, dst, layout))?;
             }
             GpuCommand::CopyRenderTarget { src, dst } => self.copy_render_target((src, dst))?,
+            GpuCommand::CopyRenderTargetDepth { src, dst } => {
+                self.copy_render_target_depth((src, dst))?;
+            }
         }
         Ok(())
     }

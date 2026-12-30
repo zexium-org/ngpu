@@ -108,6 +108,9 @@ impl CommandEncoder {
             sample_count,
             encoder: self,
             target,
+            extent: desc.colors.first().map_or([0; 2], |first| {
+                [first.target.width(), first.target.height()]
+            }),
             colors,
             attachments,
             state,

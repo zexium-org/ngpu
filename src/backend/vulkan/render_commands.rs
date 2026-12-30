@@ -105,6 +105,26 @@ impl Recorder<'_> {
     }
 }
 
+fn set_scissor(
+    device: &sys::Device,
+    cmd: sys::CommandBuffer,
+    [x, y]: [u32; 2],
+    [width, height]: [u32; 2],
+) {
+    let scissor = sys::vk_plain!(sys::VkRect2D {
+        offset: sys::vk_plain!(sys::VkOffset2D {
+            x: x.cast_signed(),
+            y: y.cast_signed()
+        }),
+        extent: sys::vk_plain!(sys::VkExtent2D {
+            width: width,
+            height: height
+        })
+    });
+    // SAFETY: `cmd` は記録中で、矩形は描き先の内側（API で検査済み）。
+    unsafe { device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor)) };
+}
+
 pub(super) fn record(
     cmd: sys::CommandBuffer,
     commands: &[RenderCommand],
@@ -169,6 +189,12 @@ pub(super) fn record(
                 offset,
                 format,
             } => rec.set_index_buffer(*buffer, *offset, *format),
+            RenderCommand::SetScissorRect {
+                x,
+                y,
+                width,
+                height,
+            } => set_scissor(device, cmd, [*x, *y], [*width, *height]),
             RenderCommand::Draw {
                 vertex_count,
                 instance_count,

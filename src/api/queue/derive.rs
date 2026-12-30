@@ -197,6 +197,10 @@ pub(super) fn collect_compute_resources(gpu: &GpuCommand, resources: &mut Vec<Ba
             resources.push(texture(*dst));
         }
         GpuCommand::CopyRenderTarget { dst, .. } => resources.push(texture(*dst)),
+        GpuCommand::CopyRenderTargetDepth { src, dst } => {
+            resources.push(BarrierResource::DepthAttachment(*src));
+            resources.push(buffer(*dst));
+        }
         GpuCommand::CopyBuffer { src, dst, .. } => {
             resources.push(buffer(*src));
             resources.push(buffer(*dst));
@@ -267,7 +271,8 @@ pub(super) fn submit_resources(commands: &[GraphCommand]) -> Vec<BarrierResource
                         | RenderCommand::BindResourcesTyped { .. }
                         | RenderCommand::Draw { .. }
                         | RenderCommand::DrawIndexed { .. }
-                        | RenderCommand::DispatchMesh { .. } => {}
+                        | RenderCommand::DispatchMesh { .. }
+                        | RenderCommand::SetScissorRect { .. } => {}
                     }
                 }
             }
@@ -308,6 +313,10 @@ pub(super) fn record_implicit_uses(
         }
         GpuCommand::CopyRenderTarget { dst, .. } => {
             tracker.record_implicit_use(texture(dst), Usage::COPY_WRITE);
+        }
+        GpuCommand::CopyRenderTargetDepth { src, dst } => {
+            tracker.record_implicit_use(BarrierResource::DepthAttachment(src), Usage::COPY_READ);
+            tracker.record_implicit_use(buffer(dst), Usage::COPY_WRITE);
         }
         GpuCommand::WriteBuffer { buffer: target, .. }
         | GpuCommand::ClearBuffer { buffer: target, .. } => {

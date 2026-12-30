@@ -50,6 +50,8 @@ bitflags::bitflags! {
 pub struct RenderPass<'a> {
     pub(super) encoder: &'a mut CommandEncoder,
     pub(super) target: u64,
+    /// Size of the attachments in pixels.
+    pub(super) extent: [u32; 2],
     pub(super) colors: Vec<ColorPassOps>,
     /// Color attachment handles in `colors` order, recorded as attachment
     /// writes for barrier derivation.

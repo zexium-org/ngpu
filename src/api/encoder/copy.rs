@@ -4,6 +4,8 @@ use super::super::resource::{Buffer, Texture, TextureDataLayout};
 use super::{CommandBuffer, CommandEncoder, ResourceBarrier, TextureCopyRegion, Usage};
 use crate::backend::{GpuCommand, TextureRegion};
 use crate::error::NgpuError;
+#[cfg(feature = "graphics")]
+use crate::types::{DepthFormat, SampleCount};
 use crate::types::{ResourceAccess, TextureKind};
 
 impl CommandEncoder {
@@ -253,6 +255,36 @@ impl CommandEncoder {
         self.hold(src.keepalive());
         self.hold(dst.keepalive());
         self.push(GpuCommand::CopyRenderTarget {
+            src: src.raw(),
+            dst: dst.raw(),
+        });
+    }
+
+    /// Copy the depth of a completed render target into `dst` as `f32` rows of
+    /// [`RenderTarget::depth_row_bytes`](super::super::pipeline::RenderTarget::depth_row_bytes)
+    /// bytes. The target must be single-sampled `Depth32Float`.
+    #[cfg(feature = "graphics")]
+    pub fn copy_render_target_depth_to_buffer(
+        &mut self,
+        src: &super::super::pipeline::RenderTarget,
+        dst: &Buffer,
+    ) {
+        if !self.check(src.check_runtime(&self.runtime)) || !self.check_buffer(dst) {
+            return;
+        }
+        if src.depth_format() != Some(DepthFormat::Depth32Float)
+            || src.sample_count() != SampleCount::X1
+        {
+            self.fail_validation("depth copy requires a single-sampled Depth32Float target");
+            return;
+        }
+        let size = u64::from(src.depth_row_bytes()) * u64::from(src.height());
+        if !self.check(dst.check_range(0, size)) {
+            return;
+        }
+        self.hold(src.keepalive());
+        self.hold(dst.keepalive());
+        self.push(GpuCommand::CopyRenderTargetDepth {
             src: src.raw(),
             dst: dst.raw(),
         });

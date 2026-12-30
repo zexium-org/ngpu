@@ -103,6 +103,7 @@ impl BarrierStreamBuilder {
             | GpuCommand::CopyTexture { .. }
             | GpuCommand::CopyTextureRegion { .. }
             | GpuCommand::CopyRenderTarget { .. }
+            | GpuCommand::CopyRenderTargetDepth { .. }
             | GpuCommand::CopyBufferToTexture { .. }
             | GpuCommand::CopyTextureToReadback { .. }
             | GpuCommand::CopyToCpuReadableTwin { .. }
@@ -173,6 +174,13 @@ impl BarrierStreamBuilder {
                 #[cfg(not(feature = "graphics"))]
                 let _ = src;
                 self.push_implicit(texture(*dst), Usage::COPY_WRITE);
+            }
+            GpuCommand::CopyRenderTargetDepth { src, dst } => {
+                self.push_implicit(
+                    (BarrierResource::DepthAttachment(*src), None),
+                    Usage::COPY_READ,
+                );
+                self.push_implicit(buffer(*dst), Usage::COPY_WRITE);
             }
             GpuCommand::CopyBufferToTexture {
                 src, dst, region, ..

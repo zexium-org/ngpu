@@ -77,6 +77,7 @@ impl BarrierStreamBuilder {
     pub(super) fn render_command(&mut self, command: &RenderCommand) {
         match command {
             RenderCommand::ClearDepth(_)
+            | RenderCommand::SetScissorRect { .. }
             | RenderCommand::SetPipeline(_)
             | RenderCommand::SetMeshPipeline(_) => {}
             RenderCommand::SetVertexBuffer { slot, buffer, .. } => {

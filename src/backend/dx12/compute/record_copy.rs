@@ -1,14 +1,21 @@
 use super::{
-    CmdCtx, D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
-    D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_COPY_DEST,
-    D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-    D3D12_BARRIER_SYNC_COPY, DeviceHandle, Dx12SubmitScope, GpuCommand, ID3D12GraphicsCommandList4,
-    Result, barriers, broad_buffer_after_access, broad_buffer_after_sync, buffer_copy_post_barrier,
+    BufferHandle, CmdCtx, D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON,
+    D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_COPY_SOURCE,
+    D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+    D3D12_BARRIER_LAYOUT_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_SYNC_ALL,
+    D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY, DeviceHandle, Dx12SubmitScope,
+    GpuCommand, ID3D12GraphicsCommandList4, RenderTargetHandle, Result, barriers,
+    broad_buffer_after_access, broad_buffer_after_sync, buffer_copy_post_barrier,
     texture_barrier_state_for_layout, texture_post_copy_layout, tracy_zone,
 };
 use crate::sync::RwLockExt as _;
 use anyhow::Context as _;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEXTURE_COPY_LOCATION,
+    D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+    D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS;
 use windows::core::Interface as _;
 
 #[expect(clippy::too_many_lines)]
@@ -186,6 +193,9 @@ pub(in crate::backend::dx12) fn record_copy_command(
                 ctx.on_direct_queue,
             )?;
         }
+        GpuCommand::CopyRenderTargetDepth { src, dst } => {
+            copy_render_target_depth(scope, ctx, (*src, *dst))?;
+        }
         GpuCommand::CopyRenderTarget { src, dst } => {
             let _tz = tracy_zone!("dx12.copy_render_target");
             let src_texture = {
@@ -329,6 +339,97 @@ pub(in crate::backend::dx12) fn record_copy_command(
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn copy_render_target_depth(
+    scope: &Dx12SubmitScope<'_>,
+    ctx: &CmdCtx<'_>,
+    (src, dst): (RenderTargetHandle, BufferHandle),
+) -> Result<()> {
+    let _tz = tracy_zone!("dx12.copy_render_target_depth");
+    let render_targets = scope.render_targets().read_unpoisoned();
+    let target = render_targets
+        .entries
+        .get(&src)
+        .context("CopyRenderTargetDepth: src render target not found")?;
+    let depth = target
+        .depth_texture
+        .as_ref()
+        .context("CopyRenderTargetDepth: render target has no depth")?;
+    let buffers = scope.buffers().read_unpoisoned();
+    let buffer = buffers
+        .entries
+        .get(&dst)
+        .context("CopyRenderTargetDepth: dst buffer not found")?;
+    let resting = target.depth_layout();
+    let (cl, cl7) = (ctx.command_list, ctx.command_list7);
+
+    let mut to_source = [barriers::texture_barrier_full(
+        depth,
+        D3D12_BARRIER_SYNC_ALL,
+        D3D12_BARRIER_SYNC_COPY,
+        D3D12_BARRIER_ACCESS_COMMON,
+        D3D12_BARRIER_ACCESS_COPY_SOURCE,
+        resting,
+        D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+    )];
+    // SAFETY: `depth` はこの関数の間、`render_targets` の読み取りロックで生存する。
+    unsafe {
+        barriers::barrier_textures(cl7, &to_source);
+        barriers::drop_texture_barriers(&mut to_source);
+    }
+
+    // SAFETY: 借用した COM ポインタは参照カウントを増やさず、呼び出しの間だけ使う。
+    let src_location = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: unsafe { std::mem::transmute_copy(depth) },
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
+    };
+    let dst_location = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: unsafe { std::mem::transmute_copy(&buffer.resource) },
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    Width: target.width,
+                    Height: target.height,
+                    Depth: 1,
+                    RowPitch: crate::types::depth_row_bytes(target.width),
+                },
+            },
+        },
+    };
+    // SAFETY: 深度は全体をコピーし、バッファの大きさは API で検査済み。
+    unsafe {
+        cl.CopyTextureRegion(
+            &raw const dst_location,
+            0,
+            0,
+            0,
+            &raw const src_location,
+            None,
+        );
+    }
+
+    let mut back = [barriers::texture_barrier_full(
+        depth,
+        D3D12_BARRIER_SYNC_COPY,
+        D3D12_BARRIER_SYNC_ALL,
+        D3D12_BARRIER_ACCESS_COPY_SOURCE,
+        D3D12_BARRIER_ACCESS_COMMON,
+        D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+        resting,
+    )];
+    // SAFETY: 上の遷移と同じ資源を元の配置へ戻す。
+    unsafe {
+        barriers::barrier_textures(cl7, &back);
+        barriers::drop_texture_barriers(&mut back);
     }
     Ok(())
 }

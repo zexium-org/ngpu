@@ -44,6 +44,20 @@ impl Recorder<'_> {
         let cmd: &ID3D12GraphicsCommandList = self.cmd7;
         match command {
             RenderCommand::ClearDepth(_) => {}
+            RenderCommand::SetScissorRect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let rect = windows::Win32::Foundation::RECT {
+                    left: x.cast_signed(),
+                    top: y.cast_signed(),
+                    right: (x + width).cast_signed(),
+                    bottom: (y + height).cast_signed(),
+                };
+                unsafe { cmd.RSSetScissorRects(&[rect]) };
+            }
             RenderCommand::SetPipeline(handle) | RenderCommand::SetMeshPipeline(handle) => {
                 self.set_pipeline(*handle);
             }

@@ -73,6 +73,12 @@ pub enum GpuCommand {
         src: RenderTargetHandle,
         dst: TextureHandle,
     },
+    /// Depth of a rendered target into a buffer, in rows aligned to
+    /// [`DEPTH_ROW_ALIGNMENT`](crate::types::DEPTH_ROW_ALIGNMENT) bytes.
+    CopyRenderTargetDepth {
+        src: RenderTargetHandle,
+        dst: BufferHandle,
+    },
     CopyBuffer {
         src: BufferHandle,
         src_offset: u64,

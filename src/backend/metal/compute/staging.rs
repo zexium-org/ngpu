@@ -143,6 +143,7 @@ impl UploadStager<'_> {
             | GpuCommand::CopyTextureToReadback { .. }
             | GpuCommand::CopyToCpuReadableTwin { .. }
             | GpuCommand::CopyRenderTarget { .. }
+            | GpuCommand::CopyRenderTargetDepth { .. }
             | GpuCommand::SetPipeline(_)
             | GpuCommand::BindResourcesRaw { .. }
             | GpuCommand::Dispatch { .. }

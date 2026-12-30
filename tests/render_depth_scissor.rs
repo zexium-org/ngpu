@@ -1,0 +1,107 @@
+mod common;
+
+use bytemuck::cast_slice;
+use common::Gpu;
+use ngpu::api::builtins;
+use ngpu::api::{
+    BufferDesc, BufferFlags, BufferInitDesc, BufferKind, Color, ColorAttachment, ColorTargetState,
+    CompareFunction, DepthFormat, DepthStencilState, LoadOp, NgpuError, PrimitiveTopology,
+    RenderPassDesc, RenderPipelineDesc, RenderTargetDesc, Result, SampleCount, ShaderDesc, StoreOp,
+    TextureFormat, Vertex2D,
+};
+
+const SIZE: u32 = 4;
+const SCISSOR: [u32; 4] = [1, 2, 2, 1];
+const BLACK: Color = Color::from_rgb(0, 0, 0);
+
+/// A full screen draw limited by a scissor writes depth only inside it, and the
+/// depth copy returns those values row by row.
+#[test]
+fn scissored_depth_is_read_back() -> Result<()> {
+    let Some(Gpu { device, queue, .. }) = Gpu::acquire() else {
+        return Ok(());
+    };
+    let shader = device.create_shader(&ShaderDesc {
+        label: Some("depth_scissor"),
+        source: builtins::VERTEX_COLOR_2D,
+        gpu_types: &[],
+    })?;
+    let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
+        vertex: &shader,
+        fragment: &shader,
+        vertex_layout: Vertex2D::layout(),
+        topology: PrimitiveTopology::TriangleList,
+        targets: &[ColorTargetState {
+            format: TextureFormat::Rgba8Unorm,
+            ..Default::default()
+        }],
+        depth_stencil: Some(DepthStencilState {
+            format: DepthFormat::Depth32Float,
+            depth_write_enabled: true,
+            depth_compare: CompareFunction::LessEqual,
+        }),
+        sample_count: SampleCount::X1,
+    })?;
+    let corner = |x, y| Vertex2D::new(x, y, BLACK);
+    let vertices = [corner(-1.0, -1.0), corner(3.0, -1.0), corner(-1.0, 3.0)];
+    let vertex_buffer = device.create_buffer_init(&BufferInitDesc {
+        label: Some("fullscreen"),
+        contents: cast_slice(&vertices),
+        kind: BufferKind::Scattered,
+        element_stride: u32::try_from(size_of::<Vertex2D>()).ok(),
+        flags: BufferFlags::empty(),
+    })?;
+    let target = device.create_render_target(&RenderTargetDesc {
+        width: SIZE,
+        height: SIZE,
+        color_formats: vec![TextureFormat::Rgba8Unorm],
+        depth: Some(DepthFormat::Depth32Float),
+        sample_count: SampleCount::X1,
+    })?;
+    let row = target.depth_row_bytes();
+    let depth = device.create_buffer(&BufferDesc {
+        label: Some("depth"),
+        size: u64::from(row * SIZE),
+        kind: BufferKind::Scattered,
+        element_stride: Some(4),
+        flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
+    })?;
+
+    let mut encoder = device.create_command_encoder(Some("depth_scissor"));
+    {
+        let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+            label: Some("depth_scissor"),
+            colors: &[ColorAttachment {
+                target: &target,
+                index: 0,
+                load: LoadOp::Clear(BLACK),
+                store: StoreOp::Store,
+            }],
+            depth_clear: Some(1.0),
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_vertex_buffer(0, &vertex_buffer, 0);
+        let [x, y, width, height] = SCISSOR;
+        pass.set_scissor_rect(x, y, width, height);
+        pass.draw(0..3, 0..1);
+    }
+    encoder.copy_render_target_depth_to_buffer(&target, &depth);
+    queue.submit([encoder.finish()?])?;
+
+    let row_words = (row / 4) as usize;
+    let mut words = vec![0_f32; row_words * SIZE as usize];
+    queue.read_buffer(&depth, 0, bytemuck::cast_slice_mut(&mut words))?;
+    let [left, top, width, height] = SCISSOR;
+    for (y, line) in (0..SIZE).zip(words.chunks_exact(row_words)) {
+        for (x, &value) in (0..SIZE).zip(line) {
+            let inside = (left..left + width).contains(&x) && (top..top + height).contains(&y);
+            let written = value < 0.5;
+            if written != inside {
+                return Err(NgpuError::Validation(format!(
+                    "depth at ({x}, {y}) is {value}, inside scissor: {inside}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
