@@ -1,13 +1,13 @@
 use super::{
-    BufferHandle, CmdCtx, D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON,
-    D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_COPY_SOURCE,
-    D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-    D3D12_BARRIER_LAYOUT_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_SYNC_ALL,
-    D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY, DeviceHandle, Dx12SubmitScope,
-    GpuCommand, ID3D12GraphicsCommandList4, RenderTargetHandle, Result, barriers,
-    broad_buffer_after_access, broad_buffer_after_sync, buffer_copy_post_barrier,
+    CmdCtx, D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
+    D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_COPY_DEST,
+    D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+    D3D12_BARRIER_SYNC_COPY, DeviceHandle, Dx12SubmitScope, GpuCommand, ID3D12GraphicsCommandList4,
+    Result, barriers, broad_buffer_after_access, broad_buffer_after_sync, buffer_copy_post_barrier,
     texture_barrier_state_for_layout, texture_post_copy_layout, tracy_zone,
 };
+use crate::backend::{BufferHandle, RenderTargetHandle};
 use crate::sync::RwLockExt as _;
 use anyhow::Context as _;
 use windows::Win32::Graphics::Direct3D12::{
