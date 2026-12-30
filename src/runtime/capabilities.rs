@@ -99,6 +99,7 @@ impl Default for RuntimeCapabilities {
                 TextureFormat::Bgra8UnormSrgb,
                 TextureFormat::Rgba16Float,
                 TextureFormat::Rgba32Float,
+                TextureFormat::R32Float,
             ],
             features: RuntimeFeatures::ZERO_COPY_STORAGE_READBACK,
             buffer_resize_cost: BufferResizeCost::Copy,

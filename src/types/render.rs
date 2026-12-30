@@ -110,7 +110,7 @@ bitflags! {
 
 /// Per-format multisample support of an adapter.
 #[derive(Debug, Clone, Copy)]
-pub struct SampleSupport([(TextureFormat, SampleCounts); 10]);
+pub struct SampleSupport([(TextureFormat, SampleCounts); 11]);
 
 impl Default for SampleSupport {
     fn default() -> Self {
@@ -132,6 +132,7 @@ impl SampleSupport {
                 F::Bgra8Unorm,
                 F::Rgba16Float,
                 F::Rgba32Float,
+                F::R32Float,
                 F::R16Unorm,
                 F::Rg16Unorm,
             ]
@@ -227,6 +228,7 @@ pub enum TextureFormat {
     Bgra8Unorm,
     Rgba16Float,
     Rgba32Float,
+    R32Float,
     /// 16-bit unorm; P010 Y plane view of an external image.
     R16Unorm,
     /// 16-bit unorm pair; P010 UV plane view of an external image.
@@ -249,7 +251,8 @@ impl TextureFormat {
             | Self::Rgba8Unorm
             | Self::Bgra8UnormSrgb
             | Self::Bgra8Unorm
-            | Self::Rg16Unorm => 4,
+            | Self::Rg16Unorm
+            | Self::R32Float => 4,
             Self::Rgba16Float => 8,
             Self::Rgba32Float => 16,
         }
