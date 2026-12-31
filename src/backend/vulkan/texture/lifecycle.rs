@@ -126,9 +126,7 @@ pub(super) fn transition_image_layout(
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        logical_device
-            .device
-            .cmd_pipeline_barrier2(cmd, &dep_info)?;
+        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
         logical_device
             .device

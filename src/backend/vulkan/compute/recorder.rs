@@ -192,14 +192,11 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 logical_device
                     .device
                     .cmd_reset_query_pool(cmd, prof.pool, 0, prof.query_count);
-                crate::backend::vulkan::utils::log_failed(
-                    logical_device.device.cmd_write_timestamp2(
-                        cmd,
-                        sys::PipelineStageFlags2::TOP_OF_PIPE,
-                        prof.pool,
-                        0,
-                    ),
-                    "cmd_write_timestamp2",
+                logical_device.device.cmd_write_timestamp2(
+                    cmd,
+                    sys::PipelineStageFlags2::TOP_OF_PIPE,
+                    prof.pool,
+                    0,
                 );
             }
         }

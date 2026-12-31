@@ -183,9 +183,7 @@ pub(in crate::backend::vulkan) fn record_compute_texture_upload(
         pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier_to_dst))
     });
     unsafe {
-        logical_device
-            .device
-            .cmd_pipeline_barrier2(cmd, &dep_info)?;
+        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
 
     let copy = buffer_image_copy(region);
@@ -216,9 +214,7 @@ pub(in crate::backend::vulkan) fn record_compute_texture_upload(
         pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier_to_shader))
     });
     unsafe {
-        logical_device
-            .device
-            .cmd_pipeline_barrier2(cmd, &dep_info2)?;
+        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2);
     }
 
     if let Some(tex) = textures

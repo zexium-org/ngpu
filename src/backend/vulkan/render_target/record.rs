@@ -101,10 +101,7 @@ fn record_pre_pass_barriers(
         pImageMemoryBarriers: sys::slice_ptr(&barriers)
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            ld.device.cmd_pipeline_barrier2(cmd, &dep_info),
-            "cmd_pipeline_barrier2",
-        );
+        ld.device.cmd_pipeline_barrier2(cmd, &dep_info);
     };
 }
 
@@ -181,10 +178,7 @@ fn begin_rendering(
         rendering_info.pDepthAttachment = depth_att;
     }
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            ld.device.cmd_begin_rendering(cmd, &rendering_info),
-            "cmd_begin_rendering",
-        );
+        ld.device.cmd_begin_rendering(cmd, &rendering_info);
     };
 }
 
@@ -249,10 +243,7 @@ fn record_colors_to_sampled(
         pImageMemoryBarriers: sys::slice_ptr(&barriers)
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            ld.device.cmd_pipeline_barrier2(cmd, &dep_info),
-            "cmd_pipeline_barrier2",
-        );
+        ld.device.cmd_pipeline_barrier2(cmd, &dep_info);
     };
 }
 
@@ -345,7 +336,7 @@ where
     let mut current_pipeline: Option<PipelineHandle> = None;
     record_commands_fn(cmd, commands, logical_device, &mut current_pipeline)?;
 
-    unsafe { logical_device.device.cmd_end_rendering(cmd)? };
+    unsafe { logical_device.device.cmd_end_rendering(cmd) };
 
     record_colors_to_sampled(
         logical_device,

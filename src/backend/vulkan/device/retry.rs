@@ -35,7 +35,6 @@ pub(super) struct CreateDeviceParams<'a> {
     pub(super) dev_minor: u32,
     pub(super) feature_snapshot: FeatureSnapshot,
     pub(super) supports_sparse: bool,
-    pub(super) has_pipeline_robustness: bool,
     pub(super) supports_compute_derivative_quads: bool,
     pub(super) enable_accel: bool,
     pub(super) enable_ray_query: bool,
@@ -51,7 +50,6 @@ pub(super) fn create_device(params: CreateDeviceParams<'_>) -> Result<sys::Devic
         dev_minor,
         feature_snapshot,
         supports_sparse,
-        has_pipeline_robustness,
         supports_compute_derivative_quads,
         enable_accel,
         enable_ray_query,
@@ -125,7 +123,7 @@ pub(super) fn create_device(params: CreateDeviceParams<'_>) -> Result<sys::Devic
                          shaderUniformBufferArrayNonUniformIndexing={}, \
                          shaderFloat16={}, shaderInt8={}, bufferDeviceAddress={}, \
                          dynamicRendering={}, synchronization2={}, \
-                         sparse={supports_sparse}, pipeline_robustness={has_pipeline_robustness}, \
+                         sparse={supports_sparse}, \
                          compute_derivative_quads={supports_compute_derivative_quads}, \
                          accel={enable_accel}, ray_query={enable_ray_query}, \
                          rtp={enable_rtp}, mesh={enable_mesh}, \

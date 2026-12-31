@@ -22,7 +22,6 @@ pub(super) struct QueuePlanParams<'a> {
     pub(super) supports_sparse: bool,
     pub(super) sparse_queue_family_index: u32,
     pub(super) available_device_exts: &'a HashSet<String>,
-    pub(super) has_pipeline_robustness: bool,
     pub(super) supports_compute_derivative_quads: bool,
     pub(super) has_khr_compute_derivatives: bool,
     pub(super) has_nv_compute_derivatives: bool,
@@ -43,7 +42,6 @@ pub(super) fn plan(params: QueuePlanParams<'_>) -> Result<QueuePlan> {
         supports_sparse,
         sparse_queue_family_index,
         available_device_exts,
-        has_pipeline_robustness,
         supports_compute_derivative_quads,
         has_khr_compute_derivatives,
         has_nv_compute_derivatives,
@@ -128,13 +126,6 @@ pub(super) fn plan(params: QueuePlanParams<'_>) -> Result<QueuePlan> {
         device_extensions.push(c"VK_KHR_swapchain".as_ptr());
     } else {
         tracing::warn!("VK_KHR_swapchain is not available; presentation is disabled");
-    }
-    // `vkMapMemory2` is core in 1.4; enable the KHR alias only when advertised.
-    if available_device_exts.contains("VK_KHR_map_memory2") {
-        device_extensions.push(c"VK_KHR_map_memory2".as_ptr());
-    }
-    if has_pipeline_robustness {
-        device_extensions.push(c"VK_EXT_pipeline_robustness".as_ptr());
     }
     if supports_compute_derivative_quads && has_khr_compute_derivatives {
         device_extensions.push(KHR_COMPUTE_DERIVATIVES.as_ptr());

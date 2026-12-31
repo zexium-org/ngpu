@@ -173,9 +173,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
             });
-            logical_device
-                .device
-                .cmd_pipeline_barrier2(cmd, &dep_info)?;
+            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
             let region = sys::VkImageCopy {
                 srcSubresource: sys::VkImageSubresourceLayers {
@@ -273,9 +271,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
             });
-            logical_device
-                .device
-                .cmd_pipeline_barrier2(cmd, &dep_info)?;
+            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
             let region = sys::VkImageCopy {
                 srcSubresource: sys::VkImageSubresourceLayers {
@@ -362,9 +358,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
             });
-            logical_device
-                .device
-                .cmd_pipeline_barrier2(cmd, &dep_info)?;
+            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
             let region = sys::vk_plain!(sys::VkBufferCopy {
                 srcOffset: *src_offset,
                 dstOffset: *dst_offset,

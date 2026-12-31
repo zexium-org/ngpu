@@ -3,7 +3,7 @@
 //! live references/slices and counts never exceed slice lengths; I3 handle
 //! validity, external synchronisation, and embedded-pointer lifetimes are the
 //! caller's `unsafe fn` obligations. The allocator is always null. Absent
-//! commands return `ERROR_EXTENSION_NOT_PRESENT`/`ERROR_FEATURE_NOT_PRESENT`.
+//! commands return `ERROR_EXTENSION_NOT_PRESENT`.
 
 mod commands;
 mod lifecycle;

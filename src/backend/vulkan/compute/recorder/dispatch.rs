@@ -144,14 +144,11 @@ impl GpuCommandRecorder<'_, '_, '_> {
         unsafe {
             if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
-                crate::backend::vulkan::utils::log_failed(
-                    logical_device.device.cmd_write_timestamp2(
-                        cmd,
-                        sys::PipelineStageFlags2::TOP_OF_PIPE,
-                        prof.pool,
-                        base,
-                    ),
-                    "cmd_write_timestamp2",
+                logical_device.device.cmd_write_timestamp2(
+                    cmd,
+                    sys::PipelineStageFlags2::TOP_OF_PIPE,
+                    prof.pool,
+                    base,
                 );
             }
             logical_device
@@ -159,14 +156,11 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 .cmd_dispatch(cmd, *workgroups_x, *workgroups_y, *workgroups_z);
             if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;
-                crate::backend::vulkan::utils::log_failed(
-                    logical_device.device.cmd_write_timestamp2(
-                        cmd,
-                        sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                        prof.pool,
-                        base + 1,
-                    ),
-                    "cmd_write_timestamp2",
+                logical_device.device.cmd_write_timestamp2(
+                    cmd,
+                    sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                    prof.pool,
+                    base + 1,
                 );
             }
             self.vk_dispatch_idx += 1;
@@ -219,7 +213,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                         sys::PipelineStageFlags2::TOP_OF_PIPE,
                         prof.pool,
                         q,
-                    )?;
+                    );
                 }
                 logical_device.device.cmd_dispatch(cmd, wg_x, wg_y, wg_z);
                 if let Some(prof) = vk_gpu_profile {
@@ -229,7 +223,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                         sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
                         prof.pool,
                         q + 1,
-                    )?;
+                    );
                 }
             }
             self.vk_dispatch_idx += 1;
@@ -261,7 +255,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                     sys::PipelineStageFlags2::TOP_OF_PIPE,
                     prof.pool,
                     base,
-                )?;
+                );
             }
             logical_device
                 .device
@@ -274,7 +268,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                     sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
                     prof.pool,
                     base + 1,
-                )?;
+                );
             }
         }
         self.vk_dispatch_idx += 1;

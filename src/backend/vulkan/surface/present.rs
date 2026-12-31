@@ -106,7 +106,7 @@ pub(super) fn alloc_and_record_present_cbs(
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        unsafe { logical_device.device.cmd_pipeline_barrier2(cb, &dep_info)? };
+        unsafe { logical_device.device.cmd_pipeline_barrier2(cb, &dep_info) };
 
         unsafe { logical_device.device.end_command_buffer(cb) }
             .context("Failed to end barrier command buffer")?;

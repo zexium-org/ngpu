@@ -32,10 +32,7 @@ fn prologue_pre_copy_barrier(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            device.cmd_pipeline_barrier2(cmd, &dep_info),
-            "cmd_pipeline_barrier2",
-        );
+        device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
 }
 
@@ -60,10 +57,7 @@ fn prologue_post_copy_barrier(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            device.cmd_pipeline_barrier2(cmd, &dep_info),
-            "cmd_pipeline_barrier2",
-        );
+        device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
 }
 

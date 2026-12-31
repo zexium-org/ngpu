@@ -46,14 +46,7 @@ pub(in super::super) fn create(
         stage: cs_stage,
         layout: pipeline_layout.raw()
     }));
-    let pipeline_info = if logical_device
-        .enabled_extensions
-        .contains(super::super::types::EnabledDeviceExtensions::PIPELINE_ROBUSTNESS)
-    {
-        pipeline_info.push(&mut robustness)
-    } else {
-        pipeline_info
-    };
+    let pipeline_info = pipeline_info.push(&mut robustness);
 
     let _st =
         crate::shader_timing::scope("vk.create_compute_pipelines", shader_debug_name.as_str());

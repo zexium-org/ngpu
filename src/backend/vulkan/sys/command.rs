@@ -20,24 +20,6 @@ pub(super) fn optional<P: Copy, Q: Copy>(pointer: Option<P>) -> Option<Q> {
     pointer.map(cast_fn)
 }
 
-/// Required when `core`, otherwise optional.
-pub(super) fn gated<P: Copy, Q: Copy>(
-    pointer: Option<P>,
-    name: &'static str,
-    core: bool,
-) -> core::result::Result<Option<Q>, InitError> {
-    if core {
-        required(pointer, name).map(Some)
-    } else {
-        Ok(optional(pointer))
-    }
-}
-
-pub(super) fn api_at_least(api_version: u32, major: u32, minor: u32) -> bool {
-    let version = vulkane::raw::version::Version::from_raw(api_version);
-    (version.major, version.minor) >= (major, minor)
-}
-
 /// Rejects overflow.
 pub(super) fn count(len: usize) -> Result<u32> {
     u32::try_from(len).map_err(|_| Error::INVALID_ARGUMENT)

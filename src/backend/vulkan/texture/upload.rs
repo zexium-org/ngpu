@@ -75,10 +75,7 @@ fn record_image_barrier(
         pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            ld.device.cmd_pipeline_barrier2(cmd, &dep_info),
-            "cmd_pipeline_barrier2",
-        );
+        ld.device.cmd_pipeline_barrier2(cmd, &dep_info);
     };
 }
 
@@ -333,9 +330,7 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        logical_device
-            .device
-            .cmd_pipeline_barrier2(cmd, &dep_info)?;
+        logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
         let region = sys::vk_plain!(sys::VkBufferImageCopy {
             bufferOffset: 0,
@@ -379,7 +374,7 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
         });
         logical_device
             .device
-            .cmd_pipeline_barrier2(cmd, &restore_dep)?;
+            .cmd_pipeline_barrier2(cmd, &restore_dep);
     }
 
     if let Some(tex) = textures.read_unpoisoned().entries.get(&src) {

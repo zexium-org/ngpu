@@ -27,15 +27,14 @@ impl Device {
     /// On failure the device is destroyed.
     ///
     /// # Safety
-    /// `handle` is a valid device from `instance` at the negotiated `api_version`.
+    /// `handle` is a valid Vulkan 1.4+ device from `instance`.
     pub(super) unsafe fn from_raw_parts(
         library: Library,
         instance: InstanceHandle,
         handle: DeviceHandle,
-        api_version: u32,
     ) -> Result<Self, InitError> {
         let table = unsafe { library.raw().load_device(instance.raw(), handle.raw()) };
-        let fns = match DeviceFns::resolve(&table, api_version) {
+        let fns = match DeviceFns::resolve(&table) {
             Ok(fns) => fns,
             Err(error) => {
                 if let Some(destroy) = table.vkDestroyDevice {

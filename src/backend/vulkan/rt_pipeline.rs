@@ -105,8 +105,7 @@ fn write_sbt(
     let handle_size = ld.rt_shader_group_handle_size as usize;
     unsafe {
         let ptr = ld
-            .device
-            .map_memory(sbt_memory, 0, sbt_size, sys::MemoryMap::empty())
+            .map_memory2(sbt_memory, 0, sbt_size)
             .context("map RT SBT")?;
         let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), usize::try_from(sbt_size)?);
         bytes.fill(0);
@@ -116,7 +115,7 @@ fn write_sbt(
                 .span_mut(dst..dst + handle_size)?
                 .copy_from_slice(handles.span(handle_size * group..handle_size * (group + 1))?);
         }
-        ld.device.unmap_memory(sbt_memory);
+        ld.unmap_memory2(sbt_memory).context("unmap RT SBT")?;
     }
     Ok(())
 }

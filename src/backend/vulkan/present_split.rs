@@ -348,7 +348,7 @@ impl VulkanPresentGpuWork {
                 imageMemoryBarrierCount: sys::slice_len(&pre_barriers),
                 pImageMemoryBarriers: sys::slice_ptr(&pre_barriers)
             });
-            device.cmd_pipeline_barrier2(self.copy_cb, &dep_pre)?;
+            device.cmd_pipeline_barrier2(self.copy_cb, &dep_pre);
             device.cmd_copy_image(
                 self.copy_cb,
                 self.scratch_image,
@@ -361,7 +361,7 @@ impl VulkanPresentGpuWork {
                 imageMemoryBarrierCount: sys::slice_len(&post_barriers),
                 pImageMemoryBarriers: sys::slice_ptr(&post_barriers)
             });
-            device.cmd_pipeline_barrier2(self.copy_cb, &dep_post)?;
+            device.cmd_pipeline_barrier2(self.copy_cb, &dep_post);
 
             device
                 .end_command_buffer(self.copy_cb)
