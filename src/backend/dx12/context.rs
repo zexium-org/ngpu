@@ -249,11 +249,23 @@ impl ContextDestroyHandle for Dx12ContextDestroyWork {
                 sc.fence.clone(),
             )
         };
+        super::teardown_diag(format_args!(
+            "context wait start ctx={} device={} last_submitted={last_submitted}",
+            self.ctx, self.device
+        ));
         self.ld.submission_worker.flush()?;
         self.ld.submission_worker.check_error()?;
+        super::teardown_diag(format_args!(
+            "context worker flushed ctx={} device={}",
+            self.ctx, self.device
+        ));
         if last_submitted > 0 {
             super::utils::wait_for_fence(&fence, last_submitted)?;
         }
+        super::teardown_diag(format_args!(
+            "context wait done ctx={} device={}",
+            self.ctx, self.device
+        ));
         Ok(())
     }
 
@@ -283,6 +295,10 @@ pub(super) fn detach_for_destroy(
 }
 
 fn finish_destroy(work: Dx12ContextDestroyWork) {
+    super::teardown_diag(format_args!(
+        "context finish start ctx={} device={}",
+        work.ctx, work.device
+    ));
     let _lifetime = super::DEVICE_LIFETIME_LOCK.lock_unpoisoned();
     let Dx12ContextDestroyWork {
         ctx,
@@ -326,6 +342,10 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
     unsafe { sc.texture_staging_pool.destroy_all() };
 
     let batch = sc.deletion_queue.drain_everything();
+    super::teardown_diag(format_args!(
+        "context finish staging destroyed ctx={ctx} device={device} deletions={}",
+        batch.len()
+    ));
     if !batch.is_empty() {
         let mut registry = ld.descriptors.lock_unpoisoned();
         for resource in batch {
@@ -342,6 +362,9 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
     if super::api_log::enabled() {
         super::api_log::log_context_destroy(device, ctx);
     }
+    super::teardown_diag(format_args!(
+        "context finish done ctx={ctx} device={device}"
+    ));
 }
 
 pub(super) fn drain_context_deletion_queue_up_to(

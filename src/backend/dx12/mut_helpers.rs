@@ -17,9 +17,16 @@ pub(super) fn destroy_device(backend: &mut Dx12Backend, device_handle: DeviceHan
         .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device_handle)
         .map(|(k, _)| *k)
         .collect();
+    super::teardown_diag(format_args!(
+        "device contexts destroy start device={device_handle} contexts={}",
+        ctxs.len()
+    ));
     for ctx in ctxs {
         crate::backend::destroy_context_mut(backend, ctx);
     }
+    super::teardown_diag(format_args!(
+        "device contexts destroyed device={device_handle}"
+    ));
     backend.state.slang_compiler.flush_disk_cache();
     backend.destroy_device_inner(device_handle);
 }

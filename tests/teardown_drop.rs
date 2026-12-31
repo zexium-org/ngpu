@@ -1,0 +1,158 @@
+//! Diagnostic for the ephekta DX12/WARP access violation
+//! (`tsdf_invalid_parameters_are_rejected`, worked around on the ephekta
+//! side by waiting before test end): submit fire-and-forget work and drop
+//! everything without any wait, mirroring that shape — upload, compute
+//! dispatch, buffer clear, then resources first and device/instance last.
+//!
+//! Teardown is expected to flush and wait internally on every backend, so
+//! these tests must simply pass. If one crashes, the DX12 teardown stage
+//! markers (`[ngpu dx12] teardown ...`, debug builds) in the log show
+//! which stage never completed; bisect by drop order from there.
+
+use ngpu::api::{
+    Access, BindlessId, Buffer, BufferDesc, BufferFlags, BufferInitDesc, BufferKind,
+    ComputePipeline, ComputePipelineDesc, Device, Instance, NgpuError, Queue,
+    RequestAdapterOptions, ResourceAccess, Result, RuntimeDescriptor, ShaderDesc,
+};
+
+const GROUP_SIZE: u32 = 64;
+const WORD_BYTES: u64 = 4;
+
+const DOUBLE_SHADER: &str = r"
+import ngpu_std;
+
+[ngpu_compute]
+[numthreads(64, 1, 1)]
+void cs_main(Scattered<uint> data, ThreadId id) {
+    data[id.x] = data[id.x] * 2;
+}
+";
+
+/// Owns the instance so the drop order is explicit in each test.
+struct Rig {
+    device: Device,
+    queue: Queue,
+    instance: Instance,
+}
+
+fn acquire() -> Option<Rig> {
+    let instance = Instance::new().ok()?;
+    let adapter = instance
+        .request_adapter(&RequestAdapterOptions::default())
+        .ok()?;
+    let runtime = adapter
+        .request_runtime(&RuntimeDescriptor::default())
+        .ok()?;
+    let (device, queue) = Device::new(runtime).ok()?;
+    Some(Rig {
+        device,
+        queue,
+        instance,
+    })
+}
+
+fn storage_buffer(device: &Device, words: u32) -> Result<Buffer> {
+    let values: Vec<u32> = (0..words).collect();
+    device.create_buffer_init(&BufferInitDesc {
+        label: Some("teardown"),
+        contents: bytemuck::cast_slice(&values),
+        kind: BufferKind::Scattered,
+        element_stride: Some(4),
+        flags: BufferFlags::COPY_SRC,
+    })
+}
+
+fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
+    let shader = device.create_shader(&ShaderDesc {
+        label: Some("double"),
+        source: DOUBLE_SHADER,
+        gpu_types: &[],
+    })?;
+    device.create_compute_pipeline(&ComputePipelineDesc {
+        label: Some("double"),
+        shader: &shader,
+    })
+}
+
+fn read_write_binding(buffer: &Buffer) -> Result<BindlessId> {
+    buffer
+        .bindless_id(ResourceAccess::ReadWrite)
+        .ok_or_else(|| NgpuError::Validation("storage buffer has no UAV binding".to_string()))
+}
+
+fn dispatch(rig: &Rig, pipeline: &ComputePipeline, buffer: &Buffer) -> Result<()> {
+    let mut encoder = rig.device.create_command_encoder(Some("teardown"));
+    {
+        let mut pass = encoder.begin_compute_pass(Some("double"));
+        pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
+            buffer,
+            Access::READ | Access::WRITE,
+        )]);
+        pass.set_pipeline(pipeline);
+        pass.set_bindings(&[read_write_binding(buffer)?], &[]);
+        pass.dispatch_workgroups(4, 1, 1);
+    }
+    rig.queue.submit([encoder.finish()?])?;
+    Ok(())
+}
+
+/// The ephekta shape: upload, dispatch, clear — all fire-and-forget —
+/// then drop resources first and never wait. Repeated so a teardown race
+/// against the submission worker gets several chances to fire.
+#[test]
+fn drop_after_fire_and_forget_submits() -> Result<()> {
+    for _ in 0..4 {
+        let Some(rig) = acquire() else {
+            return Ok(());
+        };
+        let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
+        let scratch = rig.device.create_buffer(&BufferDesc {
+            label: Some("teardown-scratch"),
+            size: u64::from(4 * GROUP_SIZE) * WORD_BYTES,
+            kind: BufferKind::Scattered,
+            element_stride: Some(4),
+            flags: BufferFlags::COPY_SRC,
+        })?;
+        let pipeline = doubling_pipeline(&rig.device)?;
+
+        // Upload (device-queue path on DX12), dispatch (context queue),
+        // clear (device queue again): no fence wait anywhere.
+        let payload: Vec<u32> = (0..4 * GROUP_SIZE).collect();
+        rig.queue
+            .write_buffer(&scratch, 0, bytemuck::cast_slice(&payload))?;
+        dispatch(&rig, &pipeline, &buffer)?;
+        let mut encoder = rig.device.create_command_encoder(Some("teardown-clear"));
+        encoder.clear_buffer(&scratch, 0, None);
+        rig.queue.submit([encoder.finish()?])?;
+
+        // Resources first, then queue/device/instance, still no wait.
+        drop(pipeline);
+        drop(scratch);
+        drop(buffer);
+        drop(rig.queue);
+        drop(rig.device);
+        drop(rig.instance);
+    }
+    Ok(())
+}
+
+/// A deep backlog of queued dispatches, dropped with the worker still
+/// holding unexecuted submissions.
+#[test]
+fn drop_with_deep_submission_backlog() -> Result<()> {
+    let Some(rig) = acquire() else {
+        return Ok(());
+    };
+    let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
+    let pipeline = doubling_pipeline(&rig.device)?;
+    for _ in 0..64 {
+        dispatch(&rig, &pipeline, &buffer)?;
+    }
+
+    drop(pipeline);
+    drop(buffer);
+    drop(rig.queue);
+    drop(rig.device);
+    drop(rig.instance);
+    Ok(())
+}
