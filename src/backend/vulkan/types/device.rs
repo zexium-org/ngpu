@@ -83,8 +83,6 @@ bitflags::bitflags! {
     pub struct EnabledDeviceExtensions: u8 {
         /// Presentation is refused without it.
         const SWAPCHAIN = 1 << 0;
-        /// Robustness info is chained only when set.
-        const PIPELINE_ROBUSTNESS = 1 << 1;
     }
 }
 
@@ -108,7 +106,6 @@ pub struct LogicalDevice {
 
     pub enabled_extensions: EnabledDeviceExtensions,
 
-    pub map_memory2: sys::ext::MapMemory2,
     pub rt_mesh: super::super::device::RtMeshFeatures,
     /// dma-buf import extensions enabled (import is unix-only).
     #[cfg(unix)]
@@ -194,15 +191,14 @@ impl LogicalDevice {
             offset: offset,
             size: size
         });
-        unsafe { self.map_memory2.map_memory2(&info) }
+        unsafe { self.device.map_memory2(&info) }
     }
 
-    /// Returns a result, unlike legacy `vkUnmapMemory`.
     pub unsafe fn unmap_memory2(&self, memory: sys::DeviceMemory) -> sys::Result<()> {
         let info = sys::vk_struct!(sys::VkMemoryUnmapInfo {
             memory: memory.raw()
         });
-        unsafe { self.map_memory2.unmap_memory2(&info) }
+        unsafe { self.device.unmap_memory2(&info) }
     }
 
     /// Externally synchronized like queue submits, under all queue locks.

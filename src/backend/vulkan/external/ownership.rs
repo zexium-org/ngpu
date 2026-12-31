@@ -15,7 +15,7 @@ fn submit_ownership_barrier(
     });
     unsafe {
         ld.device.begin_command_buffer(cmd, &begin)?;
-        ld.device.cmd_pipeline_barrier2(cmd, &dependency)?;
+        ld.device.cmd_pipeline_barrier2(cmd, &dependency);
         ld.device.end_command_buffer(cmd)?;
         let buffers = [cmd];
         let submit = sys::vk_struct!(sys::VkSubmitInfo {

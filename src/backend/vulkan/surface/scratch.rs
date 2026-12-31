@@ -155,7 +155,7 @@ pub(super) fn transition_scratch_image_to_general(
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         });
-        ld.device.cmd_pipeline_barrier2(cb, &dep)?;
+        ld.device.cmd_pipeline_barrier2(cb, &dep);
 
         ld.device
             .end_command_buffer(cb)

@@ -1,11 +1,11 @@
 use vulkane::raw::bindings::VkDeviceDispatchTable;
 
-use super::super::command::{api_at_least, gated, optional, required};
+use super::super::command::{optional, required};
 use super::super::error::InitError;
 use super::device::DeviceFns;
 
 macro_rules! resolve_device_fns {
-    ($table:expr, $api_version:expr) => {
+    ($table:expr) => {
         Self {
             destroy_device: required($table.vkDestroyDevice, "vkDestroyDevice")?,
             get_device_queue: required($table.vkGetDeviceQueue, "vkGetDeviceQueue")?,
@@ -90,8 +90,8 @@ macro_rules! resolve_device_fns {
             queue_wait_idle: required($table.vkQueueWaitIdle, "vkQueueWaitIdle")?,
             queue_submit: required($table.vkQueueSubmit, "vkQueueSubmit")?,
             queue_bind_sparse: required($table.vkQueueBindSparse, "vkQueueBindSparse")?,
-            map_memory: required($table.vkMapMemory, "vkMapMemory")?,
-            unmap_memory: required($table.vkUnmapMemory, "vkUnmapMemory")?,
+            map_memory2: required($table.vkMapMemory2, "vkMapMemory2")?,
+            unmap_memory2: required($table.vkUnmapMemory2, "vkUnmapMemory2")?,
             get_buffer_memory_requirements: required(
                 $table.vkGetBufferMemoryRequirements,
                 "vkGetBufferMemoryRequirements",
@@ -155,31 +155,11 @@ macro_rules! resolve_device_fns {
             cmd_reset_query_pool: required($table.vkCmdResetQueryPool, "vkCmdResetQueryPool")?,
             cmd_set_scissor: required($table.vkCmdSetScissor, "vkCmdSetScissor")?,
             cmd_set_viewport: required($table.vkCmdSetViewport, "vkCmdSetViewport")?,
-            cmd_begin_rendering: gated(
-                $table.vkCmdBeginRendering,
-                "vkCmdBeginRendering",
-                api_at_least($api_version, 1, 3),
-            )?,
-            cmd_end_rendering: gated(
-                $table.vkCmdEndRendering,
-                "vkCmdEndRendering",
-                api_at_least($api_version, 1, 3),
-            )?,
-            cmd_pipeline_barrier2: gated(
-                $table.vkCmdPipelineBarrier2,
-                "vkCmdPipelineBarrier2",
-                api_at_least($api_version, 1, 3),
-            )?,
-            cmd_write_timestamp2: gated(
-                $table.vkCmdWriteTimestamp2,
-                "vkCmdWriteTimestamp2",
-                api_at_least($api_version, 1, 3),
-            )?,
-            queue_submit2: gated(
-                $table.vkQueueSubmit2,
-                "vkQueueSubmit2",
-                api_at_least($api_version, 1, 3),
-            )?,
+            cmd_begin_rendering: required($table.vkCmdBeginRendering, "vkCmdBeginRendering")?,
+            cmd_end_rendering: required($table.vkCmdEndRendering, "vkCmdEndRendering")?,
+            cmd_pipeline_barrier2: required($table.vkCmdPipelineBarrier2, "vkCmdPipelineBarrier2")?,
+            cmd_write_timestamp2: required($table.vkCmdWriteTimestamp2, "vkCmdWriteTimestamp2")?,
+            queue_submit2: required($table.vkQueueSubmit2, "vkQueueSubmit2")?,
             create_swapchain: optional($table.vkCreateSwapchainKHR),
             destroy_swapchain: optional($table.vkDestroySwapchainKHR),
             get_swapchain_images: optional($table.vkGetSwapchainImagesKHR),
@@ -192,8 +172,7 @@ macro_rules! resolve_device_fns {
 impl DeviceFns {
     pub(in crate::backend::vulkan::sys) fn resolve(
         table: &VkDeviceDispatchTable,
-        api_version: u32,
     ) -> Result<Self, InitError> {
-        Ok(resolve_device_fns!(table, api_version))
+        Ok(resolve_device_fns!(table))
     }
 }

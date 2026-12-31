@@ -25,7 +25,6 @@ impl Error {
     #[cfg(test)]
     pub const ERROR_FRAGMENTATION: Self = Self(-1_000_161_000);
     pub const ERROR_EXTENSION_NOT_PRESENT: Self = Self(-7);
-    pub const ERROR_FEATURE_NOT_PRESENT: Self = Self(-8);
     pub const ERROR_SURFACE_LOST_KHR: Self = Self(-1_000_000_000);
     pub const ERROR_OUT_OF_DATE_KHR: Self = Self(-1_000_001_004);
     /// Rejected before any driver call; outside the `VkResult` range.

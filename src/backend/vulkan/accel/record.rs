@@ -238,7 +238,7 @@ fn record_build_inner(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&pre))
     });
     unsafe {
-        ld.device.cmd_pipeline_barrier2(cmd, &pre_dep)?;
+        ld.device.cmd_pipeline_barrier2(cmd, &pre_dep);
     }
     let geoms = [geom];
     let build_info = sys::vk_struct!(sys::VkAccelerationStructureBuildGeometryInfoKHR {
@@ -276,7 +276,7 @@ fn record_build_inner(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
     });
     unsafe {
-        ld.device.cmd_pipeline_barrier2(cmd, &dep)?;
+        ld.device.cmd_pipeline_barrier2(cmd, &dep);
     }
     Ok(())
 }

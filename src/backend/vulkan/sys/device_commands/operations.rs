@@ -4,8 +4,8 @@ use core::ptr;
 use vulkane::raw::bindings::{
     VkBindSparseInfo, VkBufferDeviceAddressInfo, VkCommandBufferBeginInfo,
     VkComputePipelineCreateInfo, VkCopyDescriptorSet, VkGraphicsPipelineCreateInfo,
-    VkMemoryRequirements, VkPresentInfoKHR, VkSemaphoreWaitInfo, VkSubmitInfo, VkSubmitInfo2,
-    VkWriteDescriptorSet,
+    VkMemoryMapInfo, VkMemoryRequirements, VkMemoryUnmapInfo, VkPresentInfoKHR,
+    VkSemaphoreWaitInfo, VkSubmitInfo, VkSubmitInfo2, VkWriteDescriptorSet,
 };
 #[cfg(unix)]
 use vulkane::raw::bindings::{VkImageMemoryRequirementsInfo2, VkMemoryRequirements2};
@@ -13,10 +13,10 @@ use vulkane::raw::bindings::{VkImageMemoryRequirementsInfo2, VkMemoryRequirement
 use super::super::command::{count, fill_vec, slice_parts};
 use super::super::device::Device;
 use super::super::error::{Error, RawResult, Result, check};
-use super::super::flags::{CommandBufferReset, MemoryMap, QueryResult};
+use super::super::flags::{CommandBufferReset, QueryResult};
 use super::super::handle::{
-    Buffer, CommandBuffer, DeviceMemory, Fence, Image, Pipeline, PipelineCache, QueryPool, Queue,
-    Semaphore, Swapchain,
+    Buffer, CommandBuffer, Fence, Image, Pipeline, PipelineCache, QueryPool, Queue, Semaphore,
+    Swapchain,
 };
 
 impl Device {
@@ -92,19 +92,14 @@ impl Device {
         check(unsafe { (self.f().queue_submit)(queue.raw(), len, data, fence.raw()) })
     }
 
-    /// Requires Vulkan 1.3.
     pub unsafe fn queue_submit2(
         &self,
         queue: Queue,
         submits: &[VkSubmitInfo2],
         fence: Fence,
     ) -> Result<()> {
-        let f = self
-            .f()
-            .queue_submit2
-            .ok_or(Error::ERROR_FEATURE_NOT_PRESENT)?;
         let (data, len) = slice_parts(submits);
-        check(unsafe { f(queue.raw(), len, data, fence.raw()) })
+        check(unsafe { (self.f().queue_submit2)(queue.raw(), len, data, fence.raw()) })
     }
 
     pub unsafe fn queue_bind_sparse(
@@ -118,29 +113,14 @@ impl Device {
     }
 
     /// Pointer valid until unmapped or freed.
-    pub unsafe fn map_memory(
-        &self,
-        memory: DeviceMemory,
-        offset: u64,
-        size: u64,
-        flags: MemoryMap,
-    ) -> Result<*mut c_void> {
+    pub unsafe fn map_memory2(&self, info: &VkMemoryMapInfo) -> Result<*mut c_void> {
         let mut data: *mut c_void = ptr::null_mut();
-        check(unsafe {
-            (self.f().map_memory)(
-                self.handle.raw(),
-                memory.raw(),
-                offset,
-                size,
-                flags.bits(),
-                &raw mut data,
-            )
-        })?;
+        check(unsafe { (self.f().map_memory2)(self.handle.raw(), info, &raw mut data) })?;
         Ok(data)
     }
 
-    pub unsafe fn unmap_memory(&self, memory: DeviceMemory) {
-        unsafe { (self.f().unmap_memory)(self.handle.raw(), memory.raw()) };
+    pub unsafe fn unmap_memory2(&self, info: &VkMemoryUnmapInfo) -> Result<()> {
+        check(unsafe { (self.f().unmap_memory2)(self.handle.raw(), info) })
     }
 
     pub unsafe fn get_buffer_memory_requirements(&self, buffer: Buffer) -> VkMemoryRequirements {

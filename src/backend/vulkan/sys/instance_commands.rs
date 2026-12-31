@@ -3,7 +3,7 @@
 //! live references/slices and counts never exceed slice lengths; I3 handle
 //! validity, external synchronisation, and embedded-pointer lifetimes are the
 //! caller's `unsafe fn` obligations. The allocator is always null. Absent
-//! commands return `ERROR_EXTENSION_NOT_PRESENT`/`ERROR_FEATURE_NOT_PRESENT`.
+//! commands return `ERROR_EXTENSION_NOT_PRESENT`.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -38,7 +38,6 @@ impl Instance {
         }
     }
 
-    /// Negotiated version is the minimum of instance and physical-device versions.
     pub unsafe fn create_device(
         &self,
         physical_device: PhysicalDevice,
@@ -48,14 +47,11 @@ impl Instance {
         check(unsafe {
             (self.f().create_device)(physical_device.raw(), info, ptr::null(), &raw mut raw)
         })?;
-        let device_api = unsafe { self.get_physical_device_properties(physical_device) }.apiVersion;
-        let api_version = self.api_version().min(device_api);
         unsafe {
             Device::from_raw_parts(
                 self.library().clone(),
                 self.handle,
                 DeviceHandle::from_raw(raw),
-                api_version,
             )
         }
     }

@@ -9,12 +9,9 @@ use crate::types::ColorPassOps;
 impl<'a> GpuCommandRecorder<'a, '_, '_> {
     pub(super) fn submit_dependency(&self, dependency: &sys::VkDependencyInfo) {
         unsafe {
-            crate::backend::vulkan::utils::log_failed(
-                self.logical_device
-                    .device
-                    .cmd_pipeline_barrier2(self.cmd, dependency),
-                "cmd_pipeline_barrier2",
-            );
+            self.logical_device
+                .device
+                .cmd_pipeline_barrier2(self.cmd, dependency);
         }
     }
 
@@ -48,10 +45,7 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
             });
-            crate::backend::vulkan::utils::log_failed(
-                logical_device.device.cmd_pipeline_barrier2(cmd, &dep),
-                "cmd_pipeline_barrier2",
-            );
+            logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
         }
     }
 
@@ -145,10 +139,7 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                 memoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
                 pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
             });
-            crate::backend::vulkan::utils::log_failed(
-                logical_device.device.cmd_pipeline_barrier2(cmd, &dep),
-                "cmd_pipeline_barrier2",
-            );
+            logical_device.device.cmd_pipeline_barrier2(cmd, &dep);
         }
     }
 
@@ -216,7 +207,7 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                     sys::PipelineStageFlags2::BOTTOM_OF_PIPE,
                     prof.pool,
                     1,
-                )?;
+                );
             }
         }
         if let Err(e) = unsafe { logical_device.device.end_command_buffer(cmd) } {

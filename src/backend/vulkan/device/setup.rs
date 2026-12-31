@@ -21,7 +21,6 @@ pub(super) struct FinishParams<'a> {
     pub(super) sparse_queue_family_index: u32,
     pub(super) supports_sparse: bool,
     pub(super) available_device_exts: &'a std::collections::HashSet<String>,
-    pub(super) has_pipeline_robustness: bool,
     pub(super) enable_accel: bool,
     pub(super) enable_rtp: bool,
     pub(super) enable_mesh: bool,
@@ -46,7 +45,6 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         sparse_queue_family_index,
         supports_sparse,
         available_device_exts,
-        has_pipeline_robustness,
         enable_accel,
         enable_rtp,
         enable_mesh,
@@ -90,8 +88,6 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             "sparse_buffer_block_size deviates from the 64 KiB assumed by RuntimeCapabilities::buffer_page_size"
         );
     }
-
-    let map_memory2_loader = sys::ext::MapMemory2::new(&device);
 
     let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
         queueFamilyIndex: queue_family_index,
@@ -330,13 +326,8 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
                     types::EnabledDeviceExtensions::SWAPCHAIN,
                     available_device_exts.contains("VK_KHR_swapchain"),
                 );
-                exts.set(
-                    types::EnabledDeviceExtensions::PIPELINE_ROBUSTNESS,
-                    has_pipeline_robustness,
-                );
                 exts
             },
-            map_memory2: map_memory2_loader,
             rt_mesh,
             #[cfg(unix)]
             external_texture: params.external_texture,

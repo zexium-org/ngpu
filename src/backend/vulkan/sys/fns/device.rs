@@ -7,10 +7,11 @@ use vulkane::raw::bindings::{
     VkCopyDescriptorSet, VkDependencyInfo, VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo,
     VkDescriptorSetLayoutCreateInfo, VkFenceCreateInfo, VkGraphicsPipelineCreateInfo, VkImageCopy,
     VkImageCreateInfo, VkImageLayout, VkImageViewCreateInfo, VkIndexType, VkMemoryAllocateInfo,
-    VkMemoryRequirements, VkPipelineBindPoint, VkPipelineCacheCreateInfo,
-    VkPipelineLayoutCreateInfo, VkPresentInfoKHR, VkQueryPoolCreateInfo, VkRect2D, VkRenderingInfo,
-    VkSamplerCreateInfo, VkSemaphoreCreateInfo, VkSemaphoreWaitInfo, VkShaderModuleCreateInfo,
-    VkSubmitInfo, VkSubmitInfo2, VkSwapchainCreateInfoKHR, VkViewport, VkWriteDescriptorSet,
+    VkMemoryMapInfo, VkMemoryRequirements, VkMemoryUnmapInfo, VkPipelineBindPoint,
+    VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkPresentInfoKHR, VkQueryPoolCreateInfo,
+    VkRect2D, VkRenderingInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo, VkSemaphoreWaitInfo,
+    VkShaderModuleCreateInfo, VkSubmitInfo, VkSubmitInfo2, VkSwapchainCreateInfoKHR, VkViewport,
+    VkWriteDescriptorSet,
 };
 #[cfg(unix)]
 use vulkane::raw::bindings::{
@@ -208,9 +209,13 @@ pub(in crate::backend::vulkan::sys) struct DeviceFns {
         unsafe extern "system" fn(*mut c_void, u32, *const VkSubmitInfo, u64) -> RawResult,
     pub(in crate::backend::vulkan::sys) queue_bind_sparse:
         unsafe extern "system" fn(*mut c_void, u32, *const VkBindSparseInfo, u64) -> RawResult,
-    pub(in crate::backend::vulkan::sys) map_memory:
-        unsafe extern "system" fn(*mut c_void, u64, u64, u64, u32, *mut *mut c_void) -> RawResult,
-    pub(in crate::backend::vulkan::sys) unmap_memory: unsafe extern "system" fn(*mut c_void, u64),
+    pub(in crate::backend::vulkan::sys) map_memory2: unsafe extern "system" fn(
+        *mut c_void,
+        *const VkMemoryMapInfo,
+        *mut *mut c_void,
+    ) -> RawResult,
+    pub(in crate::backend::vulkan::sys) unmap_memory2:
+        unsafe extern "system" fn(*mut c_void, *const VkMemoryUnmapInfo) -> RawResult,
     pub(in crate::backend::vulkan::sys) get_buffer_memory_requirements:
         unsafe extern "system" fn(*mut c_void, u64, *mut VkMemoryRequirements),
     pub(in crate::backend::vulkan::sys) get_image_memory_requirements:
@@ -310,15 +315,14 @@ pub(in crate::backend::vulkan::sys) struct DeviceFns {
     pub(in crate::backend::vulkan::sys) cmd_set_viewport:
         unsafe extern "system" fn(*mut c_void, u32, u32, *const VkViewport),
     pub(in crate::backend::vulkan::sys) cmd_begin_rendering:
-        Option<unsafe extern "system" fn(*mut c_void, *const VkRenderingInfo)>,
-    pub(in crate::backend::vulkan::sys) cmd_end_rendering:
-        Option<unsafe extern "system" fn(*mut c_void)>,
+        unsafe extern "system" fn(*mut c_void, *const VkRenderingInfo),
+    pub(in crate::backend::vulkan::sys) cmd_end_rendering: unsafe extern "system" fn(*mut c_void),
     pub(in crate::backend::vulkan::sys) cmd_pipeline_barrier2:
-        Option<unsafe extern "system" fn(*mut c_void, *const VkDependencyInfo)>,
+        unsafe extern "system" fn(*mut c_void, *const VkDependencyInfo),
     pub(in crate::backend::vulkan::sys) cmd_write_timestamp2:
-        Option<unsafe extern "system" fn(*mut c_void, u64, u64, u32)>,
+        unsafe extern "system" fn(*mut c_void, u64, u64, u32),
     pub(in crate::backend::vulkan::sys) queue_submit2:
-        Option<unsafe extern "system" fn(*mut c_void, u32, *const VkSubmitInfo2, u64) -> RawResult>,
+        unsafe extern "system" fn(*mut c_void, u32, *const VkSubmitInfo2, u64) -> RawResult,
     pub(in crate::backend::vulkan::sys) create_swapchain: Option<
         unsafe extern "system" fn(
             *mut c_void,

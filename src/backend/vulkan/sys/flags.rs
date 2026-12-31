@@ -198,8 +198,6 @@ define_flags! {
     MemoryAllocate(u32) {
         DEVICE_ADDRESS = 2;
     }
-    MemoryMap(u32) {
-    }
     MemoryProperty(u32) {
         DEVICE_LOCAL = 1;
         HOST_COHERENT = 4;

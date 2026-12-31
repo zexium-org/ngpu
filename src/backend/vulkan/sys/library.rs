@@ -11,9 +11,6 @@ use super::fns::EntryFns;
 use super::handle::InstanceHandle;
 use super::instance::Instance;
 
-/// Assumed when the application gives no version.
-const API_VERSION_1_0: u32 = 1 << 22;
-
 struct LibraryShared {
     library: VulkanLibrary,
     entry: EntryFns,
@@ -55,14 +52,7 @@ impl Library {
     ) -> Result<Instance, InitError> {
         let mut raw: *mut c_void = ptr::null_mut();
         check(unsafe { (self.entry().create_instance)(info, ptr::null(), &raw mut raw) })?;
-        let api_version = if info.pApplicationInfo.is_null() {
-            API_VERSION_1_0
-        } else {
-            unsafe { (*info.pApplicationInfo).apiVersion }.max(API_VERSION_1_0)
-        };
-        unsafe {
-            Instance::from_raw_parts(self.clone(), InstanceHandle::from_raw(raw), api_version)
-        }
+        unsafe { Instance::from_raw_parts(self.clone(), InstanceHandle::from_raw(raw)) }
     }
 
     /// # Safety

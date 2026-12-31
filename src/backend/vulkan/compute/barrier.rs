@@ -124,10 +124,7 @@ pub(in super::super) fn record_legacy_acquire_barrier(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&acquire))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            device.cmd_pipeline_barrier2(cmd, &dep),
-            "cmd_pipeline_barrier2",
-        );
+        device.cmd_pipeline_barrier2(cmd, &dep);
     }
 }
 
@@ -173,10 +170,7 @@ pub(in super::super) fn record_legacy_release_barrier(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&release))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            device.cmd_pipeline_barrier2(cmd, &dep),
-            "cmd_pipeline_barrier2",
-        );
+        device.cmd_pipeline_barrier2(cmd, &dep);
     }
 }
 
@@ -360,10 +354,7 @@ pub(in super::super) fn record_transfer_write_visible_barrier(
         pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            device.cmd_pipeline_barrier2(cmd, &dep),
-            "cmd_pipeline_barrier2",
-        );
+        device.cmd_pipeline_barrier2(cmd, &dep);
     }
 }
 
@@ -453,9 +444,6 @@ pub(in super::super) fn record_resource_barriers(
         pImageMemoryBarriers: sys::slice_ptr(&image_barriers)
     });
     unsafe {
-        crate::backend::vulkan::utils::log_failed(
-            device.cmd_pipeline_barrier2(cmd, &dependency),
-            "cmd_pipeline_barrier2",
-        );
+        device.cmd_pipeline_barrier2(cmd, &dependency);
     };
 }

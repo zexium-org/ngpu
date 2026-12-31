@@ -7,65 +7,42 @@ use vulkane::raw::bindings::{
 
 use super::super::command::slice_parts;
 use super::super::device::Device;
-use super::super::error::{Error, Result};
 use super::super::flags::{PipelineStageFlags2, ShaderStage};
 use super::super::handle::{
     Buffer, CommandBuffer, DescriptorSet, Image, Pipeline, PipelineLayout, QueryPool,
 };
 
 impl Device {
-    /// Requires Vulkan 1.3.
     pub unsafe fn cmd_begin_rendering(
         &self,
         command_buffer: CommandBuffer,
         info: &VkRenderingInfo,
-    ) -> Result<()> {
-        let f = self
-            .f()
-            .cmd_begin_rendering
-            .ok_or(Error::ERROR_FEATURE_NOT_PRESENT)?;
-        unsafe { f(command_buffer.raw(), info) };
-        Ok(())
+    ) {
+        unsafe { (self.f().cmd_begin_rendering)(command_buffer.raw(), info) };
     }
 
-    /// Requires Vulkan 1.3.
-    pub unsafe fn cmd_end_rendering(&self, command_buffer: CommandBuffer) -> Result<()> {
-        let f = self
-            .f()
-            .cmd_end_rendering
-            .ok_or(Error::ERROR_FEATURE_NOT_PRESENT)?;
-        unsafe { f(command_buffer.raw()) };
-        Ok(())
+    pub unsafe fn cmd_end_rendering(&self, command_buffer: CommandBuffer) {
+        unsafe { (self.f().cmd_end_rendering)(command_buffer.raw()) };
     }
 
-    /// Requires Vulkan 1.3.
     pub unsafe fn cmd_pipeline_barrier2(
         &self,
         command_buffer: CommandBuffer,
         info: &VkDependencyInfo,
-    ) -> Result<()> {
-        let f = self
-            .f()
-            .cmd_pipeline_barrier2
-            .ok_or(Error::ERROR_FEATURE_NOT_PRESENT)?;
-        unsafe { f(command_buffer.raw(), info) };
-        Ok(())
+    ) {
+        unsafe { (self.f().cmd_pipeline_barrier2)(command_buffer.raw(), info) };
     }
 
-    /// Requires Vulkan 1.3.
     pub unsafe fn cmd_write_timestamp2(
         &self,
         command_buffer: CommandBuffer,
         stage: PipelineStageFlags2,
         pool: QueryPool,
         query: u32,
-    ) -> Result<()> {
-        let f = self
-            .f()
-            .cmd_write_timestamp2
-            .ok_or(Error::ERROR_FEATURE_NOT_PRESENT)?;
-        unsafe { f(command_buffer.raw(), stage.bits(), pool.raw(), query) };
-        Ok(())
+    ) {
+        unsafe {
+            (self.f().cmd_write_timestamp2)(command_buffer.raw(), stage.bits(), pool.raw(), query);
+        };
     }
 
     pub unsafe fn cmd_bind_index_buffer(

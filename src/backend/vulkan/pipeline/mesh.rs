@@ -81,14 +81,7 @@ pub(in crate::backend::vulkan) fn create_mesh(
     if depth_stencil.is_some() {
         pipeline_info.pDepthStencilState = &raw const depth_stencil_state;
     }
-    let pipeline_info = if logical_device
-        .enabled_extensions
-        .contains(types::EnabledDeviceExtensions::PIPELINE_ROBUSTNESS)
-    {
-        pipeline_info.push(&mut robustness)
-    } else {
-        pipeline_info
-    };
+    let pipeline_info = pipeline_info.push(&mut robustness);
 
     let pipeline = submit_pipeline(logical_device, &pipeline_info, "mesh pipeline")?;
 

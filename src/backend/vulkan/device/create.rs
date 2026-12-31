@@ -50,10 +50,7 @@ pub(in crate::backend::vulkan) fn create(
     };
     let mut supported_11 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Features {});
     let mut supported_12 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Features {});
-    let mut supported_13 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan13Features {});
-    let mut supported_robustness =
-        sys::vk_struct!(sys::VkPhysicalDevicePipelineRobustnessFeatures {});
-    let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_11, &mut supported_12, &mut supported_13, &mut supported_robustness);
+    let mut supported_features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 {  }); &mut supported_11, &mut supported_12);
     unsafe {
         state
             .instance
@@ -146,15 +143,6 @@ pub(in crate::backend::vulkan) fn create(
             name.to_string_lossy(),
             dev_major,
             dev_minor
-        );
-    }
-
-    // Optional extension: enabling it unconditionally fails creation where absent (llvmpipe).
-    let has_pipeline_robustness = available_device_exts.contains("VK_EXT_pipeline_robustness")
-        && supported_robustness.pipelineRobustness == sys::VK_TRUE;
-    if !has_pipeline_robustness {
-        tracing::warn!(
-            "VK_EXT_pipeline_robustness not available; pipeline robustness behaviors disabled"
         );
     }
 
@@ -267,9 +255,10 @@ pub(in crate::backend::vulkan) fn create(
         shaderDrawParameters: u32::from(shader_draw_parameters)
     });
 
+    // Required since Vulkan 1.3; devices below 1.4 are rejected above.
     let mut vulkan_13_features = sys::vk_struct!(sys::VkPhysicalDeviceVulkan13Features {
-        dynamicRendering: enable_if_present(supported_13.dynamicRendering, "dynamicRendering"),
-        synchronization2: enable_if_present(supported_13.synchronization2, "synchronization2")
+        dynamicRendering: sys::VK_TRUE,
+        synchronization2: sys::VK_TRUE
     });
 
     let mut pipeline_robustness_features =
@@ -358,11 +347,7 @@ pub(in crate::backend::vulkan) fn create(
         synchronization2: vulkan_13_features.synchronization2,
     };
 
-    let mut features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 { features: core_features }); &mut vulkan_11_features, &mut vulkan_13_features, &mut vulkan_12_features);
-
-    if has_pipeline_robustness {
-        features2 = features2.push(&mut pipeline_robustness_features);
-    }
+    let mut features2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceFeatures2 { features: core_features }); &mut vulkan_11_features, &mut vulkan_13_features, &mut vulkan_12_features, &mut pipeline_robustness_features);
 
     if supports_compute_derivative_quads {
         features2 = features2.push(&mut compute_derivatives_features);
@@ -393,7 +378,6 @@ pub(in crate::backend::vulkan) fn create(
         supports_sparse,
         sparse_queue_family_index,
         available_device_exts: &available_device_exts,
-        has_pipeline_robustness,
         supports_compute_derivative_quads,
         has_khr_compute_derivatives,
         has_nv_compute_derivatives,
@@ -416,7 +400,6 @@ pub(in crate::backend::vulkan) fn create(
         dev_minor,
         feature_snapshot,
         supports_sparse,
-        has_pipeline_robustness,
         supports_compute_derivative_quads,
         enable_accel,
         enable_ray_query,
@@ -437,7 +420,6 @@ pub(in crate::backend::vulkan) fn create(
             sparse_queue_family_index,
             supports_sparse,
             available_device_exts: &available_device_exts,
-            has_pipeline_robustness,
             enable_accel,
             enable_rtp,
             enable_mesh,

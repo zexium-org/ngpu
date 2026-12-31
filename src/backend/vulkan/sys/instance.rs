@@ -13,7 +13,6 @@ pub(super) struct InstanceShared {
     library: Library,
     table: VkInstanceDispatchTable,
     fns: InstanceFns,
-    api_version: u32,
 }
 
 /// Clones share the tables. Destruction is explicit.
@@ -27,11 +26,10 @@ impl Instance {
     /// On failure the instance is destroyed.
     ///
     /// # Safety
-    /// `handle` is a valid instance created by `library` with `api_version`.
+    /// `handle` is a valid instance created by `library`.
     pub(super) unsafe fn from_raw_parts(
         library: Library,
         handle: InstanceHandle,
-        api_version: u32,
     ) -> Result<Self, InitError> {
         let table = unsafe { library.raw().load_instance(handle.raw()) };
         let fns = match InstanceFns::resolve(&table) {
@@ -49,17 +47,12 @@ impl Instance {
                 library,
                 table,
                 fns,
-                api_version,
             }),
         })
     }
 
     pub const fn handle(&self) -> InstanceHandle {
         self.handle
-    }
-
-    pub fn api_version(&self) -> u32 {
-        self.shared.api_version
     }
 
     pub(super) fn f(&self) -> &InstanceFns {
