@@ -445,10 +445,21 @@ pub(in crate::backend::dx12) fn create_with_depth(
 }
 
 pub(in crate::backend::dx12) fn destroy(state: &Dx12State, pipeline_handle: PipelineHandle) {
-    state
+    let Some(pipeline) = state
         .resources
         .pipelines
         .write_unpoisoned()
         .entries
-        .remove(&pipeline_handle);
+        .remove(&pipeline_handle)
+    else {
+        return;
+    };
+    super::super::context::queue_deferred_deletion(
+        state,
+        pipeline.device_handle,
+        super::super::types::PendingDeletion::Pipeline {
+            pso: pipeline.pso,
+            root_signature: pipeline.root_signature,
+        },
+    );
 }

@@ -1,4 +1,4 @@
-use super::types::{Dx12State, Dx12SubmissionContext};
+use super::types::{Dx12State, Dx12SubmissionContext, PendingDeletion};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
 use crate::sync::{MutexExt, RwLockExt};
@@ -176,6 +176,28 @@ pub(super) fn reclamation_requirements(
         || reclamation_requirements_all_contexts(state, device),
         |ctx| vec![(ctx, reclamation_barrier_for_context(state, ctx))],
     )
+}
+
+/// Queues `deletion` on the device deletion queue, gated on every live
+/// context on the device retiring its last submit (sole-context attribution
+/// narrows it to that context). Submit and destroy are serialized by the
+/// backend lock and submits publish `last_submitted_seq` synchronously, so
+/// the snapshot covers every submit that could reference the resource.
+/// If the device is already gone its teardown has waited for the GPU, so
+/// dropping `deletion` here is safe.
+pub(super) fn queue_deferred_deletion(
+    state: &Dx12State,
+    device: DeviceHandle,
+    deletion: PendingDeletion,
+) {
+    let Some(ld) = state.devices.logical.get(&device) else {
+        return;
+    };
+    let ctx_h = destroy_attribution_context(state, device);
+    let requirements = reclamation_requirements(state, device, ctx_h);
+    ld.deletion_queue
+        .lock_unpoisoned()
+        .queue(requirements, deletion);
 }
 
 #[expect(

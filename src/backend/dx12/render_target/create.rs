@@ -289,12 +289,17 @@ pub(in crate::backend::dx12) fn destroy(state: &Dx12State, target: RenderTargetH
     else {
         return;
     };
-    if let Some(logical_device) = state.devices.logical.get(&rt.device_handle) {
-        logical_device.free_rtv_slots(rt.rtv_offsets);
-        if let Some(dsv) = rt.dsv_offset {
-            logical_device.free_dsv_slot(dsv);
-        }
-    }
+    super::super::context::queue_deferred_deletion(
+        state,
+        rt.device_handle,
+        super::super::types::PendingDeletion::RenderTarget {
+            msaa: rt.msaa,
+            depth_texture: rt.depth_texture,
+            command_list: rt.command_list,
+            rtv_offsets: rt.rtv_offsets,
+            dsv_offset: rt.dsv_offset,
+        },
+    );
     for color in rt.colors {
         super::super::texture::destroy(state, color);
     }

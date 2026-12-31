@@ -231,12 +231,7 @@ pub fn destroy_pending_deletion(
             resource,
             upload_buffer,
             coherent_readback,
-        } => {
-            let _ = queue_requirements;
-            drop(resource);
-            drop(upload_buffer);
-            drop(coherent_readback);
-        }
+        } => drop((resource, upload_buffer, coherent_readback)),
         PendingDeletion::ReplacedReservedBufferGpu {
             resource,
             tiles,
@@ -271,24 +266,41 @@ pub fn destroy_pending_deletion(
             resource,
             heap_slot,
         } => {
-            let _ = queue_requirements;
             registry.reclaim_texture_slots(texture_handle);
             drop(resource);
             ld.texture_heaps.release(heap_slot);
         }
-        PendingDeletion::StandaloneResource(resource) => {
-            let _ = queue_requirements;
-            drop(resource);
-        }
+        PendingDeletion::StandaloneResource(resource) => drop(resource),
         PendingDeletion::Accel {
             accel_handle,
             resource,
             scratch,
         } => {
-            let _ = queue_requirements;
             registry.reclaim_accel_slots(accel_handle);
             drop(resource);
             drop(scratch);
+        }
+        PendingDeletion::Pipeline {
+            pso,
+            root_signature,
+        } => drop((pso, root_signature)),
+        PendingDeletion::RayTracingPipeline {
+            state_object,
+            root_signature,
+            sbt,
+        } => drop((state_object, root_signature, sbt)),
+        PendingDeletion::RenderTarget {
+            msaa,
+            depth_texture,
+            command_list,
+            rtv_offsets,
+            dsv_offset,
+        } => {
+            ld.free_rtv_slots(rtv_offsets);
+            if let Some(dsv) = dsv_offset {
+                ld.free_dsv_slot(dsv);
+            }
+            drop((msaa, depth_texture, command_list));
         }
     }
 }

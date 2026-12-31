@@ -111,6 +111,26 @@ pub enum PendingDeletion {
         resource: Direct3D12::ID3D12Resource,
         scratch: Direct3D12::ID3D12Resource,
     },
+    /// Graphics/compute PSO: final-releasing while a submit referencing it
+    /// is in flight is debug-layer error 921 and can access-violate.
+    Pipeline {
+        pso: Direct3D12::ID3D12PipelineState,
+        root_signature: Direct3D12::ID3D12RootSignature,
+    },
+    RayTracingPipeline {
+        state_object: Direct3D12::ID3D12StateObject,
+        root_signature: Direct3D12::ID3D12RootSignature,
+        sbt: Direct3D12::ID3D12Resource,
+    },
+    /// MSAA/depth resources and RTV/DSV slots: slots free only here, so a
+    /// recycled slot cannot overwrite a descriptor still in flight.
+    RenderTarget {
+        msaa: Vec<Direct3D12::ID3D12Resource>,
+        depth_texture: Option<Direct3D12::ID3D12Resource>,
+        command_list: Direct3D12::ID3D12GraphicsCommandList7,
+        rtv_offsets: Vec<u32>,
+        dsv_offset: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
