@@ -356,18 +356,22 @@ fn copy_render_target_depth(
         .context("CopyRenderTargetDepth: src render target not found")?;
     let depth = target
         .depth_texture
-        .as_ref()
+        .clone()
         .context("CopyRenderTargetDepth: render target has no depth")?;
+    let (width, height, resting) = (target.width, target.height, target.depth_layout());
+    drop(render_targets);
     let buffers = scope.buffers().read_unpoisoned();
-    let buffer = buffers
+    let buffer_resource = buffers
         .entries
         .get(&dst)
-        .context("CopyRenderTargetDepth: dst buffer not found")?;
-    let resting = target.depth_layout();
+        .context("CopyRenderTargetDepth: dst buffer not found")?
+        .resource
+        .clone();
+    drop(buffers);
     let (cl, cl7) = (ctx.command_list, ctx.command_list7);
 
     let mut to_source = [barriers::texture_barrier_full(
-        depth,
+        &depth,
         D3D12_BARRIER_SYNC_ALL,
         D3D12_BARRIER_SYNC_COPY,
         D3D12_BARRIER_ACCESS_COMMON,
@@ -375,7 +379,7 @@ fn copy_render_target_depth(
         resting,
         D3D12_BARRIER_LAYOUT_COPY_SOURCE,
     )];
-    // SAFETY: `depth` はこの関数の間、`render_targets` の読み取りロックで生存する。
+    // SAFETY: `depth` は COM クローンで、この関数の間生存する。
     unsafe {
         barriers::barrier_textures(cl7, &to_source);
         barriers::drop_texture_barriers(&mut to_source);
@@ -383,24 +387,24 @@ fn copy_render_target_depth(
 
     // SAFETY: 借用した COM ポインタは参照カウントを増やさず、呼び出しの間だけ使う。
     let src_location = D3D12_TEXTURE_COPY_LOCATION {
-        pResource: unsafe { std::mem::transmute_copy(depth) },
+        pResource: unsafe { std::mem::transmute_copy(&depth) },
         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
         Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
             SubresourceIndex: 0,
         },
     };
     let dst_location = D3D12_TEXTURE_COPY_LOCATION {
-        pResource: unsafe { std::mem::transmute_copy(&buffer.resource) },
+        pResource: unsafe { std::mem::transmute_copy(&buffer_resource) },
         Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
         Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
             PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                 Offset: 0,
                 Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                     Format: DXGI_FORMAT_R32_TYPELESS,
-                    Width: target.width,
-                    Height: target.height,
+                    Width: width,
+                    Height: height,
                     Depth: 1,
-                    RowPitch: crate::types::depth_row_bytes(target.width),
+                    RowPitch: crate::types::depth_row_bytes(width),
                 },
             },
         },
@@ -418,7 +422,7 @@ fn copy_render_target_depth(
     }
 
     let mut back = [barriers::texture_barrier_full(
-        depth,
+        &depth,
         D3D12_BARRIER_SYNC_COPY,
         D3D12_BARRIER_SYNC_ALL,
         D3D12_BARRIER_ACCESS_COPY_SOURCE,
