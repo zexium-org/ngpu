@@ -321,12 +321,24 @@ fn create_upload_buffer(device: &ID3D12Device10, size: u64) -> Result<ID3D12Reso
 }
 
 pub(super) fn destroy(state: &Dx12State, handle: RayTracingPipelineHandle) {
-    state
+    let Some(pipeline) = state
         .resources
         .rt_pipelines
         .write_unpoisoned()
         .entries
-        .remove(&handle);
+        .remove(&handle)
+    else {
+        return;
+    };
+    super::context::queue_deferred_deletion(
+        state,
+        pipeline.device_handle,
+        super::types::PendingDeletion::RayTracingPipeline {
+            state_object: pipeline.state_object,
+            root_signature: pipeline.root_signature,
+            sbt: pipeline.sbt,
+        },
+    );
 }
 
 pub(super) fn dispatch_rays(

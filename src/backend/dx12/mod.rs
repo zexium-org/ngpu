@@ -62,7 +62,7 @@ pub use env::{
 pub(super) use env::{
     device_diag_attempt, device_diag_created, device_diag_dropped, device_diag_failed,
     dx12_trace_enabled, env_allow_warp, gbv_enabled, install_debug_layer_exception_handler,
-    rt_trace_enabled,
+    rt_trace_enabled, teardown_diag,
 };
 pub(super) use instance::DEVICE_LIFETIME_LOCK;
 pub use instance::{Dx12Backend, shared_backend};

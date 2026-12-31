@@ -113,6 +113,7 @@ impl Dx12Backend {
     }
 
     fn destroy_device_inner_locked(&mut self, device_handle: DeviceHandle) {
+        super::teardown_diag(format_args!("device destroy start device={device_handle}"));
         if api_log::enabled() {
             api_log::log_device_destroy(device_handle);
         }
@@ -124,14 +125,21 @@ impl Dx12Backend {
         }
         self.drain_device(device_handle, &logical_device);
         save_pso_cache(&logical_device);
+        super::teardown_diag(format_args!(
+            "device resources clear start device={device_handle}"
+        ));
         self.remove_device_resources(device_handle);
+        super::teardown_diag(format_args!("device destroy done device={device_handle}"));
 
         tracing::info!("Destroyed DX12 device {}", device_handle);
     }
 
     fn drain_device(&self, device_handle: DeviceHandle, logical_device: &LogicalDevice) {
+        super::teardown_diag(format_args!("device drain start device={device_handle}"));
         let _ = logical_device.submission_worker.flush();
+        super::teardown_diag(format_args!("device worker flushed device={device_handle}"));
         let _ = self.wait_for_gpu(device_handle, logical_device);
+        super::teardown_diag(format_args!("device gpu wait done device={device_handle}"));
         logical_device
             .timeline_next
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -143,6 +151,7 @@ impl Dx12Backend {
         if let Some(ft) = legacy_frame_table {
             frame_table::destroy_context(&self.state, device_handle, &ft);
         }
+        super::teardown_diag(format_args!("device drain done device={device_handle}"));
     }
 
     fn remove_device_resources(&mut self, device_handle: DeviceHandle) {
@@ -215,8 +224,13 @@ impl Drop for Dx12Backend {
 
         let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
         let device_handles: Vec<_> = self.state.devices.logical.keys().copied().collect();
+        super::teardown_diag(format_args!(
+            "backend drop devices={}",
+            device_handles.len()
+        ));
         for handle in device_handles {
             self.destroy_device_inner_locked(handle);
         }
+        super::teardown_diag(format_args!("backend drop done"));
     }
 }

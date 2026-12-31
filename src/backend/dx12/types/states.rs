@@ -91,7 +91,6 @@ pub struct ComputePipelineState {
     pub shader_debug_name: String,
 }
 
-#[expect(dead_code)]
 pub struct RayTracingPipelineState {
     pub device_handle: DeviceHandle,
     pub state_object: Direct3D12::ID3D12StateObject,

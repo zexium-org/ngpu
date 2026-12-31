@@ -203,6 +203,20 @@ pub(in crate::backend) fn device_diag_dropped(adapter_id: u32) {
     }
 }
 
+/// Stage marker for context/device/backend teardown, printed in debug
+/// mode like the device create/drop diagnostics. A CI log that stops
+/// between two markers localizes a teardown crash (e.g. the ephekta
+/// DX12/WARP access violation after fire-and-forget submits) to the
+/// stage that never reported completion. Diagnostics only.
+pub(in crate::backend) fn teardown_diag(args: std::fmt::Arguments<'_>) {
+    if is_debug_mode() {
+        eprintln!(
+            "[ngpu dx12] teardown {args} thread={:?}",
+            std::thread::current().id(),
+        );
+    }
+}
+
 pub fn env_enable_dred() -> bool {
     if std::env::var("NGPU_DX12_NO_DRED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {

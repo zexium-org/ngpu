@@ -1,4 +1,4 @@
-use super::types::{Dx12State, Dx12SubmissionContext};
+use super::types::{Dx12State, Dx12SubmissionContext, PendingDeletion};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
 use crate::sync::{MutexExt, RwLockExt};
@@ -178,6 +178,28 @@ pub(super) fn reclamation_requirements(
     )
 }
 
+/// Queues `deletion` on the device deletion queue, gated on every live
+/// context on the device retiring its last submit (sole-context attribution
+/// narrows it to that context). Submit and destroy are serialized by the
+/// backend lock and submits publish `last_submitted_seq` synchronously, so
+/// the snapshot covers every submit that could reference the resource.
+/// If the device is already gone its teardown has waited for the GPU, so
+/// dropping `deletion` here is safe.
+pub(super) fn queue_deferred_deletion(
+    state: &Dx12State,
+    device: DeviceHandle,
+    deletion: PendingDeletion,
+) {
+    let Some(ld) = state.devices.logical.get(&device) else {
+        return;
+    };
+    let ctx_h = destroy_attribution_context(state, device);
+    let requirements = reclamation_requirements(state, device, ctx_h);
+    ld.deletion_queue
+        .lock_unpoisoned()
+        .queue(requirements, deletion);
+}
+
 #[expect(
     dead_code,
     reason = "reserved for thread-pinned reclamation scope (Metal parity)"
@@ -249,11 +271,23 @@ impl ContextDestroyHandle for Dx12ContextDestroyWork {
                 sc.fence.clone(),
             )
         };
+        super::teardown_diag(format_args!(
+            "context wait start ctx={} device={} last_submitted={last_submitted}",
+            self.ctx, self.device
+        ));
         self.ld.submission_worker.flush()?;
         self.ld.submission_worker.check_error()?;
+        super::teardown_diag(format_args!(
+            "context worker flushed ctx={} device={}",
+            self.ctx, self.device
+        ));
         if last_submitted > 0 {
             super::utils::wait_for_fence(&fence, last_submitted)?;
         }
+        super::teardown_diag(format_args!(
+            "context wait done ctx={} device={}",
+            self.ctx, self.device
+        ));
         Ok(())
     }
 
@@ -283,6 +317,10 @@ pub(super) fn detach_for_destroy(
 }
 
 fn finish_destroy(work: Dx12ContextDestroyWork) {
+    super::teardown_diag(format_args!(
+        "context finish start ctx={} device={}",
+        work.ctx, work.device
+    ));
     let _lifetime = super::DEVICE_LIFETIME_LOCK.lock_unpoisoned();
     let Dx12ContextDestroyWork {
         ctx,
@@ -326,6 +364,10 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
     unsafe { sc.texture_staging_pool.destroy_all() };
 
     let batch = sc.deletion_queue.drain_everything();
+    super::teardown_diag(format_args!(
+        "context finish staging destroyed ctx={ctx} device={device} deletions={}",
+        batch.len()
+    ));
     if !batch.is_empty() {
         let mut registry = ld.descriptors.lock_unpoisoned();
         for resource in batch {
@@ -342,6 +384,9 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
     if super::api_log::enabled() {
         super::api_log::log_context_destroy(device, ctx);
     }
+    super::teardown_diag(format_args!(
+        "context finish done ctx={ctx} device={device}"
+    ));
 }
 
 pub(super) fn drain_context_deletion_queue_up_to(
