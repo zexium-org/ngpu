@@ -211,6 +211,26 @@ impl CommandEncoder {
     }
 
     /// Begin a compute pass.
+    ///
+    /// The pass borrows the encoder exclusively; a second pass cannot begin
+    /// while the first is alive.
+    ///
+    /// ```no_run
+    /// use ngpu::api::CommandEncoder;
+    /// fn sequential(encoder: &mut CommandEncoder) {
+    ///     drop(encoder.begin_compute_pass(None));
+    ///     drop(encoder.begin_compute_pass(None));
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::CommandEncoder;
+    /// fn overlapping(encoder: &mut CommandEncoder) {
+    ///     let first = encoder.begin_compute_pass(None);
+    ///     let second = encoder.begin_compute_pass(None);
+    ///     drop((first, second));
+    /// }
+    /// ```
     pub fn begin_compute_pass(&mut self, label: Option<&str>) -> ComputePass<'_> {
         tracing::trace!(?label, "begin compute pass");
         ComputePass {
