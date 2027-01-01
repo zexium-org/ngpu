@@ -1,11 +1,14 @@
-//! Metal residency declaration derived from declared uses.
+//! Metal residency declaration derived from what a submission binds.
 //!
-//! Compute encoders declare exactly the buffers/textures named by the
-//! submission's `DeclaredUses` markers (plus explicit barrier
-//! resources), instead of every live resource on the device: encoder
-//! cost is O(declared uses), independent of total resource count.
-//! Undeclared argument-buffer access was already outside the barrier
-//! contract, so it gains no residency here either.
+//! Compute encoders declare the buffers/textures named by the
+//! submission's `DeclaredUses` markers, explicit barrier resources,
+//! and the bindless slots each bind actually references, instead of
+//! every live resource on the device: encoder cost is O(bound +
+//! declared), independent of total resource count. Declared uses
+//! alone are not sufficient: declaring nothing is legal
+//! explicit-barrier style, and argument-buffer access without
+//! `useResources` reads stale data / drops writes on paravirtual
+//! devices.
 //!
 //! Acceleration structures are the exception: no declaration channel
 //! names them (`ResourceUse` covers buffers/textures only), so the
@@ -14,7 +17,7 @@
 
 use super::super::{AccelerationStructureHandle, BarrierResource, DeclaredUse, DeviceHandle};
 use super::mtl;
-use super::types::{AccelState, MetalState};
+use super::types::{AccelState, MetalSlotKey, MetalState, ResourceRegistry};
 use crate::observer::{ObservableTable, RefCountedSet, Signal, Subscription, TableEvent};
 use crate::sync::MutexExt;
 use mtl::MTLComputeCommandEncoder as _;
@@ -41,20 +44,63 @@ fn declare_ptrs(
     }
 }
 
-/// Declare the resources named by `uses` on `encoder`, batched into at
-/// most two `useResources` calls. Storage mip views are declared
-/// read/write alongside their parent: a view is its own `MTLTexture`
-/// resource, and declaring only the parent leaves view access
-/// non-resident (shader reads return zero, writes drop).
+/// Declare `uses` on `encoder`, batched into at most two
+/// `useResources` calls. Storage mip views are declared read/write
+/// alongside their parent: a view is its own `MTLTexture` resource,
+/// and declaring only the parent leaves view access non-resident
+/// (shader reads return zero, writes drop).
 pub(super) fn declare_declared_uses(
     encoder: &mtl::ComputeCommandEncoderRef,
     state: &MetalState,
     uses: &[DeclaredUse],
 ) {
+    declare_resources(
+        encoder,
+        state,
+        uses.iter()
+            .map(|declared| (declared.resource, declared.usage.writes())),
+    );
+}
+
+/// Declare the owners of bound bindless `keys`. Category fixes the
+/// tier: scattered/storage-image slots are read/write, broadcast/
+/// sampled read-only. Sampler/accel keys resolve to nothing here
+/// (accels are declared wholesale at encoder open).
+pub(super) fn declare_bound_slots(
+    encoder: &mtl::ComputeCommandEncoderRef,
+    state: &MetalState,
+    registry: &ResourceRegistry,
+    keys: &[MetalSlotKey],
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let owners = registry.resolve_slots(keys);
+    declare_resources(
+        encoder,
+        state,
+        keys.iter().zip(owners).filter_map(|(key, owner)| {
+            owner.map(|resource| {
+                let writes = matches!(
+                    key,
+                    MetalSlotKey::StorageBuffer(_) | MetalSlotKey::StorageImage(_)
+                );
+                (resource, writes)
+            })
+        }),
+    );
+}
+
+/// Declare `(resource, writes)` pairs; see [`declare_declared_uses`].
+pub(super) fn declare_resources(
+    encoder: &mtl::ComputeCommandEncoderRef,
+    state: &MetalState,
+    uses: impl IntoIterator<Item = (BarrierResource, bool)>,
+) {
     let mut rw: Vec<usize> = Vec::new();
     let mut ro: Vec<usize> = Vec::new();
-    for declared in uses {
-        match declared.resource {
+    for (resource, writes) in uses {
+        match resource {
             BarrierResource::Buffer(handle) => {
                 let Some(buffer) = state.resources.buffers.get(&handle) else {
                     continue;
@@ -63,7 +109,7 @@ pub(super) fn declare_declared_uses(
                     continue;
                 }
                 let ptr = std::ptr::from_ref(mtl::as_resource(&*buffer.buffer)) as usize;
-                if declared.usage.writes() {
+                if writes {
                     rw.push(ptr);
                 } else {
                     ro.push(ptr);
@@ -74,7 +120,7 @@ pub(super) fn declare_declared_uses(
                     continue;
                 };
                 let ptr = std::ptr::from_ref(mtl::as_resource(&*texture.texture)) as usize;
-                if declared.usage.writes() || texture.is_storage_image {
+                if writes || texture.is_storage_image {
                     rw.push(ptr);
                 } else {
                     ro.push(ptr);

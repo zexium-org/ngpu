@@ -44,7 +44,7 @@ const ALL_CATEGORIES: [ResourceCategory; 6] = [
 
 /// Unknown category: record every category at this index. Over-recording
 /// only delays slot reuse; under-recording recycles a live slot.
-fn push_all_categories(slots: &mut Vec<MetalSlotKey>, index: u32) {
+pub(in super::super) fn push_all_categories(slots: &mut Vec<MetalSlotKey>, index: u32) {
     slots.extend(
         ALL_CATEGORIES
             .iter()
@@ -68,7 +68,10 @@ pub(in super::super) fn collect_metal_slots_from_raw_bind(
 
 /// `DispatchBatch` user words may carry bindless ids with no category
 /// metadata; over-record every category for each word.
-fn collect_metal_slots_from_dispatch_batch(arg_data: &[u8], count: u32) -> Vec<MetalSlotKey> {
+pub(in super::super) fn collect_metal_slots_from_dispatch_batch(
+    arg_data: &[u8],
+    count: u32,
+) -> Vec<MetalSlotKey> {
     let mut slots = Vec::new();
     let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
     for entry in arg_data.chunks(stride).take(count as usize) {

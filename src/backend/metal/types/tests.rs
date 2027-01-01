@@ -308,3 +308,35 @@ fn extracted_texture_slots_are_reusable() {
     );
     assert_eq!(reg.register_texture(101).expect("slot available"), sampled);
 }
+
+/// Residency declaration resolves bound slots to owners; extraction
+/// clears the reverse mapping so a reused slot names the new owner.
+#[test]
+fn resolve_slots_tracks_owner_until_extract() {
+    let reg = ResourceRegistry::new();
+    let buffer = reg.register_storage_buffer(7).expect("slot available");
+    let texture = reg.register_texture(9).expect("slot available");
+    let keys = [
+        MetalSlotKey::StorageBuffer(buffer),
+        MetalSlotKey::Texture(texture),
+        MetalSlotKey::Sampler(0),
+    ];
+    assert_eq!(
+        reg.resolve_slots(&keys),
+        [
+            Some(BarrierResource::Buffer(7)),
+            Some(BarrierResource::Texture(9)),
+            None,
+        ]
+    );
+    for key in reg.extract_buffer_slots(7) {
+        reg.free_slot(key);
+    }
+    assert_eq!(reg.resolve_slots(&keys[..1]), [None]);
+    let reused = reg.register_storage_buffer(8).expect("slot available");
+    assert_eq!(reused, buffer);
+    assert_eq!(
+        reg.resolve_slots(&keys[..1]),
+        [Some(BarrierResource::Buffer(8))]
+    );
+}

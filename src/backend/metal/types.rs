@@ -15,8 +15,9 @@ mod tests;
 
 pub(super) use super::super::shared::SlotAllocator;
 pub(super) use super::super::{
-    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, DeviceHandle, PipelineHandle,
-    RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle, TextureHandle,
+    AccelerationStructureHandle, BarrierResource, BufferHandle, ComputePipelineHandle,
+    DeviceHandle, PipelineHandle, RenderTargetHandle, SamplerHandle, ShaderHandle, SurfaceHandle,
+    TextureHandle,
 };
 pub(super) use super::mtl;
 pub(super) use crate::backend::BufferKind;
