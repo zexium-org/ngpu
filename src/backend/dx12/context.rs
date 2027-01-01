@@ -157,10 +157,16 @@ pub(super) fn reclamation_requirements_all_contexts(
     state: &Dx12State,
     device: DeviceHandle,
 ) -> Vec<(ContextHandle, u64)> {
-    state
-        .contexts
-        .fences
-        .read_unpoisoned()
+    reclamation_requirements_from_fences(&state.contexts.fences.read_unpoisoned(), device)
+}
+
+/// Snapshot of every live context on `device`: slot reclamation fallback for
+/// uses that record no slot usage.
+pub(super) fn reclamation_requirements_from_fences(
+    fences: &std::collections::HashMap<ContextHandle, super::types::ContextFenceEntry>,
+    device: DeviceHandle,
+) -> Vec<(ContextHandle, u64)> {
+    fences
         .iter()
         .filter(|(_, (dev, _, _))| *dev == device)
         .map(|(h, (_, _, seq))| (*h, seq.load(std::sync::atomic::Ordering::Relaxed)))
@@ -377,7 +383,8 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
 
     super::context::drain_pending_gpu_profiles_up_to(&ld, &mut sc, completed);
 
-    super::frame_table::destroy_context_resources(&buffers, &ld, &sc.frame_table);
+    let fallback = reclamation_requirements_from_fences(&context_fences.read_unpoisoned(), device);
+    super::frame_table::destroy_context_resources(&buffers, &ld, &sc.frame_table, &fallback);
 
     context_fences.write_unpoisoned().remove(&ctx);
 

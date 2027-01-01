@@ -155,7 +155,7 @@ pub(in crate::backend::dx12) fn create(
 
     let cbv_srv_uav_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        NumDescriptors: 16384,
+        NumDescriptors: super::super::types::MAX_BINDLESS_CBV_SRV_UAV,
         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         NodeMask: 0,
     };
@@ -169,7 +169,7 @@ pub(in crate::backend::dx12) fn create(
 
     let sampler_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
-        NumDescriptors: 2048,
+        NumDescriptors: super::super::types::MAX_BINDLESS_SAMPLERS,
         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         NodeMask: 0,
     };

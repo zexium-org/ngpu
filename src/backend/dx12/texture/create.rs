@@ -97,6 +97,7 @@ pub(in crate::backend::dx12) fn create(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
+    logical_device.drain_slot_reclamations(&state.contexts.fences);
 
     let (resource, heap_slot) =
         create_placed_resource(logical_device, extent, format, is_storage, flags)?;
@@ -117,13 +118,20 @@ pub(in crate::backend::dx12) fn create(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
-    let (sampled_offset, storage_offsets) = create_texture_views(
+    let (sampled_offset, storage_offsets) = match create_texture_views(
         logical_device,
         handle,
         &resource,
         (format, extent.mip_levels),
         access,
-    );
+    ) {
+        Ok(views) => views,
+        Err(error) => {
+            drop(resource);
+            logical_device.texture_heaps.release(Some(heap_slot));
+            return Err(error);
+        }
+    };
 
     state.resources.textures.write_unpoisoned().entries.insert(
         handle,

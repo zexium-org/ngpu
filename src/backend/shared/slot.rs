@@ -8,11 +8,13 @@ const SLOT_CAPACITY: usize = 16_384;
 /// `head` packs `(tag << 32) | (slot + 1)`, low word 0 = empty; each successful CAS bumps
 /// `tag`, so a stale pair fails its CAS. `links[slot]` is written only by the slot's owner,
 /// published by the `Release` CAS in [`Self::free`], observed via the `Acquire` load in
-/// [`Self::alloc`]. Fresh slots come from `fetch_add`.
+/// [`Self::try_alloc`]. Fresh slots are claimed by CAS on `next`, never at or beyond
+/// `capacity`: an out-of-range slot would address past the descriptor heap.
 pub struct SlotAllocator {
     next: AtomicU32,
     free_len: AtomicU32,
     head: AtomicU64,
+    capacity: u32,
     links: Box<[AtomicU32]>,
 }
 
@@ -44,21 +46,63 @@ fn unpack_head(head: u64) -> (u32, u32) {
 impl SlotAllocator {
     /// First fresh slot is `start` (non-zero on Metal, where categories offset in one flat argument buffer).
     pub fn new(start: u32) -> Self {
+        Self::with_capacity(start, u32::try_from(SLOT_CAPACITY).unwrap_or(u32::MAX))
+    }
+
+    /// Slots are drawn from `start..capacity` (`capacity` is the heap size,
+    /// e.g. the DX12 sampler heap's 2048, not a count above `start`).
+    pub fn with_capacity(start: u32, capacity: u32) -> Self {
+        assert!(
+            start <= capacity,
+            "slot allocator start {start} exceeds capacity {capacity}"
+        );
         Self {
             next: AtomicU32::new(start),
             free_len: AtomicU32::new(0),
             head: AtomicU64::new(0),
-            links: (0..SLOT_CAPACITY).map(|_| AtomicU32::new(0)).collect(),
+            capacity,
+            links: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
         }
     }
 
+    /// `None` when every slot in `start..capacity` is live.
     #[inline]
-    pub fn alloc(&self) -> u32 {
-        self.pop_free()
-            .unwrap_or_else(|| self.next.fetch_add(1, Ordering::Relaxed))
+    pub fn try_alloc(&self) -> Option<u32> {
+        if let Some(slot) = self.pop_free() {
+            return Some(slot);
+        }
+        let mut next = self.next.load(Ordering::Relaxed);
+        loop {
+            if next >= self.capacity {
+                // A slot may have been freed while claiming; retry the stack once.
+                return self.pop_free();
+            }
+            match self.next.compare_exchange_weak(
+                next,
+                next + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(next),
+                Err(current) => next = current,
+            }
+        }
     }
 
-    /// Slots outside [`SLOT_CAPACITY`] were never recyclable and are dropped.
+    /// # Panics
+    /// On exhaustion: returning an out-of-heap slot would corrupt descriptor
+    /// writes, so fail fast. Callers that can report an error use
+    /// [`Self::try_alloc`] instead.
+    #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "exhaustion must fail fast, never yield an out-of-heap slot"
+    )]
+    pub fn alloc(&self) -> u32 {
+        self.try_alloc().expect("bindless slots exhausted")
+    }
+
+    /// Slots at or beyond `capacity` were never recyclable and are dropped.
     #[inline]
     pub fn free(&self, slot: u32) {
         let Some(link) = self.links.get(slot as usize) else {
@@ -132,6 +176,11 @@ impl SlotAllocator {
 
     #[inline]
     pub fn ensure_minimum_next(&self, min: u32) {
+        assert!(
+            min <= self.capacity,
+            "reserved slot base {min} exceeds capacity {}",
+            self.capacity
+        );
         self.next.fetch_max(min, Ordering::Relaxed);
     }
 }

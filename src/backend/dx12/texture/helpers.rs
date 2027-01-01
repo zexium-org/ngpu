@@ -182,13 +182,15 @@ pub(in crate::backend::dx12) fn cbv_srv_uav_cpu_handle(
 }
 
 /// Returns `(sampled, storage)`; `storage[mip]` addresses level `mip`.
+/// On error every slot registered for `handle` is freed: the texture was
+/// never submitted, so no deferred reclamation is needed.
 pub(in crate::backend::dx12) fn create_texture_views(
     logical_device: &super::super::types::LogicalDevice,
     handle: TextureHandle,
     resource: &ID3D12Resource,
     (format, mip_levels): (TextureFormat, u32),
     access: TextureKind,
-) -> (Option<u32>, Vec<u32>) {
+) -> Result<(Option<u32>, Vec<u32>)> {
     let has_storage = matches!(
         access,
         TextureKind::Direct | TextureKind::DirectInterpolated
@@ -198,42 +200,52 @@ pub(in crate::backend::dx12) fn create_texture_views(
         TextureKind::Interpolated | TextureKind::DirectInterpolated
     );
     let dxgi_format = format_to_dxgi(format);
+    let registry = &logical_device.resource_registry;
 
-    let storage: Vec<u32> = if has_storage {
-        (0..mip_levels)
-            .map(|mip_slice| {
-                let offset = logical_device
-                    .resource_registry
-                    .register_texture_storage(handle);
-                let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                    Format: dxgi_format,
-                    ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
-                        Texture2D: D3D12_TEX2D_UAV {
-                            MipSlice: mip_slice,
-                            PlaneSlice: 0,
-                        },
-                    },
-                };
-                unsafe {
-                    logical_device.device.CreateUnorderedAccessView(
-                        Some(resource),
-                        None,
-                        Some(&raw const uav_desc),
-                        cbv_srv_uav_cpu_handle(logical_device, offset),
-                    );
+    let mut storage = Vec::new();
+    if has_storage {
+        for mip_slice in 0..mip_levels {
+            let offset = match registry.register_texture_storage(handle) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    for slot in registry.extract_texture_slots(handle) {
+                        registry.free_cbv_srv_uav_slot(slot);
+                    }
+                    return Err(error);
                 }
-                offset
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+            };
+            let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: dxgi_format,
+                ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_UAV {
+                        MipSlice: mip_slice,
+                        PlaneSlice: 0,
+                    },
+                },
+            };
+            unsafe {
+                logical_device.device.CreateUnorderedAccessView(
+                    Some(resource),
+                    None,
+                    Some(&raw const uav_desc),
+                    cbv_srv_uav_cpu_handle(logical_device, offset),
+                );
+            }
+            storage.push(offset);
+        }
+    }
 
-    let sampled = has_sampled.then(|| {
-        let offset = logical_device
-            .resource_registry
-            .register_texture_sampled(handle);
+    let sampled = if has_sampled {
+        let offset = match registry.register_texture_sampled(handle) {
+            Ok(offset) => offset,
+            Err(error) => {
+                for slot in registry.extract_texture_slots(handle) {
+                    registry.free_cbv_srv_uav_slot(slot);
+                }
+                return Err(error);
+            }
+        };
         let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: dxgi_format,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -254,7 +266,9 @@ pub(in crate::backend::dx12) fn create_texture_views(
                 cbv_srv_uav_cpu_handle(logical_device, offset),
             );
         }
-        offset
-    });
-    (sampled, storage)
+        Some(offset)
+    } else {
+        None
+    };
+    Ok((sampled, storage))
 }

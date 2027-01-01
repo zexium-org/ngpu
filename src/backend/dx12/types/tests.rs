@@ -18,7 +18,7 @@ fn buffer_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new();
     for i in 0..50_000u64 {
         let handle = i as BufferHandle;
-        reg.register_buffer_uav(handle);
+        reg.register_buffer_uav(handle).expect("slot available");
         free_buffer_slots(&reg, handle);
     }
     assert_eq!(
@@ -34,8 +34,8 @@ fn storage_buffer_dual_slot_recycled() {
     let reg = ResourceRegistry::new();
     for i in 0..1_000u64 {
         let handle = i as BufferHandle;
-        reg.register_buffer_uav(handle);
-        reg.register_buffer_srv(handle);
+        reg.register_buffer_uav(handle).expect("slot available");
+        reg.register_buffer_srv(handle).expect("slot available");
         free_buffer_slots(&reg, handle);
     }
     assert_eq!(
@@ -55,8 +55,10 @@ fn texture_dual_slot_recycled() {
     let reg = ResourceRegistry::new();
     for i in 0..1_000u64 {
         let handle = i as TextureHandle;
-        reg.register_texture_sampled(handle);
-        reg.register_texture_storage(handle);
+        reg.register_texture_sampled(handle)
+            .expect("slot available");
+        reg.register_texture_storage(handle)
+            .expect("slot available");
         free_texture_slots(&reg, handle);
     }
     assert_eq!(reg.cbv_srv_uav.next_fresh(), 2);
@@ -69,9 +71,11 @@ fn texture_mip_slots_recycled_and_reported() {
     for i in 0..1_000u64 {
         let handle = i as TextureHandle;
         for _ in 0..4 {
-            reg.register_texture_storage(handle);
+            reg.register_texture_storage(handle)
+                .expect("slot available");
         }
-        reg.register_texture_sampled(handle);
+        reg.register_texture_sampled(handle)
+            .expect("slot available");
         assert_eq!(reg.texture_slot_keys(handle).len(), 5);
         free_texture_slots(&reg, handle);
     }
@@ -84,7 +88,7 @@ fn sampler_slots_recycled() {
     let reg = ResourceRegistry::new();
     for i in 0..5_000u64 {
         let handle = i as SamplerHandle;
-        reg.register_sampler(handle);
+        reg.register_sampler(handle).expect("slot available");
         reg.unregister_sampler(handle);
     }
     assert_eq!(reg.sampler.next_fresh(), 1);
@@ -96,7 +100,7 @@ fn live_resources_get_distinct_slots() {
     const N: usize = 64;
     let reg = ResourceRegistry::new();
     let mut slots: Vec<u32> = (0..N as BufferHandle)
-        .map(|handle| reg.register_buffer_uav(handle))
+        .map(|handle| reg.register_buffer_uav(handle).expect("slot available"))
         .collect();
     slots.sort_unstable();
     slots.dedup();
@@ -111,11 +115,11 @@ fn high_water_mark_bounded_by_live_count() {
     let live = BufferHandle::from(LIVE);
 
     for handle in 0..live {
-        reg.register_buffer_uav(handle);
+        reg.register_buffer_uav(handle).expect("slot available");
     }
     for handle in live..live + BufferHandle::from(ROUNDS) {
         free_buffer_slots(&reg, handle - live);
-        reg.register_buffer_uav(handle);
+        reg.register_buffer_uav(handle).expect("slot available");
     }
     assert!(
         reg.cbv_srv_uav.next_fresh() <= LIVE,
@@ -131,7 +135,7 @@ fn slot_deferred_until_context_retires() {
     const SEQ: u64 = 5;
     let reg = ResourceRegistry::new();
     let handle = 1u64 as BufferHandle;
-    let slot = reg.register_buffer_uav(handle);
+    let slot = reg.register_buffer_uav(handle).expect("slot available");
 
     let slots = reg.extract_buffer_slots(handle);
     assert_eq!(slots, vec![slot]);
@@ -185,7 +189,7 @@ fn slot_waits_for_all_referencing_contexts() {
     const CTX_B: ContextHandle = 2;
     let reg = ResourceRegistry::new();
     let handle = 2u64 as BufferHandle;
-    let slot = reg.register_buffer_uav(handle);
+    let slot = reg.register_buffer_uav(handle).expect("slot available");
 
     let mut pending = vec![PendingSlotReclamation {
         slot: DeferredSlot::CbvSrvUav(slot),
@@ -223,4 +227,26 @@ fn slot_waits_for_all_referencing_contexts() {
     retired.insert(CTX_B, 7);
     drain_pending(&retired, &reg, &mut pending);
     assert_eq!(reg.cbv_srv_uav.free_count(), 1);
+}
+
+#[test]
+fn sampler_registration_stops_at_heap_capacity() {
+    let reg = ResourceRegistry::new();
+    for handle in 0..u64::from(MAX_BINDLESS_SAMPLERS) {
+        reg.register_sampler(handle).expect("within capacity");
+    }
+    let error = reg
+        .register_sampler(u64::from(MAX_BINDLESS_SAMPLERS))
+        .expect_err("sampler heap end must not be handed out");
+    assert!(
+        error
+            .to_string()
+            .contains("sampler descriptor heap exhausted")
+    );
+    reg.unregister_sampler(0);
+    assert_eq!(
+        reg.register_sampler(u64::from(MAX_BINDLESS_SAMPLERS))
+            .expect("freed slot recycles"),
+        0
+    );
 }

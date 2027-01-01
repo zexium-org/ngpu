@@ -10,14 +10,14 @@ pub(in crate::backend::dx12) fn destroy(state: &Dx12State, texture_handle: Textu
         .remove(&texture_handle)
         && let Some(dev) = state.devices.logical.get(&tex.device_handle)
     {
+        let ctx_h = super::super::context::destroy_attribution_context(state, tex.device_handle);
+        let base = super::super::context::reclamation_requirements(state, tex.device_handle, ctx_h);
         if tex.transient_placed {
             dev.descriptors
                 .lock_unpoisoned()
-                .reclaim_texture_slots(texture_handle);
+                .reclaim_texture_slots(texture_handle, &base);
             return;
         }
-        let ctx_h = super::super::context::destroy_attribution_context(state, tex.device_handle);
-        let base = super::super::context::reclamation_requirements(state, tex.device_handle, ctx_h);
         let requirements = {
             let registry = dev.descriptors.lock_unpoisoned();
             registry.bindless_retirement_requirements_for_texture(texture_handle, base)

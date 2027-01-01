@@ -1,7 +1,7 @@
 use super::{
     AccelerationStructureHandle, Arc, BufferHandle, ContextFenceEntry, ContextHandle, DeferredSlot,
     FxHashMap, HashMap, PendingSlotReclamation, ResourceRegistry, SamplerHandle, SmallContextMap,
-    TextureHandle, device_deletion_requirements_met,
+    TextureHandle, slot_requirements_met,
 };
 
 /// Shared bindless state behind `Arc<Mutex<>>` on [`LogicalDevice`].
@@ -35,40 +35,71 @@ impl DescriptorRegistry {
         }
     }
 
-    pub(crate) fn queue_slot_reclamation(&mut self, slot: DeferredSlot) {
-        let requirements: Vec<_> = self
-            .slot_last_seen
-            .remove(&slot)
-            .map_or_default(|m| m.iter().collect());
-        self.pending_slot_reclamations
-            .push(PendingSlotReclamation { slot, requirements });
+    /// `fallback` snapshots every context that could have referenced the slot
+    /// through a path that records no usage (sampler binds before category
+    /// recording, the frame table, copy-only uses). Without it such slots
+    /// queued with no requirements and never recycled while a context lived.
+    pub(crate) fn queue_slot_reclamation(
+        &mut self,
+        slot: DeferredSlot,
+        fallback: &[(ContextHandle, u64)],
+    ) {
+        let mut merged: HashMap<ContextHandle, u64> = fallback.iter().copied().collect();
+        if let Some(map) = self.slot_last_seen.remove(&slot) {
+            for (ctx, seq) in map.iter() {
+                merged
+                    .entry(ctx)
+                    .and_modify(|v| *v = (*v).max(seq))
+                    .or_insert(seq);
+            }
+        }
+        self.pending_slot_reclamations.push(PendingSlotReclamation {
+            slot,
+            requirements: merged.into_iter().collect(),
+        });
     }
 
-    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) {
+    pub(crate) fn reclaim_buffer_slots(
+        &mut self,
+        handle: BufferHandle,
+        fallback: &[(ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_buffer_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(DeferredSlot::CbvSrvUav(slot));
+            self.queue_slot_reclamation(DeferredSlot::CbvSrvUav(slot), fallback);
         }
     }
 
-    pub(crate) fn reclaim_texture_slots(&mut self, handle: TextureHandle) {
+    pub(crate) fn reclaim_texture_slots(
+        &mut self,
+        handle: TextureHandle,
+        fallback: &[(ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_texture_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(DeferredSlot::CbvSrvUav(slot));
+            self.queue_slot_reclamation(DeferredSlot::CbvSrvUav(slot), fallback);
         }
     }
 
-    pub(crate) fn reclaim_sampler_slots(&mut self, handle: SamplerHandle) {
+    pub(crate) fn reclaim_sampler_slots(
+        &mut self,
+        handle: SamplerHandle,
+        fallback: &[(ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_sampler_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(slot);
+            self.queue_slot_reclamation(slot, fallback);
         }
     }
 
-    pub(crate) fn reclaim_accel_slots(&mut self, handle: AccelerationStructureHandle) {
+    pub(crate) fn reclaim_accel_slots(
+        &mut self,
+        handle: AccelerationStructureHandle,
+        fallback: &[(ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_accel_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(DeferredSlot::CbvSrvUav(slot));
+            self.queue_slot_reclamation(DeferredSlot::CbvSrvUav(slot), fallback);
         }
     }
 
@@ -99,8 +130,12 @@ impl DescriptorRegistry {
         &mut self,
         context_fences: &HashMap<ContextHandle, ContextFenceEntry>,
     ) {
+        // Empty requirements mean the queue-time snapshot found no context
+        // that could reference the slot, so it is ready immediately. (The
+        // device deletion queue keeps the stricter empty-means-wait rule:
+        // its snapshots are taken differently.)
         for entry in self.pending_slot_reclamations.extract_if(.., |entry| {
-            device_deletion_requirements_met(&entry.requirements, context_fences)
+            slot_requirements_met(&entry.requirements, context_fences)
         }) {
             self.resource_registry.free_deferred_slot(entry.slot);
         }

@@ -322,10 +322,7 @@ pub(in crate::backend::dx12) fn submit_with_scope(
 
     end_gpu_profile(&command_list, dx_gpu_profile.as_ref());
 
-    let used_slots = collect_bindless_slots_from_gpu_commands(
-        &commands,
-        &scope.buffers().read_unpoisoned().entries,
-    );
+    let used_slots = collect_bindless_slots_from_gpu_commands(scope, &commands);
     let tv = finish_submission(
         scope,
         &command_list,

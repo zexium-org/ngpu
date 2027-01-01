@@ -96,6 +96,16 @@ impl LogicalDevice {
         self.rtv_dsv.lock_unpoisoned().dsv.free.push(slot);
     }
 
+    /// Recycle slots whose reclamation requirements have retired. Create
+    /// paths call this so create/destroy churn recycles without a submit.
+    /// Lock order: fences read, then descriptors.
+    pub(crate) fn drain_slot_reclamations(&self, context_fences: &SharedContextFences) {
+        let fences = context_fences.read_unpoisoned();
+        self.descriptors
+            .lock_unpoisoned()
+            .drain_ready_slot_reclamations(&fences);
+    }
+
     pub(crate) fn process_deletion_queue_up_to(&self, context_fences: &SharedContextFences) {
         let batch = {
             let fences = context_fences.read_unpoisoned();
@@ -212,7 +222,7 @@ pub fn destroy_pending_deletion(
             coherent_readback,
             reserved_tiles,
         } => {
-            registry.reclaim_buffer_slots(buffer_handle);
+            registry.reclaim_buffer_slots(buffer_handle, &queue_requirements);
             let release = PendingBufferGpuRelease {
                 requirements: queue_requirements,
                 resource,
@@ -225,7 +235,7 @@ pub fn destroy_pending_deletion(
                 .push(release);
         }
         PendingDeletion::BufferView { buffer_handle } => {
-            registry.reclaim_buffer_slots(buffer_handle);
+            registry.reclaim_buffer_slots(buffer_handle, &queue_requirements);
         }
         PendingDeletion::ReplacedBufferGpu {
             resource,
@@ -266,7 +276,7 @@ pub fn destroy_pending_deletion(
             resource,
             heap_slot,
         } => {
-            registry.reclaim_texture_slots(texture_handle);
+            registry.reclaim_texture_slots(texture_handle, &queue_requirements);
             drop(resource);
             ld.texture_heaps.release(heap_slot);
         }
@@ -276,7 +286,7 @@ pub fn destroy_pending_deletion(
             resource,
             scratch,
         } => {
-            registry.reclaim_accel_slots(accel_handle);
+            registry.reclaim_accel_slots(accel_handle, &queue_requirements);
             drop(resource);
             drop(scratch);
         }

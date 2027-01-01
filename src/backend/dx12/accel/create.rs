@@ -22,6 +22,7 @@ pub(in crate::backend::dx12) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
+    ld.drain_slot_reclamations(&state.contexts.fences);
     let raytracing_tier = state
         .adapters
         .iter()
@@ -67,7 +68,7 @@ pub(in crate::backend::dx12) fn create(
 
     let handle = state.resources.accels.write_unpoisoned().alloc_handle();
     let bindless_offset = {
-        let offset = ld.resource_registry.register_accel(handle);
+        let offset = ld.resource_registry.register_accel(handle)?;
         write_as_srv(&ld, gpu_va, offset);
         Some(offset)
     };

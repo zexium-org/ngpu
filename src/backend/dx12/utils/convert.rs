@@ -242,35 +242,86 @@ pub(in crate::backend::dx12) const fn compare_to_d3d12(
     }
 }
 
+/// Comparison and anisotropic filtering are filter variants in D3D12, not
+/// separate toggles: a compare sampler without the `COMPARISON_` variant
+/// samples unfiltered depth, and `MaxAnisotropy` is ignored without the
+/// `ANISOTROPIC` variant. Anisotropy implies linear min/mag/mip in D3D12.
 pub(in crate::backend::dx12) const fn filter_to_d3d12(
     min: FilterMode,
     mag: FilterMode,
     mip: FilterMode,
+    compare: bool,
+    anisotropic: bool,
 ) -> Direct3D12::D3D12_FILTER {
-    match (min, mag, mip) {
-        (FilterMode::Nearest, FilterMode::Nearest, FilterMode::Nearest) => {
-            Direct3D12::D3D12_FILTER_MIN_MAG_MIP_POINT
+    use Direct3D12::{
+        D3D12_FILTER_ANISOTROPIC, D3D12_FILTER_COMPARISON_ANISOTROPIC,
+        D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_MIP_POINT,
+        D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR,
+        D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
+        D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR, D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT,
+        D3D12_FILTER_COMPARISON_MIN_MAG_POINT_MIP_LINEAR,
+        D3D12_FILTER_COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT,
+        D3D12_FILTER_COMPARISON_MIN_POINT_MAG_MIP_LINEAR, D3D12_FILTER_MIN_LINEAR_MAG_MIP_POINT,
+        D3D12_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR, D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+        D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_FILTER_MIN_MAG_MIP_POINT,
+        D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR, D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT,
+        D3D12_FILTER_MIN_POINT_MAG_MIP_LINEAR,
+    };
+    if anisotropic {
+        return if compare {
+            D3D12_FILTER_COMPARISON_ANISOTROPIC
+        } else {
+            D3D12_FILTER_ANISOTROPIC
+        };
+    }
+    match (compare, min, mag, mip) {
+        (false, FilterMode::Nearest, FilterMode::Nearest, FilterMode::Nearest) => {
+            D3D12_FILTER_MIN_MAG_MIP_POINT
         }
-        (FilterMode::Nearest, FilterMode::Nearest, FilterMode::Linear) => {
-            Direct3D12::D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR
+        (false, FilterMode::Nearest, FilterMode::Nearest, FilterMode::Linear) => {
+            D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR
         }
-        (FilterMode::Nearest, FilterMode::Linear, FilterMode::Nearest) => {
-            Direct3D12::D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT
+        (false, FilterMode::Nearest, FilterMode::Linear, FilterMode::Nearest) => {
+            D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT
         }
-        (FilterMode::Nearest, FilterMode::Linear, FilterMode::Linear) => {
-            Direct3D12::D3D12_FILTER_MIN_POINT_MAG_MIP_LINEAR
+        (false, FilterMode::Nearest, FilterMode::Linear, FilterMode::Linear) => {
+            D3D12_FILTER_MIN_POINT_MAG_MIP_LINEAR
         }
-        (FilterMode::Linear, FilterMode::Nearest, FilterMode::Nearest) => {
-            Direct3D12::D3D12_FILTER_MIN_LINEAR_MAG_MIP_POINT
+        (false, FilterMode::Linear, FilterMode::Nearest, FilterMode::Nearest) => {
+            D3D12_FILTER_MIN_LINEAR_MAG_MIP_POINT
         }
-        (FilterMode::Linear, FilterMode::Nearest, FilterMode::Linear) => {
-            Direct3D12::D3D12_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR
+        (false, FilterMode::Linear, FilterMode::Nearest, FilterMode::Linear) => {
+            D3D12_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR
         }
-        (FilterMode::Linear, FilterMode::Linear, FilterMode::Nearest) => {
-            Direct3D12::D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT
+        (false, FilterMode::Linear, FilterMode::Linear, FilterMode::Nearest) => {
+            D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT
         }
-        (FilterMode::Linear, FilterMode::Linear, FilterMode::Linear) => {
-            Direct3D12::D3D12_FILTER_MIN_MAG_MIP_LINEAR
+        (false, FilterMode::Linear, FilterMode::Linear, FilterMode::Linear) => {
+            D3D12_FILTER_MIN_MAG_MIP_LINEAR
+        }
+        (true, FilterMode::Nearest, FilterMode::Nearest, FilterMode::Nearest) => {
+            D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT
+        }
+        (true, FilterMode::Nearest, FilterMode::Nearest, FilterMode::Linear) => {
+            D3D12_FILTER_COMPARISON_MIN_MAG_POINT_MIP_LINEAR
+        }
+        (true, FilterMode::Nearest, FilterMode::Linear, FilterMode::Nearest) => {
+            D3D12_FILTER_COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT
+        }
+        (true, FilterMode::Nearest, FilterMode::Linear, FilterMode::Linear) => {
+            D3D12_FILTER_COMPARISON_MIN_POINT_MAG_MIP_LINEAR
+        }
+        (true, FilterMode::Linear, FilterMode::Nearest, FilterMode::Nearest) => {
+            D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_MIP_POINT
+        }
+        (true, FilterMode::Linear, FilterMode::Nearest, FilterMode::Linear) => {
+            D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR
+        }
+        (true, FilterMode::Linear, FilterMode::Linear, FilterMode::Nearest) => {
+            D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT
+        }
+        (true, FilterMode::Linear, FilterMode::Linear, FilterMode::Linear) => {
+            D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR
         }
     }
 }

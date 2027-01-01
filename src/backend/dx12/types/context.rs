@@ -158,7 +158,7 @@ pub type ContextFenceEntry = (DeviceHandle, Direct3D12::ID3D12Fence, Arc<AtomicU
 pub type SharedContextFences =
     Arc<std::sync::RwLock<HashMap<super::super::ContextHandle, ContextFenceEntry>>>;
 
-fn slot_requirements_met(
+pub(super) fn slot_requirements_met(
     requirements: &[(super::super::ContextHandle, u64)],
     context_fences: &HashMap<super::super::ContextHandle, ContextFenceEntry>,
 ) -> bool {

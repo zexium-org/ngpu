@@ -80,6 +80,7 @@ pub(in crate::backend::dx12) fn import_external(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
+    logical_device.drain_slot_reclamations(&state.contexts.fences);
     let raw = windows::Win32::Foundation::HANDLE(shared.get() as *mut std::ffi::c_void);
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {
@@ -107,9 +108,18 @@ pub(in crate::backend::dx12) fn import_external(
             .logical
             .get(&device_handle)
             .context("Invalid device handle")?;
-        let offset = logical_device
+        let offset = match logical_device
             .resource_registry
-            .register_texture_sampled(handle);
+            .register_texture_sampled(handle)
+        {
+            Ok(offset) => offset,
+            Err(error) => {
+                for created in handles {
+                    super::lifecycle::destroy(state, created);
+                }
+                return Err(error);
+            }
+        };
         let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: format_to_dxgi(plane.format),
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,

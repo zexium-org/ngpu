@@ -11,6 +11,7 @@ use super::{
     GpuCommand, GraphCommand, RenderCommand, ResourceBarrier, ResourceCategory, Stage, Usage,
     types,
 };
+use crate::sync::RwLockExt as _;
 
 pub(in crate::backend::dx12) const fn compute_submit_tail_barrier(
     on_direct_queue: bool,
@@ -56,54 +57,149 @@ pub(in crate::backend::dx12) fn buffer_stride_for_bindless_index(
     None
 }
 
+fn deferred_slot(category: Option<ResourceCategory>, index: u32, slots: &mut Vec<DeferredSlot>) {
+    match category {
+        Some(ResourceCategory::Sampler) => slots.push(DeferredSlot::Sampler(index)),
+        Some(_) => slots.push(DeferredSlot::CbvSrvUav(index)),
+        // Category unknown (no pipeline bound, or reflection has no entry):
+        // record both heaps. Over-approximating only delays reclamation;
+        // recording a sampler index as CBV/SRV/UAV left the sampler slot
+        // with no recorded usage, so it never recycled.
+        None => {
+            slots.push(DeferredSlot::CbvSrvUav(index));
+            slots.push(DeferredSlot::Sampler(index));
+        }
+    }
+}
+
+fn collect_raw_bind(
+    indices: &[u32],
+    categories: Option<&[Option<ResourceCategory>]>,
+    slots: &mut Vec<DeferredSlot>,
+) {
+    for (position, &index) in indices.iter().enumerate() {
+        let category = categories.and_then(|cats| cats.get(position).copied().flatten());
+        deferred_slot(category, index, slots);
+    }
+}
+
+/// Frame-table selector/table descriptors are read by every submission's
+/// prologue but appear in no bind command; record them explicitly or their
+/// slots queue with no usage and never recycle under context churn.
+fn collect_frame_table_slots(scope: &super::Dx12SubmitScope<'_>, slots: &mut Vec<DeferredSlot>) {
+    let frame_table = scope.frame_table();
+    slots.push(DeferredSlot::CbvSrvUav(frame_table.selector_slot));
+    slots.push(DeferredSlot::CbvSrvUav(frame_table.table_slot));
+}
+
+type PipelineCategories = std::collections::HashMap<u64, Vec<Option<ResourceCategory>>>;
+
+/// Clones push-constant categories out of the pipeline tables so the table
+/// locks are not held while walking commands.
+fn pipeline_categories(
+    scope: &super::Dx12SubmitScope<'_>,
+) -> (PipelineCategories, PipelineCategories, PipelineCategories) {
+    let compute = scope
+        .compute_pipelines()
+        .read_unpoisoned()
+        .entries
+        .iter()
+        .map(|(handle, pipeline)| (*handle, pipeline.push_constant_categories.clone()))
+        .collect();
+    let rt = scope
+        .rt_pipelines()
+        .read_unpoisoned()
+        .entries
+        .iter()
+        .map(|(handle, pipeline)| (*handle, pipeline.push_constant_categories.clone()))
+        .collect();
+    let render = scope
+        .pipelines()
+        .read_unpoisoned()
+        .entries
+        .iter()
+        .map(|(handle, pipeline)| (*handle, pipeline.push_constant_categories.clone()))
+        .collect();
+    (compute, rt, render)
+}
+
 pub(in crate::backend::dx12) fn collect_bindless_slots_from_gpu_commands(
+    scope: &super::Dx12SubmitScope<'_>,
     commands: &[GpuCommand],
-    _buffers: &std::collections::HashMap<super::super::BufferHandle, types::BufferState>,
 ) -> Vec<DeferredSlot> {
     let mut slots = Vec::new();
+    collect_frame_table_slots(scope, &mut slots);
+    let (compute, rt, _render) = pipeline_categories(scope);
+    let mut categories: Option<&[Option<ResourceCategory>]> = None;
     for cmd in commands {
-        if let GpuCommand::BindResourcesRaw { indices, .. } = cmd {
-            slots.extend(indices.iter().copied().map(DeferredSlot::CbvSrvUav));
+        match cmd {
+            GpuCommand::SetPipeline(handle) => {
+                categories = compute.get(handle).map(Vec::as_slice);
+            }
+            GpuCommand::SetRayTracingPipeline(handle) => {
+                categories = rt.get(handle).map(Vec::as_slice);
+            }
+            GpuCommand::BindResourcesRaw { indices, .. } => {
+                collect_raw_bind(indices, categories, &mut slots);
+            }
+            _ => {}
         }
     }
     slots
 }
 
 pub(in crate::backend::dx12) fn collect_bindless_slots_from_graph_commands(
+    scope: &super::Dx12SubmitScope<'_>,
     commands: &[GraphCommand],
     buffers: &std::collections::HashMap<super::super::BufferHandle, types::BufferState>,
 ) -> Vec<DeferredSlot> {
     let mut slots = Vec::new();
+    collect_frame_table_slots(scope, &mut slots);
+    let (compute, rt, render) = pipeline_categories(scope);
+    let mut compute_categories: Option<&[Option<ResourceCategory>]> = None;
+    let mut render_categories: Option<&[Option<ResourceCategory>]> = None;
     for gc in commands {
         match gc {
-            GraphCommand::Compute(cmd) => {
-                slots.extend(collect_bindless_slots_from_gpu_commands(
-                    std::slice::from_ref(cmd),
-                    buffers,
-                ));
-            }
+            GraphCommand::Compute(cmd) => match cmd {
+                GpuCommand::SetPipeline(handle) => {
+                    compute_categories = compute.get(handle).map(Vec::as_slice);
+                }
+                GpuCommand::SetRayTracingPipeline(handle) => {
+                    compute_categories = rt.get(handle).map(Vec::as_slice);
+                }
+                GpuCommand::BindResourcesRaw { indices, .. } => {
+                    collect_raw_bind(indices, compute_categories, &mut slots);
+                }
+                _ => {}
+            },
             GraphCommand::Render {
                 commands: render_cmds,
                 ..
             } => {
                 for rc in render_cmds {
                     match rc {
+                        RenderCommand::SetPipeline(handle)
+                        | RenderCommand::SetMeshPipeline(handle) => {
+                            render_categories = render.get(handle).map(Vec::as_slice);
+                        }
                         RenderCommand::BindResources {
                             buffers: buf_handles,
                         } => {
-                            for h in buf_handles {
-                                if let Some(offset) = buffers.get(h).and_then(|b| b.bindless_offset)
+                            for handle in buf_handles {
+                                if let Some(offset) =
+                                    buffers.get(handle).and_then(|b| b.bindless_offset)
                                 {
                                     slots.push(DeferredSlot::CbvSrvUav(offset));
                                 }
                             }
                         }
                         RenderCommand::BindResourcesRaw { indices, .. } => {
-                            slots.extend(indices.iter().copied().map(DeferredSlot::CbvSrvUav));
+                            collect_raw_bind(indices, render_categories, &mut slots);
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
-                            slots
-                                .extend(handles.iter().map(|h| DeferredSlot::CbvSrvUav(h.index())));
+                            for handle in handles {
+                                deferred_slot(Some(handle.category()), handle.index(), &mut slots);
+                            }
                         }
                         _ => {}
                     }
