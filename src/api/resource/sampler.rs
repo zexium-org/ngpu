@@ -1,5 +1,6 @@
 use super::super::Result;
 use super::common::{BindlessId, Owned, backend_of};
+use super::kind::{AccelCategory, ReadAccess, SamplerCategory};
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{ResourceAccess, ResourceCategory};
 use std::sync::Arc;
@@ -56,7 +57,7 @@ impl Sampler {
     }
 
     #[must_use]
-    pub fn bindless_id(&self) -> Option<BindlessId> {
+    pub fn bindless_id(&self) -> Option<BindlessId<SamplerCategory, ReadAccess>> {
         self.shared.id.and_then(|index| {
             BindlessId::issue(
                 &self.shared.owned.runtime,
@@ -72,7 +73,7 @@ impl Sampler {
 
 impl crate::accel::AccelerationStructure {
     #[must_use]
-    pub fn bindless_id(&self) -> Option<BindlessId> {
+    pub fn bindless_id(&self) -> Option<BindlessId<AccelCategory, ReadAccess>> {
         // An unbuilt structure has undefined contents; issuing an id would
         // let a shader trace against it. Record a build first.
         if !self.is_gpu_built() {

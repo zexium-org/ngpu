@@ -14,6 +14,7 @@ use crate::shader::{
 use crate::types::{ResourceAccess, ResourceCategory};
 #[cfg(feature = "graphics")]
 use crate::types::{TextureFlags, TextureKind};
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -40,12 +41,17 @@ fn expected_categories<S>(shader: &ShaderModule<S>) -> ExpectedCategories {
         .into()
 }
 
-/// Compute pipeline; clones share one pipeline.
+/// Compute pipeline; clones share one pipeline. `Sig` is the
+/// binding signature proven at creation; the default erased form
+/// validates slots at record time instead.
 #[derive(Clone)]
-pub struct ComputePipeline {
+pub struct ComputePipeline<
+    Sig: super::signature::PipelineSignature = super::signature::AnySignature,
+> {
     runtime: Runtime,
     inner: Arc<crate::compute::ComputePipeline>,
     expected: ExpectedCategories,
+    _marker: PhantomData<Sig>,
 }
 
 impl ComputePipeline {
@@ -56,9 +62,46 @@ impl ComputePipeline {
             runtime: runtime.clone(),
             inner: Arc::new(inner),
             expected: expected_categories(desc.shader),
+            _marker: PhantomData,
         })
     }
 
+    /// Create with signature proof: every declared slot must be
+    /// known and match `Sig` (write/read-write normalized), once.
+    pub(super) fn create_typed<Sig: super::signature::PipelineSignature>(
+        runtime: &Runtime,
+        desc: &ComputePipelineDesc<'_>,
+    ) -> Result<ComputePipeline<Sig>> {
+        let erased = Self::create(runtime, desc)?;
+        let declared = &erased.expected;
+        let matches = declared.len() == Sig::SLOTS.len()
+            && declared
+                .iter()
+                .zip(Sig::SLOTS)
+                .all(|(declared, slot)| match (declared, slot) {
+                    (Some((category, access)), Some((want_category, want_access))) => {
+                        category == want_category
+                            && access.satisfies(*want_access)
+                            && want_access.satisfies(*access)
+                    }
+                    _ => false,
+                });
+        if !matches {
+            return Err(crate::error::NgpuError::Validation(format!(
+                "pipeline signature does not match shader slots: declared {declared:?}, signature {:?}",
+                Sig::SLOTS
+            )));
+        }
+        Ok(ComputePipeline {
+            runtime: erased.runtime,
+            inner: erased.inner,
+            expected: erased.expected,
+            _marker: PhantomData,
+        })
+    }
+}
+
+impl<Sig: super::signature::PipelineSignature> ComputePipeline<Sig> {
     pub(super) fn expected_categories(&self) -> ExpectedCategories {
         Arc::clone(&self.expected)
     }
@@ -418,5 +461,241 @@ impl RenderTarget {
             Some(self.keepalive()),
             None,
         ))
+    }
+}
+
+/// Attachment signature with compile-time color count `N`
+/// (1 to [`crate::types::MAX_COLOR_TARGETS`], enforced at
+/// construction): color formats, depth format, and sample count.
+///
+/// A pipeline spec is compatible with a target spec when formats
+/// and sample count match and the pipeline depth is either absent
+/// (depth test off over a depth target stays legal) or equal.
+#[cfg(feature = "graphics")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachmentSpec<const N: usize> {
+    pub formats: [crate::types::RenderFormat; N],
+    pub depth: Option<crate::types::DepthFormat>,
+    pub sample_count: crate::types::SampleCount,
+}
+
+#[cfg(feature = "graphics")]
+impl<const N: usize> AttachmentSpec<N> {
+    #[must_use]
+    pub const fn new(
+        formats: [crate::types::RenderFormat; N],
+        depth: Option<crate::types::DepthFormat>,
+        sample_count: crate::types::SampleCount,
+    ) -> Self {
+        const {
+            assert!(
+                N >= 1 && N <= crate::types::MAX_COLOR_TARGETS,
+                "color attachment count out of range"
+            );
+        }
+        Self {
+            formats,
+            depth,
+            sample_count,
+        }
+    }
+
+    /// Whether a pipeline with spec `pipeline` may draw into a
+    /// target with spec `self`.
+    #[must_use]
+    pub fn accepts_pipeline(&self, pipeline: &Self) -> bool {
+        self.formats == pipeline.formats
+            && self.sample_count == pipeline.sample_count
+            && pipeline.depth.is_none_or(|depth| Some(depth) == self.depth)
+    }
+}
+
+/// [`RenderTargetDesc`] with compile-time color count `N`.
+#[cfg(feature = "graphics")]
+#[derive(Debug, Clone, Copy)]
+pub struct RenderTargetDescN<const N: usize> {
+    pub extent: crate::types::Extent2D,
+    pub spec: AttachmentSpec<N>,
+}
+
+#[cfg(feature = "graphics")]
+impl<const N: usize> RenderTargetDescN<N> {
+    #[must_use]
+    pub fn erase(&self) -> RenderTargetDesc {
+        RenderTargetDesc {
+            extent: self.extent,
+            color_formats: self.spec.formats.to_vec(),
+            depth: self.spec.depth,
+            sample_count: self.spec.sample_count,
+        }
+    }
+}
+
+/// [`RenderPipelineDesc`] with compile-time color count `N`.
+#[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub struct RenderPipelineDescN<'a, const N: usize> {
+    pub vertex: &'a ShaderModule<VertexStage>,
+    pub fragment: &'a ShaderModule<FragmentStage>,
+    pub vertex_layout: crate::types::VertexBufferLayout,
+    pub topology: crate::types::PrimitiveTopology,
+    pub targets: [crate::types::ColorTargetState; N],
+    pub depth_stencil: Option<crate::types::DepthStencilState>,
+    pub sample_count: crate::types::SampleCount,
+}
+
+#[cfg(feature = "graphics")]
+impl<const N: usize> RenderPipelineDescN<'_, N> {
+    #[must_use]
+    pub fn spec(&self) -> AttachmentSpec<N> {
+        AttachmentSpec::new(
+            self.targets.map(|target| target.format),
+            self.depth_stencil.as_ref().map(|state| state.format),
+            self.sample_count,
+        )
+    }
+
+    #[must_use]
+    pub fn erase(&self) -> RenderPipelineDesc<'_> {
+        RenderPipelineDesc {
+            vertex: self.vertex,
+            fragment: self.fragment,
+            vertex_layout: self.vertex_layout.clone(),
+            topology: self.topology,
+            targets: &self.targets,
+            depth_stencil: self.depth_stencil.clone(),
+            sample_count: self.sample_count,
+        }
+    }
+}
+
+/// Render target proven to have exactly `N` color attachments with
+/// a known [`AttachmentSpec`]. Erase to [`RenderTarget`] for
+/// heterogeneous storage (surface targets stay on the erased,
+/// runtime-checked path).
+#[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub struct RenderTargetN<const N: usize> {
+    target: RenderTarget,
+    spec: AttachmentSpec<N>,
+}
+
+/// Render pipeline proven to have exactly `N` color targets with a
+/// known [`AttachmentSpec`].
+#[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub struct RenderPipelineN<const N: usize> {
+    pipeline: RenderPipeline,
+    spec: AttachmentSpec<N>,
+}
+
+/// Proof that one specific target and pipeline are attachment-
+/// compatible, checked once by
+/// [`RenderTargetN::prove_pipeline`].
+///
+/// Bound to both objects by
+/// identity; a proof for another pair is rejected at record time
+/// by one handle comparison instead of the full format/sample/
+/// depth scan.
+#[cfg(feature = "graphics")]
+#[derive(Debug, Clone, Copy)]
+pub struct PassProof<const N: usize> {
+    pub(super) target_raw: u64,
+    pub(super) pipeline_raw: u64,
+}
+
+#[cfg(feature = "graphics")]
+impl<const N: usize> RenderTargetN<N> {
+    pub(super) fn create(runtime: &Runtime, desc: &RenderTargetDescN<N>) -> Result<Self> {
+        Ok(Self {
+            target: RenderTarget::create(runtime, &desc.erase())?,
+            spec: desc.spec,
+        })
+    }
+
+    /// Adopt an erased target; `None` unless it has exactly `N`
+    /// color attachments, all in the render-format subset.
+    #[must_use]
+    pub fn try_from_erased(target: RenderTarget) -> Option<Self> {
+        let formats: [crate::types::RenderFormat; N] = target
+            .formats()
+            .iter()
+            .map(|format| crate::types::RenderFormat::from_texture_format(*format))
+            .collect::<Option<Vec<_>>>()?
+            .try_into()
+            .ok()?;
+        Some(Self {
+            spec: AttachmentSpec::new(formats, target.depth_format(), target.sample_count()),
+            target,
+        })
+    }
+
+    #[must_use]
+    pub const fn spec(&self) -> &AttachmentSpec<N> {
+        &self.spec
+    }
+
+    #[must_use]
+    pub fn erase(self) -> RenderTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn as_erased(&self) -> &RenderTarget {
+        &self.target
+    }
+
+    /// Check attachment compatibility against `pipeline` once and
+    /// mint the identity-bound proof for the proven pass path.
+    #[must_use]
+    pub fn prove_pipeline(&self, pipeline: &RenderPipelineN<N>) -> Option<PassProof<N>> {
+        self.spec
+            .accepts_pipeline(&pipeline.spec)
+            .then_some(PassProof {
+                target_raw: self.target.raw(),
+                pipeline_raw: pipeline.pipeline.raw(),
+            })
+    }
+}
+
+#[cfg(feature = "graphics")]
+impl<const N: usize> RenderPipelineN<N> {
+    pub(super) fn create(runtime: &Runtime, desc: &RenderPipelineDescN<'_, N>) -> Result<Self> {
+        Ok(Self {
+            spec: desc.spec(),
+            pipeline: RenderPipeline::create(runtime, &desc.erase())?,
+        })
+    }
+
+    /// Adopt an erased pipeline; `None` unless it has exactly `N`
+    /// color targets.
+    #[must_use]
+    pub fn try_from_erased(pipeline: RenderPipeline) -> Option<Self> {
+        let formats: [crate::types::RenderFormat; N] = pipeline
+            .targets()
+            .iter()
+            .map(|target| target.format)
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()?;
+        Some(Self {
+            spec: AttachmentSpec::new(formats, pipeline.depth_format(), pipeline.sample_count()),
+            pipeline,
+        })
+    }
+
+    #[must_use]
+    pub const fn spec(&self) -> &AttachmentSpec<N> {
+        &self.spec
+    }
+
+    #[must_use]
+    pub fn erase(self) -> RenderPipeline {
+        self.pipeline
+    }
+
+    #[must_use]
+    pub const fn as_erased(&self) -> &RenderPipeline {
+        &self.pipeline
     }
 }

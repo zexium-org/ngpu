@@ -11,8 +11,8 @@ pub(in super::super) fn usage_to_vk_stage(
     on_graphics_queue: bool,
 ) -> sys::PipelineStageFlags2 {
     use sys::PipelineStageFlags2 as VkStage;
-    let stage = usage.stage;
-    let access = usage.access;
+    let stage = usage.stage();
+    let access = usage.access();
     let mut out = VkStage::empty();
     if stage.contains(Stage::COMPUTE) {
         out |= VkStage::COMPUTE_SHADER;
@@ -185,8 +185,8 @@ pub(in super::super) fn usage_to_vk_access(
 ) -> sys::AccessFlags2 {
     use sys::AccessFlags2 as VkAccess;
     use sys::PipelineStageFlags2 as VkStage;
-    let resolved = usage.resolved(!for_buffer);
-    let access = resolved.access;
+    let resolved = usage;
+    let access = resolved.access();
     let vk_stage = usage_to_vk_stage(resolved, on_graphics_queue);
     let writes = resolved.writes();
     let shader_stage = vk_stage.intersects(
@@ -219,10 +219,10 @@ pub(in super::super) fn usage_to_vk_access(
     }
     if access.contains(Access::ATTACHMENT) && !for_buffer {
         // Color unless depth-only, depth unless color-only; neither or both means both.
-        let color = !resolved.stage.contains(Stage::DEPTH_STENCIL)
-            || resolved.stage.contains(Stage::COLOR_OUTPUT);
-        let depth = !resolved.stage.contains(Stage::COLOR_OUTPUT)
-            || resolved.stage.contains(Stage::DEPTH_STENCIL);
+        let color = !resolved.stage().contains(Stage::DEPTH_STENCIL)
+            || resolved.stage().contains(Stage::COLOR_OUTPUT);
+        let depth = !resolved.stage().contains(Stage::COLOR_OUTPUT)
+            || resolved.stage().contains(Stage::DEPTH_STENCIL);
         if color && vk_stage.contains(VkStage::COLOR_ATTACHMENT_OUTPUT) {
             if access.contains(Access::READ) {
                 out |= VkAccess::COLOR_ATTACHMENT_READ;
@@ -251,7 +251,7 @@ pub(in super::super) fn usage_to_vk_access(
     if access.contains(Access::INDEX_FETCH) && vk_stage.contains(VkStage::VERTEX_INPUT) {
         out |= VkAccess::INDEX_READ;
     }
-    if resolved.stage.contains(Stage::ACCEL_BUILD)
+    if resolved.stage().contains(Stage::ACCEL_BUILD)
         && vk_stage.contains(VkStage::ACCELERATION_STRUCTURE_BUILD_KHR)
     {
         out |= if writes {
@@ -285,13 +285,13 @@ pub(in super::super) fn usage_to_vk_layout(
     usage: Usage,
     settled_read_layout: sys::VkImageLayout,
 ) -> sys::VkImageLayout {
-    let resolved = usage.resolved(true);
-    if resolved.stage.contains(Stage::PRESENT) {
+    let resolved = usage;
+    if resolved.stage().contains(Stage::PRESENT) {
         return sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
     let kind = resolved.kind();
-    let attachment_layout = if resolved.stage.contains(Stage::DEPTH_STENCIL)
-        && !resolved.stage.contains(Stage::COLOR_OUTPUT)
+    let attachment_layout = if resolved.stage().contains(Stage::DEPTH_STENCIL)
+        && !resolved.stage().contains(Stage::COLOR_OUTPUT)
     {
         sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
     } else {
@@ -314,8 +314,8 @@ pub(in super::super) fn usage_to_vk_layout(
     // barrier is a no-op for depth attachments).
     if kind.contains(Access::ATTACHMENT)
         && !kind.contains(Access::SAMPLED)
-        && resolved.stage.contains(Stage::DEPTH_STENCIL)
-        && !resolved.stage.contains(Stage::COLOR_OUTPUT)
+        && resolved.stage().contains(Stage::DEPTH_STENCIL)
+        && !resolved.stage().contains(Stage::COLOR_OUTPUT)
     {
         return attachment_layout;
     }
@@ -394,10 +394,8 @@ pub(in super::super) fn record_resource_barriers(
     let mut buffer_barriers = Vec::new();
     let mut image_barriers = Vec::new();
     for barrier in &merged {
-        // Resolve first so implied access kinds contribute their stages.
-        let is_texture = barrier.resource.is_texture();
-        let src_stage = usage_to_vk_stage(barrier.before.resolved(is_texture), on_graphics_queue);
-        let dst_stage = usage_to_vk_stage(barrier.after.resolved(is_texture), on_graphics_queue);
+        let src_stage = usage_to_vk_stage(barrier.before, on_graphics_queue);
+        let dst_stage = usage_to_vk_stage(barrier.after, on_graphics_queue);
         match barrier.resource {
             BarrierResource::Buffer(handle) => {
                 buffer_barriers.extend(buffers.entries.get(&handle).map(|state| {

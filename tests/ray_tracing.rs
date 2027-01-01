@@ -77,6 +77,7 @@ impl Scene {
     fn tlas_binding(&self) -> Result<BindlessId> {
         self.tlas
             .bindless_id()
+            .map(ngpu::api::BindlessId::erase)
             .ok_or_else(|| NgpuError::Validation("TLAS has no binding".to_string()))
     }
 }
@@ -140,7 +141,7 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
             blas: &blas,
             transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             mask: instance_mask,
-            custom_index: 0,
+            custom_index: ngpu::api::InstanceCustomIndex::ZERO,
         }],
     });
     stage("TLAS build submit");

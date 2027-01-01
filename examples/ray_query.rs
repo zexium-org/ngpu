@@ -3,13 +3,14 @@
 //! Run: `cargo run --example ray_query --features examples`
 
 use ngpu::api::{
-    AccelBuild, Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc,
-    BufferUsage, ComputePipeline, ComputePipelineDesc, Device, Extent2D, Maintain, MemoryPlacement,
-    MipLevels, Queue, ResourceBarrier, ShaderDesc, Stage, StorageFormat, SubmissionIndex, Texture,
-    TextureDesc, TextureKindDesc, Usage,
+    AccelBuild, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage,
+    ComputePipeline, ComputePipelineDesc, Device, Extent2D, Maintain, MemoryPlacement, MipLevels,
+    Queue, ResourceBarrier, ShaderDesc, StorageFormat, SubmissionIndex, Texture, TextureDesc,
+    TextureKindDesc, TextureUse,
 };
 use ngpu::api::{
-    AccelInstance, AccelerationStructure, Instance, RequestAdapterOptions, RuntimeDescriptor,
+    AccelInstance, AccelerationStructure, Instance, InstanceCustomIndex, RequestAdapterOptions,
+    RuntimeDescriptor,
 };
 use ngpu::api::{NgpuError, Result};
 use ngpu::api::{ResourceAccess, TextureFlags};
@@ -124,10 +125,6 @@ fn binding(id: Option<BindlessId>, what: &str) -> Result<BindlessId> {
     id.ok_or_else(|| NgpuError::Validation(format!("{what} has no binding")))
 }
 
-const fn usage(access: Access, stage: Stage) -> Usage {
-    Usage { access, stage }
-}
-
 fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
     let (width, height) = output.size();
     device.create_texture(&TextureDesc {
@@ -211,7 +208,7 @@ impl App {
                 blas: &blas,
                 transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
                 mask: 0xFF,
-                custom_index: 0,
+                custom_index: InstanceCustomIndex::ZERO,
             }],
         });
         let built = queue.submit([encoder.finish()?])?;
@@ -227,7 +224,7 @@ impl App {
             usage: BufferUsage::empty(),
         })?;
         let scratch = create_scratch(&device, &output)?;
-        let tlas_id = binding(tlas.bindless_id(), "TLAS")?;
+        let tlas_id = binding(tlas.bindless_id().map(ngpu::api::BindlessId::erase), "TLAS")?;
 
         Ok(self.state.insert(RenderState {
             window,
@@ -277,8 +274,8 @@ impl RenderState {
         let mut encoder = self.device.create_command_encoder(Some("ray_query"));
         encoder.barrier(&[ResourceBarrier::Texture {
             texture: &self.scratch,
-            before: usage(Access::Read, Stage::Transfer),
-            after: usage(Access::Write, Stage::Compute),
+            before: TextureUse::COPY_READ,
+            after: TextureUse::COMPUTE_STORAGE_WRITE,
         }]);
         {
             let pass = encoder.begin_compute_pass(Some("rays"));
@@ -307,8 +304,8 @@ impl RenderState {
         }
         encoder.barrier(&[ResourceBarrier::Texture {
             texture: &self.scratch,
-            before: usage(Access::Write, Stage::Compute),
-            after: usage(Access::Read, Stage::Transfer),
+            before: TextureUse::COMPUTE_STORAGE_WRITE,
+            after: TextureUse::COPY_READ,
         }]);
         self.last_submission = Some(self.output.present_texture(
             &self.queue,

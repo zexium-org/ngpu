@@ -3,7 +3,7 @@
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
 use ngpu::api::{
-    Access, Buffer, BufferDesc, BufferKindDesc, BufferUsage, CommandBuffer, ComputePipeline,
+    Buffer, BufferDesc, BufferKindDesc, BufferUsage, BufferUse, CommandBuffer, ComputePipeline,
     ComputePipelineDesc, Device, Maintain, MemoryPlacement, Queue, ResourceUse, ShaderDesc,
 };
 use std::hint::black_box;
@@ -67,7 +67,10 @@ fn record_passes(device: &Device, pipeline: &ComputePipeline, buffer: &Buffer, p
     for i in 0..passes {
         let pass = encoder.begin_compute_pass(None);
         let mut pass = pass.set_pipeline(pipeline);
-        pass.declare_uses(&[ResourceUse::buffer(buffer, Access::Write)]);
+        pass.declare_uses(&[ResourceUse::buffer(
+            buffer,
+            BufferUse::COMPUTE_STORAGE_WRITE,
+        )]);
         pass.set_push_constants(ngpu::api::PushWords::new([
             u32::try_from(i).unwrap_or(u32::MAX)
         ]));
@@ -142,7 +145,7 @@ fn record_declared(
     device: &Device,
     pipeline: &ComputePipeline,
     buffers: &[Buffer],
-    access: Access,
+    access: BufferUse,
 ) -> CommandBuffer {
     let uses: Vec<ResourceUse<'_>> = buffers
         .iter()
@@ -181,7 +184,10 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
         let submits = (262_144 / resources.max(1)).clamp(50, 2_000);
         let submits = if quick() { submits / 4 } else { submits };
         // Prime the tracker so the first timed submission also transitions.
-        for access in [Access::Write, Access::Read] {
+        for access in [
+            BufferUse::COMPUTE_STORAGE_WRITE,
+            BufferUse::COMPUTE_SHADER_READ,
+        ] {
             let _ = queue
                 .submit([record_declared(device, pipeline, declared, access)])
                 .expect("warmup submit");
@@ -191,9 +197,9 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
             let recorded: Vec<CommandBuffer> = (0..submits)
                 .map(|i| {
                     let access = if i % 2 == 0 {
-                        Access::Write
+                        BufferUse::COMPUTE_STORAGE_WRITE
                     } else {
-                        Access::Read
+                        BufferUse::COMPUTE_SHADER_READ
                     };
                     record_declared(device, pipeline, declared, access)
                 })

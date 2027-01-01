@@ -7,17 +7,42 @@ while its target count is unchanged.
 
 ## Counts
 
-| Metric | Baseline | After stage 7 | Counted by |
+| Metric | Baseline | After stage 8 | Counted by |
 | --- | ---: | ---: | --- |
-| `src/` files / lines | 520 / 114,262 | 520 / 120,217 | `find src -name '*.rs'`, line sum |
-| `fail_validation` sites | 48 | 40 | `grep -rn fail_validation src` |
-| `NgpuError::Validation` constructions | 115 | 121 | `grep -rn 'NgpuError::Validation' src` |
-| named constants in `src/` | 264 | 273 | `grep -rn 'const [A-Z_]*:' src` |
-| compile-fail doctests | 4 | 14 | `cargo test --doc` (paired `no_run` counterparts) |
+| `src/` files / lines | 520 / 114,262 | 523 / 121,785 | `find src -name '*.rs'`, line sum |
+| `fail_validation` sites | 48 | 51 | `grep -rn fail_validation src` |
+| `NgpuError::Validation` constructions | 115 | 130 | `grep -rn 'NgpuError::Validation' src` |
+| named constants in `src/` | 264 | 315 | `grep -rn 'const [A-Z_]*:' src` |
+| compile-fail doctests | 4 | 17 | `cargo test --doc` (paired `no_run` counterparts) |
 
 Already guaranteed by types (keep, covered by compile-fail doctests):
 `Surface<'w>`/`SurfaceFrame<'w>` window borrow, `present(self)`,
 `finish(self)`, exclusive pass borrow of the encoder.
+
+## Stage 8 outcome
+
+Stage 8 (kind typing and signature types): `Buffer<K>` / `Texture<K>`
+kind markers with legal-only `read_id` / `write_id` forms,
+`BindlessId<C, A>` category/access markers with explicit `erase()`,
+`ComputePipeline<Sig>` signature proof checked once at creation
+(typed `set_bindings_typed` runs no category/access branches; the
+erased path keeps record-time validation, so the branch is removed
+from the typed path, not from the code), `BufferUse` / `TextureUse`
+barrier vocabulary with legacy `Access`/`Stage` aliases and
+`Usage::validate`/`resolved` deleted, `Blas<S>` / `Tlas<S>` typestate
+with `InstanceCustomIndex` (24-bit), range proof types
+(`BufferSlice`, `TextureRegion`, `AlignedOffset`, `MipLevel`), and
+attachment-count proof (`AttachmentSpec<N>`, `RenderTargetN<N>`,
+`RenderPipelineN<N>`, `PassProof<N>`). Compile-fail doctests 14 -> 17.
+
+Counts rose because the typed paths are additive: erased forms remain
+for heterogeneous/downstream use, and the new entry points guard
+pairwise runtime facts (equal lengths, overlap, proof identity) with
+new `fail_validation` sites (40 -> 51) and signature/typed-creation
+mismatches with new `Validation` constructions (121 -> 130). Named
+constants 273 -> 315 are mostly `BufferUse`/`TextureUse` vocabulary.
+Deleting the erased paths after downstream follow-up is what removes
+the remaining branches; that is not claimed here.
 
 ## Stages 6-7 outcome
 

@@ -1,5 +1,7 @@
 use super::super::CommandEncoder;
+use super::super::passes::NoPipeline;
 use super::{ColorAttachment, RenderPass, RenderPassDesc, RenderPassInner, RenderPassState};
+use crate::api::pipeline::{PassProof, RenderTargetN};
 use crate::backend::RenderCommand;
 use crate::types::{ColorPassOps, MAX_COLOR_TARGETS, SampleCount, TextureFormat};
 
@@ -131,5 +133,28 @@ impl CommandEncoder {
                 bound_union: Vec::new(),
             },
         }
+    }
+
+    /// Begin a pass over a proven target with exactly `N` color
+    /// attachments. Attachment count is compile-time; attachment
+    /// indices and the proof's target identity still validate.
+    /// Pair with `set_pipeline_proven` to skip the format, sample,
+    /// and depth scan (checked once when the proof was minted).
+    pub fn begin_render_pass_proven<const N: usize>(
+        &mut self,
+        target: &RenderTargetN<N>,
+        colors: &[ColorAttachment<'_>; N],
+        depth_clear: Option<f32>,
+        proof: &PassProof<N>,
+    ) -> RenderPass<'_, NoPipeline, N> {
+        if proof.target_raw != target.as_erased().raw() {
+            self.fail_validation("pass proof was minted for a different render target");
+        }
+        let pass = self.begin_render_pass(&RenderPassDesc {
+            label: None,
+            colors,
+            depth_clear,
+        });
+        pass.transition()
     }
 }

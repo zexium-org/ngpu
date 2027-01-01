@@ -7,8 +7,9 @@
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
 use ngpu::api::{
-    Access, Buffer, BufferDesc, BufferKindDesc, BufferUsage, ComputePipeline, ComputePipelineDesc,
-    Device, Maintain, MemoryPlacement, Queue, ResourceUse, Sampler, SamplerDesc, ShaderDesc,
+    Buffer, BufferDesc, BufferKindDesc, BufferUsage, BufferUse, ComputePipeline,
+    ComputePipelineDesc, Device, Maintain, MemoryPlacement, Queue, ResourceUse, Sampler,
+    SamplerDesc, ShaderDesc,
 };
 use std::collections::VecDeque;
 use std::hint::black_box;
@@ -83,7 +84,7 @@ fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Fram
         .collect();
     let uses: Vec<ResourceUse<'_>> = buffers
         .iter()
-        .map(|buffer| ResourceUse::buffer(buffer, Access::Write))
+        .map(|buffer| ResourceUse::buffer(buffer, BufferUse::COMPUTE_STORAGE_WRITE))
         .collect();
     let mut encoder = device.create_command_encoder(Some("churn"));
     {

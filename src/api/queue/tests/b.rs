@@ -1,18 +1,18 @@
 use super::super::derive::derive_barriers;
 use super::*;
 
-use crate::barrier::Stage;
+use crate::barrier::{Access, Stage};
 
 /// Resolved use for a texture read declared in a render pass.
-const RENDER_SAMPLED_READ: Usage = Usage {
-    access: Access::READ.union(Access::SAMPLED),
-    stage: Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
-};
+const RENDER_SAMPLED_READ: Usage = Usage::new(
+    Access::READ.union(Access::SAMPLED),
+    Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
+);
 /// Resolved use for a buffer write declared in a render pass.
-const RENDER_STORAGE_WRITE: Usage = Usage {
-    access: Access::READ.union(Access::WRITE).union(Access::STORAGE),
-    stage: Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
-};
+const RENDER_STORAGE_WRITE: Usage = Usage::new(
+    Access::READ.union(Access::WRITE).union(Access::STORAGE),
+    Stage::VERTEX.union(Stage::FRAGMENT).union(Stage::MESH),
+);
 
 fn declared(resource: BarrierResource, usage: Usage) -> GraphCommand {
     GraphCommand::Compute(GpuCommand::DeclaredUses(vec![DeclaredUse {

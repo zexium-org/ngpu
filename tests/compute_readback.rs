@@ -3,9 +3,9 @@ mod common;
 use common::Gpu;
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage,
+    BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse,
     ComputePipeline, ComputePipelineDesc, Device, MemoryPlacement, Queue, ResourceBarrier,
-    ShaderDesc, Stage, Usage,
+    ShaderDesc,
 };
 use ngpu::api::{NgpuError, Result};
 
@@ -60,13 +60,6 @@ fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
         label: Some("double"),
         shader: &shader,
     })
-}
-
-const fn compute_usage(access: Access) -> Usage {
-    Usage {
-        access,
-        stage: Stage::Compute,
-    }
 }
 
 fn sequence(count: u32) -> Vec<u32> {
@@ -151,8 +144,8 @@ fn barrier_orders_dependent_dispatches() -> Result<()> {
         if round > 0 {
             encoder.barrier(&[ResourceBarrier::Buffer {
                 buffer: &buffer,
-                before: compute_usage(Access::Write),
-                after: compute_usage(Access::Write),
+                before: BufferUse::COMPUTE_STORAGE_WRITE,
+                after: BufferUse::COMPUTE_STORAGE_WRITE,
             }]);
         }
         let pass = encoder.begin_compute_pass(Some("double"));
@@ -250,7 +243,7 @@ fn clear_buffer_zeroes_range_then_dispatch_sees_it() -> Result<()> {
         let mut pass = encoder.begin_compute_pass(None);
         pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
             &buffer,
-            Access::READ | Access::WRITE,
+            BufferUse::COMPUTE_STORAGE_WRITE,
         )]);
         let mut pass = pass.set_pipeline(&pipeline);
         pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
@@ -298,7 +291,10 @@ fn declared_write_to_fresh_buffer_lands() -> Result<()> {
     let mut encoder = gpu.device.create_command_encoder(Some("fill"));
     {
         let mut pass = encoder.begin_compute_pass(None);
-        pass.declare_uses(&[ngpu::api::ResourceUse::buffer(&buffer, Access::WRITE)]);
+        pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
+            &buffer,
+            BufferUse::COMPUTE_STORAGE_WRITE,
+        )]);
         let mut pass = pass.set_pipeline(&pipeline);
         pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
         pass.dispatch_workgroups(

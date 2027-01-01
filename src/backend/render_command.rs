@@ -180,11 +180,6 @@ pub enum BarrierResource {
 }
 
 impl BarrierResource {
-    #[must_use]
-    pub const fn is_texture(self) -> bool {
-        matches!(self, Self::Texture(_) | Self::DepthAttachment(_))
-    }
-
     /// Global ordering key (kind, handle): submit lock order and the
     /// sort-then-linear-merge barrier passes share it.
     #[must_use]
@@ -204,7 +199,7 @@ pub struct ResourceBarrier {
     pub after: crate::barrier::Usage,
 }
 
-/// One declared use. `usage` is resolved; at submit the queue derives barriers before the
+/// One declared use. At submit the queue derives barriers before the
 /// [`GpuCommand::DeclaredUses`] marker. Render declarations hoist to one marker before the
 /// [`GraphCommand::Render`] segment, so barriers land before the pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,10 +209,9 @@ pub struct DeclaredUse {
 }
 
 fn barrier_is_no_op(barrier: &ResourceBarrier) -> bool {
-    let is_texture = barrier.resource.is_texture();
     !barrier.before.writes()
         && !barrier.after.writes()
-        && barrier.before.resolved(is_texture).kind() == barrier.after.resolved(is_texture).kind()
+        && barrier.before.kind() == barrier.after.kind()
 }
 
 /// One incoming-only resource group: leading no-ops drop, the first real

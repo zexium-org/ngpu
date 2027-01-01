@@ -1,4 +1,4 @@
-use super::super::super::{Access, ResourceUse, Usage};
+use super::super::super::{ResourceUse, TextureUse, Usage};
 use super::super::*;
 use super::make_fixture;
 use crate::api::{
@@ -180,7 +180,10 @@ fn declare_own_color_attachment_sampled_is_feedback_loop() -> Result<()> {
     {
         let pass = encoder.begin_render_pass(&desc);
         let mut pass = pass.set_pipeline(&fixture.render_pipeline);
-        pass.declare_uses(&[ResourceUse::texture(&attachment, Access::Read)]);
+        pass.declare_uses(&[ResourceUse::texture(
+            &attachment,
+            TextureUse::FRAGMENT_SAMPLED_READ,
+        )]);
         pass.draw(
             crate::types::DrawRange::count(3),
             crate::types::DrawRange::count(1),

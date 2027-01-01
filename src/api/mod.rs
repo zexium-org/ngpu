@@ -10,7 +10,9 @@ mod frame;
 mod pipeline;
 mod pool;
 mod queue;
+mod range;
 mod resource;
+mod signature;
 #[cfg(feature = "graphics")]
 mod surface;
 
@@ -36,7 +38,10 @@ pub mod tracy;
 #[path = "../video.rs"]
 pub mod video;
 
-pub use crate::accel::{AccelInstance, AccelKind, AccelerationStructure};
+pub use crate::accel::{
+    AccelInstance, AccelKind, AccelerationStructure, Blas, InstanceCustomIndex, Recorded, Tlas,
+    TypedAccelInstance, Unbuilt,
+};
 pub use crate::buffer::StructuredBufferElement;
 pub use crate::context::ContextGpuTiming;
 pub use crate::error::{BackendErrorSource, NgpuError, SlotCategory, SlotExhausted, SurfaceError};
@@ -67,29 +72,36 @@ pub use crate::validation_env::Validation;
 
 pub use device::{Device, UploadBatch};
 pub use encoder::{
-    AccelBuild, Access, Bound, BoundPipeline, CommandBuffer, CommandEncoder, ComputePass, Mesh,
-    NoPipeline, Raster, RayTracingPass, ResourceBarrier, ResourceUse, Stage, TextureCopyRegion,
-    Usage,
+    AccelBuild, BlasGeometry, Bound, BoundPipeline, BufferUse, CommandBuffer, CommandEncoder,
+    ComputePass, Mesh, NoPipeline, Raster, RayTracingPass, ResourceBarrier, ResourceUse,
+    TextureCopyRegion, TextureUse,
 };
 #[cfg(feature = "graphics")]
 pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};
 pub use frame::{ArenaUsage, FrameArena, FrameArenaDesc, FrameScope, FrameSlice};
-pub use pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 #[cfg(feature = "graphics")]
 pub use pipeline::{
-    MeshPipeline, MeshPipelineDesc, RenderPipeline, RenderPipelineDesc, RenderTarget,
-    RenderTargetDesc,
+    AttachmentSpec, MeshPipeline, MeshPipelineDesc, PassProof, RenderPipeline, RenderPipelineDesc,
+    RenderPipelineDescN, RenderPipelineN, RenderTarget, RenderTargetDesc, RenderTargetDescN,
+    RenderTargetN,
 };
+pub use pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 pub use pool::{PooledTexture, TexturePool, TexturePoolStats};
 pub use queue::{
     InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, SubmissionIndex,
     TrySubmitError,
 };
+pub use range::{AlignedOffset, BufferSlice, MipLevel, TextureRegion};
 pub(crate) use resource::backend_of;
 pub use resource::{
-    BindlessId, Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture,
-    TextureDataLayout, TextureDesc,
+    AccelCategory, AccessMarker, AnyAccess, AnyBufferKind, AnyCategory, AnyTextureKind, BindlessId,
+    BroadcastCategory, BroadcastKind, Buffer, BufferDesc, BufferInitDesc, BufferKindMarker,
+    CategoryMarker, DirectInterpolatedKind, DirectKind, InterpolatedKind, ReadAccess,
+    ReadWriteAccess, Sampler, SamplerCategory, ScatteredCategory, ScatteredKind, ShaderDesc,
+    StorageImageCategory, Texture, TextureCategory, TextureDataLayout, TextureDesc,
+    TextureKindMarker, WriteAccess,
 };
+pub use signature::{AnySignature, PipelineSignature};
 #[cfg(feature = "graphics")]
 pub use surface::{Surface, SurfaceFrame};
 

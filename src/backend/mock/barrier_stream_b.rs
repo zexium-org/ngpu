@@ -4,9 +4,7 @@ use super::barrier_state::{
 
 #[cfg(feature = "graphics")]
 use super::RenderTargetHandle;
-use super::{
-    AccelBuildCommand, Access, BarrierResource, RenderCommand, Stage, TextureHandle, Usage,
-};
+use super::{AccelBuildCommand, Access, BarrierResource, RenderCommand, TextureHandle, Usage};
 
 impl BarrierStreamBuilder {
     pub(super) fn gpu_accel_command(&mut self, accel: &AccelBuildCommand) {
@@ -17,11 +15,7 @@ impl BarrierStreamBuilder {
         } = accel
         {
             // Mirror the queue tracker's implicit AS-build read.
-            let read = Usage {
-                access: Access::Read,
-                stage: Stage::ACCEL_BUILD,
-            }
-            .resolved(false);
+            let read = Usage::ACCEL_BUILD_READ;
             let buffer = |handle| (BarrierResource::Buffer(handle), None);
             self.push_implicit(buffer(*vertex_buffer), read);
             if let Some(index_buffer) = index_buffer {
@@ -51,7 +45,7 @@ impl BarrierStreamBuilder {
                 }
                 BarrierResource::Buffer(_) => false,
             };
-            if own_attachment && usage.access.intersects(Access::SAMPLED | Access::STORAGE) {
+            if own_attachment && usage.access().intersects(Access::SAMPLED | Access::STORAGE) {
                 self.events.push(BarrierEvent::FeedbackLoop(resource));
             }
         }

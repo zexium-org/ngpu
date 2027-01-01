@@ -215,7 +215,7 @@ mod tests {
     /// the next, and the queue must still derive the write->read barrier.
     #[test]
     fn pooled_reuse_keeps_tracker_state_for_barrier_derivation() {
-        use crate::api::{Access, ComputePipelineDesc, ResourceUse, ShaderDesc};
+        use crate::api::{ComputePipelineDesc, ResourceUse, ShaderDesc, TextureUse};
         let (device, queue) = fixture();
         let pool = TexturePool::new(&device, &queue, 1 << 20);
         let shader = device
@@ -231,12 +231,12 @@ mod tests {
                 shader: &shader,
             })
             .unwrap();
-        let submit = |texture: &Texture, access: Access| {
+        let submit = |texture: &Texture, usage: TextureUse| {
             let mut encoder = device.create_command_encoder(None);
             {
                 let pass = encoder.begin_compute_pass(None);
                 let mut pass = pass.set_pipeline(&pipeline);
-                pass.declare_uses(&[ResourceUse::texture(texture, access)]);
+                pass.declare_uses(&[ResourceUse::texture(texture, usage)]);
                 pass.dispatch_workgroups(
                     crate::types::WorkgroupCount::ONE,
                     crate::types::WorkgroupCount::ONE,
@@ -247,11 +247,11 @@ mod tests {
         };
         let first = pool.acquire(&desc(8)).unwrap();
         let raw = first.texture().raw();
-        submit(first.texture(), Access::Write);
+        submit(first.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
         drop(first);
         let second = pool.acquire(&desc(8)).unwrap();
         assert_eq!(second.texture().raw(), raw);
-        submit(second.texture(), Access::Read);
+        submit(second.texture(), TextureUse::COMPUTE_SHADER_READ);
     }
 
     #[test]

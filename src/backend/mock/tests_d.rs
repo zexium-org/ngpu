@@ -354,10 +354,10 @@ fn barrier_depth_attachment_then_compute_sampled_read() {
         )
         .expect("depth read -> sampled read needs no barrier");
 
-    let render_read = Usage {
-        access: Access::READ | Access::SAMPLED,
-        stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
-    };
+    let render_read = Usage::new(
+        Access::READ | Access::SAMPLED,
+        Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+    );
     backend
         .submit_graph(
             ctx,
