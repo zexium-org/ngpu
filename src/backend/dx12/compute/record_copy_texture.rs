@@ -10,6 +10,40 @@ use super::{
 use crate::sync::RwLockExt as _;
 use anyhow::Context as _;
 
+/// `CopyResource` requires identical dimension/extent/format/mip count and
+/// sample count; an MSAA source must resolve first, and a mipmapped
+/// destination does not match a single-level source.
+pub(in crate::backend::dx12) fn validate_copy_resource_compatible(
+    src: &super::ID3D12Resource,
+    dst: &super::ID3D12Resource,
+    what: &str,
+) -> Result<()> {
+    let src_desc = unsafe { src.GetDesc() };
+    let dst_desc = unsafe { dst.GetDesc() };
+    anyhow::ensure!(
+        src_desc.Dimension == dst_desc.Dimension
+            && src_desc.Width == dst_desc.Width
+            && src_desc.Height == dst_desc.Height
+            && src_desc.DepthOrArraySize == dst_desc.DepthOrArraySize
+            && src_desc.MipLevels == dst_desc.MipLevels
+            && src_desc.Format == dst_desc.Format
+            && src_desc.SampleDesc.Count == dst_desc.SampleDesc.Count
+            && src_desc.SampleDesc.Quality == dst_desc.SampleDesc.Quality,
+        "{what}: CopyResource requires equal dimension, extent, format, \
+         mip levels and sample count (src {}x{} mips={} samples={}, \
+         dst {}x{} mips={} samples={})",
+        src_desc.Width,
+        src_desc.Height,
+        src_desc.MipLevels,
+        src_desc.SampleDesc.Count,
+        dst_desc.Width,
+        dst_desc.Height,
+        dst_desc.MipLevels,
+        dst_desc.SampleDesc.Count,
+    );
+    Ok(())
+}
+
 #[expect(clippy::too_many_lines)]
 pub(in crate::backend::dx12) fn record_copy_texture_command(
     scope: &Dx12SubmitScope<'_>,
@@ -23,6 +57,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
     match cmd {
         GpuCommand::CopyTexture { src, dst } => {
             let _tz = tracy_zone!("dx12.copy_texture");
+            anyhow::ensure!(src != dst, "CopyTexture: src and dst are the same texture");
             let (src_res, src_layout, src_is_storage) = {
                 let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
@@ -43,6 +78,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
                 drop(textures_read);
                 owned
             };
+            validate_copy_resource_compatible(&src_res, &dst_res, "CopyTexture")?;
 
             let (src_sync_before, src_access_before, src_layout_before) =
                 texture_barrier_state_for_layout(src_layout, ctx.on_direct_queue);
@@ -136,6 +172,10 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
             dst_region,
         } => {
             let _tz = tracy_zone!("dx12.copy_texture_region");
+            anyhow::ensure!(
+                src != dst,
+                "CopyTextureRegion: src and dst are the same texture"
+            );
             let (src_res, src_layout, src_is_storage) = {
                 let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read

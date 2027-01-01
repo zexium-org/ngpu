@@ -1,11 +1,11 @@
 use super::{
-    CmdCtx, D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
-    D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_COPY_DEST,
-    D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-    D3D12_BARRIER_SYNC_COPY, DeviceHandle, Dx12SubmitScope, GpuCommand, ID3D12GraphicsCommandList4,
-    Result, barriers, broad_buffer_after_access, broad_buffer_after_sync, buffer_copy_post_barrier,
-    texture_barrier_state_for_layout, texture_post_copy_layout, tracy_zone,
+    CmdCtx, D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_COPY_SOURCE,
+    D3D12_BARRIER_ACCESS_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+    D3D12_BARRIER_LAYOUT_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_SYNC_ALL,
+    D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY, DeviceHandle, Dx12SubmitScope,
+    GpuCommand, ID3D12GraphicsCommandList4, Result, barriers, broad_buffer_after_access,
+    broad_buffer_after_sync, buffer_copy_post_barrier, texture_barrier_state_for_layout,
+    texture_post_copy_layout, tracy_zone, validate_copy_resource_compatible,
 };
 use crate::backend::{BufferHandle, RenderTargetHandle};
 use crate::sync::RwLockExt as _;
@@ -17,6 +17,14 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS;
 use windows::core::Interface as _;
+
+/// Heap kind of a copy operand, deciding which barriers are legal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heap {
+    Storage,
+    Upload,
+    Readback,
+}
 
 #[expect(clippy::too_many_lines)]
 pub(in crate::backend::dx12) fn record_copy_command(
@@ -37,7 +45,20 @@ pub(in crate::backend::dx12) fn record_copy_command(
             size,
         } => {
             let _tz = tracy_zone!("dx12.copy_buffer");
-            let (src_resource, dst_resource, src_off, dst_off, src_is_upload, dst_is_storage) = {
+            // Heap kind decides legality: UPLOAD (`GENERIC_READ`) can only be
+            // a copy source and cannot transition; READBACK stays `COPY_DEST`
+            // and cannot be a source or transition either. Declaring
+            // UAV/COPY_DEST on either is debug-layer 1332.
+            let heap_of = |buf: &super::super::types::BufferState| {
+                if buf.is_storage() {
+                    Heap::Storage
+                } else if buf.is_withdraw_staging() {
+                    Heap::Readback
+                } else {
+                    Heap::Upload
+                }
+            };
+            let (src_resource, dst_resource, src_heap, dst_heap) = {
                 let buffers_read = scope.buffers().read_unpoisoned();
                 let src_buf = buffers_read
                     .entries
@@ -52,84 +73,100 @@ pub(in crate::backend::dx12) fn record_copy_command(
                 {
                     anyhow::bail!("CopyBuffer: size exceeds buffer bounds");
                 }
-                let src_is_upload = src_buf
+                let src_is_upload_twin = src_buf
                     .flags
                     .contains(crate::types::BufferFlags::CPU_WRITABLE);
-                let src_resource = if src_is_upload {
-                    src_buf
-                        .upload_buffer
-                        .clone()
-                        .context("CopyBuffer: CPU_WRITABLE src missing upload buffer")?
+                let (src_resource, src_heap) = if src_is_upload_twin {
+                    (
+                        src_buf
+                            .upload_buffer
+                            .clone()
+                            .context("CopyBuffer: CPU_WRITABLE src missing upload buffer")?,
+                        Heap::Upload,
+                    )
                 } else {
-                    src_buf.resource.clone()
+                    (src_buf.resource.clone(), heap_of(src_buf))
                 };
-                let owned = (
-                    src_resource,
-                    dst_buf.resource.clone(),
-                    *src_offset,
-                    *dst_offset,
-                    src_is_upload,
-                    dst_buf.is_storage(),
+                let dst_heap = heap_of(dst_buf);
+                anyhow::ensure!(
+                    src_heap != Heap::Readback,
+                    "CopyBuffer: src is on the readback heap and cannot be a copy source"
                 );
+                anyhow::ensure!(
+                    dst_heap != Heap::Upload,
+                    "CopyBuffer: dst is on the upload heap and cannot be a copy destination"
+                );
+                if src == dst
+                    && !src_is_upload_twin
+                    && *src_offset < dst_offset.saturating_add(*size)
+                    && *dst_offset < src_offset.saturating_add(*size)
+                {
+                    anyhow::bail!("CopyBuffer: overlapping copy within the same buffer");
+                }
+                let owned = (src_resource, dst_buf.resource.clone(), src_heap, dst_heap);
                 drop(buffers_read);
                 owned
             };
-            let src_access_before = if src_is_upload {
-                D3D12_BARRIER_ACCESS_COPY_SOURCE
-            } else {
-                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
-            };
-            // Non-storage destinations cannot declare `COPY_DEST` (ID 1332).
-            let dst_copy_access = if dst_is_storage {
-                D3D12_BARRIER_ACCESS_COPY_DEST
-            } else {
-                D3D12_BARRIER_ACCESS_COMMON
-            };
-            let dst_access_before = if dst_is_storage {
-                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
-            } else {
-                D3D12_BARRIER_ACCESS_COMMON
-            };
-            let mut pre_barriers = if src == dst {
-                vec![barriers::buffer_barrier_full(
+            let mut pre_barriers = Vec::new();
+            if src == dst && src_heap == Heap::Storage {
+                // Same storage resource both sides (the upload twin is a
+                // distinct resource and takes the two-resource path).
+                pre_barriers.push(barriers::buffer_barrier_full(
                     &dst_resource,
                     D3D12_BARRIER_SYNC_ALL,
                     D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_ACCESS(src_access_before.0 | dst_access_before.0),
-                    D3D12_BARRIER_ACCESS(D3D12_BARRIER_ACCESS_COPY_SOURCE.0 | dst_copy_access.0),
-                )]
+                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    D3D12_BARRIER_ACCESS(
+                        D3D12_BARRIER_ACCESS_COPY_SOURCE.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0,
+                    ),
+                ));
             } else {
-                vec![
-                    barriers::buffer_barrier_full(
+                if src_heap == Heap::Storage {
+                    pre_barriers.push(barriers::buffer_barrier_full(
                         &src_resource,
                         D3D12_BARRIER_SYNC_ALL,
                         D3D12_BARRIER_SYNC_COPY,
-                        src_access_before,
+                        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
                         D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                    ),
-                    barriers::buffer_barrier_full(
+                    ));
+                }
+                if dst_heap == Heap::Storage {
+                    pre_barriers.push(barriers::buffer_barrier_full(
                         &dst_resource,
                         D3D12_BARRIER_SYNC_ALL,
                         D3D12_BARRIER_SYNC_COPY,
-                        dst_access_before,
-                        dst_copy_access,
-                    ),
-                ]
-            };
+                        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                        D3D12_BARRIER_ACCESS_COPY_DEST,
+                    ));
+                }
+            }
             unsafe {
                 barriers::barrier_buffers(cl7, &pre_barriers);
                 barriers::drop_buffer_barriers(&mut pre_barriers);
             }
-            unsafe { cl.CopyBufferRegion(&dst_resource, dst_off, &src_resource, src_off, *size) };
-            let mut b_post = [buffer_copy_post_barrier(
-                &dst_resource,
-                dst_copy_access,
-                dst_is_storage,
-                ctx.on_direct_queue,
-            )];
             unsafe {
-                barriers::barrier_buffers(cl7, &b_post);
-                barriers::drop_buffer_barriers(&mut b_post);
+                cl.CopyBufferRegion(
+                    &dst_resource,
+                    *dst_offset,
+                    &src_resource,
+                    *src_offset,
+                    *size,
+                );
+            };
+            // Readback destinations stay in COPY_DEST for the CPU read after
+            // the fence; a post barrier would declare access the heap cannot
+            // take. Storage destinations return to broad use.
+            if dst_heap == Heap::Storage {
+                let mut b_post = [buffer_copy_post_barrier(
+                    &dst_resource,
+                    D3D12_BARRIER_ACCESS_COPY_DEST,
+                    true,
+                    ctx.on_direct_queue,
+                )];
+                unsafe {
+                    barriers::barrier_buffers(cl7, &b_post);
+                    barriers::drop_buffer_barriers(&mut b_post);
+                }
             }
         }
         GpuCommand::CopyToCpuReadableTwin {
@@ -211,6 +248,10 @@ pub(in crate::backend::dx12) fn record_copy_command(
                 drop(render_targets_read);
                 owned
             };
+            anyhow::ensure!(
+                src_texture != *dst,
+                "CopyRenderTarget: dst is the src color attachment"
+            );
             let (src_res, src_layout) = {
                 let textures_read = scope.textures().read_unpoisoned();
                 let ts = textures_read
@@ -234,6 +275,7 @@ pub(in crate::backend::dx12) fn record_copy_command(
                 owned
             };
 
+            validate_copy_resource_compatible(&src_res, &dst_res, "CopyRenderTarget")?;
             let (dst_sync_before, dst_access_before, dst_layout_before) =
                 texture_barrier_state_for_layout(dst_layout, ctx.on_direct_queue);
 
@@ -349,6 +391,12 @@ fn copy_render_target_depth(
     (src, dst): (RenderTargetHandle, BufferHandle),
 ) -> Result<()> {
     let _tz = tracy_zone!("dx12.copy_render_target_depth");
+    // Depth-stencil layouts cannot transition on a compute queue;
+    // `is_device_queue_command` routes this submit to the direct queue.
+    anyhow::ensure!(
+        ctx.on_direct_queue,
+        "CopyRenderTargetDepth: must record on the direct queue"
+    );
     let render_targets = scope.render_targets().read_unpoisoned();
     let target = render_targets
         .entries
@@ -360,23 +408,17 @@ fn copy_render_target_depth(
         .context("CopyRenderTargetDepth: render target has no depth")?;
     let (width, height, resting) = (target.width, target.height, target.depth_layout());
     drop(render_targets);
-    let buffers = scope.buffers().read_unpoisoned();
-    let buffer_resource = buffers
-        .entries
-        .get(&dst)
-        .context("CopyRenderTargetDepth: dst buffer not found")?
-        .resource
-        .clone();
-    drop(buffers);
+    let (buffer_resource, dst_is_storage) = depth_copy_dst(scope, dst, width, height)?;
     let (cl, cl7) = (ctx.command_list, ctx.command_list7);
+    let (rest_sync, rest_access, rest_layout) = texture_barrier_state_for_layout(resting, true);
 
     let mut to_source = [barriers::texture_barrier_full(
         &depth,
-        D3D12_BARRIER_SYNC_ALL,
+        rest_sync,
         D3D12_BARRIER_SYNC_COPY,
-        D3D12_BARRIER_ACCESS_COMMON,
+        rest_access,
         D3D12_BARRIER_ACCESS_COPY_SOURCE,
-        resting,
+        rest_layout,
         D3D12_BARRIER_LAYOUT_COPY_SOURCE,
     )];
     // SAFETY: `depth` は COM クローンで、この関数の間生存する。
@@ -384,6 +426,7 @@ fn copy_render_target_depth(
         barriers::barrier_textures(cl7, &to_source);
         barriers::drop_texture_barriers(&mut to_source);
     }
+    record_depth_dst_barrier(cl7, &buffer_resource, dst_is_storage, true);
 
     // SAFETY: 借用した COM ポインタは参照カウントを増やさず、呼び出しの間だけ使う。
     let src_location = D3D12_TEXTURE_COPY_LOCATION {
@@ -409,7 +452,7 @@ fn copy_render_target_depth(
             },
         },
     };
-    // SAFETY: 深度は全体をコピーし、バッファの大きさは API で検査済み。
+    // SAFETY: 深度は全体をコピーし、バッファの大きさは上で検査済み。
     unsafe {
         cl.CopyTextureRegion(
             &raw const dst_location,
@@ -421,14 +464,15 @@ fn copy_render_target_depth(
         );
     }
 
+    record_depth_dst_barrier(cl7, &buffer_resource, dst_is_storage, false);
     let mut back = [barriers::texture_barrier_full(
         &depth,
         D3D12_BARRIER_SYNC_COPY,
-        D3D12_BARRIER_SYNC_ALL,
+        rest_sync,
         D3D12_BARRIER_ACCESS_COPY_SOURCE,
-        D3D12_BARRIER_ACCESS_COMMON,
+        rest_access,
         D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-        resting,
+        rest_layout,
     )];
     // SAFETY: 上の遷移と同じ資源を元の配置へ戻す。
     unsafe {
@@ -436,4 +480,60 @@ fn copy_render_target_depth(
         barriers::drop_texture_barriers(&mut back);
     }
     Ok(())
+}
+
+/// Validates the depth-copy destination: upload-heap buffers cannot be copy
+/// destinations; readback destinations take no barrier, storage ones do.
+fn depth_copy_dst(
+    scope: &Dx12SubmitScope<'_>,
+    dst: BufferHandle,
+    width: u32,
+    height: u32,
+) -> Result<(super::ID3D12Resource, bool)> {
+    let buffers = scope.buffers().read_unpoisoned();
+    let buf = buffers
+        .entries
+        .get(&dst)
+        .context("CopyRenderTargetDepth: dst buffer not found")?;
+    anyhow::ensure!(
+        !buf.is_upload_heap(),
+        "CopyRenderTargetDepth: dst is on the upload heap and cannot be a copy destination"
+    );
+    let needed = u64::from(crate::types::depth_row_bytes(width)) * u64::from(height);
+    anyhow::ensure!(
+        buf.size >= needed,
+        "CopyRenderTargetDepth: dst buffer {} bytes, need {needed}",
+        buf.size
+    );
+    let owned = (buf.resource.clone(), buf.is_storage());
+    drop(buffers);
+    Ok(owned)
+}
+
+/// Storage destinations transition to `COPY_DEST` and back; readback
+/// destinations stay in `COPY_DEST` and take no barrier.
+fn record_depth_dst_barrier(
+    cl7: &super::ID3D12GraphicsCommandList7,
+    resource: &super::ID3D12Resource,
+    is_storage: bool,
+    pre: bool,
+) {
+    if !is_storage {
+        return;
+    }
+    let mut barrier = [if pre {
+        barriers::buffer_barrier_full(
+            resource,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_SYNC_COPY,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            D3D12_BARRIER_ACCESS_COPY_DEST,
+        )
+    } else {
+        buffer_copy_post_barrier(resource, D3D12_BARRIER_ACCESS_COPY_DEST, true, true)
+    }];
+    unsafe {
+        barriers::barrier_buffers(cl7, &barrier);
+        barriers::drop_buffer_barriers(&mut barrier);
+    }
 }

@@ -43,10 +43,12 @@ pub(in crate::backend::dx12) fn record_barrier_command(
                                         usage_to_dx12_access_for_buffer(
                                             barrier.before,
                                             bs.is_storage(),
+                                            ctx.on_direct_queue,
                                         ),
                                         usage_to_dx12_access_for_buffer(
                                             barrier.after,
                                             bs.is_storage(),
+                                            ctx.on_direct_queue,
                                         ),
                                     )
                                 }),
@@ -121,6 +123,10 @@ pub(in crate::backend::dx12) fn record_barrier_command(
             } else {
                 *size
             };
+            anyhow::ensure!(
+                !buf_state.is_withdraw_staging(),
+                "ClearBuffer: buffer is on the readback heap"
+            );
             if clear_size > 0 {
                 if buf_state.is_storage() {
                     let logical_device = scope
@@ -203,6 +209,10 @@ pub(in crate::backend::dx12) fn record_barrier_command(
                     .entries
                     .get(buf_handle)
                     .context("WriteBuffer: invalid buffer handle")?;
+                anyhow::ensure!(
+                    !buf_state.is_withdraw_staging(),
+                    "WriteBuffer: buffer is on the readback heap"
+                );
                 let owned = (buf_state.is_storage(), buf_state.resource.clone());
                 drop(buffers_read);
                 owned

@@ -19,6 +19,8 @@ pub(in crate::backend::dx12) const fn is_device_queue_command(command: &GpuComma
         GpuCommand::SetRayTracingPipeline(_)
             | GpuCommand::TraceRays { .. }
             | GpuCommand::BuildAccelerationStructure(_)
+            // Depth-stencil layouts cannot transition on a compute queue.
+            | GpuCommand::CopyRenderTargetDepth { .. }
     )
 }
 

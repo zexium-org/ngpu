@@ -327,9 +327,13 @@ pub(in crate::backend::dx12) fn usage_to_dx12_sync(
 /// Debug layer 1332 rejects `UNORDERED_ACCESS`/`COPY_DEST` on non-storage
 /// buffers, so those degrade to shader-resource access. Storage keeps SRV with
 /// UAV (either view may bind); uniform reads use SRV (no CB access is emitted).
+/// Vertex/index fetch access only exists on the direct queue: on a compute
+/// list the matching sync scopes are masked out in `usage_to_dx12_sync`, and
+/// pairing the access bits with compute sync is 1332/1333.
 pub(in crate::backend::dx12) fn usage_to_dx12_access_for_buffer(
     usage: Usage,
     is_storage: bool,
+    on_direct_queue: bool,
 ) -> D3D12_BARRIER_ACCESS {
     // Initial-state side of a derived first-write barrier: buffers rest in
     // COMMON, not shader-resource.
@@ -360,10 +364,10 @@ pub(in crate::backend::dx12) fn usage_to_dx12_access_for_buffer(
     if access.contains(Access::INDIRECT) {
         out |= D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0;
     }
-    if access.contains(Access::VERTEX_FETCH) {
+    if on_direct_queue && access.contains(Access::VERTEX_FETCH) {
         out |= D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0;
     }
-    if access.contains(Access::INDEX_FETCH) {
+    if on_direct_queue && access.contains(Access::INDEX_FETCH) {
         out |= D3D12_BARRIER_ACCESS_INDEX_BUFFER.0;
     }
     if access.contains(Access::ATTACHMENT) {

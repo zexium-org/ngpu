@@ -100,8 +100,14 @@ pub(super) fn record_blas_triangles(
         .map(|h| env.buffers.entries.get(&h).context("invalid index buffer"))
         .transpose()?;
 
+    anyhow::ensure!(
+        !vb.is_withdraw_staging() && index.is_none_or(|idx| !idx.is_withdraw_staging()),
+        "build_blas geometry buffer is on the readback heap"
+    );
     let rebuild = dest_as.built.load(std::sync::atomic::Ordering::Relaxed);
     // First build rests in the init copy's broad access; rebuilds in `SHADER_RESOURCE`.
+    // Upload-heap geometry rests in GENERIC_READ and cannot transition, so
+    // it takes no barrier (declaring UAV on it is debug-layer 1332).
     let geom_access_before = if rebuild {
         D3D12_BARRIER_ACCESS_SHADER_RESOURCE
     } else {
@@ -112,11 +118,12 @@ pub(super) fn record_blas_triangles(
         )
     };
     let mut pre = pre_build_barriers(
-        Some((&vb.resource, geom_access_before)),
+        vb.is_storage()
+            .then_some((&vb.resource, geom_access_before)),
         dest_as,
         as_access_before(),
     );
-    if let Some(idx) = index {
+    if let Some(idx) = index.filter(|idx| idx.is_storage()) {
         pre.push(barriers::buffer_barrier_full(
             &idx.resource,
             D3D12_BARRIER_SYNC_ALL,
