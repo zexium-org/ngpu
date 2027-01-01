@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use super::super::super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::super::mtl;
 use super::super::objc_id::{id, nil};

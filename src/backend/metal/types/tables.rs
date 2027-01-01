@@ -89,9 +89,6 @@ pub(in crate::backend::metal) type MetalShared = crate::sync::SharedState<MetalS
 
 pub(in crate::backend::metal) struct MetalState {
     pub adapters: Vec<MetalAdapterInfo>,
-    /// Set on GPU wait timeout (wedged shader); later waits fail fast instead of
-    /// burning the full timeout per frame.
-    pub device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub devices: DeviceState,
     pub contexts: ContextState,
     pub resources: ResourceTables,

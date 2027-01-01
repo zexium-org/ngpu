@@ -63,7 +63,6 @@ impl MetalBackend {
         Ok(Self {
             shared: types::MetalShared::new(MetalState {
                 adapters,
-                device_lost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 devices: types::DeviceState::new(),
                 contexts: types::ContextState::new(),
                 resources: types::ResourceTables::new(),

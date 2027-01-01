@@ -125,9 +125,13 @@ impl GpuBackendMut for MetalBackend {
         device::is_valid(&state, device)
     }
 
-    fn is_device_lost(&self, _device: DeviceHandle) -> bool {
+    fn is_device_lost(&self, device: DeviceHandle) -> bool {
         let state = self.shared.read();
-        state.device_lost.load(std::sync::atomic::Ordering::Relaxed)
+        state
+            .devices
+            .logical
+            .get(&device)
+            .is_some_and(|ld| ld.is_device_lost())
     }
 
     fn create_buffer(

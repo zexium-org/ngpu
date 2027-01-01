@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use super::super::mtl;
 use super::super::objc_id::{NO, YES, id};
 use super::super::utils::depth_format_to_mtl;

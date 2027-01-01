@@ -6,7 +6,6 @@
 //! argument buffer before waiting on the previous frame, which would overwrite a
 //! slot the GPU still reads (page fault). Each slot also records its last present
 //! timeline; `acquire` waits for it, since the CPU can run 3+ frames ahead.
-#![allow(deprecated)]
 
 mod acquire;
 mod config;

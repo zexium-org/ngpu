@@ -151,7 +151,7 @@ pub(in super::super) fn submit_graph_inner(
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     let _tz = tracy_zone!("mtl.submit_graph");
-    ensure_device_alive(state)?;
+    ensure_device_alive(state, ctx)?;
     log_graph_submit_diag(commands);
 
     let device_handle = super::super::context::context_device(state, ctx)?;

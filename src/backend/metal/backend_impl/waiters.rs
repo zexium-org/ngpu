@@ -28,6 +28,7 @@ pub(super) struct MetalCommandBufferBlockingWait {
     pub(super) waiter: types::TimelineWaiter,
     pub(super) value: crate::timeline::TimelineValue,
     pub(super) estimate_ns: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(super) ld: types::SharedLogicalDevice,
 }
 
 impl MetalCommandBufferBlockingWait {
@@ -84,6 +85,20 @@ impl crate::backend::TimelineBlockingWait for MetalCommandBufferBlockingWait {
         }
         let took = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.estimate_ns.store(took, Ordering::Relaxed);
+        // An errored buffer retires the wait but is not success. The
+        // completion handler latches first in the usual ordering; latch
+        // here too in case it has not run yet.
+        if self.cb.status() == mtl::MTLCommandBufferStatus::Error {
+            let description =
+                super::super::compute::read_command_buffer_error_description(self.cb.buffer_ref());
+            self.ld.latch_cb_error(format!(
+                "Metal command buffer (timeline={}) finished with status=Error: {description}",
+                self.value
+            ));
+        }
+        if let Some(error) = self.ld.take_cb_error() {
+            return Err(error);
+        }
         Ok(())
     }
 }
@@ -91,22 +106,27 @@ impl crate::backend::TimelineBlockingWait for MetalCommandBufferBlockingWait {
 pub(super) struct MetalWaiterBlockingWait {
     pub(super) waiter: types::TimelineWaiter,
     pub(super) value: crate::timeline::TimelineValue,
-    pub(super) device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) ld: types::SharedLogicalDevice,
 }
 
 impl crate::backend::TimelineBlockingWait for MetalWaiterBlockingWait {
     fn block(self: Box<Self>) -> Result<()> {
-        use std::sync::atomic::Ordering;
         let timeout = std::time::Duration::from_secs(300);
         let reached = {
             let _wz = crate::tracy_zone!("mtl.wait_until.condvar_fallback");
             self.waiter.wait_until(self.value, timeout)
         };
         if !reached {
-            if self.device_lost.load(Ordering::Relaxed) {
+            if let Some(error) = self.ld.take_cb_error() {
+                return Err(error);
+            }
+            if self.ld.is_device_lost() {
                 anyhow::bail!("Metal device lost");
             }
             anyhow::bail!("wait_until exceeded 300s");
+        }
+        if let Some(error) = self.ld.take_cb_error() {
+            return Err(error);
         }
         Ok(())
     }

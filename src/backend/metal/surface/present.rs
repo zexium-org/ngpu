@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use super::super::super::{FrameToken, SurfaceHandle, TextureHandle};
 use super::super::compute;
 use super::super::mtl;
@@ -231,8 +229,39 @@ impl PresentGpuWork for MetalPresentGpuWork {
                 .command_queue
                 .commandBuffer()
                 .map(mtl::CommandBuffer::from)
-                .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))
-        })?;
+        });
+        let Some(owned_command_buffer) = owned_command_buffer else {
+            // Return the drawable instead of leaking its retain and the
+            // swapchain return, ordered after earlier queued work that
+            // may still write its texture.
+            let signal_value =
+                super::super::pending_submit::preallocate_device_timeline(&self.logical_device);
+            let surface = self.surface;
+            let return_image = self.return_image;
+            let drawable_ptr = self.drawable_ptr;
+            let signal_queue_present = Arc::clone(&self.signal_queue_present);
+            let return_pending = Arc::clone(&self.return_pending);
+            super::super::pending_submit::retire_after_worker_drain(
+                &self.logical_device,
+                &self.timeline_event,
+                self.waiter.clone(),
+                signal_value,
+                Some(Box::new(move || {
+                    if let Some(idx) = return_image {
+                        signal_queue_present
+                            .push(crate::signal::Signal::SwapchainReturned { image_index: idx });
+                        if let Ok(mut pending) = return_pending.lock() {
+                            pending.push((surface, idx));
+                        }
+                    }
+                    unsafe {
+                        let (): () =
+                            objc2::msg_send![drawable_ptr as super::super::objc_id::id, release];
+                    }
+                })),
+            );
+            anyhow::bail!("commandBuffer returned nil");
+        };
         // Present must not signal ahead of an earlier-allocated submission still
         // enqueueing; see `LogicalDevice::commit_order_lock`.
         let _commit_order = self.logical_device.commit_order_lock.lock_unpoisoned();

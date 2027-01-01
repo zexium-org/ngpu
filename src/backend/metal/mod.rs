@@ -114,16 +114,19 @@ pub(in crate::backend::metal) fn drain_completed_cbs(sc: &mut types::MetalSubmis
     }
 }
 
+/// Wait until every scheduled submission on `device` retires.
+///
+/// No total timeout and no device-lost marking on slow work: a legitimate
+/// long kernel is not a lost device (the old 5s cap permanently poisoned
+/// every device). Waiting proceeds in slices only so a command-buffer
+/// error latched meanwhile surfaces promptly; that error, not elapsed
+/// time, is what marks the device lost.
 pub(in crate::backend::metal) fn wait_device_idle(
     state: &MetalState,
     device: DeviceHandle,
 ) -> Result<()> {
-    const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
+    const WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(5000);
 
-    use std::sync::atomic::Ordering;
-    if state.device_lost.load(Ordering::Relaxed) {
-        anyhow::bail!("GPU device is lost; refusing to wait for in-flight work");
-    }
     let ld = state
         .devices
         .logical
@@ -132,28 +135,27 @@ pub(in crate::backend::metal) fn wait_device_idle(
     let target = ld
         .timeline_scheduled_max
         .load(std::sync::atomic::Ordering::Relaxed);
-    if target == 0 {
-        return Ok(());
+    if target != 0 {
+        ld.submission_worker
+            .wait_submitted_if_scheduled(target, target)?;
+        ld.submission_worker.check_error()?;
+        while !context::wait_until_device_seq_at_least(state, device, target, WAIT_SLICE) {
+            if ld.is_device_lost() {
+                break;
+            }
+        }
     }
-    ld.submission_worker
-        .wait_submitted_if_scheduled(target, target)?;
-    ld.submission_worker.check_error()?;
-    let reached = context::wait_until_device_seq_at_least(state, device, target, IDLE_TIMEOUT);
-    if !reached {
-        state.device_lost.store(true, Ordering::Relaxed);
-        anyhow::bail!(
-            "GPU wait_device_idle timed out after {}ms waiting for timeline {target}",
-            IDLE_TIMEOUT.as_millis()
-        );
+    if let Some(error) = ld.take_cb_error() {
+        return Err(error);
     }
+    anyhow::ensure!(
+        !ld.is_device_lost(),
+        "Metal device is lost (earlier command buffer error)"
+    );
     Ok(())
 }
 
 pub(in crate::backend::metal) fn wait_all_in_flight(state: &MetalState) -> Result<()> {
-    use std::sync::atomic::Ordering;
-    if state.device_lost.load(Ordering::Relaxed) {
-        anyhow::bail!("GPU device is lost; refusing to wait for in-flight work");
-    }
     for device in state.devices.logical.keys().copied() {
         wait_device_idle(state, device)?;
     }

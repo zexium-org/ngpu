@@ -29,7 +29,7 @@ pub struct StagingBeltCore<C> {
 /// reclaim) a chunk another submission is still writing or reading.
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    allow(dead_code)
+    expect(dead_code)
 )]
 pub struct StagingBeltSession<C> {
     pub active: Vec<C>,
@@ -37,7 +37,7 @@ pub struct StagingBeltSession<C> {
 
 #[cfg_attr(
     not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-    allow(dead_code)
+    expect(dead_code)
 )]
 impl<C> StagingBeltSession<C> {
     pub const fn new() -> Self {
@@ -78,7 +78,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     /// the core-wide active set; see [`StagingBeltSession`].
     #[cfg_attr(
         not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-        allow(dead_code)
+        expect(dead_code)
     )]
     pub fn write_session(
         &mut self,
@@ -151,7 +151,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     /// core-wide active set are untouched.
     #[cfg_attr(
         not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-        allow(dead_code)
+        expect(dead_code)
     )]
     pub fn finish_session(&mut self, session: StagingBeltSession<C>, token: u64) {
         if session.active.is_empty() {
@@ -164,7 +164,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     /// when no recorded GPU work reads them (submission aborted pre-commit).
     #[cfg_attr(
         not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
-        allow(dead_code)
+        expect(dead_code)
     )]
     pub fn release_session(&mut self, session: StagingBeltSession<C>) {
         for mut chunk in session.active {

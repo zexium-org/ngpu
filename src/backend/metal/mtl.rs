@@ -205,6 +205,11 @@ impl CommandBufferWait {
         self.0.get().status()
     }
 
+    /// Read-only view for status/error inspection after waiting.
+    pub fn buffer_ref(&self) -> &CommandBufferRef {
+        self.0.get()
+    }
+
     pub fn wait_until_completed(&self) {
         self.0.get().waitUntilCompleted();
     }

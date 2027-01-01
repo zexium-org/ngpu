@@ -25,6 +25,13 @@ pub(super) fn submit_texture_upload_sync(
         ) {
             anyhow::bail!("Timed out waiting for texture upload to complete");
         }
+        // An errored upload command buffer also retires the sequence;
+        // that is not a successful upload.
+        if let Some(ld) = state.devices.logical.get(&device_handle)
+            && let Some(error) = ld.take_cb_error()
+        {
+            return Err(error);
+        }
         Ok(())
     })();
     super::super::context::destroy(state, ctx);

@@ -104,6 +104,18 @@ pub(in crate::backend::metal) fn write(
         return Ok(());
     }
 
+    let needs_blit =
+        !(buffer.flags.contains(BufferFlags::CPU_WRITABLE) && buffer.placement.host_mapped());
+    if needs_blit {
+        // Fail before the host-mapped copy below mutates anything.
+        state
+            .devices
+            .logical
+            .get(&buffer.device_handle)
+            .context("Invalid device handle")?
+            .ensure_alive()?;
+    }
+
     if buffer.placement.host_mapped() {
         let offset = usize::try_from(offset)?;
         unsafe {
@@ -152,8 +164,13 @@ pub(in crate::backend::metal) fn write(
         );
     }
     blit.endEncoding();
-    command_buffer.commit();
-    command_buffer.waitUntilCompleted();
+    // Ordered after queued submissions, status-checked; never a direct
+    // commit that overtakes the submission worker.
+    super::super::pending_submit::commit_synchronous(
+        logical_device,
+        &command_buffer,
+        "buffer-write",
+    )?;
 
     Ok(())
 }
