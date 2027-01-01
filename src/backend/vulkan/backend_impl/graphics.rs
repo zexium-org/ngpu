@@ -66,6 +66,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
         device_handle: DeviceHandle,
         spec: &crate::types::RenderTargetSpec<'_>,
     ) -> Result<RenderTargetHandle> {
+        self.drain_slots_before_create(device_handle);
         render_target::create_with_depth(&self.state, device_handle, spec)
     }
     fn render_target_texture(
@@ -144,6 +145,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
                 "this Vulkan device has no VK_KHR_swapchain; presentation is unavailable"
             );
         }
+        self.drain_slots_before_create(device_handle);
         surface::create(
             &self.state.instance,
             &self.state.devices.logical,

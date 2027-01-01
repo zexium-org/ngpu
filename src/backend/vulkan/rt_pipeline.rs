@@ -33,21 +33,34 @@ fn create_sbt_buffer(
     );
     let buffer =
         unsafe { ld.device.create_buffer(&buffer_info) }.context("RT SBT create_buffer")?;
-    let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
-    let memory_type = super::utils::find_memory_type(
-        instance,
-        ld.physical_device,
-        req.memoryTypeBits,
-        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
-    )
-    .context("RT SBT memory type")?;
-    let mut flags = sys::vk_struct!(sys::VkMemoryAllocateFlagsInfo {
-        flags: sys::MemoryAllocate::DEVICE_ADDRESS.bits()
-    });
-    let alloc_info = sys::chain!(sys::vk_struct!(sys::VkMemoryAllocateInfo { allocationSize: req.size, memoryTypeIndex: memory_type }); &mut flags);
-    let memory =
-        unsafe { ld.device.allocate_memory(&alloc_info) }.context("RT SBT allocate_memory")?;
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }.context("RT SBT bind")?;
+    let bound = (|| -> Result<sys::DeviceMemory> {
+        let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
+        let memory_type = super::utils::find_memory_type(
+            instance,
+            ld.physical_device,
+            req.memoryTypeBits,
+            sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
+        )
+        .context("RT SBT memory type")?;
+        let mut flags = sys::vk_struct!(sys::VkMemoryAllocateFlagsInfo {
+            flags: sys::MemoryAllocate::DEVICE_ADDRESS.bits()
+        });
+        let alloc_info = sys::chain!(sys::vk_struct!(sys::VkMemoryAllocateInfo { allocationSize: req.size, memoryTypeIndex: memory_type }); &mut flags);
+        let memory =
+            unsafe { ld.device.allocate_memory(&alloc_info) }.context("RT SBT allocate_memory")?;
+        if let Err(error) = unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) } {
+            unsafe { ld.device.free_memory(memory) };
+            return Err(anyhow::Error::from(error).context("RT SBT bind"));
+        }
+        Ok(memory)
+    })();
+    let memory = match bound {
+        Ok(memory) => memory,
+        Err(error) => {
+            unsafe { ld.device.destroy_buffer(buffer) };
+            return Err(error);
+        }
+    };
     let addr = {
         let info = sys::vk_struct!(sys::VkBufferDeviceAddressInfo {
             buffer: buffer.raw()
@@ -107,15 +120,21 @@ fn write_sbt(
         let ptr = ld
             .map_memory2(sbt_memory, 0, sbt_size)
             .context("map RT SBT")?;
-        let bytes = std::slice::from_raw_parts_mut(ptr.cast::<u8>(), usize::try_from(sbt_size)?);
-        bytes.fill(0);
-        for group in 0..3usize {
-            let dst = usize::try_from(region)? * group;
-            bytes
-                .span_mut(dst..dst + handle_size)?
-                .copy_from_slice(handles.span(handle_size * group..handle_size * (group + 1))?);
-        }
-        ld.unmap_memory2(sbt_memory).context("unmap RT SBT")?;
+        let written = (|| -> Result<()> {
+            let bytes =
+                std::slice::from_raw_parts_mut(ptr.cast::<u8>(), usize::try_from(sbt_size)?);
+            bytes.fill(0);
+            for group in 0..3usize {
+                let dst = usize::try_from(region)? * group;
+                bytes
+                    .span_mut(dst..dst + handle_size)?
+                    .copy_from_slice(handles.span(handle_size * group..handle_size * (group + 1))?);
+            }
+            Ok(())
+        })();
+        let unmapped = ld.unmap_memory2(sbt_memory).context("unmap RT SBT");
+        written?;
+        unmapped?;
     }
     Ok(())
 }
@@ -128,6 +147,36 @@ fn sbt_regions(base: u64, region: u64) -> [sys::VkStridedDeviceAddressRegionKHR;
             size: region
         })
     })
+}
+
+/// Returns `(buffer, memory, address, region stride)`; on failure any SBT
+/// buffer/memory created is destroyed (the pipeline remains the caller's).
+fn create_sbt(
+    instance: &sys::Instance,
+    ld: &LogicalDevice,
+    rtp: &sys::ext::RayTracingPipeline,
+    pipeline: sys::Pipeline,
+) -> Result<(sys::Buffer, sys::DeviceMemory, u64, u64)> {
+    let handle_size = ld.rt_shader_group_handle_size as usize;
+    let handles =
+        unsafe { rtp.get_ray_tracing_shader_group_handles(pipeline, 0, 3, handle_size * 3) }
+            .context("vkGetRayTracingShaderGroupHandlesKHR")?;
+
+    let rec = align_up(
+        u64::from(ld.rt_shader_group_handle_size),
+        u64::from(ld.rt_shader_group_handle_alignment),
+    );
+    let region = align_up(rec, u64::from(ld.rt_shader_group_base_alignment));
+    let sbt_size = region * 3;
+    let (sbt_buffer, sbt_memory, sbt_addr) = create_sbt_buffer(instance, ld, sbt_size)?;
+    if let Err(error) = write_sbt(ld, sbt_memory, sbt_size, region, &handles) {
+        unsafe {
+            ld.device.destroy_buffer(sbt_buffer);
+            ld.device.free_memory(sbt_memory);
+        }
+        return Err(error);
+    }
+    Ok((sbt_buffer, sbt_memory, sbt_addr, region))
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -165,33 +214,48 @@ pub(super) fn create(
         layout: layout.raw()
     });
 
-    let pipelines = unsafe {
+    let pipelines = match unsafe {
         rtp.create_ray_tracing_pipelines(
             sys::DeferredOperation::NULL,
             logical_device.pipeline_cache,
             &[create_info],
         )
+    } {
+        Ok(pipelines) => pipelines,
+        Err((created, error)) => {
+            unsafe {
+                for pipeline in created {
+                    logical_device.device.destroy_pipeline(pipeline);
+                }
+            }
+            anyhow::bail!("vkCreateRayTracingPipelinesKHR: {error:?}");
+        }
+    };
+    let pipeline = match pipelines.at(0) {
+        Ok(pipeline) => *pipeline,
+        Err(error) => {
+            unsafe {
+                for created in pipelines {
+                    logical_device.device.destroy_pipeline(created);
+                }
+            }
+            return Err(error);
+        }
+    };
+    unsafe {
+        for extra in pipelines.into_iter().skip(1) {
+            logical_device.device.destroy_pipeline(extra);
+        }
     }
-    .map_err(|e| anyhow::anyhow!("vkCreateRayTracingPipelinesKHR: {e:?}"))?;
-    let pipeline = *pipelines.at(0)?;
 
-    let handle_size = logical_device.rt_shader_group_handle_size as usize;
-    let handles =
-        unsafe { rtp.get_ray_tracing_shader_group_handles(pipeline, 0, 3, handle_size * 3) }
-            .context("vkGetRayTracingShaderGroupHandlesKHR")?;
-
-    let rec = align_up(
-        u64::from(logical_device.rt_shader_group_handle_size),
-        u64::from(logical_device.rt_shader_group_handle_alignment),
-    );
-    let region = align_up(
-        rec,
-        u64::from(logical_device.rt_shader_group_base_alignment),
-    );
-    let sbt_size = region * 3;
-    let (sbt_buffer, sbt_memory, sbt_addr) = create_sbt_buffer(instance, logical_device, sbt_size)?;
-
-    write_sbt(logical_device, sbt_memory, sbt_size, region, &handles)?;
+    let sbt = create_sbt(instance, logical_device, rtp, pipeline);
+    let (sbt_buffer, sbt_memory, sbt_addr, region) = match sbt {
+        Ok(sbt) => sbt,
+        Err(error) => {
+            unsafe { logical_device.device.destroy_pipeline(pipeline) };
+            return Err(error);
+        }
+    };
     let [raygen, miss, hit] = sbt_regions(sbt_addr, region);
     let callable = sys::vk_plain!(sys::VkStridedDeviceAddressRegionKHR {});
 

@@ -1,6 +1,6 @@
 use super::deletion::{DeletionQueue, DeviceDeletionQueue};
-use super::registry::{DescriptorRegistry, ResourceRegistry};
-use super::state::{PendingBufferGpuRelease, SharedContextFrameTable};
+use super::registry::{DescriptorRegistry, ResourceRegistry, snapshot_context_completed_values};
+use super::state::{PendingBufferGpuRelease, SharedContextFrameTable, SharedContextMap};
 use crate::backend::vulkan::sys;
 use crate::checked::sat_u32;
 use crate::sync::MutexExt;
@@ -169,6 +169,21 @@ pub struct LogicalDevice {
 }
 
 impl LogicalDevice {
+    /// Frees slots whose referencing submissions retired. Creation paths run
+    /// this first so create/destroy churn without submits reuses slots
+    /// instead of exhausting the heap.
+    pub(crate) fn drain_slot_reclamations(
+        &self,
+        contexts: &SharedContextMap,
+        device_handle: super::super::DeviceHandle,
+    ) {
+        let completed_values =
+            snapshot_context_completed_values(&self.device, contexts, device_handle);
+        self.descriptors
+            .lock_unpoisoned()
+            .drain_ready_slot_reclamations(&completed_values);
+    }
+
     /// Cross-family resources are `CONCURRENT`, so timeline waits alone order
     /// access; `None` when one family suffices (`EXCLUSIVE`).
     pub(crate) const fn concurrent_queue_families(&self) -> Option<[u32; 2]> {
@@ -418,10 +433,19 @@ impl LogicalDevice {
                 level: sys::VkCommandBufferLevel::COMMAND_BUFFER_LEVEL_PRIMARY,
                 commandBufferCount: sat_u32(need)
             });
-            let cbs = unsafe { self.device.allocate_command_buffers(&alloc_info) }
-                .map_err(|e| anyhow::anyhow!("Failed to allocate device command buffers: {e:?}"))?;
+            let cbs = match unsafe { self.device.allocate_command_buffers(&alloc_info) } {
+                Ok(cbs) => cbs,
+                Err(error) => {
+                    free.extend(out);
+                    drop(free);
+                    return Err(anyhow::anyhow!(
+                        "Failed to allocate device command buffers: {error:?}"
+                    ));
+                }
+            };
             out.extend(cbs);
         }
+        drop(free);
         Ok(out)
     }
 

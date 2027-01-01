@@ -30,41 +30,57 @@ fn submit_copy(
         size: size
     });
 
-    unsafe {
-        device.device.begin_command_buffer(cmd, &begin_info)?;
-        device
-            .device
-            .cmd_copy_buffer(cmd, src, dst, std::slice::from_ref(&region));
+    let mut submit_attempted = false;
+    let mut submit_succeeded = false;
+    let result = (|| -> Result<()> {
+        unsafe {
+            device.device.begin_command_buffer(cmd, &begin_info)?;
+            device
+                .device
+                .cmd_copy_buffer(cmd, src, dst, std::slice::from_ref(&region));
 
-        let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
-            srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-            srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-            dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
-                | sys::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT)
-                .bits(),
-            dstAccessMask: (sys::AccessFlags2::SHADER_READ
-                | sys::AccessFlags2::SHADER_WRITE
-                | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ)
-                .bits()
-        });
-        let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-            memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
-            pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
-        });
-        device.device.cmd_pipeline_barrier2(cmd, &dep_info);
+            let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
+                srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+                srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
+                dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
+                    | sys::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT)
+                    .bits(),
+                dstAccessMask: (sys::AccessFlags2::SHADER_READ
+                    | sys::AccessFlags2::SHADER_WRITE
+                    | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ)
+                    .bits()
+            });
+            let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+                memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
+                pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
+            });
+            device.device.cmd_pipeline_barrier2(cmd, &dep_info);
 
-        device.device.end_command_buffer(cmd)?;
+            device.device.end_command_buffer(cmd)?;
 
-        let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
-            commandBufferCount: sys::slice_len(&cmd_buffers),
-            pCommandBuffers: sys::slice_ptr(&cmd_buffers).cast()
-        });
-        device.synchronized_queue_submit(&[submit_info], sys::Fence::NULL)?;
-        device.synchronized_queue_wait_idle()?;
+            let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
+                commandBufferCount: sys::slice_len(&cmd_buffers),
+                pCommandBuffers: sys::slice_ptr(&cmd_buffers).cast()
+            });
+            submit_attempted = true;
+            device.synchronized_queue_submit(&[submit_info], sys::Fence::NULL)?;
+            submit_succeeded = true;
+            device.synchronized_queue_wait_idle()?;
+        }
+        Ok(())
+    })();
+    // Recycle only when unsubmitted, or when a failed submit is followed by a
+    // confirmed idle queue; a failed wait leaves the buffer possibly pending.
+    let recycle = match &result {
+        Ok(()) => true,
+        Err(_) if !submit_attempted => true,
+        Err(_) if !submit_succeeded => device.synchronized_queue_wait_idle().is_ok(),
+        Err(_) => false,
+    };
+    if recycle {
         device.recycle_device_cmd_buffer(cmd);
     }
-
-    Ok(())
+    result
 }
 
 pub(in crate::backend::vulkan) fn ensure_staging(
@@ -105,29 +121,56 @@ pub(in crate::backend::vulkan) fn ensure_staging(
     let stg_buf = unsafe { device.device.create_buffer(&staging_info) }
         .context("Failed to create staging buffer")?;
 
-    let stg_reqs = unsafe { device.device.get_buffer_memory_requirements(stg_buf) };
-
-    let stg_mem_type = find_memory_type(
-        instance,
-        device.physical_device,
-        stg_reqs.memoryTypeBits,
-        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
-    )
-    .context("Failed to find HOST_VISIBLE memory type for staging buffer")?;
-
-    let stg_alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: stg_reqs.size,
-        memoryTypeIndex: stg_mem_type
-    });
-
-    let stg_mem = unsafe { device.device.allocate_memory(&stg_alloc) }
-        .context("Failed to allocate staging buffer memory")?;
-
-    unsafe { device.device.bind_buffer_memory(stg_buf, stg_mem, 0) }
-        .context("Failed to bind staging buffer memory")?;
+    let bound = (|| -> Result<sys::DeviceMemory> {
+        let stg_reqs = unsafe { device.device.get_buffer_memory_requirements(stg_buf) };
+        let stg_mem_type = find_memory_type(
+            instance,
+            device.physical_device,
+            stg_reqs.memoryTypeBits,
+            sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
+        )
+        .context("Failed to find HOST_VISIBLE memory type for staging buffer")?;
+        let stg_alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: stg_reqs.size,
+            memoryTypeIndex: stg_mem_type
+        });
+        let stg_mem = unsafe { device.device.allocate_memory(&stg_alloc) }
+            .context("Failed to allocate staging buffer memory")?;
+        if let Err(error) = unsafe { device.device.bind_buffer_memory(stg_buf, stg_mem, 0) } {
+            unsafe { device.device.free_memory(stg_mem) };
+            return Err(anyhow::Error::from(error).context("Failed to bind staging buffer memory"));
+        }
+        Ok(stg_mem)
+    })();
+    let stg_mem = match bound {
+        Ok(stg_mem) => stg_mem,
+        Err(error) => {
+            unsafe { device.device.destroy_buffer(stg_buf) };
+            return Err(error);
+        }
+    };
 
     let mut buffers_write = buffers.write_unpoisoned();
-    let buf = buffers_write.entries.require_mut(&buffer_handle)?;
+    let buf = match buffers_write.entries.require_mut(&buffer_handle) {
+        Ok(buf) => buf,
+        Err(error) => {
+            drop(buffers_write);
+            unsafe {
+                device.device.destroy_buffer(stg_buf);
+                device.device.free_memory(stg_mem);
+            }
+            return Err(error);
+        }
+    };
+    if buf.staging_buffer.is_some() {
+        // A concurrent ensure_staging installed one first; ours is unpublished.
+        drop(buffers_write);
+        unsafe {
+            device.device.destroy_buffer(stg_buf);
+            device.device.free_memory(stg_mem);
+        }
+        return Ok(());
+    }
     buf.staging_buffer = Some(stg_buf);
     buf.staging_memory = Some(stg_mem);
     drop(buffers_write);

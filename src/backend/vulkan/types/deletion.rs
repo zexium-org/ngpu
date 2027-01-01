@@ -157,7 +157,7 @@ pub fn destroy_pending_deletion(
             staging_memory,
             sparse_teardown,
         } => {
-            registry.reclaim_buffer_slots(buffer_handle);
+            registry.reclaim_buffer_slots(buffer_handle, &[]);
             ld.pending_buffer_gpu_releases
                 .lock_unpoisoned()
                 .push(PendingBufferGpuRelease {
@@ -169,15 +169,15 @@ pub fn destroy_pending_deletion(
                 });
         }
         PendingDeletion::BufferView { buffer_handle } => {
-            registry.reclaim_buffer_slots(buffer_handle);
+            registry.reclaim_buffer_slots(buffer_handle, &[]);
         }
         PendingDeletion::Texture { texture_handle, .. }
         | PendingDeletion::ExternalTexture { texture_handle, .. } => {
-            registry.reclaim_texture_slots(texture_handle);
+            registry.reclaim_texture_slots(texture_handle, &[]);
             destroy_pending_deletion_gpu(ld, resource);
         }
         PendingDeletion::Accel { accel_handle, .. } => {
-            registry.reclaim_accel_slots(accel_handle);
+            registry.reclaim_accel_slots(accel_handle, &[]);
             destroy_pending_deletion_gpu(ld, resource);
         }
         other => destroy_pending_deletion_gpu(ld, other),

@@ -2,7 +2,6 @@ use super::types::{self, SamplerState, SharedSamplerTable};
 use super::utils::{address_mode_to_vk, compare_to_vk, filter_to_vk, mipmap_mode_to_vk};
 use super::{DeviceHandle, SamplerHandle};
 use crate::backend::vulkan::sys;
-use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use crate::types::SamplerDesc;
 use anyhow::{Context, Result};
@@ -47,8 +46,13 @@ pub(super) fn create(
     let handle = samplers.write_unpoisoned().alloc_handle();
 
     let bindless_index = {
-        let logical_device = devices.require(&device_handle)?;
-        let index = logical_device.resource_registry.register_sampler(handle);
+        let index = match logical_device.resource_registry.register_sampler(handle) {
+            Ok(index) => index,
+            Err(error) => {
+                unsafe { logical_device.device.destroy_sampler(sampler) };
+                return Err(error);
+            }
+        };
 
         if let Some(descriptor_set) = bindless_descriptor_set {
             let sampler_info = sys::vk_plain!(sys::VkDescriptorImageInfo {
@@ -89,18 +93,18 @@ pub(super) fn create(
     Ok(handle)
 }
 
-pub(super) fn destroy(
-    devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
-    samplers: &SharedSamplerTable,
-    sampler_handle: SamplerHandle,
-) {
+pub(super) fn destroy(state: &types::VulkanState, sampler_handle: SamplerHandle) {
+    let samplers = &state.resources.samplers;
     if let Some(sampler) = samplers.write_unpoisoned().entries.remove(&sampler_handle)
-        && let Some(logical_device) = devices.get(&sampler.device_handle)
+        && let Some(logical_device) = state.devices.logical.get(&sampler.device_handle)
     {
+        // Fallback snapshot before queueing: another thread's drain must not
+        // free and overwrite the slot ahead of the wait below.
+        let fallback = super::context::slot_fallback_requirements(state, sampler.device_handle);
         logical_device
             .descriptors
             .lock_unpoisoned()
-            .reclaim_sampler_slots(sampler_handle);
+            .reclaim_sampler_slots(sampler_handle, &fallback);
 
         unsafe {
             let _ = logical_device.synchronized_device_wait_idle();

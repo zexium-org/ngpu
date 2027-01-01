@@ -39,7 +39,7 @@ pub(in crate::backend::vulkan) fn destroy(
             device
                 .descriptors
                 .lock_unpoisoned()
-                .reclaim_buffer_slots(buffer_handle);
+                .reclaim_buffer_slots(buffer_handle, &requirements);
             unsafe {
                 device.device.destroy_buffer(buffer.buffer);
             }

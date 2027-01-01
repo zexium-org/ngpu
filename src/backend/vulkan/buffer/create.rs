@@ -147,24 +147,71 @@ fn create_bound_buffer(
     } else {
         sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT
     };
-    let memory_type = find_memory_type(
-        instance,
-        ld.physical_device,
-        mem_requirements.memoryTypeBits,
-        desired_flags,
-    )
-    .context("Failed to find suitable memory type")?;
-    let memory = allocate_buffer_memory(ld, mem_requirements, memory_type, accel_input)
-        .inspect_err(|_e| {
-            crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
-                reason: crate::signal::OversubscribedReason::BufferHeap,
-                size_hint: mem_requirements.size,
-            });
-        })
-        .context("Failed to allocate buffer memory")?;
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("Failed to bind buffer memory")?;
-    Ok((buffer, memory))
+    let bound = (|| -> Result<sys::DeviceMemory> {
+        let memory_type = find_memory_type(
+            instance,
+            ld.physical_device,
+            mem_requirements.memoryTypeBits,
+            desired_flags,
+        )
+        .context("Failed to find suitable memory type")?;
+        let memory = allocate_buffer_memory(ld, mem_requirements, memory_type, accel_input)
+            .inspect_err(|_e| {
+                crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
+                    reason: crate::signal::OversubscribedReason::BufferHeap,
+                    size_hint: mem_requirements.size,
+                });
+            })
+            .context("Failed to allocate buffer memory")?;
+        if let Err(error) = unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) } {
+            unsafe { ld.device.free_memory(memory) };
+            return Err(anyhow::Error::from(error).context("Failed to bind buffer memory"));
+        }
+        Ok(memory)
+    })();
+    match bound {
+        Ok(memory) => Ok((buffer, memory)),
+        Err(error) => {
+            unsafe { ld.device.destroy_buffer(buffer) };
+            Err(error)
+        }
+    }
+}
+
+/// Maps CPU-accessible storage memory; on failure destroys the unpublished
+/// buffer and frees its memory.
+fn map_host_memory(
+    devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
+    device_handle: DeviceHandle,
+    logical_device: &types::LogicalDevice,
+    (buffer, memory, allocation_size): (sys::Buffer, sys::DeviceMemory, u64),
+    cpu_accessible_storage: bool,
+) -> Result<Option<usize>> {
+    if !cpu_accessible_storage {
+        return Ok(None);
+    }
+    let mapped = (|| -> Result<usize> {
+        let device = devices
+            .get(&device_handle)
+            .context("Buffer's device is invalid for host map")?;
+        let ptr = unsafe { device.map_memory2(memory, 0, allocation_size) }
+            .context("Failed to map CPU_READABLE buffer memory")?;
+        let p = ptr.cast::<u8>();
+        if p.is_null() {
+            anyhow::bail!("map_memory2 returned null for CPU_READABLE buffer");
+        }
+        Ok(p as usize)
+    })();
+    match mapped {
+        Ok(ptr) => Ok(Some(ptr)),
+        Err(error) => {
+            unsafe {
+                logical_device.device.destroy_buffer(buffer);
+                logical_device.device.free_memory(memory);
+            }
+            Err(error)
+        }
+    }
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -203,29 +250,36 @@ pub(in crate::backend::vulkan) fn create(
 
     let (staging_buffer, staging_memory) = (None, None);
 
-    let host_mapped: Option<usize> = if (cpu_readable || cpu_writable) && is_storage {
-        let device = devices
-            .get(&device_handle)
-            .context("Buffer's device is invalid for host map")?;
-        let ptr = unsafe { device.map_memory2(memory, 0, allocation_size) }
-            .context("Failed to map CPU_READABLE buffer memory")?;
-        let p = ptr.cast::<u8>();
-        if p.is_null() {
-            anyhow::bail!("map_memory2 returned null for CPU_READABLE buffer");
-        }
-        Some(p as usize)
-    } else {
-        None
-    };
+    let host_mapped = map_host_memory(
+        devices,
+        device_handle,
+        logical_device,
+        (buffer, memory, allocation_size),
+        (cpu_readable || cpu_writable) && is_storage,
+    )?;
 
     let handle = buffers.write_unpoisoned().alloc_handle();
 
     let bindless_index = {
-        let logical_device = devices.require(&device_handle)?;
-        let index = logical_device
-            .resource_registry
-            .register_buffer(handle, is_storage);
-
+        let registered = (|| -> Result<u32> {
+            let logical_device = devices.require(&device_handle)?;
+            logical_device
+                .resource_registry
+                .register_buffer(handle, is_storage)
+        })();
+        let index = match registered {
+            Ok(index) => index,
+            Err(error) => {
+                if host_mapped.is_some() {
+                    let _ = unsafe { logical_device.unmap_memory2(memory) };
+                }
+                unsafe {
+                    logical_device.device.destroy_buffer(buffer);
+                    logical_device.device.free_memory(memory);
+                }
+                return Err(error);
+            }
+        };
         if let Some(descriptor_set) = bindless_descriptor_set {
             write_bindless_buffer(
                 logical_device,

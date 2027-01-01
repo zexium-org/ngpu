@@ -222,12 +222,14 @@ pub(in crate::backend::vulkan) fn create_texture_views(
 
 /// Storage images get a UAV slot per mip (`GENERAL`); sampled slots use
 /// `SHADER_READ_ONLY_OPTIMAL`, or `GENERAL` for dual-access images.
+/// On failure, slots registered so far go through gated reclamation:
+/// descriptors were already written, so reuse waits for recorded uses.
 pub(in crate::backend::vulkan) fn register_bindless(
     ld: &types::LogicalDevice,
     handle: TextureHandle,
     views: &types::TextureViews,
     (is_storage, is_dual_access): (bool, bool),
-) -> types::TextureSlots {
+) -> Result<types::TextureSlots> {
     let write = |view: sys::ImageView,
                  index: u32,
                  binding: (u32, sys::VkDescriptorType, sys::VkImageLayout)| {
@@ -236,38 +238,47 @@ pub(in crate::backend::vulkan) fn register_bindless(
         }
     };
     let mut slots = types::TextureSlots::default();
-    if is_storage {
-        for &view in &views.storage {
-            let index = ld.resource_registry.register_storage_texture(handle);
+    let register = |slots: &mut types::TextureSlots| -> Result<()> {
+        if is_storage {
+            for &view in &views.storage {
+                let index = ld.resource_registry.register_storage_texture(handle)?;
+                write(
+                    view,
+                    index,
+                    (
+                        types::bindless_bindings::STORAGE_IMAGES,
+                        sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                    ),
+                );
+                slots.storage.push(index);
+            }
+        }
+        if !is_storage || is_dual_access {
+            let layout = if is_storage {
+                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
+            } else {
+                sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            };
+            let index = ld.resource_registry.register_sampled_texture(handle)?;
             write(
-                view,
+                views.sampled,
                 index,
                 (
-                    types::bindless_bindings::STORAGE_IMAGES,
-                    sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                    sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                    types::bindless_bindings::SAMPLED_IMAGES,
+                    sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                    layout,
                 ),
             );
-            slots.storage.push(index);
+            slots.sampled = Some(index);
         }
-    }
-    if !is_storage || is_dual_access {
-        let layout = if is_storage {
-            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
-        } else {
-            sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        };
-        let index = ld.resource_registry.register_sampled_texture(handle);
-        write(
-            views.sampled,
-            index,
-            (
-                types::bindless_bindings::SAMPLED_IMAGES,
-                sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                layout,
-            ),
-        );
-        slots.sampled = Some(index);
+        Ok(())
+    };
+    if let Err(error) = register(&mut slots) {
+        ld.descriptors
+            .lock_unpoisoned()
+            .reclaim_texture_slots(handle, &[]);
+        return Err(error);
     }
     tracing::trace!(
         "Registered texture {} at bindless slots (sampled={:?}, storage={:?})",
@@ -275,7 +286,22 @@ pub(in crate::backend::vulkan) fn register_bindless(
         slots.sampled,
         slots.storage
     );
-    slots
+    Ok(slots)
+}
+
+/// Destroys views (if created), image, and memory of an unpublished texture.
+fn destroy_unpublished_texture(
+    ld: &types::LogicalDevice,
+    views: Option<&types::TextureViews>,
+    (image, memory, heap_slot): (sys::Image, sys::DeviceMemory, Option<Slot>),
+) {
+    unsafe {
+        if let Some(views) = views {
+            views.destroy_all(&ld.device);
+        }
+        ld.device.destroy_image(image);
+    }
+    ld.image_heaps.release_memory(&ld.device, memory, heap_slot);
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -315,22 +341,25 @@ pub(in crate::backend::vulkan) fn create(
     ) {
         Ok(views) => views,
         Err(error) => {
-            unsafe { logical_device.device.destroy_image(image) };
-            logical_device
-                .image_heaps
-                .release_memory(&logical_device.device, memory, heap_slot);
+            destroy_unpublished_texture(logical_device, None, (image, memory, heap_slot));
             return Err(error);
         }
     };
 
     let handle = textures.write_unpoisoned().alloc_handle();
 
-    let slots = register_bindless(
+    let slots = match register_bindless(
         logical_device,
         handle,
         &views,
         (is_storage_image, is_dual_access),
-    );
+    ) {
+        Ok(slots) => slots,
+        Err(error) => {
+            destroy_unpublished_texture(logical_device, Some(&views), (image, memory, heap_slot));
+            return Err(error);
+        }
+    };
 
     let initial_layout = if is_storage_image {
         if let Err(error) = transition_image_layout(
@@ -344,14 +373,8 @@ pub(in crate::backend::vulkan) fn create(
             logical_device
                 .descriptors
                 .lock_unpoisoned()
-                .reclaim_texture_slots(handle);
-            unsafe {
-                views.destroy_all(&logical_device.device);
-                logical_device.device.destroy_image(image);
-            }
-            logical_device
-                .image_heaps
-                .release_memory(&logical_device.device, memory, heap_slot);
+                .reclaim_texture_slots(handle, &[]);
+            destroy_unpublished_texture(logical_device, Some(&views), (image, memory, heap_slot));
             return Err(error);
         }
         sys::VkImageLayout::IMAGE_LAYOUT_GENERAL

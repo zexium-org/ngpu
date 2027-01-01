@@ -8,6 +8,83 @@ use anyhow::{Context as _, Result};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+/// Undoes a partially created context on failure: joins the fence poller,
+/// destroys the command pool and timeline semaphore, returns the compute
+/// queue index to the free list, and unregisters the queue lock. Disarmed
+/// once the context is published in the context map.
+struct ContextSetupGuard {
+    ld: super::super::types::SharedLogicalDevice,
+    queue_index: usize,
+    registered_queue_lock: Option<Arc<Mutex<()>>>,
+    timeline_semaphore: Option<sys::Semaphore>,
+    command_pool: Option<sys::CommandPool>,
+    fence_shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+    fence_thread: Option<std::thread::JoinHandle<()>>,
+    armed: bool,
+}
+
+impl ContextSetupGuard {
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ContextSetupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // The poller reads the semaphore, so join it before destroying it.
+        // Nothing was published or submitted to, so no idle wait is needed.
+        if let Some(shutdown) = &self.fence_shutdown {
+            crate::backend::signal_fence::join_fence_poller(shutdown, self.fence_thread.take());
+        }
+        unsafe {
+            if let Some(pool) = self.command_pool {
+                self.ld.device.destroy_command_pool(pool);
+            }
+            if let Some(semaphore) = self.timeline_semaphore {
+                self.ld.device.destroy_semaphore(semaphore);
+            }
+        }
+        self.ld
+            .free_compute_queue_indices
+            .lock_unpoisoned()
+            .push_back(self.queue_index);
+        if let Some(lock) = &self.registered_queue_lock {
+            self.ld.unregister_active_compute_queue_lock(lock);
+        }
+    }
+}
+
+/// On command-pool failure the timeline semaphore is destroyed before
+/// returning, matching the setup guard's teardown.
+fn create_timeline_and_pool(
+    ld: &super::super::types::LogicalDevice,
+    compute_family: u32,
+) -> Result<(sys::Semaphore, sys::CommandPool)> {
+    let mut timeline_sem_type = sys::vk_struct!(sys::VkSemaphoreTypeCreateInfo {
+        semaphoreType: sys::VkSemaphoreType::SEMAPHORE_TYPE_TIMELINE,
+        initialValue: 0
+    });
+    let timeline_sem_ci =
+        sys::chain!(sys::vk_struct!(sys::VkSemaphoreCreateInfo {  }); &mut timeline_sem_type);
+    let timeline_semaphore = unsafe { ld.device.create_semaphore(&timeline_sem_ci) }
+        .context("Failed to create per-context Vulkan timeline semaphore")?;
+
+    let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
+        queueFamilyIndex: compute_family,
+        flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
+    });
+    match unsafe { ld.device.create_command_pool(&pool_info) } {
+        Ok(command_pool) => Ok((timeline_semaphore, command_pool)),
+        Err(error) => {
+            unsafe { ld.device.destroy_semaphore(timeline_semaphore) };
+            Err(anyhow::Error::from(error).context("Failed to create per-context command pool"))
+        }
+    }
+}
+
 pub(in crate::backend::vulkan) fn create(
     state: &mut VulkanState,
     device: DeviceHandle,
@@ -24,6 +101,18 @@ pub(in crate::backend::vulkan) fn create(
         .lock_unpoisoned()
         .pop_front()
         .context("Vulkan per-context compute queue pool exhausted — destroy a context or create another device")?;
+    // Armed until the context is published; any `?` below returns the
+    // queue index and tears down whatever was created.
+    let mut guard = ContextSetupGuard {
+        ld: ld.clone(),
+        queue_index,
+        registered_queue_lock: None,
+        timeline_semaphore: None,
+        command_pool: None,
+        fence_shutdown: None,
+        fence_thread: None,
+        armed: true,
+    };
     let queue = *ld.compute_queues.at(queue_index)?;
     let compute_family = ld.compute_queue_family;
     let (queue_lock, register_compute_lock) = if ld.compute_queue_topology
@@ -35,23 +124,12 @@ pub(in crate::backend::vulkan) fn create(
     };
     if register_compute_lock {
         ld.register_active_compute_queue_lock(Arc::clone(&queue_lock));
+        guard.registered_queue_lock = Some(Arc::clone(&queue_lock));
     }
 
-    let mut timeline_sem_type = sys::vk_struct!(sys::VkSemaphoreTypeCreateInfo {
-        semaphoreType: sys::VkSemaphoreType::SEMAPHORE_TYPE_TIMELINE,
-        initialValue: 0
-    });
-    let timeline_sem_ci =
-        sys::chain!(sys::vk_struct!(sys::VkSemaphoreCreateInfo {  }); &mut timeline_sem_type);
-    let timeline_semaphore = unsafe { ld.device.create_semaphore(&timeline_sem_ci) }
-        .context("Failed to create per-context Vulkan timeline semaphore")?;
-
-    let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
-        queueFamilyIndex: compute_family,
-        flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
-    });
-    let command_pool = unsafe { ld.device.create_command_pool(&pool_info) }
-        .context("Failed to create per-context command pool")?;
+    let (timeline_semaphore, command_pool) = create_timeline_and_pool(&ld, compute_family)?;
+    guard.timeline_semaphore = Some(timeline_semaphore);
+    guard.command_pool = Some(command_pool);
 
     let signal_queue = std::sync::Arc::new(crate::signal::SignalQueue::new());
     let fence_shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -59,7 +137,8 @@ pub(in crate::backend::vulkan) fn create(
     let device_for_poll = ld.device.clone();
     let signal_queue_poll = std::sync::Arc::clone(&signal_queue);
     let shutdown_poll = std::sync::Arc::clone(&fence_shutdown);
-    let fence_thread = Some(crate::backend::signal_fence::spawn_fence_poller(
+    guard.fence_shutdown = Some(Arc::clone(&fence_shutdown));
+    guard.fence_thread = Some(crate::backend::signal_fence::spawn_fence_poller(
         crate::backend::signal_fence::FencePollerState {
             shutdown: shutdown_poll,
             signal_queue: signal_queue_poll,
@@ -92,7 +171,7 @@ pub(in crate::backend::vulkan) fn create(
             last_queue_submit: None,
             signal_queue,
             fence_shutdown,
-            fence_thread,
+            fence_thread: guard.fence_thread.take(),
             command_pool,
             free_cmd_buffers: Vec::new(),
             timeline_cmd_buffers: std::collections::HashMap::new(),
@@ -106,6 +185,7 @@ pub(in crate::backend::vulkan) fn create(
             pending_gpu_profiles: Vec::new(),
         })),
     );
+    guard.disarm();
     Ok(id)
 }
 

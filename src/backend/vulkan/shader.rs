@@ -179,6 +179,42 @@ fn dump_spirv_if_requested(entry_point_name: &str, shader_handle: ShaderHandle, 
     }
 }
 
+/// Snapshot taken under the read lock so compilation runs unlocked.
+struct ShaderCompileSnapshot {
+    source: String,
+    search_paths: Vec<String>,
+    defines: Vec<(String, String)>,
+    device_handle: DeviceHandle,
+    optimization_level: crate::types::OptimizationLevel,
+    layout_checks: Vec<crate::slang::OwnedLayoutCheck>,
+}
+
+fn shader_compile_snapshot(
+    shaders: &SharedShaderTable,
+    shader_handle: ShaderHandle,
+    stage: crate::slang::SlangStage,
+) -> Result<ShaderCompileSnapshot> {
+    let shaders_read = shaders.read_unpoisoned();
+    let shader = shaders_read
+        .entries
+        .get(&shader_handle)
+        .context("Invalid shader handle")?;
+    let remap = shader.stage_slot_remaps.get(&stage);
+    let source =
+        crate::backend::shared::shader_source_with_stage_remap(&shader.slang_source, stage, remap)
+            .into_owned();
+    let snapshot = ShaderCompileSnapshot {
+        source,
+        search_paths: shader.search_paths.clone(),
+        defines: shader.defines.clone(),
+        device_handle: shader.device_handle,
+        optimization_level: shader.optimization_level,
+        layout_checks: shader.layout_checks.clone(),
+    };
+    drop(shaders_read);
+    Ok(snapshot)
+}
+
 pub(super) fn ensure_stage_compiled(
     slang_compiler: &crate::slang::SlangCompiler,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -204,37 +240,14 @@ pub(super) fn ensure_stage_compiled(
     let entry_point_name = crate::slang::canonical_entry_point(stage)
         .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
 
-    let (
-        slang_source,
+    let ShaderCompileSnapshot {
+        source: slang_source,
         search_paths,
-        extra_defines,
+        defines: extra_defines,
         device_handle,
         optimization_level,
-        layout_checks_snapshot,
-    ) = {
-        let shaders_read = shaders.read_unpoisoned();
-        let shader = shaders_read
-            .entries
-            .get(&shader_handle)
-            .context("Invalid shader handle")?;
-        let remap = shader.stage_slot_remaps.get(&stage);
-        let source = crate::backend::shared::shader_source_with_stage_remap(
-            &shader.slang_source,
-            stage,
-            remap,
-        )
-        .into_owned();
-        let snapshot = (
-            source,
-            shader.search_paths.clone(),
-            shader.defines.clone(),
-            shader.device_handle,
-            shader.optimization_level,
-            shader.layout_checks.clone(),
-        );
-        drop(shaders_read);
-        snapshot
-    };
+        layout_checks: layout_checks_snapshot,
+    } = shader_compile_snapshot(shaders, shader_handle, stage)?;
 
     let search_path_refs: Vec<&str> = search_paths
         .iter()
@@ -287,12 +300,15 @@ pub(super) fn ensure_stage_compiled(
 
     dump_spirv_if_requested(entry_point_name, shader_handle, spirv_u32);
 
-    install_compiled_stage(
+    if let Err(error) = install_compiled_stage(
         shaders,
         shader_handle,
         (stage, module, remap_fp),
         (!layout_checks_snapshot.is_empty(), reflection),
-    )?;
+    ) {
+        unsafe { logical_device.device.destroy_shader_module(module) };
+        return Err(error);
+    }
 
     Ok(module)
 }
@@ -396,10 +412,11 @@ pub(super) fn seed_compute_stage(
     }
 
     let mut shaders_write = shaders.write_unpoisoned();
-    let shader = shaders_write
-        .entries
-        .get_mut(&shader_handle)
-        .context("Invalid shader handle")?;
+    let Some(shader) = shaders_write.entries.get_mut(&shader_handle) else {
+        drop(shaders_write);
+        unsafe { logical_device.device.destroy_shader_module(module) };
+        anyhow::bail!("Invalid shader handle");
+    };
     if shader.compute_module.is_some() {
         unsafe {
             logical_device.device.destroy_shader_module(module);

@@ -46,9 +46,16 @@ pub(super) fn register_surface_texture(
         anyhow::bail!("surface texture has no storage view");
     };
 
-    let bindless_index = logical_device
+    let bindless_index = match logical_device
         .resource_registry
-        .register_storage_texture(handle);
+        .register_storage_texture(handle)
+    {
+        Ok(index) => index,
+        Err(error) => {
+            unsafe { views.destroy_all(&logical_device.device) };
+            return Err(error);
+        }
+    };
 
     if let Some(descriptor_set) = logical_device.bindless_descriptor_set {
         let image_info = sys::vk_plain!(sys::VkDescriptorImageInfo {
@@ -125,7 +132,7 @@ pub(super) fn unregister_swapchain_texture_with_device(
         logical_device
             .descriptors
             .lock_unpoisoned()
-            .reclaim_texture_slots(tex_handle);
+            .reclaim_texture_slots(tex_handle, &[]);
         unsafe {
             tex_state.views.destroy_all(&logical_device.device);
         }
@@ -145,7 +152,7 @@ pub(super) fn unregister_swapchain_texture(
             device
                 .descriptors
                 .lock_unpoisoned()
-                .reclaim_texture_slots(tex_handle);
+                .reclaim_texture_slots(tex_handle, &[]);
             unsafe {
                 tex_state.views.destroy_all(&device.device);
             }

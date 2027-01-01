@@ -20,7 +20,7 @@ fn storage_buffer_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new();
     for i in 0..50_000u64 {
         let handle = i as BufferHandle;
-        reg.register_buffer(handle, true);
+        reg.register_buffer(handle, true).expect("slot");
         free_buffer_slots(&reg, handle);
     }
     assert_eq!(
@@ -37,7 +37,7 @@ fn uniform_buffer_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new();
     for i in 0..50_000u64 {
         let handle = i as BufferHandle;
-        reg.register_buffer(handle, false);
+        reg.register_buffer(handle, false).expect("slot");
         free_buffer_slots(&reg, handle);
     }
     assert_eq!(
@@ -53,7 +53,7 @@ fn sampled_texture_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new();
     for i in 0..50_000u64 {
         let handle = i as TextureHandle;
-        reg.register_sampled_texture(handle);
+        reg.register_sampled_texture(handle).expect("slot");
         free_texture_slots(&reg, handle);
     }
     assert_eq!(reg.sampled_texture.next_fresh(), 1);
@@ -66,7 +66,7 @@ fn storage_image_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new();
     for i in 0..50_000u64 {
         let handle = i as TextureHandle;
-        reg.register_storage_texture(handle);
+        reg.register_storage_texture(handle).expect("slot");
         free_texture_slots(&reg, handle);
     }
     assert_eq!(reg.storage_image.next_fresh(), 1);
@@ -78,8 +78,8 @@ fn storage_image_slots_recycled_under_churn() {
 fn dual_access_texture_extracts_both_slots() {
     let reg = ResourceRegistry::new();
     let handle = 1 as TextureHandle;
-    let storage = reg.register_storage_texture(handle);
-    let sampled = reg.register_sampled_texture(handle);
+    let storage = reg.register_storage_texture(handle).expect("slot");
+    let sampled = reg.register_sampled_texture(handle).expect("slot");
     let expected = vec![
         SlotKey::SampledTexture(sampled),
         SlotKey::StorageImage(storage),
@@ -96,8 +96,8 @@ fn dual_access_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new();
     for i in 0..50_000u64 {
         let handle = i as TextureHandle;
-        reg.register_storage_texture(handle);
-        reg.register_sampled_texture(handle);
+        reg.register_storage_texture(handle).expect("slot");
+        reg.register_sampled_texture(handle).expect("slot");
         free_texture_slots(&reg, handle);
     }
     assert_eq!(reg.storage_image.next_fresh(), 1);
@@ -110,7 +110,7 @@ fn storage_slots_are_extracted_for_every_mip() {
     let reg = ResourceRegistry::new();
     let handle = 1 as TextureHandle;
     let slots: Vec<u32> = (0..3)
-        .map(|_| reg.register_storage_texture(handle))
+        .map(|_| reg.register_storage_texture(handle).expect("slot"))
         .collect();
 
     assert_eq!(
@@ -136,7 +136,7 @@ fn sampler_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new();
     for i in 0..5_000u64 {
         let handle = i as SamplerHandle;
-        reg.register_sampler(handle);
+        reg.register_sampler(handle).expect("slot");
         reg.unregister_sampler(handle);
     }
     assert_eq!(reg.sampler.next_fresh(), 1);
@@ -149,7 +149,7 @@ fn live_resources_get_distinct_indices() {
     const N: u64 = 64;
     let reg = ResourceRegistry::new();
     let mut indices: Vec<u32> = (0..N)
-        .map(|i| reg.register_buffer(i as BufferHandle, true))
+        .map(|i| reg.register_buffer(i as BufferHandle, true).expect("slot"))
         .collect();
     indices.sort_unstable();
     indices.dedup();
@@ -168,11 +168,11 @@ fn high_water_mark_bounded_by_live_count() {
     let reg = ResourceRegistry::new();
 
     for i in 0..LIVE {
-        reg.register_buffer(i as BufferHandle, true);
+        reg.register_buffer(i as BufferHandle, true).expect("slot");
     }
     for i in LIVE..LIVE + ROUNDS {
         free_buffer_slots(&reg, (i - LIVE) as BufferHandle);
-        reg.register_buffer(i as BufferHandle, true);
+        reg.register_buffer(i as BufferHandle, true).expect("slot");
     }
     assert!(
         reg.storage_buffer.next_fresh() <= u32::try_from(LIVE).unwrap(),
@@ -188,7 +188,7 @@ fn slot_deferred_until_context_retires() {
     use crate::backend::ContextHandle;
     let reg = ResourceRegistry::new();
     let handle = 1u64 as BufferHandle;
-    let slot = reg.register_buffer(handle, true);
+    let slot = reg.register_buffer(handle, true).expect("slot");
 
     let slots = reg.extract_buffer_slots(handle);
     assert_eq!(slots, vec![SlotKey::StorageBuffer(slot)]);
@@ -240,7 +240,7 @@ fn slot_waits_for_all_referencing_contexts() {
     use crate::backend::ContextHandle;
     let reg = ResourceRegistry::new();
     let handle = 2u64 as BufferHandle;
-    let slot = reg.register_buffer(handle, true);
+    let slot = reg.register_buffer(handle, true).expect("slot");
 
     let mut pending = vec![PendingSlotReclamation {
         slot: SlotKey::StorageBuffer(slot),
@@ -278,4 +278,23 @@ fn slot_waits_for_all_referencing_contexts() {
     retired.insert(CTX_B, 7);
     drain_pending(&retired, &reg, &mut pending);
     assert_eq!(reg.storage_buffer.free_count(), 1);
+}
+
+/// Exhaustion errors instead of panicking, and frees make room again.
+#[test]
+fn slot_exhaustion_is_an_error() {
+    let reg = ResourceRegistry::new();
+    for i in 0..u64::from(MAX_BINDLESS_RESOURCES) {
+        reg.register_sampler(i as SamplerHandle).expect("slot");
+    }
+    let error = reg
+        .register_sampler(u64::from(MAX_BINDLESS_RESOURCES) as SamplerHandle)
+        .expect_err("exhausted");
+    assert!(
+        format!("{error:#}").contains("bindless slots exhausted"),
+        "{error:#}"
+    );
+    reg.unregister_sampler(0 as SamplerHandle);
+    reg.register_sampler(u64::from(MAX_BINDLESS_RESOURCES) as SamplerHandle)
+        .expect("slot after free");
 }

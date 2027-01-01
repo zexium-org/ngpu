@@ -5,7 +5,10 @@ mod timeline;
 #[expect(unused_imports)]
 pub(super) use lifecycle::{VulkanContextDestroyWork, teardown_submission_context};
 pub(super) use lifecycle::{create, destroy_device_owner, detach_for_destroy};
-pub(super) use query::{context_device, destroy_attribution_context, reclamation_requirements};
+pub(super) use query::{
+    context_device, destroy_attribution_context, reclamation_requirements,
+    slot_fallback_requirements,
+};
 #[expect(unused_imports)]
 pub(super) use query::{
     reclamation_barrier, reclamation_barrier_for_context, reclamation_requirements_all_contexts,

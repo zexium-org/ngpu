@@ -51,17 +51,86 @@ pub(in super::super) fn buffer_stride_for_bindless_index(
     None
 }
 
+const ALL_CATEGORIES: [crate::types::ResourceCategory; 6] = [
+    crate::types::ResourceCategory::Scattered,
+    crate::types::ResourceCategory::Broadcast,
+    crate::types::ResourceCategory::Texture,
+    crate::types::ResourceCategory::StorageImage,
+    crate::types::ResourceCategory::Sampler,
+    crate::types::ResourceCategory::Accel,
+];
+
+/// Unknown category: record every category at this index. Over-recording
+/// only delays slot reuse; under-recording recycles a live slot. Indices at
+/// or beyond the heap size cannot name a live slot and are skipped, so
+/// arbitrary user words do not leak `slot_last_seen` entries.
+fn push_all_categories(slots: &mut Vec<SlotKey>, index: u32) {
+    if index >= super::super::types::MAX_BINDLESS_RESOURCES {
+        return;
+    }
+    slots.extend(
+        ALL_CATEGORIES
+            .iter()
+            .map(|cat| slot_key_from_category(*cat, index)),
+    );
+}
+
+fn push_categorized(slots: &mut Vec<SlotKey>, cat: crate::types::ResourceCategory, index: u32) {
+    if index < super::super::types::MAX_BINDLESS_RESOURCES {
+        slots.push(slot_key_from_category(cat, index));
+    }
+}
+
 pub(in super::super) fn collect_slots_from_raw_bind(
     indices: &[u32],
     categories: &[Option<crate::types::ResourceCategory>],
 ) -> Vec<SlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
-        if let Some(Some(cat)) = categories.get(i) {
-            slots.push(slot_key_from_category(*cat, idx));
+        match categories.get(i) {
+            Some(Some(cat)) => push_categorized(&mut slots, *cat, idx),
+            _ => push_all_categories(&mut slots, idx),
         }
     }
     slots
+}
+
+/// The shader may read position `i` under a different category than the
+/// handle's own; record that category too (all categories when unknown).
+fn push_pipeline_category(
+    slots: &mut Vec<SlotKey>,
+    categories: Option<&[Option<crate::types::ResourceCategory>]>,
+    i: usize,
+    index: u32,
+) {
+    match categories.and_then(|cats| cats.get(i)) {
+        Some(Some(cat)) => push_categorized(slots, *cat, index),
+        _ => push_all_categories(slots, index),
+    }
+}
+
+/// `user` words carry no category metadata; over-record every category.
+fn collect_slots_from_user_words(slots: &mut Vec<SlotKey>, user: &[u32]) {
+    // Only the first MAX_USER_SLOTS words are pushed.
+    for &word in user.iter().take(crate::backend::shared::MAX_USER_SLOTS) {
+        push_all_categories(slots, word);
+    }
+}
+
+/// `DispatchBatch` user words may carry bindless ids with no category
+/// metadata; over-record every category for each word.
+fn collect_slots_from_dispatch_batch(slots: &mut Vec<SlotKey>, arg_data: &[u8], count: u32) {
+    let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
+    for entry in arg_data.chunks(stride).take(count as usize) {
+        for word in entry
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(crate::backend::shared::MAX_USER_SLOTS)
+        {
+            push_all_categories(slots, u32::from_ne_bytes(*word));
+        }
+    }
 }
 
 pub(in super::super) fn collect_slot_keys_from_gpu_commands(
@@ -85,28 +154,52 @@ pub(in super::super) fn collect_slot_keys_from_gpu_commands(
                 current_rt = Some(*p);
                 current_pipeline = None;
             }
-            GpuCommand::BindResourcesRaw { indices, .. } => {
-                if let Some(h) = current_pipeline {
-                    if let Some(p) = compute_read.entries.get(&h) {
-                        slots.extend(collect_slots_from_raw_bind(
-                            indices,
-                            &p.push_constant_categories,
-                        ));
-                    }
-                } else if let Some(h) = current_rt
-                    && let Some(p) = rt_read.entries.get(&h)
-                {
-                    slots.extend(collect_slots_from_raw_bind(
-                        indices,
-                        &p.push_constant_categories,
-                    ));
-                }
+            GpuCommand::BindResourcesRaw { indices, user, .. } => {
+                let categories = current_pipeline
+                    .and_then(|h| compute_read.entries.get(&h))
+                    .map(|p| p.push_constant_categories.as_slice())
+                    .or_else(|| {
+                        current_rt
+                            .and_then(|h| rt_read.entries.get(&h))
+                            .map(|p| p.push_constant_categories.as_slice())
+                    })
+                    .unwrap_or(&[]);
+                slots.extend(collect_slots_from_raw_bind(indices, categories));
+                collect_slots_from_user_words(&mut slots, user);
             }
+            GpuCommand::DispatchBatch {
+                arg_data, count, ..
+            } => collect_slots_from_dispatch_batch(&mut slots, arg_data, *count),
             _ => {}
         }
     }
     drop(rt_read);
+    dedupe_slots(&mut slots);
     slots
+}
+
+fn collect_bound_buffer_slots(
+    slots: &mut Vec<SlotKey>,
+    buf_handles: &[BufferHandle],
+    buffers: &HashMap<BufferHandle, BufferState>,
+    categories: Option<&[Option<crate::types::ResourceCategory>]>,
+) {
+    for (i, h) in buf_handles.iter().enumerate() {
+        if let Some(b) = buffers.get(h)
+            && let Some(idx) = b.bindless_index
+        {
+            let cat = if b
+                .state
+                .contains(super::super::types::BufferStateFlags::STORAGE)
+            {
+                crate::types::ResourceCategory::Scattered
+            } else {
+                crate::types::ResourceCategory::Broadcast
+            };
+            push_categorized(slots, cat, idx);
+            push_pipeline_category(slots, categories, i, idx);
+        }
+    }
 }
 
 pub(in super::super) fn collect_slot_keys_from_graph_commands(
@@ -119,7 +212,6 @@ pub(in super::super) fn collect_slot_keys_from_graph_commands(
     let mut slots = Vec::new();
     let mut current_compute_pipeline = None;
     let mut current_rt_pipeline = None;
-    let mut current_render_pipeline = None;
     let compute_read = compute_pipelines.read_unpoisoned();
     let rt_read = rt_pipelines.read_unpoisoned();
     let pipelines_read = pipelines.read_unpoisoned();
@@ -135,29 +227,30 @@ pub(in super::super) fn collect_slot_keys_from_graph_commands(
                     current_rt_pipeline = Some(*p);
                     current_compute_pipeline = None;
                 }
-                GpuCommand::BindResourcesRaw { indices, .. } => {
-                    if let Some(h) = current_compute_pipeline {
-                        if let Some(p) = compute_read.entries.get(&h) {
-                            slots.extend(collect_slots_from_raw_bind(
-                                indices,
-                                &p.push_constant_categories,
-                            ));
-                        }
-                    } else if let Some(h) = current_rt_pipeline
-                        && let Some(p) = rt_read.entries.get(&h)
-                    {
-                        slots.extend(collect_slots_from_raw_bind(
-                            indices,
-                            &p.push_constant_categories,
-                        ));
-                    }
+                GpuCommand::BindResourcesRaw { indices, user, .. } => {
+                    let categories = current_compute_pipeline
+                        .and_then(|h| compute_read.entries.get(&h))
+                        .map(|p| p.push_constant_categories.as_slice())
+                        .or_else(|| {
+                            current_rt_pipeline
+                                .and_then(|h| rt_read.entries.get(&h))
+                                .map(|p| p.push_constant_categories.as_slice())
+                        })
+                        .unwrap_or(&[]);
+                    slots.extend(collect_slots_from_raw_bind(indices, categories));
+                    collect_slots_from_user_words(&mut slots, user);
                 }
+                GpuCommand::DispatchBatch {
+                    arg_data, count, ..
+                } => collect_slots_from_dispatch_batch(&mut slots, arg_data, *count),
                 _ => {}
             },
             GraphCommand::Render {
                 commands: render_cmds,
                 ..
             } => {
+                // Recorder starts each pass with no pipeline bound.
+                let mut current_render_pipeline = None;
                 for rc in render_cmds {
                     match rc {
                         RenderCommand::SetPipeline(p) | RenderCommand::SetMeshPipeline(p) => {
@@ -165,28 +258,32 @@ pub(in super::super) fn collect_slot_keys_from_graph_commands(
                         }
                         RenderCommand::BindResources {
                             buffers: buf_handles,
-                        } => {
-                            for h in buf_handles {
-                                if let Some(idx) =
-                                    buffers_read.entries.get(h).and_then(|b| b.bindless_index)
-                                {
-                                    slots.push(SlotKey::StorageBuffer(idx));
-                                }
-                            }
-                        }
-                        RenderCommand::BindResourcesRaw { indices, .. } => {
-                            if let Some(h) = current_render_pipeline
-                                && let Some(p) = pipelines_read.entries.get(&h)
-                            {
-                                slots.extend(collect_slots_from_raw_bind(
-                                    indices,
-                                    &p.push_constant_categories,
-                                ));
-                            }
+                        } => collect_bound_buffer_slots(
+                            &mut slots,
+                            buf_handles,
+                            &buffers_read.entries,
+                            current_render_pipeline
+                                .and_then(|p| pipelines_read.entries.get(&p))
+                                .map(|p| p.push_constant_categories.as_slice()),
+                        ),
+                        RenderCommand::BindResourcesRaw { indices, user, .. } => {
+                            let categories = current_render_pipeline
+                                .and_then(|h| pipelines_read.entries.get(&h))
+                                .map_or(&[][..], |p| p.push_constant_categories.as_slice());
+                            slots.extend(collect_slots_from_raw_bind(indices, categories));
+                            collect_slots_from_user_words(&mut slots, user);
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
-                            for h in handles {
-                                slots.push(slot_key_from_category(h.category(), h.index()));
+                            for (i, h) in handles.iter().enumerate() {
+                                push_categorized(&mut slots, h.category(), h.index());
+                                push_pipeline_category(
+                                    &mut slots,
+                                    current_render_pipeline
+                                        .and_then(|p| pipelines_read.entries.get(&p))
+                                        .map(|p| p.push_constant_categories.as_slice()),
+                                    i,
+                                    h.index(),
+                                );
                             }
                         }
                         _ => {}
@@ -195,8 +292,17 @@ pub(in super::super) fn collect_slot_keys_from_graph_commands(
             }
         }
     }
+    drop(buffers_read);
+    drop(pipelines_read);
     drop(rt_read);
+    drop(compute_read);
+    dedupe_slots(&mut slots);
     slots
+}
+
+fn dedupe_slots(slots: &mut Vec<SlotKey>) {
+    slots.sort_unstable();
+    slots.dedup();
 }
 
 /// Merges same-resource entries (union of both sides), preserving first-occurrence order.
@@ -216,4 +322,39 @@ pub(in super::super) fn dedupe_resource_barriers(
         }
     }
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_category_over_records_all_categories() {
+        let slots = collect_slots_from_raw_bind(&[7], &[None]);
+        assert_eq!(slots.len(), 6);
+        assert!(slots.contains(&SlotKey::Sampler(7)));
+        assert!(slots.contains(&SlotKey::Accel(7)));
+    }
+
+    #[test]
+    fn missing_categories_over_record_and_out_of_range_is_skipped() {
+        let slots = collect_slots_from_raw_bind(&[3, u32::MAX], &[]);
+        assert_eq!(slots.len(), 6);
+        assert!(
+            slots
+                .iter()
+                .all(|s| !matches!(s, SlotKey::Sampler(u32::MAX)))
+        );
+    }
+
+    #[test]
+    fn dispatch_batch_user_words_over_record() {
+        let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
+        let mut arg_data = vec![0u8; stride];
+        arg_data[0..4].copy_from_slice(&9u32.to_ne_bytes());
+        let mut slots = Vec::new();
+        collect_slots_from_dispatch_batch(&mut slots, &arg_data, 1);
+        assert!(slots.contains(&SlotKey::StorageBuffer(9)));
+        assert!(slots.contains(&SlotKey::Sampler(9)));
+    }
 }

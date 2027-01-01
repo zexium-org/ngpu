@@ -13,22 +13,39 @@ fn submit_ownership_barrier(
     let begin = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
         flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
     });
-    unsafe {
-        ld.device.begin_command_buffer(cmd, &begin)?;
-        ld.device.cmd_pipeline_barrier2(cmd, &dependency);
-        ld.device.end_command_buffer(cmd)?;
-        let buffers = [cmd];
-        let submit = sys::vk_struct!(sys::VkSubmitInfo {
-            commandBufferCount: sys::slice_len(&buffers),
-            pCommandBuffers: sys::slice_ptr(&buffers).cast()
-        });
-        ld.synchronized_queue_submit(&[submit], sys::Fence::NULL)
-            .context("Failed to submit external ownership barrier")?;
-        ld.synchronized_queue_wait_idle()
-            .context("Failed to wait for external ownership barrier")?;
+    let mut submit_attempted = false;
+    let mut submit_succeeded = false;
+    let result = (|| -> Result<()> {
+        unsafe {
+            ld.device.begin_command_buffer(cmd, &begin)?;
+            ld.device.cmd_pipeline_barrier2(cmd, &dependency);
+            ld.device.end_command_buffer(cmd)?;
+            let buffers = [cmd];
+            let submit = sys::vk_struct!(sys::VkSubmitInfo {
+                commandBufferCount: sys::slice_len(&buffers),
+                pCommandBuffers: sys::slice_ptr(&buffers).cast()
+            });
+            submit_attempted = true;
+            ld.synchronized_queue_submit(&[submit], sys::Fence::NULL)
+                .context("Failed to submit external ownership barrier")?;
+            submit_succeeded = true;
+            ld.synchronized_queue_wait_idle()
+                .context("Failed to wait for external ownership barrier")?;
+        }
+        Ok(())
+    })();
+    // Recycle only when unsubmitted, or when a failed submit is followed by a
+    // confirmed idle queue; a failed wait leaves the buffer possibly pending.
+    let recycle = match &result {
+        Ok(()) => true,
+        Err(_) if !submit_attempted => true,
+        Err(_) if !submit_succeeded => ld.synchronized_queue_wait_idle().is_ok(),
+        Err(_) => false,
+    };
+    if recycle {
+        ld.recycle_device_cmd_buffer(cmd);
     }
-    ld.recycle_device_cmd_buffer(cmd);
-    Ok(())
+    result
 }
 
 const fn full_range(aspect_mask: sys::ImageAspect) -> sys::VkImageSubresourceRange {

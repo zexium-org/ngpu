@@ -376,10 +376,29 @@ impl VulkanBackend {
         }
 
         let created = create_vulkan_instance(&entry, validation, enable_validation)?;
-        let physical_devices = enumerate_compatible_physical_devices(&created.instance)?;
-
-        let slang_compiler =
-            crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
+        // The instance and messenger are not yet owned by a `VulkanBackend`
+        // (whose `Drop` destroys them), so tear both down if either step
+        // below fails instead of leaking them.
+        let setup = (|| -> Result<_> {
+            let physical_devices = enumerate_compatible_physical_devices(&created.instance)?;
+            let slang_compiler =
+                crate::slang::SlangCompiler::new().context("Failed to create Slang compiler")?;
+            Ok((physical_devices, slang_compiler))
+        })();
+        let (physical_devices, slang_compiler) = match setup {
+            Ok(pair) => pair,
+            Err(e) => {
+                debug_utils::destroy_messenger(
+                    created.debug_utils.as_ref(),
+                    created.debug_messenger,
+                );
+                let _guard = VK_INSTANCE_LOCK.lock_unpoisoned();
+                unsafe {
+                    created.instance.destroy_instance();
+                }
+                return Err(e);
+            }
+        };
 
         let state = VulkanState {
             validation,
