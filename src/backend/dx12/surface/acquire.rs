@@ -1,9 +1,8 @@
-use super::helpers::wait_for_fence;
+use super::helpers::{wait_for_fence, wait_frame_latency};
 use super::{
-    Context, ContextHandle, DeviceHandle, Dx12State, FrameToken, INFINITE, MAX_FRAMES_IN_FLIGHT,
-    MutexExt, Result, RwLockExt, SendSyncHandle, SurfaceHandle, SwapchainImageHandle, TextureFlags,
-    TextureFormat, TextureHandle, TextureKind, WaitForSingleObject, dxgi_to_format, saturating_u32,
-    texture,
+    Context, ContextHandle, DeviceHandle, Dx12State, FrameToken, MAX_FRAMES_IN_FLIGHT, MutexExt,
+    Result, RwLockExt, SurfaceHandle, SwapchainImageHandle, TextureFlags, TextureFormat,
+    TextureHandle, TextureKind, dxgi_to_format, saturating_u32, texture,
 };
 
 /// Binds the per-buffer UAV scratch texture for `frame.texture()`; backbuffers
@@ -33,14 +32,14 @@ pub(in crate::backend::dx12) fn acquire(
         (
             present_slot,
             surface.device_handle,
-            surface.frame_latency_waitable,
+            surface.frame_latency_waitable.as_ref().map(|h| h.0),
             surface.frame_sync(present_slot)?.fence_value,
         )
     };
 
-    if let Some(SendSyncHandle(waitable_handle)) = waitable {
+    if let Some(waitable_handle) = waitable {
         let _tz = crate::tracy_zone!("surface.acquire.dxgi_wait");
-        unsafe { WaitForSingleObject(waitable_handle, INFINITE) };
+        wait_frame_latency(waitable_handle)?;
     }
 
     if prev_fence > 0 {

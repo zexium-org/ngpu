@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use windows::Win32::{
-    Foundation::{CloseHandle, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Graphics::Direct3D12::{ID3D12CommandList, ID3D12CommandQueue, ID3D12Fence},
     System::Threading::{CreateEventA, INFINITE, WaitForSingleObject},
 };
@@ -208,11 +208,20 @@ pub(in crate::backend::dx12) fn wait_for_fence_on_device(
         let event =
             unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
 
-        unsafe { fence.SetEventOnCompletion(value, event) }
-            .context("Failed to set event on completion")?;
+        if let Err(e) = unsafe { fence.SetEventOnCompletion(value, event) } {
+            unsafe { CloseHandle(event) }.ok();
+            return Err(e).context("Failed to set event on completion");
+        }
 
-        unsafe { WaitForSingleObject(event, INFINITE) };
+        let wait_result = unsafe { WaitForSingleObject(event, INFINITE) };
         unsafe { CloseHandle(event) }.ok();
+        if wait_result != WAIT_OBJECT_0 {
+            anyhow::bail!(
+                "WaitForSingleObject failed while waiting for fence value {value}: \
+                 result={:#x}",
+                wait_result.0
+            );
+        }
     }
     let completed_after = unsafe { fence.GetCompletedValue() };
     if completed_after == u64::MAX {
@@ -228,6 +237,11 @@ pub(in crate::backend::dx12) fn wait_for_fence_on_device(
         }
         anyhow::bail!("GPU device removed after waiting for fence value {value}");
     }
+    if completed_after < value {
+        anyhow::bail!(
+            "fence wait returned before completion: value={value} completed={completed_after}"
+        );
+    }
     // GPU-execution (GBV) messages only exist once the work has run, so the
     // post-execute drain can miss them; this is the first point they are
     // guaranteed visible before a readback result is judged.
@@ -242,17 +256,41 @@ pub(in crate::backend::dx12) fn wait_for_fence_timeout(
     value: u64,
     timeout_ms: u32,
 ) -> Result<bool> {
-    if unsafe { fence.GetCompletedValue() } >= value {
+    let completed = unsafe { fence.GetCompletedValue() };
+    if completed == u64::MAX {
+        anyhow::bail!("GPU device removed while waiting for fence value {value}");
+    }
+    if completed >= value {
         return Ok(true);
     }
     let event =
         unsafe { CreateEventA(None, false, false, None) }.context("Failed to create event")?;
 
-    unsafe { fence.SetEventOnCompletion(value, event) }
-        .context("Failed to set event on completion")?;
+    if let Err(e) = unsafe { fence.SetEventOnCompletion(value, event) } {
+        unsafe { CloseHandle(event) }.ok();
+        return Err(e).context("Failed to set event on completion");
+    }
 
     let result = unsafe { WaitForSingleObject(event, timeout_ms) };
     unsafe { CloseHandle(event) }.ok();
 
-    Ok(result == WAIT_OBJECT_0)
+    if result == WAIT_TIMEOUT {
+        return Ok(false);
+    }
+    if result != WAIT_OBJECT_0 {
+        anyhow::bail!(
+            "WaitForSingleObject failed while waiting for fence value {value}: result={:#x}",
+            result.0
+        );
+    }
+    let completed_after = unsafe { fence.GetCompletedValue() };
+    if completed_after == u64::MAX {
+        anyhow::bail!("GPU device removed after waiting for fence value {value}");
+    }
+    if completed_after < value {
+        anyhow::bail!(
+            "fence wait returned before completion: value={value} completed={completed_after}"
+        );
+    }
+    Ok(true)
 }

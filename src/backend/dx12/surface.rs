@@ -10,7 +10,7 @@ pub(in crate::backend::dx12) use super::types::{
     FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SendSyncHandle, SurfaceState,
 };
 pub(in crate::backend::dx12) use super::utils::{
-    depth_format_to_dxgi, dxgi_to_format, execute_with_waits_and_signal_device,
+    dxgi_to_format, execute_with_waits_and_signal_device,
 };
 pub(in crate::backend::dx12) use super::{
     DeviceHandle, Dx12State, SurfaceHandle, SwapchainImageHandle, TextureHandle,
@@ -22,7 +22,7 @@ pub(in crate::backend::dx12) use anyhow::{Context, Result};
 pub(in crate::backend::dx12) use raw_window_handle::RawWindowHandle;
 pub(in crate::backend::dx12) use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, RECT},
+        Foundation::{HWND, RECT},
         Graphics::{
             Direct3D12::{
                 D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_COPY_SOURCE,
@@ -31,12 +31,7 @@ pub(in crate::backend::dx12) use windows::{
                 D3D12_BARRIER_LAYOUT_PRESENT, D3D12_BARRIER_LAYOUT_UNDEFINED,
                 D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_SYNC_ALL,
                 D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY,
-                D3D12_BARRIER_SYNC_NONE, D3D12_CLEAR_VALUE, D3D12_CLEAR_VALUE_0,
-                D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-                D3D12_DEPTH_STENCIL_VALUE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
-                D3D12_HEAP_TYPE_DEFAULT, D3D12_MEMORY_POOL_UNKNOWN, D3D12_RESOURCE_DESC,
-                D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-                D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12CommandAllocator,
+                D3D12_BARRIER_SYNC_NONE, D3D12_COMMAND_LIST_TYPE_DIRECT, ID3D12CommandAllocator,
                 ID3D12CommandList, ID3D12Fence, ID3D12GraphicsCommandList,
                 ID3D12GraphicsCommandList7, ID3D12Resource,
             },
@@ -50,7 +45,6 @@ pub(in crate::backend::dx12) use windows::{
                 DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3,
             },
         },
-        System::Threading::{CreateEventA, INFINITE, WaitForSingleObject},
         UI::WindowsAndMessaging::GetClientRect,
     },
     core::Interface,

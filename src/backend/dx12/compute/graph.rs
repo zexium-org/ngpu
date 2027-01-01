@@ -9,14 +9,15 @@ use super::{
     D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
     D3D12_BARRIER_SYNC_INDEX_INPUT, D3D12_BARRIER_SYNC_PIXEL_SHADING,
     D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_VERTEX_SHADING, D3D12_GLOBAL_BARRIER,
-    DeviceHandle, Dx12State, Dx12SubmitScope, GpuCommand, GraphCommand, ID3D12GraphicsCommandList7,
-    Result, StagingFinish, SubmitFinish, SubmitSync, TimelineValue, UploadPrepass,
-    acquire_submit_slot, barriers, begin_gpu_profile, collect_bindless_slots_from_graph_commands,
-    compute_submit_tail_barrier, dx12_collect_dispatch_labels_graph, end_gpu_profile,
-    finish_submission, is_device_queue_command, is_upload_command, reclaim_staging,
-    record_gpu_command, scope_from_state, stage_uploads, tracy_zone,
+    DeviceHandle, Dx12State, Dx12SubmitScope, GpuCommand, GraphCommand, ID3D12GraphicsCommandList,
+    ID3D12GraphicsCommandList7, Result, StagingFinish, SubmitFinish, SubmitSync, TimelineValue,
+    UploadPrepass, acquire_submit_slot, barriers, begin_gpu_profile,
+    collect_bindless_slots_from_graph_commands, compute_submit_tail_barrier,
+    dx12_collect_dispatch_labels_graph, end_gpu_profile, finish_submission,
+    is_device_queue_command, is_upload_command, reclaim_staging, record_gpu_command,
+    release_device_direct_slot, scope_from_state, stage_uploads, tracy_zone,
 };
-use crate::sync::RwLockExt as _;
+use crate::sync::{MutexExt as _, RwLockExt as _};
 use anyhow::Context as _;
 use windows::core::Interface as _;
 
@@ -124,7 +125,7 @@ pub(in crate::backend::dx12) fn record_graph_command(
                 if let Some(rt) = render_targets_read.entries.get(target)
                     && let Some(ref depth_res) = rt.depth_texture
                 {
-                    let depth_after = barriers::texture_barrier_full(
+                    let mut depth_after = barriers::texture_barrier_full(
                         depth_res,
                         D3D12_BARRIER_SYNC_DEPTH_STENCIL,
                         D3D12_BARRIER_SYNC_ALL,
@@ -134,7 +135,8 @@ pub(in crate::backend::dx12) fn record_graph_command(
                         D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ,
                     );
                     unsafe {
-                        barriers::barrier_textures(list7, &[depth_after]);
+                        barriers::barrier_textures(list7, std::slice::from_ref(&depth_after));
+                        barriers::drop_texture_barriers(std::slice::from_mut(&mut depth_after));
                     }
                     rt.set_depth_layout(D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ);
                 }
@@ -151,14 +153,48 @@ pub(in crate::backend::dx12) fn submit_graph_with_scope(
     commands: &[GraphCommand],
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    let device_handle = scope.device_handle;
     let _tz = tracy_zone!("dx12.submit_graph");
     let route_device = commands.iter().any(|c| match c {
         GraphCommand::Compute(gpu_cmd) => is_device_queue_command(gpu_cmd),
         GraphCommand::Render { .. } => true,
     });
     let (command_list, slot_idx, on_device_queue) = acquire_submit_slot(scope, route_device)?;
+    let result = submit_graph_with_slot(
+        scope,
+        ctx,
+        commands,
+        sync,
+        &command_list,
+        slot_idx,
+        on_device_queue,
+    );
+    if result.is_err() {
+        // Recording failed before submission, or the finish path already
+        // released the slot; clearing again is a no-op in the latter case.
+        if on_device_queue {
+            release_device_direct_slot(scope, slot_idx, None);
+        } else if let Some(slot) = scope
+            .sc
+            .lock_unpoisoned()
+            .compute_allocator_pool
+            .get_mut(slot_idx)
+        {
+            slot.in_recording = false;
+        }
+    }
+    result
+}
 
+fn submit_graph_with_slot(
+    scope: &Dx12SubmitScope<'_>,
+    ctx: ContextHandle,
+    commands: &[GraphCommand],
+    sync: Option<&SubmitSync>,
+    command_list: &ID3D12GraphicsCommandList,
+    slot_idx: usize,
+    on_device_queue: bool,
+) -> Result<TimelineValue> {
+    let device_handle = scope.device_handle;
     let has_upload = commands.iter().any(|c| match c {
         GraphCommand::Compute(gpu_cmd) => is_upload_command(gpu_cmd),
         GraphCommand::Render { .. } => false,
@@ -185,7 +221,7 @@ pub(in crate::backend::dx12) fn submit_graph_with_scope(
 
     let mut dx_gpu_profile = begin_gpu_profile(
         scope,
-        &command_list,
+        command_list,
         dx12_collect_dispatch_labels_graph(commands),
     );
 
@@ -194,7 +230,7 @@ pub(in crate::backend::dx12) fn submit_graph_with_scope(
     {
         let _tz_cmds = tracy_zone!("dx12.submit_graph.record_commands");
         let mut cmd_ctx = CmdCtx::new(
-            &command_list,
+            command_list,
             &command_list7,
             on_device_queue,
             &uploads,
@@ -224,7 +260,7 @@ pub(in crate::backend::dx12) fn submit_graph_with_scope(
     let tail = compute_submit_tail_barrier(on_device_queue);
     unsafe { barriers::barrier_globals(&command_list7, &[tail]) };
 
-    end_gpu_profile(&command_list, dx_gpu_profile.as_ref());
+    end_gpu_profile(command_list, dx_gpu_profile.as_ref());
 
     let used_slots = collect_bindless_slots_from_graph_commands(
         scope,
@@ -233,7 +269,7 @@ pub(in crate::backend::dx12) fn submit_graph_with_scope(
     );
     let result = finish_submission(
         scope,
-        &command_list,
+        command_list,
         dx_gpu_profile.take(),
         on_device_queue.then_some("device owner handle missing for device-queue render submit"),
         SubmitFinish {

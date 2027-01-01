@@ -1,8 +1,8 @@
 use super::{
     ContextHandle, DeferredSlot, DeviceHandle, Dx12GpuProfileResources, Dx12SubmitScope,
     ID3D12CommandList, ID3D12Fence, ID3D12GraphicsCommandList, Result, SubmitSync, TimelineValue,
-    allocate_timeline_value, drain_info_queue, dump_info_queue, release_device_direct_slot,
-    resolve_epoch_waits, tracy_zone,
+    allocate_timeline_value, discard_device_direct_slot, drain_info_queue, dump_info_queue,
+    release_device_direct_slot, resolve_epoch_waits, tracy_zone,
 };
 use crate::sync::MutexExt as _;
 use crate::sync::RwLockExt as _;
@@ -22,6 +22,33 @@ pub(in crate::backend::dx12) struct StagingFinish {
     pub(in crate::backend::dx12) texture_uploads: Vec<super::super::texture::StagedTextureUpload>,
     pub(in crate::backend::dx12) belt_slices_len: usize,
     pub(in crate::backend::dx12) belt_idx: usize,
+}
+
+fn release_compute_slot(scope: &Dx12SubmitScope<'_>, slot_idx: usize, drop_list: bool) {
+    if let Some(slot) = scope
+        .sc
+        .lock_unpoisoned()
+        .compute_allocator_pool
+        .get_mut(slot_idx)
+    {
+        slot.in_recording = false;
+        if drop_list {
+            slot.command_list = None;
+            slot.pre_reset = false;
+        }
+    }
+}
+
+fn signal_recovery_fence(
+    queue: &super::ID3D12CommandQueue,
+    queue_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    fence: &ID3D12Fence,
+    fence_value: TimelineValue,
+) {
+    let _guard = queue_lock.lock_unpoisoned();
+    if let Err(e) = unsafe { queue.Signal(fence, fence_value) } {
+        tracing::error!("enqueue failure recovery signal {fence_value} failed: {e}");
+    }
 }
 
 pub(in crate::backend::dx12) fn execute_signal_and_finish(
@@ -52,16 +79,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
     );
 
     if let Err(e) = unsafe { command_list.Close() } {
-        if let Some(slot) = scope
-            .sc
-            .lock_unpoisoned()
-            .compute_allocator_pool
-            .get_mut(slot_idx)
-        {
-            slot.in_recording = false;
-            slot.command_list = None;
-            slot.pre_reset = false;
-        }
+        release_compute_slot(scope, slot_idx, true);
         return Err(close_failure_error(
             scope,
             device_handle,
@@ -72,7 +90,19 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
     }
 
     dump_info_queue(&scope.ld().device, "command list close");
-    let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast command list")?;
+    let cmd_list: ID3D12CommandList = match command_list.cast() {
+        Ok(list) => list,
+        Err(e) => {
+            release_compute_slot(scope, slot_idx, true);
+            return Err(close_failure_error(
+                scope,
+                device_handle,
+                frame_table_row,
+                "command list cast",
+                &e,
+            ));
+        }
+    };
 
     let logical_device = scope.ld();
     let ctx_fence = scope.ctx_fence.clone();
@@ -107,6 +137,9 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
 
     let staged_texture_entries = pooled_upload_entries(staged_texture_uploads);
 
+    let recovery_queue = queue.clone();
+    let recovery_queue_lock = std::sync::Arc::clone(&queue_lock);
+    let recovery_fence = ctx_fence.clone();
     if let Err(err) = super::super::pending_submit::enqueue_compute_submit(
         logical_device,
         scope.context_fences,
@@ -126,14 +159,16 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
         logical_device
             .submission_worker
             .advance_synchronous_epoch(fence_value);
-        if let Some(slot) = scope
-            .sc
-            .lock_unpoisoned()
-            .compute_allocator_pool
-            .get_mut(slot_idx)
-        {
-            slot.in_recording = false;
-        }
+        release_compute_slot(scope, slot_idx, false);
+        // The value was registered for deletions, staging, and the
+        // frame-table row; signal it so they retire instead of hanging.
+        signal_recovery_fence(
+            &recovery_queue,
+            &recovery_queue_lock,
+            &recovery_fence,
+            fence_value,
+        );
+        finish_staging(scope, fence_value, staged_texture_entries);
         return Err(err);
     }
     publish_submission(scope, fence_value, gpu_profile, false);
@@ -308,7 +343,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
         ..
     } = staging;
     if let Err(e) = unsafe { command_list.Close() } {
-        release_device_direct_slot(scope, slot_idx, None);
+        discard_device_direct_slot(scope, slot_idx);
         return Err(close_failure_error(
             scope,
             device_handle,
@@ -333,6 +368,9 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
             Ok(waits) => waits,
             Err(e) => {
                 release_device_direct_slot(scope, slot_idx, None);
+                if let Some(row) = frame_table_row {
+                    super::super::frame_table::record_submission(scope.frame_table(), row, 0);
+                }
                 return Err(e);
             }
         };

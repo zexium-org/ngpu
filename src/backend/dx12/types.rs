@@ -60,10 +60,18 @@ pub(in crate::backend::dx12) use tables::{
 };
 
 /// `Send + Sync` [`HANDLE`]: kernel handles are thread-agnostic and never dereferenced.
-#[derive(Clone, Copy)]
+/// Owns the handle: dropping closes it exactly once.
 pub struct SendSyncHandle(pub HANDLE);
 unsafe impl Send for SendSyncHandle {}
 unsafe impl Sync for SendSyncHandle {}
+
+impl Drop for SendSyncHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe { windows::Win32::Foundation::CloseHandle(self.0) }.ok();
+        }
+    }
+}
 
 pub const MAX_BINDLESS_CBV_SRV_UAV: u32 = 16384;
 

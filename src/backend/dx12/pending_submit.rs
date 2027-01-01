@@ -131,8 +131,51 @@ pub(super) struct Dx12ComputePendingSubmit {
     fence_value: TimelineValue,
 }
 
+impl Dx12ComputePendingSubmit {
+    /// A failed job must not poison the context: the allocator slot is
+    /// released and the allocated fence value is signalled on the queue
+    /// (ordered after any work that did execute), so deletion, staging,
+    /// and timeline waits gated on it retire instead of hanging.
+    fn recover_failed_submit(&self) {
+        {
+            let mut sc = self.sc.lock_unpoisoned();
+            if let Some(slot) = sc.compute_allocator_pool.get_mut(self.slot_idx) {
+                slot.in_recording = false;
+            }
+        }
+        let completed = unsafe { self.ctx_fence.GetCompletedValue() };
+        if completed == u64::MAX || completed >= self.fence_value {
+            return;
+        }
+        let queue_lock = Arc::clone(&self.queue_lock);
+        let _guard = queue_lock.lock_unpoisoned();
+        if let Err(e) = unsafe { self.queue.Signal(&self.ctx_fence, self.fence_value) } {
+            tracing::error!(
+                "failed submit recovery queue signal {} failed: {e}; signalling from CPU",
+                self.fence_value
+            );
+            if let Err(e) = unsafe { self.ctx_fence.Signal(self.fence_value) } {
+                tracing::error!(
+                    "failed submit recovery CPU signal {} failed: {e}",
+                    self.fence_value
+                );
+            }
+        }
+    }
+}
+
 impl PendingSubmit for Dx12ComputePendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
+        let result = self.execute_inner();
+        if result.is_err() {
+            self.recover_failed_submit();
+        }
+        result
+    }
+}
+
+impl Dx12ComputePendingSubmit {
+    fn execute_inner(&self) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.dx12.compute");
         apply_host_sidecar_before_gpu(&self.host_waits, &self.buffers, &self.deferred_host_writes)?;
         {
