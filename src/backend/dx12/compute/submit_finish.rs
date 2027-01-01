@@ -1,7 +1,8 @@
 use super::{
     ContextHandle, DeferredSlot, DeviceHandle, Dx12GpuProfileResources, Dx12SubmitScope,
     ID3D12CommandList, ID3D12Fence, ID3D12GraphicsCommandList, Result, SubmitSync, TimelineValue,
-    allocate_timeline_value, drain_info_queue, dump_info_queue, resolve_epoch_waits, tracy_zone,
+    allocate_timeline_value, drain_info_queue, dump_info_queue, release_device_direct_slot,
+    resolve_epoch_waits, tracy_zone,
 };
 use crate::sync::MutexExt as _;
 use crate::sync::RwLockExt as _;
@@ -82,6 +83,14 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
             std::sync::Arc::clone(&sc.queue_lock),
         )
     };
+    // Drain before taking the order lock: deletion may signal the device
+    // fence, which takes the same lock.
+    drain_completed_context_work(scope, logical_device, &ctx_fence);
+    // Allocate and enqueue atomically: otherwise a parallel submit can
+    // enqueue (and signal) a larger value first, retiring this submit's
+    // deletions, staging, and allocator slot before its work executes.
+    let submit_order_lock = std::sync::Arc::clone(&logical_device.submit_order_lock);
+    let _order_guard = submit_order_lock.lock_unpoisoned();
     let fence_value = allocate_timeline_value(&logical_device.timeline_next);
     if let Some(row) = frame_table_row {
         super::super::frame_table::record_submission(scope.frame_table(), row, fence_value);
@@ -96,7 +105,6 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
         pending_deletions,
     );
 
-    drain_completed_context_work(scope, logical_device, &ctx_fence);
     let staged_texture_entries = pooled_upload_entries(staged_texture_uploads);
 
     if let Err(err) = super::super::pending_submit::enqueue_compute_submit(
@@ -113,6 +121,11 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
         fence_value,
         route_switch_wait(scope, false),
     ) {
+        // The allocated value will never submit; advance the epoch so a
+        // later flush waiting on the horizon does not hang on the gap.
+        logical_device
+            .submission_worker
+            .advance_synchronous_epoch(fence_value);
         if let Some(slot) = scope
             .sc
             .lock_unpoisoned()
@@ -295,6 +308,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
         ..
     } = staging;
     if let Err(e) = unsafe { command_list.Close() } {
+        release_device_direct_slot(scope, slot_idx, None);
         return Err(close_failure_error(
             scope,
             device_handle,
@@ -305,19 +319,35 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
     }
 
     dump_info_queue(&scope.ld().device, "device command list close");
-    let cmd_list: ID3D12CommandList = command_list.cast().context("Failed to cast command list")?;
+    let cmd_list: ID3D12CommandList = match command_list.cast() {
+        Ok(list) => list,
+        Err(e) => {
+            release_device_direct_slot(scope, slot_idx, None);
+            return Err(e).context("Failed to cast command list");
+        }
+    };
     let logical_device = scope.ld();
     let fence_value = {
         let _tz = tracy_zone!("dx12.execute_and_signal_device");
-        let mut waits = resolve_epoch_waits(scope, sync)?;
+        let mut waits = match resolve_epoch_waits(scope, sync) {
+            Ok(waits) => waits,
+            Err(e) => {
+                release_device_direct_slot(scope, slot_idx, None);
+                return Err(e);
+            }
+        };
         waits.extend(route_switch_wait(scope, true));
         match super::super::utils::execute_with_waits_and_signal_device(
             logical_device,
             &waits,
             &[Some(cmd_list)],
+            Some(&scope.ctx_fence),
         ) {
             Ok(v) => v,
             Err(e) => {
+                // Execute may have happened without a signalled value;
+                // retire the slot rather than reuse its allocator.
+                release_device_direct_slot(scope, slot_idx, Some(u64::MAX));
                 if let Some(row) = frame_table_row {
                     super::super::frame_table::record_submission(scope.frame_table(), row, 0);
                 }
@@ -328,25 +358,8 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
     if let Some(row) = frame_table_row {
         super::super::frame_table::record_submission(scope.frame_table(), row, fence_value);
     }
+    release_device_direct_slot(scope, slot_idx, Some(fence_value));
 
-    let ctx_fence = &scope.ctx_fence;
-    if super::super::api_log::com_identity(ctx_fence)
-        != super::super::api_log::com_identity(&logical_device.fence)
-    {
-        super::super::utils::with_queue_lock(logical_device, || -> Result<()> {
-            unsafe { logical_device.command_queue.Signal(ctx_fence, fence_value) }
-                .context("Failed to signal submitting context fence after device render submit")?;
-            Ok(())
-        })?;
-    }
-
-    if let Some(slot) = logical_device
-        .device_direct_pool
-        .lock_unpoisoned()
-        .get_mut(slot_idx)
-    {
-        slot.fence_value = fence_value;
-    }
     scope
         .sc
         .lock_unpoisoned()
@@ -374,10 +387,6 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
         pooled_upload_entries(staged_texture_uploads),
     );
     publish_submission(scope, fence_value, gpu_profile, true);
-
-    logical_device
-        .submission_worker
-        .record_synchronous_submit(fence_value)?;
 
     Ok(fence_value)
 }

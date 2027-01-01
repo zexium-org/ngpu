@@ -9,22 +9,44 @@ use windows::Win32::{
     System::Threading::{CreateEventA, INFINITE, WaitForSingleObject},
 };
 
-/// Reserves the timeline value inside [`LogicalDevice::queue_lock`] so
-/// `(value, execute, signal)` is atomic against other queue submits.
+/// Reserves the timeline value inside [`LogicalDevice::submit_order_lock`]
+/// so `(value, execute, signal)` is atomic against other queue submits.
 pub(in crate::backend::dx12) fn execute_command_lists_and_signal_device(
     logical_device: &LogicalDevice,
     command_lists: &[Option<ID3D12CommandList>],
 ) -> Result<u64> {
-    execute_with_waits_and_signal_device(logical_device, &[], command_lists)
+    execute_and_signal_device(logical_device, &[], command_lists, None, false)
 }
 
-/// Waits, execute, and signal under one [`LogicalDevice::queue_lock`] hold; the
-/// `Wait` orders the present copy after the context submission.
+/// Waits, execute, and signal under one [`LogicalDevice::submit_order_lock`]
+/// hold; the `Wait` orders the present copy after the context submission.
+/// Worker jobs allocated before this submit are submitted first, so this
+/// fence value cannot signal ahead of a smaller queued context value.
 pub(in crate::backend::dx12) fn execute_with_waits_and_signal_device(
     logical_device: &LogicalDevice,
     waits: &[(ID3D12Fence, u64)],
     command_lists: &[Option<ID3D12CommandList>],
+    ctx_fence: Option<&ID3D12Fence>,
 ) -> Result<u64> {
+    execute_and_signal_device(logical_device, waits, command_lists, ctx_fence, true)
+}
+
+fn execute_and_signal_device(
+    logical_device: &LogicalDevice,
+    waits: &[(ID3D12Fence, u64)],
+    command_lists: &[Option<ID3D12CommandList>],
+    ctx_fence: Option<&ID3D12Fence>,
+    flush_worker: bool,
+) -> Result<u64> {
+    let submit_order_lock = Arc::clone(&logical_device.submit_order_lock);
+    let _order_guard = submit_order_lock.lock_unpoisoned();
+    if flush_worker {
+        let horizon = logical_device
+            .timeline_next
+            .load(Ordering::Acquire)
+            .saturating_sub(1);
+        logical_device.submission_worker.wait_submitted(horizon)?;
+    }
     let queue_lock = Arc::clone(&logical_device.queue_lock);
     let _guard = queue_lock.lock_unpoisoned();
     let api_log_on = super::super::api_log::enabled();
@@ -60,12 +82,28 @@ pub(in crate::backend::dx12) fn execute_with_waits_and_signal_device(
             .ExecuteCommandLists(command_lists);
     }
     super::super::compute::dump_info_queue(&logical_device.device, "execute (device queue)");
-    unsafe {
+    let signaled = unsafe {
         logical_device
             .command_queue
             .Signal(&logical_device.fence, fence_value)
+    };
+    // Advance even on signal failure: the value is allocated, and a gap
+    // would hang a later worker flush waiting on the horizon.
+    logical_device
+        .submission_worker
+        .advance_synchronous_epoch(fence_value);
+    signaled.context("Failed to signal device fence")?;
+    // Signal the submitting context's fence with the same value, still
+    // under the order lock: signalling it after releasing the lock lets a
+    // parallel submit signal a larger value first, so waits on this value
+    // could return before this queue's work completes.
+    if let Some(ctx_fence) = ctx_fence
+        && super::super::api_log::com_identity(ctx_fence)
+            != super::super::api_log::com_identity(&logical_device.fence)
+    {
+        unsafe { logical_device.command_queue.Signal(ctx_fence, fence_value) }
+            .context("Failed to signal context fence after device submit")?;
     }
-    .context("Failed to signal device fence")?;
     logical_device
         .device_last_submitted_seq
         .store(fence_value, Ordering::Relaxed);
@@ -76,6 +114,28 @@ pub(in crate::backend::dx12) fn execute_with_waits_and_signal_device(
             fence_value,
         );
     }
+    Ok(fence_value)
+}
+
+/// Allocate a timeline value and signal the device fence with it, in
+/// allocation order against other submits.
+pub(in crate::backend::dx12) fn signal_device_fence_allocated(
+    logical_device: &LogicalDevice,
+) -> Result<u64> {
+    let submit_order_lock = Arc::clone(&logical_device.submit_order_lock);
+    let _order_guard = submit_order_lock.lock_unpoisoned();
+    let queue_lock = Arc::clone(&logical_device.queue_lock);
+    let _guard = queue_lock.lock_unpoisoned();
+    let fence_value = logical_device.timeline_next.fetch_add(1, Ordering::Relaxed);
+    let signaled = unsafe {
+        logical_device
+            .command_queue
+            .Signal(&logical_device.fence, fence_value)
+    };
+    logical_device
+        .submission_worker
+        .advance_synchronous_epoch(fence_value);
+    signaled.context("Failed to signal device fence")?;
     Ok(fence_value)
 }
 
@@ -119,16 +179,6 @@ pub(in crate::backend::dx12) fn execute_preallocated_context_submit(
         };
     }
     Ok(())
-}
-
-/// Runs `f` under [`LogicalDevice::queue_lock`] (queue is externally synchronized).
-pub(in crate::backend::dx12) fn with_queue_lock<R>(
-    logical_device: &LogicalDevice,
-    f: impl FnOnce() -> R,
-) -> R {
-    let queue_lock = Arc::clone(&logical_device.queue_lock);
-    let _guard = queue_lock.lock_unpoisoned();
-    f()
 }
 
 pub(in crate::backend::dx12) fn wait_for_fence(fence: &ID3D12Fence, value: u64) -> Result<()> {

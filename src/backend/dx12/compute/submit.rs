@@ -4,8 +4,8 @@ use super::{
     ID3D12Resource, Result, StagingFinish, SubmitFinish, SubmitSync, TimelineValue,
     acquire_allocator_slot, acquire_device_direct_slot, barriers,
     collect_bindless_slots_from_gpu_commands, compute_submit_tail_barrier,
-    device_retired_for_scope, dx12_collect_dispatch_labels, dx12_try_create_gpu_profile,
-    execute_signal_and_finish, execute_signal_and_finish_device, record_gpu_command,
+    dx12_collect_dispatch_labels, dx12_try_create_gpu_profile, execute_signal_and_finish,
+    execute_signal_and_finish_device, record_gpu_command, release_device_direct_slot,
     scope_from_state, tracy_zone,
 };
 use crate::sync::MutexExt as _;
@@ -46,7 +46,10 @@ pub(in crate::backend::dx12) const fn is_upload_command(command: &GpuCommand) ->
 }
 
 pub(in crate::backend::dx12) fn reclaim_staging(scope: &Dx12SubmitScope<'_>) {
-    let completed = device_retired_for_scope(scope);
+    // Entries retire on this context's fence (both submit routes signal
+    // it); another context's larger completed value says nothing about
+    // this context's copies.
+    let completed = unsafe { scope.ctx_fence.GetCompletedValue() };
     let mut sc = scope.sc.lock_unpoisoned();
     sc.staging_belt.reclaim(&scope.ctx_fence);
     sc.texture_staging_pool.reclaim(completed);
@@ -261,11 +264,45 @@ pub(in crate::backend::dx12) fn submit_with_scope(
 ) -> Result<TimelineValue> {
     let mut commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut commands);
-    let device_handle = scope.device_handle;
     let _tz = tracy_zone!("dx12.submit");
     let route_device = commands.iter().any(is_device_queue_command);
     let (command_list, slot_idx, on_device_queue) = acquire_submit_slot(scope, route_device)?;
+    let result = submit_with_slot(
+        scope,
+        ctx,
+        &commands,
+        sync,
+        &command_list,
+        slot_idx,
+        on_device_queue,
+    );
+    if result.is_err() {
+        // Recording failed before submission, or the finish path already
+        // released the slot; clearing again is a no-op in the latter case.
+        if on_device_queue {
+            release_device_direct_slot(scope, slot_idx, None);
+        } else if let Some(slot) = scope
+            .sc
+            .lock_unpoisoned()
+            .compute_allocator_pool
+            .get_mut(slot_idx)
+        {
+            slot.in_recording = false;
+        }
+    }
+    result
+}
 
+fn submit_with_slot(
+    scope: &Dx12SubmitScope<'_>,
+    ctx: ContextHandle,
+    commands: &[GpuCommand],
+    sync: Option<&SubmitSync>,
+    command_list: &ID3D12GraphicsCommandList,
+    slot_idx: usize,
+    on_device_queue: bool,
+) -> Result<TimelineValue> {
+    let device_handle = scope.device_handle;
     let has_upload = commands.iter().any(is_upload_command);
     if has_upload {
         let _tz_reclaim = tracy_zone!("dx12.submit.staging_reclaim");
@@ -282,23 +319,20 @@ pub(in crate::backend::dx12) fn submit_with_scope(
         UploadPrepass::default()
     };
 
-    let mut dx_gpu_profile = begin_gpu_profile(
-        scope,
-        &command_list,
-        dx12_collect_dispatch_labels(&commands),
-    );
+    let mut dx_gpu_profile =
+        begin_gpu_profile(scope, command_list, dx12_collect_dispatch_labels(commands));
 
     let mut row_guard = super::super::frame_table::RowReservation::new(scope.frame_table());
     let (belt_idx_final, pending_deletions, frame_table_row, _rt_geom_keep) = {
         let _tz_cmds = tracy_zone!("dx12.submit.record_commands");
         let mut cmd_ctx = CmdCtx::new(
-            &command_list,
+            command_list,
             &command_list7,
             on_device_queue,
             &uploads,
             &mut dx_gpu_profile,
         );
-        for cmd in &commands {
+        for cmd in commands {
             record_gpu_command(scope, device_handle, ctx, &mut cmd_ctx, cmd)?;
             if let Some(row) = cmd_ctx.frame_table_row {
                 row_guard.set(row);
@@ -320,12 +354,12 @@ pub(in crate::backend::dx12) fn submit_with_scope(
     let tail = compute_submit_tail_barrier(on_device_queue);
     unsafe { barriers::barrier_globals(&command_list7, &[tail]) };
 
-    end_gpu_profile(&command_list, dx_gpu_profile.as_ref());
+    end_gpu_profile(command_list, dx_gpu_profile.as_ref());
 
-    let used_slots = collect_bindless_slots_from_gpu_commands(scope, &commands);
+    let used_slots = collect_bindless_slots_from_gpu_commands(scope, commands);
     let tv = finish_submission(
         scope,
-        &command_list,
+        command_list,
         dx_gpu_profile.take(),
         on_device_queue.then_some("device owner handle missing for DXR DispatchRays"),
         SubmitFinish {

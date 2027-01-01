@@ -413,6 +413,7 @@ pub(in crate::backend::dx12) fn create(
                 ),
             )),
             queue_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            submit_order_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             device_last_submitted_seq: std::sync::Arc::clone(&device_last_submitted_seq),
             device_direct_pool: std::sync::Mutex::new(Vec::new()),
             legacy_frame_table: std::sync::Mutex::new(None),

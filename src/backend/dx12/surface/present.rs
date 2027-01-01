@@ -7,7 +7,7 @@ use super::{
     DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING, Dx12State, ID3D12CommandAllocator, ID3D12CommandList,
     ID3D12Fence, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
     IDXGISwapChain3, Interface, LogicalDevice, MutexExt, Result, RwLockExt, TextureHandle,
-    barriers, execute_command_lists_and_signal_device, execute_with_waits_and_signal_device,
+    barriers, execute_with_waits_and_signal_device,
 };
 
 pub(in crate::backend::dx12) fn prepare_present_work(
@@ -230,12 +230,20 @@ impl Dx12PresentGpuWork {
         unsafe { cmd_gfx.Close() }.context("Failed to close present copy command list")?;
 
         let cmd_list: ID3D12CommandList = cmd_gfx.cast().context("Failed to cast command list")?;
-        let fence = if self.submit_tv > 0 {
-            let waits = [(self.ctx_fence.clone(), self.submit_tv)];
-            execute_with_waits_and_signal_device(&self.logical_device, &waits, &[Some(cmd_list)])?
+        let waits: Vec<(ID3D12Fence, u64)> = if self.submit_tv > 0 {
+            vec![(self.ctx_fence.clone(), self.submit_tv)]
         } else {
-            execute_command_lists_and_signal_device(&self.logical_device, &[Some(cmd_list)])?
+            Vec::new()
         };
+        // Signal the context fence too: present returns this value as the
+        // context's submission index, and waits/polling judge completion
+        // on the context fence, which the device fence alone never reaches.
+        let fence = execute_with_waits_and_signal_device(
+            &self.logical_device,
+            &waits,
+            &[Some(cmd_list)],
+            Some(&self.ctx_fence),
+        )?;
         Ok(fence)
     }
 }
@@ -267,11 +275,14 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
             }
         }
 
-        let present_timeline = self
-            .logical_device
-            .timeline_next
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .saturating_sub(1);
+        // The copy's own fence value (signalled on the context fence), or
+        // the frame submission when no copy ran. Never the device horizon:
+        // it can name another context's value this fence never reaches.
+        let present_timeline = if scratch_layout_updated {
+            return_fence
+        } else {
+            self.submit_tv.max(self.existing_fence)
+        };
 
         Ok(crate::backend::PresentFinishState {
             frame: self.frame,
