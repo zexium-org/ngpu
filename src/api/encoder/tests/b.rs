@@ -1,8 +1,8 @@
 use super::super::super::Result;
 use super::super::*;
 use super::{buffer, device, device_with, record_binding, scattered_pipeline};
-use crate::api::{BufferDesc, Device};
-use crate::types::{BufferFlags, BufferKind, ResourceAccess, ResourceCategory};
+use crate::api::{BufferDesc, BufferKindDesc, BufferUsage, Device};
+use crate::types::{ResourceAccess, ResourceCategory};
 
 #[test]
 fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
@@ -19,9 +19,8 @@ fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
     let broadcast = device.create_buffer(&BufferDesc {
         label: None,
         size: crate::types::nonzero_u64::<64>(),
-        kind: BufferKind::Broadcast,
-        element_stride: None,
-        flags: BufferFlags::empty(),
+        kind: BufferKindDesc::BROADCAST,
+        usage: BufferUsage::empty(),
     })?;
     let wrong = broadcast
         .bindless_id(ResourceAccess::Read)
@@ -73,8 +72,8 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
             .collect();
         let mut encoder = device.create_command_encoder(None);
         {
-            let mut pass = encoder.begin_compute_pass(None);
-            pass.set_pipeline(&pipeline);
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&ids, crate::types::PushWords::EMPTY);
             if declared > 0 {
                 let uses: Vec<_> = buffers
@@ -125,8 +124,8 @@ fn declare_miss_bound_set_persists_across_dispatches() -> Result<()> {
     ];
     let mut encoder = device.create_command_encoder(None);
     {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(&pipeline);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(&pipeline);
         pass.set_bindings(&ids, crate::types::PushWords::EMPTY);
         pass.declare_uses(&[
             ResourceUse::buffer(&a, Access::Write),
@@ -161,8 +160,8 @@ fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
     let record = |declare_args: bool| -> Result<CommandBuffer> {
         let mut encoder = device.create_command_encoder(None);
         {
-            let mut pass = encoder.begin_compute_pass(None);
-            pass.set_pipeline(&pipeline);
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
             let mut uses = vec![ResourceUse::buffer(&data, Access::Write)];
             if declare_args {
@@ -189,8 +188,8 @@ fn user_words_at_limit_are_accepted() -> Result<()> {
     for push_only in [false, true] {
         let mut encoder = device.create_command_encoder(None);
         {
-            let mut pass = encoder.begin_compute_pass(None);
-            pass.set_pipeline(&pipeline);
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(&pipeline);
             if push_only {
                 pass.set_push_constants(crate::types::PushWords::new([0; 8]));
             } else {

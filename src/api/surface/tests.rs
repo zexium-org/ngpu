@@ -194,7 +194,7 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
     let surface = Surface::new(&device, &queue, &window, &surface_config())?;
-    let shader = device.create_shader(&crate::api::ShaderDesc {
+    let shader = device.create_compute_shader(&crate::api::ShaderDesc {
         label: None,
         source: crate::shaders::GENERATE_MIPMAP,
         gpu_types: &[],
@@ -206,8 +206,8 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
     let submit_write = |texture: &Texture| -> Result<()> {
         let mut encoder = device.create_command_encoder(None);
         {
-            let mut pass = encoder.begin_compute_pass(None);
-            pass.set_pipeline(&pipeline);
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(&pipeline);
             pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);
             pass.dispatch_workgroups(
                 crate::types::WorkgroupCount::ONE,
@@ -248,7 +248,7 @@ fn capabilities_list_the_surface_format() -> Result<()> {
     let window = MockWindow;
     let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let capabilities = surface.capabilities()?;
-    assert!(capabilities.formats.contains(&surface.format()?));
+    assert!(capabilities.formats.contains(&surface.format()?.get()));
     assert!(!capabilities.present_modes.contains(&PresentMode::Auto));
     Ok(())
 }
@@ -260,7 +260,7 @@ fn surface_bindless_id_expires_with_lease() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
     let surface = Surface::new(&device, &queue, &window, &surface_config())?;
-    let shader = device.create_shader(&crate::api::ShaderDesc {
+    let shader = device.create_compute_shader(&crate::api::ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
                  void cs_main(DirectSpatial<float4> out, ThreadId id) {}",
@@ -277,8 +277,8 @@ fn surface_bindless_id_expires_with_lease() -> Result<()> {
      -> Result<crate::api::CommandBuffer> {
         let mut encoder = device.create_command_encoder(None);
         {
-            let mut pass = encoder.begin_compute_pass(None);
-            pass.set_pipeline(&pipeline);
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
             if let Some(texture) = texture {
                 pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);

@@ -26,16 +26,16 @@ fn write_mask_to_mtl(mask: ColorWrites) -> mtl::MTLColorWriteMask {
     })
 }
 
-/// `None` blend keeps Metal's default (disabled).
+/// `Blend::Replace` keeps Metal's default (disabled).
 fn apply_color_targets(
     attachments: &mtl::RenderPipelineColorAttachmentDescriptorArrayRef,
     targets: &[ColorTargetState],
 ) {
     for (slot, target) in targets.iter().enumerate() {
         let attachment = unsafe { attachments.objectAtIndexedSubscript(mtl::ns_uint(slot)) };
-        attachment.setPixelFormat(format_to_mtl(target.format));
+        attachment.setPixelFormat(format_to_mtl(target.format.get()));
         attachment.setWriteMask(write_mask_to_mtl(target.write_mask));
-        let Some(blend) = target.blend else {
+        let Some(blend) = target.blend.state() else {
             continue;
         };
         attachment.setBlendingEnabled(true);
@@ -160,7 +160,7 @@ fn new_depth_stencil_state(
     let descriptor = mtl::MTLDepthStencilDescriptor::new();
     if let Some(ds) = depth_stencil {
         descriptor.setDepthCompareFunction(compare_to_mtl(ds.depth_compare));
-        descriptor.setDepthWriteEnabled(ds.depth_write_enabled);
+        descriptor.setDepthWriteEnabled(ds.depth_write.enabled());
     } else {
         descriptor.setDepthCompareFunction(mtl::MTLCompareFunction::Always);
         descriptor.setDepthWriteEnabled(false);

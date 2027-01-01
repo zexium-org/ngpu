@@ -14,7 +14,7 @@ pub(super) use ownership::release_to_external;
 use super::types::{self, SharedTextureTable};
 use super::{DeviceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
-use crate::types::ExternalTextureDesc;
+use crate::external_import::ExternalImportDesc;
 #[cfg(unix)]
 use crate::types::{ExternalHandle, ExternalPlane};
 #[cfg(unix)]
@@ -29,7 +29,7 @@ pub(super) fn import(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     device_handle: DeviceHandle,
-    desc: &ExternalTextureDesc<'_>,
+    desc: &ExternalImportDesc<'_>,
 ) -> Result<Vec<TextureHandle>> {
     let logical_device = devices
         .get(&device_handle)
@@ -61,7 +61,7 @@ pub(super) fn import(
     _devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     _textures: &SharedTextureTable,
     _device_handle: DeviceHandle,
-    _desc: &ExternalTextureDesc<'_>,
+    _desc: &ExternalImportDesc<'_>,
 ) -> Result<Vec<TextureHandle>> {
     anyhow::bail!("Vulkan imports dma-buf handles only")
 }

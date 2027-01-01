@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 pub(super) fn apply_stage_remap(
     backend: &dyn GpuBackend,
-    shader: &ShaderModule,
+    shader: &ShaderModule<impl crate::shader::ShaderStage>,
     slang_stage: SlangStage,
     vm_stage: Stage,
     remap: &SlotRemap,
@@ -26,24 +26,25 @@ pub(super) fn apply_stage_remap(
                 .collect()
         });
     if remap_is_identity(&local_names, remap) {
-        backend.set_shader_stage_slot_remap(shader.handle, slang_stage, HashMap::new());
+        backend.set_shader_stage_slot_remap(shader.handle(), slang_stage, HashMap::new());
         return;
     }
-    backend.set_shader_stage_slot_remap(shader.handle, slang_stage, remap.clone());
+    backend.set_shader_stage_slot_remap(shader.handle(), slang_stage, remap.clone());
 }
 
 pub(super) fn refine_raster_from_reflection(
     backend: &dyn GpuBackend,
-    vertex_shader: &ShaderModule,
-    fragment_shader: &ShaderModule,
+    vertex_shader: &ShaderModule<impl crate::shader::ShaderStage>,
+    fragment_shader: &ShaderModule<impl crate::shader::ShaderStage>,
     vertex_layout: &VertexBufferLayout,
     link: &mut LinkedRasterPipeline,
 ) -> Result<()> {
-    let Some(vs_io) = backend.shader_stage_interface(vertex_shader.handle, SlangStage::Vertex)
+    let Some(vs_io) = backend.shader_stage_interface(vertex_shader.handle(), SlangStage::Vertex)
     else {
         return Ok(());
     };
-    let Some(fs_io) = backend.shader_stage_interface(fragment_shader.handle, SlangStage::Fragment)
+    let Some(fs_io) =
+        backend.shader_stage_interface(fragment_shader.handle(), SlangStage::Fragment)
     else {
         return Ok(());
     };
@@ -69,15 +70,16 @@ pub(super) fn refine_raster_from_reflection(
 
 pub(super) fn refine_mesh_from_reflection(
     backend: &dyn GpuBackend,
-    mesh: &ShaderModule,
-    fragment: &ShaderModule,
-    amp: Option<&ShaderModule>,
+    mesh: &ShaderModule<impl crate::shader::ShaderStage>,
+    fragment: &ShaderModule<impl crate::shader::ShaderStage>,
+    amp: Option<&ShaderModule<impl crate::shader::ShaderStage>>,
     link: &mut LinkedMeshPipeline,
 ) -> Result<()> {
-    let Some(mesh_io) = backend.shader_stage_interface(mesh.handle, SlangStage::Mesh) else {
+    let Some(mesh_io) = backend.shader_stage_interface(mesh.handle(), SlangStage::Mesh) else {
         return Ok(());
     };
-    let Some(fs_io) = backend.shader_stage_interface(fragment.handle, SlangStage::Fragment) else {
+    let Some(fs_io) = backend.shader_stage_interface(fragment.handle(), SlangStage::Fragment)
+    else {
         return Ok(());
     };
     if looks_like_interpolated_payload(&mesh_io.payload_outputs) && !fs_io.payload_inputs.is_empty()
@@ -95,7 +97,8 @@ pub(super) fn refine_mesh_from_reflection(
         )?;
     }
     if let Some(amp) = amp
-        && let Some(amp_io) = backend.shader_stage_interface(amp.handle, SlangStage::Amplification)
+        && let Some(amp_io) =
+            backend.shader_stage_interface(amp.handle(), SlangStage::Amplification)
     {
         let _ = crate::slang::graphics_link::refine_payload_link(
             "amplification",

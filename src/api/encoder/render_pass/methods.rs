@@ -1,10 +1,11 @@
+use super::super::passes::{Bound, Mesh, Raster};
 use super::super::{Access, ResourceUse, Stage};
 use super::{DrawKind, RenderPass, RenderPassState};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
 use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, ScissorRect, WorkgroupCount};
 
-impl RenderPass<'_> {
+impl<'a, S> RenderPass<'a, S> {
     /// Declare resources the next draw touches.
     ///
     /// Barriers derive and insert before pass begin at submit. Consumed by
@@ -20,19 +21,19 @@ impl RenderPass<'_> {
         // Depth is not exposed as a texture, so it cannot be declared here.
         for declared in uses {
             if let ResourceUse::Texture { texture, access } = *declared
-                && self.attachments.contains(&texture.raw())
+                && self.inner.attachments.contains(&texture.raw())
                 && ((access & Access::KIND).is_empty()
                     || access.intersects(Access::SAMPLED | Access::STORAGE))
             {
-                self.encoder.fail_validation(
+                self.inner.encoder.fail_validation(
                     "render pass declares a sampled/storage use of its own color attachment (feedback loop)",
                 );
                 return;
             }
         }
-        let staged = &mut self.staged_uses;
-        self.encoder.stage_declared_uses_into(
-            staged,
+        let inner = &mut self.inner;
+        inner.encoder.stage_declared_uses_into(
+            &mut inner.staged_uses,
             uses,
             Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
         );
@@ -42,130 +43,133 @@ impl RenderPass<'_> {
     /// the pass union checked at pass end. Vertex buffers count only for
     /// vertex draws, the index buffer only for indexed draws.
     fn consume_declared_uses(&mut self, kind: DrawKind) {
-        if self.encoder.validate_declares {
-            let mut bound = self.bound_resources.clone();
+        if self.inner.encoder.validate_declares {
+            let mut bound = self.inner.bound_resources.clone();
             if kind != DrawKind::Mesh {
-                bound.extend(self.vertex_buffer);
+                bound.extend(self.inner.vertex_buffer);
             }
             if kind == DrawKind::Indexed {
-                bound.extend(self.index_buffer);
+                bound.extend(self.inner.index_buffer);
             }
             for resource in bound {
-                if !self.bound_union.contains(&resource) {
-                    self.bound_union.push(resource);
+                if !self.inner.bound_union.contains(&resource) {
+                    self.inner.bound_union.push(resource);
                 }
             }
         }
-        self.declared_uses.append(&mut self.staged_uses);
+        self.inner.declared_uses.append(&mut self.inner.staged_uses);
     }
 
-    fn require_pipeline(&mut self, operation: &str) -> bool {
-        if !self.state.contains(RenderPassState::PIPELINE_BOUND) {
-            self.encoder
-                .fail_validation(&format!("{operation} before set_pipeline"));
+    pub fn set_pipeline(mut self, pipeline: &RenderPipeline) -> RenderPass<'a, Bound<Raster>> {
+        let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
+        if !self.inner.encoder.check(outcome) {
+            return self.transition();
         }
-        self.state.contains(RenderPassState::PIPELINE_BOUND)
-    }
-
-    pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
-        let outcome = pipeline.check_runtime(&self.encoder.runtime);
-        if !self.encoder.check(outcome) {
-            return;
-        }
-        let matches = pipeline.targets().len() == self.slot_formats.len()
+        let matches = pipeline.targets().len() == self.inner.slot_formats.len()
             && pipeline
                 .targets()
                 .iter()
-                .zip(&self.slot_formats)
-                .all(|(target, format)| target.format == *format);
-        if self.state.contains(RenderPassState::VALID)
-            && pipeline.sample_count() != self.sample_count
+                .zip(&self.inner.slot_formats)
+                .all(|(target, format)| target.format.get() == *format);
+        if self.inner.state.contains(RenderPassState::VALID)
+            && pipeline.sample_count() != self.inner.sample_count
         {
-            self.encoder
+            self.inner
+                .encoder
                 .fail_validation("pipeline sample count does not match the render target");
         }
-        if self.state.contains(RenderPassState::VALID) && !matches {
-            self.encoder
+        if self.inner.state.contains(RenderPassState::VALID) && !matches {
+            self.inner
+                .encoder
                 .fail_validation("pipeline color targets do not match the pass color attachments");
         }
         // A pipeline with depth state requires a matching depth
         // attachment; no depth state over a depth target stays allowed
         // (depth test off, clear still applies).
-        if self.state.contains(RenderPassState::VALID)
+        if self.inner.state.contains(RenderPassState::VALID)
             && pipeline
                 .depth_format()
-                .is_some_and(|format| Some(format) != self.depth_format)
+                .is_some_and(|format| Some(format) != self.inner.depth_format)
         {
-            self.encoder.fail_validation(
+            self.inner.encoder.fail_validation(
                 "pipeline depth format does not match the render target depth attachment",
             );
         }
-        self.encoder.hold(pipeline.keepalive());
+        self.inner.encoder.hold(pipeline.keepalive());
         if pipeline.depth_write_enabled() {
-            self.state.insert(RenderPassState::DEPTH_WRITE);
+            self.inner.state.insert(RenderPassState::DEPTH_WRITE);
         }
-        self.commands
+        self.inner
+            .commands
             .push(RenderCommand::SetPipeline(pipeline.raw()));
-        self.state.insert(RenderPassState::PIPELINE_BOUND);
-        self.expected = pipeline.interface().resources.expected();
+        self.inner.expected = pipeline.interface().resources.expected();
+        self.transition()
     }
 
-    pub fn set_mesh_pipeline(&mut self, pipeline: &MeshPipeline) {
-        let outcome = pipeline.check_runtime(&self.encoder.runtime);
-        if !self.encoder.check(outcome) {
-            return;
+    pub fn set_mesh_pipeline(mut self, pipeline: &MeshPipeline) -> RenderPass<'a, Bound<Mesh>> {
+        let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
+        if !self.inner.encoder.check(outcome) {
+            return self.transition();
         }
-        if self.state.contains(RenderPassState::VALID)
+        if self.inner.state.contains(RenderPassState::VALID)
             && self
+                .inner
                 .slot_formats
                 .first()
                 .is_none_or(|format| *format != pipeline.target_format())
         {
-            self.encoder
+            self.inner
+                .encoder
                 .fail_validation("mesh pipeline target format does not match color attachment 0");
         }
         // Mesh pipelines are single-target, single-sample only.
-        if self.state.contains(RenderPassState::VALID) && self.slot_formats.len() != 1 {
-            self.encoder
+        if self.inner.state.contains(RenderPassState::VALID) && self.inner.slot_formats.len() != 1 {
+            self.inner
+                .encoder
                 .fail_validation("mesh pipeline requires exactly one color attachment");
         }
-        if self.state.contains(RenderPassState::VALID) && self.sample_count != SampleCount::X1 {
-            self.encoder
+        if self.inner.state.contains(RenderPassState::VALID)
+            && self.inner.sample_count != SampleCount::X1
+        {
+            self.inner
+                .encoder
                 .fail_validation("mesh pipeline does not support multisampled targets");
         }
-        if self.state.contains(RenderPassState::VALID)
+        if self.inner.state.contains(RenderPassState::VALID)
             && pipeline
                 .depth_format()
-                .is_some_and(|format| Some(format) != self.depth_format)
+                .is_some_and(|format| Some(format) != self.inner.depth_format)
         {
-            self.encoder.fail_validation(
+            self.inner.encoder.fail_validation(
                 "mesh pipeline depth format does not match the render target depth attachment",
             );
         }
-        self.encoder.hold(pipeline.keepalive());
+        self.inner.encoder.hold(pipeline.keepalive());
         if pipeline.depth_write_enabled() {
-            self.state.insert(RenderPassState::DEPTH_WRITE);
+            self.inner.state.insert(RenderPassState::DEPTH_WRITE);
         }
-        self.commands
+        self.inner
+            .commands
             .push(RenderCommand::SetMeshPipeline(pipeline.raw()));
-        self.state.insert(RenderPassState::PIPELINE_BOUND);
-        self.expected = pipeline.interface().resources.expected();
+        self.inner.expected = pipeline.interface().resources.expected();
+        self.transition()
     }
 
     /// Limit later draws to a rectangle of the target, in pixels from the
     /// top left. A rectangle reaching past the target is a validation error.
     pub fn set_scissor_rect(&mut self, rect: ScissorRect) {
         let (x, y, width, height) = (rect.x(), rect.y(), rect.width(), rect.height());
-        let [target_width, target_height] = self.extent;
+        let [target_width, target_height] = self.inner.extent;
         let fits = x.checked_add(width).is_some_and(|end| end <= target_width)
             && y.checked_add(height)
                 .is_some_and(|end| end <= target_height);
         if !fits {
-            self.encoder
+            self.inner
+                .encoder
                 .fail_validation("scissor rectangle reaches past the render target");
             return;
         }
-        self.commands.push(RenderCommand::SetScissorRect {
+        self.inner.commands.push(RenderCommand::SetScissorRect {
             x,
             y,
             width,
@@ -173,27 +177,50 @@ impl RenderPass<'_> {
         });
     }
 
-    /// Dispatch mesh workgroups. Each dimension is a
-    /// [`WorkgroupCount`]; the Vulkan backend additionally checks
-    /// queried mesh limits.
-    pub fn draw_mesh_tasks(&mut self, x: WorkgroupCount, y: WorkgroupCount, z: WorkgroupCount) {
-        if !self.require_pipeline("draw_mesh_tasks") {
+    /// Bind the vertex buffer. Pipelines declare one interleaved
+    /// vertex binding on every backend, so there is no slot to pick.
+    pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u64) {
+        if !self.inner.encoder.check_buffer(buffer) {
             return;
         }
-        self.consume_declared_uses(DrawKind::Mesh);
-        self.commands.push(RenderCommand::DispatchMesh {
-            x: x.get(),
-            y: y.get(),
-            z: z.get(),
+        let in_range = buffer.check_range(offset, 0);
+        if !self.inner.encoder.check(in_range) {
+            return;
+        }
+        self.inner.encoder.hold(buffer.keepalive());
+        if self.inner.encoder.validate_declares {
+            self.inner.vertex_buffer = Some(BarrierResource::Buffer(buffer.raw()));
+        }
+        self.inner.commands.push(RenderCommand::SetVertexBuffer {
+            buffer: buffer.raw(),
+            offset,
         });
     }
 
+    pub fn set_index_buffer(&mut self, buffer: &Buffer, offset: u64, format: IndexFormat) {
+        if !self.inner.encoder.check_buffer(buffer) {
+            return;
+        }
+        let in_range = buffer.check_range(offset, 0);
+        if !self.inner.encoder.check(in_range) {
+            return;
+        }
+        self.inner.encoder.hold(buffer.keepalive());
+        if self.inner.encoder.validate_declares {
+            self.inner.index_buffer = Some(BarrierResource::Buffer(buffer.raw()));
+        }
+        self.inner.commands.push(RenderCommand::SetIndexBuffer {
+            buffer: buffer.raw(),
+            offset,
+            format,
+        });
+    }
+}
+
+impl<K> RenderPass<'_, Bound<K>> {
     /// Set push constants (user words); empty records nothing. The
     /// word count is capped by [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
-        if !self.require_pipeline("set_push_constants") {
-            return;
-        }
         self.bind(&[], words.as_slice());
     }
 
@@ -203,76 +230,48 @@ impl RenderPass<'_> {
     /// returned by
     /// [`super::super::CommandEncoder::finish`](super::super::CommandEncoder::finish).
     pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
-        if !self.require_pipeline("set_bindings") {
-            return;
-        }
         self.bind(resources, words.as_slice());
     }
 
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
-        if !self.encoder.check_user_words(words)
-            || !self.encoder.validate_bindings(resources, &self.expected)
+        let inner = &mut self.inner;
+        if !inner.encoder.check_user_words(words)
+            || !inner.encoder.validate_bindings(resources, &inner.expected)
         {
             return;
         }
-        if self.encoder.validate_declares && !resources.is_empty() {
-            self.bound_resources = self.encoder.resolve_bound(resources);
+        if inner.encoder.validate_declares && !resources.is_empty() {
+            inner.bound_resources = inner.encoder.resolve_bound(resources);
         }
         if !resources.is_empty() || !words.is_empty() {
-            self.commands.push(RenderCommand::BindResourcesRaw {
+            inner.commands.push(RenderCommand::BindResourcesRaw {
                 indices: resources.iter().map(|id| id.get()).collect(),
                 user: words.to_vec(),
                 frame_table_base: 0,
             });
         }
     }
+}
 
-    /// Bind the vertex buffer. Pipelines declare one interleaved
-    /// vertex binding on every backend, so there is no slot to pick.
-    pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u64) {
-        if !self.encoder.check_buffer(buffer) {
-            return;
-        }
-        let in_range = buffer.check_range(offset, 0);
-        if !self.encoder.check(in_range) {
-            return;
-        }
-        self.encoder.hold(buffer.keepalive());
-        if self.encoder.validate_declares {
-            self.vertex_buffer = Some(BarrierResource::Buffer(buffer.raw()));
-        }
-        self.commands.push(RenderCommand::SetVertexBuffer {
-            buffer: buffer.raw(),
-            offset,
+impl RenderPass<'_, Bound<Mesh>> {
+    /// Dispatch mesh workgroups. Each dimension is a
+    /// [`WorkgroupCount`]; the Vulkan backend additionally checks
+    /// queried mesh limits.
+    pub fn draw_mesh_tasks(&mut self, x: WorkgroupCount, y: WorkgroupCount, z: WorkgroupCount) {
+        self.consume_declared_uses(DrawKind::Mesh);
+        self.inner.commands.push(RenderCommand::DispatchMesh {
+            x: x.get(),
+            y: y.get(),
+            z: z.get(),
         });
     }
+}
 
-    pub fn set_index_buffer(&mut self, buffer: &Buffer, offset: u64, format: IndexFormat) {
-        if !self.encoder.check_buffer(buffer) {
-            return;
-        }
-        let in_range = buffer.check_range(offset, 0);
-        if !self.encoder.check(in_range) {
-            return;
-        }
-        self.encoder.hold(buffer.keepalive());
-        if self.encoder.validate_declares {
-            self.index_buffer = Some(BarrierResource::Buffer(buffer.raw()));
-        }
-        self.commands.push(RenderCommand::SetIndexBuffer {
-            buffer: buffer.raw(),
-            offset,
-            format,
-        });
-    }
-
+impl RenderPass<'_, Bound<Raster>> {
     /// Non-indexed draw.
     pub fn draw(&mut self, vertices: DrawRange, instances: DrawRange) {
-        if !self.require_pipeline("draw") {
-            return;
-        }
         self.consume_declared_uses(DrawKind::Draw);
-        self.commands.push(RenderCommand::Draw {
+        self.inner.commands.push(RenderCommand::Draw {
             vertex_count: vertices.count_of(),
             instance_count: instances.count_of(),
             first_vertex: vertices.first(),
@@ -282,11 +281,8 @@ impl RenderPass<'_> {
 
     /// Indexed draw.
     pub fn draw_indexed(&mut self, indices: DrawRange, base_vertex: i32, instances: DrawRange) {
-        if !self.require_pipeline("draw_indexed") {
-            return;
-        }
         self.consume_declared_uses(DrawKind::Indexed);
-        self.commands.push(RenderCommand::DrawIndexed {
+        self.inner.commands.push(RenderCommand::DrawIndexed {
             index_count: indices.count_of(),
             instance_count: instances.count_of(),
             first_index: indices.first(),

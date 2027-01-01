@@ -227,7 +227,7 @@ pub trait GpuBackendMut:
     fn import_external_texture(
         &mut self,
         _device: DeviceHandle,
-        _desc: &crate::types::ExternalTextureDesc<'_>,
+        _desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
         anyhow::bail!("external texture import is not supported by this backend")
     }

@@ -4,25 +4,20 @@ use crate::backend::{BarrierResource, GpuBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
 use crate::runtime::{Runtime, RuntimeFeatures, SlotPolicy};
 use crate::types::{
-    ExternalTextureDesc, ResourceAccess, ResourceCategory, TextureFlags, TextureFormat, TextureKind,
+    Extent2D, ExternalTextureDesc, MipLevels, ResourceAccess, ResourceCategory, TextureFlags,
+    TextureFormat, TextureKind, TextureKindDesc,
 };
 use crate::use_stamp::{StampGuard, UseStamp};
 use std::sync::{Arc, RwLockReadGuard};
 
 pub struct TextureDesc<'a> {
     pub label: Option<&'a str>,
-    /// Width in pixels.
-    pub width: std::num::NonZeroU32,
-    /// Height in pixels.
-    pub height: std::num::NonZeroU32,
-    /// sRGB formats are sampled/render only: combining one with a storage
-    /// kind (`Direct`/`DirectInterpolated`) is a validation error, since
-    /// sRGB has no typed UAV/storage view.
-    pub format: TextureFormat,
-    pub kind: TextureKind,
+    pub extent: Extent2D,
+    /// Kind with its format subset: storage kinds cannot carry an
+    /// sRGB format, which has no typed UAV/storage view.
+    pub kind: TextureKindDesc,
     pub flags: TextureFlags,
-    /// Mip levels; 0 means full chain to 1x1. Above the full count is invalid.
-    pub mip_levels: u32,
+    pub mip_levels: MipLevels,
 }
 
 /// Tightly packed texture rectangle (no row padding), in `mip_level` dimensions.
@@ -125,49 +120,35 @@ impl Texture {
         stamp: Option<Arc<UseStamp>>,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        // sRGB formats have no typed UAV/storage view: DX12 creating one
-        // (R8G8B8A8_UNORM_SRGB) is a debug-layer error that removes the
-        // device, and Vulkan/Metal storage images likewise cannot carry
-        // sRGB encoding. Reject on every backend before any native call.
-        // The surface compute-scratch texture is created inside the
-        // backends (and exposed via `borrowed`), so it never passes here.
-        if desc.format.is_srgb()
-            && matches!(
-                desc.kind,
-                TextureKind::Direct | TextureKind::DirectInterpolated
-            )
-        {
-            return Err(NgpuError::Validation(format!(
-                "sRGB texture format {:?} cannot be used with {:?} (storage/UAV): \
-                 sRGB formats have no typed storage view; use the non-sRGB UNORM \
-                 format for storage and convert in the shader, or Interpolated \
-                 for sampled sRGB",
-                desc.format, desc.kind
-            )));
-        }
-        let full_chain = crate::texture::full_mip_chain_len(desc.width.get(), desc.height.get());
-        let mip_levels = if desc.mip_levels == 0 {
-            full_chain
-        } else {
-            desc.mip_levels
+        // sRGB storage textures cannot be expressed: storage kinds
+        // carry StorageFormat, which excludes sRGB (no typed UAV view
+        // on any backend). The surface compute-scratch texture is
+        // created inside the backends and exposed via `borrowed`.
+        let full_chain = crate::texture::full_mip_chain_len(
+            desc.extent.width().get(),
+            desc.extent.height().get(),
+        );
+        let mip_levels = match desc.mip_levels {
+            MipLevels::Full => full_chain,
+            MipLevels::Count(count) => count.get(),
         };
         if mip_levels > full_chain {
             return Err(NgpuError::Validation(format!(
                 "mip_levels {mip_levels} exceeds the full chain of {full_chain} for {}x{}",
-                desc.width.get(),
-                desc.height.get()
+                desc.extent.width().get(),
+                desc.extent.height().get()
             )));
         }
         tracing::trace!(label = ?desc.label, mip_levels, "creating texture");
         let backend = backend_of(runtime);
         let extent = TextureExtent {
-            width: desc.width.get(),
-            height: desc.height.get(),
+            width: desc.extent.width().get(),
+            height: desc.extent.height().get(),
             mip_levels,
         };
         // Storage slots are per mip; the sampled slot covers all
         // mips. DX12 counts both in the unified heap.
-        let (storage_slots, sampled_slots) = match desc.kind {
+        let (storage_slots, sampled_slots) = match desc.kind.kind() {
             TextureKind::Interpolated => (0, 1),
             TextureKind::Direct => (mip_levels, 0),
             TextureKind::DirectInterpolated => (mip_levels, 1),
@@ -185,16 +166,16 @@ impl Texture {
                     backend.create_texture_pooled(
                         runtime.inner.handle,
                         extent,
-                        desc.format,
-                        desc.kind,
+                        desc.kind.format(),
+                        desc.kind.kind(),
                         desc.flags,
                     )
                 } else {
                     backend.create_texture(
                         runtime.inner.handle,
                         extent,
-                        desc.format,
-                        desc.kind,
+                        desc.kind.format(),
+                        desc.kind.kind(),
                         desc.flags,
                     )
                 }
@@ -203,7 +184,7 @@ impl Texture {
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }
-        let slots = TextureSlots::query(&**backend, handle, desc.kind, mip_levels);
+        let slots = TextureSlots::query(&**backend, handle, desc.kind.kind(), mip_levels);
         Ok(Self {
             shared: Arc::new(TextureShared {
                 owned: Owned::new(
@@ -212,11 +193,11 @@ impl Texture {
                     |backend, handle| backend.destroy_texture(handle),
                     Some(BarrierResource::Texture(handle)),
                 ),
-                width: desc.width.get(),
-                height: desc.height.get(),
+                width: desc.extent.width().get(),
+                height: desc.extent.height().get(),
                 mip_levels,
-                format: desc.format,
-                kind: desc.kind,
+                format: desc.kind.format(),
+                kind: desc.kind.kind(),
                 flags: desc.flags,
                 slots,
                 _parent: None,
@@ -229,18 +210,18 @@ impl Texture {
     /// Import an external image as sampled textures, one per plane.
     /// Each releases only the import reference; source lifetime stays
     /// with the caller.
-    pub(in super::super) fn import_planes(
+    pub(in super::super) fn import_planes<const PLANES: usize>(
         runtime: &Runtime,
-        desc: &ExternalTextureDesc<'_>,
-    ) -> Result<Vec<Self>> {
+        desc: &ExternalTextureDesc<'_, PLANES>,
+    ) -> Result<[Self; PLANES]> {
         Self::import_planes_with_policy(runtime, desc, SlotPolicy::Wait)
     }
 
-    pub(in super::super) fn import_planes_with_policy(
+    pub(in super::super) fn import_planes_with_policy<const PLANES: usize>(
         runtime: &Runtime,
-        desc: &ExternalTextureDesc<'_>,
+        desc: &ExternalTextureDesc<'_, PLANES>,
         policy: SlotPolicy,
-    ) -> Result<Vec<Self>> {
+    ) -> Result<[Self; PLANES]> {
         if !runtime
             .capabilities()
             .features
@@ -250,17 +231,20 @@ impl Texture {
                 "external texture import requires RuntimeFeatures::EXTERNAL_TEXTURE".to_owned(),
             ));
         }
-        if desc.planes.is_empty() || desc.planes.len() > crate::video::MAX_PLANES {
+        // The plane count is a const generic; only the portable
+        // upper bound remains a runtime check, because PLANES is
+        // caller-chosen.
+        if PLANES == 0 || PLANES > crate::video::MAX_PLANES {
             return Err(NgpuError::Validation(format!(
-                "external texture needs 1..={} non-empty planes",
+                "external texture needs 1..={} planes, got {PLANES}",
                 crate::video::MAX_PLANES
             )));
         }
-        let planes = u32::try_from(desc.planes.len()).unwrap_or(u32::MAX);
+        let planes = u32::try_from(PLANES).unwrap_or(u32::MAX);
         let handles = runtime.create_with_slot_policy(
             policy,
             |_| planes.max(1),
-            || backend_of(runtime).import_external_texture(runtime.inner.handle, desc),
+            || backend_of(runtime).import_external_texture(runtime.inner.handle, &desc.as_import()),
         )?;
         let owned = |handle: u64| {
             Owned::new(
@@ -270,7 +254,7 @@ impl Texture {
                 Some(BarrierResource::Texture(handle)),
             )
         };
-        if handles.len() != desc.planes.len() {
+        if handles.len() != PLANES {
             for handle in handles {
                 drop(owned(handle));
             }
@@ -279,7 +263,7 @@ impl Texture {
             ));
         }
         let backend = backend_of(runtime);
-        Ok(handles
+        let textures: Vec<Self> = handles
             .into_iter()
             .zip(desc.planes)
             .map(|(handle, plane)| Self {
@@ -297,7 +281,14 @@ impl Texture {
                     stamp: None,
                 }),
             })
-            .collect())
+            .collect();
+        // Length was checked against PLANES above.
+        let textures: [Self; PLANES] = textures.try_into().map_err(|_| {
+            NgpuError::Validation(
+                "backend returned a plane count different from the descriptor".to_owned(),
+            )
+        })?;
+        Ok(textures)
     }
 
     /// Non-owning texture (swapchain/render-target color); drop does not

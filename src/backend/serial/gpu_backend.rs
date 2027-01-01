@@ -176,7 +176,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendGraphicsShared {
     fn import_external_texture(
         &self,
         device: DeviceHandle,
-        desc: &crate::types::ExternalTextureDesc<'_>,
+        desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>>;
 
     fn set_texture_debug_name(&self, handle: TextureHandle, name: &str);

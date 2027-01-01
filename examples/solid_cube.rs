@@ -2,12 +2,12 @@
 //! Run: `cargo run --example solid_cube --features examples`
 
 use ngpu::api::{
-    Buffer, BufferDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
-    RenderPipelineDesc, ShaderDesc,
+    Buffer, BufferDesc, BufferKindDesc, BufferUsage, ColorAttachment, Device, MemoryPlacement,
+    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
 };
 use ngpu::api::{
-    BufferFlags, BufferKind, Color, ColorTargetState, IndexFormat, Instance, LoadOp,
-    PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, builtins,
+    Color, ColorTargetState, IndexFormat, Instance, LoadOp, PrimitiveTopology,
+    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, builtins,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
@@ -199,8 +199,8 @@ impl App {
             gpu_types: &[],
         })?;
         let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader,
-            fragment: &shader,
+            vertex: &shader.view()?,
+            fragment: &shader.view()?,
             vertex_layout: Vertex2D::layout(),
             topology: PrimitiveTopology::TriangleList,
             targets: &[ColorTargetState {
@@ -215,16 +215,20 @@ impl App {
             label: Some("solid_cube_vertices"),
             size: ngpu::api::nonzero_u64::<{ (MAX_CUBE_VERTICES * size_of::<Vertex2D>()) as u64 }>(
             ),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         })?;
         let index_buffer = device.create_buffer(&BufferDesc {
             label: Some("solid_cube_indices"),
             size: ngpu::api::nonzero_u64::<{ (MAX_CUBE_INDICES * size_of::<u16>()) as u64 }>(),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::stride_of::<u16>()),
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::stride_of::<u16>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         })?;
 
         self.gpu = Some(Gpu {
@@ -261,7 +265,7 @@ impl App {
 
         let mut encoder = gpu.device.create_command_encoder(Some("solid_cube"));
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+            let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("solid_cube"),
                 colors: &[ColorAttachment {
                     target: gpu.output.target(),
@@ -271,7 +275,7 @@ impl App {
                 }],
                 depth_clear: None,
             });
-            pass.set_pipeline(&gpu.pipeline);
+            let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
             pass.set_index_buffer(&gpu.index_buffer, 0, IndexFormat::Uint16);
             pass.draw_indexed(

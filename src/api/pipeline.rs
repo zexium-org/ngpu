@@ -8,7 +8,9 @@ use crate::error::NgpuError;
 use crate::runtime::Runtime;
 #[cfg(feature = "graphics")]
 use crate::runtime::SlotPolicy;
-use crate::shader::ShaderModule;
+use crate::shader::{
+    AmplificationStage, ComputeStage, FragmentStage, MeshStage, ShaderModule, VertexStage,
+};
 use crate::types::{ResourceAccess, ResourceCategory};
 #[cfg(feature = "graphics")]
 use crate::types::{TextureFlags, TextureKind};
@@ -18,7 +20,7 @@ use std::sync::Arc;
 pub struct ComputePipelineDesc<'a> {
     pub label: Option<&'a str>,
     /// Shader with `cs_main`.
-    pub shader: &'a ShaderModule,
+    pub shader: &'a ShaderModule<ComputeStage>,
 }
 
 /// Expected kind and descriptor access per slot; `None` skips
@@ -27,7 +29,7 @@ pub(super) type ExpectedCategories = Arc<[Option<(ResourceCategory, ResourceAcce
 
 /// Extract expected kinds/accesses from `[ngpu_*]` arguments, in slot
 /// order, matching backend push-constant kind extraction.
-fn expected_categories(shader: &ShaderModule) -> ExpectedCategories {
+fn expected_categories<S>(shader: &ShaderModule<S>) -> ExpectedCategories {
     let categories = crate::slang::virtual_main::extract_push_constant_categories(shader.source());
     let accesses = crate::slang::virtual_main::extract_push_constant_accesses(shader.source());
     categories
@@ -116,8 +118,8 @@ impl RayTracingPipeline {
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
 pub struct RenderPipelineDesc<'a> {
-    pub vertex: &'a ShaderModule,
-    pub fragment: &'a ShaderModule,
+    pub vertex: &'a ShaderModule<VertexStage>,
+    pub fragment: &'a ShaderModule<FragmentStage>,
     /// Empty means no vertex buffer.
     pub vertex_layout: crate::types::VertexBufferLayout,
     pub topology: crate::types::PrimitiveTopology,
@@ -196,13 +198,13 @@ impl RenderPipeline {
 pub struct MeshPipelineDesc<'a> {
     pub label: Option<&'a str>,
     /// `[ngpu_mesh]` / `mesh_main` module.
-    pub mesh: &'a ShaderModule,
+    pub mesh: &'a ShaderModule<MeshStage>,
     /// `[ngpu_fragment]` / `fs_main` module.
-    pub fragment: &'a ShaderModule,
+    pub fragment: &'a ShaderModule<FragmentStage>,
     /// Optional `[ngpu_amplification]` / `amp_main` module.
-    pub amplification: Option<&'a ShaderModule>,
+    pub amplification: Option<&'a ShaderModule<AmplificationStage>>,
     /// Must match destination slot 0.
-    pub target_format: crate::types::TextureFormat,
+    pub target_format: crate::types::RenderFormat,
     /// `None` disables depth testing.
     pub depth_stencil: Option<crate::types::DepthStencilState>,
 }
@@ -267,10 +269,9 @@ impl MeshPipeline {
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone)]
 pub struct RenderTargetDesc {
-    pub width: std::num::NonZeroU32,
-    pub height: std::num::NonZeroU32,
+    pub extent: crate::types::Extent2D,
     /// Color attachment formats (1 to [`crate::types::MAX_COLOR_TARGETS`]).
-    pub color_formats: Vec<crate::types::TextureFormat>,
+    pub color_formats: Vec<crate::types::RenderFormat>,
     /// `None` for no depth buffer.
     pub depth: Option<crate::types::DepthFormat>,
     /// Samples per pixel; above 1, resolves into [`RenderTarget::texture`] at pass end.
@@ -312,9 +313,13 @@ impl RenderTarget {
             || {
                 crate::render_target::RenderTarget::new_with_depth(
                     runtime,
-                    desc.width.get(),
-                    desc.height.get(),
-                    &desc.color_formats,
+                    desc.extent.width().get(),
+                    desc.extent.height().get(),
+                    &desc
+                        .color_formats
+                        .iter()
+                        .map(|format| format.get())
+                        .collect::<Vec<_>>(),
                     desc.depth,
                     desc.sample_count,
                 )
@@ -356,8 +361,10 @@ impl RenderTarget {
 
     /// Format of color attachment 0.
     #[must_use]
-    pub fn format(&self) -> crate::types::TextureFormat {
-        self.inner.format()
+    pub fn format(&self) -> crate::types::RenderFormat {
+        // Created from RenderFormat descriptors, so the stored
+        // format is always in the render subset.
+        crate::types::RenderFormat::from_texture_format(self.inner.format()).unwrap_or_default()
     }
 
     #[must_use]

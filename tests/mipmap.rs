@@ -2,9 +2,11 @@ mod common;
 
 use common::Gpu;
 use ngpu::api::Result;
+use ngpu::api::TextureFlags;
 use ngpu::api::readback::ReadbackRing;
-use ngpu::api::{Maintain, TextureDataLayout, TextureDesc};
-use ngpu::api::{TextureFlags, TextureFormat, TextureKind};
+use ngpu::api::{
+    Extent2D, Maintain, MipLevels, StorageFormat, TextureDataLayout, TextureDesc, TextureKindDesc,
+};
 
 const SIZE: u32 = 8;
 const CHANNELS: usize = 4;
@@ -64,12 +66,15 @@ fn generated_levels_match_box_filter() -> Result<()> {
     let (device, queue) = (&gpu.device, &gpu.queue);
     let texture = device.create_texture(&TextureDesc {
         label: Some("mipmap_test"),
-        width: ngpu::api::nonzero_u32::<SIZE>(),
-        height: ngpu::api::nonzero_u32::<SIZE>(),
-        format: TextureFormat::Rgba8Unorm,
-        kind: TextureKind::Direct,
+        extent: Extent2D::new(
+            ngpu::api::nonzero_u32::<SIZE>(),
+            ngpu::api::nonzero_u32::<SIZE>(),
+        ),
+        kind: TextureKindDesc::Direct {
+            format: StorageFormat::Rgba8Unorm,
+        },
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
-        mip_levels: 0,
+        mip_levels: MipLevels::Full,
     })?;
     if texture.mip_levels() != 4 {
         return Err(ngpu::api::NgpuError::Validation(format!(
@@ -107,10 +112,13 @@ fn generated_levels_match_box_filter() -> Result<()> {
         let mut copy = device.create_command_encoder(Some("readback"));
         let ticket = ring.record_copy(&mut copy, &texture)?;
         let index = queue.submit([copy.finish()?])?;
-        ring.commit(ticket, index)?;
+        let ticket = ring.commit(ticket, index)?;
         queue.poll(Maintain::WaitForSubmission(index))?;
         let mut actual = vec![0; ring.byte_len()?];
-        if !(ring.try_read(ticket, &mut actual)?) {
+        if matches!(
+            ring.try_read(ticket, &mut actual)?,
+            ngpu::api::readback::ReadbackOutcome::Pending(_)
+        ) {
             return Err(ngpu::api::NgpuError::Validation(
                 "readback not ready".to_string(),
             ));

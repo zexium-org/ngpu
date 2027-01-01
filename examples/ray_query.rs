@@ -3,16 +3,16 @@
 //! Run: `cargo run --example ray_query --features examples`
 
 use ngpu::api::{
-    AccelBuild, Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ComputePipeline,
-    ComputePipelineDesc, Device, Maintain, Queue, ResourceBarrier, ShaderDesc, Stage,
-    SubmissionIndex, Texture, TextureDesc, Usage,
+    AccelBuild, Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc,
+    BufferUsage, ComputePipeline, ComputePipelineDesc, Device, Extent2D, Maintain, MemoryPlacement,
+    MipLevels, Queue, ResourceBarrier, ShaderDesc, Stage, StorageFormat, SubmissionIndex, Texture,
+    TextureDesc, TextureKindDesc, Usage,
 };
 use ngpu::api::{
-    AccelInstance, AccelerationStructure, BufferKind, Instance, RequestAdapterOptions,
-    RuntimeDescriptor,
+    AccelInstance, AccelerationStructure, Instance, RequestAdapterOptions, RuntimeDescriptor,
 };
-use ngpu::api::{BufferFlags, ResourceAccess, TextureFlags, TextureKind};
 use ngpu::api::{NgpuError, Result};
+use ngpu::api::{ResourceAccess, TextureFlags};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
@@ -132,12 +132,19 @@ fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
     let (width, height) = output.size();
     device.create_texture(&TextureDesc {
         label: Some("ray_query_output"),
-        width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
-        height: std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
-        format: output.format(),
-        kind: TextureKind::Direct,
+        extent: Extent2D::new(
+            std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+            std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+        ),
+        kind: TextureKindDesc::Direct {
+            format: StorageFormat::from_texture_format(output.format().get()).ok_or_else(|| {
+                ngpu::api::NgpuError::Validation(
+                    "ray_query scratch requires a non-sRGB output format".to_string(),
+                )
+            })?,
+        },
         flags: TextureFlags::COPY_SRC,
-        mip_levels: 1,
+        mip_levels: MipLevels::ONE,
     })
 }
 
@@ -160,7 +167,7 @@ impl App {
             None => Output::capture(&device, &queue)?,
         };
 
-        let shader = device.create_shader(&ShaderDesc {
+        let shader = device.create_compute_shader(&ShaderDesc {
             label: Some("ray_query"),
             source: RAY_SHADER,
             gpu_types: &[Uniforms::GPU_TYPE],
@@ -174,9 +181,11 @@ impl App {
         let verts = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("triangle_positions"),
             contents: bytemuck::cast_slice(&positions),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::nonzero_u32::<12>()),
-            flags: BufferFlags::ACCEL_INPUT,
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::nonzero_u32::<12>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::ACCEL_INPUT,
         })?;
         let blas = device.create_blas(
             ngpu::api::nonzero_u32::<1>(),
@@ -211,9 +220,11 @@ impl App {
         let uniform_buffer = device.create_buffer(&BufferDesc {
             label: Some("uniforms"),
             size: ngpu::api::nonzero_u64::<{ size_of::<Uniforms>() as u64 }>(),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::stride_of::<Uniforms>()),
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::stride_of::<Uniforms>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         })?;
         let scratch = create_scratch(&device, &output)?;
         let tlas_id = binding(tlas.bindless_id(), "TLAS")?;
@@ -270,8 +281,8 @@ impl RenderState {
             after: usage(Access::Write, Stage::Compute),
         }]);
         {
-            let mut pass = encoder.begin_compute_pass(Some("rays"));
-            pass.set_pipeline(&self.pipeline);
+            let pass = encoder.begin_compute_pass(Some("rays"));
+            let mut pass = pass.set_pipeline(&self.pipeline);
             pass.set_bindings(
                 &[
                     binding(

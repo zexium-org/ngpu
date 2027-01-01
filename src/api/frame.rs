@@ -5,7 +5,7 @@ use super::{BindlessId, Buffer, BufferDesc, Device, Queue, Result};
 use crate::error::NgpuError;
 use crate::frame_arena::{ArenaAlign, ArenaCursor, ArenaError, ArenaRange, FrameRing, RingError};
 use crate::signal::{OversubscribedReason, Signal, push_sync_signal};
-use crate::types::{BufferFlags, BufferKind, ResourceAccess};
+use crate::types::{BufferKindDesc, BufferUsage, MemoryPlacement, ResourceAccess};
 use crate::use_stamp::{StampGuard, UseStamp};
 use std::sync::Arc;
 
@@ -62,9 +62,11 @@ impl FrameArena {
                 device.create_buffer(&BufferDesc {
                     label: desc.label,
                     size: std::num::NonZeroU64::from(desc.capacity),
-                    kind: BufferKind::Scattered,
-                    element_stride: Some(crate::types::nonzero_u32::<4>()),
-                    flags: BufferFlags::CPU_WRITABLE,
+                    kind: BufferKindDesc::Scattered {
+                        element_stride: Some(crate::types::nonzero_u32::<4>()),
+                        placement: MemoryPlacement::CpuWritable,
+                    },
+                    usage: BufferUsage::empty(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;

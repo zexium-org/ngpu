@@ -311,8 +311,8 @@ impl CommandEncoder {
                 before: Usage::COMPUTE_STORAGE_WRITE,
                 after: Usage::COMPUTE_STORAGE_WRITE,
             }]);
-            let mut pass = self.begin_compute_pass(Some("generate_mipmaps"));
-            pass.set_pipeline(&pipeline);
+            let pass = self.begin_compute_pass(Some("generate_mipmaps"));
+            let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[src, dst], crate::types::PushWords::EMPTY);
             let (Some(groups_x), Some(groups_y)) = (
                 crate::types::WorkgroupCount::from_u32(width.div_ceil(8)),
@@ -338,7 +338,7 @@ impl CommandEncoder {
             &self.runtime,
             &ComputePipelineDesc {
                 label: Some("generate_mipmap"),
-                shader: &shader,
+                shader: &shader.view()?,
             },
         )?;
         Ok(self.mip_pipeline.get_or_init(|| created).clone())
@@ -356,7 +356,7 @@ impl CommandEncoder {
         }
         if src.width() != dst.width()
             || src.height() != dst.height()
-            || src.format() != dst.format()
+            || src.format().get() != dst.format()
             || dst.mip_levels() != 1
         {
             self.fail_validation(

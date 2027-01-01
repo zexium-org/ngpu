@@ -62,12 +62,12 @@ pub(super) fn viewport_state() -> sys::VkPipelineViewportStateCreateInfo {
     })
 }
 
-/// `None` writes the fragment output unmodified.
+/// `Blend::Replace` writes the fragment output unmodified.
 fn blend_attachment(target: ColorTargetState) -> sys::VkPipelineColorBlendAttachmentState {
     let mut attachment = sys::vk_plain!(sys::VkPipelineColorBlendAttachmentState {
         colorWriteMask: (color_write_mask_to_vk(target.write_mask)).bits()
     });
-    let Some(blend) = target.blend else {
+    let Some(blend) = target.blend.state() else {
         return attachment;
     };
     attachment.blendEnable = 1;
@@ -105,7 +105,7 @@ pub(super) fn color_target_states(
         targets.iter().copied().map(blend_attachment).collect(),
         targets
             .iter()
-            .map(|target| format_to_vk(target.format))
+            .map(|target| format_to_vk(target.format.get()))
             .collect(),
     )
 }
@@ -192,9 +192,9 @@ pub(super) fn depth_state_for(
         |ds| {
             sys::vk_struct!(sys::VkPipelineDepthStencilStateCreateInfo {
                 depthTestEnable: u32::from(
-                    ds.depth_write_enabled || ds.depth_compare != CompareFunction::Always
+                    ds.depth_write.enabled() || ds.depth_compare != CompareFunction::Always
                 ),
-                depthWriteEnable: u32::from(ds.depth_write_enabled),
+                depthWriteEnable: u32::from(ds.depth_write.enabled()),
                 depthCompareOp: compare_to_vk(ds.depth_compare),
                 depthBoundsTestEnable: 0,
                 stencilTestEnable: 0

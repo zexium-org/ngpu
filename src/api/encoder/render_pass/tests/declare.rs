@@ -22,8 +22,8 @@ fn user_words_at_limit_are_accepted() -> Result<()> {
                 colors: &colors,
                 depth_clear: None,
             };
-            let mut pass = encoder.begin_render_pass(&desc);
-            pass.set_pipeline(&fixture.render_pipeline);
+            let pass = encoder.begin_render_pass(&desc);
+            let mut pass = pass.set_pipeline(&fixture.render_pipeline);
             if push_only {
                 pass.set_push_constants(crate::types::PushWords::new([0; 8]));
             } else {
@@ -77,8 +77,8 @@ fn declare_uses_emits_marker_before_segment_with_attachments() -> Result<()> {
             colors: &colors,
             depth_clear: None,
         };
-        let mut pass = encoder.begin_render_pass(&desc);
-        pass.set_pipeline(&fixture.render_pipeline);
+        let pass = encoder.begin_render_pass(&desc);
+        let mut pass = pass.set_pipeline(&fixture.render_pipeline);
         pass.declare_uses(&[ResourceUse::texture(&sampled, Access::Read)]);
     }
     assert!(encoder.finish().is_err());
@@ -143,8 +143,8 @@ fn declare_miss_render_checks_pass_union() -> Result<()> {
                 colors: &colors,
                 depth_clear: None,
             };
-            let mut pass = encoder.begin_render_pass(&desc);
-            pass.set_pipeline(&fixture.render_pipeline);
+            let pass = encoder.begin_render_pass(&desc);
+            let mut pass = pass.set_pipeline(&fixture.render_pipeline);
             let mut uses = vec![ResourceUse::texture(&sampled, Access::Read)];
             if declare_other_first {
                 uses.push(ResourceUse::texture(&other, Access::Read));

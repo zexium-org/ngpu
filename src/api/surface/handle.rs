@@ -5,9 +5,7 @@ use super::frame::SurfaceFrame;
 use super::inner::{SurfaceInner, SurfaceState};
 use crate::error::{NgpuError, SurfaceError};
 use crate::sync::MutexExt;
-use crate::types::{
-    PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureFormat, TextureKind,
-};
+use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureKind};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, Weak};
@@ -194,8 +192,13 @@ impl<'w> Surface<'w> {
     ///
     /// # Errors
     /// Backend lock fails.
-    pub fn format(&self) -> Result<TextureFormat> {
-        Ok(backend_of(&self.inner.runtime).surface_format(self.inner.handle))
+    pub fn format(&self) -> Result<crate::types::RenderFormat> {
+        let format = backend_of(&self.inner.runtime).surface_format(self.inner.handle);
+        crate::types::RenderFormat::from_texture_format(format).ok_or_else(|| {
+            crate::error::NgpuError::Validation(format!(
+                "surface format {format:?} is not a render format"
+            ))
+        })
     }
 
     /// Supported formats, present modes, and alpha modes.

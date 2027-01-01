@@ -3,9 +3,10 @@
 //! Run: `cargo run --example textured_quad --features examples`
 
 use ngpu::api::{
-    AddressMode, BufferFlags, BufferKind, Color, ColorTargetState, FilterMode, Instance, LoadOp,
-    PrimitiveTopology, RequestAdapterOptions, ResourceAccess, RuntimeDescriptor, SamplerDesc,
-    StoreOp, TextureFlags, TextureFormat, TextureKind, Vertex2DUv,
+    AddressMode, Anisotropy, BufferKindDesc, BufferUsage, Color, ColorTargetState, Extent2D,
+    FilterMode, Instance, LoadOp, LodRange, MemoryPlacement, MipLevels, PrimitiveTopology,
+    RequestAdapterOptions, ResourceAccess, RuntimeDescriptor, SampledFormat, SamplerDesc, StoreOp,
+    TextureFlags, TextureKindDesc, Vertex2DUv,
 };
 use ngpu::api::{
     BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc,
@@ -139,12 +140,15 @@ impl App {
         let (tex_width, tex_height) = (256u32, 256u32);
         let texture = device.create_texture(&TextureDesc {
             label: Some("checkerboard"),
-            width: std::num::NonZeroU32::new(tex_width).unwrap_or(std::num::NonZeroU32::MIN),
-            height: std::num::NonZeroU32::new(tex_height).unwrap_or(std::num::NonZeroU32::MIN),
-            format: TextureFormat::Rgba8Unorm,
-            kind: TextureKind::Interpolated,
+            extent: Extent2D::new(
+                std::num::NonZeroU32::new(tex_width).unwrap_or(std::num::NonZeroU32::MIN),
+                std::num::NonZeroU32::new(tex_height).unwrap_or(std::num::NonZeroU32::MIN),
+            ),
+            kind: TextureKindDesc::Interpolated {
+                format: SampledFormat::Rgba8Unorm,
+            },
             flags: TextureFlags::COPY_DST,
-            mip_levels: 1,
+            mip_levels: MipLevels::ONE,
         })?;
         queue.write_texture_sync(
             &texture,
@@ -165,15 +169,14 @@ impl App {
             address_mode_u: AddressMode::Repeat,
             address_mode_v: AddressMode::Repeat,
             address_mode_w: AddressMode::Repeat,
-            max_anisotropy: 1.0,
+            anisotropy: Anisotropy::DISABLED,
             compare: None,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: 32.0,
+            lod: LodRange::DEFAULT,
         })?;
 
         let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader,
-            fragment: &shader,
+            vertex: &shader.view()?,
+            fragment: &shader.view()?,
             vertex_layout: Vertex2DUv::layout(),
             topology: PrimitiveTopology::TriangleList,
             targets: &[ColorTargetState {
@@ -187,9 +190,11 @@ impl App {
         let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("quad_vertices"),
             contents: bytemuck::cast_slice(&QUAD_VERTICES),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::stride_of::<Vertex2DUv>()),
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::stride_of::<Vertex2DUv>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         })?;
 
         let texture_id = texture
@@ -226,7 +231,7 @@ impl App {
         };
         let mut encoder = gpu.device.create_command_encoder(Some("textured_quad"));
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+            let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("textured_quad"),
                 colors: &[ColorAttachment {
                     target: gpu.output.target(),
@@ -241,7 +246,7 @@ impl App {
                 }],
                 depth_clear: None,
             });
-            pass.set_pipeline(&gpu.pipeline);
+            let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_bindings(
                 &[gpu.texture_id, gpu.sampler_id],
                 ngpu::api::PushWords::EMPTY,

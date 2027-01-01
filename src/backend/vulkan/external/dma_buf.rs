@@ -4,8 +4,9 @@ use super::ownership::acquire_from_external;
 use super::validate::{self, memory_plane_aspect};
 use super::{image_format, plane_aspect};
 use crate::backend::vulkan::sys;
+use crate::external_import::ExternalImportDesc;
 use crate::sync::{MutexExt, RwLockExt};
-use crate::types::{DmaBufPlane, ExternalFence, ExternalFenceHandle, ExternalTextureDesc};
+use crate::types::{DmaBufPlane, ExternalFence, ExternalFenceHandle};
 use anyhow::{Context, Result};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
@@ -16,7 +17,7 @@ pub(super) fn import(
     instance: &sys::Instance,
     (device_handle, ld): (DeviceHandle, &types::SharedLogicalDevice),
     textures: &SharedTextureTable,
-    desc: &ExternalTextureDesc<'_>,
+    desc: &ExternalImportDesc<'_>,
     (fds, modifier, memory_planes): (&[OwnedFd], u64, &[DmaBufPlane]),
 ) -> Result<Vec<TextureHandle>> {
     let fd_sizes = validate::fd_sizes(fds, memory_planes)?;
@@ -290,7 +291,7 @@ fn register_planes(
     ld: &types::SharedLogicalDevice,
     device_handle: DeviceHandle,
     textures: &SharedTextureTable,
-    desc: &ExternalTextureDesc<'_>,
+    desc: &ExternalImportDesc<'_>,
     image: sys::Image,
     owner: &std::sync::Arc<ExternalImageOwner>,
 ) -> Result<Vec<TextureHandle>> {

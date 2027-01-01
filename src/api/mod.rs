@@ -42,11 +42,15 @@ pub use crate::context::ContextGpuTiming;
 pub use crate::error::{BackendErrorSource, NgpuError, SlotCategory, SlotExhausted, SurfaceError};
 pub use crate::rt_pipeline::RayTracingPipelineDesc;
 pub use crate::runtime::{
-    Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, DEFAULT_BINDLESS_CAPACITY,
-    DEFAULT_RETAINED_MEMORY_BUDGET, Instance, PowerPreference, RequestAdapterOptions, Runtime,
-    RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures, TextureHeapStats, VideoMemoryInfo,
+    Adapter, AdapterInfo, AdapterSelection, BufferHeapStats, ComputePartitionSplit,
+    DEFAULT_BINDLESS_CAPACITY, DEFAULT_RETAINED_MEMORY_BUDGET, Instance, PowerPreference,
+    RequestAdapterOptions, Runtime, RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures,
+    TextureHeapStats, VideoMemoryInfo,
 };
-pub use crate::shader::{ShaderModule, builtins};
+pub use crate::shader::{
+    AmplificationStage, ClosestHitStage, ComputeStage, FragmentStage, MeshStage, MissStage,
+    RayGenStage, ShaderModule, ShaderStage, Unstaged, VertexStage, builtins,
+};
 pub use crate::shader_library::ShaderLibrary;
 pub use crate::shader_timing::{dump_totals, reset_totals};
 pub use crate::signal::{
@@ -63,8 +67,9 @@ pub use crate::validation_env::Validation;
 
 pub use device::{Device, UploadBatch};
 pub use encoder::{
-    AccelBuild, Access, CommandBuffer, CommandEncoder, ComputePass, RayTracingPass,
-    ResourceBarrier, ResourceUse, Stage, TextureCopyRegion, Usage,
+    AccelBuild, Access, Bound, BoundPipeline, CommandBuffer, CommandEncoder, ComputePass, Mesh,
+    NoPipeline, Raster, RayTracingPass, ResourceBarrier, ResourceUse, Stage, TextureCopyRegion,
+    Usage,
 };
 #[cfg(feature = "graphics")]
 pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};

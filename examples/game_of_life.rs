@@ -3,13 +3,13 @@
 
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferInitDesc, ColorAttachment, ComputePipeline,
-    ComputePipelineDesc, Device, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
-    ResourceBarrier, ShaderDesc, Stage, Usage,
+    Access, BindlessId, Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, ColorAttachment,
+    ComputePipeline, ComputePipelineDesc, Device, MemoryPlacement, Queue, RenderPassDesc,
+    RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, Usage,
 };
 use ngpu::api::{
-    BufferFlags, BufferKind, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
+    ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
 use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
@@ -175,7 +175,7 @@ impl RenderState {
             None => Output::capture(&device, &queue)?,
         };
 
-        let compute_shader = device.create_shader(&ShaderDesc {
+        let compute_shader = device.create_compute_shader(&ShaderDesc {
             label: Some("game_of_life"),
             source: include_str!("../shaders/game_of_life.slang"),
             gpu_types: &[],
@@ -191,9 +191,11 @@ impl RenderState {
             device.create_buffer_init_sync(&BufferInitDesc {
                 label: Some("cells"),
                 contents: bytemuck::cast_slice(&initial_state),
-                kind: BufferKind::Scattered,
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                flags: BufferFlags::empty(),
+                kind: BufferKindDesc::Scattered {
+                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             })
         };
         let read_cells = create_cells()?;
@@ -204,8 +206,8 @@ impl RenderState {
             shader: &compute_shader,
         })?;
         let render_pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &render_shader,
-            fragment: &render_shader,
+            vertex: &render_shader.view()?,
+            fragment: &render_shader.view()?,
             vertex_layout: VertexBufferLayout::default(),
             topology: PrimitiveTopology::TriangleList,
             targets: &[ColorTargetState {
@@ -247,8 +249,8 @@ impl RenderState {
             },
         ]);
         {
-            let mut pass = encoder.begin_compute_pass(Some("game_of_life"));
-            pass.set_pipeline(&self.compute_pipeline);
+            let pass = encoder.begin_compute_pass(Some("game_of_life"));
+            let mut pass = pass.set_pipeline(&self.compute_pipeline);
             pass.set_bindings(
                 &[
                     binding(read, ResourceAccess::Read)?,
@@ -264,7 +266,7 @@ impl RenderState {
         }
         encoder.barrier(&[write_to_read(write, Stage::Render)]);
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+            let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("game_of_life_render"),
                 colors: &[ColorAttachment {
                     target: self.output.target(),
@@ -274,7 +276,7 @@ impl RenderState {
                 }],
                 depth_clear: None,
             });
-            pass.set_pipeline(&self.render_pipeline);
+            let mut pass = pass.set_pipeline(&self.render_pipeline);
             pass.set_bindings(
                 &[binding(write, ResourceAccess::Read)?],
                 ngpu::api::PushWords::EMPTY,

@@ -159,7 +159,7 @@ pub(in crate::backend::dx12) const fn blend_op_to_d3d12(op: BlendOp) -> Direct3D
     }
 }
 
-/// `None` writes output unmodified; `Min`/`Max` require `ONE` factors in D3D12.
+/// `Blend::Replace` writes output unmodified; `Min`/`Max` require `ONE` factors in D3D12.
 pub(super) fn render_target_blend_desc(
     target: ColorTargetState,
 ) -> Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC {
@@ -175,7 +175,7 @@ pub(super) fn render_target_blend_desc(
         LogicOp: Direct3D12::D3D12_LOGIC_OP_NOOP,
         RenderTargetWriteMask: target.write_mask.bits(),
     };
-    let Some(blend) = target.blend else {
+    let Some(blend) = target.blend.state() else {
         return opaque;
     };
     let factors = |component: crate::types::BlendComponent, alpha: bool| {
@@ -222,7 +222,7 @@ pub(in crate::backend::dx12) fn rtv_formats_for_targets(
 ) -> ([Dxgi::Common::DXGI_FORMAT; 8], u32) {
     let mut formats = [Dxgi::Common::DXGI_FORMAT_UNKNOWN; 8];
     for (slot, target) in formats.iter_mut().zip(targets) {
-        *slot = format_to_dxgi(target.format);
+        *slot = format_to_dxgi(target.format.get());
     }
     (formats, u32::try_from(targets.len().min(8)).unwrap_or(8))
 }
@@ -355,7 +355,7 @@ pub(in crate::backend::dx12) fn depth_stencil_state(
         |ds| {
             let desc = Direct3D12::D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
-                DepthWriteMask: if ds.depth_write_enabled {
+                DepthWriteMask: if ds.depth_write.enabled() {
                     Direct3D12::D3D12_DEPTH_WRITE_MASK_ALL
                 } else {
                     Direct3D12::D3D12_DEPTH_WRITE_MASK_ZERO

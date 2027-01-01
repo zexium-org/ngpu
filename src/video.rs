@@ -13,8 +13,8 @@ use crate::api::{BindlessId, Device, Queue, Result, Texture, TextureDataLayout, 
 use crate::error::NgpuError;
 use crate::runtime::RuntimeFeatures;
 use crate::types::{
-    ExternalFence, ExternalHandle, ExternalPlane, ExternalTextureDesc, ResourceAccess,
-    TextureFlags, TextureFormat, TextureKind,
+    Extent2D, ExternalFence, ExternalHandle, ExternalPlane, ExternalTextureDesc, MipLevels,
+    ResourceAccess, SampledFormat, TextureFlags, TextureKindDesc,
 };
 
 /// Push word for unused plane slots; 0 is reserved, never a valid id.
@@ -65,63 +65,62 @@ pub enum VideoFormat {
 struct PlaneLayout {
     width: std::num::NonZeroU32,
     height: std::num::NonZeroU32,
-    format: TextureFormat,
+    format: SampledFormat,
+}
+
+const fn plane(
+    width: std::num::NonZeroU32,
+    height: std::num::NonZeroU32,
+    format: SampledFormat,
+) -> PlaneLayout {
+    PlaneLayout {
+        width,
+        height,
+        format,
+    }
+}
+
+fn half(value: std::num::NonZeroU32) -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::new(value.get().div_ceil(2)).unwrap_or(std::num::NonZeroU32::MIN)
 }
 
 impl VideoFormat {
-    /// Plane layout of an imported image; P010 planes are 16-bit views,
-    /// unlike the packed-byte upload layout.
-    fn external_layout(
-        self,
-        width: std::num::NonZeroU32,
-        height: std::num::NonZeroU32,
-    ) -> Vec<PlaneLayout> {
-        if self != Self::P010 {
-            return self.layout(width, height);
-        }
-        let plane = |width, height, format| PlaneLayout {
-            width,
-            height,
-            format,
-        };
-        vec![
-            plane(width, height, TextureFormat::R16Unorm),
-            plane(
-                std::num::NonZeroU32::new(width.get().div_ceil(2))
-                    .unwrap_or(std::num::NonZeroU32::MIN),
-                std::num::NonZeroU32::new(height.get().div_ceil(2))
-                    .unwrap_or(std::num::NonZeroU32::MIN),
-                TextureFormat::Rg16Unorm,
-            ),
+    fn nv12_layout(width: std::num::NonZeroU32, height: std::num::NonZeroU32) -> [PlaneLayout; 2] {
+        [
+            plane(width, height, SampledFormat::R8Unorm),
+            plane(half(width), half(height), SampledFormat::Rg8Unorm),
         ]
     }
 
-    fn layout(self, width: std::num::NonZeroU32, height: std::num::NonZeroU32) -> Vec<PlaneLayout> {
-        let (half_width, half_height) = (
-            std::num::NonZeroU32::new(width.get().div_ceil(2)).unwrap_or(std::num::NonZeroU32::MIN),
-            std::num::NonZeroU32::new(height.get().div_ceil(2))
-                .unwrap_or(std::num::NonZeroU32::MIN),
-        );
-        let plane = |width, height, format| PlaneLayout {
-            width,
-            height,
-            format,
-        };
-        match self {
-            Self::Nv12 => vec![
-                plane(width, height, TextureFormat::R8Unorm),
-                plane(half_width, half_height, TextureFormat::Rg8Unorm),
-            ],
-            Self::Yuv420p => vec![
-                plane(width, height, TextureFormat::R8Unorm),
-                plane(half_width, half_height, TextureFormat::R8Unorm),
-                plane(half_width, half_height, TextureFormat::R8Unorm),
-            ],
-            Self::P010 => vec![
-                plane(width, height, TextureFormat::Rg8Unorm),
-                plane(half_width, half_height, TextureFormat::Rgba8Unorm),
-            ],
-        }
+    fn yuv420p_layout(
+        width: std::num::NonZeroU32,
+        height: std::num::NonZeroU32,
+    ) -> [PlaneLayout; 3] {
+        [
+            plane(width, height, SampledFormat::R8Unorm),
+            plane(half(width), half(height), SampledFormat::R8Unorm),
+            plane(half(width), half(height), SampledFormat::R8Unorm),
+        ]
+    }
+
+    fn p010_layout(width: std::num::NonZeroU32, height: std::num::NonZeroU32) -> [PlaneLayout; 2] {
+        [
+            plane(width, height, SampledFormat::Rg8Unorm),
+            plane(half(width), half(height), SampledFormat::Rgba8Unorm),
+        ]
+    }
+
+    /// Plane layout of an imported P010 image; 16-bit views, unlike the
+    /// packed-byte upload layout. NV12/YUV420P imports reuse the upload
+    /// layout.
+    fn p010_external_layout(
+        width: std::num::NonZeroU32,
+        height: std::num::NonZeroU32,
+    ) -> [PlaneLayout; 2] {
+        [
+            plane(width, height, SampledFormat::R16Unorm),
+            plane(half(width), half(height), SampledFormat::Rg16Unorm),
+        ]
     }
 
     #[must_use]
@@ -133,40 +132,151 @@ impl VideoFormat {
     }
 }
 
-/// Planar video frame on the GPU.
-pub struct PlanarVideoFrame {
+/// Planar video frame on the GPU, with a compile-time plane count:
+/// [`Nv12Frame`] / [`P010Frame`] (2 planes) or [`Yuv420pFrame`] (3).
+pub struct PlanarVideoFrame<const PLANES: usize> {
     format: VideoFormat,
     width: u32,
     height: u32,
-    planes: Vec<Texture>,
+    planes: [Texture; PLANES],
 }
 
-impl PlanarVideoFrame {
-    /// Allocate a frame.
+/// NV12 frame: Y + interleaved UV.
+pub type Nv12Frame = PlanarVideoFrame<2>;
+/// P010 frame: Y + interleaved UV, 10-bit in 16-bit words.
+pub type P010Frame = PlanarVideoFrame<2>;
+/// YUV420P frame: Y, U, V.
+pub type Yuv420pFrame = PlanarVideoFrame<3>;
+
+impl PlanarVideoFrame<2> {
+    /// Allocate an NV12 frame.
     ///
     /// # Errors
     /// Width/height zero or odd, or texture creation fails.
-    pub fn new(device: &Device, format: VideoFormat, width: u32, height: u32) -> Result<Self> {
+    pub fn new_nv12(device: &Device, width: u32, height: u32) -> Result<Self> {
+        Self::create(device, VideoFormat::Nv12, width, height, |w, h| {
+            VideoFormat::nv12_layout(w, h)
+        })
+    }
+
+    /// Allocate a P010 frame.
+    ///
+    /// # Errors
+    /// Width/height zero or odd, or texture creation fails.
+    pub fn new_p010(device: &Device, width: u32, height: u32) -> Result<Self> {
+        Self::create(device, VideoFormat::P010, width, height, |w, h| {
+            VideoFormat::p010_layout(w, h)
+        })
+    }
+
+    /// Import an external NV12 image (decoder output) without copying;
+    /// yields Y (R8) and UV (Rg8) plane views. See
+    /// `PlanarVideoFrame::<3>::from_external_yuv420p` for the shared contract.
+    ///
+    /// # Errors
+    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
+    pub fn from_external_nv12(
+        device: &Device,
+        (width, height): (u32, u32),
+        (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
+    ) -> Result<Self> {
+        Self::import(
+            device,
+            VideoFormat::Nv12,
+            (width, height),
+            (handle, acquire),
+            VideoFormat::nv12_layout,
+        )
+    }
+
+    /// Import an external P010 image without copying; yields Y (R16)
+    /// and UV (Rg16) plane views. See `PlanarVideoFrame::<3>::from_external_yuv420p`
+    /// for the shared contract.
+    ///
+    /// # Errors
+    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
+    pub fn from_external_p010(
+        device: &Device,
+        (width, height): (u32, u32),
+        (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
+    ) -> Result<Self> {
+        Self::import(
+            device,
+            VideoFormat::P010,
+            (width, height),
+            (handle, acquire),
+            VideoFormat::p010_external_layout,
+        )
+    }
+}
+
+impl PlanarVideoFrame<3> {
+    /// Allocate a YUV420P frame.
+    ///
+    /// # Errors
+    /// Width/height zero or odd, or texture creation fails.
+    pub fn new_yuv420p(device: &Device, width: u32, height: u32) -> Result<Self> {
+        Self::create(device, VideoFormat::Yuv420p, width, height, |w, h| {
+            VideoFormat::yuv420p_layout(w, h)
+        })
+    }
+
+    /// Import an external YUV420P image (decoder output) without
+    /// copying; yields Y, U, V (R8) plane views, each
+    /// bindless-registered. `acquire`, if given, is waited on
+    /// unboundedly before use: a producer that never signals blocks the
+    /// import. Source lifetime stays with the caller: drop the frame
+    /// before the image behind `handle`.
+    ///
+    /// Odd extents are accepted; chroma planes are `ceil(w/2) x ceil(h/2)`.
+    ///
+    /// # Errors
+    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
+    pub fn from_external_yuv420p(
+        device: &Device,
+        (width, height): (u32, u32),
+        (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
+    ) -> Result<Self> {
+        Self::import(
+            device,
+            VideoFormat::Yuv420p,
+            (width, height),
+            (handle, acquire),
+            VideoFormat::yuv420p_layout,
+        )
+    }
+}
+
+impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
+    fn create(
+        device: &Device,
+        format: VideoFormat,
+        width: u32,
+        height: u32,
+        layout: impl FnOnce(std::num::NonZeroU32, std::num::NonZeroU32) -> [PlaneLayout; PLANES],
+    ) -> Result<Self> {
         Self::check_extent(width, height)?;
         let (width_nz, height_nz) = (
             std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
             std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
         );
-        let planes = format
-            .layout(width_nz, height_nz)
+        let planes: Vec<Texture> = layout(width_nz, height_nz)
             .into_iter()
             .map(|plane| {
                 device.create_texture(&TextureDesc {
                     label: Some("planar_video_plane"),
-                    width: plane.width,
-                    height: plane.height,
-                    format: plane.format,
-                    kind: TextureKind::Interpolated,
+                    extent: Extent2D::new(plane.width, plane.height),
+                    kind: TextureKindDesc::Interpolated {
+                        format: plane.format,
+                    },
                     flags: TextureFlags::COPY_DST,
-                    mip_levels: 1,
+                    mip_levels: MipLevels::ONE,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let planes: [Texture; PLANES] = planes
+            .try_into()
+            .map_err(|_| NgpuError::Validation("plane layout count mismatch".to_owned()))?;
         Ok(Self {
             format,
             width,
@@ -175,41 +285,27 @@ impl PlanarVideoFrame {
         })
     }
 
-    /// Import an external image (decoder output) without copying.
-    ///
-    /// NV12 yields Y (R8) and UV (Rg8) plane views, P010 Y (R16) and UV
-    /// (Rg16) views, each bindless-registered;
-    /// `acquire`, if given, is waited on unboundedly before use: a
-    /// producer that never signals blocks the import. Source lifetime stays with the
-    /// caller: drop the frame before the image behind `handle`.
-    ///
-    /// Odd extents are accepted; chroma planes are `ceil(w/2) x ceil(h/2)`.
-    ///
-    /// # Errors
-    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
-    pub fn from_external(
+    fn import(
         device: &Device,
         format: VideoFormat,
         (width, height): (u32, u32),
         (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
+        layout: impl FnOnce(std::num::NonZeroU32, std::num::NonZeroU32) -> [PlaneLayout; PLANES],
     ) -> Result<Self> {
         if width == 0 || height == 0 {
             return Err(NgpuError::Validation(format!(
                 "video extent {width}x{height} must be non-zero"
             )));
         }
-        let planes = format
-            .external_layout(
-                std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
-                std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
-            )
-            .into_iter()
-            .map(|plane| ExternalPlane {
-                width: plane.width,
-                height: plane.height,
-                format: plane.format,
-            })
-            .collect::<Vec<_>>();
+        let planes = layout(
+            std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+            std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+        )
+        .map(|plane| ExternalPlane {
+            width: plane.width,
+            height: plane.height,
+            format: plane.format.get(),
+        });
         let planes = device.import_planes(&ExternalTextureDesc {
             label: Some("planar_video_external"),
             planes: &planes,
@@ -251,22 +347,15 @@ impl PlanarVideoFrame {
     }
 
     #[must_use]
-    pub fn planes(&self) -> &[Texture] {
+    pub const fn planes(&self) -> &[Texture; PLANES] {
         &self.planes
     }
 
-    /// Write tightly packed plane bytes; count must match the format.
+    /// Write tightly packed plane bytes, one slice per plane.
     ///
     /// # Errors
-    /// Plane count or byte length mismatch, or write fails.
-    pub fn upload(&self, queue: &Queue, planes: &[&[u8]]) -> Result<()> {
-        if planes.len() != self.planes.len() {
-            return Err(NgpuError::Validation(format!(
-                "expected {} planes, got {}",
-                self.planes.len(),
-                planes.len()
-            )));
-        }
+    /// Byte length mismatch, or write fails.
+    pub fn upload(&self, queue: &Queue, planes: &[&[u8]; PLANES]) -> Result<()> {
         self.planes
             .iter()
             .zip(planes)
@@ -289,15 +378,18 @@ impl PlanarVideoFrame {
     ///
     /// # Errors
     /// A plane has no read descriptor.
-    pub fn bindless_ids(&self) -> Result<Vec<BindlessId>> {
-        self.planes
+    pub fn bindless_ids(&self) -> Result<[BindlessId; PLANES]> {
+        let ids: Vec<BindlessId> = self
+            .planes
             .iter()
             .map(|plane| {
                 plane.bindless_id(ResourceAccess::Read, 0).ok_or_else(|| {
                     NgpuError::Validation("video plane has no read descriptor".to_owned())
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        ids.try_into()
+            .map_err(|_| NgpuError::Validation("plane count mismatch".to_owned()))
     }
 
     /// Fixed push words; unused slots are [`UNUSED_PLANE_WORD`]. Raw slots
@@ -320,18 +412,20 @@ mod tests {
 
     #[test]
     fn plane_counts_match_layouts() {
+        let (w, h) = (
+            crate::types::nonzero_u32::<4>(),
+            crate::types::nonzero_u32::<2>(),
+        );
+        assert_eq!(VideoFormat::nv12_layout(w, h).len(), 2);
+        assert_eq!(VideoFormat::p010_layout(w, h).len(), 2);
+        assert_eq!(VideoFormat::p010_external_layout(w, h).len(), 2);
+        assert_eq!(VideoFormat::yuv420p_layout(w, h).len(), 3);
         for format in [VideoFormat::Nv12, VideoFormat::Yuv420p, VideoFormat::P010] {
-            assert_eq!(
-                format
-                    .layout(
-                        crate::types::nonzero_u32::<4>(),
-                        crate::types::nonzero_u32::<2>()
-                    )
-                    .len(),
-                format.plane_count()
-            );
             assert!(format.plane_count() <= MAX_PLANES);
         }
+        assert_eq!(VideoFormat::Nv12.plane_count(), 2);
+        assert_eq!(VideoFormat::P010.plane_count(), 2);
+        assert_eq!(VideoFormat::Yuv420p.plane_count(), 3);
     }
 
     #[test]
@@ -366,8 +460,10 @@ mod tests {
     #[test]
     fn rejects_odd_extent() -> Result<()> {
         let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-        assert!(PlanarVideoFrame::new(&device, VideoFormat::Nv12, 3, 2).is_err());
-        assert!(PlanarVideoFrame::new(&device, VideoFormat::Nv12, 0, 2).is_err());
+        assert!(PlanarVideoFrame::<2>::new_nv12(&device, 3, 2).is_err());
+        assert!(PlanarVideoFrame::<2>::new_nv12(&device, 0, 2).is_err());
+        assert!(PlanarVideoFrame::<2>::new_p010(&device, 3, 2).is_err());
+        assert!(PlanarVideoFrame::<3>::new_yuv420p(&device, 2, 3).is_err());
         Ok(())
     }
 
@@ -387,10 +483,10 @@ mod tests {
             modifier: 0,
             planes: vec![plane, plane],
         };
-        let frame =
-            PlanarVideoFrame::from_external(&device, VideoFormat::Nv12, (4, 2), (&handle, None))?;
+        let frame = PlanarVideoFrame::<2>::from_external_nv12(&device, (4, 2), (&handle, None))?;
         assert_eq!(frame.planes().len(), 2);
         assert_eq!(frame.planes()[1].width(), 2);
+        assert_eq!(frame.bindless_ids()?.len(), 2);
         assert!(frame.push_words()?[0] != UNUSED_PLANE_WORD);
         assert_eq!(frame.push_words()?[2], UNUSED_PLANE_WORD);
         Ok(())
@@ -412,8 +508,7 @@ mod tests {
             modifier: 0,
             planes: vec![plane, plane],
         };
-        let frame =
-            PlanarVideoFrame::from_external(&device, VideoFormat::Nv12, (5, 3), (&handle, None))?;
+        let frame = PlanarVideoFrame::<2>::from_external_nv12(&device, (5, 3), (&handle, None))?;
         assert_eq!(
             (frame.planes()[1].width(), frame.planes()[1].height()),
             (3, 2)
@@ -437,10 +532,9 @@ mod tests {
             modifier: 0,
             planes: vec![plane, plane],
         };
-        let frame =
-            PlanarVideoFrame::from_external(&device, VideoFormat::P010, (4, 2), (&handle, None))?;
-        assert_eq!(frame.planes()[0].format(), TextureFormat::R16Unorm);
-        assert_eq!(frame.planes()[1].format(), TextureFormat::Rg16Unorm);
+        let frame = PlanarVideoFrame::<2>::from_external_p010(&device, (4, 2), (&handle, None))?;
+        assert_eq!(frame.planes()[0].format(), SampledFormat::R16Unorm.get());
+        assert_eq!(frame.planes()[1].format(), SampledFormat::Rg16Unorm.get());
         Ok(())
     }
 }

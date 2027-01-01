@@ -2,7 +2,7 @@ use super::link::{apply_stage_remap, refine_mesh_from_reflection};
 use crate::backend::{PipelineHandle, SharedBackend};
 use crate::error::Result;
 use crate::runtime::Runtime;
-use crate::shader::ShaderModule;
+use crate::shader::{AmplificationStage, FragmentStage, MeshStage, ShaderModule};
 use crate::slang::ffi::SlangStage;
 use crate::slang::graphics_link::GraphicsPipelineInterface;
 use crate::slang::virtual_main::Stage;
@@ -15,7 +15,7 @@ pub struct MeshPipeline {
     backend: SharedBackend,
     pub(crate) handle: PipelineHandle,
     interface: GraphicsPipelineInterface,
-    target_format: TextureFormat,
+    target_format: crate::types::RenderFormat,
     depth_write_enabled: bool,
     depth_format: Option<DepthFormat>,
 }
@@ -24,13 +24,13 @@ pub struct MeshPipeline {
 #[cfg(test)]
 pub struct MeshPipelineDesc<'a> {
     /// `[ngpu_mesh]` / `mesh_main` module.
-    pub mesh: &'a ShaderModule,
+    pub mesh: &'a ShaderModule<MeshStage>,
     /// `[ngpu_fragment]` / `fs_main` module.
-    pub fragment: &'a ShaderModule,
+    pub fragment: &'a ShaderModule<FragmentStage>,
     /// Optional `[ngpu_amplification]` / `amp_main` module.
-    pub amplification: Option<&'a ShaderModule>,
+    pub amplification: Option<&'a ShaderModule<AmplificationStage>>,
     /// Pixel format of the render target — must match the leased target.
-    pub target_format: TextureFormat,
+    pub target_format: crate::types::RenderFormat,
     /// Depth/stencil state (optional, None = no depth testing).
     pub depth_stencil: Option<DepthStencilState>,
 }
@@ -59,7 +59,7 @@ impl MeshPipeline {
             mesh: None,
             fragment: None,
             amplification: None,
-            target_format: TextureFormat::default(),
+            target_format: crate::types::RenderFormat::default(),
             depth_stencil: None,
             label: None,
         }
@@ -71,7 +71,7 @@ impl MeshPipeline {
     }
 
     pub(crate) const fn target_format(&self) -> TextureFormat {
-        self.target_format
+        self.target_format.get()
     }
 
     /// Whether draws with this pipeline write depth. See [`super::RenderPipeline::depth_write_enabled`].
@@ -86,35 +86,38 @@ impl MeshPipeline {
 
 pub struct MeshPipelineBuilder<'a> {
     device: &'a Runtime,
-    mesh: Option<&'a ShaderModule>,
-    fragment: Option<&'a ShaderModule>,
-    amplification: Option<&'a ShaderModule>,
-    target_format: TextureFormat,
+    mesh: Option<&'a ShaderModule<MeshStage>>,
+    fragment: Option<&'a ShaderModule<FragmentStage>>,
+    amplification: Option<&'a ShaderModule<AmplificationStage>>,
+    target_format: crate::types::RenderFormat,
     depth_stencil: Option<DepthStencilState>,
     label: Option<&'a str>,
 }
 
 impl<'a> MeshPipelineBuilder<'a> {
     #[must_use]
-    pub const fn mesh(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn mesh(mut self, shader: &'a ShaderModule<MeshStage>) -> Self {
         self.mesh = Some(shader);
         self
     }
 
     #[must_use]
-    pub const fn fragment(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn fragment(mut self, shader: &'a ShaderModule<FragmentStage>) -> Self {
         self.fragment = Some(shader);
         self
     }
 
     #[must_use]
-    pub const fn amplification(mut self, shader: Option<&'a ShaderModule>) -> Self {
+    pub const fn amplification(
+        mut self,
+        shader: Option<&'a ShaderModule<AmplificationStage>>,
+    ) -> Self {
         self.amplification = shader;
         self
     }
 
     #[must_use]
-    pub const fn target_format(mut self, format: TextureFormat) -> Self {
+    pub const fn target_format(mut self, format: crate::types::RenderFormat) -> Self {
         self.target_format = format;
         self
     }
@@ -218,19 +221,19 @@ impl<'a> MeshPipelineBuilder<'a> {
                     Stage::Amplification,
                     &link.amp_remap,
                 );
-                let _ = backend.compile_shader_stage(amp.handle, SlangStage::Amplification);
+                let _ = backend.compile_shader_stage(amp.handle(), SlangStage::Amplification);
             }
-            let _ = backend.compile_shader_stage(mesh.handle, SlangStage::Mesh);
-            let _ = backend.compile_shader_stage(fragment.handle, SlangStage::Fragment);
+            let _ = backend.compile_shader_stage(mesh.handle(), SlangStage::Mesh);
+            let _ = backend.compile_shader_stage(fragment.handle(), SlangStage::Fragment);
             refine_mesh_from_reflection(&**backend, mesh, fragment, self.amplification, link)?;
         }
         let handle = backend
             .create_mesh_pipeline(
                 self.device.inner.handle,
                 crate::backend::GpuMeshPipelineDesc {
-                    mesh: mesh.handle,
-                    fragment: fragment.handle,
-                    amplification: self.amplification.map(|s| s.handle),
+                    mesh: mesh.handle(),
+                    fragment: fragment.handle(),
+                    amplification: self.amplification.map(crate::shader::ShaderModule::handle),
                 },
                 &raster,
                 self.depth_stencil.as_ref(),
@@ -252,7 +255,7 @@ impl<'a> MeshPipelineBuilder<'a> {
             depth_write_enabled: self
                 .depth_stencil
                 .as_ref()
-                .is_some_and(|state| state.depth_write_enabled),
+                .is_some_and(|state| state.depth_write.enabled()),
             depth_format: self.depth_stencil.as_ref().map(|state| state.format),
         })
     }

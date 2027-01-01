@@ -1,7 +1,23 @@
 //! Texture readback ring with a caller-chosen slot count: record the
 //! next frame without waiting while earlier copies are in flight.
 //!
-//! `record_copy` -> submit -> `commit` -> later `try_read`.
+//! `record_copy` -> submit -> `commit` -> later `try_read`. The ticket
+//! state is a type parameter, so reading before `commit` (or committing
+//! twice) does not compile:
+//!
+//! ```compile_fail
+//! use ngpu::api::readback::{ReadbackRing, ReadbackTicket, Recorded};
+//! fn read_too_early(
+//!     ring: &mut ReadbackRing,
+//!     ticket: ReadbackTicket<Recorded>,
+//!     out: &mut [u8],
+//! ) {
+//!     let _ = ring.try_read(ticket, out);
+//! }
+//! ```
+
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::api::{
     CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, backend_of,
@@ -11,10 +27,54 @@ use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;
 use crate::types::TextureFormat;
 
-/// Ticket for a recorded copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Ticket state: copy recorded, not yet bound to a submission.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Recorded;
+
+/// Ticket state: copy bound to a submission, readable once complete.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Committed;
+
+/// Ticket for one ring slot, in state `S` ([`Recorded`] or
+/// [`Committed`]). Consumed by `commit` / `try_read`; dropping it
+/// abandons the slot until the ring is dropped.
+#[derive(Debug, PartialEq, Eq)]
 #[must_use = "commit or read the ticket to obtain the copied data"]
-pub struct ReadbackTicket(usize);
+pub struct ReadbackTicket<S> {
+    ring: u64,
+    slot: usize,
+    state: PhantomData<S>,
+}
+
+/// Outcome of [`ReadbackRing::try_read`].
+#[derive(Debug)]
+#[must_use = "a pending ticket must be read again to obtain the copied data"]
+pub enum ReadbackOutcome {
+    /// Submission incomplete; read again later with the returned ticket.
+    Pending(ReadbackTicket<Committed>),
+    /// Bytes written to the output slice; the slot is free again.
+    Done,
+}
+
+/// Failed `commit` / `try_read`; the ticket is returned so the slot
+/// is not abandoned by a recoverable error (wrong output length,
+/// wrong ring). Converting to [`NgpuError`] with `?` drops it.
+#[derive(Debug)]
+#[must_use = "the returned ticket still owns its ring slot"]
+pub struct ReadbackError<S> {
+    /// Why the operation failed.
+    pub error: NgpuError,
+    /// The ticket, unchanged, for a retry.
+    pub ticket: ReadbackTicket<S>,
+}
+
+impl<S> From<ReadbackError<S>> for NgpuError {
+    fn from(failure: ReadbackError<S>) -> Self {
+        failure.error
+    }
+}
+
+static NEXT_RING_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy)]
 enum SlotState {
@@ -30,6 +90,7 @@ struct Slot {
 
 /// Fixed-size/format texture readback ring.
 pub struct ReadbackRing {
+    id: u64,
     queue: Queue,
     layout: TextureCopyFootprint,
     slots: Vec<Slot>,
@@ -107,6 +168,7 @@ impl ReadbackRing {
             NgpuError::Validation(format!("readback slot count too large: {error}"))
         })?;
         let mut ring = Self {
+            id: NEXT_RING_ID.fetch_add(1, Ordering::Relaxed),
             queue: queue.clone(),
             layout,
             slots: slot_vec,
@@ -142,7 +204,7 @@ impl ReadbackRing {
         &mut self,
         encoder: &mut CommandEncoder,
         texture: &Texture,
-    ) -> Result<ReadbackTicket> {
+    ) -> Result<ReadbackTicket<Recorded>> {
         if texture.mip_extent(self.layout.mip_level)
             != Some((self.layout.width, self.layout.height))
             || texture.format() != self.layout.format
@@ -165,59 +227,101 @@ impl ReadbackRing {
         encoder.copy_texture_to_staging(texture, slot.staging, layout);
         slot.state = SlotState::Recorded;
         self.next = (index + 1) % self.slots.len();
-        Ok(ReadbackTicket(index))
+        Ok(ReadbackTicket {
+            ring: self.id,
+            slot: index,
+            state: PhantomData,
+        })
     }
 
-    fn slot_in(&mut self, ticket: ReadbackTicket, expected: &str) -> Result<&mut Slot> {
-        self.slots.get_mut(ticket.0).ok_or_else(|| {
-            NgpuError::Validation(format!("unknown readback ticket; expected {expected}"))
+    /// The slot named by `ticket`, if the ticket was issued by this
+    /// ring. Ticket state order is proven by the type parameter; ring
+    /// identity is the one fact left to check at runtime.
+    fn slot_in<S>(&mut self, ticket: &ReadbackTicket<S>) -> Result<&mut Slot> {
+        if ticket.ring != self.id {
+            return Err(NgpuError::Validation(
+                "readback ticket belongs to a different ring".to_owned(),
+            ));
+        }
+        self.slots.get_mut(ticket.slot).ok_or_else(|| {
+            NgpuError::Validation("readback ticket belongs to a different ring".to_owned())
         })
     }
 
     /// Bind a submitted copy to `index`.
     ///
     /// # Errors
-    /// Ticket is not in post-`record_copy` state.
-    pub fn commit(&mut self, ticket: ReadbackTicket, index: SubmissionIndex) -> Result<()> {
-        let slot = self.slot_in(ticket, "a recorded ticket")?;
-        if !matches!(slot.state, SlotState::Recorded) {
-            return Err(NgpuError::Validation(
-                "ticket is not in the recorded state".to_owned(),
-            ));
-        }
+    /// Ticket was issued by a different ring; the error returns it.
+    pub fn commit(
+        &mut self,
+        ticket: ReadbackTicket<Recorded>,
+        index: SubmissionIndex,
+    ) -> std::result::Result<ReadbackTicket<Committed>, ReadbackError<Recorded>> {
+        let slot = match self.slot_in(&ticket) {
+            Ok(slot) => slot,
+            Err(error) => return Err(ReadbackError { error, ticket }),
+        };
         slot.state = SlotState::InFlight(index);
-        Ok(())
+        Ok(ReadbackTicket {
+            ring: ticket.ring,
+            slot: ticket.slot,
+            state: PhantomData,
+        })
     }
 
     /// If complete, read tightly packed bytes into `out`, free the slot,
-    /// return `true`; incomplete returns `Ok(false)`.
+    /// and return [`ReadbackOutcome::Done`]; if incomplete, return
+    /// [`ReadbackOutcome::Pending`] with the ticket for a later retry.
     ///
     /// # Errors
-    /// Uncommitted ticket, wrong `out` length, or read fails.
-    pub fn try_read(&mut self, ticket: ReadbackTicket, out: &mut [u8]) -> Result<bool> {
-        if out.len() != self.byte_len()? {
-            return Err(NgpuError::Validation(format!(
-                "output is {} bytes, expected {}",
-                out.len(),
-                self.layout.logical_bytes
-            )));
+    /// Ticket was issued by a different ring, wrong `out` length, or
+    /// read fails. The error returns the ticket for a retry.
+    pub fn try_read(
+        &mut self,
+        ticket: ReadbackTicket<Committed>,
+        out: &mut [u8],
+    ) -> std::result::Result<ReadbackOutcome, ReadbackError<Committed>> {
+        let fail = |error, ticket| ReadbackError { error, ticket };
+        match self.byte_len() {
+            Ok(expected) if out.len() == expected => {}
+            Ok(_) => {
+                return Err(fail(
+                    NgpuError::Validation(format!(
+                        "output is {} bytes, expected {}",
+                        out.len(),
+                        self.layout.logical_bytes
+                    )),
+                    ticket,
+                ));
+            }
+            Err(error) => return Err(fail(error, ticket)),
         }
         let layout = self.layout;
         let queue = self.queue.clone();
-        let slot = self.slot_in(ticket, "a committed ticket")?;
+        let slot = match self.slot_in(&ticket) {
+            Ok(slot) => slot,
+            Err(error) => return Err(fail(error, ticket)),
+        };
+        // A committed ticket from this ring always names an in-flight
+        // slot: the ticket is consumed on read and cannot be copied.
         let SlotState::InFlight(index) = slot.state else {
-            return Err(NgpuError::Validation("ticket is not committed".to_owned()));
+            return Err(fail(
+                NgpuError::Validation("readback ticket belongs to a different ring".to_owned()),
+                ticket,
+            ));
         };
         if !queue.is_complete(index) {
-            return Ok(false);
+            return Ok(ReadbackOutcome::Pending(ticket));
         }
         let read = {
             let backend = backend_of(queue.context().runtime());
             backend.read_texture_readback_staging(slot.staging, layout, out)
         };
-        read.map_err(crate::error::NgpuError::from_backend)?;
+        if let Err(error) = read {
+            return Err(fail(crate::error::NgpuError::from_backend(error), ticket));
+        }
         slot.state = SlotState::Free;
-        Ok(true)
+        Ok(ReadbackOutcome::Done)
     }
 }
 

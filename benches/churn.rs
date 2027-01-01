@@ -7,8 +7,8 @@
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
 use ngpu::api::{
-    Access, Buffer, BufferDesc, BufferFlags, BufferKind, ComputePipeline, ComputePipelineDesc,
-    Device, Maintain, Queue, ResourceUse, Sampler, SamplerDesc, ShaderDesc,
+    Access, Buffer, BufferDesc, BufferKindDesc, BufferUsage, ComputePipeline, ComputePipelineDesc,
+    Device, Maintain, MemoryPlacement, Queue, ResourceUse, Sampler, SamplerDesc, ShaderDesc,
 };
 use std::collections::VecDeque;
 use std::hint::black_box;
@@ -40,7 +40,7 @@ struct Frame {
 )]
 fn make_pipeline(device: &Device) -> ComputePipeline {
     let shader = device
-        .create_shader(&ShaderDesc {
+        .create_compute_shader(&ShaderDesc {
             label: Some("churn"),
             source: ngpu::api::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
@@ -65,9 +65,11 @@ fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Fram
                 .create_buffer(&BufferDesc {
                     label: Some("item"),
                     size: ngpu::api::nonzero_u64::<64>(),
-                    kind: BufferKind::Scattered,
-                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                    flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
+                    kind: BufferKindDesc::Scattered {
+                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                        placement: MemoryPlacement::DeviceLocal,
+                    },
+                    usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
                 })
                 .expect("create item buffer")
         })
@@ -85,8 +87,8 @@ fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Fram
         .collect();
     let mut encoder = device.create_command_encoder(Some("churn"));
     {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(pipeline);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
             ngpu::api::WorkgroupCount::ONE,

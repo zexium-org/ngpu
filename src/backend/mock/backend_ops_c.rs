@@ -23,7 +23,7 @@ impl MockBackend {
     pub(super) fn import_external_texture_impl(
         &self,
         device: DeviceHandle,
-        desc: &crate::types::ExternalTextureDesc<'_>,
+        desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
         if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");

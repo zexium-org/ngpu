@@ -212,7 +212,7 @@ impl GpuBackendMut for MockBackend {
     fn import_external_texture(
         &mut self,
         device: DeviceHandle,
-        desc: &crate::types::ExternalTextureDesc<'_>,
+        desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
         self.import_external_texture_impl(device, desc)
     }

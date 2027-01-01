@@ -7,7 +7,10 @@ mod provenance;
 #[cfg(test)]
 mod tests;
 
-pub use module::ShaderModule;
+pub use module::{
+    AmplificationStage, ClosestHitStage, ComputeStage, FragmentStage, MeshStage, MissStage,
+    RayGenStage, ShaderModule, ShaderStage, Unstaged, VertexStage,
+};
 #[cfg(any(test, all(target_os = "macos", feature = "metal")))]
 #[cfg_attr(
     not(all(target_os = "macos", feature = "metal")),

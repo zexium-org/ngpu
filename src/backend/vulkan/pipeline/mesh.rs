@@ -67,7 +67,7 @@ fn build_mesh_pipeline(
         depth_stencil.map_or_else(sys::VkPipelineDepthStencilStateCreateInfo::default, |ds| {
             sys::vk_struct!(sys::VkPipelineDepthStencilStateCreateInfo {
                 depthTestEnable: 1,
-                depthWriteEnable: u32::from(ds.depth_write_enabled),
+                depthWriteEnable: u32::from(ds.depth_write.enabled()),
                 depthCompareOp: compare_to_vk(ds.depth_compare),
                 depthBoundsTestEnable: 0,
                 stencilTestEnable: 0

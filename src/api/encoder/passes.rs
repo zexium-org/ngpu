@@ -3,16 +3,50 @@ use super::super::resource::{BindlessId, Buffer};
 use super::{CommandEncoder, ResourceUse, Stage};
 use crate::backend::{BarrierResource, GpuCommand};
 use crate::types::{PushWords, WorkgroupCount};
+use std::marker::PhantomData;
 
-#[must_use = "bind the pass to a variable; dropping it immediately records nothing"]
-pub struct ComputePass<'a> {
-    pub(super) encoder: &'a mut CommandEncoder,
-    pub(super) pipeline_bound: bool,
-    /// Expected kind per slot of the current pipeline.
-    pub(super) expected: ExpectedCategories,
+/// Pass state: no pipeline bound yet. Binding and dispatch methods
+/// do not exist in this state, so recording before `set_pipeline`
+/// is a compile error instead of a validation error.
+pub struct NoPipeline;
+
+/// Pass state: a pipeline is bound. `K` distinguishes draw kinds
+/// for render passes (`Raster` vs `Mesh`); compute and ray-tracing
+/// passes use `Bound<()>` through the [`BoundPipeline`] alias.
+pub struct Bound<K>(PhantomData<K>);
+
+/// Bound state for passes with a single draw kind.
+pub type BoundPipeline = Bound<()>;
+
+/// Render-pass draw kind: vertex/index draws.
+pub struct Raster;
+
+/// Render-pass draw kind: mesh-task dispatch.
+pub struct Mesh;
+
+macro_rules! pass_struct {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[must_use = "bind the pass to a variable; dropping it immediately records nothing"]
+        pub struct $name<'a, S = NoPipeline> {
+            pub(super) encoder: &'a mut CommandEncoder,
+            /// Expected kind per slot of the current pipeline.
+            pub(super) expected: ExpectedCategories,
+            pub(super) state: PhantomData<S>,
+        }
+    };
 }
 
-impl ComputePass<'_> {
+pass_struct!(
+    ComputePass,
+    "Compute pass. `set_pipeline` consumes it and returns the bound pass; only the bound pass can bind or dispatch."
+);
+pass_struct!(
+    RayTracingPass,
+    "Ray-tracing pass. `set_pipeline` consumes it and returns the bound pass; only the bound pass can bind or trace."
+);
+
+impl<'a, S> ComputePass<'a, S> {
     /// Declare resources the next dispatch touches.
     ///
     /// The queue derives and inserts barriers just before it at submit. Consumed by the
@@ -22,26 +56,28 @@ impl ComputePass<'_> {
         self.encoder.stage_declared_uses(uses, Stage::COMPUTE);
     }
 
-    pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
+    /// Bind `pipeline`, returning the bound pass. Rebinding a bound
+    /// pass replaces the pipeline the same way.
+    pub fn set_pipeline(mut self, pipeline: &ComputePipeline) -> ComputePass<'a, BoundPipeline> {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
-        if !self.encoder.check(outcome) {
-            return;
+        if self.encoder.check(outcome) {
+            self.encoder.hold(pipeline.keepalive());
+            self.encoder.push(GpuCommand::SetPipeline(pipeline.raw()));
+            self.expected = pipeline.expected_categories();
         }
-        self.encoder.hold(pipeline.keepalive());
-        self.encoder.push(GpuCommand::SetPipeline(pipeline.raw()));
-        self.pipeline_bound = true;
-        self.expected = pipeline.expected_categories();
+        ComputePass {
+            encoder: self.encoder,
+            expected: self.expected,
+            state: PhantomData,
+        }
     }
+}
 
+impl ComputePass<'_, BoundPipeline> {
     /// Set push constants (user words, e.g. `BindlessId::get` values).
     /// Empty records nothing; persists until the next set. The word
     /// count is capped by [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
-        if !self.pipeline_bound {
-            self.encoder
-                .fail_validation("set_push_constants before set_pipeline");
-            return;
-        }
         self.encoder.bind(&[], words.as_slice(), &[]);
     }
 
@@ -52,11 +88,6 @@ impl ComputePass<'_> {
     /// kind-mismatched, or expired ids are validation errors returned
     /// by [`CommandEncoder::finish`].
     pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
-        if !self.pipeline_bound {
-            self.encoder
-                .fail_validation("set_bindings before set_pipeline");
-            return;
-        }
         self.encoder
             .bind(resources, words.as_slice(), &self.expected);
     }
@@ -66,11 +97,6 @@ impl ComputePass<'_> {
     /// Each dimension is a [`WorkgroupCount`], so the portable
     /// per-dimension limit is enforced by the type.
     pub fn dispatch_workgroups(&mut self, x: WorkgroupCount, y: WorkgroupCount, z: WorkgroupCount) {
-        if !self.pipeline_bound {
-            self.encoder
-                .fail_validation("dispatch_workgroups before set_pipeline");
-            return;
-        }
         self.encoder.check_dispatch_declares("dispatch", None);
         self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::Dispatch {
@@ -83,11 +109,6 @@ impl ComputePass<'_> {
 
     /// Dispatch with workgroup counts from 3x`u32` (x, y, z) in `buffer`.
     pub fn dispatch_workgroups_indirect(&mut self, buffer: &Buffer, offset: u64) {
-        if !self.pipeline_bound {
-            self.encoder
-                .fail_validation("dispatch_workgroups_indirect before set_pipeline");
-            return;
-        }
         if !self.encoder.check_buffer(buffer) {
             return;
         }
@@ -112,44 +133,41 @@ impl ComputePass<'_> {
     }
 }
 
-#[must_use = "bind the pass to a variable; dropping it immediately records nothing"]
-pub struct RayTracingPass<'a> {
-    pub(super) encoder: &'a mut CommandEncoder,
-    pub(super) pipeline_bound: bool,
-    /// Expected kind per slot of the current pipeline.
-    pub(super) expected: ExpectedCategories,
-}
-
-impl RayTracingPass<'_> {
+impl<'a, S> RayTracingPass<'a, S> {
     /// Declare resources the next trace touches.
     ///
     /// The queue derives and inserts barriers just before it at submit. Consumed by the
-    /// next [`Self::trace_rays`]; unconsumed at [`CommandEncoder::finish`] is a
+    /// next trace; unconsumed at [`CommandEncoder::finish`] is a
     /// validation error.
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
         self.encoder.stage_declared_uses(uses, Stage::RAY_TRACING);
     }
 
-    pub fn set_pipeline(&mut self, pipeline: &RayTracingPipeline) {
+    /// Bind `pipeline`, returning the bound pass. Rebinding a bound
+    /// pass replaces the pipeline the same way.
+    pub fn set_pipeline(
+        mut self,
+        pipeline: &RayTracingPipeline,
+    ) -> RayTracingPass<'a, BoundPipeline> {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
-        if !self.encoder.check(outcome) {
-            return;
+        if self.encoder.check(outcome) {
+            self.encoder.hold(pipeline.keepalive());
+            self.encoder
+                .push(GpuCommand::SetRayTracingPipeline(pipeline.raw()));
+            self.expected = pipeline.expected_categories();
         }
-        self.encoder.hold(pipeline.keepalive());
-        self.encoder
-            .push(GpuCommand::SetRayTracingPipeline(pipeline.raw()));
-        self.pipeline_bound = true;
-        self.expected = pipeline.expected_categories();
+        RayTracingPass {
+            encoder: self.encoder,
+            expected: self.expected,
+            state: PhantomData,
+        }
     }
+}
 
+impl RayTracingPass<'_, BoundPipeline> {
     /// Set push constants (user words). The word count is capped by
     /// [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
-        if !self.pipeline_bound {
-            self.encoder
-                .fail_validation("set_push_constants before set_pipeline");
-            return;
-        }
         self.encoder.bind(&[], words.as_slice(), &[]);
     }
 
@@ -160,11 +178,6 @@ impl RayTracingPass<'_> {
     /// kind-mismatched, or expired ids are validation errors returned
     /// by [`CommandEncoder::finish`].
     pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
-        if !self.pipeline_bound {
-            self.encoder
-                .fail_validation("set_bindings before set_pipeline");
-            return;
-        }
         self.encoder
             .bind(resources, words.as_slice(), &self.expected);
     }
@@ -175,11 +188,6 @@ impl RayTracingPass<'_> {
     /// is 2^30; D3D12 `DispatchRays` caps width*height*depth at
     /// 2^30). A portable contract, not a queried device limit.
     pub fn trace_rays(&mut self, width: u32, height: u32, depth: u32) {
-        if !self.pipeline_bound {
-            self.encoder
-                .fail_validation("trace_rays before set_pipeline");
-            return;
-        }
         let total = u64::from(width) * u64::from(height) * u64::from(depth);
         if width == 0 || height == 0 || depth == 0 || total > 1 << 30 {
             self.encoder.fail_validation(

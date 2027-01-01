@@ -42,7 +42,7 @@ unsafe extern "C" {
 /// one-to-one, and `newTextureWithDescriptor:iosurface:plane:` rejects
 /// incompatible formats with nil.)
 fn validate_external_planes(
-    desc: &crate::types::ExternalTextureDesc<'_>,
+    desc: &crate::external_import::ExternalImportDesc<'_>,
     surface: *mut std::ffi::c_void,
 ) -> Result<()> {
     anyhow::ensure!(!desc.planes.is_empty(), "external planes are empty");
@@ -71,7 +71,7 @@ fn validate_external_planes(
 pub(in crate::backend::metal) fn import_external(
     state: &mut MetalState,
     device_handle: DeviceHandle,
-    desc: &crate::types::ExternalTextureDesc<'_>,
+    desc: &crate::external_import::ExternalImportDesc<'_>,
 ) -> Result<Vec<TextureHandle>> {
     use crate::types::ExternalHandle;
     use objc2::runtime::AnyObject;
@@ -98,7 +98,7 @@ pub(in crate::backend::metal) fn import_external(
 fn import_planes(
     state: &mut MetalState,
     device_handle: DeviceHandle,
-    desc: &crate::types::ExternalTextureDesc<'_>,
+    desc: &crate::external_import::ExternalImportDesc<'_>,
     surface: *mut objc2::runtime::AnyObject,
     handles: &mut Vec<TextureHandle>,
 ) -> Result<()> {

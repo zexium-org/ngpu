@@ -18,6 +18,7 @@ pub(crate) mod checked;
 pub(crate) mod compute;
 pub(crate) mod context;
 pub(crate) mod error;
+pub(crate) mod external_import;
 pub(crate) mod frame_arena;
 pub(crate) mod frame_table;
 pub(crate) mod gpu_profiler;

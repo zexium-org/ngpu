@@ -12,7 +12,6 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &crate::types::SamplerDesc,
 ) -> Result<SamplerHandle> {
-    validate_sampler_desc(desc)?;
     let logical_device = state
         .devices
         .logical
@@ -37,10 +36,10 @@ pub(super) fn create(
     // `MTLSamplerDescriptor.maxAnisotropy` ("Sampler state" in the
     // Metal Feature Set Tables: maximum anisotropy 16).
     descriptor.setMaxAnisotropy(mtl::ns_uint(sat_u64_from_f64(f64::from(
-        desc.max_anisotropy.clamp(1.0, 16.0),
+        desc.anisotropy.get().clamp(1.0, 16.0),
     ))));
-    descriptor.setLodMinClamp(desc.lod_min_clamp);
-    descriptor.setLodMaxClamp(desc.lod_max_clamp);
+    descriptor.setLodMinClamp(desc.lod.min());
+    descriptor.setLodMaxClamp(desc.lod.max());
     descriptor.setSupportArgumentBuffers(true);
 
     if let Some(compare) = desc.compare {
@@ -162,59 +161,4 @@ pub(super) fn bindless_index(state: &MetalState, sampler_handle: SamplerHandle) 
         .samplers
         .get(&sampler_handle)
         .map(|s| s.arg_buffer_index)
-}
-
-/// Metal requires finite LOD clamps with `0 <= min <= max`; NaN or inverted
-/// clamps are validation errors with undefined sampling. Anisotropy outside
-/// `1..=16` clamps like DX12 instead of reaching the descriptor.
-fn validate_sampler_desc(desc: &crate::types::SamplerDesc) -> Result<()> {
-    anyhow::ensure!(
-        desc.max_anisotropy.is_finite(),
-        "sampler max_anisotropy must be finite, got {}",
-        desc.max_anisotropy
-    );
-    anyhow::ensure!(
-        desc.lod_min_clamp.is_finite() && desc.lod_min_clamp >= 0.0,
-        "sampler lod_min_clamp must be finite and >= 0, got {}",
-        desc.lod_min_clamp
-    );
-    anyhow::ensure!(
-        desc.lod_max_clamp.is_finite() && desc.lod_max_clamp >= desc.lod_min_clamp,
-        "sampler lod_max_clamp must be finite and >= lod_min_clamp ({}), got {}",
-        desc.lod_min_clamp,
-        desc.lod_max_clamp
-    );
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_sampler_desc;
-    use crate::types::SamplerDesc;
-
-    #[test]
-    fn sampler_desc_validation() {
-        assert!(validate_sampler_desc(&SamplerDesc::default()).is_ok());
-        for desc in [
-            SamplerDesc {
-                max_anisotropy: f32::NAN,
-                ..SamplerDesc::default()
-            },
-            SamplerDesc {
-                lod_min_clamp: -1.0,
-                ..SamplerDesc::default()
-            },
-            SamplerDesc {
-                lod_min_clamp: 4.0,
-                lod_max_clamp: 2.0,
-                ..SamplerDesc::default()
-            },
-            SamplerDesc {
-                lod_max_clamp: f32::INFINITY,
-                ..SamplerDesc::default()
-            },
-        ] {
-            assert!(validate_sampler_desc(&desc).is_err());
-        }
-    }
 }

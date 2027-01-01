@@ -7,17 +7,40 @@ while its target count is unchanged.
 
 ## Counts
 
-| Metric | Baseline | After stage 5 | Counted by |
+| Metric | Baseline | After stage 7 | Counted by |
 | --- | ---: | ---: | --- |
-| `src/` files / lines | 520 / 114,262 | 521 / 119,470 | `find src -name '*.rs'`, line sum |
-| `fail_validation` sites | 48 | 51 | `grep -rn fail_validation src` |
-| `NgpuError::Validation` constructions | 115 | 119 | `grep -rn 'NgpuError::Validation' src` |
-| named constants in `src/` | 264 | 233 | `grep -rn 'const [A-Z_]*:' src` |
-| compile-fail doctests | 4 | 4 | `cargo test --doc` (paired `no_run` counterparts) |
+| `src/` files / lines | 520 / 114,262 | 520 / 120,217 | `find src -name '*.rs'`, line sum |
+| `fail_validation` sites | 48 | 40 | `grep -rn fail_validation src` |
+| `NgpuError::Validation` constructions | 115 | 121 | `grep -rn 'NgpuError::Validation' src` |
+| named constants in `src/` | 264 | 273 | `grep -rn 'const [A-Z_]*:' src` |
+| compile-fail doctests | 4 | 14 | `cargo test --doc` (paired `no_run` counterparts) |
 
 Already guaranteed by types (keep, covered by compile-fail doctests):
 `Surface<'w>`/`SurfaceFrame<'w>` window borrow, `present(self)`,
 `finish(self)`, exclusive pass borrow of the encoder.
+
+## Stages 6-7 outcome
+
+Stage 6 (compile-time guarantees, small breaking changes): `#[must_use]`
+on resource/pass types, sealed traits, vertex slot argument removed
+with `DrawRange`, fixed-length `PushWords`, `WorkgroupCount` and
+scissor types, descriptor `NonZero` fields, `#[non_exhaustive]` errors,
+and `stride_of::<T>() -> NonZeroU32`. Compile-fail doctests 4 -> 10.
+
+Stage 7 (typestate and descriptor splitting): `ShaderModule<S>` stage
+markers (`Unstaged` narrowed by `view::<S>()`, sealed `ShaderStage`),
+`RenderPass<'a, S>` pipeline-bound state (`NoPipeline` / `Bound<K>`,
+`Raster` / `Mesh`), descriptor enums replacing flag/Option pairs
+(`BufferKindDesc`, `TextureKindDesc`, `MipLevels`, `MemoryPlacement`,
+`BroadcastPlacement`, `Blend`, `DepthWrite`, `AdapterSelection`),
+validated `Anisotropy` / `LodRange`, `Extent2D`, const-generic plane
+counts (`ExternalTextureDesc<'a, PLANES>`, `PlanarVideoFrame<PLANES>`
+with `Nv12Frame` / `P010Frame` / `Yuv420pFrame`), and typed readback
+(`ReadbackTicket<S>`, `ReadbackOutcome`, `ReadbackError<S>`).
+Compile-fail doctests 10 -> 14; `fail_validation` sites 48 -> 40 as
+invalid states became unrepresentable. Named constants rose
+233 -> 273 across stages 6-7 (stage markers, validated-type bounds);
+the stage 4-5 hardcoding removals above are not reverted by this.
 
 ## Hardcoded values: stage 4-5 outcome
 

@@ -5,7 +5,7 @@ use super::super::*;
 use super::{buffer, device, mip_texture};
 use crate::api::Device;
 use crate::backend::{GpuCommand, GraphCommand};
-use crate::types::{ResourceAccess, TextureKind};
+use crate::types::{MipLevels, ResourceAccess, SampledFormat, StorageFormat, TextureKindDesc};
 
 #[test]
 fn records_in_order_and_defers_validation_errors() -> Result<()> {
@@ -159,7 +159,7 @@ fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
 fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
     let device = device()?;
     let target = buffer(&device, 64)?;
-    let shader = device.create_shader(&crate::api::ShaderDesc {
+    let shader = device.create_compute_shader(&crate::api::ShaderDesc {
         label: None,
         source: crate::shaders::GENERATE_MIPMAP,
         gpu_types: &[],
@@ -170,8 +170,8 @@ fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
     })?;
 
     let mut encoder = device.create_command_encoder(None);
-    let mut pass = encoder.begin_compute_pass(None);
-    pass.set_pipeline(&pipeline);
+    let pass = encoder.begin_compute_pass(None);
+    let mut pass = pass.set_pipeline(&pipeline);
     pass.declare_uses(&[ResourceUse::buffer(&target, Access::Write)]);
     pass.dispatch_workgroups(
         crate::types::WorkgroupCount::ONE,
@@ -202,7 +202,13 @@ fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
 #[test]
 fn generate_mipmaps_records_one_dispatch_and_barrier_per_level() -> Result<()> {
     let device = device()?;
-    let texture = mip_texture(&device, TextureKind::Direct, 0)?;
+    let texture = mip_texture(
+        &device,
+        TextureKindDesc::Direct {
+            format: StorageFormat::Rgba8Unorm,
+        },
+        MipLevels::Full,
+    )?;
     assert_eq!(texture.mip_levels(), 4);
     let mut encoder = device.create_command_encoder(None);
     encoder.generate_mipmaps(&texture);
@@ -237,12 +243,24 @@ fn generate_mipmaps_records_one_dispatch_and_barrier_per_level() -> Result<()> {
 #[test]
 fn generate_mipmaps_rejects_sampled_only_and_skips_single_level() -> Result<()> {
     let device = device()?;
-    let sampled = mip_texture(&device, TextureKind::Interpolated, 3)?;
+    let sampled = mip_texture(
+        &device,
+        TextureKindDesc::Interpolated {
+            format: SampledFormat::Rgba8Unorm,
+        },
+        MipLevels::Count(crate::types::nonzero_u32::<3>()),
+    )?;
     let mut encoder = device.create_command_encoder(None);
     encoder.generate_mipmaps(&sampled);
     assert!(encoder.finish().is_err());
 
-    let single = mip_texture(&device, TextureKind::Direct, 1)?;
+    let single = mip_texture(
+        &device,
+        TextureKindDesc::Direct {
+            format: StorageFormat::Rgba8Unorm,
+        },
+        MipLevels::ONE,
+    )?;
     let mut encoder = device.create_command_encoder(None);
     encoder.generate_mipmaps(&single);
     assert!(encoder.finish()?.commands.is_empty());
@@ -252,7 +270,13 @@ fn generate_mipmaps_rejects_sampled_only_and_skips_single_level() -> Result<()> 
 #[test]
 fn texture_slots_are_per_mip_and_region_checks_use_mip_extent() -> Result<()> {
     let device = device()?;
-    let texture = mip_texture(&device, TextureKind::DirectInterpolated, 3)?;
+    let texture = mip_texture(
+        &device,
+        TextureKindDesc::DirectInterpolated {
+            format: StorageFormat::Rgba8Unorm,
+        },
+        MipLevels::Count(crate::types::nonzero_u32::<3>()),
+    )?;
     let ids: Vec<_> = (0..3)
         .map(|mip| texture.bindless_id(ResourceAccess::Write, mip))
         .collect();
@@ -276,6 +300,15 @@ fn texture_slots_are_per_mip_and_region_checks_use_mip_extent() -> Result<()> {
     assert!(texture.check_region(&layout(1, 4)).is_ok());
     assert!(texture.check_region(&layout(1, 5)).is_err());
     assert!(texture.check_region(&layout(3, 1)).is_err());
-    assert!(mip_texture(&device, TextureKind::Direct, 5).is_err());
+    assert!(
+        mip_texture(
+            &device,
+            TextureKindDesc::Direct {
+                format: StorageFormat::Rgba8Unorm,
+            },
+            MipLevels::Count(crate::types::nonzero_u32::<5>()),
+        )
+        .is_err()
+    );
     Ok(())
 }

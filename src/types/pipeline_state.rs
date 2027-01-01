@@ -1,6 +1,6 @@
 use bitflags::bitflags;
 
-use super::TextureFormat;
+use super::RenderFormat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DepthFormat {
@@ -68,7 +68,7 @@ pub struct BlendComponent {
     pub op: BlendOp,
 }
 
-/// Color/alpha blend equations; `None` blend writes output unmodified.
+/// Color/alpha blend equations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlendState {
     pub color: BlendComponent,
@@ -119,11 +119,45 @@ impl BlendState {
     };
 }
 
+/// Color-target blending; `Replace` writes output unmodified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Blend {
+    #[default]
+    Replace,
+    State(BlendState),
+}
+
+impl Blend {
+    /// The blend equations, or `None` for [`Blend::Replace`].
+    #[must_use]
+    pub const fn state(self) -> Option<BlendState> {
+        match self {
+            Self::Replace => None,
+            Self::State(state) => Some(state),
+        }
+    }
+}
+
+/// Whether draws write depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DepthWrite {
+    #[default]
+    Enabled,
+    Disabled,
+}
+
+impl DepthWrite {
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DepthStencilState {
     /// Must match the target depth format.
     pub format: DepthFormat,
-    pub depth_write_enabled: bool,
+    pub depth_write: DepthWrite,
     pub depth_compare: CompareFunction,
 }
 
@@ -131,7 +165,7 @@ impl Default for DepthStencilState {
     fn default() -> Self {
         Self {
             format: DepthFormat::Depth24Plus,
-            depth_write_enabled: true,
+            depth_write: DepthWrite::Enabled,
             depth_compare: CompareFunction::Less,
         }
     }
@@ -158,9 +192,8 @@ impl Default for ColorWrites {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ColorTargetState {
     /// Must equal the attachment format.
-    pub format: TextureFormat,
-    /// `None` replaces the target.
-    pub blend: Option<BlendState>,
+    pub format: RenderFormat,
+    pub blend: Blend,
     pub write_mask: ColorWrites,
 }
 
@@ -188,6 +221,100 @@ pub enum FilterMode {
     Linear,
 }
 
+/// Sampler max anisotropy ratio; `1.0` disables anisotropic filtering.
+///
+/// The variants are private so a non-finite or non-positive ratio
+/// cannot be constructed; [`Anisotropy::new`] is the only entry.
+///
+/// ```compile_fail
+/// let anisotropy = ngpu::api::Anisotropy::Max(f32::NAN);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Anisotropy(AnisotropyKind);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AnisotropyKind {
+    Disabled,
+    Max(f32),
+}
+
+impl Anisotropy {
+    pub const DISABLED: Self = Self(AnisotropyKind::Disabled);
+
+    /// Finite `max > 1.0` enables anisotropy at that ratio; finite
+    /// `0.0 < max <= 1.0` disables it. Non-finite or non-positive
+    /// values are `None`.
+    #[must_use]
+    pub fn new(max: f32) -> Option<Self> {
+        if !max.is_finite() || max <= 0.0 {
+            None
+        } else if max <= 1.0 {
+            Some(Self::DISABLED)
+        } else {
+            Some(Self(AnisotropyKind::Max(max)))
+        }
+    }
+
+    /// The max ratio; `1.0` when disabled.
+    #[must_use]
+    pub const fn get(self) -> f32 {
+        match self.0 {
+            AnisotropyKind::Disabled => 1.0,
+            AnisotropyKind::Max(max) => max,
+        }
+    }
+}
+
+impl Default for Anisotropy {
+    fn default() -> Self {
+        Self::DISABLED
+    }
+}
+
+/// Sampler LOD clamp range, `0.0 <= min <= max`, both finite.
+///
+/// Fields are private so an inverted or non-finite range cannot be
+/// constructed; [`LodRange::new`] is the only entry.
+///
+/// ```compile_fail
+/// let lod = ngpu::api::LodRange { min: 4.0, max: 2.0 };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodRange {
+    min: f32,
+    max: f32,
+}
+
+impl LodRange {
+    pub const DEFAULT: Self = Self {
+        min: 0.0,
+        max: 32.0,
+    };
+
+    /// `None` unless both bounds are finite and `0.0 <= min <= max`.
+    #[must_use]
+    pub fn new(min: f32, max: f32) -> Option<Self> {
+        (min.is_finite() && max.is_finite() && 0.0 <= min && min <= max)
+            .then_some(Self { min, max })
+    }
+
+    #[must_use]
+    pub const fn min(self) -> f32 {
+        self.min
+    }
+
+    #[must_use]
+    pub const fn max(self) -> f32 {
+        self.max
+    }
+}
+
+impl Default for LodRange {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SamplerDesc {
     pub address_mode_u: AddressMode,
@@ -196,12 +323,10 @@ pub struct SamplerDesc {
     pub mag_filter: FilterMode,
     pub min_filter: FilterMode,
     pub mipmap_filter: FilterMode,
-    /// Max anisotropy (1.0 disables).
-    pub max_anisotropy: f32,
+    pub anisotropy: Anisotropy,
     /// Depth compare; `None` disables.
     pub compare: Option<CompareFunction>,
-    pub lod_min_clamp: f32,
-    pub lod_max_clamp: f32,
+    pub lod: LodRange,
 }
 
 impl Default for SamplerDesc {
@@ -213,10 +338,9 @@ impl Default for SamplerDesc {
             mag_filter: FilterMode::Nearest,
             min_filter: FilterMode::Nearest,
             mipmap_filter: FilterMode::Nearest,
-            max_anisotropy: 1.0,
+            anisotropy: Anisotropy::DISABLED,
             compare: None,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: 32.0,
+            lod: LodRange::DEFAULT,
         }
     }
 }

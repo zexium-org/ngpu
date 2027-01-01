@@ -223,6 +223,16 @@ impl CommandEncoder {
     /// }
     /// ```
     ///
+    /// Dispatch before `set_pipeline` does not compile:
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::{CommandEncoder, WorkgroupCount};
+    /// fn unbound(encoder: &mut CommandEncoder) {
+    ///     let mut pass = encoder.begin_compute_pass(None);
+    ///     pass.dispatch_workgroups(WorkgroupCount::ONE, WorkgroupCount::ONE, WorkgroupCount::ONE);
+    /// }
+    /// ```
+    ///
     /// ```compile_fail
     /// use ngpu::api::CommandEncoder;
     /// fn overlapping(encoder: &mut CommandEncoder) {
@@ -235,8 +245,8 @@ impl CommandEncoder {
         tracing::trace!(?label, "begin compute pass");
         ComputePass {
             encoder: self,
-            pipeline_bound: false,
             expected: Arc::from([]),
+            state: std::marker::PhantomData,
         }
     }
 
@@ -245,8 +255,8 @@ impl CommandEncoder {
         tracing::trace!(?label, "begin ray tracing pass");
         RayTracingPass {
             encoder: self,
-            pipeline_bound: false,
             expected: Arc::from([]),
+            state: std::marker::PhantomData,
         }
     }
 }
