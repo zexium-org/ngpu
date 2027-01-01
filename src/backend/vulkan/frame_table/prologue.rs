@@ -1,6 +1,4 @@
-use super::super::types::{
-    LogicalDevice, SharedBufferTable, SharedContextFrameTable, SharedContextMap,
-};
+use super::super::types::{LogicalDevice, SharedBufferTable, SharedContextMap};
 use super::ContextFrameTable;
 use crate::backend::vulkan::sys;
 use crate::checked::CheckedAt;
@@ -64,7 +62,8 @@ fn prologue_post_copy_barrier(
 #[derive(Clone, Copy)]
 struct TableCopyParams {
     row: u32,
-    copy_u32s: usize,
+    /// `None` copies only the selector (restoring a prior segment's row).
+    copy_u32s: Option<usize>,
     copy_selector: bool,
     on_graphics_queue: bool,
 }
@@ -95,16 +94,18 @@ fn record_table_copies(
 
     prologue_pre_copy_barrier(&ld.device, cmd, on_graphics_queue);
     unsafe {
-        ld.device.cmd_copy_buffer(
-            cmd,
-            ft.staging,
-            device_table.buffer,
-            std::slice::from_ref(&sys::vk_plain!(sys::VkBufferCopy {
-                srcOffset: src_payload,
-                dstOffset: dest_offset,
-                size: (copy_u32s * 4) as u64
-            })),
-        );
+        if let Some(copy_u32s) = copy_u32s.filter(|&n| n > 0) {
+            ld.device.cmd_copy_buffer(
+                cmd,
+                ft.staging,
+                device_table.buffer,
+                std::slice::from_ref(&sys::vk_plain!(sys::VkBufferCopy {
+                    srcOffset: src_payload,
+                    dstOffset: dest_offset,
+                    size: (copy_u32s * 4) as u64
+                })),
+            );
+        }
         if copy_selector {
             ld.device.cmd_copy_buffer(
                 cmd,
@@ -136,23 +137,29 @@ pub fn record_submission(ft: &ContextFrameTable, row: u32, token: u64) {
     }
 }
 
-/// Clears `super::ROW_IN_USE` on drop unless taken/committed first.
+/// Clears `super::ROW_IN_USE` on drop unless committed first. One
+/// submission holds one row per segment (compute plus each render pass
+/// with bindings); every row must be released or the ring eventually
+/// spins forever on a leaked `ROW_IN_USE`.
 pub struct RowReservation<'a> {
     ft: &'a ContextFrameTable,
-    row: Option<u32>,
+    rows: Vec<u32>,
 }
 
 impl<'a> RowReservation<'a> {
     pub(crate) const fn new(ft: &'a ContextFrameTable) -> Self {
-        Self { ft, row: None }
+        Self {
+            ft,
+            rows: Vec::new(),
+        }
     }
 
-    pub(crate) const fn set(&mut self, row: u32) {
-        self.row = Some(row);
+    pub(crate) fn add(&mut self, row: u32) {
+        self.rows.push(row);
     }
 
     pub(crate) fn commit(mut self, token: u64) {
-        if let Some(row) = self.row.take() {
+        for row in self.rows.drain(..) {
             record_submission(self.ft, row, token);
         }
     }
@@ -160,7 +167,7 @@ impl<'a> RowReservation<'a> {
 
 impl Drop for RowReservation<'_> {
     fn drop(&mut self) {
-        if let Some(row) = self.row.take() {
+        for row in self.rows.drain(..) {
             record_submission(self.ft, row, 0);
         }
     }
@@ -317,18 +324,21 @@ pub fn record_prologue_legacy(
     let row = write_staging_standalone(frame_table, ld, data)?;
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
-    record_table_copies(
+    if let Err(e) = record_table_copies(
         frame_table,
         buffers,
         ld,
         cmd,
         TableCopyParams {
             row,
-            copy_u32s,
+            copy_u32s: Some(copy_u32s),
             copy_selector: true,
             on_graphics_queue: true,
         },
-    )?;
+    ) {
+        record_submission(frame_table, row, 0);
+        return Err(e);
+    }
     Ok(row)
 }
 
@@ -341,8 +351,13 @@ pub struct PrologueRecording<'a> {
     pub on_graphics_queue: bool,
 }
 
-/// The selector buffer is shared per context; correctness assumes one FIFO
-/// queue per context, so a later prologue cannot clobber it mid-execution.
+/// Reserve a fresh row for one segment and record its payload + selector
+/// copies. Each segment (compute, each render pass with bindings) gets its
+/// own row: merging a render segment into the compute row would overwrite
+/// the payload the already-recorded compute prologue copy reads at
+/// execution time. The selector buffer is shared per context; correctness
+/// assumes one FIFO queue per context, so a later prologue cannot clobber
+/// it mid-execution.
 pub fn record_prologue(
     contexts: &SharedContextMap,
     ctx: super::super::ContextHandle,
@@ -359,50 +374,39 @@ pub fn record_prologue(
     let row = write_staging_for_submission(contexts, ld, ctx, frame_table, data)?;
     let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
     let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
-    record_table_copies(
+    if let Err(e) = record_table_copies(
         frame_table,
         buffers,
         ld,
         cmd,
         TableCopyParams {
             row,
-            copy_u32s,
+            copy_u32s: Some(copy_u32s),
             copy_selector: true,
             on_graphics_queue,
         },
-    )?;
+    ) {
+        record_submission(frame_table, row, 0);
+        return Err(e);
+    }
     Ok(row)
 }
 
-pub fn sync_table_row_to_device(
-    frame_table: &SharedContextFrameTable,
-    buffers: &SharedBufferTable,
-    ld: &LogicalDevice,
-    cmd: sys::CommandBuffer,
-    data: &[u32],
-    row: u32,
-    on_graphics_queue: bool,
-) -> Result<()> {
-    let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
-    let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
-    let staging_ptr = frame_table.staging_mapped as *mut u32;
-    unsafe {
-        let payload_dst = staging_ptr
-            .add(crate::frame_table::FRAME_TABLE_STAGING_SELECTOR_U32S + row as usize * row_u32s);
-        std::ptr::copy_nonoverlapping(data.as_ptr(), payload_dst, copy_u32s);
-        std::ptr::write(staging_ptr.add(row as usize), row);
-    }
+/// Point the selector back at `row` after a render segment switched it to
+/// its own row, so following compute binds read the compute segment's
+/// payload again. The staging selector slot for `row` still holds `row`
+/// while the row is reserved.
+pub fn record_selector_restore(rec: PrologueRecording<'_>, row: u32) -> Result<()> {
     record_table_copies(
-        frame_table,
-        buffers,
-        ld,
-        cmd,
+        rec.frame_table,
+        rec.buffers,
+        rec.ld,
+        rec.cmd,
         TableCopyParams {
             row,
-            copy_u32s,
-            copy_selector: false,
-            on_graphics_queue,
+            copy_u32s: None,
+            copy_selector: true,
+            on_graphics_queue: rec.on_graphics_queue,
         },
-    )?;
-    Ok(())
+    )
 }

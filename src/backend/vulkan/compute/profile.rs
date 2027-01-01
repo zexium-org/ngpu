@@ -173,7 +173,7 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
     signals: Vec<SemaphoreSignal>,
     cmd: Option<sys::CommandBuffer>,
     sync: Option<&crate::backend::SubmitSync>,
-    staging_belt_finish: bool,
+    belt_session: super::super::staging::BeltSession,
     texture_staging_entries: Vec<super::super::staging::TextureStagingEntry>,
     gpu_profile: Option<super::super::pending_submit::VulkanGpuProfileWork>,
 ) -> Result<()> {
@@ -205,7 +205,7 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
         .replace((queue, signal_value))
         .filter(|&(previous, _)| previous != queue)
         .map(|(_, value)| (timeline_sem, value));
-    super::super::pending_submit::enqueue_vulkan_submit(
+    if let Err(e) = super::super::pending_submit::enqueue_vulkan_submit(
         ld,
         view.contexts,
         view.buffers,
@@ -217,7 +217,15 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
         cmd,
         sync,
         after,
-    )?;
+    ) {
+        // Not submitted: no GPU work reads the session's chunks.
+        scope
+            .sc
+            .lock_unpoisoned()
+            .staging_belt
+            .release_session(belt_session);
+        return Err(e);
+    }
     if let Some(prof) = gpu_profile {
         scope
             .sc
@@ -228,7 +236,7 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
     super::super::pending_submit::vulkan_finish_staging_after_enqueue(
         &scope.sc,
         signal_value,
-        staging_belt_finish,
+        belt_session,
         texture_staging_entries,
     );
     Ok(())

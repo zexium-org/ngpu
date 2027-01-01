@@ -1,17 +1,36 @@
 use super::profile::reap_signaled_fences;
 use super::{Context, GpuCommand, MutexExt, Result, RwLockExt, VulkanSubmitScope};
 use crate::backend::TextureRegion;
-use crate::backend::vulkan::sys;
 
-/// Staged uploads consumed in command order.
+/// Staged uploads consumed in command order. `belt_session` owns the chunks
+/// behind `belt_slices` until enqueue tags them with the submission token;
+/// on abort the caller returns them via [`StagedUploads::release_belt_session`].
 #[derive(Default)]
 pub(super) struct StagedUploads {
-    pub(super) belt_slices: Vec<(sys::Buffer, u64)>,
+    pub(super) belt_slices: Vec<(crate::backend::vulkan::sys::Buffer, u64)>,
     pub(super) texture_scratch: Vec<super::super::texture::ComputeTextureScratch>,
+    pub(super) belt_session: super::super::staging::BeltSession,
 }
 
 impl StagedUploads {
+    /// Return the belt session's chunks to the free list. Only valid before
+    /// enqueue: no submitted GPU work may read them.
+    pub(super) fn release_belt_session(&mut self, scope: &VulkanSubmitScope<'_>) {
+        let session = std::mem::take(&mut self.belt_session);
+        scope
+            .sc
+            .lock_unpoisoned()
+            .staging_belt
+            .release_session(session);
+    }
+
     /// Non-`WriteBuffer` commands are ignored.
+    ///
+    /// Every non-empty write stages through the belt and copies on the GPU
+    /// in graph order. A CPU write into host-mapped memory here would race
+    /// in-flight work and earlier commands in this submission (a dispatch
+    /// or render pass recorded before the write must observe the old
+    /// contents), so there is no host-mapped fast path.
     pub(super) fn stage_write_buffer(
         &mut self,
         scope: &VulkanSubmitScope<'_>,
@@ -26,57 +45,40 @@ impl StagedUploads {
         else {
             return Ok(());
         };
-        let (host_mapped, is_storage, buf_device, buf_memory) = view
+        let (buf_device, buf_size) = view
             .buffers
             .read_unpoisoned()
             .entries
             .get(buf_handle)
-            .map(|buf| {
-                (
-                    buf.host_mapped,
-                    buf.state
-                        .contains(super::super::types::BufferStateFlags::STORAGE),
-                    buf.device_handle,
-                    buf.memory,
-                )
-            })
+            .map(|buf| (buf.device_handle, buf.size))
             .context("WriteBuffer: invalid buffer handle")?;
-        if let Some(base) = host_mapped {
-            let p = base as *mut u8;
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    p.add(usize::try_from(*offset)?),
-                    data.len(),
-                );
-            }
-        } else if !is_storage {
-            let dev = view
-                .devices
-                .get(&buf_device)
-                .context("WriteBuffer: device invalid")?;
-            unsafe {
-                let ptr = dev
-                    .map_memory2(buf_memory, *offset, data.len() as u64)
-                    .context("WriteBuffer: map failed")?;
-                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
-                dev.unmap_memory2(buf_memory)
-                    .context("WriteBuffer: unmap failed")?;
-            }
-        } else {
-            let dev = view
-                .devices
-                .get(&buf_device)
-                .context("WriteBuffer: device invalid")?;
-            let mut sc = scope.sc.lock_unpoisoned();
-            let (stg_buf, stg_off) = sc.staging_belt.write(view.instance, dev, data)?;
-            drop(sc);
-            self.belt_slices.push((stg_buf, stg_off));
+        anyhow::ensure!(
+            offset
+                .checked_add(data.len() as u64)
+                .is_some_and(|end| end <= buf_size),
+            "WriteBuffer: write exceeds buffer bounds (offset={offset}, len={}, size={buf_size})",
+            data.len()
+        );
+        if data.is_empty() {
+            return Ok(());
         }
+        let dev = view
+            .devices
+            .get(&buf_device)
+            .context("WriteBuffer: device invalid")?;
+        let (stg_buf, stg_off) = scope.sc.lock_unpoisoned().staging_belt.write_session(
+            &mut self.belt_session,
+            view.instance,
+            dev,
+            data,
+        )?;
+        self.belt_slices.push((stg_buf, stg_off));
         Ok(())
     }
 
-    /// Non-texture-upload commands are ignored.
+    /// Non-texture-upload commands are ignored. `CopyBufferToTexture` is a
+    /// GPU copy at record time; staging its source through the CPU would
+    /// read pre-submission contents instead of this submission's results.
     pub(super) fn stage_texture_upload(
         &mut self,
         scope: &VulkanSubmitScope<'_>,
@@ -116,34 +118,6 @@ impl StagedUploads {
                     *region,
                 )?;
                 self.texture_scratch.push(scratch);
-            }
-            GpuCommand::CopyBufferToTexture {
-                src,
-                src_offset,
-                dst,
-                region,
-                ..
-            } => {
-                let flat = super::super::texture::copy_buffer_to_texture_flat_bytes(
-                    view.textures,
-                    view.buffers,
-                    *src,
-                    *src_offset,
-                    *dst,
-                    region.width,
-                    region.height,
-                )?;
-                let mut sc_guard = scope.sc.lock_unpoisoned();
-                self.texture_scratch
-                    .push(super::super::texture::allocate_compute_texture_staging(
-                        view.instance,
-                        view.devices,
-                        view.textures,
-                        &mut sc_guard.texture_staging_pool,
-                        *dst,
-                        &flat,
-                        *region,
-                    )?);
             }
             _ => {}
         }

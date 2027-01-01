@@ -7,8 +7,8 @@ mod lifecycle;
 mod upload;
 
 pub(super) use compute_upload::{
-    ComputeTextureScratch, allocate_compute_texture_staging, copy_buffer_to_texture_flat_bytes,
-    record_compute_texture_upload,
+    ComputeTextureScratch, allocate_compute_texture_staging, record_compute_texture_upload,
+    record_copy_buffer_to_texture,
 };
 #[cfg_attr(not(unix), expect(unused_imports))]
 pub(super) use create::register_bindless;

@@ -84,7 +84,7 @@ where
             cmd,
             &staging_data,
         )?;
-        row_guard.set(row);
+        row_guard.add(row);
     }
 
     record_render_pass_to_buffer(

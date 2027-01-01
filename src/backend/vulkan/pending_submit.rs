@@ -232,17 +232,17 @@ pub(super) fn vulkan_drain_pending_gpu_profiles_up_to(
 pub(super) fn vulkan_finish_staging_after_enqueue(
     sc: &SharedSubmissionContext,
     signal_value: TimelineValue,
-    staging_belt_finish: bool,
+    belt_session: super::staging::BeltSession,
     texture_staging_entries: Vec<super::staging::TextureStagingEntry>,
 ) {
-    if !staging_belt_finish && texture_staging_entries.is_empty() {
+    if belt_session.active.is_empty() && texture_staging_entries.is_empty() {
         return;
     }
     let _tz = crate::tracy_zone!("ngpu.submit.vk.staging_finish");
     let mut sc_guard = sc.lock_unpoisoned();
-    if staging_belt_finish {
-        sc_guard.staging_belt.finish(signal_value);
-    }
+    sc_guard
+        .staging_belt
+        .finish_session(belt_session, signal_value);
     if !texture_staging_entries.is_empty() {
         sc_guard
             .texture_staging_pool

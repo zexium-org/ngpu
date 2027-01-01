@@ -59,6 +59,32 @@ impl GpuCommandRecorder<'_, '_, '_> {
         Ok(())
     }
 
+    /// Order a following transfer after earlier shader/transfer writes in
+    /// this submission (and make them visible to it).
+    fn barrier_before_transfer(&self) {
+        let logical_device = self.logical_device;
+        let cmd = self.cmd;
+        unsafe {
+            let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
+                srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+                srcAccessMask: (sys::AccessFlags2::SHADER_WRITE
+                    | sys::AccessFlags2::TRANSFER_WRITE)
+                    .bits(),
+                dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
+                dstAccessMask: (sys::AccessFlags2::TRANSFER_READ
+                    | sys::AccessFlags2::TRANSFER_WRITE)
+                    .bits()
+            });
+            let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+                memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
+                pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
+            });
+            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
+        }
+    }
+
+    /// GPU copy from the belt slice staged for this write, in graph order;
+    /// see `stage_write_buffer` for why there is no CPU fast path.
     pub(super) fn write_buffer(
         &mut self,
         (buf_handle, offset, data): (&BufferHandle, &u64, &Arc<[u8]>),
@@ -69,45 +95,137 @@ impl GpuCommandRecorder<'_, '_, '_> {
         let belt_slices = self.belt_slices;
         let buffers = &view.buffers;
         let _tz = tracy_zone!("vk.write_buffer");
-        let (is_storage, host_mapped, vk_buf) = buffers
+        let (vk_buf, buf_size) = buffers
             .read_unpoisoned()
             .entries
             .get(buf_handle)
-            .map(|bs| {
-                (
-                    bs.state
-                        .contains(super::super::super::types::BufferStateFlags::STORAGE),
-                    bs.host_mapped,
-                    bs.buffer,
-                )
-            })
+            .map(|bs| (bs.buffer, bs.size))
             .context("WriteBuffer: invalid buffer handle")?;
-        if is_storage && host_mapped.is_none() {
-            let (stg, stg_off) = belt_slices
-                .get(self.belt_idx)
-                .context("WriteBuffer: belt slice missing (internal error)")?;
-            self.belt_idx += 1;
-            let region = sys::vk_plain!(sys::VkBufferCopy {
-                srcOffset: *stg_off,
-                dstOffset: *offset,
-                size: data.len() as u64
-            });
-            unsafe {
-                logical_device.device.cmd_copy_buffer(
-                    cmd,
-                    *stg,
-                    vk_buf,
-                    std::slice::from_ref(&region),
-                );
-            }
-            record_transfer_write_visible_barrier(
-                &logical_device.device,
-                cmd,
-                self.on_graphics_queue,
-                false,
-            );
+        anyhow::ensure!(
+            offset
+                .checked_add(data.len() as u64)
+                .is_some_and(|end| end <= buf_size),
+            "WriteBuffer: write exceeds buffer bounds"
+        );
+        if data.is_empty() {
+            return Ok(());
         }
+        let (stg, stg_off) = belt_slices
+            .get(self.belt_idx)
+            .context("WriteBuffer: belt slice missing (internal error)")?;
+        self.belt_idx += 1;
+        self.barrier_before_transfer();
+        let region = sys::vk_plain!(sys::VkBufferCopy {
+            srcOffset: *stg_off,
+            dstOffset: *offset,
+            size: data.len() as u64
+        });
+        unsafe {
+            logical_device
+                .device
+                .cmd_copy_buffer(cmd, *stg, vk_buf, std::slice::from_ref(&region));
+        }
+        record_transfer_write_visible_barrier(
+            &logical_device.device,
+            cmd,
+            self.on_graphics_queue,
+            false,
+        );
         Ok(())
+    }
+
+    /// GPU copy directly from `src`, ordered after earlier work in this
+    /// submission (a dispatch writing `src` is visible); no CPU readback
+    /// and no `CPU_WRITABLE` requirement on the source.
+    pub(super) fn copy_buffer_to_texture(
+        &mut self,
+        (src, src_offset, src_row_pitch, dst, region): (
+            &BufferHandle,
+            &u64,
+            &u32,
+            &TextureHandle,
+            &TextureRegion,
+        ),
+    ) -> Result<()> {
+        let view = &self.scope.view;
+        let _tz = tracy_zone!("vk.copy_buffer_to_texture");
+        let (src_buf, src_size) = view
+            .buffers
+            .read_unpoisoned()
+            .entries
+            .get(src)
+            .map(|bs| (bs.buffer, bs.size))
+            .context("CopyBufferToTexture: invalid src buffer handle")?;
+        let (bpp, mip_extent) = {
+            let textures_read = view.textures.read_unpoisoned();
+            let tex = textures_read
+                .entries
+                .get(dst)
+                .context("CopyBufferToTexture: invalid texture handle")?;
+            let found = (
+                tex.format.bytes_per_pixel(),
+                tex.mip_extent(region.mip_level)
+                    .context("CopyBufferToTexture: mip_level out of range")?,
+            );
+            drop(textures_read);
+            found
+        };
+        anyhow::ensure!(
+            u64::from(region.x) + u64::from(region.width) <= u64::from(mip_extent.0)
+                && u64::from(region.y) + u64::from(region.height) <= u64::from(mip_extent.1),
+            "CopyBufferToTexture: region out of bounds"
+        );
+        let tight_row = u64::from(region.width)
+            .checked_mul(u64::from(bpp))
+            .context("CopyBufferToTexture: flat byte size overflow")?;
+        // `src_row_pitch == 0` is tightly packed; `> 0` is footprint-aligned
+        // and the copy reads rows at that pitch directly.
+        let row_pitch = if *src_row_pitch == 0 {
+            tight_row
+        } else {
+            u64::from(*src_row_pitch)
+        };
+        anyhow::ensure!(
+            row_pitch >= tight_row,
+            "CopyBufferToTexture: src_row_pitch {src_row_pitch} below tight row {tight_row}"
+        );
+        anyhow::ensure!(
+            row_pitch % u64::from(bpp.max(1)) == 0,
+            "CopyBufferToTexture: src_row_pitch {src_row_pitch} not a multiple of bytes-per-pixel {bpp}"
+        );
+        anyhow::ensure!(
+            src_offset % 4 == 0,
+            "CopyBufferToTexture: src_offset {src_offset} not 4-byte aligned"
+        );
+        let span = if region.height == 0 {
+            0
+        } else {
+            row_pitch
+                .checked_mul(u64::from(region.height - 1))
+                .and_then(|rows| rows.checked_add(tight_row))
+                .context("CopyBufferToTexture: flat byte size overflow")?
+        };
+        anyhow::ensure!(
+            src_offset
+                .checked_add(span)
+                .is_some_and(|end| end <= src_size),
+            "CopyBufferToTexture: source range exceeds buffer bounds"
+        );
+        if region.width == 0 || region.height == 0 {
+            return Ok(());
+        }
+        self.barrier_before_transfer();
+        super::super::super::texture::record_copy_buffer_to_texture(
+            view.devices,
+            view.textures,
+            self.cmd,
+            src_buf,
+            *src_offset,
+            u32::try_from(row_pitch / u64::from(bpp.max(1)))
+                .context("CopyBufferToTexture: row pitch overflow")?,
+            *dst,
+            *region,
+        )
     }
 
     pub(super) fn write_texture(&mut self) -> Result<()> {

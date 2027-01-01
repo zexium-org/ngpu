@@ -11,4 +11,4 @@ pub(super) use readback::{
 };
 #[expect(unused_imports)]
 pub(super) use write::ensure_staging;
-pub(super) use write::{bindless_index, cpu_writable_flat_slice, write};
+pub(super) use write::{bindless_index, write};

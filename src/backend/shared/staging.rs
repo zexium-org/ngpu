@@ -30,7 +30,10 @@ pub struct StagingBeltCore<C> {
 #[cfg_attr(
     all(
         not(test),
-        not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+        not(any(
+            all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+            feature = "vulkan"
+        ))
     ),
     expect(dead_code)
 )]
@@ -41,7 +44,10 @@ pub struct StagingBeltSession<C> {
 #[cfg_attr(
     all(
         not(test),
-        not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+        not(any(
+            all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+            feature = "vulkan"
+        ))
     ),
     expect(dead_code)
 )]
@@ -69,6 +75,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
 
     /// Write `data`, returning `(active_chunk_index, start_offset)`; the index lets the caller
     /// extract the backend resource handle. Recycles a free chunk or calls `alloc` if full.
+    #[cfg_attr(
+        all(not(test), not(all(feature = "dx12", target_os = "windows"))),
+        expect(dead_code)
+    )]
     pub fn write(
         &mut self,
         data: &[u8],
@@ -85,7 +95,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     #[cfg_attr(
         all(
             not(test),
-            not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+            not(any(
+                all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+                feature = "vulkan"
+            ))
         ),
         expect(dead_code)
     )]
@@ -148,6 +161,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         Ok((active.len() - 1, start))
     }
 
+    #[cfg_attr(
+        all(not(test), not(all(feature = "dx12", target_os = "windows"))),
+        expect(dead_code)
+    )]
     pub fn finish(&mut self, token: u64) {
         if self.active.is_empty() {
             return;
@@ -161,7 +178,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     #[cfg_attr(
         all(
             not(test),
-            not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+            not(any(
+                all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+                feature = "vulkan"
+            ))
         ),
         expect(dead_code)
     )]
@@ -177,7 +197,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     #[cfg_attr(
         all(
             not(test),
-            not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+            not(any(
+                all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+                feature = "vulkan"
+            ))
         ),
         expect(dead_code)
     )]

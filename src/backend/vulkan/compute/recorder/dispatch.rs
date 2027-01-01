@@ -8,7 +8,6 @@ use crate::backend::AccelBuildCommand;
 
 impl GpuCommandRecorder<'_, '_, '_> {
     pub(super) fn frame_table_staging(&mut self, data: &Arc<[u32]>) -> Result<()> {
-        self.frame_table_prologue_in_cb = true;
         let row = super::super::super::frame_table::record_prologue(
             self.scope.view.contexts,
             self.scope.ctx,
@@ -21,8 +20,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             },
             data,
         )?;
-        self.frame_table_row = Some(row);
-        self.row_guard.set(row);
+        self.compute_frame_table_row = Some(row);
+        self.row_guard.add(row);
         Ok(())
     }
 

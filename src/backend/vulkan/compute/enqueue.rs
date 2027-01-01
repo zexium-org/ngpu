@@ -58,9 +58,7 @@ pub(super) fn stage_graph_uploads(
     let has_write_texture = compute_commands().any(|c| {
         matches!(
             c,
-            GpuCommand::WriteTexture { .. }
-                | GpuCommand::WriteTextureRegion { .. }
-                | GpuCommand::CopyBufferToTexture { .. }
+            GpuCommand::WriteTexture { .. } | GpuCommand::WriteTextureRegion { .. }
         )
     });
     let has_upload = has_write_texture
@@ -68,10 +66,17 @@ pub(super) fn stage_graph_uploads(
     let mut uploads = StagedUploads::default();
     if has_upload {
         let _rz = tracy_zone!("vk.submit_graph.belt_reclaim");
-        reclaim_upload_staging(scope, true, has_write_texture)?;
-        for command in compute_commands() {
-            uploads.stage_write_buffer(scope, command)?;
-            uploads.stage_texture_upload(scope, command)?;
+        let staged = (|| -> Result<()> {
+            reclaim_upload_staging(scope, true, has_write_texture)?;
+            for command in compute_commands() {
+                uploads.stage_write_buffer(scope, command)?;
+                uploads.stage_texture_upload(scope, command)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = staged {
+            uploads.release_belt_session(scope);
+            return Err(e);
         }
     }
     Ok(uploads)
@@ -98,6 +103,7 @@ pub(super) fn enqueue_compute_submission(
     let StagedUploads {
         belt_slices,
         texture_scratch: texture_upload_scratch,
+        belt_session,
     } = uploads;
     let ld = view
         .devices
@@ -117,7 +123,17 @@ pub(super) fn enqueue_compute_submission(
         .record_slot_usage(ctx, signal_value, used_slots);
 
     let (queue, queue_lock) = context_queue_target(scope);
-    let signals = build_submit_signals(scope, false, signal_value)?;
+    let signals = match build_submit_signals(scope, false, signal_value) {
+        Ok(signals) => signals,
+        Err(e) => {
+            scope
+                .sc
+                .lock_unpoisoned()
+                .staging_belt
+                .release_session(belt_session);
+            return Err(e);
+        }
+    };
     let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
 
     row_guard.commit(signal_value);
@@ -154,7 +170,7 @@ pub(super) fn enqueue_compute_submission(
         signals,
         Some(cmd),
         sync,
-        true,
+        belt_session,
         texture_entries,
         gpu_profile_work,
     )?;
@@ -180,7 +196,11 @@ pub(super) fn enqueue_graph_submission(
         accel_uploads,
         ..
     } = recorded;
-    let texture_upload_scratch = uploads.texture_scratch;
+    let StagedUploads {
+        texture_scratch: texture_upload_scratch,
+        belt_session,
+        ..
+    } = uploads;
     let used_slots = collect_slot_keys_from_graph_commands(
         commands,
         view.compute_pipelines,
@@ -213,7 +233,17 @@ pub(super) fn enqueue_graph_submission(
         .descriptors
         .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots.iter().copied());
-    let signals = build_submit_signals(scope, route_device, signal_value)?;
+    let signals = match build_submit_signals(scope, route_device, signal_value) {
+        Ok(signals) => signals,
+        Err(e) => {
+            scope
+                .sc
+                .lock_unpoisoned()
+                .staging_belt
+                .release_session(belt_session);
+            return Err(e);
+        }
+    };
     let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
 
     row_guard.commit(signal_value);
@@ -251,7 +281,7 @@ pub(super) fn enqueue_graph_submission(
         signals,
         Some(cmd),
         sync,
-        true,
+        belt_session,
         texture_entries,
         gpu_profile_work,
     )?;
