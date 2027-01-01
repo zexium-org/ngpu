@@ -51,6 +51,102 @@ pub enum StoreOp {
 /// Vulkan backend additionally checks the queried device limit).
 pub const MAX_COLOR_TARGETS: usize = 8;
 
+/// A draw range as first element plus count.
+///
+/// Unlike `Range<u32>`, a reversed range cannot be expressed, so the
+/// draw entry points need no range validation.
+///
+/// ```rust
+/// let range = ngpu::api::DrawRange::new(6, 6);
+/// assert_eq!(range.first(), 6);
+/// assert_eq!(range.count_of(), 6);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct DrawRange {
+    first: u32,
+    count: u32,
+}
+
+impl DrawRange {
+    /// Range starting at `first` with `count` elements.
+    #[must_use]
+    pub const fn new(first: u32, count: u32) -> Self {
+        Self { first, count }
+    }
+
+    /// Range of `count` elements starting at zero.
+    #[must_use]
+    pub const fn count(count: u32) -> Self {
+        Self { first: 0, count }
+    }
+
+    /// One instance starting at zero.
+    pub const ONE: Self = Self::count(1);
+
+    /// First element.
+    #[must_use]
+    pub const fn first(self) -> u32 {
+        self.first
+    }
+
+    /// Element count.
+    #[must_use]
+    pub const fn count_of(self) -> u32 {
+        self.count
+    }
+}
+
+/// A scissor rectangle in target pixels.
+///
+/// Fields are private and construction is the only entry, so a
+/// rectangle is always a plain extent; whether it fits the current
+/// target is checked once when it is set on a pass, because the
+/// target extent is a runtime value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ScissorRect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl ScissorRect {
+    /// Rectangle at (`x`, `y`) with the given size.
+    #[must_use]
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Left edge.
+    #[must_use]
+    pub const fn x(self) -> u32 {
+        self.x
+    }
+
+    /// Top edge.
+    #[must_use]
+    pub const fn y(self) -> u32 {
+        self.y
+    }
+
+    /// Width in pixels.
+    #[must_use]
+    pub const fn width(self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    #[must_use]
+    pub const fn height(self) -> u32 {
+        self.height
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorPassOps {
     pub index: u32,

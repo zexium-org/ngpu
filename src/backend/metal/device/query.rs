@@ -85,7 +85,7 @@ pub(in crate::backend::metal) fn adapter_capabilities(
         if facts.memory.apple_family
             && (device.supportsFamily(mtl::MTLGPUFamily::Apple6) || facts.memory.mac2_family)
         {
-            caps.subgroup_width = Some(32);
+            caps.subgroup_width = Some(crate::types::nonzero_u32::<32>());
         }
     }
     caps

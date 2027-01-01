@@ -15,9 +15,9 @@ pub(super) fn device() -> Result<Device> {
 pub(super) fn buffer(device: &Device, size: u64) -> Result<Buffer> {
     device.create_buffer(&BufferDesc {
         label: None,
-        size,
+        size: std::num::NonZeroU64::new(size).unwrap_or(std::num::NonZeroU64::MIN),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(crate::types::nonzero_u32::<4>()),
         flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
     })
 }
@@ -25,8 +25,8 @@ pub(super) fn buffer(device: &Device, size: u64) -> Result<Buffer> {
 pub(super) fn mip_texture(device: &Device, kind: TextureKind, mip_levels: u32) -> Result<Texture> {
     device.create_texture(&crate::api::TextureDesc {
         label: None,
-        width: 8,
-        height: 4,
+        width: crate::types::nonzero_u32::<8>(),
+        height: crate::types::nonzero_u32::<4>(),
         format: crate::types::TextureFormat::Rgba8Unorm,
         kind,
         flags: crate::types::TextureFlags::empty(),
@@ -56,8 +56,12 @@ pub(super) fn record_binding(
     {
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(pipeline);
-        pass.set_bindings(&[id], &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
+        pass.dispatch_workgroups(
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+        );
     }
     encoder.finish()
 }

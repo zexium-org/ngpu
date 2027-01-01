@@ -139,8 +139,8 @@ impl App {
         let (tex_width, tex_height) = (256u32, 256u32);
         let texture = device.create_texture(&TextureDesc {
             label: Some("checkerboard"),
-            width: tex_width,
-            height: tex_height,
+            width: std::num::NonZeroU32::new(tex_width).unwrap_or(std::num::NonZeroU32::MIN),
+            height: std::num::NonZeroU32::new(tex_height).unwrap_or(std::num::NonZeroU32::MIN),
             format: TextureFormat::Rgba8Unorm,
             kind: TextureKind::Interpolated,
             flags: TextureFlags::COPY_DST,
@@ -188,7 +188,7 @@ impl App {
             label: Some("quad_vertices"),
             contents: bytemuck::cast_slice(&QUAD_VERTICES),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(size_of::<Vertex2DUv>()).ok(),
+            element_stride: Some(ngpu::api::stride_of::<Vertex2DUv>()),
             flags: BufferFlags::empty(),
         })?;
 
@@ -242,11 +242,17 @@ impl App {
                 depth_clear: None,
             });
             pass.set_pipeline(&gpu.pipeline);
-            pass.set_bindings(&[gpu.texture_id, gpu.sampler_id], &[]);
-            pass.set_vertex_buffer(0, &gpu.vertex_buffer, 0);
-            pass.draw(0..6, 0..1);
+            pass.set_bindings(
+                &[gpu.texture_id, gpu.sampler_id],
+                ngpu::api::PushWords::EMPTY,
+            );
+            pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
+            pass.draw(
+                ngpu::api::DrawRange::count(6),
+                ngpu::api::DrawRange::count(1),
+            );
         }
-        gpu.output.present(&gpu.queue, encoder)?;
+        let _ = gpu.output.present(&gpu.queue, encoder)?;
         self.frame_count += 1;
         Ok(())
     }

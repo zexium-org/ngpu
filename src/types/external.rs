@@ -82,9 +82,9 @@ pub struct ExternalFence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternalPlane {
     /// Plane width in pixels.
-    pub width: u32,
+    pub width: std::num::NonZeroU32,
     /// Plane height in pixels.
-    pub height: u32,
+    pub height: std::num::NonZeroU32,
     /// Plane read format.
     pub format: TextureFormat,
 }

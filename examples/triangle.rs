@@ -89,7 +89,7 @@ impl App {
             label: Some("triangle_vertices"),
             contents: bytemuck::cast_slice(&vertices),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(size_of::<Vertex2D>()).ok(),
+            element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
             flags: BufferFlags::empty(),
         })?;
 
@@ -146,10 +146,13 @@ impl App {
                 depth_clear: None,
             });
             pass.set_pipeline(&gpu.pipeline);
-            pass.set_vertex_buffer(0, &gpu.vertex_buffer, 0);
-            pass.draw(0..3, 0..1);
+            pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
+            pass.draw(
+                ngpu::api::DrawRange::count(3),
+                ngpu::api::DrawRange::count(1),
+            );
         }
-        gpu.output.present(&gpu.queue, encoder)?;
+        let _ = gpu.output.present(&gpu.queue, encoder)?;
 
         self.frame_count += 1;
         if self.perf_start.is_some() {

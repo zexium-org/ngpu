@@ -33,12 +33,13 @@ fn validate_external_planes(
         resource_desc.Format
     );
     anyhow::ensure!(
-        resource_desc.Width == u64::from(first.width) && resource_desc.Height == first.height,
+        resource_desc.Width == u64::from(first.width.get())
+            && resource_desc.Height == first.height.get(),
         "shared resource is {}x{}, descriptor says {}x{}",
         resource_desc.Width,
         resource_desc.Height,
-        first.width,
-        first.height
+        first.width.get(),
+        first.height.get()
     );
     Ok(())
 }
@@ -147,8 +148,8 @@ pub(in crate::backend::dx12) fn import_external(
             handle,
             TextureState {
                 device_handle,
-                width: plane.width,
-                height: plane.height,
+                width: plane.width.get(),
+                height: plane.height.get(),
                 format: plane.format,
                 resource: resource.clone(),
                 mip_levels: 1,

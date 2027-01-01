@@ -313,8 +313,15 @@ impl CommandEncoder {
             }]);
             let mut pass = self.begin_compute_pass(Some("generate_mipmaps"));
             pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[src, dst], &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            pass.set_bindings(&[src, dst], crate::types::PushWords::EMPTY);
+            let (Some(groups_x), Some(groups_y)) = (
+                crate::types::WorkgroupCount::from_u32(width.div_ceil(8)),
+                crate::types::WorkgroupCount::from_u32(height.div_ceil(8)),
+            ) else {
+                self.fail_validation("generate_mipmaps: mip extent exceeds dispatch limit");
+                return;
+            };
+            pass.dispatch_workgroups(groups_x, groups_y, crate::types::WorkgroupCount::ONE);
         }
     }
 

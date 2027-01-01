@@ -13,12 +13,12 @@ fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
         .bindless_id(ResourceAccess::ReadWrite)
         .expect("scattered bindless id");
     assert_eq!(id.category(), ResourceCategory::Scattered);
-    record_binding(&device, &pipeline, id)?;
+    let _ = record_binding(&device, &pipeline, id)?;
 
     // Broadcast (CBV) into a Scattered slot is a kind mismatch.
     let broadcast = device.create_buffer(&BufferDesc {
         label: None,
-        size: 64,
+        size: crate::types::nonzero_u64::<64>(),
         kind: BufferKind::Broadcast,
         element_stride: None,
         flags: BufferFlags::empty(),
@@ -75,7 +75,7 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
         {
             let mut pass = encoder.begin_compute_pass(None);
             pass.set_pipeline(&pipeline);
-            pass.set_bindings(&ids, &[]);
+            pass.set_bindings(&ids, crate::types::PushWords::EMPTY);
             if declared > 0 {
                 let uses: Vec<_> = buffers
                     .iter()
@@ -84,7 +84,11 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
                     .collect();
                 pass.declare_uses(&uses);
             }
-            pass.dispatch_workgroups(1, 1, 1);
+            pass.dispatch_workgroups(
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+            );
         }
         encoder.finish()
     };
@@ -102,9 +106,9 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
     );
     // Full declaration, no declaration (explicit-barrier style), and
     // validation off all record cleanly.
-    record(Validation::DECLARE, 2)?;
-    record(Validation::DECLARE, 0)?;
-    record(Validation::empty(), 1)?;
+    let _ = record(Validation::DECLARE, 2)?;
+    let _ = record(Validation::DECLARE, 0)?;
+    let _ = record(Validation::empty(), 1)?;
     Ok(())
 }
 
@@ -123,16 +127,24 @@ fn declare_miss_bound_set_persists_across_dispatches() -> Result<()> {
     {
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&ids, &[]);
+        pass.set_bindings(&ids, crate::types::PushWords::EMPTY);
         pass.declare_uses(&[
             ResourceUse::buffer(&a, Access::Write),
             ResourceUse::buffer(&b, Access::Write),
         ]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+        );
         // Bindings persist; declaring only a for the second dispatch
         // leaves b undeclared.
         pass.declare_uses(&[ResourceUse::buffer(&a, Access::Write)]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+        );
     }
     assert!(encoder.finish().is_err());
     Ok(())
@@ -151,7 +163,7 @@ fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
         {
             let mut pass = encoder.begin_compute_pass(None);
             pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[id], &[]);
+            pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
             let mut uses = vec![ResourceUse::buffer(&data, Access::Write)];
             if declare_args {
                 uses.push(ResourceUse::buffer(&args, Access::READ | Access::INDIRECT));
@@ -162,44 +174,35 @@ fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
         encoder.finish()
     };
     assert!(record(false).is_err());
-    record(true)?;
+    let _ = record(true)?;
     Ok(())
 }
 
 #[test]
-fn user_words_over_limit_are_validation_errors() -> Result<()> {
+fn user_words_at_limit_are_accepted() -> Result<()> {
     let device = device()?;
     let pipeline = scattered_pipeline(&device)?;
     let scattered = buffer(&device, 64)?;
     let id = scattered
         .bindless_id(ResourceAccess::ReadWrite)
         .expect("scattered bindless id");
-    let record = |words: &[u32], push_only: bool| -> Result<CommandBuffer> {
+    for push_only in [false, true] {
         let mut encoder = device.create_command_encoder(None);
         {
             let mut pass = encoder.begin_compute_pass(None);
             pass.set_pipeline(&pipeline);
             if push_only {
-                pass.set_push_constants(words);
+                pass.set_push_constants(crate::types::PushWords::new([0; 8]));
             } else {
-                pass.set_bindings(&[id], words);
+                pass.set_bindings(&[id], crate::types::PushWords::new([0; 8]));
             }
-            pass.dispatch_workgroups(1, 1, 1);
+            pass.dispatch_workgroups(
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+            );
         }
-        encoder.finish()
-    };
-    let limit = crate::backend::shared::MAX_USER_SLOTS;
-    record(&vec![0; limit], false)?;
-    record(&vec![0; limit], true)?;
-    for push_only in [false, true] {
-        let error = record(&vec![0; limit + 1], push_only)
-            .err()
-            .expect("user-word overflow must be rejected, not dropped");
-        assert!(
-            matches!(&error, NgpuError::Validation(message)
-                if message.contains("set_bindings uses 9 user words")),
-            "unexpected error: {error}"
-        );
+        let _ = encoder.finish()?;
     }
     Ok(())
 }
@@ -228,32 +231,32 @@ fn set_bindings_rejects_id_from_another_device() -> Result<()> {
         .bindless_id(ResourceAccess::ReadWrite)
         .expect("own bindless id");
     assert_ne!(own, foreign);
-    record_binding(&device_a, &pipeline, own)?;
+    let _ = record_binding(&device_a, &pipeline, own)?;
     Ok(())
 }
 
 #[test]
-fn dispatch_dimension_limit_is_validated() -> Result<()> {
-    let device = device()?;
-    let pipeline = scattered_pipeline(&device)?;
-    let mut encoder = device.create_command_encoder(None);
-    {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(&pipeline);
-        pass.dispatch_workgroups(65536, 1, 1);
-    }
-    assert!(encoder.finish().is_err());
-    Ok(())
+fn dispatch_dimension_limit_is_typed() {
+    assert_eq!(
+        crate::types::WorkgroupCount::from_u32(65535).map(crate::types::WorkgroupCount::get),
+        Some(65535)
+    );
+    assert_eq!(crate::types::WorkgroupCount::from_u32(65536), None);
+    assert!(crate::types::WorkgroupCount::try_from(65536).is_err());
 }
 
 #[test]
 fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
     let device = device()?;
     let vertices = buffer(&device, 36)?;
-    let blas = device.create_blas(1, 3, 12)?;
+    let blas = device.create_blas(
+        crate::types::nonzero_u32::<1>(),
+        crate::types::nonzero_u32::<3>(),
+        12,
+    )?;
     // Unbuilt: no bindless id, and a TLAS build referencing it fails.
     assert!(blas.bindless_id().is_none());
-    let tlas = device.create_tlas(1)?;
+    let tlas = device.create_tlas(crate::types::nonzero_u32::<1>())?;
     let mut encoder = device.create_command_encoder(None);
     encoder.build_acceleration_structure(&AccelBuild::Tlas {
         dest: &tlas,
@@ -293,7 +296,7 @@ fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
         index_offset: 0,
         index_count: 0,
     });
-    encoder.finish()?;
+    let _ = encoder.finish()?;
     assert!(blas.bindless_id().is_some());
     Ok(())
 }

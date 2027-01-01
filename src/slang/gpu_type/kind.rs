@@ -1,16 +1,33 @@
 use super::field::GpuFieldType;
 
+mod sealed {
+    pub trait Sealed {}
+}
+
 /// Host field type with a portable GPU representation.
 ///
-/// Implemented for `f32`, `u32`, `i32`, `[T; 2..=4]` of those, and square `[[f32; N]; N]`.
-pub trait GpuFieldKind: bytemuck::Pod {
+/// Implemented for `f32`, `u32`, `i32`, `[T; 2..=4]` of those, and square
+/// `[[f32; N]; N]`. Sealed: a hand-written impl could claim a
+/// [`GpuFieldType`] that disagrees with the host layout.
+///
+/// ```compile_fail
+/// #[derive(Clone, Copy)]
+/// struct Lying(f32);
+/// unsafe impl ngpu::__private::Zeroable for Lying {}
+/// unsafe impl ngpu::__private::Pod for Lying {}
+/// impl ngpu::api::GpuFieldKind for Lying {
+///     const FIELD_TYPE: ngpu::api::GpuFieldType = ngpu::api::GpuFieldType::F32x4;
+/// }
+/// ```
+pub trait GpuFieldKind: bytemuck::Pod + sealed::Sealed {
     /// Matching [`GpuFieldType`].
     const FIELD_TYPE: GpuFieldType;
 }
 
 macro_rules! impl_gpu_field_kind {
     ($($ty:ty => $variant:ident),+ $(,)?) => {
-        $(impl GpuFieldKind for $ty {
+        $(impl sealed::Sealed for $ty {}
+        impl GpuFieldKind for $ty {
             const FIELD_TYPE: GpuFieldType = GpuFieldType::$variant;
         })+
     };

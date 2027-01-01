@@ -28,8 +28,8 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
     let (device, queue) =
         Device::new((*crate::test_support::mock_runtime_with_validation(validation)).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: 8,
-        height: 8,
+        width: crate::types::nonzero_u32::<8>(),
+        height: crate::types::nonzero_u32::<8>(),
         color_formats: vec![TextureFormat::Rgba8Unorm],
         depth: None,
         sample_count: SampleCount::X1,
@@ -75,8 +75,8 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
 pub(super) fn texture(device: &Device) -> Result<Texture> {
     device.create_texture(&TextureDesc {
         label: None,
-        width: 8,
-        height: 8,
+        width: crate::types::nonzero_u32::<8>(),
+        height: crate::types::nonzero_u32::<8>(),
         format: TextureFormat::Rgba8Unorm,
         kind: TextureKind::DirectInterpolated,
         flags: TextureFlags::empty(),
@@ -112,9 +112,12 @@ impl Fixture {
             let id = texture
                 .bindless_id(ResourceAccess::Read, 0)
                 .expect("sampled bindless id");
-            pass.set_bindings(&[id], &[]);
+            pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
         }
-        pass.draw(0..3, 0..1);
+        pass.draw(
+            crate::types::DrawRange::count(3),
+            crate::types::DrawRange::count(1),
+        );
     }
 
     pub(super) fn record_dispatch(
@@ -132,8 +135,12 @@ impl Fixture {
             let id = texture
                 .bindless_id(ResourceAccess::Read, 0)
                 .expect("sampled bindless id");
-            pass.set_bindings(&[id], &[]);
+            pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
         }
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+        );
     }
 }

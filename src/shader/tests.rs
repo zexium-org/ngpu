@@ -90,7 +90,7 @@ fn modules_carry_the_device_subgroup_width() {
     assert_eq!(width(base.defines()), [] as [std::string::String; 0]);
 
     let mut backend = MockBackend::new();
-    backend.subgroup_width = Some(32);
+    backend.subgroup_width = Some(crate::types::nonzero_u32::<32>());
     let device = Runtime::from_backend(Box::new(backend)).expect("mock device");
     let base = ShaderModule::from_slang(&device, "void main() {}").expect("shader");
     assert_eq!(width(base.defines()), ["32"]);

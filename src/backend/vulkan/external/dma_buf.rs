@@ -69,15 +69,15 @@ pub(super) fn import(
         ld.physical_device,
         &validate::DriverQuery {
             format,
-            width: first.width,
-            height: first.height,
+            width: first.width.get(),
+            height: first.height.get(),
             flags,
             modifier,
             memory_planes: memory_planes.len(),
             families: families.as_ref(),
         },
     )?;
-    let image_info = sys::chain!(super::super::utils::with_image_sharing(sys::vk_struct!(sys::VkImageCreateInfo { flags: flags.bits(), imageType: sys::VkImageType::IMAGE_TYPE_2D, format: format, extent: sys::vk_plain!(sys::VkExtent3D { width: first.width, height: first.height, depth: 1 }), mipLevels: 1, arrayLayers: 1, samples: sys::SampleCount::TYPE_1.bits(), tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage: usage.bits(), initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED }), families.as_ref()); &mut external_info, &mut modifier_info, &mut format_list);
+    let image_info = sys::chain!(super::super::utils::with_image_sharing(sys::vk_struct!(sys::VkImageCreateInfo { flags: flags.bits(), imageType: sys::VkImageType::IMAGE_TYPE_2D, format: format, extent: sys::vk_plain!(sys::VkExtent3D { width: first.width.get(), height: first.height.get(), depth: 1 }), mipLevels: 1, arrayLayers: 1, samples: sys::SampleCount::TYPE_1.bits(), tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage: usage.bits(), initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED }), families.as_ref()); &mut external_info, &mut modifier_info, &mut format_list);
     let device = &ld.device;
     let image =
         unsafe { device.create_image(&image_info) }.context("Failed to create external image")?;
@@ -338,8 +338,8 @@ fn register_planes(
                 handle,
                 TextureState {
                     device_handle,
-                    width: plane.width,
-                    height: plane.height,
+                    width: plane.width.get(),
+                    height: plane.height.get(),
                     format: plane.format,
                     image,
                     memory: sys::DeviceMemory::NULL,

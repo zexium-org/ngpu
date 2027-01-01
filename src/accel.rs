@@ -67,8 +67,8 @@ impl AccelerationStructure {
     /// Operation fails.
     pub fn blas_triangles(
         device: &Runtime,
-        max_triangles: u32,
-        max_vertices: u32,
+        max_triangles: std::num::NonZeroU32,
+        max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
     ) -> Result<Self> {
         Self::blas_triangles_with_policy(
@@ -82,8 +82,8 @@ impl AccelerationStructure {
 
     pub(crate) fn blas_triangles_with_policy(
         device: &Runtime,
-        max_triangles: u32,
-        max_vertices: u32,
+        max_triangles: std::num::NonZeroU32,
+        max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
         policy: SlotPolicy,
     ) -> Result<Self> {
@@ -97,11 +97,7 @@ impl AccelerationStructure {
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
              Query device.capabilities().features.".to_string()));
         }
-        if !(max_triangles > 0
-            && max_vertices > 0
-            && vertex_stride >= 12
-            && vertex_stride.is_multiple_of(4))
-        {
+        if !(vertex_stride >= 12 && vertex_stride.is_multiple_of(4)) {
             return Err(crate::error::NgpuError::Validation(
                 "invalid BLAS sizing".to_string(),
             ));
@@ -115,8 +111,8 @@ impl AccelerationStructure {
                     backend.create_acceleration_structure(
                         device.inner.handle,
                         &GpuAccelCreate::BlasTriangles {
-                            max_triangles,
-                            max_vertices,
+                            max_triangles: max_triangles.get(),
+                            max_vertices: max_vertices.get(),
                             vertex_stride,
                         },
                     )
@@ -143,13 +139,13 @@ impl AccelerationStructure {
     ///
     /// # Errors
     /// Operation fails.
-    pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
+    pub fn tlas(device: &Runtime, max_instances: std::num::NonZeroU32) -> Result<Self> {
         Self::tlas_with_policy(device, max_instances, SlotPolicy::Wait)
     }
 
     pub(crate) fn tlas_with_policy(
         device: &Runtime,
-        max_instances: u32,
+        max_instances: std::num::NonZeroU32,
         policy: SlotPolicy,
     ) -> Result<Self> {
         if !(device.capabilities().features.intersects(
@@ -162,11 +158,6 @@ impl AccelerationStructure {
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
              Query device.capabilities().features.".to_string()));
         }
-        if max_instances == 0 {
-            return Err(crate::error::NgpuError::Validation(
-                "TLAS max_instances must be > 0".to_string(),
-            ));
-        }
         let (handle, bindless) = {
             let backend = &device.inner.backend;
             let handle = device.create_with_slot_policy(
@@ -175,7 +166,9 @@ impl AccelerationStructure {
                 || {
                     backend.create_acceleration_structure(
                         device.inner.handle,
-                        &GpuAccelCreate::Tlas { max_instances },
+                        &GpuAccelCreate::Tlas {
+                            max_instances: max_instances.get(),
+                        },
                     )
                 },
             )?;

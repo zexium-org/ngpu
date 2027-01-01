@@ -34,10 +34,10 @@ impl ArenaUsage {
 #[derive(Debug, Clone)]
 pub struct FrameArenaDesc<'a> {
     pub label: Option<&'a str>,
-    /// Bytes per frame (nonzero, multiple of 4).
-    pub capacity: u32,
-    /// Frames rotated through (nonzero).
-    pub frames_in_flight: u32,
+    /// Bytes per frame (multiple of 4).
+    pub capacity: std::num::NonZeroU32,
+    /// Frames rotated through.
+    pub frames_in_flight: std::num::NonZeroU32,
 }
 
 /// Per-frame linear allocator; pair with exactly one [`Queue`].
@@ -50,30 +50,30 @@ impl FrameArena {
     /// Create an arena.
     ///
     /// # Errors
-    /// `capacity` is 0 or not a multiple of 4, `frames_in_flight` is 0, or buffer creation fails.
+    /// `capacity` is not a multiple of 4, or buffer creation fails.
     pub fn new(device: &Device, desc: &FrameArenaDesc<'_>) -> Result<Self> {
-        if desc.capacity == 0 || !desc.capacity.is_multiple_of(4) {
+        if !desc.capacity.get().is_multiple_of(4) {
             return Err(NgpuError::Validation(
-                "frame arena capacity must be a non-zero multiple of 4".to_owned(),
+                "frame arena capacity must be a multiple of 4".to_owned(),
             ));
         }
-        let buffers = (0..desc.frames_in_flight)
+        let buffers = (0..desc.frames_in_flight.get())
             .map(|_| {
                 device.create_buffer(&BufferDesc {
                     label: desc.label,
-                    size: u64::from(desc.capacity),
+                    size: std::num::NonZeroU64::from(desc.capacity),
                     kind: BufferKind::Scattered,
-                    element_stride: Some(4),
+                    element_stride: Some(crate::types::nonzero_u32::<4>()),
                     flags: BufferFlags::CPU_WRITABLE,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let ring = FrameRing::new(buffers, desc.capacity).ok_or_else(|| {
+        let ring = FrameRing::new(buffers, desc.capacity.get()).ok_or_else(|| {
             NgpuError::Validation("frame arena needs at least one frame in flight".to_owned())
         })?;
         Ok(Self {
             ring,
-            capacity: desc.capacity,
+            capacity: desc.capacity.get(),
         })
     }
 
@@ -127,6 +127,7 @@ impl FrameArena {
 }
 
 /// An open frame; closes on drop.
+#[must_use = "bind the scope to a variable and keep it alive for the frame"]
 pub struct FrameScope<'a> {
     arena: &'a FrameArena,
     queue: &'a Queue,
@@ -256,17 +257,18 @@ mod tests {
     fn desc(capacity: u32, frames_in_flight: u32) -> FrameArenaDesc<'static> {
         FrameArenaDesc {
             label: Some("test_arena"),
-            capacity,
-            frames_in_flight,
+            capacity: std::num::NonZeroU32::new(capacity).unwrap_or(std::num::NonZeroU32::MIN),
+            frames_in_flight: std::num::NonZeroU32::new(frames_in_flight)
+                .unwrap_or(std::num::NonZeroU32::MIN),
         }
     }
 
     #[test]
     fn invalid_descriptors_are_rejected() {
+        // Zero capacity / frames are unrepresentable (`NonZeroU32`);
+        // only the multiple-of-4 rule remains a runtime check.
         let (device, _queue) = fixture();
-        assert!(FrameArena::new(&device, &desc(0, 2)).is_err());
         assert!(FrameArena::new(&device, &desc(10, 2)).is_err());
-        assert!(FrameArena::new(&device, &desc(64, 0)).is_err());
     }
 
     #[test]
@@ -327,7 +329,7 @@ mod tests {
             let slice = scope.alloc(16, ArenaUsage::Storage).unwrap();
             encoder.use_frame_slice(&slice);
         }
-        queue.submit([encoder.finish().unwrap()]).unwrap();
+        let _ = queue.submit([encoder.finish().unwrap()]).unwrap();
         assert!(arena.begin(&queue).is_ok());
     }
 }

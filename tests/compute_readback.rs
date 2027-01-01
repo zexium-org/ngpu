@@ -27,7 +27,7 @@ fn storage_buffer(device: &Device, values: &[u32]) -> Result<Buffer> {
         label: Some("data"),
         contents: bytemuck::cast_slice(values),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
         flags: BufferFlags::COPY_SRC,
     })
 }
@@ -88,10 +88,14 @@ fn dispatch_doubles_every_element() -> Result<()> {
     {
         let mut pass = encoder.begin_compute_pass(Some("double"));
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
-        pass.dispatch_workgroups(4, 1, 1);
+        pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::new::<4>(),
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
 
     assert_eq!(
         read_words(&gpu.queue, &buffer, 0, input.len())?,
@@ -113,10 +117,14 @@ fn read_buffer_honors_offset() -> Result<()> {
     {
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
-        pass.dispatch_workgroups(2, 1, 1);
+        pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::new::<2>(),
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
 
     let window: Vec<u32> = (GROUP_SIZE..GROUP_SIZE + 16).collect();
     assert_eq!(
@@ -147,10 +155,14 @@ fn barrier_orders_dependent_dispatches() -> Result<()> {
         }
         let mut pass = encoder.begin_compute_pass(Some("double"));
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[binding], &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_bindings(&[binding], ngpu::api::PushWords::EMPTY);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
 
     assert_eq!(
         read_words(&gpu.queue, &buffer, 0, input.len())?,
@@ -173,10 +185,10 @@ fn indirect_dispatch_reads_group_counts_from_buffer() -> Result<()> {
     {
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
+        pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
         pass.dispatch_workgroups_indirect(&arguments, 0);
     }
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
 
     assert_eq!(
         read_words(&gpu.queue, &buffer, 0, input.len())?,
@@ -192,9 +204,9 @@ fn write_buffer_then_read_buffer_round_trips() -> Result<()> {
     };
     let buffer = gpu.device.create_buffer(&BufferDesc {
         label: Some("round_trip"),
-        size: 32 * WORD_BYTES,
+        size: ngpu::api::nonzero_u64::<{ 32 * WORD_BYTES }>(),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
         flags: BufferFlags::COPY_SRC,
     })?;
     let payload: Vec<u32> = (0..8).map(|word| 0xA5A5_0000 + word).collect();
@@ -225,7 +237,11 @@ fn compute_pass_without_pipeline_fails_at_finish() {
     let mut encoder = gpu.device.create_command_encoder(Some("invalid"));
     {
         let mut pass = encoder.begin_compute_pass(None);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
 
     assert!(encoder.finish().is_err());
@@ -251,10 +267,14 @@ fn clear_buffer_zeroes_range_then_dispatch_sees_it() -> Result<()> {
             Access::READ | Access::WRITE,
         )]);
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
 
     let mut expected: Vec<u32> = (1..=16).map(|v| v * 2).collect();
     expected[4..12].fill(0);
@@ -273,9 +293,9 @@ fn declared_write_to_fresh_buffer_lands() -> Result<()> {
     };
     let buffer = gpu.device.create_buffer(&BufferDesc {
         label: Some("fresh"),
-        size: u64::from(GROUP_SIZE) * WORD_BYTES,
+        size: ngpu::api::nonzero_u64::<{ GROUP_SIZE as u64 * WORD_BYTES }>(),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
         flags: BufferFlags::COPY_SRC,
     })?;
     let shader = gpu.device.create_shader(&ShaderDesc {
@@ -292,10 +312,14 @@ fn declared_write_to_fresh_buffer_lands() -> Result<()> {
         let mut pass = encoder.begin_compute_pass(None);
         pass.declare_uses(&[ngpu::api::ResourceUse::buffer(&buffer, Access::WRITE)]);
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[read_write_binding(&buffer)?], &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
     let expected: Vec<u32> = (1..=GROUP_SIZE).collect();
     assert_eq!(
         read_words(&gpu.queue, &buffer, 0, GROUP_SIZE as usize)?,

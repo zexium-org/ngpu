@@ -243,7 +243,7 @@ pub struct RuntimeDescriptor {
     /// effective value is reported by
     /// [`super::Runtime::storage_binding_range`]. `None` uses the
     /// adapter cap unchanged.
-    pub storage_binding_range: Option<u64>,
+    pub storage_binding_range: Option<std::num::NonZeroU64>,
 
     /// Bindless slots per resource category. `None` uses
     /// [`DEFAULT_BINDLESS_CAPACITY`], lowered to the queried device

@@ -27,9 +27,9 @@ fn make_buffer(device: &Device) -> Buffer {
     device
         .create_buffer(&BufferDesc {
             label: Some("bench"),
-            size: 64,
+            size: ngpu::api::nonzero_u64::<64>(),
             kind: BufferKind::Scattered,
-            element_stride: Some(4),
+            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
             flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
         })
         .expect("create bench buffer")
@@ -66,11 +66,17 @@ fn record_passes(device: &Device, pipeline: &ComputePipeline, buffer: &Buffer, p
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(pipeline);
         pass.declare_uses(&[ResourceUse::buffer(buffer, Access::Write)]);
-        pass.set_push_constants(&[u32::try_from(i).unwrap_or(u32::MAX)]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_push_constants(ngpu::api::PushWords::new([
+            u32::try_from(i).unwrap_or(u32::MAX)
+        ]));
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
     let recorded = encoder.finish().expect("finish bench encoder");
-    black_box(recorded);
+    let _ = black_box(recorded);
 }
 
 fn median(samples: &mut [Duration]) -> Duration {
@@ -145,7 +151,11 @@ fn record_declared(
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
     encoder.finish().expect("finish bench encoder")
 }
@@ -170,7 +180,7 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
         let submits = if quick() { submits / 4 } else { submits };
         // Prime the tracker so the first timed submission also transitions.
         for access in [Access::Write, Access::Read] {
-            queue
+            let _ = queue
                 .submit([record_declared(device, pipeline, declared, access)])
                 .expect("warmup submit");
         }
@@ -188,7 +198,7 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
                 .collect();
             let start = Instant::now();
             for command_buffer in recorded {
-                queue.submit([command_buffer]).expect("bench submit");
+                let _ = queue.submit([command_buffer]).expect("bench submit");
             }
             samples.push(start.elapsed());
             queue.poll(Maintain::Wait).expect("drain mock queue");

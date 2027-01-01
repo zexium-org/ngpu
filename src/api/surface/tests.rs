@@ -64,7 +64,7 @@ fn creates_resizes_and_presents_on_mock() -> Result<()> {
         (640, 480)
     );
     assert!(!frame.suboptimal());
-    frame.present(None)?;
+    let _ = frame.present(None)?;
     Ok(())
 }
 
@@ -82,7 +82,7 @@ fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
     assert_eq!(surface.size()?, (800, 600));
 
     surface.resize(640, 480)?;
-    surface.begin_frame()?.present(None)?;
+    let _ = surface.begin_frame()?.present(None)?;
     Ok(())
 }
 
@@ -98,7 +98,7 @@ fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
     ));
     surface.resize(640, 480)?;
     assert_eq!(surface.size()?, (640, 480));
-    surface.begin_frame()?.present(None)?;
+    let _ = surface.begin_frame()?.present(None)?;
     Ok(())
 }
 
@@ -151,7 +151,7 @@ fn cloned_texture_expires_on_present_and_recorded_work_cannot_submit() -> Result
     }]);
     let recorded = encoder.finish()?;
 
-    frame.present(None)?;
+    let _ = frame.present(None)?;
     assert!(queue.submit([recorded]).is_err());
     assert_clone_expired(&device, &queue, &clone);
     Ok(())
@@ -170,7 +170,7 @@ fn cloned_texture_and_frame_expire_on_resize() -> Result<()> {
     assert_clone_expired(&device, &queue, &clone);
     assert!(frame.present(None).is_err());
 
-    surface.begin_frame()?.present(None)?;
+    let _ = surface.begin_frame()?.present(None)?;
     Ok(())
 }
 
@@ -209,9 +209,13 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
             let mut pass = encoder.begin_compute_pass(None);
             pass.set_pipeline(&pipeline);
             pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);
-            pass.dispatch_workgroups(1, 1, 1);
+            pass.dispatch_workgroups(
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+            );
         }
-        queue.submit([encoder.finish()?])?;
+        let _ = queue.submit([encoder.finish()?])?;
         Ok(())
     };
     let tracked = |raw: u64| {
@@ -225,7 +229,7 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
     let raw = frame.texture().raw();
     submit_write(frame.texture())?;
     assert!(tracked(raw).is_some());
-    frame.present(None)?;
+    let _ = frame.present(None)?;
     assert_eq!(tracked(raw), None, "present must forget the image");
 
     let frame = surface.begin_frame()?;
@@ -275,11 +279,15 @@ fn surface_bindless_id_expires_with_lease() -> Result<()> {
         {
             let mut pass = encoder.begin_compute_pass(None);
             pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[id], &[]);
+            pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
             if let Some(texture) = texture {
                 pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);
             }
-            pass.dispatch_workgroups(1, 1, 1);
+            pass.dispatch_workgroups(
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+            );
         }
         encoder.finish()
     };
@@ -290,11 +298,11 @@ fn surface_bindless_id_expires_with_lease() -> Result<()> {
         .bindless_id(ResourceAccess::Write, 0)
         .expect("surface bindless id");
     assert_eq!(id.category(), ResourceCategory::StorageImage);
-    queue.submit([record(id, Some(frame.texture()))?])?;
+    let _ = queue.submit([record(id, Some(frame.texture()))?])?;
 
     // Recorded while live, still unsubmittable after present.
     let recorded = record(id, Some(frame.texture()))?;
-    frame.present(None)?;
+    let _ = frame.present(None)?;
     assert!(queue.submit([recorded]).is_err());
 
     // Expired ids are rejected at record time.
@@ -314,7 +322,7 @@ fn surface_bindless_id_expires_with_lease() -> Result<()> {
         .expect("fresh surface bindless id");
     assert_ne!(fresh, id);
     assert!(record(id, None).is_err());
-    queue.submit([record(fresh, Some(frame.texture()))?])?;
-    frame.present(None)?;
+    let _ = queue.submit([record(fresh, Some(frame.texture()))?])?;
+    let _ = frame.present(None)?;
     Ok(())
 }

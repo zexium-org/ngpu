@@ -132,8 +132,8 @@ fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
     let (width, height) = output.size();
     device.create_texture(&TextureDesc {
         label: Some("ray_query_output"),
-        width,
-        height,
+        width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+        height: std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
         format: output.format(),
         kind: TextureKind::Direct,
         flags: TextureFlags::COPY_SRC,
@@ -175,11 +175,15 @@ impl App {
             label: Some("triangle_positions"),
             contents: bytemuck::cast_slice(&positions),
             kind: BufferKind::Scattered,
-            element_stride: Some(12),
+            element_stride: Some(ngpu::api::nonzero_u32::<12>()),
             flags: BufferFlags::ACCEL_INPUT,
         })?;
-        let blas = device.create_blas(1, 3, 12)?;
-        let tlas = device.create_tlas(1)?;
+        let blas = device.create_blas(
+            ngpu::api::nonzero_u32::<1>(),
+            ngpu::api::nonzero_u32::<3>(),
+            12,
+        )?;
+        let tlas = device.create_tlas(ngpu::api::nonzero_u32::<1>())?;
 
         let mut encoder = device.create_command_encoder(Some("build_accel"));
         encoder.build_acceleration_structure(&AccelBuild::Blas {
@@ -206,9 +210,9 @@ impl App {
 
         let uniform_buffer = device.create_buffer(&BufferDesc {
             label: Some("uniforms"),
-            size: size_of::<Uniforms>() as u64,
+            size: ngpu::api::nonzero_u64::<{ size_of::<Uniforms>() as u64 }>(),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(size_of::<Uniforms>()).ok(),
+            element_stride: Some(ngpu::api::stride_of::<Uniforms>()),
             flags: BufferFlags::empty(),
         })?;
         let scratch = create_scratch(&device, &output)?;
@@ -280,9 +284,15 @@ impl RenderState {
                         "output texture",
                     )?,
                 ],
-                &[],
+                ngpu::api::PushWords::EMPTY,
             );
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            pass.dispatch_workgroups(
+                ngpu::api::WorkgroupCount::from_u32(width.div_ceil(8))
+                    .ok_or_else(|| NgpuError::Validation("width too large".into()))?,
+                ngpu::api::WorkgroupCount::from_u32(height.div_ceil(8))
+                    .ok_or_else(|| NgpuError::Validation("height too large".into()))?,
+                ngpu::api::WorkgroupCount::ONE,
+            );
         }
         encoder.barrier(&[ResourceBarrier::Texture {
             texture: &self.scratch,

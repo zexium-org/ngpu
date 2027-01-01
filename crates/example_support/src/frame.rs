@@ -38,8 +38,8 @@ impl<'w> Output<'w> {
         depth: Option<DepthFormat>,
     ) -> ngpu::api::Result<RenderTarget> {
         device.create_render_target(&RenderTargetDesc {
-            width: width.max(1),
-            height: height.max(1),
+            width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+            height: std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
             color_formats: vec![format],
             depth,
             sample_count: ngpu::api::SampleCount::X1,
@@ -93,8 +93,8 @@ impl<'w> Output<'w> {
         let format = CaptureDump::format();
         let texture = device.create_texture(&TextureDesc {
             label: Some("capture"),
-            width,
-            height,
+            width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+            height: std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
             format,
             kind: TextureKind::Direct,
             flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,

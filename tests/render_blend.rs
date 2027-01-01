@@ -121,21 +121,21 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
         label: Some("render_blend_vertices"),
         contents: cast_slice(&vertices),
         kind: BufferKind::Scattered,
-        element_stride: u32::try_from(size_of::<Vertex2D>()).ok(),
+        element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
         flags: BufferFlags::empty(),
     })?;
 
     let target = device.create_render_target(&RenderTargetDesc {
-        width: SIZE,
-        height: SIZE,
+        width: ngpu::api::nonzero_u32::<SIZE>(),
+        height: ngpu::api::nonzero_u32::<SIZE>(),
         color_formats: vec![FORMAT],
         depth: None,
         sample_count: samples,
     })?;
     let readable = device.create_texture(&TextureDesc {
         label: Some("render_blend_readable"),
-        width: SIZE,
-        height: SIZE,
+        width: ngpu::api::nonzero_u32::<SIZE>(),
+        height: ngpu::api::nonzero_u32::<SIZE>(),
         format: FORMAT,
         kind: TextureKind::Direct,
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
@@ -163,9 +163,15 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
             depth_clear: None,
         });
         pass.set_pipeline(&pipeline);
-        pass.set_vertex_buffer(0, &vertex_buffer, 0);
-        pass.draw(0..6, 0..1);
-        pass.draw(6..12, 0..1);
+        pass.set_vertex_buffer(&vertex_buffer, 0);
+        pass.draw(
+            ngpu::api::DrawRange::count(6),
+            ngpu::api::DrawRange::count(1),
+        );
+        pass.draw(
+            ngpu::api::DrawRange::new(6, 6),
+            ngpu::api::DrawRange::count(1),
+        );
     }
     encoder.copy_render_target_to_texture(&target, &readable);
     let ticket = ring.record_copy(&mut encoder, &readable)?;

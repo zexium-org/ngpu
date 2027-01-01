@@ -228,7 +228,7 @@ pub(in crate::backend::vulkan) fn query_sample_support(
 pub(in crate::backend::vulkan) fn query_subgroup_width(
     instance: &sys::Instance,
     handle: sys::PhysicalDevice,
-) -> Option<u32> {
+) -> Option<std::num::NonZeroU32> {
     let mut subgroup = sys::vk_struct!(sys::VkPhysicalDeviceSubgroupProperties {});
     let mut size_control = sys::vk_struct!(sys::VkPhysicalDeviceSubgroupSizeControlProperties {});
     let mut props2 = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceProperties2 {  }); &mut subgroup, &mut size_control);
@@ -239,7 +239,9 @@ pub(in crate::backend::vulkan) fn query_subgroup_width(
             .contains(sys::SubgroupFeature::BASIC | sys::SubgroupFeature::SHUFFLE);
     let fixed = size_control.minSubgroupSize == subgroup.subgroupSize
         && size_control.maxSubgroupSize == subgroup.subgroupSize;
-    (shuffles && fixed && subgroup.subgroupSize > 0).then_some(subgroup.subgroupSize)
+    (shuffles && fixed)
+        .then(|| std::num::NonZeroU32::new(subgroup.subgroupSize))
+        .flatten()
 }
 
 /// Core limits plus Vulkan 1.1/1.2/1.3 properties in one

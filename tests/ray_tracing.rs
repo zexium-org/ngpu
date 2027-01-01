@@ -101,13 +101,17 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
         label: Some("triangle_positions"),
         contents: bytemuck::cast_slice(&positions),
         kind: BufferKind::Scattered,
-        element_stride: Some(12),
+        element_stride: Some(ngpu::api::nonzero_u32::<12>()),
         flags: BufferFlags::ACCEL_INPUT,
     })?;
     stage("BLAS create");
-    let blas = device.create_blas(1, 3, 12)?;
+    let blas = device.create_blas(
+        ngpu::api::nonzero_u32::<1>(),
+        ngpu::api::nonzero_u32::<3>(),
+        12,
+    )?;
     stage("TLAS create");
-    let tlas = device.create_tlas(1)?;
+    let tlas = device.create_tlas(ngpu::api::nonzero_u32::<1>())?;
 
     stage("BLAS build record");
     let mut encoder = device.create_command_encoder(Some("build_blas"));
@@ -150,7 +154,7 @@ fn hit_buffer(device: &Device) -> Result<Buffer> {
         label: Some("hits"),
         contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
         flags: BufferFlags::COPY_SRC,
     })
 }
@@ -194,11 +198,18 @@ fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<O
     {
         let mut pass = encoder.begin_compute_pass(Some("rays"));
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[scene.tlas_binding()?, hit_binding(&hits)?], &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_bindings(
+            &[scene.tlas_binding()?, hit_binding(&hits)?],
+            ngpu::api::PushWords::EMPTY,
+        );
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
     stage("ray query dispatch submit");
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
     stage("ray query readback");
     read_hits(gpu, &hits).map(Some)
 }
@@ -277,11 +288,14 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
     {
         let mut pass = encoder.begin_ray_tracing_pass(Some("rays"));
         pass.set_pipeline(&pipeline);
-        pass.set_bindings(&[scene.tlas_binding()?, hit_binding(&hits)?], &[]);
+        pass.set_bindings(
+            &[scene.tlas_binding()?, hit_binding(&hits)?],
+            ngpu::api::PushWords::EMPTY,
+        );
         pass.trace_rays(RAY_COUNT, 1, 1);
     }
     stage("trace rays submit");
-    gpu.queue.submit([encoder.finish()?])?;
+    let _ = gpu.queue.submit([encoder.finish()?])?;
 
     stage("trace rays readback");
     assert_eq!(read_hits(&gpu, &hits)?, EXPECTED_HITS);

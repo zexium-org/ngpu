@@ -124,7 +124,7 @@ impl CommandEncoder {
             declared_uses: Vec::new(),
             expected: Vec::new(),
             bound_resources: Vec::new(),
-            vertex_buffers: Vec::new(),
+            vertex_buffer: None,
             index_buffer: None,
             bound_union: Vec::new(),
         }

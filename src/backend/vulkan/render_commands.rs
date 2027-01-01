@@ -103,17 +103,7 @@ impl Recorder<'_> {
         Ok(buf)
     }
 
-    fn set_vertex_buffer(
-        &mut self,
-        slot: u32,
-        buffer: BufferHandle,
-        offset: u64,
-    ) -> anyhow::Result<()> {
-        // Pipeline vertex input declares exactly one binding, at 0.
-        anyhow::ensure!(
-            slot == 0,
-            "SetVertexBuffer: only vertex buffer slot 0 is supported, got {slot}"
-        );
+    fn set_vertex_buffer(&mut self, buffer: BufferHandle, offset: u64) -> anyhow::Result<()> {
         let buf_state = self.storage_buffer("SetVertexBuffer", buffer)?;
         anyhow::ensure!(
             offset <= buf_state.size,
@@ -127,7 +117,7 @@ impl Recorder<'_> {
         unsafe {
             self.ld.device.cmd_bind_vertex_buffers(
                 self.cmd,
-                slot,
+                0,
                 std::slice::from_ref(&buf_state.buffer),
                 std::slice::from_ref(&offset),
             );
@@ -406,11 +396,9 @@ pub(super) fn record(
             RenderCommand::SetMeshPipeline(handle) => {
                 rec.set_pipeline(*handle, true, current_pipeline)?;
             }
-            RenderCommand::SetVertexBuffer {
-                slot,
-                buffer,
-                offset,
-            } => rec.set_vertex_buffer(*slot, *buffer, *offset)?,
+            RenderCommand::SetVertexBuffer { buffer, offset } => {
+                rec.set_vertex_buffer(*buffer, *offset)?;
+            }
             RenderCommand::BindResources { .. } => {
                 anyhow::bail!(
                     "RenderCommand::BindResources must be lowered before Vulkan record; \

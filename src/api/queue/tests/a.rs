@@ -210,8 +210,8 @@ fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
 
     let texture = device.create_texture(&TextureDesc {
         label: None,
-        width: 4,
-        height: 4,
+        width: crate::types::nonzero_u32::<4>(),
+        height: crate::types::nonzero_u32::<4>(),
         format: TextureFormat::Rgba8Unorm,
         kind: TextureKind::Direct,
         flags: TextureFlags::empty(),
@@ -242,12 +242,16 @@ fn submit_after_user_drop_still_derives_needed_barrier() -> Result<()> {
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(&pipeline(&device)?);
         pass.declare_uses(&[ResourceUse::buffer(&target, Access::Read)]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+        );
     }
     let recorded = encoder.finish()?;
     drop(target);
     // Mock validation rejects the read if the barrier was skipped.
-    queue.submit([recorded])?;
+    let _ = queue.submit([recorded])?;
     Ok(())
 }
 
@@ -274,8 +278,8 @@ fn render_target_destroy_forgets_color_texture() -> Result<()> {
     use crate::api::RenderTargetDesc;
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: 4,
-        height: 4,
+        width: crate::types::nonzero_u32::<4>(),
+        height: crate::types::nonzero_u32::<4>(),
         color_formats: vec![TextureFormat::Rgba8Unorm],
         depth: None,
         sample_count: crate::types::SampleCount::X1,

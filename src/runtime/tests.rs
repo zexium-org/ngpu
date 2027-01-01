@@ -15,7 +15,10 @@ fn partition_split_override_parses() {
     assert_eq!(S::parse("overlap"), Some(S::ENCODE_OVERLAP_DEFAULT));
     assert_eq!(
         S::parse("overlap:4, 3"),
-        Some(S::EncodeOverlap { head: 4, growth: 3 })
+        Some(S::EncodeOverlap {
+            head: crate::types::nonzero_u32::<4>(),
+            growth: crate::types::nonzero_u32::<3>(),
+        })
     );
     assert_eq!(S::parse("overlap:0,2"), None);
     assert_eq!(S::parse("overlap:4"), None);
@@ -38,7 +41,10 @@ fn partition_split_selection_prefers_env_then_descriptor_then_backend() {
     );
     assert_eq!(
         select_compute_partition_split(backend, requested, Some("overlap:4,3")),
-        S::EncodeOverlap { head: 4, growth: 3 }
+        S::EncodeOverlap {
+            head: crate::types::nonzero_u32::<4>(),
+            growth: crate::types::nonzero_u32::<3>(),
+        }
     );
     assert_eq!(
         select_compute_partition_split(backend, requested, Some("fast")),

@@ -21,7 +21,7 @@ pub struct PhysicalDeviceInfo {
     pub rt_mesh: super::super::device::RtMeshFeatures,
     /// All four dma-buf import extensions available.
     pub external_texture: bool,
-    pub subgroup_width: Option<u32>,
+    pub subgroup_width: Option<std::num::NonZeroU32>,
     pub sample_support: crate::types::SampleSupport,
     /// Queried once at enumeration; copied into the logical device.
     pub limits: super::limits::DeviceLimits,

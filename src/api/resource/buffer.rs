@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 pub struct BufferDesc<'a> {
     pub label: Option<&'a str>,
-    /// Bytes (nonzero).
-    pub size: u64,
+    /// Bytes.
+    pub size: std::num::NonZeroU64,
     pub kind: BufferKind,
     /// Structured-buffer element stride.
-    pub element_stride: Option<u32>,
+    pub element_stride: Option<std::num::NonZeroU32>,
     pub flags: BufferFlags,
 }
 
@@ -23,7 +23,7 @@ pub struct BufferInitDesc<'a> {
     pub contents: &'a [u8],
     pub kind: BufferKind,
     /// Structured-buffer element stride.
-    pub element_stride: Option<u32>,
+    pub element_stride: Option<std::num::NonZeroU32>,
     pub flags: BufferFlags,
 }
 
@@ -53,12 +53,7 @@ impl Buffer {
         desc: &BufferDesc<'_>,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        if desc.size == 0 {
-            return Err(NgpuError::Validation(
-                "buffer size must be non-zero".to_owned(),
-            ));
-        }
-        tracing::trace!(label = ?desc.label, size = desc.size, "creating buffer");
+        tracing::trace!(label = ?desc.label, size = desc.size.get(), "creating buffer");
         let backend = backend_of(runtime);
         // DX12 scattered buffers hold UAV+SRV descriptors in the
         // unified heap; every other category takes one slot.
@@ -75,9 +70,9 @@ impl Buffer {
             || {
                 backend.create_buffer(
                     runtime.inner.handle,
-                    desc.size,
+                    desc.size.get(),
                     desc.kind,
-                    desc.element_stride,
+                    desc.element_stride.map(std::num::NonZeroU32::get),
                     desc.flags,
                 )
             },
@@ -98,7 +93,7 @@ impl Buffer {
                     |backend, handle| backend.destroy_buffer(handle),
                     Some(BarrierResource::Buffer(handle)),
                 ),
-                size: desc.size,
+                size: desc.size.get(),
                 kind: desc.kind,
                 flags: desc.flags,
                 uav,

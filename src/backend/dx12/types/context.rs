@@ -18,7 +18,7 @@ pub struct AdapterGpuFeatures {
     pub caps: AdapterCaps,
     pub sample_support: crate::types::SampleSupport,
     /// See [`crate::runtime::RuntimeCapabilities::subgroup_width`].
-    pub subgroup_width: Option<u32>,
+    pub subgroup_width: Option<std::num::NonZeroU32>,
     pub raytracing_tier: i32,
 }
 

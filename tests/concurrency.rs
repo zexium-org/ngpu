@@ -26,9 +26,9 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
                 let buffer = device
                     .create_buffer(&BufferDesc {
                         label: None,
-                        size: BUFFER_BYTES as u64,
+                        size: ngpu::api::nonzero_u64::<{ BUFFER_BYTES as u64 }>(),
                         kind: BufferKind::Scattered,
-                        element_stride: Some(4),
+                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
                         flags: BufferFlags::empty(),
                     })
                     .expect("create_buffer");
@@ -51,7 +51,7 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
             label: None,
             contents: &PROBE,
             kind: BufferKind::Scattered,
-            element_stride: Some(4),
+            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
             flags: BufferFlags::COPY_SRC,
         })
         .expect("device usable after concurrent teardown");

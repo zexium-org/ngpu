@@ -282,11 +282,9 @@ impl RenderRecorder<'_> {
             RenderCommand::SetPipeline(handle) | RenderCommand::SetMeshPipeline(handle) => {
                 self.set_pipeline(*handle)
             }
-            RenderCommand::SetVertexBuffer {
-                slot,
-                buffer,
-                offset,
-            } => self.set_vertex_buffer(*slot, *buffer, *offset),
+            RenderCommand::SetVertexBuffer { buffer, offset } => {
+                self.set_vertex_buffer(*buffer, *offset)
+            }
             RenderCommand::SetIndexBuffer {
                 buffer,
                 offset,
@@ -359,15 +357,10 @@ impl RenderRecorder<'_> {
         Ok(())
     }
 
-    fn set_vertex_buffer(&mut self, slot: u32, buffer: BufferHandle, offset: u64) -> Result<()> {
+    fn set_vertex_buffer(&mut self, buffer: BufferHandle, offset: u64) -> Result<()> {
         // The pipeline vertex descriptor names exactly one interleaved
-        // buffer at VERTEX_BUFFER_START_SLOT; any other API slot would
-        // bind where no layout reads it (and slot >= 29 exceeds the
-        // 31-entry vertex buffer table).
-        anyhow::ensure!(
-            slot == 0,
-            "SetVertexBuffer: Metal supports only vertex buffer slot 0, got {slot}"
-        );
+        // buffer at VERTEX_BUFFER_START_SLOT; the API has no slot
+        // parameter, so this is the only binding site.
         let buf = self
             .buffers
             .get(&buffer)

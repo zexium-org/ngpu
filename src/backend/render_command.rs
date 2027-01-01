@@ -32,7 +32,6 @@ pub enum RenderCommand {
     SetPipeline(PipelineHandle),
     SetMeshPipeline(PipelineHandle),
     SetVertexBuffer {
-        slot: u32,
         buffer: BufferHandle,
         offset: u64,
     },

@@ -11,10 +11,10 @@ use std::sync::{Arc, RwLockReadGuard};
 
 pub struct TextureDesc<'a> {
     pub label: Option<&'a str>,
-    /// Width in pixels (nonzero).
-    pub width: u32,
-    /// Height in pixels (nonzero).
-    pub height: u32,
+    /// Width in pixels.
+    pub width: std::num::NonZeroU32,
+    /// Height in pixels.
+    pub height: std::num::NonZeroU32,
     /// sRGB formats are sampled/render only: combining one with a storage
     /// kind (`Direct`/`DirectInterpolated`) is a validation error, since
     /// sRGB has no typed UAV/storage view.
@@ -145,12 +145,7 @@ impl Texture {
                 desc.format, desc.kind
             )));
         }
-        if desc.width == 0 || desc.height == 0 {
-            return Err(NgpuError::Validation(
-                "texture extent must be non-zero".to_owned(),
-            ));
-        }
-        let full_chain = crate::texture::full_mip_chain_len(desc.width, desc.height);
+        let full_chain = crate::texture::full_mip_chain_len(desc.width.get(), desc.height.get());
         let mip_levels = if desc.mip_levels == 0 {
             full_chain
         } else {
@@ -159,14 +154,15 @@ impl Texture {
         if mip_levels > full_chain {
             return Err(NgpuError::Validation(format!(
                 "mip_levels {mip_levels} exceeds the full chain of {full_chain} for {}x{}",
-                desc.width, desc.height
+                desc.width.get(),
+                desc.height.get()
             )));
         }
         tracing::trace!(label = ?desc.label, mip_levels, "creating texture");
         let backend = backend_of(runtime);
         let extent = TextureExtent {
-            width: desc.width,
-            height: desc.height,
+            width: desc.width.get(),
+            height: desc.height.get(),
             mip_levels,
         };
         // Storage slots are per mip; the sampled slot covers all
@@ -216,8 +212,8 @@ impl Texture {
                     |backend, handle| backend.destroy_texture(handle),
                     Some(BarrierResource::Texture(handle)),
                 ),
-                width: desc.width,
-                height: desc.height,
+                width: desc.width.get(),
+                height: desc.height.get(),
                 mip_levels,
                 format: desc.format,
                 kind: desc.kind,
@@ -254,10 +250,7 @@ impl Texture {
                 "external texture import requires RuntimeFeatures::EXTERNAL_TEXTURE".to_owned(),
             ));
         }
-        if desc.planes.is_empty()
-            || desc.planes.len() > crate::video::MAX_PLANES
-            || desc.planes.iter().any(|p| p.width == 0 || p.height == 0)
-        {
+        if desc.planes.is_empty() || desc.planes.len() > crate::video::MAX_PLANES {
             return Err(NgpuError::Validation(format!(
                 "external texture needs 1..={} non-empty planes",
                 crate::video::MAX_PLANES
@@ -292,8 +285,8 @@ impl Texture {
             .map(|(handle, plane)| Self {
                 shared: Arc::new(TextureShared {
                     owned: owned(handle),
-                    width: plane.width,
-                    height: plane.height,
+                    width: plane.width.get(),
+                    height: plane.height.get(),
                     mip_levels: 1,
                     format: plane.format,
                     kind: TextureKind::Interpolated,

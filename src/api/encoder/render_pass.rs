@@ -47,6 +47,7 @@ bitflags::bitflags! {
 }
 
 /// Render pass; finalized on drop.
+#[must_use = "bind the pass to a variable and keep it alive while recording"]
 pub struct RenderPass<'a> {
     pub(super) encoder: &'a mut CommandEncoder,
     pub(super) target: u64,
@@ -69,8 +70,8 @@ pub struct RenderPass<'a> {
     pub(super) expected: Vec<Option<(ResourceCategory, ResourceAccess)>>,
     /// Latest binding set, for declare-miss validation; empty unless enabled.
     pub(super) bound_resources: Vec<BarrierResource>,
-    /// Vertex buffers by slot, for declare-miss validation.
-    pub(super) vertex_buffers: Vec<Option<BarrierResource>>,
+    /// Vertex buffer, for declare-miss validation.
+    pub(super) vertex_buffer: Option<BarrierResource>,
     /// Index buffer, for declare-miss validation.
     pub(super) index_buffer: Option<BarrierResource>,
     /// Union of resources bound by any draw, for declare-miss validation.

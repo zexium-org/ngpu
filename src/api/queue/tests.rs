@@ -13,9 +13,9 @@ use std::time::Duration;
 pub(super) fn buffer(device: &Device) -> Result<Buffer> {
     device.create_buffer(&BufferDesc {
         label: None,
-        size: 64,
+        size: crate::types::nonzero_u64::<64>(),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(crate::types::nonzero_u32::<4>()),
         flags: BufferFlags::empty(),
     })
 }
@@ -43,9 +43,13 @@ pub(super) fn submit_declared_buffer(
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(&pipeline(device)?);
         pass.declare_uses(&[ResourceUse::buffer(buffer, access)]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+        );
     }
-    queue.submit([encoder.finish()?])?;
+    let _ = queue.submit([encoder.finish()?])?;
     Ok(())
 }
 
@@ -55,7 +59,7 @@ pub(super) fn submit_declared_texture(
     texture: &Texture,
     access: Access,
 ) -> Result<()> {
-    queue.submit([record_declared_texture(device, texture, access)?])?;
+    let _ = queue.submit([record_declared_texture(device, texture, access)?])?;
     Ok(())
 }
 
@@ -69,7 +73,11 @@ pub(super) fn record_declared_texture(
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(&pipeline(device)?);
         pass.declare_uses(&[ResourceUse::texture(texture, access)]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+            crate::types::WorkgroupCount::ONE,
+        );
     }
     encoder.finish()
 }
@@ -77,8 +85,8 @@ pub(super) fn record_declared_texture(
 pub(super) fn test_texture(device: &Device) -> Result<Texture> {
     device.create_texture(&TextureDesc {
         label: None,
-        width: 4,
-        height: 4,
+        width: crate::types::nonzero_u32::<4>(),
+        height: crate::types::nonzero_u32::<4>(),
         format: TextureFormat::Rgba8Unorm,
         kind: TextureKind::Direct,
         flags: TextureFlags::empty(),

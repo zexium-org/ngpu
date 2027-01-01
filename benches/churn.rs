@@ -64,9 +64,9 @@ fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Fram
             device
                 .create_buffer(&BufferDesc {
                     label: Some("item"),
-                    size: 64,
+                    size: ngpu::api::nonzero_u64::<64>(),
                     kind: BufferKind::Scattered,
-                    element_stride: Some(4),
+                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
                     flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
                 })
                 .expect("create item buffer")
@@ -88,9 +88,13 @@ fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Fram
         let mut pass = encoder.begin_compute_pass(None);
         pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
-    queue
+    let _ = queue
         .submit([encoder.finish().expect("finish churn encoder")])
         .expect("submit churn frame");
     Frame { buffers, samplers }

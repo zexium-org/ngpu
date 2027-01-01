@@ -66,7 +66,7 @@ pub struct RuntimeCapabilities {
     pub compute_partition_split: ComputePartitionSplit,
 
     /// Fixed subgroup width with consecutive invocations, else `None`.
-    pub subgroup_width: Option<u32>,
+    pub subgroup_width: Option<std::num::NonZeroU32>,
 
     /// Bytes one storage binding addresses; `u64::MAX` if unbounded.
     /// Larger buffers bind through windows.

@@ -148,12 +148,12 @@ impl RenderState {
             label: Some("particles"),
             contents: bytemuck::cast_slice(&initial_particles()),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(size_of::<Particle>()).ok(),
+            element_stride: Some(ngpu::api::stride_of::<Particle>()),
             flags: BufferFlags::empty(),
         })?;
         let params_buffer = device.create_buffer(&BufferDesc {
             label: Some("sim_params"),
-            size: size_of::<SimParams>() as u64,
+            size: ngpu::api::nonzero_u64::<{ size_of::<SimParams>() as u64 }>(),
             kind: BufferKind::Broadcast,
             element_stride: None,
             flags: BufferFlags::empty(),
@@ -223,9 +223,13 @@ impl RenderState {
                     binding(particles, ResourceAccess::ReadWrite)?,
                     binding(&self.params_buffer, ResourceAccess::Read)?,
                 ],
-                &[],
+                ngpu::api::PushWords::EMPTY,
             );
-            pass.dispatch_workgroups(u32::from(NUM_PARTICLES).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(
+                ngpu::api::WorkgroupCount::new::<{ (NUM_PARTICLES as u32).div_ceil(64) }>(),
+                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::WorkgroupCount::ONE,
+            );
         }
         encoder.barrier(&[ResourceBarrier::Buffer {
             buffer: particles,
@@ -249,8 +253,14 @@ impl RenderState {
                 depth_clear: None,
             });
             pass.set_pipeline(&self.render_pipeline);
-            pass.set_bindings(&[binding(particles, ResourceAccess::Read)?], &[]);
-            pass.draw(0..6, 0..u32::from(NUM_PARTICLES));
+            pass.set_bindings(
+                &[binding(particles, ResourceAccess::Read)?],
+                ngpu::api::PushWords::EMPTY,
+            );
+            pass.draw(
+                ngpu::api::DrawRange::count(6),
+                ngpu::api::DrawRange::count(u32::from(NUM_PARTICLES)),
+            );
         }
         Ok(encoder)
     }

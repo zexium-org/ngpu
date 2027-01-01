@@ -173,7 +173,11 @@ fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
     let mut pass = encoder.begin_compute_pass(None);
     pass.set_pipeline(&pipeline);
     pass.declare_uses(&[ResourceUse::buffer(&target, Access::Write)]);
-    pass.dispatch_workgroups(1, 1, 1);
+    pass.dispatch_workgroups(
+        crate::types::WorkgroupCount::ONE,
+        crate::types::WorkgroupCount::ONE,
+        crate::types::WorkgroupCount::ONE,
+    );
     let _ = &pass;
     let recorded = encoder.finish()?;
     assert!(matches!(

@@ -12,9 +12,9 @@ const BUFFERS_PER_THREAD: usize = 100;
 fn desc() -> BufferDesc<'static> {
     BufferDesc {
         label: None,
-        size: 256,
+        size: crate::types::nonzero_u64::<256>(),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(crate::types::nonzero_u32::<4>()),
         flags: BufferFlags::empty(),
     }
 }
@@ -22,8 +22,8 @@ fn desc() -> BufferDesc<'static> {
 fn texture_desc(format: TextureFormat, kind: TextureKind) -> TextureDesc<'static> {
     TextureDesc {
         label: None,
-        width: 4,
-        height: 4,
+        width: crate::types::nonzero_u32::<4>(),
+        height: crate::types::nonzero_u32::<4>(),
         format,
         kind,
         flags: TextureFlags::empty(),
@@ -72,8 +72,8 @@ fn drop_inside_with_mock_backend_defers_destroy_until_closure_returns() -> Resul
     let buffer = device.create_buffer(&desc())?;
     let texture = device.create_texture(&TextureDesc {
         label: None,
-        width: 4,
-        height: 4,
+        width: crate::types::nonzero_u32::<4>(),
+        height: crate::types::nonzero_u32::<4>(),
         format: TextureFormat::Rgba8Unorm,
         kind: TextureKind::Direct,
         flags: TextureFlags::empty(),

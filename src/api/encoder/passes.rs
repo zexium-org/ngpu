@@ -2,7 +2,9 @@ use super::super::pipeline::{ComputePipeline, ExpectedCategories, RayTracingPipe
 use super::super::resource::{BindlessId, Buffer};
 use super::{CommandEncoder, ResourceUse, Stage};
 use crate::backend::{BarrierResource, GpuCommand};
+use crate::types::{PushWords, WorkgroupCount};
 
+#[must_use = "bind the pass to a variable; dropping it immediately records nothing"]
 pub struct ComputePass<'a> {
     pub(super) encoder: &'a mut CommandEncoder,
     pub(super) pipeline_bound: bool,
@@ -32,55 +34,50 @@ impl ComputePass<'_> {
     }
 
     /// Set push constants (user words, e.g. `BindlessId::get` values).
-    /// Empty records nothing; persists until the next set. At most 8 words;
-    /// more is a validation error returned by [`CommandEncoder::finish`].
-    pub fn set_push_constants(&mut self, words: &[u32]) {
+    /// Empty records nothing; persists until the next set. The word
+    /// count is capped by [`PushWords`] at compile time.
+    pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("set_push_constants before set_pipeline");
             return;
         }
-        self.encoder.bind(&[], words, &[]);
+        self.encoder.bind(&[], words.as_slice(), &[]);
     }
 
     /// Set resources and user words.
     ///
     /// `resources` maps to shader-declared slots in order; frame-table placement
-    /// happens at submit. Both empty records nothing. More than 8 user words,
-    /// and foreign, kind-mismatched, or expired ids, are validation errors
-    /// returned by [`CommandEncoder::finish`].
-    pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
+    /// happens at submit. Both empty records nothing. Foreign,
+    /// kind-mismatched, or expired ids are validation errors returned
+    /// by [`CommandEncoder::finish`].
+    pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("set_bindings before set_pipeline");
             return;
         }
-        self.encoder.bind(resources, words, &self.expected);
+        self.encoder
+            .bind(resources, words.as_slice(), &self.expected);
     }
 
-    /// Dispatch with explicit workgroup counts. Each dimension is at
-    /// most 65535: the portable per-dimension limit (Vulkan required
-    /// `maxComputeWorkGroupCount` is 65535 per dimension; D3D12
-    /// `D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION` is 65535).
-    /// A portable contract, not a queried device limit.
-    pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
+    /// Dispatch with explicit workgroup counts.
+    ///
+    /// Each dimension is a [`WorkgroupCount`], so the portable
+    /// per-dimension limit is enforced by the type.
+    pub fn dispatch_workgroups(&mut self, x: WorkgroupCount, y: WorkgroupCount, z: WorkgroupCount) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("dispatch_workgroups before set_pipeline");
-            return;
-        }
-        if x > 65535 || y > 65535 || z > 65535 {
-            self.encoder
-                .fail_validation("dispatch workgroup count exceeds 65535 per dimension");
             return;
         }
         self.encoder.check_dispatch_declares("dispatch", None);
         self.encoder.flush_declared_uses();
         self.encoder.push(GpuCommand::Dispatch {
             label: None,
-            workgroups_x: x,
-            workgroups_y: y,
-            workgroups_z: z,
+            workgroups_x: x.get(),
+            workgroups_y: y.get(),
+            workgroups_z: z.get(),
         });
     }
 
@@ -115,6 +112,7 @@ impl ComputePass<'_> {
     }
 }
 
+#[must_use = "bind the pass to a variable; dropping it immediately records nothing"]
 pub struct RayTracingPass<'a> {
     pub(super) encoder: &'a mut CommandEncoder,
     pub(super) pipeline_bound: bool,
@@ -144,30 +142,31 @@ impl RayTracingPass<'_> {
         self.expected = pipeline.expected_categories();
     }
 
-    /// Set push constants (user words). At most 8 words; more is a
-    /// validation error returned by [`CommandEncoder::finish`].
-    pub fn set_push_constants(&mut self, words: &[u32]) {
+    /// Set push constants (user words). The word count is capped by
+    /// [`PushWords`] at compile time.
+    pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("set_push_constants before set_pipeline");
             return;
         }
-        self.encoder.bind(&[], words, &[]);
+        self.encoder.bind(&[], words.as_slice(), &[]);
     }
 
     /// Set resources and user words.
     ///
     /// `resources` maps to shader-declared slots in order; frame-table placement
-    /// happens at submit. Both empty records nothing. More than 8 user words,
-    /// and foreign, kind-mismatched, or expired ids, are validation errors
-    /// returned by [`CommandEncoder::finish`].
-    pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
+    /// happens at submit. Both empty records nothing. Foreign,
+    /// kind-mismatched, or expired ids are validation errors returned
+    /// by [`CommandEncoder::finish`].
+    pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("set_bindings before set_pipeline");
             return;
         }
-        self.encoder.bind(resources, words, &self.expected);
+        self.encoder
+            .bind(resources, words.as_slice(), &self.expected);
     }
 
     /// `TraceRays` with ray counts (not workgroups). Each dimension is
