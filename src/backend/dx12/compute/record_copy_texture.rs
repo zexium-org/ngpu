@@ -29,7 +29,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
                     .entries
                     .get(src)
                     .context("CopyTexture: src texture not found")?;
-                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
+                let owned = (ts.resource.clone(), ts.last_layout.get(), ts.is_storage);
                 drop(textures_read);
                 owned
             };
@@ -39,7 +39,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
                     .entries
                     .get(dst)
                     .context("CopyTexture: dst texture not found")?;
-                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
+                let owned = (ts.resource.clone(), ts.last_layout.get(), ts.is_storage);
                 drop(textures_read);
                 owned
             };
@@ -122,10 +122,10 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
             {
                 let mut textures_write = scope.textures().write_unpoisoned();
                 if let Some(ts) = textures_write.entries.get_mut(src) {
-                    ts.last_layout = src_post_state.1;
+                    ts.last_layout.set(src_post_state.1);
                 }
                 if let Some(ts) = textures_write.entries.get_mut(dst) {
-                    ts.last_layout = dst_post_state.1;
+                    ts.last_layout.set(dst_post_state.1);
                 }
             }
         }
@@ -147,7 +147,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
                     "CopyTextureRegion: src mip_level {} out of range",
                     src_region.mip_level
                 );
-                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
+                let owned = (ts.resource.clone(), ts.last_layout.get(), ts.is_storage);
                 drop(textures_read);
                 owned
             };
@@ -162,7 +162,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
                     "CopyTextureRegion: dst mip_level {} out of range",
                     dst_region.mip_level
                 );
-                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
+                let owned = (ts.resource.clone(), ts.last_layout.get(), ts.is_storage);
                 drop(textures_read);
                 owned
             };
@@ -276,10 +276,10 @@ pub(in crate::backend::dx12) fn record_copy_texture_command(
             {
                 let mut textures_write = scope.textures().write_unpoisoned();
                 if let Some(ts) = textures_write.entries.get_mut(src) {
-                    ts.last_layout = src_post_state.1;
+                    ts.last_layout.set(src_post_state.1);
                 }
                 if let Some(ts) = textures_write.entries.get_mut(dst) {
-                    ts.last_layout = dst_post_state.1;
+                    ts.last_layout.set(dst_post_state.1);
                 }
             }
         }

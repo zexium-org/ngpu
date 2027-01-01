@@ -3,8 +3,8 @@ use super::{
     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN,
     DXGI_SAMPLE_DESC, DeviceHandle, Dx12State, HeapKind, ID3D12Resource, Result, RwLockExt, Slot,
-    TextureFlags, TextureFormat, TextureHandle, TextureKind, TextureState, create_texture_views,
-    format_to_dxgi, initialize_placed_texture,
+    TextureFlags, TextureFormat, TextureHandle, TextureKind, TextureLayoutState, TextureState,
+    create_texture_views, format_to_dxgi, initialize_placed_texture,
 };
 
 /// Placed in a size-class heap block; slot returns to the pool on destroy.
@@ -136,7 +136,7 @@ pub(in crate::backend::dx12) fn create(
             mip_levels: extent.mip_levels,
             sampled_offset,
             storage_offsets,
-            last_layout,
+            last_layout: TextureLayoutState::new(last_layout),
             is_storage,
             transient_placed: false,
             heap_slot: Some(heap_slot),

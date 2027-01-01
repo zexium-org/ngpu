@@ -68,7 +68,7 @@ pub(in crate::backend::dx12) fn record_barrier_command(
                                 ctx.on_direct_queue,
                             );
                             let tracked_before = texture_barrier_state_for_layout(
-                                ts.last_layout,
+                                ts.last_layout.get(),
                                 ctx.on_direct_queue,
                             );
                             let (sync_before, access_before) = union_before_state(
@@ -85,7 +85,7 @@ pub(in crate::backend::dx12) fn record_barrier_command(
                                 tracked_before.2,
                                 layout_after,
                             ));
-                            ts.last_layout = layout_after;
+                            ts.last_layout.set(layout_after);
                         }
                     }
                     // No public stream carries this yet; the render pass transitions depth.

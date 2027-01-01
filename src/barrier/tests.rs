@@ -176,6 +176,59 @@ fn pending_read_blocks_write_but_not_read() {
 }
 
 #[test]
+fn read_to_read_layout_change_needs_barrier() {
+    // Sampled (SRV) -> storage read (UAV): no data hazard, layout differs.
+    let mut tracker = new_tracker();
+    tracker
+        .check_use(1, Usage::COMPUTE_SAMPLED_READ)
+        .expect("sampled read");
+    assert_eq!(
+        tracker.needed_barrier(&1, Usage::COMPUTE_STORAGE_READ),
+        Some((Usage::COMPUTE_SAMPLED_READ, Usage::COMPUTE_STORAGE_READ))
+    );
+    let violation = tracker
+        .check_use(1, Usage::COMPUTE_STORAGE_READ)
+        .expect_err("storage read after sampled read needs layout transition");
+    assert_eq!(violation.kind, BarrierViolationKind::LayoutMismatch);
+    tracker
+        .check_barrier(1, Usage::COMPUTE_SAMPLED_READ, Usage::COMPUTE_STORAGE_READ)
+        .expect("layout barrier");
+    tracker
+        .check_use(1, Usage::COMPUTE_STORAGE_READ)
+        .expect("storage read after barrier");
+
+    // Storage read -> copy read -> sampled read, via synced state.
+    let mut tracker = new_tracker();
+    tracker
+        .check_barrier(1, Usage::COPY_WRITE, Usage::COMPUTE_STORAGE_READ)
+        .expect("initial barrier");
+    assert_eq!(
+        tracker.needed_barrier(&1, Usage::COPY_READ),
+        Some((Usage::COMPUTE_STORAGE_READ, Usage::COPY_READ))
+    );
+    tracker
+        .check_barrier(1, Usage::COMPUTE_STORAGE_READ, Usage::COPY_READ)
+        .expect("copy layout barrier");
+    assert_eq!(
+        tracker.needed_barrier(&1, Usage::FRAGMENT_SAMPLED_READ),
+        Some((Usage::COPY_READ, Usage::FRAGMENT_SAMPLED_READ))
+    );
+
+    // Same layout class across stages needs no barrier.
+    let mut tracker = new_tracker();
+    tracker
+        .check_use(1, Usage::FRAGMENT_SAMPLED_READ)
+        .expect("fragment sampled");
+    assert_eq!(
+        tracker.needed_barrier(&1, Usage::COMPUTE_SAMPLED_READ),
+        None
+    );
+    tracker
+        .check_use(1, Usage::COMPUTE_SAMPLED_READ)
+        .expect("compute sampled after fragment sampled");
+}
+
+#[test]
 fn synced_mismatch_blocks_only_when_either_writes() {
     let mut tracker = new_tracker();
     tracker

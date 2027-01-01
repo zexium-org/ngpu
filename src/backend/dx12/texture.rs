@@ -2,7 +2,9 @@
 
 pub(in crate::backend::dx12) use super::barriers;
 pub(in crate::backend::dx12) use super::texture_heap::HeapKind;
-pub(in crate::backend::dx12) use super::types::{Dx12State, PendingDeletion, TextureState};
+pub(in crate::backend::dx12) use super::types::{
+    Dx12State, PendingDeletion, TextureLayoutState, TextureState,
+};
 pub(in crate::backend::dx12) use super::utils::{
     execute_command_lists_and_signal_device, format_to_dxgi, wait_for_fence,
 };

@@ -46,7 +46,7 @@ pub use registry::TextureSlotSet;
 pub use states::{
     AccelState, BufferState, BufferTraits, ComputePipelineState, FrameSync, MAX_FRAMES_IN_FLIGHT,
     PipelineState, RayTracingPipelineState, RenderTargetState, SamplerState, ShaderState,
-    SurfaceState, TextureState,
+    SurfaceState, TextureLayoutState, TextureState,
 };
 pub use tables::{
     AccelTable, BufferTable, ComputePipelineTable, PipelineTable, RTV_DSV_HEAP_CAPACITY,

@@ -1,4 +1,4 @@
-use super::{D3D12_BARRIER_LAYOUT, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, TextureHandle};
+use super::{D3D12_PLACED_SUBRESOURCE_FOOTPRINT, TextureHandle};
 
 pub(in crate::backend::dx12) enum TextureUploadSource {
     /// Returned to the pool after execution.
@@ -25,7 +25,9 @@ pub(in crate::backend::dx12) struct StagedTextureUpload {
     pub dst_x: u32,
     pub dst_y: u32,
     pub mip_level: u32,
-    pub layout_before: D3D12_BARRIER_LAYOUT,
+    // No `layout_before`: staging runs before recording, and earlier
+    // commands in the same submit may transition the texture. The record
+    // path reads the texture's current `last_layout` instead.
 }
 
 #[derive(Clone, Copy)]

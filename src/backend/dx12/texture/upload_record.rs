@@ -1,8 +1,7 @@
 use super::{
-    Context, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-    D3D12_BARRIER_LAYOUT_COPY_DEST, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE, D3D12_BARRIER_SYNC_ALL,
-    D3D12_BARRIER_SYNC_COPY, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
-    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    Context, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_DEST,
+    D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COPY, D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
     D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, Dx12State,
     ID3D12CommandList, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, Interface, Result,
     RwLockExt, StagedTextureUpload, TextureHandle, TextureState, TextureUploadRegion,
@@ -20,7 +19,9 @@ pub(in crate::backend::dx12) fn record_staged_texture_upload(
     let texture = textures
         .get(&upload.texture_handle)
         .context("record_staged_texture_upload: invalid texture")?;
-    let layout_before = upload.layout_before;
+    // Current resting layout at record time: earlier commands in this
+    // submit may have transitioned the texture since staging.
+    let layout_before = texture.last_layout.get();
     let layout_before_barrier =
         super::super::texture_layout_for_command_list(layout_before, on_direct_queue);
     let is_storage = texture.is_storage;
@@ -81,7 +82,7 @@ pub(in crate::backend::dx12) fn record_staged_texture_upload(
     unsafe { barriers::drop_texture_barriers(&mut b_to_shader) };
 
     if let Some(tex) = textures.get_mut(&upload.texture_handle) {
-        tex.last_layout = after_layout;
+        tex.last_layout.set(after_layout);
     }
     Ok(())
 }
@@ -150,22 +151,27 @@ fn record_texture_group(
     tex_handle: TextureHandle,
     indices: &[usize],
 ) -> Result<()> {
-    let after_layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
-    let layout_before = indices
-        .first()
-        .and_then(|&first| copies.get(first))
-        .context("flush_pending_copies: empty texture group")?
-        .layout_before;
-    let layout_before_barrier = super::super::texture_layout_for_command_list(layout_before, true);
-    let resource = {
+    if indices.is_empty() {
+        anyhow::bail!("flush_pending_copies: empty texture group");
+    }
+    // Current resting layout at record time, and the post-copy state for
+    // this texture kind: storage textures rest in UAV, not SRV.
+    let (resource, layout_before, is_storage) = {
         let textures_read = state.resources.textures.read_unpoisoned();
-        textures_read
+        let texture = textures_read
             .entries
             .get(&tex_handle)
-            .context("flush_pending_copies: texture disappeared")?
-            .resource
-            .clone()
+            .context("flush_pending_copies: texture disappeared")?;
+        let result = (
+            texture.resource.clone(),
+            texture.last_layout.get(),
+            texture.is_storage,
+        );
+        drop(textures_read);
+        result
     };
+    let (post_access, after_layout) = post_copy_texture_state(is_storage, true);
+    let layout_before_barrier = super::super::texture_layout_for_command_list(layout_before, true);
 
     let mut b_to_copy = [barriers::texture_barrier_full(
         &resource,
@@ -199,7 +205,7 @@ fn record_texture_group(
             pResource: unsafe { std::mem::transmute_copy(&resource) },
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                SubresourceIndex: 0,
+                SubresourceIndex: copy.mip_level,
             },
         };
 
@@ -220,7 +226,7 @@ fn record_texture_group(
         D3D12_BARRIER_SYNC_COPY,
         D3D12_BARRIER_SYNC_ALL,
         D3D12_BARRIER_ACCESS_COPY_DEST,
-        D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+        post_access,
         D3D12_BARRIER_LAYOUT_COPY_DEST,
         after_layout,
     )];
@@ -230,7 +236,7 @@ fn record_texture_group(
     {
         let mut textures_write = state.resources.textures.write_unpoisoned();
         if let Some(tex) = textures_write.entries.get_mut(&tex_handle) {
-            tex.last_layout = after_layout;
+            tex.last_layout.set(after_layout);
         }
     }
 
