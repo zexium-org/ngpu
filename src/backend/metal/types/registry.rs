@@ -249,6 +249,16 @@ impl ResourceRegistry {
         Ok(local_index)
     }
 
+    /// Reserve a storage-buffer slot owned by a long-lived entity (a
+    /// frame-table row); owner releases via [`Self::free_slot`] once
+    /// no in-flight submission can read it.
+    ///
+    /// # Errors
+    /// On exhaustion.
+    pub fn reserve_storage_buffer_slot(&self) -> anyhow::Result<u32> {
+        Self::try_alloc_slot(crate::error::SlotCategory::Scattered, &self.storage_buffer)
+    }
+
     /// Reserve a slot owned by a long-lived entity (e.g. surface drawable); owner
     /// releases via [`DescriptorRegistry::release_storage_image_slot`].
     ///

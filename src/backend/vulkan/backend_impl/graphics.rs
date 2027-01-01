@@ -89,6 +89,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
         let frame_table =
             frame_table::ensure_legacy_frame_table(&self.state, &instance, device_handle)?;
         let render_resources = render_target::RenderToResources {
+            instance: &instance,
             devices: &self.state.devices.logical,
             textures: &self.state.resources.textures,
             frame_table: &frame_table,
@@ -103,7 +104,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
             target,
             colors,
             commands,
-            |cmd, cmds, logical_device, current_pipeline, depth_format| {
+            |cmd, cmds, logical_device, current_pipeline, depth_format, frame_table_slot| {
                 let pipelines_read = self.state.resources.pipelines.read_unpoisoned();
                 let buffers_read = self.state.resources.buffers.read_unpoisoned();
                 render_commands::record(
@@ -113,7 +114,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
                     &pipelines_read.entries,
                     &buffers_read.entries,
                     current_pipeline,
-                    (frame_table.selector_slot, frame_table.table_slot),
+                    frame_table_slot,
                     depth_format,
                 )
             },

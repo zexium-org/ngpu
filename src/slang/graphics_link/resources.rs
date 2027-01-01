@@ -1,6 +1,5 @@
 use super::super::virtual_main::{EntryDef, Param, ParamKind, Stage, flatten_bindless_params};
 use super::types::{PipelineResource, PipelineResourceContract, SlotRemap};
-use crate::backend::shared::MAX_DISPATCH_RESOURCES;
 use crate::checked::sat_u32;
 use crate::error::Result;
 use crate::types::{ResourceAccess, ResourceCategory};
@@ -155,19 +154,9 @@ pub(super) fn merge_named_resources(
         let _ = stage;
     }
 
-    if order.len() > MAX_DISPATCH_RESOURCES {
-        let contributors: Vec<String> = ordered_stages
-            .iter()
-            .map(|(_, label, res)| format!("{label} ({})", res.len()))
-            .collect();
-        return Err(crate::error::NgpuError::Validation(format!(
-            "graphics pipeline bindless contract has {} unique resources (limit is {MAX_DISPATCH_RESOURCES}). \
-             Contributing stages: {}. Split unused resources out of virtual-main, or share names across stages.",
-            order.len(),
-            contributors.join(", ")
-        )));
-    }
-
+    // No resource-count cap: indices live in the frame table, whose
+    // capacity follows the staging length, so graphics and compute
+    // accept the same counts.
     let resources: Vec<PipelineResource> = order
         .iter()
         .map(|n| by_name.remove(n).context("resource recorded in order"))

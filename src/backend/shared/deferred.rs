@@ -55,6 +55,12 @@ impl<K, V> DeferredQueue<K, V> {
         }
     }
 
+    #[cfg(any(
+        test,
+        feature = "vulkan",
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    ))]
     pub const fn len(&self) -> usize {
         self.len
     }
@@ -70,6 +76,12 @@ impl<K, V> DeferredQueue<K, V> {
     }
 
     /// Estimated bytes held by pending entries (see `push_sized`).
+    #[cfg(any(
+        test,
+        feature = "vulkan",
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    ))]
     pub const fn pending_bytes(&self) -> u64 {
         self.pending_bytes
     }
@@ -170,17 +182,20 @@ impl<C, V> RequirementQueue<C, V> {
         }
     }
 
+    #[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
     pub const fn len(&self) -> usize {
         self.len
     }
 
     /// Estimated bytes held by pending entries (see `push_sized`).
+    #[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
     pub const fn pending_bytes(&self) -> u64 {
         self.pending_bytes
     }
 
     /// Take every entry, retired or not. Teardown only: scans the slab,
     /// whose capacity is bounded by the peak pending count.
+    #[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
     pub fn drain_everything(&mut self) -> Vec<(Vec<(C, u64)>, V)> {
         self.buckets.clear();
         self.empty_ids.clear();
@@ -316,6 +331,7 @@ impl<C: Copy + Eq + Hash, V> RequirementQueue<C, V> {
 
 /// Union of requirement lists, max seq per context. Exhaustion-only:
 /// combines the slot-reclamation and device-deletion blocker scans.
+#[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub fn union_requirements<C: Copy + Eq + Hash>(
     lists: impl IntoIterator<Item = Vec<(C, u64)>>,
 ) -> Vec<(C, u64)> {

@@ -47,20 +47,6 @@ pub enum Signal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueuedSignal {
     /// GPU completion handler advanced the monotonic timeline to `epoch`.
-    #[cfg_attr(
-        all(
-            not(any(test, feature = "mock")),
-            not(any(
-                feature = "vulkan",
-                all(feature = "dx12", target_os = "windows"),
-                all(feature = "metal", any(target_os = "macos", target_os = "ios"))
-            ))
-        ),
-        expect(
-            dead_code,
-            reason = "boundary signals are produced by GPU backends and the mock"
-        )
-    )]
     BoundaryCrossed {
         epoch: TimelineValue,
     },
@@ -251,7 +237,7 @@ thread_local! {
     // Clippy 1.100 false positive on the windows-gnu target: it fires
     // with and without the const initializer it suggests.
     #[cfg_attr(
-        target_os = "windows",
+        all(target_os = "windows", target_env = "gnu"),
         expect(
             clippy::missing_const_for_thread_local,
             reason = "initializer is already const; lint fires regardless on windows-gnu"

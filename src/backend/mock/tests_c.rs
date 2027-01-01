@@ -138,12 +138,7 @@ fn acquire_release_pairs_on_mock() {
     let device = backend.create_device(0).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     let (frame, _tex) = backend.begin_frame(surface, ctx).unwrap();
@@ -206,12 +201,7 @@ fn surface_frame_signals_stay_on_presenting_context() {
     let ctx_a = backend.create_context(device).unwrap();
     let ctx_b = backend.create_context(device).unwrap();
     let surface = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     let (frame, _tex) = backend.begin_frame(surface, ctx_a).unwrap();
@@ -273,12 +263,7 @@ fn counter_zero_after_resize() {
     let device = backend.create_device(0).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     let (_frame, _tex) = backend.begin_frame(surface, ctx).unwrap();
@@ -331,12 +316,7 @@ fn abandon_frame_settles_pending_and_signals_return_once() {
     let device = backend.create_device(0).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     let (_frame, _tex) = backend.begin_frame(surface, ctx).unwrap();

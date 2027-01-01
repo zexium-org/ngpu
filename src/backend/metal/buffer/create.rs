@@ -1,8 +1,6 @@
 use super::super::super::{BufferHandle, DeviceHandle};
 use super::super::mtl;
-use super::super::types::{
-    ARGUMENT_BUFFER_SIZE, BufferState, MAX_HEAP_SIZE, MetalState, ResourceRegistry,
-};
+use super::super::types::{ARGUMENT_BUFFER_SIZE, BufferState, MetalState, ResourceRegistry};
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
 use crate::types::BufferFlags;
@@ -40,12 +38,14 @@ fn allocate_mtl_storage_buffer(
     );
     let discrete = logical_device.memory.discrete;
     let host = buffer_is_host_visible(kind, flags, discrete);
-    let oversize = allocation_size > MAX_HEAP_SIZE;
-    let placement = match (host, discrete, oversize) {
-        (true, false, false) => MetalBufferPlacement::SharedHeap,
-        (true, _, _) => MetalBufferPlacement::SharedDevice,
-        (false, true, false) => MetalBufferPlacement::PrivateHeap,
-        (false, _, _) => MetalBufferPlacement::PrivateDevice,
+    // No size threshold: heap allocation is attempted at any size the
+    // device reports as a legal buffer length, and the standalone path
+    // below is the fallback when the driver refuses a heap for it.
+    let placement = match (host, discrete) {
+        (true, false) => MetalBufferPlacement::SharedHeap,
+        (true, true) => MetalBufferPlacement::SharedDevice,
+        (false, true) => MetalBufferPlacement::PrivateHeap,
+        (false, false) => MetalBufferPlacement::PrivateDevice,
     };
     let options = match placement {
         MetalBufferPlacement::SharedHeap | MetalBufferPlacement::SharedDevice => {

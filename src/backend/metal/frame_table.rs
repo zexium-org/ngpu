@@ -1,6 +1,6 @@
-//! Frame table: selector (arg slot 0) and device table (arg slot 1) encoded once;
-//! each segment snapshots its payload into its own staging buffer, blit-copied
-//! into its ring row in command-buffer order.
+//! Frame-table rows: each segment reserves its own row buffer, encoded
+//! at its own argument-buffer slot and read directly via `_rs2`; see
+//! `crate::frame_table`.
 
 mod context;
 mod prologue;

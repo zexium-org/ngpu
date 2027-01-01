@@ -1,6 +1,6 @@
 use super::super::mtl;
 use super::super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
-use super::context::{FrameTableSnapshot, row_byte_offset};
+use super::context::FrameTableSnapshot;
 use crate::backend::GpuCommand;
 use crate::checked::sat_u32;
 use crate::frame_table::{FRAME_TABLE_USER_SLOT_BASE, FrameTableStaging};
@@ -108,7 +108,7 @@ pub(in crate::backend::metal) fn run_prologue_for_device(
 ) -> Result<FrameTableSnapshot> {
     ld.frame_table
         .lock_unpoisoned()
-        .snapshot(&ld.device, staging_data, completed)
+        .snapshot(ld, staging_data, completed)
 }
 
 /// Park a committed submission's snapshots until `token` completes.
@@ -132,18 +132,15 @@ pub(in crate::backend::metal) fn release_snapshots_for_device(
         .release_snapshots(snapshots);
 }
 
-/// Snapshot the argument buffer and this segment's frame-table row into
-/// the Private GPU buffers, in command-buffer order before any encoder
-/// that reads them. Only the segment's row is copied, from its immutable
-/// snapshot source, so later segments and parallel submissions cannot
-/// change what this segment reads.
+/// Snapshot the argument buffer into its Private GPU copy, in
+/// command-buffer order before any encoder that reads it. Frame-table
+/// payloads need no copy: each segment's row buffer is encoded at its
+/// own argument slot and read directly by the shader.
 pub(in crate::backend::metal) fn stage_bindless_uploads(
     ld: &LogicalDevice,
     command_buffer: &mtl::CommandBufferRef,
-    snapshot: Option<&FrameTableSnapshot>,
 ) -> anyhow::Result<()> {
     let arg_gpu = &ld.argument_device;
-    let gpu_table = ld.frame_table.lock_unpoisoned().table.clone();
     mtl::flush_staging(&ld.argument_buffer, ARGUMENT_BUFFER_SIZE);
     let blit = command_buffer
         .blitCommandEncoder()
@@ -156,17 +153,6 @@ pub(in crate::backend::metal) fn stage_bindless_uploads(
             0,
             mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
         );
-    }
-    if let Some(snapshot) = snapshot.filter(|s| s.bytes > 0) {
-        unsafe {
-            blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
-                &snapshot.source,
-                0,
-                &gpu_table,
-                mtl::ns_uint(row_byte_offset(snapshot.row)),
-                mtl::ns_uint(snapshot.bytes),
-            );
-        }
     }
     blit.endEncoding();
     Ok(())

@@ -132,7 +132,13 @@ pub enum GpuCommand {
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
-    not(feature = "gpu"),
+    not(any(
+        test,
+        feature = "mock",
+        feature = "vulkan",
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    )),
     expect(dead_code, reason = "fields are read by GPU backends")
 )]
 pub enum GpuAccelCreate {
@@ -174,7 +180,7 @@ pub enum AccelBuildCommand {
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
-    not(feature = "gpu"),
+    not(any(feature = "vulkan", all(feature = "dx12", target_os = "windows"))),
     expect(dead_code, reason = "fields are read by GPU backends")
 )]
 pub struct GpuRayTracingPipelineDesc {
@@ -185,7 +191,13 @@ pub struct GpuRayTracingPipelineDesc {
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
-    not(feature = "gpu"),
+    not(any(
+        test,
+        feature = "mock",
+        feature = "vulkan",
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    )),
     expect(dead_code, reason = "fields are read by GPU backends")
 )]
 pub struct GpuMeshPipelineDesc {

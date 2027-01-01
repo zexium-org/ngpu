@@ -1,6 +1,6 @@
 use super::mtl;
 use super::staging::{DEFAULT_STAGING_CHUNK_SIZE, StagingBelt, TextureStagingPool};
-use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter};
+use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter, WAIT_SLICE};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
 use crate::sync::MutexExt;
@@ -232,22 +232,37 @@ pub(super) fn context_device(state: &MetalState, ctx: ContextHandle) -> Result<D
         .device)
 }
 
-/// Block until `seq` retires; `false` on timeout.
+/// Block until `seq` retires, with no total timeout: a legitimate
+/// long kernel is not a lost device. Waiter slices (`WAIT_SLICE`,
+/// a re-check interval, not a cap) only re-check the device-lost
+/// latch so work that will never retire surfaces as an error.
+///
+/// # Errors
+/// The device is gone or lost, or `seq` is unreached with nothing
+/// left to wait on (no in-flight command buffer and no context
+/// waiter below `seq`): that state is a bug or a burned value, and
+/// returning success would let callers reuse live resources.
 pub(super) fn wait_until_device_seq_at_least(
     state: &MetalState,
     device: DeviceHandle,
     seq: u64,
-    timeout: std::time::Duration,
-) -> bool {
+) -> Result<()> {
     if seq == 0 {
-        return true;
+        return Ok(());
     }
-    let start = std::time::Instant::now();
+    let ld = state
+        .devices
+        .logical
+        .get(&device)
+        .context("Invalid device handle")?;
     while device_retired(state, device) < seq {
-        if start.elapsed() >= timeout {
-            return false;
+        if let Some(error) = ld.take_cb_error() {
+            return Err(error);
         }
-        let remaining = timeout.saturating_sub(start.elapsed());
+        anyhow::ensure!(
+            !ld.is_device_lost(),
+            "Metal device is lost (earlier command buffer error)"
+        );
         if let Some(cb) = oldest_in_flight_cb(state, device) {
             cb.wait_until_completed();
             for sc_arc in state.contexts.map.values() {
@@ -267,18 +282,16 @@ pub(super) fn wait_until_device_seq_at_least(
             }
         });
         if let Some(waiter) = found_waiter {
-            let _ = waiter.wait_until(seq, remaining);
+            let _ = waiter.wait_until(seq, WAIT_SLICE);
             continue;
         }
-        debug_assert!(
-            device_retired(state, device) >= seq,
-            "device_retired ({}) lagged seq ({}) with nothing left to wait on",
-            device_retired(state, device),
-            seq
+        anyhow::bail!(
+            "device_retired ({}) lagged seq ({seq}) on device {device} \
+             with nothing left to wait on",
+            device_retired(state, device)
         );
-        return false;
     }
-    true
+    Ok(())
 }
 
 pub(super) fn oldest_in_flight_cb(

@@ -67,10 +67,10 @@ pub(super) fn wait_frame_slot_timelines(
         .at(next_slot)?
         .last_compute_timeline_value;
     if slot_copy > 0 {
-        super::super::context::wait_until_owner_seq_at_least(state, device_handle, slot_copy);
+        super::super::context::wait_until_owner_seq_at_least(state, device_handle, slot_copy)?;
     }
     if next_compute > 0 {
-        super::super::context::wait_until_device_seq_at_least(state, device_handle, next_compute);
+        super::super::context::wait_until_device_seq_at_least(state, device_handle, next_compute)?;
     }
     let slot_timeline = slot_copy.max(next_compute);
     if slot_timeline > 0 && timeline_checks {

@@ -61,7 +61,16 @@ impl<'w> Output<'w> {
     /// # Errors
     /// Surface or render target creation fails.
     pub fn window(device: &Device, queue: &Queue, window: &'w Window) -> ngpu::api::Result<Self> {
-        let surface = Surface::new(device, queue, window, &SurfaceConfig::default())?;
+        // The window size is the initial extent: platforms that do
+        // not fix one (Vulkan/Wayland) otherwise start occluded at
+        // (0, 0) until the first resize event.
+        let size = window.inner_size();
+        let config = SurfaceConfig {
+            initial_extent: std::num::NonZeroU32::new(size.width)
+                .zip(std::num::NonZeroU32::new(size.height)),
+            ..SurfaceConfig::default()
+        };
+        let surface = Surface::new(device, queue, window, &config)?;
         let target = Self::target_for(device, surface.format()?, surface.size()?, None)?;
         Ok(Self {
             sink: Sink::Window(surface),

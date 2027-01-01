@@ -66,19 +66,26 @@ pub(super) fn wait_surface_gpu_idle(
         .max()
         .unwrap_or(0);
 
-    if max_copy_timeline > 0 {
-        super::super::context::wait_until_owner_seq_at_least(
+    // Destroy is trait-void: a failed timeline wait is logged and
+    // the queue-idle backstop below still runs, so teardown never
+    // frees resources the GPU may still reference.
+    if max_copy_timeline > 0
+        && let Err(error) = super::super::context::wait_until_owner_seq_at_least(
             state,
             device_handle,
             max_copy_timeline,
-        );
+        )
+    {
+        tracing::warn!("surface destroy owner timeline wait failed: {error}");
     }
-    if max_compute_timeline > 0 {
-        super::super::context::wait_until_device_seq_at_least(
+    if max_compute_timeline > 0
+        && let Err(error) = super::super::context::wait_until_device_seq_at_least(
             state,
             device_handle,
             max_compute_timeline,
-        );
+        )
+    {
+        tracing::warn!("surface destroy compute timeline wait failed: {error}");
     }
 
     if let Some(ld) = state.devices.logical.get(&device_handle) {

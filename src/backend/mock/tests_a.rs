@@ -316,12 +316,7 @@ fn test_surface_format_default() {
     let device = backend.create_device(0).unwrap();
 
     let surface = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     assert_eq!(
@@ -367,12 +362,7 @@ fn test_surface_format_configurable() {
     let device = backend.create_device(0).unwrap();
 
     let surface = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     assert_eq!(backend.surface_format(surface), TextureFormat::Rgba8Unorm);
@@ -412,12 +402,7 @@ fn begin_frame_propagates_each_surface_error_once() {
     let device = backend.create_device(0).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     for expected in [

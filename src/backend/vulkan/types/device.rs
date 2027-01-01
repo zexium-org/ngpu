@@ -320,9 +320,20 @@ impl LogicalDevice {
         result.map_err(|e| anyhow::anyhow!("{e:?}"))
     }
 
+    /// Whether `value` was burned: its retire submit also failed, so
+    /// it will never signal and waits on it must error, not hang.
+    pub(crate) fn is_burned_timeline_value(&self, value: u64) -> bool {
+        value != 0
+            && self
+                .burned_timeline_values
+                .lock_unpoisoned()
+                .contains(&value)
+    }
+
     /// Timeline wait in slices: a burned value or a lost device must surface
     /// as an error instead of an unbounded `u64::MAX` wait. Long kernels are
-    /// not failed; slices only re-check the lost latch and worker failure.
+    /// not failed; slices only re-check the lost/burned latches. The
+    /// slice is a re-check interval, never a total timeout.
     pub(crate) fn wait_timeline_sliced(
         &self,
         semaphore: sys::Semaphore,
@@ -331,6 +342,21 @@ impl LogicalDevice {
         const SLICE_NS: u64 = 5_000_000_000;
         if value == 0 {
             return Ok(());
+        }
+        // Already-completed wins over the latches; otherwise a
+        // burned/lost value errors immediately instead of after a
+        // slice. A failed counter query falls through to the wait,
+        // which reports the real error.
+        if unsafe { self.device.get_semaphore_counter_value(semaphore) }
+            .is_ok_and(|completed| completed >= value)
+        {
+            return Ok(());
+        }
+        if self.is_burned_timeline_value(value) {
+            anyhow::bail!("submission for timeline value {value} failed before signalling");
+        }
+        if self.is_device_lost() {
+            anyhow::bail!("device lost while waiting for timeline value {value}");
         }
         let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
             semaphoreCount: sys::slice_len(std::slice::from_ref(&semaphore)),
@@ -344,11 +370,7 @@ impl LogicalDevice {
                     if self.is_device_lost() {
                         anyhow::bail!("device lost while waiting for timeline value {value}");
                     }
-                    if self
-                        .burned_timeline_values
-                        .lock_unpoisoned()
-                        .contains(&value)
-                    {
+                    if self.is_burned_timeline_value(value) {
                         anyhow::bail!(
                             "submission for timeline value {value} failed before signalling"
                         );
@@ -368,6 +390,8 @@ impl LogicalDevice {
         }
     }
 
+    /// Fence wait in slices; the slice is a lost-latch re-check
+    /// interval, never a total timeout.
     pub(crate) fn wait_fences_sliced(&self, fences: &[sys::Fence]) -> anyhow::Result<()> {
         const SLICE_NS: u64 = 5_000_000_000;
         loop {

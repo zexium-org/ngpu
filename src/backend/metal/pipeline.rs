@@ -294,13 +294,16 @@ const ZERO_THREADGROUP: mtl::MTLSize = mtl::MTLSize {
     depth: 0,
 };
 
-fn threadgroup_from_source(source: &str) -> mtl::MTLSize {
-    let [x, y, z] = crate::slang::parse_numthreads(source).unwrap_or([1, 1, 1]);
-    mtl::MTLSize {
+/// Threadgroup from `[numthreads]`; unparseable is an error, never
+/// an invented size (dispatch geometry must match the shader).
+fn threadgroup_from_source(source: &str) -> Result<mtl::MTLSize> {
+    let [x, y, z] = crate::slang::parse_numthreads(source)
+        .ok_or_else(|| anyhow::anyhow!("could not parse [numthreads] annotation"))?;
+    Ok(mtl::MTLSize {
         width: x as usize,
         height: y as usize,
         depth: z as usize,
-    }
+    })
 }
 
 fn mesh_threadgroups(
@@ -309,19 +312,24 @@ fn mesh_threadgroups(
     amplification: Option<ShaderHandle>,
     max_total: u64,
 ) -> Result<(mtl::MTLSize, mtl::MTLSize)> {
-    let mesh_threadgroup = threadgroup_from_source(&mesh_state.slang_source);
-    // Without an object shader the dispatch still needs a valid size;
-    // (0,0,0) is a validation error, (1,1,1) is the documented filler.
-    let object_threadgroup = amplification
-        .and_then(|amp| state.resources.shaders.get(&amp))
-        .map_or(
-            mtl::MTLSize {
-                width: 1,
-                height: 1,
-                depth: 1,
-            },
-            |s| threadgroup_from_source(&s.slang_source),
-        );
+    let mesh_threadgroup = threadgroup_from_source(&mesh_state.slang_source)?;
+    // Without an object shader, (1,1,1) is the documented filler
+    // size; a named-but-missing amplification shader is an error.
+    let object_threadgroup = match amplification {
+        None => mtl::MTLSize {
+            width: 1,
+            height: 1,
+            depth: 1,
+        },
+        Some(amp) => threadgroup_from_source(
+            &state
+                .resources
+                .shaders
+                .get(&amp)
+                .with_context(|| format!("Invalid amplification shader {amp}"))?
+                .slang_source,
+        )?,
+    };
     let max_total = if max_total == 0 {
         1024
     } else {
@@ -439,7 +447,7 @@ pub(super) fn create_mesh(
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_threadgroup, validate_vertex_layout};
+    use super::{threadgroup_from_source, validate_threadgroup, validate_vertex_layout};
     use crate::types::{VertexAttribute, VertexBufferLayout, VertexFormat};
 
     fn layout(stride: u32, attrs: &[(u32, u32)]) -> VertexBufferLayout {
@@ -477,5 +485,15 @@ mod tests {
         assert!(validate_threadgroup(size(8, 8, 1), 1024, "compute").is_ok());
         assert!(validate_threadgroup(size(0, 1, 1), 1024, "compute").is_err());
         assert!(validate_threadgroup(size(64, 64, 1), 1024, "compute").is_err());
+    }
+
+    #[test]
+    fn threadgroup_from_source_requires_numthreads() {
+        let size = threadgroup_from_source("[numthreads(8, 4, 2)] void ms_main() {}")
+            .expect("parseable numthreads");
+        assert_eq!((size.width, size.height, size.depth), (8, 4, 2));
+        // No invented fallback size when absent or unparseable.
+        assert!(threadgroup_from_source("void ms_main() {}").is_err());
+        assert!(threadgroup_from_source("[numthreads(x, 1, 1)] void ms_main() {}").is_err());
     }
 }

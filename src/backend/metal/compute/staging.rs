@@ -9,10 +9,10 @@ use super::{
 pub(in super::super) fn record_commands_to_buffer<'a, C: Borrow<GpuCommand>>(
     cx: RecordContext<'a>,
     commands: &[C],
-    prologue_row: Option<u32>,
+    frame_table_slot: Option<u32>,
     uploads: &mut SubmissionUploads<'a>,
 ) -> Result<()> {
-    let mut recorder = CommandRecorder::new(cx, commands, prologue_row, uploads);
+    let mut recorder = CommandRecorder::new(cx, commands, frame_table_slot, uploads);
     for command in commands.iter().map(Borrow::borrow) {
         recorder.record(command)?;
     }

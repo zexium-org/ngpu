@@ -61,6 +61,9 @@ pub struct DeviceLimits {
     pub max_image_dimension_2d: u32,
     pub max_uniform_buffer_range: u64,
     pub max_storage_buffer_range: u64,
+    /// `minStorageBufferOffsetAlignment`: storage descriptor offsets
+    /// (window starts) must be multiples of this.
+    pub min_storage_buffer_offset_alignment: u64,
     pub max_vertex_input_attributes: u32,
     pub max_vertex_input_attribute_offset: u32,
     pub max_vertex_input_binding_stride: u32,
@@ -97,6 +100,7 @@ impl DeviceLimits {
             max_image_dimension_2d: limits.maxImageDimension2D,
             max_uniform_buffer_range: u64::from(limits.maxUniformBufferRange),
             max_storage_buffer_range: u64::from(limits.maxStorageBufferRange),
+            min_storage_buffer_offset_alignment: limits.minStorageBufferOffsetAlignment,
             max_vertex_input_attributes: limits.maxVertexInputAttributes,
             max_vertex_input_attribute_offset: limits.maxVertexInputAttributeOffset,
             max_vertex_input_binding_stride: limits.maxVertexInputBindingStride,

@@ -11,14 +11,8 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "legacy render_to_target path retained for backend parity"
-    )
-)]
 pub(in crate::backend::vulkan) struct RenderToResources<'a> {
+    pub(in super::super) instance: &'a sys::Instance,
     pub(in super::super) devices:
         &'a HashMap<DeviceHandle, super::super::types::SharedLogicalDevice>,
     pub(in super::super) textures: &'a SharedTextureTable,
@@ -28,13 +22,6 @@ pub(in crate::backend::vulkan) struct RenderToResources<'a> {
     pub(in super::super) validation: crate::validation_env::Validation,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "legacy render_to_target path retained for backend parity"
-    )
-)]
 pub(in crate::backend::vulkan) fn render_to<F>(
     resources: RenderToResources<'_>,
     render_targets: &SharedRenderTargetTable,
@@ -51,6 +38,7 @@ where
         &LogicalDevice,
         &mut Option<PipelineHandle>,
         Option<crate::types::DepthFormat>,
+        u32,
     ) -> Result<()>,
 {
     let logical_device = resources
@@ -79,16 +67,24 @@ where
         .context("Failed to begin command buffer")?;
 
     let mut row_guard = super::super::frame_table::RowReservation::new(resources.frame_table);
-    if has_bindings {
+    let frame_table_slot = if has_bindings {
         let row = super::super::frame_table::record_prologue_legacy(
-            resources.frame_table,
-            resources.buffers,
-            logical_device,
-            cmd,
+            super::super::frame_table::PrologueRecording {
+                frame_table: resources.frame_table,
+                instance: resources.instance,
+                device_handle,
+                buffers: resources.buffers,
+                ld: logical_device,
+                cmd,
+                on_graphics_queue: true,
+            },
             &staging_data,
         )?;
-        row_guard.add(row);
-    }
+        row_guard.add(row.index);
+        row.table_slot
+    } else {
+        0
+    };
 
     // Armed until the submit succeeds: a recording/end failure drops it
     // (rollback), a submit failure invalidates the tracked layouts.
@@ -103,7 +99,9 @@ where
         &lowered,
         cmd,
         &mut journal,
-        record_commands_fn,
+        |cb, cmds, ld, cur_pipe, depth_format| {
+            record_commands_fn(cb, cmds, ld, cur_pipe, depth_format, frame_table_slot)
+        },
     )?;
 
     let logical_device = resources

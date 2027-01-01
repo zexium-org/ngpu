@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-#[cfg(any(feature = "vulkan", feature = "dx12"))]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 use std::time::Instant;
 
 fn enabled() -> bool {
@@ -44,7 +44,7 @@ pub fn record(phase: &'static str, detail: &str, dur: Duration) {
     *t.n.entry(phase).or_insert(0) += 1;
 }
 
-#[cfg(any(feature = "vulkan", feature = "dx12"))]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub fn scope(phase: &'static str, detail: impl Into<String>) -> TimingScope {
     TimingScope {
         phase,
@@ -54,7 +54,7 @@ pub fn scope(phase: &'static str, detail: impl Into<String>) -> TimingScope {
     }
 }
 
-#[cfg(any(feature = "vulkan", feature = "dx12"))]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub struct TimingScope {
     phase: &'static str,
     detail: String,
@@ -62,7 +62,7 @@ pub struct TimingScope {
     active: bool,
 }
 
-#[cfg(any(feature = "vulkan", feature = "dx12"))]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 impl Drop for TimingScope {
     fn drop(&mut self) {
         if self.active {

@@ -7,10 +7,7 @@ use std::hash::{BuildHasher, Hash};
 use anyhow::{Result, anyhow};
 
 /// Lookup that reports an unregistered handle as an error.
-#[cfg_attr(
-    not(feature = "gpu"),
-    expect(dead_code, reason = "used by GPU backends")
-)]
+#[cfg(feature = "vulkan")]
 pub trait HandleMapExt<K, V> {
     /// Returns the value registered under `key`.
     ///
@@ -25,6 +22,7 @@ pub trait HandleMapExt<K, V> {
     fn require_mut(&mut self, key: &K) -> Result<&mut V>;
 }
 
+#[cfg(feature = "vulkan")]
 impl<K: Eq + Hash + Debug, V, S: BuildHasher> HandleMapExt<K, V> for HashMap<K, V, S> {
     fn require(&self, key: &K) -> Result<&V> {
         self.get(key)

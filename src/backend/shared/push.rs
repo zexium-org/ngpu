@@ -1,5 +1,3 @@
-/// Resources one dispatch may bind; indices live in the frame table, not push constants.
-pub const MAX_DISPATCH_RESOURCES: usize = 24;
 /// User words in [`PushLayout`]; entry scalar parameters and `set_bindings`
 /// words beyond this are validation errors, never silently dropped.
 pub const MAX_USER_SLOTS: usize = 8;
@@ -25,7 +23,7 @@ pub const DISPATCH_BATCH_STRIDE: usize = TOTAL_PUSH_BYTES + 3 * 4;
 
 /// Packed 44-byte push/root-constant/`set_bytes` layout for all backends:
 /// bytes 0-31 user params (8 x u32), bytes 32-43 frame-table routing (dispatch base,
-/// selector slot, table slot). Resource indices live in the frame table, not here.
+/// unused selector word, row table slot). Resource indices live in the frame table, not here.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct PushLayout {
@@ -39,7 +37,10 @@ unsafe impl bytemuck::Pod for PushLayout {}
 unsafe impl bytemuck::Zeroable for PushLayout {}
 
 impl PushLayout {
-    #[cfg(any(feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        feature = "vulkan",
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    ))]
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(self)
@@ -62,35 +63,32 @@ pub fn fill_frame_table_dispatch(layout: &mut PushLayout, dispatch_base: u32, us
     }
 }
 
+/// `_rs1`: former selector slot, now unused; retained so the push
+/// layout (and generated wrapper words) does not change.
 pub const FRAME_TABLE_SELECTOR_SLOT_WORD: usize = 1;
 pub const FRAME_TABLE_TABLE_SLOT_WORD: usize = 2;
 
-/// Record-time fill of the context's frame-table slots (`_rs1`/`_rs2`). Context-agnostic
-/// lowering leaves them zero; backends set them per context so concurrent contexts
-/// never share mutable descriptor slots.
+/// Record-time fill of the segment's frame-table row slot (`_rs2`).
+/// Context-agnostic lowering leaves it zero; backends patch the row
+/// they reserved for the segment, so segments never share a mutable
+/// table. `_rs1` stays zero.
 #[inline]
-pub const fn set_frame_table_slots(layout: &mut PushLayout, selector_slot: u32, table_slot: u32) {
-    layout.routing[FRAME_TABLE_SELECTOR_SLOT_WORD] = selector_slot;
+pub const fn set_frame_table_slots(layout: &mut PushLayout, table_slot: u32) {
+    layout.routing[FRAME_TABLE_SELECTOR_SLOT_WORD] = 0;
     layout.routing[FRAME_TABLE_TABLE_SLOT_WORD] = table_slot;
 }
 
-/// Patch frame-table slot words in every `DispatchBatch` entry (built zeroed; set at record time).
-pub fn patch_dispatch_batch_frame_table_slots(
-    arg_data: &mut [u8],
-    count: usize,
-    selector_slot: u32,
-    table_slot: u32,
-) {
-    let sel_off = (MAX_USER_SLOTS + FRAME_TABLE_SELECTOR_SLOT_WORD) * 4;
+/// Patch the frame-table row slot word in every `DispatchBatch` entry
+/// (built zeroed; set at record time).
+#[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
+pub fn patch_dispatch_batch_frame_table_slots(arg_data: &mut [u8], count: usize, table_slot: u32) {
     let tab_off = (MAX_USER_SLOTS + FRAME_TABLE_TABLE_SLOT_WORD) * 4;
     for entry in arg_data.chunks_mut(DISPATCH_BATCH_STRIDE).take(count) {
         if entry.len() < TOTAL_PUSH_BYTES {
             break;
         }
-        for (offset, slot) in [(sel_off, selector_slot), (tab_off, table_slot)] {
-            if let Some(bytes) = entry.get_mut(offset..offset + 4) {
-                bytes.copy_from_slice(&slot.to_ne_bytes());
-            }
+        if let Some(bytes) = entry.get_mut(tab_off..tab_off + 4) {
+            bytes.copy_from_slice(&table_slot.to_ne_bytes());
         }
     }
 }

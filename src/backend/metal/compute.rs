@@ -36,9 +36,6 @@ pub(super) use std::sync::Arc;
 pub(super) use std::sync::OnceLock;
 pub(super) use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Fallback when `[numthreads]` cannot be parsed.
-const DEFAULT_WORKGROUP: [u32; 3] = [64, 1, 1];
-
 mod encoder;
 mod graph;
 mod pipeline;
@@ -180,7 +177,7 @@ impl<'a> SubmissionUploads<'a> {
 struct CommandRecorder<'a, 'u> {
     cx: RecordContext<'a>,
     uploads: &'u mut SubmissionUploads<'a>,
-    prologue_row: Option<u32>,
+    frame_table_slot: Option<u32>,
     debug_groups: bool,
     active: ActiveEncoder,
     current_pipeline: Option<&'a ComputePipelineState>,
@@ -223,6 +220,6 @@ struct RenderPassSubmit<'a> {
     target: super::super::RenderTargetHandle,
     color_ops: &'a [crate::types::ColorPassOps],
     commands: &'a [RenderCommand],
-    prologue_row: Option<u32>,
+    frame_table_slot: Option<u32>,
     snapshot: Option<super::frame_table::FrameTableSnapshot>,
 }

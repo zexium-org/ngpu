@@ -34,7 +34,7 @@ pub(in super::super) fn begin_compute_encoder(
 ) -> Result<mtl::ComputeCommandEncoder> {
     const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
 
-    super::super::frame_table::stage_bindless_uploads(logical_device, command_buffer, snapshot)?;
+    super::super::frame_table::stage_bindless_uploads(logical_device, command_buffer)?;
     let encoder = pass
         .map_or_else(
             || command_buffer.computeCommandEncoder(),
@@ -59,24 +59,21 @@ pub(in super::super) fn begin_compute_encoder(
         residency.declare_for_compute(&encoder);
     }
 
-    // The snapshot blit above wrote the GPU argument buffer and frame
-    // table; declare both (and the selector encoded at slot 0) on this
-    // encoder so hazard tracking orders those writes before dispatch
-    // reads. Only the table was declared before, as read-only.
-    let frame_table = logical_device.frame_table.lock_unpoisoned();
-    let bindless_resources: [&mtl::ResourceRef; 3] = [
-        mtl::as_resource(&**logical_device.gpu_argument_buffer()),
-        mtl::as_resource(frame_table.table_buffer()),
-        mtl::as_resource(frame_table.selector_buffer()),
-    ];
+    // The blit above wrote the GPU argument buffer; declare it and
+    // this segment's frame-table row buffer so hazard tracking orders
+    // those writes before dispatch reads.
+    let mut bindless_resources: Vec<&mtl::ResourceRef> =
+        vec![mtl::as_resource(&**logical_device.gpu_argument_buffer())];
+    if let Some(snapshot) = snapshot {
+        bindless_resources.push(mtl::as_resource(&*snapshot.source));
+    }
     unsafe {
         encoder.useResources_count_usage(
-            std::ptr::NonNull::from(&bindless_resources).cast(),
+            std::ptr::NonNull::from(bindless_resources.as_slice()).cast(),
             bindless_resources.len(),
             mtl::MTLResourceUsage::Read,
         );
     }
-    drop(frame_table);
 
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(logical_device.gpu_argument_buffer()), 0, 0);

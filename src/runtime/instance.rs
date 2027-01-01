@@ -219,9 +219,14 @@ pub struct RuntimeDescriptor {
     /// `NGPU_PARTITION_SPLIT` overrides when it parses.
     pub compute_partition_split: Option<ComputePartitionSplit>,
 
-    /// Per-binding storage range cap (at least 4096); larger buffers bind
-    /// through windows of it.
+    /// Per-binding storage range cap; larger buffers bind through
+    /// windows starting half a range apart. Must be non-zero and a
+    /// multiple of twice the adapter's
+    /// [`super::RuntimeCapabilities::storage_binding_alignment`], so
+    /// half-range window steps satisfy the offset alignment. Values
+    /// above the adapter cap are rounded down to that multiple; the
+    /// effective value is reported by
+    /// [`super::Runtime::storage_binding_range`]. `None` uses the
+    /// adapter cap unchanged.
     pub storage_binding_range: Option<u64>,
 }
-
-pub(super) const MIN_STORAGE_BINDING_RANGE: u64 = 4096;

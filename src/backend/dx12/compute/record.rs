@@ -19,7 +19,11 @@ pub(in crate::backend::dx12) struct CmdCtx<'a> {
     pub(in crate::backend::dx12) current_compute_pipeline: Option<ComputePipelineHandle>,
     pub(in crate::backend::dx12) current_rt: Option<RayTracingPipelineHandle>,
     pub(in crate::backend::dx12) pending_deletions: Vec<super::super::types::PendingDeletion>,
-    pub(in crate::backend::dx12) frame_table_row: Option<u32>,
+    /// Rows reserved by compute segments in this list, drained into
+    /// the submission's row guard by the caller.
+    pub(in crate::backend::dx12) frame_table_rows: Vec<u32>,
+    /// Bindless slot of the current compute segment's row.
+    pub(in crate::backend::dx12) frame_table_slot: Option<u32>,
     #[expect(clippy::vec_box)]
     pub(in crate::backend::dx12) rt_geom_descs: Vec<Box<D3D12_RAYTRACING_GEOMETRY_DESC>>,
 }
@@ -45,7 +49,8 @@ impl<'a> CmdCtx<'a> {
             current_compute_pipeline: None,
             current_rt: None,
             pending_deletions: Vec::new(),
-            frame_table_row: None,
+            frame_table_rows: Vec::new(),
+            frame_table_slot: None,
             rt_geom_descs: Vec::new(),
         }
     }

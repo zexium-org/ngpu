@@ -239,7 +239,7 @@ pub(super) fn render_to(
     } else {
         None
     };
-    let prologue_row = snapshot.as_ref().map(|s| s.row);
+    let frame_table_slot = snapshot.as_ref().map(|s| s.table_slot);
 
     let render_target = state
         .resources
@@ -268,7 +268,7 @@ pub(super) fn render_to(
         .commandBuffer()
         .map(mtl::CommandBuffer::from)
         .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?;
-    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer, snapshot.as_ref())?;
+    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer)?;
     let encoder = command_buffer
         .renderCommandEncoderWithDescriptor(&render_pass)
         .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?;
@@ -277,11 +277,14 @@ pub(super) fn render_to(
     super::render_commands::declare_pass_resources(
         &encoder,
         logical_device,
-        &state.resources.buffers,
-        &state.resources.textures,
-        &state.resources.accels,
-        render_target.device_handle,
-        is_mesh,
+        super::render_commands::PassResourceDeclaration {
+            buffers: &state.resources.buffers,
+            textures: &state.resources.textures,
+            accels: &state.resources.accels,
+            device_handle: render_target.device_handle,
+            is_mesh,
+            snapshot: snapshot.as_ref(),
+        },
     )?;
 
     encoder.setViewport(mtl::MTLViewport {
@@ -304,7 +307,7 @@ pub(super) fn render_to(
         &lowered_commands,
         &state.resources.pipelines,
         &state.resources.buffers,
-        prologue_row,
+        frame_table_slot,
     )?;
 
     if is_mesh {

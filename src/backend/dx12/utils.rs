@@ -10,5 +10,5 @@ pub(super) use convert::{
 pub(super) use queue::{
     execute_command_lists_and_signal_device, execute_preallocated_context_submit,
     execute_with_waits_and_signal_device, signal_device_fence_allocated, wait_for_fence,
-    wait_for_fence_on_device, wait_for_fence_timeout,
+    wait_for_fence_on_device,
 };

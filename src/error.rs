@@ -82,6 +82,12 @@ impl SlotExhaustion {
     /// queries the backend's pending-requirement scan on catching
     /// this marker. Creation sites that know the full slot count
     /// (texture mips, import planes) override `needed` there.
+    #[cfg(any(
+        test,
+        feature = "vulkan",
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    ))]
     #[must_use]
     pub const fn new(category: SlotCategory) -> Self {
         Self {

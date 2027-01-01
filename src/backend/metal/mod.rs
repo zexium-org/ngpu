@@ -125,8 +125,6 @@ pub(in crate::backend::metal) fn wait_device_idle(
     state: &MetalState,
     device: DeviceHandle,
 ) -> Result<()> {
-    const WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(5000);
-
     let ld = state
         .devices
         .logical
@@ -139,11 +137,9 @@ pub(in crate::backend::metal) fn wait_device_idle(
         ld.submission_worker
             .wait_submitted_if_scheduled(target, target)?;
         ld.submission_worker.check_error()?;
-        while !context::wait_until_device_seq_at_least(state, device, target, WAIT_SLICE) {
-            if ld.is_device_lost() {
-                break;
-            }
-        }
+        // Sliced internally only to re-check the lost latch; the
+        // latched error (if any) propagates from the wait itself.
+        context::wait_until_device_seq_at_least(state, device, target)?;
     }
     if let Some(error) = ld.take_cb_error() {
         return Err(error);

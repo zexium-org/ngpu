@@ -280,6 +280,28 @@ float4 fs_main(SceneUniforms scene, Varying input) : SV_Target { return float4(1
 }
 
 #[test]
+fn more_than_24_unique_resources_link() {
+    // Regression: graphics link used to cap unique resources at 24
+    // while compute had no cap. Indices live in the frame table, so
+    // both accept any count the staging length covers.
+    let params: Vec<String> = (0..25).map(|i| format!("BufRO<uint> r{i}")).collect();
+    let src = format!(
+        r"
+struct VertIn {{ float2 pos : POSITION; }};
+struct Varying {{ float4 position : SV_Position; }};
+[ngpu_vertex]
+Varying vs_main(VertIn input) {{ Varying o; return o; }}
+[ngpu_fragment]
+float4 fs_main({}, Varying input) : SV_Target {{ return float4(1,0,0,1); }}
+",
+        params.join(", ")
+    );
+    let linked = link_raster_pipeline(&src, &src, None).unwrap().unwrap();
+    assert_eq!(linked.interface.resources.resources.len(), 25);
+    assert_eq!(linked.fs_remap.get("r24").copied(), Some(24));
+}
+
+#[test]
 fn slot_remap_fingerprint_separates_maps() {
     let mut a = SlotRemap::new();
     a.insert("scene".into(), 0);

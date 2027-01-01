@@ -22,6 +22,41 @@ fn compile_raygen_spirv() {
 }
 
 #[test]
+fn reflect_ray_payload_size() {
+    let compiler = SlangCompiler::new().expect("Slang compiler unavailable");
+    for (fields, expected) in [("uint hit;", 4), ("float4 a; float4 b;", 32)] {
+        let source = format!(
+            r#"
+            struct HitPayload {{ {fields} }};
+            [shader("miss")]
+            void rmiss_main(inout HitPayload payload) {{}}
+            [shader("closesthit")]
+            void rchit_main(inout HitPayload payload) {{}}
+            "#
+        );
+        let out = compiler
+            .compile_with_reflection(
+                &source,
+                ShaderTarget::Spirv,
+                &[
+                    ("rmiss_main", SlangStage::Miss),
+                    ("rchit_main", SlangStage::ClosestHit),
+                ],
+                &[],
+                &[],
+                &[],
+                OptimizationLevel::None,
+            )
+            .expect("miss/closest-hit SPIR-V compile failed");
+        assert_eq!(
+            out.reflection.ray_payload_size,
+            Some(expected),
+            "payload fields: {fields}"
+        );
+    }
+}
+
+#[test]
 fn compile_mesh_spirv() {
     let compiler = SlangCompiler::new().expect("Slang compiler unavailable");
     let source = r#"

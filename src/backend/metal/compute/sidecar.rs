@@ -18,20 +18,29 @@ pub(in super::super) fn resolve_host_sidecar(
     };
     let mut host_observed = Vec::with_capacity(s.host_observed_waits.len());
     for epoch in &s.host_observed_waits {
-        let waiter = state
-            .contexts
-            .map
-            .get(&epoch.context)
+        let (waiter, producer_device) = {
+            let sc = state
+                .contexts
+                .map
+                .get(&epoch.context)
+                .with_context(|| {
+                    format!(
+                        "host-observed wait: unknown producer context {:?}",
+                        epoch.context
+                    )
+                })?
+                .lock_unpoisoned();
+            (sc.timeline_waiter.clone(), sc.device)
+        };
+        let producer_ld = state
+            .devices
+            .logical
+            .get(&producer_device)
             .with_context(|| {
-                format!(
-                    "host-observed wait: unknown producer context {:?}",
-                    epoch.context
-                )
+                format!("host-observed wait: producer device {producer_device} is gone")
             })?
-            .lock_unpoisoned()
-            .timeline_waiter
             .clone();
-        host_observed.push((waiter, epoch.value));
+        host_observed.push((waiter, epoch.value, producer_ld));
     }
     let mut deferred_writes = Vec::with_capacity(s.deferred_host_writes.len());
     for w in &s.deferred_host_writes {

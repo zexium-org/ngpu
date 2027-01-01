@@ -19,7 +19,10 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 pub(super) struct MetalHostSidecar {
-    pub host_observed: Vec<(TimelineWaiter, TimelineValue)>,
+    /// Producer waiter, value, and producer device: the device's
+    /// lost latch is what aborts an unbounded wait on work that
+    /// will never signal.
+    pub host_observed: Vec<(TimelineWaiter, TimelineValue, SharedLogicalDevice)>,
     pub deferred_writes: Vec<MetalDeferredHostWrite>,
 }
 
@@ -38,10 +41,11 @@ fn apply_host_sidecar_before_gpu(sidecar: &MetalHostSidecar) -> Result<()> {
         return Ok(());
     }
     let _tz = crate::tracy_zone!("ngpu.submit_worker.mtl.apply_host_sidecar_before_gpu");
-    for (waiter, value) in &sidecar.host_observed {
-        if !waiter.wait_until(*value, std::time::Duration::from_secs(120)) {
-            anyhow::bail!("host-observed wait timed out waiting for timeline value {value}");
-        }
+    for (waiter, value, producer_ld) in &sidecar.host_observed {
+        // No total cap: slices only re-check the producer latch.
+        super::types::wait_until_sliced(waiter, *value, producer_ld).map_err(|error| {
+            error.context(format!("host-observed wait for timeline value {value}"))
+        })?;
     }
     for w in &sidecar.deferred_writes {
         let end = w.offset.checked_add(w.data.len() as u64).ok_or_else(|| {

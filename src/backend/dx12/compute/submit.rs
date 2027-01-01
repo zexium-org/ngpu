@@ -393,7 +393,7 @@ fn submit_with_slot(
     claim_pending_texture_inits(scope, &command_list7, on_device_queue);
 
     let mut row_guard = super::super::frame_table::RowReservation::new(scope.frame_table());
-    let (belt_idx_final, pending_deletions, frame_table_row, _rt_geom_keep) = {
+    let (belt_idx_final, pending_deletions, frame_table_rows, _rt_geom_keep) = {
         let _tz_cmds = tracy_zone!("dx12.submit.record_commands");
         let mut cmd_ctx = CmdCtx::new(
             command_list,
@@ -404,8 +404,8 @@ fn submit_with_slot(
         );
         for cmd in commands {
             record_gpu_command(scope, device_handle, ctx, &mut cmd_ctx, cmd)?;
-            if let Some(row) = cmd_ctx.frame_table_row {
-                row_guard.set(row);
+            for row in cmd_ctx.frame_table_rows.drain(..) {
+                row_guard.add(row);
             }
         }
         debug_assert_eq!(
@@ -416,7 +416,7 @@ fn submit_with_slot(
         (
             cmd_ctx.belt_idx,
             cmd_ctx.pending_deletions,
-            row_guard.take(),
+            row_guard.take_rows(),
             cmd_ctx.rt_geom_descs,
         )
     };
@@ -437,7 +437,7 @@ fn submit_with_slot(
             device_handle,
             slot_idx,
             used_slots,
-            frame_table_row,
+            frame_table_rows,
             pending_deletions,
         },
         StagingFinish {

@@ -14,10 +14,11 @@ pub trait PendingSubmit: Send {
 pub(super) enum WorkerMessage {
     #[cfg_attr(
         not(any(
-            feature = "graphics",
+            test,
+            feature = "mock",
             feature = "vulkan",
-            feature = "dx12",
-            feature = "metal",
+            all(feature = "dx12", target_os = "windows"),
+            all(feature = "metal", any(target_os = "macos", target_os = "ios"))
         )),
         allow(dead_code)
     )]

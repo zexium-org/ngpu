@@ -6,11 +6,8 @@ use crate::runtime::Runtime;
 use crate::shader::ShaderModule;
 use std::sync::Arc;
 
-/// DX12 payload cap; keep payloads within it for Vulkan portability.
-pub const MAX_RAY_PAYLOAD_BYTES: u32 = 128;
-
 /// Triangle-hit RT pipeline (raygen/miss/closest-hit), backend SBT.
-/// Bind like compute from the raygen signature. Recursion depth 1.
+/// Bind like compute from the raygen signature.
 pub struct RayTracingPipeline {
     _device: Runtime,
     backend: SharedBackend,
@@ -18,6 +15,14 @@ pub struct RayTracingPipeline {
 }
 
 /// Shader modules for [`crate::api::Device::create_ray_tracing_pipeline`].
+///
+/// Contract: triangle hit group only (no any-hit, intersection, or
+/// callable shaders); hit attributes are the built-in barycentrics
+/// (`float2`, 8 bytes); trace recursion depth is 1, so miss and
+/// closest-hit shaders must not call `TraceRay`. The payload struct
+/// must be the same type in all three stages; its size is derived
+/// from shader reflection, not capped by ngpu — the device limit
+/// applies and exceeding it fails pipeline creation.
 pub struct RayTracingPipelineDesc<'a> {
     /// `[ngpu_raygen]` / `rgen_main` module.
     pub raygen: &'a ShaderModule,

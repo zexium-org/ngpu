@@ -50,11 +50,11 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
 
     /// Lower the pass and, if it binds resources, record a prologue into a
     /// row reserved for this render segment alone. Returns the lowered
-    /// commands and whether the selector now points at the render row.
+    /// commands and the render row's bindless slot, if one was reserved.
     pub(super) fn prepare_render_frame_table(
         &mut self,
         render_cmds: &[RenderCommand],
-    ) -> Result<(Vec<RenderCommand>, bool)> {
+    ) -> Result<(Vec<RenderCommand>, Option<u32>)> {
         let scope = self.scope;
         let view = &self.scope.view;
         let ctx = self.scope.ctx;
@@ -68,12 +68,14 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                 view.pipelines,
                 render_cmds,
             )?;
-        if has_render_bindings {
+        let render_slot = if has_render_bindings {
             let row = super::super::super::frame_table::record_prologue(
                 view.contexts,
                 ctx,
                 super::super::super::frame_table::PrologueRecording {
                     frame_table: &scope.frame_table,
+                    instance: view.instance,
+                    device_handle: scope.device_handle,
                     buffers: view.buffers,
                     ld: logical_device,
                     cmd,
@@ -81,19 +83,12 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                 },
                 &staging_data,
             )?;
-            self.row_guard.add(row);
-        }
-        Ok((lowered, has_render_bindings))
-    }
-
-    fn prologue_recording(&self) -> super::super::super::frame_table::PrologueRecording<'_> {
-        super::super::super::frame_table::PrologueRecording {
-            frame_table: &self.scope.frame_table,
-            buffers: self.scope.view.buffers,
-            ld: self.logical_device,
-            cmd: self.cmd,
-            on_graphics_queue: self.on_graphics_queue,
-        }
+            self.row_guard.add(row.index);
+            Some(row.table_slot)
+        } else {
+            None
+        };
+        Ok((lowered, render_slot))
     }
 
     pub(super) fn barrier_after_render_pass(&self) {
@@ -140,8 +135,10 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
     ) -> Result<()> {
         let _tz = tracy_zone!("vk.render_pass");
         self.barrier_before_render_pass();
-        let (lowered, selector_switched) = self.prepare_render_frame_table(render_cmds)?;
-        let scope = self.scope;
+        let (lowered, render_slot) = self.prepare_render_frame_table(render_cmds)?;
+        // Already-lowered binds without render staging read the compute
+        // segment's row; fresh render binds read the render row.
+        let frame_table_slot = render_slot.or(self.compute_frame_table_slot).unwrap_or(0);
         let view = &self.scope.view;
         let device_handle = self.scope.device_handle;
         let cmd = self.cmd;
@@ -165,21 +162,12 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                     &pipelines_read.entries,
                     &buffers_read.entries,
                     cur_pipe,
-                    (
-                        scope.frame_table.selector_slot,
-                        scope.frame_table.table_slot,
-                    ),
+                    frame_table_slot,
                     depth_format,
                 )
             },
         )?;
         self.barrier_after_render_pass();
-        if selector_switched && let Some(row) = self.compute_frame_table_row {
-            super::super::super::frame_table::record_selector_restore(
-                self.prologue_recording(),
-                row,
-            )?;
-        }
         Ok(())
     }
 

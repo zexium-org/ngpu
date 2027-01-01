@@ -78,7 +78,94 @@ impl SlangCompiler {
             push_constant_slot_kinds: Vec::new(),
             binding_element_strides: Vec::new(),
             stage_interfaces: self.extract_stage_interfaces(reflection_ptr),
+            ray_payload_size: self.extract_ray_payload_size(reflection_ptr),
         }
+    }
+
+    /// Ray payload struct size from the miss / closest-hit entry
+    /// point's `inout` payload parameter (category `RayPayload`).
+    /// The raygen payload is a local and never appears as a parameter;
+    /// `TraceRay` requires the same payload type in every stage, so
+    /// the miss/hit declaration determines the size. `None` when no
+    /// entry point declares a payload.
+    pub(super) fn extract_ray_payload_size(
+        &self,
+        reflection_ptr: *mut SlangReflection,
+    ) -> Option<u32> {
+        use crate::slang::ffi::SlangParameterCategory;
+
+        let mut payload_size: Option<u32> = None;
+        let ep_count = unsafe { (self.library.reflection_get_entry_point_count)(reflection_ptr) };
+        for i in 0..ep_count {
+            let ep =
+                unsafe { (self.library.reflection_get_entry_point_by_index)(reflection_ptr, i) };
+            if ep.is_null() {
+                continue;
+            }
+            let param_count =
+                unsafe { (self.library.reflection_entry_point_get_parameter_count)(ep) };
+            for p in 0..param_count {
+                let param =
+                    unsafe { (self.library.reflection_entry_point_get_parameter_by_index)(ep, p) };
+                if param.is_null() {
+                    continue;
+                }
+                let type_layout =
+                    unsafe { (self.library.reflection_variable_layout_get_type_layout)(param) };
+                if type_layout.is_null() {
+                    continue;
+                }
+                let category =
+                    unsafe { (self.library.reflection_type_layout_get_category)(type_layout) };
+                if category != SlangParameterCategory::RayPayload as i32 {
+                    continue;
+                }
+                let size = self.ray_payload_layout_size(type_layout);
+                if size > 0 {
+                    payload_size = Some(payload_size.map_or(size, |held| held.max(size)));
+                }
+            }
+        }
+        payload_size
+    }
+
+    /// Layout size under the `RayPayload` category; when Slang reports
+    /// zero for the whole struct, the field extent (largest
+    /// offset + size) is the payload size.
+    fn ray_payload_layout_size(
+        &self,
+        type_layout: *mut super::super::ffi::SlangReflectionTypeLayout,
+    ) -> u32 {
+        use crate::slang::ffi::SlangParameterCategory;
+
+        let category = SlangParameterCategory::RayPayload as i32;
+        let size = sat_u32(unsafe {
+            (self.library.reflection_type_layout_get_size)(type_layout, category)
+        });
+        if size > 0 {
+            return size;
+        }
+        let field_count =
+            unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
+        let mut extent = 0u32;
+        for i in 0..field_count {
+            let field =
+                unsafe { (self.library.reflection_type_layout_get_field_by_index)(type_layout, i) };
+            if field.is_null() {
+                continue;
+            }
+            let field_layout =
+                unsafe { (self.library.reflection_variable_layout_get_type_layout)(field) };
+            if field_layout.is_null() {
+                continue;
+            }
+            let offset = sat_u32(unsafe {
+                (self.library.reflection_variable_layout_get_offset)(field, category)
+            });
+            let field_size = self.ray_payload_layout_size(field_layout);
+            extent = extent.max(offset.saturating_add(field_size));
+        }
+        extent
     }
 
     pub(super) fn extract_stage_interfaces(
@@ -181,55 +268,31 @@ impl SlangCompiler {
         out
     }
 
-    /// Visits every field of `layout`, naming each after `parent_struct`.
-    ///
-    /// Returns whether `layout` has any field.
-    pub(super) fn collect_layout_fields(
-        &self,
-        layout: *mut super::super::ffi::SlangReflectionTypeLayout,
-        parent_struct: &str,
-        out: &mut Vec<crate::slang::graphics_link::StageIoField>,
-    ) -> bool {
-        let field_count = unsafe { (self.library.reflection_type_layout_get_field_count)(layout) };
-        for i in 0..field_count {
-            let field =
-                unsafe { (self.library.reflection_type_layout_get_field_by_index)(layout, i) };
-            if !field.is_null() {
-                self.collect_io_fields(field, parent_struct, out);
-            }
-        }
-        field_count > 0
-    }
-
-    /// Flattens an array of structs into the element's fields.
-    ///
-    /// Returns `false` when the layout is not an array of structs; nothing is collected then.
-    pub(super) fn collect_struct_array_io_fields(
+    /// Element layout/name when `type_layout` is an array of structs.
+    fn struct_array_elem(
         &self,
         type_layout: *mut super::super::ffi::SlangReflectionTypeLayout,
         field_name: &str,
-        out: &mut Vec<crate::slang::graphics_link::StageIoField>,
-    ) -> bool {
+    ) -> Option<(*mut super::super::ffi::SlangReflectionTypeLayout, String)> {
         use crate::slang::ffi::SlangTypeKind;
 
         let elem_layout =
             unsafe { (self.library.reflection_type_layout_get_element_type_layout)(type_layout) };
         if elem_layout.is_null() {
-            return false;
+            return None;
         }
         let elem_ty = unsafe { (self.library.reflection_type_layout_get_type)(elem_layout) };
         if elem_ty.is_null() {
-            return false;
+            return None;
         }
         let elem_kind = unsafe { (self.library.reflection_type_get_kind)(elem_ty) };
         if elem_kind != SlangTypeKind::Struct as i32 {
-            return false;
+            return None;
         }
         let elem_name =
             unsafe { optional_lossy_string((self.library.reflection_type_get_name)(elem_ty)) }
                 .unwrap_or_else(|| field_name.to_owned());
-        self.collect_layout_fields(elem_layout, &elem_name, out);
-        true
+        Some((elem_layout, elem_name))
     }
 
     pub(super) fn collect_io_fields(
@@ -238,47 +301,119 @@ impl SlangCompiler {
         parent_struct: &str,
         out: &mut Vec<crate::slang::graphics_link::StageIoField>,
     ) {
-        use crate::slang::ffi::{SlangScalarType, SlangTypeKind};
-        use crate::slang::graphics_link::{InterpolationMode, StageIoField, parse_semantic};
+        self.collect_stack(
+            vec![CollectWork::Io(var_layout, parent_struct.to_owned())],
+            out,
+        );
+    }
 
-        let variable =
-            unsafe { (self.library.reflection_variable_layout_get_variable)(var_layout) };
-        let field_name = if variable.is_null() {
-            String::new()
-        } else {
-            unsafe { optional_lossy_string((self.library.reflection_variable_get_name)(variable)) }
-                .unwrap_or_default()
-        };
+    /// Explicit-stack field walk: children are pushed in reverse so
+    /// fields collect in the same depth-first order recursion gave,
+    /// without a call-stack depth limit on nested structs. The
+    /// struct/array fallthrough decisions are known before
+    /// descending (field count / element kind), so no return-value
+    /// continuation is needed.
+    fn collect_stack(
+        &self,
+        mut stack: Vec<CollectWork>,
+        out: &mut Vec<crate::slang::graphics_link::StageIoField>,
+    ) {
+        use crate::slang::ffi::SlangTypeKind;
 
-        let type_layout =
-            unsafe { (self.library.reflection_variable_layout_get_type_layout)(var_layout) };
-        if type_layout.is_null() {
-            return;
-        }
-        let type_ptr = unsafe { (self.library.reflection_type_layout_get_type)(type_layout) };
-        if type_ptr.is_null() {
-            return;
-        }
-        let kind = unsafe { (self.library.reflection_type_get_kind)(type_ptr) };
-        let type_name =
-            unsafe { optional_lossy_string((self.library.reflection_type_get_name)(type_ptr)) }
-                .unwrap_or_default();
-
-        if kind == SlangTypeKind::Struct as i32 {
-            let struct_name = if type_name.is_empty() {
-                &field_name
-            } else {
-                &type_name
+        while let Some(work) = stack.pop() {
+            let (var_layout, parent_struct) = match work {
+                CollectWork::Layout(layout, parent_struct) => {
+                    let field_count =
+                        unsafe { (self.library.reflection_type_layout_get_field_count)(layout) };
+                    for i in (0..field_count).rev() {
+                        let field = unsafe {
+                            (self.library.reflection_type_layout_get_field_by_index)(layout, i)
+                        };
+                        if !field.is_null() {
+                            stack.push(CollectWork::Io(field, parent_struct.clone()));
+                        }
+                    }
+                    continue;
+                }
+                CollectWork::Io(var_layout, parent_struct) => (var_layout, parent_struct),
             };
-            if self.collect_layout_fields(type_layout, struct_name, out) {
-                return;
+
+            let variable =
+                unsafe { (self.library.reflection_variable_layout_get_variable)(var_layout) };
+            let field_name = if variable.is_null() {
+                String::new()
+            } else {
+                unsafe {
+                    optional_lossy_string((self.library.reflection_variable_get_name)(variable))
+                }
+                .unwrap_or_default()
+            };
+
+            let type_layout =
+                unsafe { (self.library.reflection_variable_layout_get_type_layout)(var_layout) };
+            if type_layout.is_null() {
+                continue;
             }
+            let type_ptr = unsafe { (self.library.reflection_type_layout_get_type)(type_layout) };
+            if type_ptr.is_null() {
+                continue;
+            }
+            let kind = unsafe { (self.library.reflection_type_get_kind)(type_ptr) };
+            let type_name =
+                unsafe { optional_lossy_string((self.library.reflection_type_get_name)(type_ptr)) }
+                    .unwrap_or_default();
+
+            if kind == SlangTypeKind::Struct as i32 {
+                let struct_name = if type_name.is_empty() {
+                    field_name.clone()
+                } else {
+                    type_name.clone()
+                };
+                let field_count =
+                    unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
+                if field_count > 0 {
+                    stack.push(CollectWork::Layout(type_layout, struct_name));
+                    continue;
+                }
+            }
+            if kind == SlangTypeKind::Array as i32
+                && let Some((elem_layout, elem_name)) =
+                    self.struct_array_elem(type_layout, &field_name)
+            {
+                stack.push(CollectWork::Layout(elem_layout, elem_name));
+                continue;
+            }
+
+            self.push_io_leaf(
+                var_layout,
+                field_name,
+                parent_struct,
+                type_ptr,
+                kind,
+                type_name,
+                out,
+            );
         }
-        if kind == SlangTypeKind::Array as i32
-            && self.collect_struct_array_io_fields(type_layout, &field_name, out)
-        {
-            return;
-        }
+    }
+
+    /// Append one leaf field (non-struct, non-array-of-struct) with
+    /// its semantic; struct leaves without a semantic are skipped.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "leaf identity is exactly these reflection facts"
+    )]
+    fn push_io_leaf(
+        &self,
+        var_layout: *mut super::super::ffi::SlangReflectionVariableLayout,
+        field_name: String,
+        parent_struct: String,
+        type_ptr: *mut super::super::ffi::SlangReflectionType,
+        kind: i32,
+        type_name: String,
+        out: &mut Vec<crate::slang::graphics_link::StageIoField>,
+    ) {
+        use crate::slang::ffi::SlangTypeKind;
+        use crate::slang::graphics_link::{InterpolationMode, StageIoField, parse_semantic};
 
         let semantic_raw = unsafe {
             optional_lossy_string((self.library.reflection_variable_layout_get_semantic_name)(
@@ -302,15 +437,13 @@ impl SlangCompiler {
         } else {
             semantic_index
         };
-
         let (scalar_type, vector_size) = io_type_shape(&self.library, type_ptr, kind, &type_name);
-        let _ = SlangScalarType::None;
         out.push(StageIoField {
             field_name,
             struct_name: if parent_struct.is_empty() {
                 type_name
             } else {
-                parent_struct.to_string()
+                parent_struct
             },
             semantic,
             semantic_index,
@@ -319,6 +452,16 @@ impl SlangCompiler {
             interpolation: InterpolationMode::Perspective,
         });
     }
+}
+
+/// One unit of the explicit-stack field walk in
+/// `SlangCompiler::collect_stack`.
+enum CollectWork {
+    Io(
+        *mut super::super::ffi::SlangReflectionVariableLayout,
+        String,
+    ),
+    Layout(*mut super::super::ffi::SlangReflectionTypeLayout, String),
 }
 
 /// Copies a NUL-terminated reflection string; `None` for a null pointer.

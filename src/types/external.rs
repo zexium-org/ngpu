@@ -65,8 +65,12 @@ pub enum ExternalFenceHandle {
     MetalSharedEvent(NativeHandle),
 }
 
-/// Producer completion point; host waits for `value` at import before
-/// first GPU use.
+/// Producer completion point.
+///
+/// The host waits for `value` at import before first GPU use. The
+/// wait is unbounded: if the producer never signals `value`, import
+/// blocks. Pass `None` for [`ExternalTextureDesc::acquire`] when
+/// already synchronized.
 #[derive(Debug)]
 pub struct ExternalFence {
     pub handle: ExternalFenceHandle,
@@ -92,6 +96,7 @@ pub struct ExternalTextureDesc<'a> {
     /// Planes (1 to 3).
     pub planes: &'a [ExternalPlane],
     pub handle: &'a ExternalHandle,
-    /// Producer completion; `None` means already synchronized.
+    /// Producer completion; `None` means already synchronized. When
+    /// set, import waits unboundedly for the producer to signal it.
     pub acquire: Option<&'a ExternalFence>,
 }

@@ -62,16 +62,9 @@ impl CommandRecorder<'_, '_> {
                 )
             })?;
         }
-        let absolute_base = self.prologue_row.unwrap_or(0)
-            * crate::frame_table::FRAME_TABLE_ROW_STRIDE
-            + frame_table_base;
         let mut layout = PushLayout::default();
-        shared::fill_frame_table_dispatch(&mut layout, absolute_base, user);
-        shared::set_frame_table_slots(
-            &mut layout,
-            crate::frame_table::FRAME_TABLE_SELECTOR_SLOT,
-            crate::frame_table::FRAME_TABLE_DEVICE_SLOT,
-        );
+        shared::fill_frame_table_dispatch(&mut layout, frame_table_base, user);
+        shared::set_frame_table_slots(&mut layout, self.frame_table_slot.unwrap_or(0));
         let layout_bytes = layout.as_bytes();
         unsafe {
             encoder.setBytes_length_atIndex(
@@ -168,21 +161,13 @@ impl CommandRecorder<'_, '_> {
     ) -> Result<()> {
         let push_size = std::mem::size_of::<PushLayout>();
         let stride = shared::DISPATCH_BATCH_STRIDE;
-        let row_offset = self
-            .prologue_row
-            .map_or(0, |r| r * crate::frame_table::FRAME_TABLE_ROW_STRIDE);
         for i in 0..entry_count {
             let base = i * stride;
             let layout_slice = arg_data.span(base..base + push_size)?;
-            if self.prologue_row.is_some() {
+            if let Some(table_slot) = self.frame_table_slot {
                 let mut patched = PushLayout::default();
                 bytemuck::bytes_of_mut(&mut patched).copy_from_slice(layout_slice);
-                patched.routing[0] = patched.routing[0].wrapping_add(row_offset);
-                shared::set_frame_table_slots(
-                    &mut patched,
-                    crate::frame_table::FRAME_TABLE_SELECTOR_SLOT,
-                    crate::frame_table::FRAME_TABLE_DEVICE_SLOT,
-                );
+                shared::set_frame_table_slots(&mut patched, table_slot);
                 unsafe {
                     encoder.setBytes_length_atIndex(
                         std::ptr::NonNull::from(&patched).cast(),

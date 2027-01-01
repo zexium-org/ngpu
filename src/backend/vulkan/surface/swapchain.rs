@@ -113,23 +113,32 @@ impl RecreatedSwapchain {
     }
 }
 
-/// Fixed extent, or 800x600 clamped to driver limits.
+/// Fixed extent if the platform reports one; otherwise the caller's
+/// `initial_extent` clamped to driver limits, or `(0, 0)` when the
+/// caller specified none. No size is invented: a zero extent takes
+/// the occluded path and the first non-zero resize creates the
+/// swapchain.
 pub(super) fn initial_swapchain_extent(
     capabilities: &sys::VkSurfaceCapabilitiesKHR,
+    initial_extent: Option<(std::num::NonZeroU32, std::num::NonZeroU32)>,
 ) -> sys::VkExtent2D {
     if capabilities.currentExtent.width != u32::MAX {
         return capabilities.currentExtent;
     }
+    let Some((width, height)) = initial_extent else {
+        return sys::vk_plain!(sys::VkExtent2D {
+            width: 0,
+            height: 0
+        });
+    };
     sys::vk_plain!(sys::VkExtent2D {
-        width: capabilities
-            .minImageExtent
-            .width
-            .max(800)
+        width: width
+            .get()
+            .max(capabilities.minImageExtent.width)
             .min(capabilities.maxImageExtent.width),
-        height: capabilities
-            .minImageExtent
-            .height
-            .max(600)
+        height: height
+            .get()
+            .max(capabilities.minImageExtent.height)
             .min(capabilities.maxImageExtent.height)
     })
 }

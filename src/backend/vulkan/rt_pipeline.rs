@@ -10,6 +10,11 @@ use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
+/// Trace recursion depth is 1 by API contract: miss and closest-hit
+/// shaders must not call `TraceRay`. Payload size comes from the
+/// SPIR-V declaration itself; ngpu imposes no cap.
+const MAX_TRACE_RECURSION_DEPTH: u32 = 1;
+
 fn align_up(value: u64, align: u64) -> u64 {
     let a = align.max(1);
     value.div_ceil(a) * a
@@ -210,7 +215,7 @@ pub(super) fn create(
         pStages: sys::slice_ptr(&stages),
         groupCount: sys::slice_len(&groups),
         pGroups: sys::slice_ptr(&groups),
-        maxPipelineRayRecursionDepth: 1,
+        maxPipelineRayRecursionDepth: MAX_TRACE_RECURSION_DEPTH,
         layout: layout.raw()
     });
 

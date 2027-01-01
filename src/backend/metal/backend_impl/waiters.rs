@@ -111,24 +111,9 @@ pub(super) struct MetalWaiterBlockingWait {
 
 impl crate::backend::TimelineBlockingWait for MetalWaiterBlockingWait {
     fn block(self: Box<Self>) -> Result<()> {
-        let timeout = std::time::Duration::from_secs(300);
-        let reached = {
-            let _wz = crate::tracy_zone!("mtl.wait_until.condvar_fallback");
-            self.waiter.wait_until(self.value, timeout)
-        };
-        if !reached {
-            if let Some(error) = self.ld.take_cb_error() {
-                return Err(error);
-            }
-            if self.ld.is_device_lost() {
-                anyhow::bail!("Metal device lost");
-            }
-            anyhow::bail!("wait_until exceeded 300s");
-        }
-        if let Some(error) = self.ld.take_cb_error() {
-            return Err(error);
-        }
-        Ok(())
+        let _wz = crate::tracy_zone!("mtl.wait_until.condvar_fallback");
+        // No total cap: slices only re-check the lost latch.
+        types::wait_until_sliced(&self.waiter, self.value, &self.ld)
     }
 }
 

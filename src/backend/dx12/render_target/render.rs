@@ -54,10 +54,9 @@ pub(in crate::backend::dx12) fn render(
         color_ops,
         commands,
         &cmd,
-        false,
     )?;
     if let Some(row) = prologue_row {
-        row_guard.set(row);
+        row_guard.add(row);
     }
 
     let cmd_gfx: &ID3D12GraphicsCommandList = &cmd;

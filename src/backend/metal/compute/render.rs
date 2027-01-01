@@ -15,7 +15,7 @@ pub(in super::super) fn record_render_pass_to_buffer(
         target,
         color_ops,
         commands,
-        prologue_row,
+        frame_table_slot,
         snapshot,
     } = pass;
     let render_target = state
@@ -42,11 +42,7 @@ pub(in super::super) fn record_render_pass_to_buffer(
     )?;
 
     let is_mesh = super::super::render_commands::commands_use_mesh(commands);
-    super::super::frame_table::stage_bindless_uploads(
-        logical_device,
-        command_buffer,
-        snapshot.as_ref(),
-    )?;
+    super::super::frame_table::stage_bindless_uploads(logical_device, command_buffer)?;
     let encoder = if is_mesh {
         super::super::objc_catch::catch_objc("new_render_command_encoder(mesh)", || {
             command_buffer.renderCommandEncoderWithDescriptor(&render_pass)
@@ -60,11 +56,14 @@ pub(in super::super) fn record_render_pass_to_buffer(
     super::super::render_commands::declare_pass_resources(
         &encoder,
         logical_device,
-        &state.resources.buffers,
-        &state.resources.textures,
-        &state.resources.accels,
-        device_handle,
-        is_mesh,
+        super::super::render_commands::PassResourceDeclaration {
+            buffers: &state.resources.buffers,
+            textures: &state.resources.textures,
+            accels: &state.resources.accels,
+            device_handle,
+            is_mesh,
+            snapshot: snapshot.as_ref(),
+        },
     )?;
 
     encoder.setViewport(mtl::MTLViewport {
@@ -87,7 +86,7 @@ pub(in super::super) fn record_render_pass_to_buffer(
         commands,
         &state.resources.pipelines,
         &state.resources.buffers,
-        prologue_row,
+        frame_table_slot,
     )?;
 
     if is_mesh {

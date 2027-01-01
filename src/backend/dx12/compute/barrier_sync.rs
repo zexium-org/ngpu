@@ -83,13 +83,17 @@ fn collect_raw_bind(
     }
 }
 
-/// Frame-table selector/table descriptors are read by every submission's
-/// prologue but appear in no bind command; record them explicitly or their
+/// Frame-table row descriptors are read by every submission's binds
+/// but appear in no bind command; record them explicitly or their
 /// slots queue with no usage and never recycle under context churn.
 fn collect_frame_table_slots(scope: &super::Dx12SubmitScope<'_>, slots: &mut Vec<DeferredSlot>) {
-    let frame_table = scope.frame_table();
-    slots.push(DeferredSlot::CbvSrvUav(frame_table.selector_slot));
-    slots.push(DeferredSlot::CbvSrvUav(frame_table.table_slot));
+    slots.extend(
+        scope
+            .frame_table()
+            .row_slots()
+            .into_iter()
+            .map(DeferredSlot::CbvSrvUav),
+    );
 }
 
 type PipelineCategories =

@@ -93,15 +93,30 @@ fn bind_push_bytes(
     Ok(())
 }
 
+/// Everything one render pass declares resident on its encoder.
+#[derive(Clone, Copy)]
+pub(super) struct PassResourceDeclaration<'a> {
+    pub buffers: &'a HashMap<BufferHandle, super::types::BufferState>,
+    pub textures: &'a HashMap<super::super::TextureHandle, TextureState>,
+    pub accels: &'a HashMap<AccelerationStructureHandle, AccelState>,
+    pub device_handle: DeviceHandle,
+    pub is_mesh: bool,
+    pub snapshot: Option<&'a super::frame_table::FrameTableSnapshot>,
+}
+
 pub(super) fn declare_pass_resources(
     encoder: &mtl::RenderCommandEncoderRef,
     logical_device: &LogicalDevice,
-    buffers: &HashMap<BufferHandle, super::types::BufferState>,
-    textures: &HashMap<super::super::TextureHandle, TextureState>,
-    accels: &HashMap<AccelerationStructureHandle, AccelState>,
-    device_handle: DeviceHandle,
-    is_mesh: bool,
+    declaration: PassResourceDeclaration<'_>,
 ) -> Result<()> {
+    let PassResourceDeclaration {
+        buffers,
+        textures,
+        accels,
+        device_handle,
+        is_mesh,
+        snapshot,
+    } = declaration;
     let render_stages = render_stages_for_pass(is_mesh);
     if is_mesh {
         let raw_bits = mtl::MTLRenderStages::Vertex.bits()
@@ -114,7 +129,6 @@ pub(super) fn declare_pass_resources(
         );
         let heap = logical_device.heap_allocator.lock_unpoisoned();
         let tex_heap = logical_device.texture_heap.lock_unpoisoned();
-        let ft = logical_device.frame_table.lock_unpoisoned();
         super::objc_catch::catch_objc("use_heaps_and_resources(mesh)", || {
             heap.use_heaps_for_render(encoder, render_stages);
             tex_heap.use_heaps_for_render(encoder, render_stages);
@@ -129,16 +143,13 @@ pub(super) fn declare_pass_resources(
             }
             declare_render_textures(encoder, textures, device_handle, render_stages);
             declare_render_accels(encoder, accels, device_handle, render_stages);
-            encoder.useResource_usage_stages(
-                mtl::as_resource(ft.table_buffer()),
-                mtl::MTLResourceUsage::Read,
-                render_stages,
-            );
-            encoder.useResource_usage_stages(
-                mtl::as_resource(ft.selector_buffer()),
-                mtl::MTLResourceUsage::Read,
-                render_stages,
-            );
+            if let Some(snapshot) = snapshot {
+                encoder.useResource_usage_stages(
+                    mtl::as_resource(&*snapshot.source),
+                    mtl::MTLResourceUsage::Read,
+                    render_stages,
+                );
+            }
             encoder.useResource_usage_stages(
                 mtl::as_resource(&**logical_device.gpu_argument_buffer()),
                 mtl::MTLResourceUsage::Read,
@@ -165,15 +176,9 @@ pub(super) fn declare_pass_resources(
         }
         declare_render_textures(encoder, textures, device_handle, render_stages);
         declare_render_accels(encoder, accels, device_handle, render_stages);
-        {
-            let ft = logical_device.frame_table.lock_unpoisoned();
+        if let Some(snapshot) = snapshot {
             encoder.useResource_usage_stages(
-                mtl::as_resource(ft.table_buffer()),
-                mtl::MTLResourceUsage::Read,
-                render_stages,
-            );
-            encoder.useResource_usage_stages(
-                mtl::as_resource(ft.selector_buffer()),
+                mtl::as_resource(&*snapshot.source),
                 mtl::MTLResourceUsage::Read,
                 render_stages,
             );
@@ -245,7 +250,7 @@ struct RenderRecorder<'a> {
     encoder: &'a mtl::RenderCommandEncoderRef,
     pipelines: &'a HashMap<PipelineHandle, PipelineState>,
     buffers: &'a HashMap<BufferHandle, super::types::BufferState>,
-    prologue_row: Option<u32>,
+    frame_table_slot: Option<u32>,
     index_buffer: Option<(BufferHandle, u64, IndexFormat)>,
     vertex_buffer: Option<(BufferHandle, u64)>,
     vertex_stride: u32,
@@ -465,16 +470,9 @@ impl RenderRecorder<'_> {
             "BindResourcesRaw with indices in frame-table path: \
              use frame_table::prepare_render_commands or lower_render_pass_commands"
         );
-        let absolute_base = self.prologue_row.unwrap_or(0)
-            * crate::frame_table::FRAME_TABLE_ROW_STRIDE
-            + frame_table_base;
         let mut layout = PushLayout::default();
-        shared::fill_frame_table_dispatch(&mut layout, absolute_base, user);
-        shared::set_frame_table_slots(
-            &mut layout,
-            crate::frame_table::FRAME_TABLE_SELECTOR_SLOT,
-            crate::frame_table::FRAME_TABLE_DEVICE_SLOT,
-        );
+        shared::fill_frame_table_dispatch(&mut layout, frame_table_base, user);
+        shared::set_frame_table_slots(&mut layout, self.frame_table_slot.unwrap_or(0));
         bind_push_bytes(self.encoder, layout.as_bytes(), self.is_mesh)
     }
 
@@ -549,13 +547,13 @@ pub(super) fn record(
     commands: &[RenderCommand],
     pipelines: &HashMap<PipelineHandle, PipelineState>,
     buffers: &HashMap<BufferHandle, super::types::BufferState>,
-    prologue_row: Option<u32>,
+    frame_table_slot: Option<u32>,
 ) -> Result<()> {
     let mut recorder = RenderRecorder {
         encoder,
         pipelines,
         buffers,
-        prologue_row,
+        frame_table_slot,
         index_buffer: None,
         vertex_buffer: None,
         vertex_stride: 0,

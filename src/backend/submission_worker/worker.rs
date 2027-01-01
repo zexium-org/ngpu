@@ -91,6 +91,7 @@ impl SubmissionWorker {
     /// Enqueue without consuming a latched error. Retire jobs that signal a
     /// burned timeline value must still run, in FIFO order, after an earlier
     /// failure; the original error stays latched for its caller.
+    #[cfg(feature = "vulkan")]
     pub fn enqueue_retire(&self, tv: u64, work: Box<dyn PendingSubmit>) -> Result<()> {
         self.pending.fetch_add(1, Ordering::Relaxed);
         self.sender
@@ -103,10 +104,11 @@ impl SubmissionWorker {
 
     #[cfg_attr(
         not(any(
-            feature = "graphics",
+            test,
+            feature = "mock",
             feature = "vulkan",
-            feature = "dx12",
-            feature = "metal",
+            all(feature = "dx12", target_os = "windows"),
+            all(feature = "metal", any(target_os = "macos", target_os = "ios"))
         )),
         allow(dead_code)
     )]

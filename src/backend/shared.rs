@@ -17,28 +17,83 @@ mod staging;
 #[cfg(test)]
 mod tests;
 
-pub use deferred::{DeferredQueue, RequirementQueue, estimated_texture_bytes, union_requirements};
+#[cfg(any(
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use deferred::estimated_texture_bytes;
+#[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
+pub use deferred::union_requirements;
+#[cfg(any(
+    test,
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use deferred::{DeferredQueue, RequirementQueue};
 #[cfg(any(
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
     all(feature = "dx12", target_os = "windows"),
 ))]
 pub use desc::GraphicsPipelineCreateDesc;
+#[cfg(any(
+    feature = "graphics",
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use desc::PipelineDesc;
 #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
 pub use desc::ShaderStageCompileDesc;
-pub use desc::{PipelineDesc, ShaderDesc, shader_source_with_stage_remap};
+#[cfg(any(
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use desc::{ShaderDesc, shader_source_with_stage_remap};
 #[expect(unused_imports)]
 pub use push::ROUTING_WORDS;
+#[cfg(any(
+    test,
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
 pub use push::{
-    DISPATCH_BATCH_STRIDE, MAX_DISPATCH_RESOURCES, MAX_USER_SLOTS, PushLayout, TOTAL_PUSH_BYTES,
-    check_user_word_count, fill_frame_table_dispatch, patch_dispatch_batch_frame_table_slots,
-    set_frame_table_slots,
+    DISPATCH_BATCH_STRIDE, PushLayout, fill_frame_table_dispatch, set_frame_table_slots,
 };
 #[cfg_attr(not(test), expect(unused_imports))]
 pub use push::{FRAME_TABLE_SELECTOR_SLOT_WORD, FRAME_TABLE_TABLE_SLOT_WORD};
+pub use push::{MAX_USER_SLOTS, check_user_word_count};
+#[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
+pub use push::{TOTAL_PUSH_BYTES, patch_dispatch_batch_frame_table_slots};
+#[cfg(any(
+    test,
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
 pub use slot::SlotAllocator;
 #[expect(unused_imports)]
 pub use staging::STAGING_COPY_ALIGN;
+#[cfg(any(
+    test,
+    feature = "vulkan",
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
 pub use staging::StagingBeltSession;
-pub use staging::{
-    BeltChunk, DEFAULT_STAGING_CHUNK_SIZE, SizeClassPool, StagingBeltCore, align_up,
-};
+pub use staging::align_up;
+#[cfg(any(
+    test,
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use staging::{BeltChunk, StagingBeltCore};
+#[cfg(any(
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use staging::{DEFAULT_STAGING_CHUNK_SIZE, SizeClassPool};

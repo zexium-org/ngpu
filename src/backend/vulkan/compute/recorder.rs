@@ -36,10 +36,10 @@ pub(super) struct GpuCommandRecorder<'a, 's, 'u> {
     belt_idx: usize,
     texture_upload_idx: usize,
     accel_uploads: Vec<super::super::accel::AccelUpload>,
-    /// Row of the compute segment's frame-table payload, if any. A render
-    /// segment switches the selector to its own row; the recorder restores
-    /// this row afterwards so later compute binds read the right payload.
-    compute_frame_table_row: Option<u32>,
+    /// Bindless slot of the compute segment's frame-table row, if any.
+    /// Render segments patch their own row's slot into their binds, so
+    /// later compute binds simply patch this slot again.
+    compute_frame_table_slot: Option<u32>,
     row_guard: super::super::frame_table::RowReservation<'a>,
     /// Armed while recording: dropping the recorder on a recording error
     /// rolls tracked layouts back to their pre-submission values.
@@ -180,7 +180,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             belt_idx: 0,
             texture_upload_idx: 0,
             accel_uploads: Vec::new(),
-            compute_frame_table_row: None,
+            compute_frame_table_slot: None,
             row_guard: super::super::frame_table::RowReservation::new(&scope.frame_table),
             layout_journal: LayoutJournal::new(),
         })

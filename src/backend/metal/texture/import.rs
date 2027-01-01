@@ -10,17 +10,20 @@ use mtl::MTLTextureUsage;
 fn wait_shared_event(fence: &crate::types::ExternalFence) -> Result<()> {
     use crate::types::ExternalFenceHandle;
     use objc2::runtime::{AnyObject, Bool};
-    const TIMEOUT_MS: u64 = 5_000;
     let ExternalFenceHandle::MetalSharedEvent(event) = &fence.handle else {
         anyhow::bail!("Metal imports MTLSharedEvent fences only");
     };
     let event = event.get() as *mut AnyObject;
+    // Unbounded, like the DX12 fence wait: the producer owns the
+    // signal, and a cap would only turn a slow producer into a
+    // spurious import failure. If the producer never signals, this
+    // waits; that is the documented import contract.
     let signaled: Bool = unsafe {
-        objc2::msg_send![event, waitUntilSignaledValue: fence.value, timeoutMS: TIMEOUT_MS]
+        objc2::msg_send![event, waitUntilSignaledValue: fence.value, timeoutMS: u64::MAX]
     };
     anyhow::ensure!(
         signaled.as_bool(),
-        "Timed out waiting for the external acquire fence"
+        "waitUntilSignaledValue returned without the external acquire fence signaling"
     );
     Ok(())
 }

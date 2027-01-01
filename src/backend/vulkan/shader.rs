@@ -153,6 +153,10 @@ fn merge_reflection(shader: &mut ShaderState, new: crate::slang::ShaderReflectio
     if existing.binding_element_strides.is_empty() {
         existing.binding_element_strides = new.binding_element_strides;
     }
+    existing.ray_payload_size = match (existing.ray_payload_size, new.ray_payload_size) {
+        (Some(held), Some(size)) => Some(held.max(size)),
+        (held, size) => held.or(size),
+    };
     for iface in new.stage_interfaces {
         if !existing
             .stage_interfaces

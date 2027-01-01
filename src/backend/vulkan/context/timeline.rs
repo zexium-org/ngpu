@@ -125,75 +125,36 @@ pub(in crate::backend::vulkan) fn owner_timeline_semaphore(
     )
 }
 
-pub(in crate::backend::vulkan) fn wait_until_owner_seq_at_least(
-    state: &VulkanState,
-    device: DeviceHandle,
-    seq: u64,
-) {
-    if seq == 0 {
-        return;
+/// Abort conditions for a timeline wait whose target has not
+/// appeared yet: a burned value will never signal, and a lost
+/// device will never retire it. Pure so the decision is testable
+/// without a device.
+fn check_timeline_wait_abort(burned: bool, lost: bool, seq: u64) -> anyhow::Result<()> {
+    if burned {
+        anyhow::bail!("submission for timeline value {seq} failed before signalling");
     }
-    let Some(sem) = owner_timeline_semaphore(state, device) else {
-        return;
-    };
-    let Some(ld) = state.devices.logical.get(&device) else {
-        return;
-    };
-    if let Err(e) = ld.wait_timeline_sliced(sem, seq) {
-        tracing::warn!("wait_until_owner_seq_at_least({seq}) failed: {e}");
+    if lost {
+        anyhow::bail!("device lost while waiting for timeline value {seq}");
     }
+    Ok(())
 }
 
-/// Waits on the semaphore signalled for `seq`; waiting on an arbitrary context
-/// past `seq` is unsound with per-context queues.
-pub(in crate::backend::vulkan) fn wait_until_device_seq_at_least(
-    state: &VulkanState,
-    device: DeviceHandle,
-    seq: u64,
-) {
+/// Poll `resolve` until it yields a wait target, re-checking the
+/// abort conditions every iteration. No total timeout: the spin /
+/// sleep cadence is a poll interval, not a cap, and only an abort
+/// condition (burned, lost, latched worker error) ends the wait
+/// without a target.
+fn poll_until_target<T>(
+    mut resolve: impl FnMut() -> Option<T>,
+    mut check_abort: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<T> {
     const MAX_SPIN: u32 = 10_000;
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-    if seq == 0 {
-        return;
-    }
-
-    let Some(ld) = state.devices.logical.get(&device) else {
-        return;
-    };
-
-    if advance_timeline_retired(state, device) >= seq {
-        return;
-    }
-
-    let target = lookup_timeline_wait_target(ld, seq);
-    if let Some(target) = target
-        && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
-    {
-        if let Err(e) = ld.wait_timeline_sliced(sem, seq) {
-            tracing::warn!("wait_until_device_seq_at_least({seq}) failed: {e}");
-        }
-        let _ = advance_timeline_retired(state, device);
-        return;
-    }
-
-    let deadline = std::time::Instant::now() + TIMEOUT;
     let mut spins = 0u32;
-    while advance_timeline_retired(state, device) < seq {
-        if std::time::Instant::now() >= deadline {
-            tracing::warn!(
-                "wait_until_device_seq_at_least timed out waiting for seq {seq} on device {device}"
-            );
-            return;
+    loop {
+        if let Some(target) = resolve() {
+            return Ok(target);
         }
-        if let Some(target) = lookup_timeline_wait_target(ld, seq)
-            && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
-        {
-            if let Err(e) = ld.wait_timeline_sliced(sem, seq) {
-                tracing::warn!("wait_until_device_seq_at_least({seq}) failed: {e}");
-            }
-            let _ = advance_timeline_retired(state, device);
-            return;
-        }
+        check_abort()?;
         if spins < MAX_SPIN {
             spins += 1;
             std::hint::spin_loop();
@@ -201,6 +162,75 @@ pub(in crate::backend::vulkan) fn wait_until_device_seq_at_least(
             std::thread::sleep(std::time::Duration::from_micros(100));
         }
     }
+}
+
+/// What the fallback poll resolved to: already retired, or a
+/// semaphore to wait on.
+enum TimelineWaitResolution {
+    Retired,
+    Wait(sys::Semaphore),
+}
+
+/// Wait for the device-owner timeline to reach `seq`, with no total
+/// timeout. A missing device/semaphore for a non-zero `seq` is an
+/// error, never a silent return: callers reuse resources on the
+/// strength of this wait.
+pub(in crate::backend::vulkan) fn wait_until_owner_seq_at_least(
+    state: &VulkanState,
+    device: DeviceHandle,
+    seq: u64,
+) -> anyhow::Result<()> {
+    if seq == 0 {
+        return Ok(());
+    }
+    let ld =
+        state.devices.logical.get(&device).ok_or_else(|| {
+            anyhow::anyhow!("device {device} is gone waiting for owner seq {seq}")
+        })?;
+    let sem = owner_timeline_semaphore(state, device).ok_or_else(|| {
+        anyhow::anyhow!("owner timeline semaphore missing waiting for seq {seq} on device {device}")
+    })?;
+    ld.wait_timeline_sliced(sem, seq)
+}
+
+/// Waits on the semaphore signalled for `seq`; waiting on an arbitrary context
+/// past `seq` is unsound with per-context queues. No total timeout:
+/// while the wait target is not yet registered, every poll
+/// re-checks retirement, target appearance, the burned set, the
+/// device-lost latch, and the submission worker's latched error,
+/// and only those abort the wait.
+pub(in crate::backend::vulkan) fn wait_until_device_seq_at_least(
+    state: &VulkanState,
+    device: DeviceHandle,
+    seq: u64,
+) -> anyhow::Result<()> {
+    if seq == 0 {
+        return Ok(());
+    }
+    let ld = state
+        .devices
+        .logical
+        .get(&device)
+        .ok_or_else(|| anyhow::anyhow!("device {device} is gone waiting for seq {seq}"))?;
+
+    let resolution = poll_until_target(
+        || {
+            if advance_timeline_retired(state, device) >= seq {
+                return Some(TimelineWaitResolution::Retired);
+            }
+            let target = lookup_timeline_wait_target(ld, seq)?;
+            resolve_timeline_wait_semaphore(state, device, target).map(TimelineWaitResolution::Wait)
+        },
+        || {
+            check_timeline_wait_abort(ld.is_burned_timeline_value(seq), ld.is_device_lost(), seq)?;
+            ld.submission_worker.check_error()
+        },
+    )?;
+    if let TimelineWaitResolution::Wait(sem) = resolution {
+        ld.wait_timeline_sliced(sem, seq)?;
+        let _ = advance_timeline_retired(state, device);
+    }
+    Ok(())
 }
 
 fn lookup_timeline_wait_target(
@@ -211,4 +241,57 @@ fn lookup_timeline_wait_target(
         .lock_unpoisoned()
         .get(&seq)
         .copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_timeline_wait_abort, poll_until_target};
+
+    #[test]
+    fn burned_or_lost_aborts_immediately() {
+        assert!(check_timeline_wait_abort(false, false, 9).is_ok());
+        let burned = check_timeline_wait_abort(true, false, 9).expect_err("burned aborts");
+        assert!(burned.to_string().contains('9'));
+        let lost = check_timeline_wait_abort(false, true, 9).expect_err("lost aborts");
+        assert!(lost.to_string().contains("lost"));
+    }
+
+    #[test]
+    fn poll_reaches_target_registered_late() {
+        let mut polls = 0u32;
+        let target = poll_until_target(
+            || {
+                polls += 1;
+                (polls >= 4).then_some(polls)
+            },
+            || Ok(()),
+        )
+        .expect("late-registered target is reached");
+        assert_eq!(target, 4);
+    }
+
+    #[test]
+    fn poll_aborts_on_burned_instead_of_spinning() {
+        let mut polls = 0u32;
+        let error = poll_until_target(
+            || {
+                polls += 1;
+                None::<u64>
+            },
+            || check_timeline_wait_abort(true, false, 9),
+        )
+        .expect_err("burned aborts the poll");
+        assert!(error.to_string().contains('9'));
+        assert_eq!(polls, 1, "abort is checked on the first poll");
+    }
+
+    #[test]
+    fn poll_aborts_on_latched_worker_error() {
+        let error = poll_until_target(
+            || None::<u64>,
+            || Err(anyhow::anyhow!("latched worker error")),
+        )
+        .expect_err("latched error aborts the poll");
+        assert!(error.to_string().contains("latched"));
+    }
 }

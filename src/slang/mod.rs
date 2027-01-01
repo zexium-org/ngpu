@@ -104,8 +104,9 @@ pub(crate) const fn slang_stage_to_virtual_main(stage: SlangStage) -> Option<vir
 /// The input may be the full source string or just the inner content of the
 /// `[numthreads(...)]` attribute (e.g. `"numthreads(64, 1, 1)"` or `"64, 1, 1"`).
 ///
-/// Returns `None` if the attribute is absent or cannot be parsed; callers
-/// should fall back to a suitable default (e.g. `[64, 1, 1]`).
+/// Returns `None` if the attribute is absent or cannot be parsed;
+/// callers must fail rather than invent a workgroup size, since
+/// dispatch geometry has to match the shader.
 pub fn parse_numthreads(source: &str) -> Option<[u32; 3]> {
     // Locate the `numthreads` keyword anywhere in the input.
     let kw_pos = source.find("numthreads")?;

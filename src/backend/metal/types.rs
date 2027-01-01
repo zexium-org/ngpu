@@ -35,11 +35,11 @@ pub(super) use std::collections::{HashMap, VecDeque};
 pub(super) use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) use std::sync::{Arc, Condvar, Mutex};
 
-pub use deletion::{DeletionQueue, PendingDeletion, TimelineWaiter};
+pub use deletion::{DeletionQueue, PendingDeletion, TimelineWaiter, WAIT_SLICE, wait_until_sliced};
 pub use descriptor::DescriptorRegistry;
 pub use device::{LogicalDevice, MetalSlotKey, MetalSubmissionContext, MetalTextureSlots};
+pub(in crate::backend::metal) use heap::new_tracked_heap;
 pub use heap::{HeapAllocator, TextureHeapAllocator};
-pub(in crate::backend::metal) use heap::{MAX_HEAP_SIZE, new_tracked_heap};
 pub use registry::ResourceRegistry;
 pub use states::{
     AccelState, BufferState, ComputePipelineState, MAX_FRAMES_IN_FLIGHT, MetalAdapterInfo,

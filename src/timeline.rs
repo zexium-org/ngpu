@@ -33,28 +33,19 @@ pub struct Epoch {
     pub value: TimelineValue,
 }
 
-#[cfg_attr(
-    not(feature = "gpu"),
-    expect(dead_code, reason = "used by GPU backends")
-)]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 const SMALL_CONTEXT_INLINE_CAP: usize = 4;
 
 /// Inline per-context storage (typically 1-3 contexts); spills to `Vec`.
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(feature = "gpu"),
-    expect(dead_code, reason = "used by GPU backends")
-)]
 pub struct SmallContextMap<T: Copy + Default> {
     inline: [(ContextHandle, T); SMALL_CONTEXT_INLINE_CAP],
     inline_len: u8,
     spill: Vec<(ContextHandle, T)>,
 }
 
-#[cfg_attr(
-    not(feature = "gpu"),
-    expect(dead_code, reason = "used by GPU backends")
-)]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 impl<T: Copy + Default> SmallContextMap<T> {
     pub fn new() -> Self {
         Self {
@@ -91,10 +82,7 @@ impl<T: Copy + Default> SmallContextMap<T> {
     }
 }
 
-#[cfg_attr(
-    not(feature = "gpu"),
-    expect(dead_code, reason = "used by GPU backends")
-)]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 impl SmallContextMap<TimelineValue> {
     pub fn mark_max(&mut self, key: ContextHandle, tv: TimelineValue) {
         match self.get_mut(key) {
@@ -104,12 +92,14 @@ impl SmallContextMap<TimelineValue> {
     }
 }
 
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 impl<T: Copy + Default> Default for SmallContextMap<T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 impl<T: Copy + Default + std::fmt::Debug> std::fmt::Debug for SmallContextMap<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_map().entries(self.iter()).finish()

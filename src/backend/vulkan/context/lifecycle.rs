@@ -155,7 +155,7 @@ pub(in crate::backend::vulkan) fn create(
     state.contexts.next_id = state.contexts.next_id.saturating_add(1);
 
     let instance = state.instance.clone();
-    let frame_table = super::super::frame_table::init_context(state, &instance, device, &ld)?;
+    let frame_table = super::super::frame_table::init_context(state, &instance, device, &ld);
 
     state.contexts.map.write_unpoisoned().insert(
         id,

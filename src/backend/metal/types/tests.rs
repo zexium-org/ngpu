@@ -342,3 +342,63 @@ fn resolve_slots_tracks_owner_until_extract() {
         [Some(BarrierResource::Buffer(8))]
     );
 }
+
+#[test]
+fn wait_until_sliced_signaled_returns_immediately() {
+    let waiter = TimelineWaiter::new_with_signals(Arc::new(crate::signal::SignalQueue::new()));
+    waiter.signal(7);
+    super::deletion::wait_until_sliced_with(
+        &waiter,
+        7,
+        std::time::Duration::from_millis(1),
+        || Ok(()),
+    )
+    .expect("already signaled");
+    // A latched producer error surfaces even on completion: an
+    // errored command buffer signals its waiter too.
+    let error = super::deletion::wait_until_sliced_with(
+        &waiter,
+        7,
+        std::time::Duration::from_millis(1),
+        || anyhow::bail!("latched command buffer error"),
+    )
+    .expect_err("latched error must surface");
+    assert!(error.to_string().contains("latched"));
+}
+
+#[test]
+fn wait_until_sliced_lost_latch_errors_instead_of_hanging() {
+    let waiter = TimelineWaiter::new_with_signals(Arc::new(crate::signal::SignalQueue::new()));
+    // Never signaled; the first slice re-check must abort the wait.
+    let error = super::deletion::wait_until_sliced_with(
+        &waiter,
+        7,
+        std::time::Duration::from_millis(1),
+        || anyhow::bail!("Metal device is lost"),
+    )
+    .expect_err("lost latch must abort the wait");
+    assert!(error.to_string().contains("lost"));
+}
+
+#[test]
+fn wait_until_sliced_repeats_slices_until_signaled() {
+    let waiter = TimelineWaiter::new_with_signals(Arc::new(crate::signal::SignalQueue::new()));
+    let signaler = waiter.clone();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        signaler.signal(3);
+    });
+    let mut checks = 0u32;
+    super::deletion::wait_until_sliced_with(
+        &waiter,
+        3,
+        std::time::Duration::from_millis(5),
+        || {
+            checks += 1;
+            Ok(())
+        },
+    )
+    .expect("signaled after several slices");
+    handle.join().expect("signaler thread");
+    assert!(checks > 1, "expected slice re-checks, got {checks}");
+}

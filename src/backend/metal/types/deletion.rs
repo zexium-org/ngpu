@@ -111,7 +111,10 @@ impl TimelineWaiter {
         *self.inner.0.lock_unpoisoned()
     }
 
-    /// Block until `target` signals; `false` on timeout.
+    /// Block until `target` signals; `false` on timeout. Callers
+    /// needing an unbounded wait use [`wait_until_sliced`], which
+    /// re-checks the device-lost latch between slices; a single
+    /// slice here is a re-check interval, never a total cap.
     pub fn wait_until(&self, target: u64, timeout: std::time::Duration) -> bool {
         let (lock, cvar) = &*self.inner;
         let mut signaled = lock.lock_unpoisoned();
@@ -135,5 +138,50 @@ impl TimelineWaiter {
                 return *signaled >= target;
             }
         }
+    }
+}
+
+/// Re-check interval for unbounded timeline waits: long enough not
+/// to churn, short enough that a latched command-buffer error
+/// surfaces promptly. Not a total timeout; waits repeat slices
+/// until the value signals or the device is lost.
+pub const WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(5000);
+
+/// Block until `waiter` reaches `value`, with no total timeout: a
+/// legitimate long kernel is not a lost device. Between slices (and
+/// on completion) the producer device's latched command-buffer
+/// error is checked, so work that will never signal surfaces as an
+/// error instead of hanging or reporting plain success.
+pub fn wait_until_sliced(
+    waiter: &TimelineWaiter,
+    value: u64,
+    ld: &super::LogicalDevice,
+) -> anyhow::Result<()> {
+    wait_until_sliced_with(waiter, value, WAIT_SLICE, || {
+        if let Some(error) = ld.take_cb_error() {
+            return Err(error);
+        }
+        anyhow::ensure!(
+            !ld.is_device_lost(),
+            "Metal device is lost (earlier command buffer error)"
+        );
+        Ok(())
+    })
+}
+
+/// [`wait_until_sliced`] core with the latch check injected, so the
+/// slice loop is testable without a Metal device. `check` runs
+/// after every slice and once on completion.
+pub(super) fn wait_until_sliced_with(
+    waiter: &TimelineWaiter,
+    value: u64,
+    slice: std::time::Duration,
+    mut check: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    loop {
+        if waiter.wait_until(value, slice) {
+            return check();
+        }
+        check()?;
     }
 }
