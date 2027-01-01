@@ -173,18 +173,3 @@ pub fn record_prologue(
     record_row_copy(rec.ld, rec.cmd, &row, data, rec.on_graphics_queue);
     Ok(row)
 }
-
-/// Legacy standalone path: waits the queue idle first, so every
-/// retained row is reusable; still allocates/grows through the same
-/// row acquisition as the submission path.
-pub fn record_prologue_legacy(rec: PrologueRecording<'_>, data: &[u32]) -> Result<AcquiredRow> {
-    {
-        let _guard = rec.ld.queue_lock.lock_unpoisoned();
-        unsafe { rec.ld.device.queue_wait_idle(rec.ld.queue) }
-            .context("frame table legacy row wait")?;
-    }
-    let row = acquire_row(rec.frame_table, rec.row_deps(), data.len(), u64::MAX)?;
-    write_row_payload(&row, data);
-    record_row_copy(rec.ld, rec.cmd, &row, data, true);
-    Ok(row)
-}

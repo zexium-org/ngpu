@@ -42,8 +42,10 @@ pub enum StoreOp {
     Discard,
 }
 
-/// Max color attachments per target/pipeline. Portable contract,
-/// not a queried limit: D3D12 `D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT`
+/// Max color attachments per target/pipeline.
+///
+/// Portable contract, not a queried limit: D3D12
+/// `D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT`
 /// is 8, Metal render passes expose 8 color attachment slots, and
 /// the Vulkan required limit for `maxColorAttachments` is 8 (the
 /// Vulkan backend additionally checks the queried device limit).

@@ -158,6 +158,7 @@ impl MockBackend {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn submit_standalone_impl(
         &self,
         ctx: ContextHandle,
@@ -168,6 +169,7 @@ impl MockBackend {
         self.shared.submit_standalone(ctx, commands, sync)
     }
 
+    #[cfg(test)]
     pub(super) fn submit_graph_impl(
         &self,
         ctx: ContextHandle,

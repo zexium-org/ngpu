@@ -142,7 +142,7 @@ impl MockBackend {
         }
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(all(test, feature = "graphics"))]
     pub(super) fn render_to_target_impl(
         &self,
         device: DeviceHandle,
@@ -228,7 +228,7 @@ impl MockBackend {
                     .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
                 let frame_slot = u32::try_from(surf.next_image)?;
                 surf.next_image =
-                    ((frame_slot + 1) % surf.frames_in_flight.get()) as SwapchainImageHandle;
+                    ((frame_slot + 1) % surf.frames_in_flight) as SwapchainImageHandle;
                 surf.pending_frame_compute.clear();
                 (
                     frame_slot,

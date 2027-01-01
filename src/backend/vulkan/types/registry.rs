@@ -340,7 +340,7 @@ impl ResourceRegistry {
     }
 
     /// Effective per-category capacity (all categories share it).
-    pub fn capacity(&self) -> u32 {
+    pub const fn capacity(&self) -> u32 {
         self.storage_buffer.capacity()
     }
 

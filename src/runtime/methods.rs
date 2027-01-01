@@ -619,7 +619,7 @@ impl Runtime {
         let (handle, validation) = {
             let b = &backend;
             (
-                b.create_device(adapter.id(), Default::default())?,
+                b.create_device(adapter.id(), crate::backend::DeviceCreateParams::default())?,
                 b.validation(),
             )
         };

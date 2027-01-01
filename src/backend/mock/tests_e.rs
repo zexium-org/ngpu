@@ -124,7 +124,9 @@ fn barrier_validation_can_be_disabled() {
 fn parallel_submit_sessions_rendezvous() {
     use crate::backend::GpuBackendSubmitSession;
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let ctx_a = backend.create_context(device).unwrap();
     let ctx_b = backend.create_context(device).unwrap();
     let dummy = || {

@@ -21,27 +21,6 @@ pub(in super::super) fn submit(
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "legacy GpuBackendMut::submit_graph entry point retained for backend parity"
-    )
-)]
-pub(in super::super) fn submit_graph(
-    state: &super::super::types::VulkanState,
-    ctx: super::super::ContextHandle,
-    commands: &[GraphCommand],
-    sync: Option<&SubmitSync>,
-) -> Result<TimelineValue> {
-    submit_graph_with_scope(
-        &super::super::submit_session::scope_from_state(state, ctx)?,
-        ctx,
-        commands,
-        sync,
-    )
-}
-
 /// Recorded with `ONE_TIME_SUBMIT`; freed once the GPU retires it.
 pub(in super::super) fn submit_graph_with_scope(
     scope: &VulkanSubmitScope<'_>,

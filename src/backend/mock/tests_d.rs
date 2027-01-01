@@ -5,7 +5,7 @@ use super::*;
 #[cfg(feature = "graphics")]
 #[test]
 fn barrier_read_then_write_needs_barrier() {
-    let (mut backend, _device, ctx, buffer) = barrier_setup();
+    let (backend, _device, ctx, buffer) = barrier_setup();
     backend
         .submit_standalone(
             ctx,
@@ -35,7 +35,7 @@ fn barrier_read_then_write_needs_barrier() {
 
 #[test]
 fn barrier_read_then_read_is_ok() {
-    let (mut backend, _device, ctx, buffer) = barrier_setup();
+    let (backend, _device, ctx, buffer) = barrier_setup();
     backend
         .submit_standalone(
             ctx,
@@ -55,7 +55,7 @@ fn barrier_read_then_read_is_ok() {
 
 #[test]
 fn barrier_before_mismatch_fails() {
-    let (mut backend, _device, ctx, buffer) = barrier_setup();
+    let (backend, _device, ctx, buffer) = barrier_setup();
     let err = backend
         .submit_standalone(
             ctx,
@@ -115,7 +115,7 @@ fn barrier_copy_then_declared_read_needs_barrier() {
 
 #[test]
 fn barrier_cross_submit_synced_mismatch_fails() {
-    let (mut backend, _device, ctx, buffer) = barrier_setup();
+    let (backend, _device, ctx, buffer) = barrier_setup();
     backend
         .submit_standalone(ctx, vec![declared(buffer, WRITE), dispatch()], None)
         .expect("first submit writes");
@@ -142,7 +142,7 @@ fn barrier_cross_submit_synced_mismatch_fails() {
 
 #[test]
 fn barrier_bindless_inference_is_conservative_for_buffers() {
-    let (mut backend, _device, ctx, buffer) = barrier_setup();
+    let (backend, _device, ctx, buffer) = barrier_setup();
     let index = backend.buffer_bindless_index(buffer).unwrap();
     let bind = GpuCommand::BindResourcesRaw {
         indices: vec![index],

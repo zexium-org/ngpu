@@ -1,9 +1,9 @@
 use super::super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind,
-    ComputePipelineHandle, Context, ContextHandle, DeviceHandle, GpuBackendMut, GpuCommand,
-    GraphCommand, MutexExt, RayTracingPipelineHandle, Result, RwLockExt, SamplerHandle,
-    ShaderHandle, SubmitSync, TextureFlags, TextureFormat, TextureHandle, TextureKind, accel,
-    buffer, compute, context, debug_utils, device, shader, types,
+    ComputePipelineHandle, Context, ContextHandle, DeviceHandle, GpuBackendMut, MutexExt,
+    RayTracingPipelineHandle, Result, RwLockExt, SamplerHandle, ShaderHandle, TextureFlags,
+    TextureFormat, TextureHandle, TextureKind, accel, buffer, context, debug_utils, device, shader,
+    types,
 };
 use super::instance::VulkanBackend;
 use super::progress::{VulkanContextDeferredDeletionFlush, VulkanContextGpuProgress};
@@ -404,23 +404,6 @@ impl GpuBackendMut for VulkanBackend {
         progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
         self.poll_signals_impl(ctx, progress)
-    }
-    fn submit_standalone(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GpuCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        self.with_validation_errors(compute::submit(&self.state, ctx, commands, sync))
-    }
-
-    fn submit_graph(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GraphCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        self.with_validation_errors(compute::submit_graph(&self.state, ctx, &commands, sync))
     }
 
     fn reset_buffer_heaps(&mut self, device_handle: DeviceHandle) {

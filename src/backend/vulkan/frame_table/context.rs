@@ -92,27 +92,6 @@ pub fn init_context(
     SharedContextFrameTable::new(ContextFrameTable::empty())
 }
 
-pub fn ensure_legacy_frame_table(
-    state: &VulkanState,
-    instance: &sys::Instance,
-    device_handle: super::super::DeviceHandle,
-) -> Result<SharedContextFrameTable> {
-    let ld = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?
-        .clone();
-    let mut guard = ld.legacy_frame_table.lock_unpoisoned();
-    if let Some(ft) = guard.as_ref() {
-        return Ok(std::sync::Arc::clone(ft));
-    }
-    let ft = init_context(state, instance, device_handle, &ld);
-    *guard = Some(std::sync::Arc::clone(&ft));
-    drop(guard);
-    Ok(ft)
-}
-
 /// Dependencies for creating/growing a row at prologue time.
 #[derive(Clone, Copy)]
 pub struct RowDeps<'a> {
@@ -299,11 +278,6 @@ fn destroy_raw_buffer(ld: &LogicalDevice, buffer: sys::Buffer, memory: sys::Devi
         ld.device.destroy_buffer(buffer);
         ld.device.free_memory(memory);
     }
-}
-
-/// Caller guarantees the context's GPU work has fully retired.
-pub fn destroy_context(state: &VulkanState, ld: &LogicalDevice, ft: &ContextFrameTable) {
-    destroy_context_resources(&state.resources.buffers, ld, ft);
 }
 
 pub fn destroy_context_resources(

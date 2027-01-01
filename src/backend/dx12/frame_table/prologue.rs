@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COPY,
     D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
     D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-    D3D12_RESOURCE_STATES, ID3D12Fence, ID3D12GraphicsCommandList7, ID3D12Resource,
+    D3D12_RESOURCE_STATES, ID3D12GraphicsCommandList7, ID3D12Resource,
 };
 
 fn legacy_state_to_barrier(
@@ -80,12 +80,6 @@ impl<'a> RowReservation<'a> {
 
     pub(crate) fn take_rows(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.rows)
-    }
-
-    pub(crate) fn commit(mut self, token: u64) {
-        for row in self.rows.drain(..) {
-            record_submission(self.ft, row, token);
-        }
     }
 }
 
@@ -164,21 +158,6 @@ pub(in crate::backend::dx12) fn record_prologue(
         drop(contexts_read);
         sc_arc.lock_unpoisoned().fence.clone()
     };
-    let completed = unsafe { fence.GetCompletedValue() };
-    let row = acquire_row(frame_table, deps, data.len(), completed)?;
-    record_row_copy(cl, &row, data);
-    Ok(row)
-}
-
-/// Legacy standalone path, through the same row acquisition; the
-/// device fence position decides which retained rows are reusable.
-pub(in crate::backend::dx12) fn record_prologue_legacy(
-    frame_table: &ContextFrameTable,
-    fence: &ID3D12Fence,
-    deps: RowDeps<'_>,
-    cl: &ID3D12GraphicsCommandList7,
-    data: &[u32],
-) -> Result<AcquiredRow> {
     let completed = unsafe { fence.GetCompletedValue() };
     let row = acquire_row(frame_table, deps, data.len(), completed)?;
     record_row_copy(cl, &row, data);

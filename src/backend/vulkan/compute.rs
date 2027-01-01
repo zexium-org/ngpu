@@ -49,9 +49,7 @@ use profile::{collect_dispatch_labels_compute, collect_dispatch_labels_graph};
 pub(super) use slots::buffer_stride_for_bindless_index;
 #[cfg(test)]
 use slots::dedupe_resource_barriers;
-pub(super) use submit::{
-    reap_timeline_cmd_buffers_up_to, submit, submit_graph, submit_graph_with_scope,
-};
+pub(super) use submit::{reap_timeline_cmd_buffers_up_to, submit, submit_graph_with_scope};
 
 #[cfg(test)]
 mod profile_query_tests {

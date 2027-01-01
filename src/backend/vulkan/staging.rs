@@ -62,7 +62,7 @@ impl StagingBelt {
     pub fn new(copy_align: u64, retained_budget: u64) -> Self {
         Self {
             core: StagingBeltCore::new(
-                std::num::NonZeroU64::new(copy_align.max(1)).expect("non-zero"),
+                std::num::NonZeroU64::new(copy_align.max(1)).unwrap_or(std::num::NonZeroU64::MIN),
                 retained_budget,
             ),
         }

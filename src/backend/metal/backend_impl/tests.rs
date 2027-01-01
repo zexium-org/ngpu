@@ -29,7 +29,7 @@ fn test_metal_adapters() {
 #[test]
 fn test_metal_device_creation() {
     let mut backend = MetalBackend::new().unwrap();
-    let device = backend.create_device(0, Default::default());
+    let device = backend.create_device(0, crate::backend::DeviceCreateParams::default());
     assert!(
         device.is_ok(),
         "Failed to create Metal device: {:?}",
@@ -64,7 +64,7 @@ fn heap_storage_follows_apple_family() {
 
     let mut backend = MetalBackend::new().unwrap();
     let handle = backend
-        .create_device(0, Default::default())
+        .create_device(0, crate::backend::DeviceCreateParams::default())
         .expect("create Metal device");
     let (unified, apple, mac2, plan, buffer_heap, texture_heap) = {
         let state = backend.shared.read();
@@ -166,7 +166,7 @@ fn creating_device_does_not_abort_when_below_floor() {
     if !backend.enumerate_adapters().is_empty() {
         return;
     }
-    let err = backend.create_device(0, Default::default());
+    let err = backend.create_device(0, crate::backend::DeviceCreateParams::default());
     assert!(
         err.is_err(),
         "a GPU below the Metal floor must return Err, not abort: {err:?}"
@@ -226,7 +226,9 @@ fn test_sampler_encoder_stride() {
 #[test]
 fn test_frame_table_reserves_storage_slots_zero_and_one() {
     let mut backend = MetalBackend::new().unwrap();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let buffer = backend
         .create_buffer(
             device,
@@ -248,7 +250,9 @@ fn test_frame_table_reserves_storage_slots_zero_and_one() {
 #[test]
 fn test_metal_buffer_operations() {
     let mut backend = MetalBackend::new().unwrap();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let buffer = backend
         .create_buffer(

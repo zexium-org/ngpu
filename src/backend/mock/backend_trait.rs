@@ -3,8 +3,8 @@ use super::types_a::MockBackend;
 use super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferFlags, BufferHandle, BufferKind,
     ComputePipelineHandle, ContextHandle, DeviceHandle, GpuAccelCreate, GpuBackendGraphicsMut,
-    GpuBackendMut, GpuCommand, GraphCommand, RenderCommand, Result, SamplerDesc, SamplerHandle,
-    ShaderHandle, TextureFlags, TextureFormat, TextureHandle, TextureKind,
+    GpuBackendMut, Result, SamplerDesc, SamplerHandle, ShaderHandle, TextureFlags, TextureFormat,
+    TextureHandle, TextureKind,
 };
 #[cfg(feature = "graphics")]
 use super::{DepthStencilState, FrameToken, PipelineHandle, RenderTargetHandle, SurfaceHandle};
@@ -269,24 +269,6 @@ impl GpuBackendMut for MockBackend {
         self.poll_signals_impl(ctx, progress)
     }
 
-    fn submit_standalone(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GpuCommand>,
-        sync: Option<&super::SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        self.submit_standalone_impl(ctx, commands, sync)
-    }
-
-    fn submit_graph(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GraphCommand>,
-        sync: Option<&super::SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        self.submit_graph_impl(ctx, commands, sync)
-    }
-
     fn create_compute_pipeline(
         &mut self,
         device: DeviceHandle,
@@ -335,16 +317,6 @@ impl GpuBackendGraphicsMut for MockBackend {
     #[cfg(feature = "graphics")]
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
         self.destroy_render_target_impl(target);
-    }
-    #[cfg(feature = "graphics")]
-    fn render_to_target(
-        &mut self,
-        device: DeviceHandle,
-        target: RenderTargetHandle,
-        colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
-    ) -> Result<()> {
-        self.render_to_target_impl(device, target, colors, commands)
     }
     #[cfg(feature = "graphics")]
     fn create_surface(

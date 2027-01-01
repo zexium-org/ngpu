@@ -20,12 +20,6 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
     if let Some(logical_device) = state.devices.logical.remove(&device_handle) {
         let _wait_result = logical_device.synchronized_device_wait_idle();
 
-        if !logical_device.is_device_lost()
-            && let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take()
-        {
-            super::super::frame_table::destroy_context(state, &logical_device, &ft);
-        }
-
         if logical_device.is_device_lost() {
             super::destroy_lost::destroy_lost(state, &logical_device, device_handle);
             return;
@@ -257,7 +251,6 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                     if let Some(depth_memory) = target.depth_memory {
                         logical_device.device.free_memory(depth_memory);
                     }
-                    logical_device.free_device_cmd_buffers_now(&[target.command_buffer]);
                 }
             }
 

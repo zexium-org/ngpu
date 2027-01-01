@@ -212,8 +212,9 @@ pub enum PowerPreference {
 }
 
 /// Portable bindless capacity used when
-/// [`RuntimeDescriptor::bindless_capacity`] is `None`. This is the
-/// single definition of the default; backends lower it to a queried
+/// [`RuntimeDescriptor::bindless_capacity`] is `None`.
+///
+/// This is the single definition of the default; backends lower it to a queried
 /// device limit where one exists (Vulkan) and callers may request a
 /// larger capacity up to the backend maximum.
 pub const DEFAULT_BINDLESS_CAPACITY: std::num::NonZeroU32 =

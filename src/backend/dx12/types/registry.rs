@@ -55,7 +55,7 @@ impl ResourceRegistry {
     }
 
     /// Effective CBV/SRV/UAV heap capacity.
-    pub fn capacity(&self) -> u32 {
+    pub const fn capacity(&self) -> u32 {
         self.cbv_srv_uav.capacity()
     }
 
@@ -249,7 +249,7 @@ impl ResourceRegistry {
         }
     }
 
-    pub fn max_slots(&self, category: crate::types::ResourceCategory) -> u32 {
+    pub const fn max_slots(&self, category: crate::types::ResourceCategory) -> u32 {
         match category {
             crate::types::ResourceCategory::Sampler => self.sampler.capacity(),
             _ => self.cbv_srv_uav.capacity(),

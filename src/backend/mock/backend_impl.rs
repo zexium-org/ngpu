@@ -191,6 +191,48 @@ impl MockBackend {
         self.log_mut().wait_until_count
     }
 
+    /// Direct-submit entry points for unit tests; production submits
+    /// through `ContextSubmitSession`.
+    #[cfg(test)]
+    pub(crate) fn wait_until(
+        &self,
+        ctx: ContextHandle,
+        value: crate::timeline::TimelineValue,
+    ) -> Result<()> {
+        self.shared.finish_timeline_wait(ctx, value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_standalone(
+        &self,
+        ctx: ContextHandle,
+        commands: Vec<GpuCommand>,
+        sync: Option<&super::SubmitSync>,
+    ) -> Result<crate::timeline::TimelineValue> {
+        self.submit_standalone_impl(ctx, commands, sync)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_graph(
+        &self,
+        ctx: ContextHandle,
+        commands: Vec<super::GraphCommand>,
+        sync: Option<&super::SubmitSync>,
+    ) -> Result<crate::timeline::TimelineValue> {
+        self.submit_graph_impl(ctx, commands, sync)
+    }
+
+    #[cfg(all(test, feature = "graphics"))]
+    pub(crate) fn render_to_target(
+        &self,
+        device: DeviceHandle,
+        target: super::RenderTargetHandle,
+        colors: &[crate::types::ColorPassOps],
+        commands: &[RenderCommand],
+    ) -> Result<()> {
+        self.render_to_target_impl(device, target, colors, commands)
+    }
+
     #[expect(dead_code, reason = "test verification accessor")]
     pub fn readback_alloc_count(&self) -> usize {
         self.log_mut().readback_alloc_count

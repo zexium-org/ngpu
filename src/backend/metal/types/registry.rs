@@ -65,7 +65,7 @@ impl ResourceRegistry {
     }
 
     /// Effective per-category capacity (all categories share it).
-    pub fn capacity(&self) -> u32 {
+    pub const fn capacity(&self) -> u32 {
         self.storage_buffer.capacity()
     }
 
@@ -191,7 +191,7 @@ impl ResourceRegistry {
         Ok(local_index)
     }
 
-    pub fn uniform_global_index(&self, local_index: u32) -> u32 {
+    pub const fn uniform_global_index(&self, local_index: u32) -> u32 {
         local_index + self.capacity()
     }
 
@@ -239,7 +239,7 @@ impl ResourceRegistry {
         );
     }
 
-    pub fn texture_global_index(&self, local_index: u32) -> u32 {
+    pub const fn texture_global_index(&self, local_index: u32) -> u32 {
         local_index + 2 * self.capacity()
     }
 
@@ -309,7 +309,7 @@ impl ResourceRegistry {
         );
     }
 
-    pub fn storage_image_global_index(&self, local_index: u32) -> u32 {
+    pub const fn storage_image_global_index(&self, local_index: u32) -> u32 {
         local_index + 3 * self.capacity()
     }
 
@@ -321,7 +321,7 @@ impl ResourceRegistry {
         Ok(local_index)
     }
 
-    pub fn sampler_global_index(&self, local_index: u32) -> u32 {
+    pub const fn sampler_global_index(&self, local_index: u32) -> u32 {
         local_index + 4 * self.capacity()
     }
 
@@ -333,7 +333,7 @@ impl ResourceRegistry {
         Ok(local_index)
     }
 
-    pub fn accel_global_index(&self, local_index: u32) -> u32 {
+    pub const fn accel_global_index(&self, local_index: u32) -> u32 {
         local_index + 5 * self.capacity()
     }
 

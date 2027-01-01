@@ -79,7 +79,10 @@ pub const fn argument_buffer_size(capacity: u32) -> u64 {
 /// compilation as `NGPU_MAX_RESOURCES`, so the shader-side arrays
 /// always match the argument buffer.
 pub fn resolve_bindless_capacity(requested: Option<std::num::NonZeroU32>) -> anyhow::Result<u32> {
-    let capacity = requested.map_or(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(), |n| n.get());
+    let capacity = requested.map_or(
+        crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
+        std::num::NonZero::get,
+    );
     anyhow::ensure!(
         capacity > crate::frame_table::FRAME_TABLE_USER_SLOT_BASE,
         "bindless capacity {capacity} leaves no slot for program resources: \
@@ -88,7 +91,7 @@ pub fn resolve_bindless_capacity(requested: Option<std::num::NonZeroU32>) -> any
         crate::frame_table::FRAME_TABLE_USER_SLOT_BASE
     );
     anyhow::ensure!(
-        u64::from(capacity) * BINDLESS_CATEGORY_COUNT <= u64::from(u32::MAX),
+        u32::try_from(u64::from(capacity) * BINDLESS_CATEGORY_COUNT).is_ok(),
         "bindless capacity {capacity} overflows the u32 global slot index \
          across {BINDLESS_CATEGORY_COUNT} categories"
     );

@@ -64,8 +64,10 @@ impl MockBackend {
             handle,
             MockDevice {
                 adapter_id,
-                bindless_capacity: bindless_capacity
-                    .map_or(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(), |n| n.get()),
+                bindless_capacity: bindless_capacity.map_or(
+                    crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
+                    std::num::NonZeroU32::get,
+                ),
                 timeline_next: Arc::new(std::sync::atomic::AtomicU64::new(1)),
                 submission_worker: Arc::new(
                     crate::backend::submission_worker::SubmissionWorker::new()?,
@@ -173,6 +175,7 @@ impl MockBackend {
                 .count(),
             ResourceCategory::Accel => tables.accels.len(),
         };
+        drop(tables);
         capacity.saturating_sub(u32::try_from(live).unwrap_or(u32::MAX))
     }
 

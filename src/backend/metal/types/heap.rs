@@ -296,7 +296,7 @@ impl HeapAllocator {
     }
 
     #[cfg(test)]
-    pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
+    pub const fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
         self.storage
     }
 
@@ -316,7 +316,6 @@ pub struct TextureHeapAllocator {
     primary: Option<Heap>,
     overflow: Vec<Heap>,
     /// Telemetry only; not read in production.
-    #[expect(dead_code)]
     primary_size: u64,
     texture_count: u32,
 }
@@ -446,7 +445,7 @@ impl TextureHeapAllocator {
     }
 
     #[cfg(test)]
-    pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
+    pub const fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
         self.storage
     }
 }

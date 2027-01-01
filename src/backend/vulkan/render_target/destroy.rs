@@ -34,7 +34,6 @@ pub(in crate::backend::vulkan) fn destroy(state: &VulkanState, target: RenderTar
             depth_image: rt.depth_image,
             depth_memory: rt.depth_memory,
             depth_view: rt.depth_view,
-            command_buffer: rt.command_buffer,
         },
     );
 }

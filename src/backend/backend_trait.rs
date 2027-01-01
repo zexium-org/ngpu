@@ -1,7 +1,6 @@
 //! The `GpuBackendMut` trait each API (Vulkan, Metal, DX12) implements.
 
-use super::gpu_command::{GpuAccelCreate, GpuCommand, GpuRayTracingPipelineDesc, GraphCommand};
-use super::render_command::SubmitSync;
+use super::gpu_command::{GpuAccelCreate, GpuRayTracingPipelineDesc};
 use super::traits::{
     ContextDeferredDeletionFlush, ContextDestroyHandle, ContextGpuProgress,
     ContextReclamationScope, GpuBackendGraphics, GpuBackendGraphicsMut, GpuBackendSubmitSession,
@@ -18,13 +17,6 @@ use crate::types::{
 };
 use anyhow::Result;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "legacy backend entry points are retained for backend implementations; the public API submits through ContextSubmitSession"
-    )
-)]
 /// Caller-supplied device capacities from `RuntimeDescriptor`,
 /// resolved against backend limits at device creation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -281,69 +273,6 @@ pub trait GpuBackendMut:
         ctx: ContextHandle,
         progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal>;
-
-    fn wait_until(
-        &mut self,
-        ctx: ContextHandle,
-        value: crate::timeline::TimelineValue,
-    ) -> Result<()> {
-        if let Some(wait) = self.take_timeline_blocking_wait(ctx, value)? {
-            wait.block()?;
-        }
-        self.finish_timeline_wait(ctx, value)
-    }
-
-    /// With `sync`, emits scoped prologue barriers/waits instead of the legacy blanket acquire.
-    fn submit_standalone(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GpuCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue>;
-
-    /// Default is correct but stalls on CPU between batches/passes; backends should override to
-    /// record one command buffer with GPU barriers (Metal, Vulkan, DX12 do).
-    fn submit_graph(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GraphCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        let mut batch: Vec<GpuCommand> = Vec::new();
-        let mut last_tv = self.gpu_progress(ctx);
-        for cmd in commands {
-            match cmd {
-                GraphCommand::Compute(c) => batch.push(c),
-                GraphCommand::Render {
-                    target,
-                    colors,
-                    commands: render_cmds,
-                    ..
-                } => {
-                    #[cfg(feature = "graphics")]
-                    {
-                        if !batch.is_empty() {
-                            last_tv =
-                                self.submit_standalone(ctx, std::mem::take(&mut batch), sync)?;
-                            self.wait_until(ctx, last_tv)?;
-                        }
-                        let device = self.context_device(ctx)?;
-                        self.render_to_target(device, target, &colors, &render_cmds)?;
-                        last_tv = self.submit_standalone(ctx, Vec::new(), sync)?;
-                    }
-                    #[cfg(not(feature = "graphics"))]
-                    {
-                        let _ = (target, colors, render_cmds);
-                        anyhow::bail!("render graph commands require the `graphics` feature");
-                    }
-                }
-            }
-        }
-        if !batch.is_empty() {
-            last_tv = self.submit_standalone(ctx, batch, sync)?;
-        }
-        Ok(last_tv)
-    }
 
     fn context_device(&self, ctx: ContextHandle) -> Result<DeviceHandle>;
 

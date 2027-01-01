@@ -433,7 +433,7 @@ fn staging_belt_first_chunk_exact_then_doubles_and_trim_decays() {
     }
     let mut destroyed = Vec::new();
     core.trim_free(|ch| destroyed.push(ch.capacity()));
-    assert!(destroyed.is_empty());
+    assert_eq!(destroyed, Vec::<u64>::new());
     core.trim_free(|ch| destroyed.push(ch.capacity()));
     assert_eq!(destroyed, vec![128]);
 }

@@ -1,8 +1,7 @@
 use super::super::{
     Context, ContextHandle, DeviceHandle, FrameToken, GpuBackendGraphicsMut, PipelineHandle,
-    RenderCommand, RenderTargetHandle, Result, RwLockExt, ShaderHandle, SurfaceHandle,
-    TextureFormat, TextureHandle, debug_utils, frame_table, pipeline, render_commands,
-    render_target, surface, types,
+    RenderTargetHandle, Result, RwLockExt, ShaderHandle, SurfaceHandle, TextureFormat,
+    TextureHandle, debug_utils, pipeline, render_target, surface, types,
 };
 use super::instance::{VulkanBackend, render_reflection_data};
 
@@ -77,48 +76,6 @@ impl GpuBackendGraphicsMut for VulkanBackend {
     }
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
         render_target::destroy(&self.state, target);
-    }
-    fn render_to_target(
-        &mut self,
-        device_handle: DeviceHandle,
-        target: RenderTargetHandle,
-        colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
-    ) -> Result<()> {
-        let instance = self.state.instance.clone();
-        let frame_table =
-            frame_table::ensure_legacy_frame_table(&self.state, &instance, device_handle)?;
-        let render_resources = render_target::RenderToResources {
-            instance: &instance,
-            devices: &self.state.devices.logical,
-            textures: &self.state.resources.textures,
-            frame_table: &frame_table,
-            buffers: &self.state.resources.buffers,
-            pipelines: &self.state.resources.pipelines,
-            validation: self.state.validation,
-        };
-        render_target::render_to(
-            render_resources,
-            &self.state.resources.render_targets,
-            device_handle,
-            target,
-            colors,
-            commands,
-            |cmd, cmds, logical_device, current_pipeline, depth_format, frame_table_slot| {
-                let pipelines_read = self.state.resources.pipelines.read_unpoisoned();
-                let buffers_read = self.state.resources.buffers.read_unpoisoned();
-                render_commands::record(
-                    cmd,
-                    cmds,
-                    logical_device,
-                    &pipelines_read.entries,
-                    &buffers_read.entries,
-                    current_pipeline,
-                    frame_table_slot,
-                    depth_format,
-                )
-            },
-        )
     }
     fn create_surface(
         &mut self,

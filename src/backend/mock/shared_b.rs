@@ -166,7 +166,7 @@ impl MockShared {
         Ok(())
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(all(test, feature = "graphics"))]
     pub(super) fn render_to_target(
         &self,
         device: DeviceHandle,
@@ -271,6 +271,7 @@ impl MockShared {
     }
 
     /// Validate once, rendezvous lock-free, then record and execute.
+    #[cfg(test)]
     pub(super) fn submit_standalone(
         &self,
         ctx: ContextHandle,

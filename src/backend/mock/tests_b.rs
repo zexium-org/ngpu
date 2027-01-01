@@ -36,7 +36,9 @@ fn test_surface_format_multiple_formats() {
     }
     struct MockWindow;
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let surface1 = backend
         .create_surface(device, &MockWindow, &MockWindow, &surface_config())
@@ -64,7 +66,9 @@ fn test_surface_format_multiple_formats() {
 #[test]
 fn test_buffer_bindless_index() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let buffer1 = backend
         .create_buffer(
@@ -102,7 +106,9 @@ fn test_buffer_bindless_index() {
 #[test]
 fn test_texture_bindless_index() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let _buffer = backend
         .create_buffer(
@@ -140,7 +146,9 @@ fn test_texture_bindless_index() {
 #[test]
 fn test_texture_bindless_index_rejects_missing_mip() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let texture = backend
         .create_texture(
             device,
@@ -158,7 +166,9 @@ fn test_texture_bindless_index_rejects_missing_mip() {
 #[test]
 fn test_texture_bindless_slots_per_mip() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let storage = mip_texture(&mut backend, device, TextureKind::Direct, 3);
     let slots: Vec<_> = (0..4)
@@ -181,7 +191,9 @@ fn test_texture_bindless_slots_per_mip() {
 #[test]
 fn test_create_texture_rejects_invalid_mip_count() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     for mip_levels in [0, 5] {
         let result = backend.create_texture(
             device,
@@ -201,7 +213,9 @@ fn test_create_texture_rejects_invalid_mip_count() {
 #[test]
 fn test_write_texture_region_targets_mip_level() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let texture = mip_texture(&mut backend, device, TextureKind::Direct, 3);
     let region = |mip_level, width, height| crate::backend::TextureRegion {
         mip_level,
@@ -248,7 +262,9 @@ fn test_write_texture_region_targets_mip_level() {
 #[test]
 fn test_texture_readback_reads_requested_mip_level() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let texture = mip_texture(&mut backend, device, TextureKind::Direct, 2);
     backend
         .write_texture_region(
@@ -284,7 +300,9 @@ fn test_texture_readback_reads_requested_mip_level() {
 #[test]
 fn test_sampler_bindless_index() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let sampler1 = backend
         .create_sampler(device, &SamplerDesc::default())
@@ -300,7 +318,9 @@ fn test_sampler_bindless_index() {
 #[test]
 fn test_bindless_indices_shared_namespace() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let buffer1 = backend
         .create_buffer(
@@ -352,7 +372,9 @@ fn test_bindless_index_invalid_handle() {
 #[test]
 fn test_bind_resources_command_recording() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let target = backend
         .create_render_target_with_depth(device, &rgba_target(100, 100))
         .unwrap();
@@ -401,7 +423,9 @@ fn test_bind_resources_command_recording() {
 #[test]
 fn test_bind_resources_raw_command_recording() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let target = backend
         .create_render_target_with_depth(device, &rgba_target(100, 100))
         .unwrap();
@@ -455,7 +479,9 @@ fn mock_bindless_capacity_reflects_request() {
         backend.available_bindless_slots(device, ResourceCategory::Sampler),
         7
     );
-    let default_device = backend.create_device(0, Default::default()).unwrap();
+    let default_device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     assert_eq!(
         backend.max_bindless_slots_per_category(default_device, ResourceCategory::Texture),
         crate::runtime::DEFAULT_BINDLESS_CAPACITY.get()

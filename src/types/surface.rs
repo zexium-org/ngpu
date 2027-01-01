@@ -84,7 +84,15 @@ impl SurfaceConfig {
     /// Effective frame-ring depth: the explicit `frames_in_flight`
     /// when set, else derived from `present_mode`.
     #[must_use]
-    pub fn resolved_frames_in_flight(&self) -> std::num::NonZeroU32 {
+    pub const fn resolved_frames_in_flight(&self) -> std::num::NonZeroU32 {
+        const TWO: std::num::NonZeroU32 = match std::num::NonZeroU32::new(2) {
+            Some(frames) => frames,
+            None => std::num::NonZeroU32::MIN,
+        };
+        const THREE: std::num::NonZeroU32 = match std::num::NonZeroU32::new(3) {
+            Some(frames) => frames,
+            None => std::num::NonZeroU32::MIN,
+        };
         if let Some(frames) = self.frames_in_flight {
             return frames;
         }
@@ -96,11 +104,10 @@ impl SurfaceConfig {
         // and the frame being rendered: three slots. Auto resolves
         // to Mailbox where available, so it takes the same depth
         // (on the Fifo fallback the third slot is spare headroom).
-        let derived = match self.present_mode {
-            PresentMode::Immediate => 1,
-            PresentMode::Fifo => 2,
-            PresentMode::Mailbox | PresentMode::Auto => 3,
-        };
-        std::num::NonZeroU32::new(derived).expect("derived frame count is non-zero")
+        match self.present_mode {
+            PresentMode::Immediate => std::num::NonZeroU32::MIN,
+            PresentMode::Fifo => TWO,
+            PresentMode::Mailbox | PresentMode::Auto => THREE,
+        }
     }
 }

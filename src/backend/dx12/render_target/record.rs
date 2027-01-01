@@ -1,6 +1,6 @@
 use super::super::barriers;
 use super::super::cast::exact_f32;
-use super::super::{DeviceHandle, Dx12State, RenderTargetHandle, TextureHandle, render_commands};
+use super::super::{DeviceHandle, RenderTargetHandle, TextureHandle, render_commands};
 use crate::backend::ContextHandle;
 use crate::backend::RenderCommand;
 use crate::sync::RwLockExt;
@@ -160,7 +160,7 @@ pub(super) const fn depth_barrier_before(
 pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
     record: &super::super::submit_session::Dx12RecordState<'_>,
     device_handle: DeviceHandle,
-    recording_ctx: Option<ContextHandle>,
+    recording_ctx: ContextHandle,
     target: RenderTargetHandle,
     color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
@@ -378,24 +378,14 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
             ld: logical_device,
             buffers: record.buffers,
         };
-        let row = if let Some(ctx) = recording_ctx {
-            super::super::frame_table::record_prologue(
-                record.contexts,
-                ctx,
-                &record.frame_table,
-                deps,
-                cmd_list,
-                &staging_data,
-            )?
-        } else {
-            super::super::frame_table::record_prologue_legacy(
-                &record.frame_table,
-                &logical_device.fence,
-                deps,
-                cmd_list,
-                &staging_data,
-            )?
-        };
+        let row = super::super::frame_table::record_prologue(
+            record.contexts,
+            recording_ctx,
+            &record.frame_table,
+            deps,
+            cmd_list,
+            &staging_data,
+        )?;
         (Some(row.index), row.table_slot)
     } else {
         (None, compute_frame_table_slot.unwrap_or(0))
@@ -461,26 +451,4 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
 
     drop(render_targets_read);
     Ok((has_bindings, prologue_row))
-}
-
-pub(in crate::backend::dx12) fn record_render_pass_to_list(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
-    target: RenderTargetHandle,
-    color_ops: &[ColorPassOps],
-    commands: &[RenderCommand],
-    cmd_list: &ID3D12GraphicsCommandList7,
-) -> Result<(bool, Option<u32>)> {
-    let record =
-        super::super::submit_session::record_state_for_legacy_render(state, device_handle)?;
-    record_render_pass_to_list_with_record(
-        &record,
-        device_handle,
-        None,
-        target,
-        color_ops,
-        commands,
-        cmd_list,
-        None,
-    )
 }

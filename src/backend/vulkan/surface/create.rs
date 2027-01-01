@@ -192,6 +192,57 @@ fn create_initial_swapchain(
     Ok(swapchain_images)
 }
 
+/// Creates the initial swapchain unless the extent is zero (minimized /
+/// not yet sized): `vkCreateSwapchainKHR` rejects zero extents, so an
+/// occluded surface publishes without one and the first non-zero resize
+/// creates it (`oldSwapchain` null). Returns whether occluded, the
+/// swapchain images, and the requested minimum image count.
+fn create_swapchain_unless_occluded(
+    partial: &mut PartialSurface<'_>,
+    logical_device: &types::LogicalDevice,
+    surface: sys::Surface,
+    resolved: &SwapchainConfig,
+    frames_in_flight: std::num::NonZeroU32,
+) -> Result<(bool, Vec<sys::Image>, u32)> {
+    let swapchain_info = swapchain_create_info(
+        surface,
+        &resolved.capabilities,
+        resolved.format,
+        resolved.extent,
+        resolved.present_mode,
+        resolved.composite_alpha,
+        resolved.usage,
+        sys::Swapchain::NULL,
+        frames_in_flight,
+    );
+    let occluded = resolved.extent.width == 0 || resolved.extent.height == 0;
+    let swapchain_images = if occluded {
+        Vec::new()
+    } else {
+        create_initial_swapchain(
+            partial,
+            logical_device,
+            &swapchain_info,
+            resolved.format.format,
+        )?
+    };
+    Ok((occluded, swapchain_images, swapchain_info.minImageCount))
+}
+
+/// One empty scratch-texture slot per frame in flight.
+fn scratch_texture_slots(
+    frames_in_flight: std::num::NonZeroU32,
+) -> Result<Vec<Option<types::ScratchTextureSlot>>> {
+    let count =
+        usize::try_from(frames_in_flight.get()).context("frames_in_flight does not fit usize")?;
+    let mut slots = Vec::new();
+    slots
+        .try_reserve_exact(count)
+        .context("frames_in_flight too large for the scratch ring")?;
+    slots.resize_with(count, || None);
+    Ok(slots)
+}
+
 #[expect(clippy::too_many_arguments)]
 pub(in crate::backend::vulkan) fn create(
     instance: &sys::Instance,
@@ -218,29 +269,15 @@ pub(in crate::backend::vulkan) fn create(
 
     let resolved = query_swapchain_config(instance, physical_device, surface, config)?;
     let (format, extent) = (resolved.format, resolved.extent);
-    let swapchain_info = swapchain_create_info(
+    // `surface_size` reports a zero extent, so the API starts occluded;
+    // only frame sync exists until the first non-zero resize.
+    let (occluded, swapchain_images, min_image_count) = create_swapchain_unless_occluded(
+        &mut partial,
+        logical_device,
         surface,
-        &resolved.capabilities,
-        format,
-        extent,
-        resolved.present_mode,
-        resolved.composite_alpha,
-        resolved.usage,
-        sys::Swapchain::NULL,
+        &resolved,
         frames_in_flight,
-    );
-
-    // A zero extent (minimized / not yet sized) publishes the surface
-    // without a swapchain: `vkCreateSwapchainKHR` rejects zero extents.
-    // `surface_size` reports the zero extent, so the API starts occluded;
-    // the first non-zero resize creates the swapchain (`oldSwapchain`
-    // null). Only frame sync exists until then.
-    let occluded = extent.width == 0 || extent.height == 0;
-    let swapchain_images = if occluded {
-        Vec::new()
-    } else {
-        create_initial_swapchain(&mut partial, logical_device, &swapchain_info, format.format)?
-    };
+    )?;
 
     partial.frame_sync = create_frame_sync(logical_device, frames_in_flight)?;
     if !occluded {
@@ -264,16 +301,7 @@ pub(in crate::backend::vulkan) fn create(
         )?;
     }
 
-    let scratch_texture_slots = {
-        let count = usize::try_from(frames_in_flight.get())
-            .context("frames_in_flight does not fit usize")?;
-        let mut slots = Vec::new();
-        slots
-            .try_reserve_exact(count)
-            .context("frames_in_flight too large for the scratch ring")?;
-        slots.resize_with(count, || None);
-        slots
-    };
+    let scratch_texture_slots = scratch_texture_slots(frames_in_flight)?;
 
     // Nothing fallible remains; move ownership into the published state.
     let handle = *next_surface_handle;
@@ -328,7 +356,7 @@ pub(in crate::backend::vulkan) fn create(
         "Created surface {}x{} with {} images",
         extent.width,
         extent.height,
-        swapchain_info.minImageCount
+        min_image_count
     );
     Ok(handle)
 }

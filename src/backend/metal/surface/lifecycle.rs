@@ -103,7 +103,7 @@ pub(in crate::backend::metal) fn create(
             drawable_slots: vec![None; slot_count],
             drawable_texture_handles: vec![None; slot_count],
             current_texture_handle: None,
-            bindless_storage_slots,
+            bindless_storage_slots: bindless_storage_slots.clone(),
             bindless_slot_last_use: vec![0; slot_count],
             present_mode: PresentMode::Auto,
             frame_pending_gpu_commands: Vec::new(),
