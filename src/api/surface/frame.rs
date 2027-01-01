@@ -36,6 +36,21 @@ impl SurfaceFrame<'_> {
     /// Present. `after` is the last submission containing this frame's
     /// rendering; `None` submits a frame-closing submission.
     ///
+    /// Consumes the frame; presenting twice does not compile.
+    ///
+    /// ```no_run
+    /// use ngpu::api::SurfaceFrame;
+    /// fn once(frame: SurfaceFrame<'_>) { let _ = frame.present(None); }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::SurfaceFrame;
+    /// fn twice(frame: SurfaceFrame<'_>) {
+    ///     let _ = frame.present(None);
+    ///     let _ = frame.present(None);
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// Copy or present fails, or `after` belongs to a different queue. On a
     /// backend failure the acquired image is returned (discard present)

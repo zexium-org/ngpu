@@ -127,6 +127,12 @@ path = "benches/mock_encoding.rs"
 harness = false
 required-features = ["mock"]
 
+[[bench]]
+name = "churn"
+path = "benches/churn.rs"
+harness = false
+required-features = ["mock"]
+
 [[example]]
 name = "triangle"
 path = "examples/triangle.rs"

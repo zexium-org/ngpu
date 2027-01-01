@@ -4,6 +4,7 @@ Headless CPU-side benchmarks against the mock backend: no GPU, no framework (std
 
 ```sh
 cargo bench --no-default-features --features mock --bench mock_encoding
+cargo bench --no-default-features --features mock --bench churn
 NGPU_BENCH_QUICK=1 cargo bench --no-default-features --features mock --bench mock_encoding  # smoke run
 ```
 
@@ -15,3 +16,8 @@ The `mock` feature exposes the doc-hidden `ngpu::__private::mock_device`; it is 
 2. **Barrier derivation cost** — pre-recorded submissions declaring N buffers (0/16/64/256/1024), submitted back to back with alternating write/read access so every resource transitions each time. This is the whole `Queue::submit` path (binding lowering, tracker clone, derivation, mock submission); `incremental_ns/resource` subtracts the 0-resource overhead to approximate per-resource derivation.
 
 Numbers are medians of repeated rounds, for this machine and the mock only: real backends add driver work these benchmarks exclude.
+
+3. **Resource churn** (`churn`) — 500 items/frame, one buffer per item plus
+   four samplers (badges) per item created, declared, submitted, and dropped
+   three frames later. Models the plugin-list frame cost; stages 1-3 of the
+   refactor re-measure against this.

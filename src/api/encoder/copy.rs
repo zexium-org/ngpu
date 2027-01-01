@@ -348,6 +348,21 @@ impl CommandEncoder {
 
     /// Finish recording.
     ///
+    /// Consumes the encoder; recording after `finish` does not compile.
+    ///
+    /// ```no_run
+    /// use ngpu::api::CommandEncoder;
+    /// fn once(encoder: CommandEncoder) { let _ = encoder.finish(); }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::CommandEncoder;
+    /// fn twice(mut encoder: CommandEncoder) {
+    ///     let _ = encoder.finish();
+    ///     let _pass = encoder.begin_compute_pass(None);
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// Returns the first invalid recording detected, if any.
     pub fn finish(self) -> Result<CommandBuffer> {

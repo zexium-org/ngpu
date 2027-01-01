@@ -53,3 +53,8 @@ cargo clippy --all-targets --all-features --workspace -- \
 - Propagate errors with `Result` and `?`; prefer borrows (`&T`, `&str`, `&[T]`)
 - Model invalid states with `enum`s and newtypes (e.g. `BindlessId(u32)`); express intent in names and types
 - Aim for at most 500 lines per file, 50 per function
+- Every named constant cites its provenance in a comment: the spec clause,
+  the queried device value it derives from, or the caller-supplied
+  descriptor. A constant that can cite none of these is ungrounded
+  hardcoding: derive it, take it from the caller, or remove the limit
+  (see `REFACTOR_BASELINE.md`)

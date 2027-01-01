@@ -18,6 +18,28 @@ use std::sync::{Arc, Mutex, Weak};
 /// frame from it), as in wgpu. `config.present_mode` applies from creation
 /// (`Mailbox` falls back to `Fifo` where unsupported; unsupported
 /// `Immediate` fails creation).
+///
+/// The window borrow cannot be escaped: a surface cannot outlive its window.
+///
+/// ```no_run
+/// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+/// use ngpu::api::{Device, Queue, Surface, SurfaceConfig};
+/// fn keep<'w, W: HasWindowHandle + HasDisplayHandle>(
+///     device: &Device, queue: &Queue, window: &'w W, config: &SurfaceConfig,
+/// ) -> Surface<'w> {
+///     Surface::new(device, queue, window, config).expect("surface")
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+/// use ngpu::api::{Device, Queue, Surface, SurfaceConfig};
+/// fn escape<'w, W: HasWindowHandle + HasDisplayHandle>(
+///     device: &Device, queue: &Queue, window: &'w W, config: &SurfaceConfig,
+/// ) -> Surface<'static> {
+///     Surface::new(device, queue, window, config).expect("surface")
+/// }
+/// ```
 pub struct Surface<'w> {
     inner: Arc<SurfaceInner>,
     _window: PhantomData<&'w ()>,
