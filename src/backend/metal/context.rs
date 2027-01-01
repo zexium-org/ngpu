@@ -17,7 +17,13 @@ pub(super) fn context_gpu_progress(sc: &MetalSubmissionContext) -> u64 {
     let mut progress = sc.timeline_event.signaledValue();
     progress = progress.max(sc.timeline_waiter.completed_value());
     for (tv, cb) in &sc.in_flight_command_buffers {
-        if cb.status() == MTLCommandBufferStatus::Completed {
+        // An errored command buffer will never complete; it is retired
+        // (its completion handler latched the error and signaled the
+        // waiter), so progress must not stall behind it forever.
+        if matches!(
+            cb.status(),
+            MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+        ) {
             progress = progress.max(*tv);
         } else {
             break;
@@ -124,6 +130,11 @@ impl ContextDestroyHandle for MetalContextDestroyWork {
     fn wait(&self) -> Result<()> {
         for (_, cb) in &self.sc.in_flight_command_buffers {
             cb.wait_until_completed();
+        }
+        // Surface a latched command-buffer error instead of reporting a
+        // clean teardown; the device stays marked lost either way.
+        if let Some(error) = self.ld.take_cb_error() {
+            return Err(error);
         }
         Ok(())
     }

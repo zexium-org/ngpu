@@ -152,6 +152,8 @@ pub(in crate::backend::metal) fn create(
             &state.resources.textures,
             &state.resources.accels,
         ),
+        device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        cb_error: Mutex::new(None),
     });
 
     super::super::frame_table::init_device(ld.as_ref());

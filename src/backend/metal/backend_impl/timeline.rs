@@ -41,16 +41,19 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         ctx: ContextHandle,
         value: crate::timeline::TimelineValue,
     ) -> Result<Option<Box<dyn crate::backend::TimelineBlockingWait>>> {
-        use std::sync::atomic::Ordering;
-
         let state = self.shared.read();
-        if state.device_lost.load(Ordering::Relaxed) {
-            anyhow::bail!("Metal device lost");
-        }
-
         if gpu_progress_of(&state, ctx) >= value {
+            // Already retired; a latched error for it surfaces in
+            // `finish_timeline_wait`.
             return Ok(None);
         }
+        let device = context::context_device(&state, ctx)?;
+        let ld = state
+            .devices
+            .logical
+            .get(&device)
+            .context("Invalid device handle")?
+            .clone();
 
         let cb_to_wait = state.contexts.map.get(&ctx).and_then(|sc_arc| {
             let sc = sc_arc.lock_unpoisoned();
@@ -63,6 +66,7 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
                     waiter: sc.timeline_waiter.clone(),
                     value,
                     estimate_ns: std::sync::Arc::clone(&sc.host_wait_estimate_ns),
+                    ld: std::sync::Arc::clone(&ld),
                 })
         });
 
@@ -78,10 +82,11 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
             .lock_unpoisoned()
             .timeline_waiter
             .clone();
+        drop(state);
         Ok(Some(Box::new(MetalWaiterBlockingWait {
             waiter,
             value,
-            device_lost: std::sync::Arc::clone(&state.device_lost),
+            ld,
         })))
     }
 
@@ -90,12 +95,21 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
         ctx: ContextHandle,
         value: crate::timeline::TimelineValue,
     ) -> Result<()> {
-        use std::sync::atomic::Ordering;
         let state = self.shared.write();
         let device = context::context_device(&state, ctx)?;
+        // Drain deletions even when the worker or a command buffer
+        // errored: the value is retired either way, and skipping the
+        // drain would strand resources behind the failure.
+        let mut first_error: Option<anyhow::Error> = None;
         if let Some(ld) = state.devices.logical.get(&device) {
-            let _ = ld.submission_worker.flush();
-            ld.submission_worker.check_error()?;
+            if let Err(error) = ld.submission_worker.flush() {
+                first_error = Some(error);
+            }
+            if first_error.is_none()
+                && let Err(error) = ld.submission_worker.check_error()
+            {
+                first_error = Some(error);
+            }
         }
         let _dz = crate::tracy_zone!("mtl.wait_until.deletion_queue");
         let retired = context::device_retired(&state, device);
@@ -107,12 +121,16 @@ impl crate::backend::GpuBackendTimelineWait for MetalBackend {
             }
             process_device_deletions_up_to(&state, device, value.min(retired));
         }
-        let device_lost = state.device_lost.load(Ordering::Relaxed);
-        drop(state);
-        if device_lost {
-            anyhow::bail!("Metal device lost");
+        if first_error.is_none()
+            && let Some(ld) = state.devices.logical.get(&device)
+        {
+            first_error = ld.take_cb_error();
+            if first_error.is_none() && ld.is_device_lost() {
+                first_error = Some(anyhow::anyhow!("Metal device lost"));
+            }
         }
-        Ok(())
+        drop(state);
+        first_error.map_or_else(|| Ok(()), Err)
     }
 }
 

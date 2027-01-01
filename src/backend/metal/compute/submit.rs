@@ -1,7 +1,7 @@
 use super::{
     CommitRequest, Context, ContextHandle, DeviceHandle, GpuCommand, MTLCommandBuffer,
-    MTLCommandQueue, MTLSharedEvent, MetalSlotKey, MetalState, MutexExt, Ordering, RecordContext,
-    Result, SubmissionUploads, SubmitSync, TimelineValue, autoreleasepool,
+    MTLCommandQueue, MTLSharedEvent, MetalSlotKey, MetalState, MutexExt, RecordContext, Result,
+    SubmissionUploads, SubmitSync, TimelineValue, autoreleasepool,
     collect_metal_slots_from_gpu_commands, encode_wait_for_epochs, maybe_log_mem_diag, mtl,
     record_commands_to_buffer, resolve_host_sidecar, stage_uploads, summarise_commands, tracy_zone,
 };
@@ -16,13 +16,11 @@ pub(in super::super) fn submit(
     autoreleasepool(|_| submit_inner(state, ctx, commands, sync))
 }
 
-/// Reject work after a wait timeout marked the device lost.
-pub(in super::super) fn ensure_device_alive(state: &MetalState) -> Result<()> {
-    anyhow::ensure!(
-        !state.device_lost.load(Ordering::Relaxed),
-        "GPU device is lost (earlier wait timed out); refusing to submit new work"
-    );
-    Ok(())
+/// Reject work on a device lost to a command-buffer error; other devices
+/// are unaffected.
+pub(in super::super) fn ensure_device_alive(state: &MetalState, ctx: ContextHandle) -> Result<()> {
+    let device_handle = super::super::context::context_device(state, ctx)?;
+    device_of(state, device_handle)?.ensure_alive()
 }
 
 pub(in super::super) fn device_of(
@@ -175,7 +173,7 @@ pub(in super::super) fn submit_inner(
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     let _tz = tracy_zone!("mtl.submit");
-    ensure_device_alive(state)?;
+    ensure_device_alive(state, ctx)?;
 
     let mut owned_commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut owned_commands);

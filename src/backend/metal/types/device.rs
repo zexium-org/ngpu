@@ -95,9 +95,54 @@ pub struct LogicalDevice {
     pub commit_order_lock: Mutex<()>,
     pub submission_worker: Arc<crate::backend::submission_worker::SubmissionWorker>,
     pub residency: super::super::residency::DeviceResidency,
+    /// Per-device, never backend-wide: one device's command-buffer error
+    /// must not refuse work on another. Set only by an actual GPU error
+    /// (command buffer `Error` status), never by a wait timeout.
+    pub device_lost: Arc<std::sync::atomic::AtomicBool>,
+    /// First command-buffer error, consumed by exactly one caller via
+    /// [`Self::take_cb_error`]; `device_lost` stays set after consumption.
+    pub cb_error: Mutex<Option<String>>,
 }
 
 impl LogicalDevice {
+    pub(crate) fn is_device_lost(&self) -> bool {
+        self.device_lost.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Record a command-buffer GPU error: mark this device lost and keep
+    /// the first message for one caller to surface. Completion handlers
+    /// call this before signaling their timeline waiter, so a woken waiter
+    /// can observe the failure instead of seeing plain success.
+    pub(crate) fn latch_cb_error(&self, message: String) {
+        self.device_lost
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut slot = self.cb_error.lock_unpoisoned();
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    }
+
+    /// Consume the latched command-buffer error, if any.
+    pub(crate) fn take_cb_error(&self) -> Option<anyhow::Error> {
+        self.cb_error
+            .lock_unpoisoned()
+            .take()
+            .map(|message| anyhow::anyhow!(message))
+    }
+
+    /// Reject new GPU work on a lost device, surfacing the latched
+    /// command-buffer error to the first caller that asks.
+    pub(crate) fn ensure_alive(&self) -> anyhow::Result<()> {
+        if let Some(error) = self.take_cb_error() {
+            return Err(error);
+        }
+        anyhow::ensure!(
+            !self.is_device_lost(),
+            "Metal device is lost (earlier command buffer error); refusing new GPU work"
+        );
+        Ok(())
+    }
+
     /// `[[buffer(0)]]` copy: the Private snapshot, never CPU staging.
     pub(crate) fn gpu_argument_buffer(&self) -> &mtl::Buffer {
         &self.argument_device

@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use super::super::super::{DeviceHandle, SurfaceHandle};
 use super::super::objc_id::id;
 use super::super::types::{MAX_FRAMES_IN_FLIGHT, MetalState, SurfaceState};

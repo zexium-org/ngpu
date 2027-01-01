@@ -180,6 +180,7 @@ pub(super) fn render_to(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
+    logical_device.ensure_alive()?;
 
     let (staging_data, lowered_commands, has_bindings) =
         super::frame_table::prepare_render_commands(
@@ -271,14 +272,16 @@ pub(super) fn render_to(
     } else {
         encoder.endEncoding();
     }
-    command_buffer.commit();
-    command_buffer.waitUntilCompleted();
+    // Ordered after queued submissions, status-checked; never a direct
+    // commit that overtakes the submission worker.
+    let committed =
+        super::pending_submit::commit_synchronous(logical_device, &command_buffer, "render-to");
 
-    // Synchronous path: the snapshot blit has completed, so its source
-    // can return to the free pool immediately.
+    // Synchronous path: the snapshot blit has completed (or errored), so
+    // its source can return to the free pool immediately either way.
     if let Some(snapshot) = snapshot {
         super::frame_table::release_snapshots_for_device(logical_device, vec![snapshot]);
     }
 
-    Ok(())
+    committed
 }
