@@ -88,6 +88,7 @@ pub(super) struct FinishParams<'a> {
     #[cfg_attr(not(unix), expect(dead_code))]
     pub(super) external_texture: bool,
     pub(super) max_storage_buffer_range: u64,
+    pub(super) max_sampler_anisotropy: f32,
     pub(super) vk_timestamp_compute_and_graphics: bool,
     pub(super) vk_timestamp_period_ns: f32,
 }
@@ -110,6 +111,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         enable_mesh,
         rt_mesh,
         max_storage_buffer_range,
+        max_sampler_anisotropy,
         vk_timestamp_compute_and_graphics,
         vk_timestamp_period_ns,
         ..
@@ -398,6 +400,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
                 exts
             },
             rt_mesh,
+            max_sampler_anisotropy,
             #[cfg(unix)]
             external_texture: params.external_texture,
             accel_khr,

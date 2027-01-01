@@ -131,7 +131,14 @@ pub struct ExternalImageOwner {
     device: sys::Device,
     image: sys::Image,
     memories: Vec<sys::DeviceMemory>,
-    aspects: sys::ImageAspect,
+    /// Per-plane tracked layout, shared with that plane's `TextureState`.
+    /// Vulkan layouts are subresource (aspect) scoped, so planes track
+    /// independently; the release barrier reads each cell for its
+    /// `oldLayout` instead of assuming sampled-optimal.
+    plane_layouts: Vec<(
+        sys::ImageAspect,
+        std::sync::Arc<std::sync::atomic::AtomicI32>,
+    )>,
     /// `OWNER_ACTIVE` / `OWNER_RELEASED` / `OWNER_DISARMED`; guards the
     /// one-shot ownership release and suppresses Vulkan calls on drop
     /// after device loss.
@@ -148,16 +155,31 @@ impl ExternalImageOwner {
     ///
     /// # Safety
     /// `image` was created on `device` and is destroyed nowhere else.
-    pub const unsafe fn new(
-        device: sys::Device,
-        image: sys::Image,
-        aspects: sys::ImageAspect,
-    ) -> Self {
+    pub unsafe fn new(device: sys::Device, image: sys::Image, aspects: sys::ImageAspect) -> Self {
+        // Acquire leaves every plane in sampled-optimal.
+        let cell = || {
+            std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
+                sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.to_raw(),
+            ))
+        };
+        #[cfg(unix)]
+        let plane_layouts = [
+            sys::ImageAspect::COLOR,
+            sys::ImageAspect::PLANE_0,
+            sys::ImageAspect::PLANE_1,
+            sys::ImageAspect::PLANE_2,
+        ]
+        .into_iter()
+        .filter(|aspect| aspects.contains(*aspect))
+        .map(|aspect| (aspect, cell()))
+        .collect();
+        #[cfg(not(unix))]
+        let plane_layouts = vec![(sys::ImageAspect::COLOR, cell())];
         Self {
             device,
             image,
             memories: Vec::new(),
-            aspects,
+            plane_layouts,
             state: std::sync::atomic::AtomicU8::new(OWNER_ACTIVE),
         }
     }
@@ -177,9 +199,33 @@ impl ExternalImageOwner {
         self.image
     }
 
-    /// All plane aspects; the ownership-barrier range.
-    pub const fn aspects(&self) -> sys::ImageAspect {
-        self.aspects
+    /// Layout cell for one plane aspect, shared with its texture state.
+    #[cfg(unix)]
+    pub fn plane_layout(
+        &self,
+        aspect: sys::ImageAspect,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicI32> {
+        self.plane_layouts
+            .iter()
+            .find(|(plane, _)| *plane == aspect)
+            .map_or_else(
+                || {
+                    std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
+                        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.to_raw(),
+                    ))
+                },
+                |(_, cell)| std::sync::Arc::clone(cell),
+            )
+    }
+
+    /// Every plane aspect with its tracked layout cell.
+    pub fn plane_layouts(
+        &self,
+    ) -> &[(
+        sys::ImageAspect,
+        std::sync::Arc<std::sync::atomic::AtomicI32>,
+    )] {
+        &self.plane_layouts
     }
 
     /// Claims the one-shot ownership release; `false` when already

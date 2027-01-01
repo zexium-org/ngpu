@@ -11,6 +11,7 @@ struct Recorder<'a> {
     pipelines: &'a std::collections::HashMap<PipelineHandle, types::PipelineState>,
     buffers: &'a std::collections::HashMap<BufferHandle, types::BufferState>,
     frame_table_slots: (u32, u32),
+    depth_format: Option<crate::types::DepthFormat>,
 }
 
 impl Recorder<'_> {
@@ -22,7 +23,7 @@ impl Recorder<'_> {
             self.ld.device.cmd_bind_pipeline(
                 self.cmd,
                 sys::VkPipelineBindPoint::PIPELINE_BIND_POINT_GRAPHICS,
-                pipeline.pipeline,
+                pipeline.pipeline_for_depth(self.depth_format),
             );
             if let Some(bindless_set) = self.ld.bindless_descriptor_set {
                 self.ld.device.cmd_bind_descriptor_sets(
@@ -125,6 +126,7 @@ fn set_scissor(
     unsafe { device.cmd_set_scissor(cmd, 0, std::slice::from_ref(&scissor)) };
 }
 
+#[expect(clippy::too_many_arguments)]
 pub(super) fn record(
     cmd: sys::CommandBuffer,
     commands: &[RenderCommand],
@@ -133,6 +135,7 @@ pub(super) fn record(
     buffers: &std::collections::HashMap<BufferHandle, types::BufferState>,
     current_pipeline: &mut Option<PipelineHandle>,
     frame_table_slots: (u32, u32),
+    depth_format: Option<crate::types::DepthFormat>,
 ) -> anyhow::Result<()> {
     let rec = Recorder {
         cmd,
@@ -140,6 +143,7 @@ pub(super) fn record(
         pipelines,
         buffers,
         frame_table_slots,
+        depth_format,
     };
     let device = &logical_device.device;
     for command in commands {

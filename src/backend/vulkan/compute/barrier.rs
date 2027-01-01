@@ -275,8 +275,12 @@ pub(in super::super) fn usage_to_vk_access(
     out
 }
 
-/// Resting layout for the `after` side: a single kind gets its optimal layout;
-/// mixed kinds rest in `GENERAL`. Sampled reads use `settled_read_layout`.
+/// Resting layout for the `after` side. Mixed read kinds rest where the
+/// shared tracker's read-layout class says they rest (sampled for
+/// sampled/storage and sampled/copy reads), so a following sampled read
+/// needs no barrier and still finds the descriptor layout; resting mixed
+/// reads in `GENERAL` broke that. Writes keep their exclusive layout:
+/// storage in `GENERAL`, attachment and copy in their optimal layouts.
 pub(in super::super) fn usage_to_vk_layout(
     usage: Usage,
     settled_read_layout: sys::VkImageLayout,
@@ -286,35 +290,48 @@ pub(in super::super) fn usage_to_vk_layout(
         return sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
     let kind = resolved.kind();
-    let layout_kinds = [
-        Access::SAMPLED,
-        Access::STORAGE,
-        Access::ATTACHMENT,
-        Access::COPY,
-    ]
-    .into_iter()
-    .filter(|bit| kind.contains(*bit))
-    .count();
-    if layout_kinds != 1 {
+    let attachment_layout = if resolved.stage.contains(Stage::DEPTH_STENCIL)
+        && !resolved.stage.contains(Stage::COLOR_OUTPUT)
+    {
+        sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+    } else {
+        sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+    };
+    if resolved.writes() {
+        if kind.contains(Access::STORAGE) {
+            return sys::VkImageLayout::IMAGE_LAYOUT_GENERAL;
+        }
+        if kind.contains(Access::ATTACHMENT) {
+            return attachment_layout;
+        }
+        if kind.contains(Access::COPY) {
+            return sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        }
         return sys::VkImageLayout::IMAGE_LAYOUT_GENERAL;
     }
-    if kind.contains(Access::STORAGE) {
-        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
-    } else if kind.contains(Access::SAMPLED) {
-        settled_read_layout
-    } else if kind.contains(Access::ATTACHMENT) {
-        if resolved.stage.contains(Stage::DEPTH_STENCIL)
-            && !resolved.stage.contains(Stage::COLOR_OUTPUT)
-        {
-            sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-        } else {
-            sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-        }
-    } else if resolved.writes() {
-        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-    } else {
-        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+    // Reads: depth-attachment read rests in its attachment layout (the
+    // tracker treats it as compatible with a following sampled read, whose
+    // barrier is a no-op for depth attachments).
+    if kind.contains(Access::ATTACHMENT)
+        && !kind.contains(Access::SAMPLED)
+        && resolved.stage.contains(Stage::DEPTH_STENCIL)
+        && !resolved.stage.contains(Stage::COLOR_OUTPUT)
+    {
+        return attachment_layout;
     }
+    if kind.contains(Access::SAMPLED) {
+        return settled_read_layout;
+    }
+    if kind.contains(Access::STORAGE) {
+        return sys::VkImageLayout::IMAGE_LAYOUT_GENERAL;
+    }
+    if kind.contains(Access::ATTACHMENT) {
+        return attachment_layout;
+    }
+    if kind.contains(Access::COPY) {
+        return sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    }
+    settled_read_layout
 }
 
 /// Makes prior transfer writes visible to shader, indirect, vertex/index, and
@@ -426,7 +443,7 @@ pub(in super::super) fn record_resource_barriers(
                         srcQueueFamilyIndex: sys::VK_QUEUE_FAMILY_IGNORED,
                         dstQueueFamilyIndex: sys::VK_QUEUE_FAMILY_IGNORED,
                         image: state.image.raw(),
-                        subresourceRange: super::super::types::TextureState::full_range()
+                        subresourceRange: state.range()
                     })
                 }));
             }

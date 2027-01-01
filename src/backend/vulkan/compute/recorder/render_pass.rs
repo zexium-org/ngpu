@@ -154,7 +154,7 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
             color_ops,
             &lowered,
             cmd,
-            |cb, cmds, ld, cur_pipe| {
+            |cb, cmds, ld, cur_pipe, depth_format| {
                 let pipelines_read = view.pipelines.read_unpoisoned();
                 let buffers_read = view.buffers.read_unpoisoned();
                 super::super::super::render_commands::record(
@@ -168,6 +168,7 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                         scope.frame_table.selector_slot,
                         scope.frame_table.table_slot,
                     ),
+                    depth_format,
                 )
             },
         )?;

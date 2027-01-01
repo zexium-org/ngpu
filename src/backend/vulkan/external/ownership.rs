@@ -3,12 +3,12 @@ use anyhow::{Context, Result};
 
 fn submit_ownership_barrier(
     ld: &types::LogicalDevice,
-    barrier: &sys::VkImageMemoryBarrier2,
+    barriers: &[sys::VkImageMemoryBarrier2],
 ) -> Result<()> {
     let cmd = ld.acquire_device_cmd_buffer()?;
     let dependency = sys::vk_struct!(sys::VkDependencyInfo {
-        imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(barrier)),
-        pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(barrier))
+        imageMemoryBarrierCount: sys::slice_len(barriers),
+        pImageMemoryBarriers: sys::slice_ptr(barriers)
     });
     let begin = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
         flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
@@ -78,27 +78,38 @@ pub(super) fn acquire_from_external(
         image: image.raw(),
         subresourceRange: full_range(aspect_mask)
     });
-    submit_ownership_barrier(ld, &barrier)
+    submit_ownership_barrier(ld, std::slice::from_ref(&barrier))
 }
 
-/// Returns ownership to the external queue family; failures only warn (destroy path).
+/// Returns ownership to the external queue family; failures only warn
+/// (destroy path). Each plane releases from its tracked layout.
 pub(in crate::backend::vulkan) fn release_to_external(
     ld: &types::LogicalDevice,
-    image: sys::Image,
-    aspect_mask: sys::ImageAspect,
+    owner: &types::ExternalImageOwner,
 ) {
-    let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-        srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
-        srcAccessMask: sys::AccessFlags2::SHADER_SAMPLED_READ.bits(),
-        dstStageMask: sys::PipelineStageFlags2::BOTTOM_OF_PIPE.bits(),
-        oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
-        srcQueueFamilyIndex: ld.queue_family,
-        dstQueueFamilyIndex: sys::VK_QUEUE_FAMILY_EXTERNAL,
-        image: image.raw(),
-        subresourceRange: full_range(aspect_mask)
-    });
-    if let Err(error) = submit_ownership_barrier(ld, &barrier) {
+    let barriers: Vec<sys::VkImageMemoryBarrier2> = owner
+        .plane_layouts()
+        .iter()
+        .map(|(aspect, cell)| {
+            let old_layout =
+                sys::VkImageLayout::from_raw(cell.load(std::sync::atomic::Ordering::Relaxed))
+                    .unwrap_or(sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED);
+            sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+                srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+                srcAccessMask: (sys::AccessFlags2::SHADER_SAMPLED_READ
+                    | sys::AccessFlags2::MEMORY_WRITE)
+                    .bits(),
+                dstStageMask: sys::PipelineStageFlags2::BOTTOM_OF_PIPE.bits(),
+                oldLayout: old_layout,
+                newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                srcQueueFamilyIndex: ld.queue_family,
+                dstQueueFamilyIndex: sys::VK_QUEUE_FAMILY_EXTERNAL,
+                image: owner.image().raw(),
+                subresourceRange: full_range(*aspect)
+            })
+        })
+        .collect();
+    if let Err(error) = submit_ownership_barrier(ld, &barriers) {
         tracing::warn!("external release barrier failed: {error:#}");
     }
 }

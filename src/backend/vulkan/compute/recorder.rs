@@ -90,7 +90,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             oldLayout: old,
             newLayout: layout,
             image: state.image.raw(),
-            subresourceRange: super::super::types::TextureState::full_range()
+            subresourceRange: state.range()
         });
         self.submit_dependency(&sys::vk_struct!(sys::VkDependencyInfo {
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),

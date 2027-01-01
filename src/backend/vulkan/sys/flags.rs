@@ -215,7 +215,9 @@ define_flags! {
         FRAGMENT_SHADER = 0x80;
         HOST = 0x4000;
         LATE_FRAGMENT_TESTS = 0x200;
+        MESH_SHADER_EXT = 0x0010_0000;
         RAY_TRACING_SHADER_KHR = 0x0020_0000;
+        TASK_SHADER_EXT = 0x0008_0000;
         TOP_OF_PIPE = 1;
         TRANSFER = 0x1000;
         VERTEX_ATTRIBUTE_INPUT = 0x0020_0000_0000;
@@ -285,6 +287,10 @@ define_flags! {
     FormatFeature(u32) {
         #[cfg(unix)]
         SAMPLED_IMAGE = 1;
+        #[cfg(unix)]
+        TRANSFER_SRC = 0x4000;
+        #[cfg(unix)]
+        TRANSFER_DST = 0x8000;
         #[cfg(unix)]
         DISJOINT = 0x0040_0000;
     }

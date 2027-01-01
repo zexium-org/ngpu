@@ -115,6 +115,8 @@ pub struct LogicalDevice {
     pub accel_khr: Option<sys::ext::AccelerationStructure>,
     pub rtp_khr: Option<sys::ext::RayTracingPipeline>,
     pub mesh_ext: Option<sys::ext::MeshShader>,
+    /// Device anisotropy limit; 1.0 when `samplerAnisotropy` is unavailable.
+    pub max_sampler_anisotropy: f32,
     pub rt_shader_group_handle_size: u32,
     pub rt_shader_group_handle_alignment: u32,
     pub rt_shader_group_base_alignment: u32,

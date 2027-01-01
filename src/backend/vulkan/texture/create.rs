@@ -396,7 +396,10 @@ pub(in crate::backend::vulkan) fn create(
             staging_memory: None,
             storage_indices: slots.storage,
             sampled_bindless_index: slots.sampled,
-            current_layout: std::sync::atomic::AtomicI32::new(initial_layout.to_raw()),
+            current_layout: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
+                initial_layout.to_raw(),
+            )),
+            aspect_mask: sys::ImageAspect::COLOR,
             is_storage_image,
             heap_slot,
             external_owner: None,
