@@ -101,6 +101,7 @@ impl SlotExhaustion {
 /// Recoverable swapchain acquisition failure; restored to this typed
 /// variant at the public boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SurfaceError {
     /// The swapchain no longer matches the window. Resize, then acquire again.
     #[error("surface out of date: resize and acquire again")]
@@ -118,6 +119,7 @@ pub enum SurfaceError {
 
 /// Error of every fallible public API; backend chains retained as source.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum NgpuError {
     /// Device lost; associated resources invalid, recreate to recover.
     #[error("GPU device lost: {0:#}")]

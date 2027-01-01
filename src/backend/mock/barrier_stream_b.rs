@@ -41,7 +41,7 @@ impl BarrierStreamBuilder {
     ) {
         self.bindings.clear();
         self.declared_for_draws = std::mem::take(&mut self.declared_for_next_dispatch);
-        self.vertex_buffers.clear();
+        self.vertex_buffer = None;
         self.index_buffer = None;
         for (resource, usage) in std::mem::take(&mut self.last_declared) {
             let own_attachment = match resource {
@@ -69,7 +69,7 @@ impl BarrierStreamBuilder {
         }
         self.declared_for_draws = false;
         self.bindings.clear();
-        self.vertex_buffers.clear();
+        self.vertex_buffer = None;
         self.index_buffer = None;
     }
 
@@ -80,14 +80,8 @@ impl BarrierStreamBuilder {
             | RenderCommand::SetScissorRect { .. }
             | RenderCommand::SetPipeline(_)
             | RenderCommand::SetMeshPipeline(_) => {}
-            RenderCommand::SetVertexBuffer { slot, buffer, .. } => {
-                let slot = *slot as usize;
-                if self.vertex_buffers.len() <= slot {
-                    self.vertex_buffers.resize(slot + 1, None);
-                }
-                if let Some(entry) = self.vertex_buffers.get_mut(slot) {
-                    *entry = Some(*buffer);
-                }
+            RenderCommand::SetVertexBuffer { buffer, .. } => {
+                self.vertex_buffer = Some(*buffer);
             }
             RenderCommand::SetIndexBuffer { buffer, .. } => {
                 self.index_buffer = Some(*buffer);
@@ -134,9 +128,8 @@ impl BarrierStreamBuilder {
     #[cfg(feature = "graphics")]
     pub(super) fn draw_uses(&mut self, indexed: bool) {
         let mut uses: Vec<(BarrierKey, Usage)> = self
-            .vertex_buffers
+            .vertex_buffer
             .iter()
-            .flatten()
             .map(|buffer| {
                 (
                     (BarrierResource::Buffer(*buffer), None),

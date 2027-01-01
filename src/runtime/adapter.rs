@@ -54,7 +54,7 @@ impl Adapter {
         );
         let storage_binding_range = match desc.storage_binding_range {
             Some(bytes) => validate_storage_binding_range(
-                bytes,
+                bytes.get(),
                 self.inner.caps.storage_binding_range,
                 self.inner.caps.storage_binding_alignment,
             )?,

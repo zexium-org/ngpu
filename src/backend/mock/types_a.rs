@@ -29,7 +29,7 @@ pub struct MockBackend {
     pub next_acquire_error: Option<crate::error::SurfaceError>,
     /// Fuse upload partitions with the following compute partition (Metal submit path tests).
     pub fuse_upload_with_compute_partitions: bool,
-    pub subgroup_width: Option<u32>,
+    pub subgroup_width: Option<std::num::NonZeroU32>,
 }
 
 /// Submits take this briefly (snapshot, then per-copy execution), never across a whole submit.

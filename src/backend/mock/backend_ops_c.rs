@@ -39,7 +39,10 @@ impl MockBackend {
             .map(|plane| {
                 self.create_texture_impl(
                     device,
-                    crate::backend::TextureExtent::single_level(plane.width, plane.height),
+                    crate::backend::TextureExtent::single_level(
+                        plane.width.get(),
+                        plane.height.get(),
+                    ),
                     plane.format,
                     TextureKind::Interpolated,
                     TextureFlags::empty(),

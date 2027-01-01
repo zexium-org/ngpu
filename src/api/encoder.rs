@@ -100,6 +100,7 @@ pub struct TextureCopyRegion {
 }
 
 /// Command encoder; [`Self::finish`] yields a [`CommandBuffer`].
+#[must_use = "recorded work is lost if the encoder is dropped without finish"]
 pub struct CommandEncoder {
     runtime: Runtime,
     commands: Vec<GraphCommand>,
@@ -142,6 +143,7 @@ fn declare_miss_message(resource: BarrierResource, operation: &str) -> String {
 }
 
 /// Recorded commands ready to submit.
+#[must_use = "recorded work never runs unless the buffer is submitted"]
 pub struct CommandBuffer {
     pub(super) runtime: Runtime,
     pub(super) commands: Vec<GraphCommand>,

@@ -48,12 +48,12 @@ fn scissored_depth_is_read_back() -> Result<()> {
         label: Some("fullscreen"),
         contents: cast_slice(&vertices),
         kind: BufferKind::Scattered,
-        element_stride: u32::try_from(size_of::<Vertex2D>()).ok(),
+        element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
         flags: BufferFlags::empty(),
     })?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: SIZE,
-        height: SIZE,
+        width: ngpu::api::nonzero_u32::<SIZE>(),
+        height: ngpu::api::nonzero_u32::<SIZE>(),
         color_formats: vec![TextureFormat::Rgba8Unorm],
         depth: Some(DepthFormat::Depth32Float),
         sample_count: SampleCount::X1,
@@ -61,9 +61,9 @@ fn scissored_depth_is_read_back() -> Result<()> {
     let row = target.depth_row_bytes();
     let depth = device.create_buffer(&BufferDesc {
         label: Some("depth"),
-        size: u64::from(row * SIZE),
+        size: std::num::NonZeroU64::new(u64::from(row * SIZE)).unwrap_or(std::num::NonZeroU64::MIN),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
         flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
     })?;
 
@@ -80,13 +80,16 @@ fn scissored_depth_is_read_back() -> Result<()> {
             depth_clear: Some(1.0),
         });
         pass.set_pipeline(&pipeline);
-        pass.set_vertex_buffer(0, &vertex_buffer, 0);
+        pass.set_vertex_buffer(&vertex_buffer, 0);
         let [x, y, width, height] = SCISSOR;
-        pass.set_scissor_rect(x, y, width, height);
-        pass.draw(0..3, 0..1);
+        pass.set_scissor_rect(ngpu::api::ScissorRect::new(x, y, width, height));
+        pass.draw(
+            ngpu::api::DrawRange::count(3),
+            ngpu::api::DrawRange::count(1),
+        );
     }
     encoder.copy_render_target_depth_to_buffer(&target, &depth);
-    queue.submit([encoder.finish()?])?;
+    let _ = queue.submit([encoder.finish()?])?;
 
     let row_words = (row / 4) as usize;
     let mut words = vec![0_f32; row_words * SIZE as usize];

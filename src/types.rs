@@ -19,14 +19,16 @@ pub use pipeline_state::{
     CompareFunction, DepthFormat, DepthStencilState, FilterMode, SamplerDesc, TextureFlags,
 };
 pub use render::{
-    Color, ColorPassOps, DEPTH_ROW_ALIGNMENT, LoadOp, MAX_COLOR_TARGETS, RenderTargetSpec,
-    SampleCount, SampleCounts, SampleSupport, StoreOp, TextureFormat, depth_row_bytes,
+    Color, ColorPassOps, DEPTH_ROW_ALIGNMENT, DrawRange, LoadOp, MAX_COLOR_TARGETS,
+    RenderTargetSpec, SampleCount, SampleCounts, SampleSupport, ScissorRect, StoreOp,
+    TextureFormat, depth_row_bytes,
 };
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 pub use resource::BindlessSlotKind;
 pub use resource::{
-    BufferFlags, BufferKind, BufferResizeCost, DispatchShape, ResourceAccess, ResourceCategory,
-    ResourceHandle, TextureKind,
+    BufferFlags, BufferKind, BufferResizeCost, DispatchShape, MAX_PUSH_WORDS, PushWord, PushWords,
+    ResourceAccess, ResourceCategory, ResourceHandle, TextureKind, WorkgroupCount,
+    WorkgroupCountTooLarge, nonzero_u32, nonzero_u64, stride_of,
 };
 #[cfg(feature = "graphics")]
 pub use surface::{

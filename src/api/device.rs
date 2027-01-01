@@ -91,8 +91,10 @@ impl Device {
     /// # Errors
     /// `contents` is empty, or creation/write fails.
     pub fn create_buffer_init_sync(&self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
-        let size =
-            u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?;
+        let size = std::num::NonZeroU64::new(
+            u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?,
+        )
+        .ok_or_else(|| NgpuError::Validation("buffer contents must be non-empty".to_owned()))?;
         let buffer = self.create_buffer(&BufferDesc {
             label: desc.label,
             size,
@@ -275,8 +277,8 @@ impl Device {
     /// Adapter lacks support or sizes are invalid.
     pub fn create_blas(
         &self,
-        max_triangles: u32,
-        max_vertices: u32,
+        max_triangles: std::num::NonZeroU32,
+        max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
     ) -> Result<AccelerationStructure> {
         AccelerationStructure::blas_triangles(
@@ -295,8 +297,8 @@ impl Device {
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
     pub fn try_create_blas(
         &self,
-        max_triangles: u32,
-        max_vertices: u32,
+        max_triangles: std::num::NonZeroU32,
+        max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
     ) -> Result<AccelerationStructure> {
         AccelerationStructure::blas_triangles_with_policy(
@@ -312,7 +314,10 @@ impl Device {
     ///
     /// # Errors
     /// Adapter lacks support or `max_instances` is 0.
-    pub fn create_tlas(&self, max_instances: u32) -> Result<AccelerationStructure> {
+    pub fn create_tlas(
+        &self,
+        max_instances: std::num::NonZeroU32,
+    ) -> Result<AccelerationStructure> {
         AccelerationStructure::tlas(&self.runtime, max_instances)
     }
 
@@ -322,12 +327,14 @@ impl Device {
     /// # Errors
     /// As [`Self::create_tlas`], plus
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
-    pub fn try_create_tlas(&self, max_instances: u32) -> Result<AccelerationStructure> {
+    pub fn try_create_tlas(
+        &self,
+        max_instances: std::num::NonZeroU32,
+    ) -> Result<AccelerationStructure> {
         AccelerationStructure::tlas_with_policy(&self.runtime, max_instances, SlotPolicy::Try)
     }
 
     /// Create a command encoder.
-    #[must_use]
     pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder {
         CommandEncoder::new(&self.runtime, label, Arc::clone(&self.mip_pipeline))
     }
@@ -367,8 +374,10 @@ impl UploadBatch {
     /// `contents` is empty, or buffer creation fails. Upload
     /// validation errors surface from [`Self::finish`].
     pub fn create_buffer_init(&mut self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
-        let size =
-            u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?;
+        let size = std::num::NonZeroU64::new(
+            u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?,
+        )
+        .ok_or_else(|| NgpuError::Validation("buffer contents must be non-empty".to_owned()))?;
         let buffer = self.device.create_buffer(&BufferDesc {
             label: desc.label,
             size,

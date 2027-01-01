@@ -63,15 +63,19 @@ pub enum VideoFormat {
 }
 
 struct PlaneLayout {
-    width: u32,
-    height: u32,
+    width: std::num::NonZeroU32,
+    height: std::num::NonZeroU32,
     format: TextureFormat,
 }
 
 impl VideoFormat {
     /// Plane layout of an imported image; P010 planes are 16-bit views,
     /// unlike the packed-byte upload layout.
-    fn external_layout(self, width: u32, height: u32) -> Vec<PlaneLayout> {
+    fn external_layout(
+        self,
+        width: std::num::NonZeroU32,
+        height: std::num::NonZeroU32,
+    ) -> Vec<PlaneLayout> {
         if self != Self::P010 {
             return self.layout(width, height);
         }
@@ -83,15 +87,21 @@ impl VideoFormat {
         vec![
             plane(width, height, TextureFormat::R16Unorm),
             plane(
-                width.div_ceil(2),
-                height.div_ceil(2),
+                std::num::NonZeroU32::new(width.get().div_ceil(2))
+                    .unwrap_or(std::num::NonZeroU32::MIN),
+                std::num::NonZeroU32::new(height.get().div_ceil(2))
+                    .unwrap_or(std::num::NonZeroU32::MIN),
                 TextureFormat::Rg16Unorm,
             ),
         ]
     }
 
-    fn layout(self, width: u32, height: u32) -> Vec<PlaneLayout> {
-        let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+    fn layout(self, width: std::num::NonZeroU32, height: std::num::NonZeroU32) -> Vec<PlaneLayout> {
+        let (half_width, half_height) = (
+            std::num::NonZeroU32::new(width.get().div_ceil(2)).unwrap_or(std::num::NonZeroU32::MIN),
+            std::num::NonZeroU32::new(height.get().div_ceil(2))
+                .unwrap_or(std::num::NonZeroU32::MIN),
+        );
         let plane = |width, height, format| PlaneLayout {
             width,
             height,
@@ -138,8 +148,12 @@ impl PlanarVideoFrame {
     /// Width/height zero or odd, or texture creation fails.
     pub fn new(device: &Device, format: VideoFormat, width: u32, height: u32) -> Result<Self> {
         Self::check_extent(width, height)?;
+        let (width_nz, height_nz) = (
+            std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+            std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+        );
         let planes = format
-            .layout(width, height)
+            .layout(width_nz, height_nz)
             .into_iter()
             .map(|plane| {
                 device.create_texture(&TextureDesc {
@@ -185,7 +199,10 @@ impl PlanarVideoFrame {
             )));
         }
         let planes = format
-            .external_layout(width, height)
+            .external_layout(
+                std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+                std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+            )
             .into_iter()
             .map(|plane| ExternalPlane {
                 width: plane.width,
@@ -304,7 +321,15 @@ mod tests {
     #[test]
     fn plane_counts_match_layouts() {
         for format in [VideoFormat::Nv12, VideoFormat::Yuv420p, VideoFormat::P010] {
-            assert_eq!(format.layout(4, 2).len(), format.plane_count());
+            assert_eq!(
+                format
+                    .layout(
+                        crate::types::nonzero_u32::<4>(),
+                        crate::types::nonzero_u32::<2>()
+                    )
+                    .len(),
+                format.plane_count()
+            );
             assert!(format.plane_count() <= MAX_PLANES);
         }
     }

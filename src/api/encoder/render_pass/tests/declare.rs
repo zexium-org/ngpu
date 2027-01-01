@@ -6,9 +6,9 @@ use crate::backend::{BarrierResource, GpuCommand, GraphCommand};
 use crate::types::{Color, LoadOp, ResourceAccess, StoreOp};
 
 #[test]
-fn user_words_over_limit_are_validation_errors() -> Result<()> {
+fn user_words_at_limit_are_accepted() -> Result<()> {
     let fixture = make_fixture()?;
-    let record = |words: &[u32], push_only: bool| -> Result<crate::api::CommandBuffer> {
+    for push_only in [false, true] {
         let mut encoder = fixture.device.create_command_encoder(None);
         {
             let colors = [ColorAttachment {
@@ -25,25 +25,16 @@ fn user_words_over_limit_are_validation_errors() -> Result<()> {
             let mut pass = encoder.begin_render_pass(&desc);
             pass.set_pipeline(&fixture.render_pipeline);
             if push_only {
-                pass.set_push_constants(words);
+                pass.set_push_constants(crate::types::PushWords::new([0; 8]));
             } else {
-                pass.set_bindings(&[], words);
+                pass.set_bindings(&[], crate::types::PushWords::new([0; 8]));
             }
-            pass.draw(0..3, 0..1);
+            pass.draw(
+                crate::types::DrawRange::count(3),
+                crate::types::DrawRange::count(1),
+            );
         }
-        encoder.finish()
-    };
-    let limit = crate::backend::shared::MAX_USER_SLOTS;
-    record(&vec![0; limit], false)?;
-    record(&vec![0; limit], true)?;
-    for push_only in [false, true] {
-        let error = record(&vec![0; limit + 1], push_only)
-            .err()
-            .expect("user-word overflow must be rejected, not dropped");
-        assert!(
-            error.to_string().contains("set_bindings uses 9 user words"),
-            "unexpected error: {error}"
-        );
+        let _ = encoder.finish()?;
     }
     Ok(())
 }
@@ -117,7 +108,7 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
     // Declaring the bound texture records cleanly.
     let mut encoder = fixture.device.create_command_encoder(None);
     fixture.record_draw(&mut encoder, Some(&sampled), Some(&sampled));
-    encoder.finish()?;
+    let _ = encoder.finish()?;
 
     // Validation off: the same partial declaration records cleanly.
     let fixture = make_fixture_with(Validation::empty())?;
@@ -125,7 +116,7 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
     let other = texture(&fixture.device)?;
     let mut encoder = fixture.device.create_command_encoder(None);
     fixture.record_draw(&mut encoder, Some(&other), Some(&sampled));
-    encoder.finish()?;
+    let _ = encoder.finish()?;
     Ok(())
 }
 
@@ -162,18 +153,24 @@ fn declare_miss_render_checks_pass_union() -> Result<()> {
             let id = sampled
                 .bindless_id(ResourceAccess::Read, 0)
                 .expect("sampled bindless id");
-            pass.set_bindings(&[id], &[]);
-            pass.draw(0..3, 0..1);
+            pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
+            pass.draw(
+                crate::types::DrawRange::count(3),
+                crate::types::DrawRange::count(1),
+            );
             pass.declare_uses(&[ResourceUse::texture(&sampled, Access::Read)]);
             let id = other
                 .bindless_id(ResourceAccess::Read, 0)
                 .expect("other bindless id");
-            pass.set_bindings(&[id], &[]);
-            pass.draw(0..3, 0..1);
+            pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
+            pass.draw(
+                crate::types::DrawRange::count(3),
+                crate::types::DrawRange::count(1),
+            );
         }
         encoder.finish()
     };
-    record(true)?;
+    let _ = record(true)?;
     assert!(record(false).is_err());
     Ok(())
 }
@@ -191,7 +188,7 @@ fn submit_render_then_compute_sampled_read_derives_barrier() -> Result<()> {
         Some((&attachment, Access::READ | Access::SAMPLED)),
         Some(&attachment),
     );
-    fixture.queue.submit([encoder.finish()?])?;
+    let _ = fixture.queue.submit([encoder.finish()?])?;
     Ok(())
 }
 
@@ -209,7 +206,7 @@ fn submit_compute_write_then_render_declared_read_derives_barrier() -> Result<()
         Some((&sampled, Access::READ | Access::SAMPLED)),
         Some(&sampled),
     );
-    fixture.queue.submit([encoder.finish()?])?;
+    let _ = fixture.queue.submit([encoder.finish()?])?;
     Ok(())
 }
 

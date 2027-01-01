@@ -121,7 +121,7 @@ fn submit_waits_for_in_flight_budget() -> Result<()> {
     );
 
     let _ = release.send(());
-    first_thread
+    let _ = first_thread
         .join()
         .expect("first thread")
         .expect("first submit ok");
@@ -163,7 +163,7 @@ fn try_submit_payload_bytes_count_against_budget() -> Result<()> {
     }
 
     let _ = release.send(());
-    first_thread
+    let _ = first_thread
         .join()
         .expect("first thread")
         .expect("oversize single submit ok");

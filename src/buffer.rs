@@ -8,7 +8,11 @@ use std::borrow::Cow;
 /// with explicit [`BufferDesc::element_stride`](crate::api::BufferDesc)).
 /// `()` allows empty slices. [`GpuType`](struct@crate::slang::GpuType)
 /// packs to the Slang ABI; other types memcpy as `repr(C)`.
-pub trait StructuredBufferElement: bytemuck::Pod {
+/// Sealed: implement it through `gpu_struct!`, not by hand, so stride
+/// and encoding always match the generated Slang struct.
+pub trait StructuredBufferElement:
+    bytemuck::Pod + crate::__private::StructuredBufferSealed
+{
     /// Element stride used for structured-buffer views.
     #[must_use]
     fn gpu_element_stride() -> usize {
@@ -23,7 +27,8 @@ pub trait StructuredBufferElement: bytemuck::Pod {
 
 macro_rules! impl_structured_buffer_element_for_primitives {
     ($($t:ty),+ $(,)?) => {
-        $(impl StructuredBufferElement for $t {})+
+        $(impl crate::__private::StructuredBufferSealed for $t {}
+        impl StructuredBufferElement for $t {})+
     };
 }
 
@@ -43,7 +48,13 @@ impl_structured_buffer_element_for_primitives!(
     f64,
 );
 
+impl crate::__private::StructuredBufferSealed for crate::types::DispatchShape {}
 impl StructuredBufferElement for crate::types::DispatchShape {}
+
+impl<T: StructuredBufferElement, const N: usize> crate::__private::StructuredBufferSealed for [T; N] where
+    [T; N]: bytemuck::Pod
+{
+}
 
 impl<T: StructuredBufferElement, const N: usize> StructuredBufferElement for [T; N] where
     [T; N]: bytemuck::Pod

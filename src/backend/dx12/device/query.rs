@@ -118,7 +118,7 @@ pub(in crate::backend::dx12) fn query_adapter_gpu_features(
             && options1.WaveLaneCountMin == options1.WaveLaneCountMax
             && options1.WaveLaneCountMin > 0
         {
-            features.subgroup_width = Some(options1.WaveLaneCountMin);
+            features.subgroup_width = std::num::NonZeroU32::new(options1.WaveLaneCountMin);
         }
     }
 

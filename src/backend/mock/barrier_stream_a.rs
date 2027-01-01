@@ -13,7 +13,7 @@ impl BarrierStreamBuilder {
             declared_for_next_dispatch: false,
             declared_for_draws: false,
             last_declared: Vec::new(),
-            vertex_buffers: Vec::new(),
+            vertex_buffer: None,
             index_buffer: None,
         }
     }

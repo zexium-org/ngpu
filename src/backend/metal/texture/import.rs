@@ -54,17 +54,13 @@ fn validate_external_planes(
         desc.planes.len()
     );
     for (index, plane) in desc.planes.iter().enumerate() {
-        anyhow::ensure!(
-            plane.width > 0 && plane.height > 0,
-            "external plane {index} extent must be non-zero"
-        );
         let width = unsafe { IOSurfaceGetWidthOfPlane(surface, index) };
         let height = unsafe { IOSurfaceGetHeightOfPlane(surface, index) };
         anyhow::ensure!(
-            width == plane.width as usize && height == plane.height as usize,
+            width == plane.width.get() as usize && height == plane.height.get() as usize,
             "external plane {index} is {width}x{height}, descriptor says {}x{}",
-            plane.width,
-            plane.height
+            plane.width.get(),
+            plane.height.get()
         );
     }
     Ok(())
@@ -111,8 +107,8 @@ fn import_planes(
         let descriptor = mtl::MTLTextureDescriptor::new();
         descriptor.setTextureType(mtl::MTLTextureType::Type2D);
         unsafe {
-            descriptor.setWidth(mtl::ns_uint(plane.width));
-            descriptor.setHeight(mtl::ns_uint(plane.height));
+            descriptor.setWidth(mtl::ns_uint(plane.width.get()));
+            descriptor.setHeight(mtl::ns_uint(plane.height.get()));
         }
         descriptor.setPixelFormat(format_to_mtl(plane.format));
         descriptor.setUsage(MTLTextureUsage::ShaderRead);
@@ -163,8 +159,8 @@ fn import_planes(
             &handle,
             TextureState {
                 device_handle,
-                width: plane.width,
-                height: plane.height,
+                width: plane.width.get(),
+                height: plane.height.get(),
                 format: plane.format,
                 texture,
                 mip_levels: 1,

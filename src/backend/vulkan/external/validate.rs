@@ -74,24 +74,21 @@ pub(super) fn validate_planes(
         (planes.len()..=4).contains(&memory_planes.len()),
         "dma-buf needs 1..=4 memory planes covering every format plane"
     );
-    for plane in planes {
-        anyhow::ensure!(
-            plane.width > 0 && plane.height > 0,
-            "external plane extent must be non-zero, got {}x{}",
-            plane.width,
-            plane.height
-        );
-    }
     if let Some(first) = planes.first() {
-        let chroma = (first.width.div_ceil(2), first.height.div_ceil(2));
+        let chroma = (
+            std::num::NonZeroU32::new(first.width.get().div_ceil(2))
+                .unwrap_or(std::num::NonZeroU32::MIN),
+            std::num::NonZeroU32::new(first.height.get().div_ceil(2))
+                .unwrap_or(std::num::NonZeroU32::MIN),
+        );
         for plane in planes.iter().skip(1) {
             anyhow::ensure!(
                 (plane.width, plane.height) == chroma,
                 "420 chroma plane must be {}x{}, got {}x{}",
-                chroma.0,
-                chroma.1,
-                plane.width,
-                plane.height
+                chroma.0.get(),
+                chroma.1.get(),
+                plane.width.get(),
+                plane.height.get()
             );
         }
     }
@@ -111,7 +108,7 @@ pub(super) fn validate_planes(
             ends.push(None); // Aux plane: driver layout check covers it.
             continue;
         };
-        let row_bytes = u64::from(plane.width) * u64::from(plane.format.bytes_per_pixel());
+        let row_bytes = u64::from(plane.width.get()) * u64::from(plane.format.bytes_per_pixel());
         anyhow::ensure!(
             memory.row_pitch >= row_bytes,
             "dma-buf plane {index} row_pitch {} is below the {row_bytes}-byte row",
@@ -119,7 +116,7 @@ pub(super) fn validate_planes(
         );
         let end = memory
             .row_pitch
-            .checked_mul(u64::from(plane.height - 1))
+            .checked_mul(u64::from(plane.height.get() - 1))
             .and_then(|rows| memory.offset.checked_add(rows))
             .and_then(|start| start.checked_add(row_bytes))
             .context("dma-buf plane layout overflows")?;

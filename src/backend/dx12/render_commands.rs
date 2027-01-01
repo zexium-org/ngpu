@@ -64,11 +64,9 @@ impl Recorder<'_> {
             RenderCommand::SetPipeline(handle) | RenderCommand::SetMeshPipeline(handle) => {
                 self.set_pipeline(*handle);
             }
-            RenderCommand::SetVertexBuffer {
-                slot,
-                buffer,
-                offset,
-            } => self.set_vertex_buffer(*slot, *buffer, *offset)?,
+            RenderCommand::SetVertexBuffer { buffer, offset } => {
+                self.set_vertex_buffer(*buffer, *offset)?;
+            }
             RenderCommand::SetIndexBuffer {
                 buffer,
                 offset,
@@ -146,12 +144,7 @@ impl Recorder<'_> {
         drop(pipelines_read);
     }
 
-    fn set_vertex_buffer(
-        &self,
-        slot: u32,
-        buffer: super::BufferHandle,
-        offset: u64,
-    ) -> anyhow::Result<()> {
+    fn set_vertex_buffer(&self, buffer: super::BufferHandle, offset: u64) -> anyhow::Result<()> {
         let cmd: &ID3D12GraphicsCommandList = self.cmd7;
         let buffers_read = self.record.buffers.read_unpoisoned();
         let Some(buf_state) = buffers_read.entries.get(&buffer) else {
@@ -163,7 +156,7 @@ impl Recorder<'_> {
             StrideInBytes: self.vertex_stride,
         };
         drop(buffers_read);
-        unsafe { cmd.IASetVertexBuffers(slot, Some(&[view])) };
+        unsafe { cmd.IASetVertexBuffers(0, Some(&[view])) };
         Ok(())
     }
 

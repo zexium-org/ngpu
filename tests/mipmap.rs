@@ -64,8 +64,8 @@ fn generated_levels_match_box_filter() -> Result<()> {
     let (device, queue) = (&gpu.device, &gpu.queue);
     let texture = device.create_texture(&TextureDesc {
         label: Some("mipmap_test"),
-        width: SIZE,
-        height: SIZE,
+        width: ngpu::api::nonzero_u32::<SIZE>(),
+        height: ngpu::api::nonzero_u32::<SIZE>(),
         format: TextureFormat::Rgba8Unorm,
         kind: TextureKind::Direct,
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,

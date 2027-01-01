@@ -310,6 +310,6 @@ pub(super) struct BarrierStreamBuilder {
     pub(super) declared_for_draws: bool,
     /// From the latest marker, for the feedback-loop check; cleared by any other command.
     pub(super) last_declared: Vec<(BarrierResource, Usage)>,
-    pub(super) vertex_buffers: Vec<Option<BufferHandle>>,
+    pub(super) vertex_buffer: Option<BufferHandle>,
     pub(super) index_buffer: Option<BufferHandle>,
 }

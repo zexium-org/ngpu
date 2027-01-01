@@ -57,7 +57,7 @@ fn storage_buffer(device: &Device, words: u32) -> Result<Buffer> {
         label: Some("teardown"),
         contents: bytemuck::cast_slice(&values),
         kind: BufferKind::Scattered,
-        element_stride: Some(4),
+        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
         flags: BufferFlags::COPY_SRC,
     })
 }
@@ -89,10 +89,14 @@ fn dispatch(rig: &Rig, pipeline: &ComputePipeline, buffer: &Buffer) -> Result<()
             Access::READ | Access::WRITE,
         )]);
         pass.set_pipeline(pipeline);
-        pass.set_bindings(&[read_write_binding(buffer)?], &[]);
-        pass.dispatch_workgroups(4, 1, 1);
+        pass.set_bindings(&[read_write_binding(buffer)?], ngpu::api::PushWords::EMPTY);
+        pass.dispatch_workgroups(
+            ngpu::api::WorkgroupCount::new::<4>(),
+            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::WorkgroupCount::ONE,
+        );
     }
-    rig.queue.submit([encoder.finish()?])?;
+    let _ = rig.queue.submit([encoder.finish()?])?;
     Ok(())
 }
 
@@ -108,9 +112,9 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
         let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
         let scratch = rig.device.create_buffer(&BufferDesc {
             label: Some("teardown-scratch"),
-            size: u64::from(4 * GROUP_SIZE) * WORD_BYTES,
+            size: ngpu::api::nonzero_u64::<{ 4 * GROUP_SIZE as u64 * WORD_BYTES }>(),
             kind: BufferKind::Scattered,
-            element_stride: Some(4),
+            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
             flags: BufferFlags::COPY_SRC,
         })?;
         let pipeline = doubling_pipeline(&rig.device)?;
@@ -123,7 +127,7 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
         dispatch(&rig, &pipeline, &buffer)?;
         let mut encoder = rig.device.create_command_encoder(Some("teardown-clear"));
         encoder.clear_buffer(&scratch, 0, None);
-        rig.queue.submit([encoder.finish()?])?;
+        let _ = rig.queue.submit([encoder.finish()?])?;
 
         // Resources first, then queue/device/instance, still no wait.
         drop(pipeline);

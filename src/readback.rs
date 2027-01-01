@@ -13,6 +13,7 @@ use crate::types::TextureFormat;
 
 /// Ticket for a recorded copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "commit or read the ticket to obtain the copied data"]
 pub struct ReadbackTicket(usize);
 
 #[derive(Clone, Copy)]

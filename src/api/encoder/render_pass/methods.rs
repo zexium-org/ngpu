@@ -2,8 +2,7 @@ use super::super::{Access, ResourceUse, Stage};
 use super::{DrawKind, RenderPass, RenderPassState};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
-use crate::types::{IndexFormat, SampleCount};
-use std::ops::Range;
+use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, ScissorRect, WorkgroupCount};
 
 impl RenderPass<'_> {
     /// Declare resources the next draw touches.
@@ -46,7 +45,7 @@ impl RenderPass<'_> {
         if self.encoder.validate_declares {
             let mut bound = self.bound_resources.clone();
             if kind != DrawKind::Mesh {
-                bound.extend(self.vertex_buffers.iter().flatten());
+                bound.extend(self.vertex_buffer);
             }
             if kind == DrawKind::Indexed {
                 bound.extend(self.index_buffer);
@@ -66,15 +65,6 @@ impl RenderPass<'_> {
                 .fail_validation(&format!("{operation} before set_pipeline"));
         }
         self.state.contains(RenderPassState::PIPELINE_BOUND)
-    }
-
-    fn count(&mut self, range: &Range<u32>, what: &str) -> Option<u32> {
-        let count = range.end.checked_sub(range.start);
-        if count.is_none() {
-            self.encoder
-                .fail_validation(&format!("{what} range is reversed"));
-        }
-        count
     }
 
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
@@ -164,7 +154,8 @@ impl RenderPass<'_> {
 
     /// Limit later draws to a rectangle of the target, in pixels from the
     /// top left. A rectangle reaching past the target is a validation error.
-    pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
+    pub fn set_scissor_rect(&mut self, rect: ScissorRect) {
+        let (x, y, width, height) = (rect.x(), rect.y(), rect.width(), rect.height());
         let [target_width, target_height] = self.extent;
         let fits = x.checked_add(width).is_some_and(|end| end <= target_width)
             && y.checked_add(height)
@@ -182,42 +173,40 @@ impl RenderPass<'_> {
         });
     }
 
-    /// Dispatch mesh workgroups; each dimension is at most 65535
-    /// (portable contract: D3D12 `DispatchMesh` per-dimension limit
-    /// `D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION`; the
-    /// Vulkan backend additionally checks queried mesh limits).
-    pub fn draw_mesh_tasks(&mut self, x: u32, y: u32, z: u32) {
+    /// Dispatch mesh workgroups. Each dimension is a
+    /// [`WorkgroupCount`]; the Vulkan backend additionally checks
+    /// queried mesh limits.
+    pub fn draw_mesh_tasks(&mut self, x: WorkgroupCount, y: WorkgroupCount, z: WorkgroupCount) {
         if !self.require_pipeline("draw_mesh_tasks") {
             return;
         }
-        if x > 65535 || y > 65535 || z > 65535 {
-            self.encoder
-                .fail_validation("mesh workgroup count exceeds 65535 per dimension");
-            return;
-        }
         self.consume_declared_uses(DrawKind::Mesh);
-        self.commands.push(RenderCommand::DispatchMesh { x, y, z });
+        self.commands.push(RenderCommand::DispatchMesh {
+            x: x.get(),
+            y: y.get(),
+            z: z.get(),
+        });
     }
 
-    /// Set push constants (user words); empty records nothing. At most 8
-    /// words; more is a validation error at [`super::super::CommandEncoder::finish`].
-    pub fn set_push_constants(&mut self, words: &[u32]) {
+    /// Set push constants (user words); empty records nothing. The
+    /// word count is capped by [`PushWords`] at compile time.
+    pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
         if !self.require_pipeline("set_push_constants") {
             return;
         }
-        self.bind(&[], words);
+        self.bind(&[], words.as_slice());
     }
 
     /// Set resources and user words; `resources` maps to declared slots in order.
     ///
-    /// More than 8 user words, and foreign, kind-mismatched, or expired ids,
-    /// are validation errors returned by
+    /// Foreign, kind-mismatched, or expired ids are validation errors
+    /// returned by
     /// [`super::super::CommandEncoder::finish`](super::super::CommandEncoder::finish).
-    pub fn set_bindings(&mut self, resources: &[BindlessId], words: &[u32]) {
+    pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
         if !self.require_pipeline("set_bindings") {
             return;
         }
-        self.bind(resources, words);
+        self.bind(resources, words.as_slice());
     }
 
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
@@ -238,16 +227,9 @@ impl RenderPass<'_> {
         }
     }
 
-    pub fn set_vertex_buffer(&mut self, slot: u32, buffer: &Buffer, offset: u64) {
-        // Pipelines declare one interleaved vertex binding (slot 0) on
-        // every backend; reject before the declared-use table below
-        // resizes to `slot + 1` entries.
-        if slot != 0 {
-            self.encoder.fail_validation(&format!(
-                "set_vertex_buffer: only vertex buffer slot 0 is supported, got {slot}"
-            ));
-            return;
-        }
+    /// Bind the vertex buffer. Pipelines declare one interleaved
+    /// vertex binding on every backend, so there is no slot to pick.
+    pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u64) {
         if !self.encoder.check_buffer(buffer) {
             return;
         }
@@ -256,18 +238,10 @@ impl RenderPass<'_> {
             return;
         }
         self.encoder.hold(buffer.keepalive());
-        if self.encoder.validate_declares
-            && let Ok(index) = usize::try_from(slot)
-        {
-            if self.vertex_buffers.len() <= index {
-                self.vertex_buffers.resize(index + 1, None);
-            }
-            if let Some(entry) = self.vertex_buffers.get_mut(index) {
-                *entry = Some(BarrierResource::Buffer(buffer.raw()));
-            }
+        if self.encoder.validate_declares {
+            self.vertex_buffer = Some(BarrierResource::Buffer(buffer.raw()));
         }
         self.commands.push(RenderCommand::SetVertexBuffer {
-            slot,
             buffer: buffer.raw(),
             offset,
         });
@@ -293,41 +267,31 @@ impl RenderPass<'_> {
     }
 
     /// Non-indexed draw.
-    pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+    pub fn draw(&mut self, vertices: DrawRange, instances: DrawRange) {
         if !self.require_pipeline("draw") {
             return;
         }
-        if let (Some(vertex_count), Some(instance_count)) = (
-            self.count(&vertices, "vertex"),
-            self.count(&instances, "instance"),
-        ) {
-            self.consume_declared_uses(DrawKind::Draw);
-            self.commands.push(RenderCommand::Draw {
-                vertex_count,
-                instance_count,
-                first_vertex: vertices.start,
-                first_instance: instances.start,
-            });
-        }
+        self.consume_declared_uses(DrawKind::Draw);
+        self.commands.push(RenderCommand::Draw {
+            vertex_count: vertices.count_of(),
+            instance_count: instances.count_of(),
+            first_vertex: vertices.first(),
+            first_instance: instances.first(),
+        });
     }
 
     /// Indexed draw.
-    pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+    pub fn draw_indexed(&mut self, indices: DrawRange, base_vertex: i32, instances: DrawRange) {
         if !self.require_pipeline("draw_indexed") {
             return;
         }
-        if let (Some(index_count), Some(instance_count)) = (
-            self.count(&indices, "index"),
-            self.count(&instances, "instance"),
-        ) {
-            self.consume_declared_uses(DrawKind::Indexed);
-            self.commands.push(RenderCommand::DrawIndexed {
-                index_count,
-                instance_count,
-                first_index: indices.start,
-                base_vertex,
-                first_instance: instances.start,
-            });
-        }
+        self.consume_declared_uses(DrawKind::Indexed);
+        self.commands.push(RenderCommand::DrawIndexed {
+            index_count: indices.count_of(),
+            instance_count: instances.count_of(),
+            first_index: indices.first(),
+            base_vertex,
+            first_instance: instances.first(),
+        });
     }
 }

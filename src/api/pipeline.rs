@@ -267,8 +267,8 @@ impl MeshPipeline {
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone)]
 pub struct RenderTargetDesc {
-    pub width: u32,
-    pub height: u32,
+    pub width: std::num::NonZeroU32,
+    pub height: std::num::NonZeroU32,
     /// Color attachment formats (1 to [`crate::types::MAX_COLOR_TARGETS`]).
     pub color_formats: Vec<crate::types::TextureFormat>,
     /// `None` for no depth buffer.
@@ -312,8 +312,8 @@ impl RenderTarget {
             || {
                 crate::render_target::RenderTarget::new_with_depth(
                     runtime,
-                    desc.width,
-                    desc.height,
+                    desc.width.get(),
+                    desc.height.get(),
                     &desc.color_formats,
                     desc.depth,
                     desc.sample_count,

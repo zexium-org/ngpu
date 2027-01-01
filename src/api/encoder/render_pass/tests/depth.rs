@@ -15,8 +15,8 @@ use crate::types::{
 fn depth_fixture() -> Result<(Device, Queue, RenderTarget, RenderPipeline, RenderPipeline)> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: 8,
-        height: 8,
+        width: crate::types::nonzero_u32::<8>(),
+        height: crate::types::nonzero_u32::<8>(),
         color_formats: vec![TextureFormat::Rgba8Unorm],
         depth: Some(DepthFormat::Depth32Float),
         sample_count: SampleCount::X1,
@@ -70,7 +70,10 @@ fn record_depth_pass(
     {
         let mut pass = encoder.begin_render_pass(&desc);
         pass.set_pipeline(pipeline);
-        pass.draw(0..3, 0..1);
+        pass.draw(
+            crate::types::DrawRange::count(3),
+            crate::types::DrawRange::count(1),
+        );
     }
     let recorded = encoder.finish()?;
     match recorded.commands.as_slice() {
@@ -137,9 +140,12 @@ fn submit_depth_pass_tracks_and_forgets_on_target_drop() -> Result<()> {
     {
         let mut pass = encoder.begin_render_pass(&desc);
         pass.set_pipeline(&writing);
-        pass.draw(0..3, 0..1);
+        pass.draw(
+            crate::types::DrawRange::count(3),
+            crate::types::DrawRange::count(1),
+        );
     }
-    queue.submit([encoder.finish()?])?;
+    let _ = queue.submit([encoder.finish()?])?;
     assert_eq!(
         queue.context().lock_usage_tracker().synced_usage(&depth),
         Some(Usage::DEPTH_ATTACHMENT_WRITE)
@@ -173,7 +179,10 @@ fn declare_own_color_attachment_sampled_is_feedback_loop() -> Result<()> {
         let mut pass = encoder.begin_render_pass(&desc);
         pass.set_pipeline(&fixture.render_pipeline);
         pass.declare_uses(&[ResourceUse::texture(&attachment, Access::Read)]);
-        pass.draw(0..3, 0..1);
+        pass.draw(
+            crate::types::DrawRange::count(3),
+            crate::types::DrawRange::count(1),
+        );
     }
     assert!(encoder.finish().is_err());
     Ok(())

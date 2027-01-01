@@ -7,12 +7,18 @@ pub enum ComputePartitionSplit {
     BarrierCost,
     /// Commit a short head early; chunks grow by `growth`x from `head` nodes.
     /// Remainder under `head` joins the last chunk; under `2*head` stays whole.
-    EncodeOverlap { head: u32, growth: u32 },
+    EncodeOverlap {
+        head: std::num::NonZeroU32,
+        growth: std::num::NonZeroU32,
+    },
 }
 
 impl ComputePartitionSplit {
     /// Default [`Self::EncodeOverlap`] preset.
-    pub const ENCODE_OVERLAP_DEFAULT: Self = Self::EncodeOverlap { head: 8, growth: 2 };
+    pub const ENCODE_OVERLAP_DEFAULT: Self = Self::EncodeOverlap {
+        head: crate::types::nonzero_u32::<8>(),
+        growth: crate::types::nonzero_u32::<2>(),
+    };
 
     pub(super) fn parse(v: &str) -> Option<Self> {
         match v {
@@ -22,8 +28,8 @@ impl ComputePartitionSplit {
             _ => {
                 let (head, growth) = v.strip_prefix("overlap:")?.split_once(',')?;
                 Some(Self::EncodeOverlap {
-                    head: head.trim().parse().ok().filter(|&h| h > 0)?,
-                    growth: growth.trim().parse().ok().filter(|&g| g > 0)?,
+                    head: std::num::NonZeroU32::new(head.trim().parse().ok()?)?,
+                    growth: std::num::NonZeroU32::new(growth.trim().parse().ok()?)?,
                 })
             }
         }

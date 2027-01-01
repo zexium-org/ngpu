@@ -7,6 +7,7 @@ pub type TimelineValue = u64;
 /// Timeline value for submission-completion checks, qualified by the
 /// frontend context that issued it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[must_use = "keep the index to wait for completion, or discard it explicitly"]
 pub struct SubmissionIndex {
     value: TimelineValue,
     context_id: u64,

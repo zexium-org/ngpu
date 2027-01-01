@@ -30,11 +30,7 @@ impl TryFrom<&TextureDesc<'_>> for PoolKey {
             flags,
             mip_levels,
         } = *desc;
-        if width == 0 || height == 0 {
-            return Err(NgpuError::Validation(
-                "texture extent must be non-zero".to_owned(),
-            ));
-        }
+        let (width, height) = (width.get(), height.get());
         let full_chain = crate::texture::full_mip_chain_len(width, height);
         let resolved_mips = if mip_levels == 0 {
             full_chain
@@ -156,6 +152,7 @@ fn exhausted(error: PoolError) -> NgpuError {
 ///
 /// Reuse waits for submissions using it to complete. Do not clone out [`Self::texture`]
 /// references: after reuse the contents serve another purpose.
+#[must_use = "bind the texture to a variable; dropping it returns it to the pool"]
 pub struct PooledTexture {
     texture: Texture,
     key: PoolKey,
@@ -194,8 +191,8 @@ mod tests {
     fn desc(width: u32) -> TextureDesc<'static> {
         TextureDesc {
             label: Some("pooled"),
-            width,
-            height: 8,
+            width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+            height: crate::types::nonzero_u32::<8>(),
             format: TextureFormat::Rgba8Unorm,
             kind: TextureKind::default(),
             flags: TextureFlags::empty(),
@@ -240,9 +237,13 @@ mod tests {
                 let mut pass = encoder.begin_compute_pass(None);
                 pass.set_pipeline(&pipeline);
                 pass.declare_uses(&[ResourceUse::texture(texture, access)]);
-                pass.dispatch_workgroups(1, 1, 1);
+                pass.dispatch_workgroups(
+                    crate::types::WorkgroupCount::ONE,
+                    crate::types::WorkgroupCount::ONE,
+                    crate::types::WorkgroupCount::ONE,
+                );
             }
-            queue.submit([encoder.finish().unwrap()]).unwrap();
+            let _ = queue.submit([encoder.finish().unwrap()]).unwrap();
         };
         let first = pool.acquire(&desc(8)).unwrap();
         let raw = first.texture().raw();

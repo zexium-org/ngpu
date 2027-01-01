@@ -213,16 +213,17 @@ impl App {
 
         let vertex_buffer = device.create_buffer(&BufferDesc {
             label: Some("solid_cube_vertices"),
-            size: (MAX_CUBE_VERTICES * size_of::<Vertex2D>()) as u64,
+            size: ngpu::api::nonzero_u64::<{ (MAX_CUBE_VERTICES * size_of::<Vertex2D>()) as u64 }>(
+            ),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(size_of::<Vertex2D>()).ok(),
+            element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
             flags: BufferFlags::empty(),
         })?;
         let index_buffer = device.create_buffer(&BufferDesc {
             label: Some("solid_cube_indices"),
-            size: (MAX_CUBE_INDICES * size_of::<u16>()) as u64,
+            size: ngpu::api::nonzero_u64::<{ (MAX_CUBE_INDICES * size_of::<u16>()) as u64 }>(),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(size_of::<u16>()).ok(),
+            element_stride: Some(ngpu::api::stride_of::<u16>()),
             flags: BufferFlags::empty(),
         })?;
 
@@ -271,11 +272,15 @@ impl App {
                 depth_clear: None,
             });
             pass.set_pipeline(&gpu.pipeline);
-            pass.set_vertex_buffer(0, &gpu.vertex_buffer, 0);
+            pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
             pass.set_index_buffer(&gpu.index_buffer, 0, IndexFormat::Uint16);
-            pass.draw_indexed(0..u32::try_from(indices.len())?, 0, 0..1);
+            pass.draw_indexed(
+                ngpu::api::DrawRange::count(u32::try_from(indices.len())?),
+                0,
+                ngpu::api::DrawRange::count(1),
+            );
         }
-        gpu.output.present(&gpu.queue, encoder)?;
+        let _ = gpu.output.present(&gpu.queue, encoder)?;
         self.frame_count += 1;
         Ok(())
     }

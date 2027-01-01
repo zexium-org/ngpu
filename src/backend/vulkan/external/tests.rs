@@ -6,8 +6,8 @@ fn planes(formats: &[TextureFormat]) -> Vec<ExternalPlane> {
     formats
         .iter()
         .map(|&format| ExternalPlane {
-            width: 4,
-            height: 2,
+            width: crate::types::nonzero_u32::<4>(),
+            height: crate::types::nonzero_u32::<2>(),
             format,
         })
         .collect()
@@ -15,8 +15,14 @@ fn planes(formats: &[TextureFormat]) -> Vec<ExternalPlane> {
 
 const fn plane(width: u32, height: u32, format: TextureFormat) -> ExternalPlane {
     ExternalPlane {
-        width,
-        height,
+        width: match std::num::NonZeroU32::new(width) {
+            Some(w) => w,
+            None => std::num::NonZeroU32::MIN,
+        },
+        height: match std::num::NonZeroU32::new(height) {
+            Some(h) => h,
+            None => std::num::NonZeroU32::MIN,
+        },
         format,
     }
 }
@@ -73,12 +79,11 @@ fn odd_nv12_uses_ceil_chroma() {
 }
 
 #[test]
-fn rejects_plane_count_and_zero_extent() {
+fn rejects_plane_count_and_missing_memory() {
+    // Zero extent is unrepresentable (`NonZeroU32` plane dimensions).
     assert!(validate_planes(&[], &[memory(0, 0, 4)], &[64]).is_err());
     let four = [plane(2, 2, TextureFormat::R8Unorm); 4];
     assert!(validate_planes(&four, &[memory(0, 0, 4); 4], &[64]).is_err());
-    let zero = [plane(0, 2, TextureFormat::R8Unorm)];
-    assert!(validate_planes(&zero, &[memory(0, 0, 4)], &[64]).is_err());
     let missing_memory = [plane(2, 2, TextureFormat::R8Unorm)];
     assert!(validate_planes(&missing_memory, &[], &[64]).is_err());
 }

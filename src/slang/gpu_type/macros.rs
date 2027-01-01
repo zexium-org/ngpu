@@ -56,6 +56,8 @@ macro_rules! gpu_struct {
             };
         }
 
+        impl $crate::__private::StructuredBufferSealed for $name {}
+
         impl $crate::api::StructuredBufferElement for $name {
             fn gpu_element_stride() -> usize {
                 $name::GPU_TYPE.storage_stride().expect("GpuType storage stride")

@@ -46,6 +46,10 @@ pub(crate) mod validation_env;
 pub mod __private {
     pub use bytemuck::{Pod, Zeroable};
 
+    /// Sealing supertrait for `StructuredBufferElement`; only ngpu and
+    /// the `gpu_struct!` macro implement it.
+    pub trait StructuredBufferSealed {}
+
     /// Headless mock device/queue (`mock` only, unsupported API); executes
     /// nothing, validates barriers in software.
     ///

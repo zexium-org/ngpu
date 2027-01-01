@@ -10,6 +10,7 @@ use std::sync::{Arc, Weak};
 
 /// Acquired swapchain image; presents via [`Self::present`], or on drop if not yet presented.
 /// `'w` is the surface's window borrow.
+#[must_use = "bind the frame to a variable; dropping it presents immediately"]
 pub struct SurfaceFrame<'w> {
     pub(super) inner: Arc<SurfaceInner>,
     pub(super) lease: Arc<TextureLease>,

@@ -91,7 +91,9 @@ impl App {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
             kind: BufferKind::Scattered,
-            element_stride: u32::try_from(DepthVertex::gpu_element_stride()).ok(),
+            element_stride: u32::try_from(DepthVertex::gpu_element_stride())
+                .ok()
+                .and_then(std::num::NonZeroU32::new),
             flags: BufferFlags::empty(),
         })
     }
@@ -193,11 +195,14 @@ impl App {
             });
             pass.set_pipeline(&gpu.pipeline);
             for quad in [&gpu.warm, &gpu.cool] {
-                pass.set_vertex_buffer(0, quad, 0);
-                pass.draw(0..QUAD_VERTEX_COUNT, 0..1);
+                pass.set_vertex_buffer(quad, 0);
+                pass.draw(
+                    ngpu::api::DrawRange::count(QUAD_VERTEX_COUNT),
+                    ngpu::api::DrawRange::count(1),
+                );
             }
         }
-        gpu.output.present(&gpu.queue, encoder)?;
+        let _ = gpu.output.present(&gpu.queue, encoder)?;
         self.frame_count += 1;
         self.phase += PHASE_STEP;
         Ok(())

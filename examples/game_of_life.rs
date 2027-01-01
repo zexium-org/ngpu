@@ -192,7 +192,7 @@ impl RenderState {
                 label: Some("cells"),
                 contents: bytemuck::cast_slice(&initial_state),
                 kind: BufferKind::Scattered,
-                element_stride: Some(4),
+                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
                 flags: BufferFlags::empty(),
             })
         };
@@ -254,9 +254,13 @@ impl RenderState {
                     binding(read, ResourceAccess::Read)?,
                     binding(write, ResourceAccess::Write)?,
                 ],
-                &[],
+                ngpu::api::PushWords::EMPTY,
             );
-            pass.dispatch_workgroups(GRID_WIDTH.div_ceil(8), GRID_HEIGHT.div_ceil(8), 1);
+            pass.dispatch_workgroups(
+                ngpu::api::WorkgroupCount::new::<{ GRID_WIDTH.div_ceil(8) }>(),
+                ngpu::api::WorkgroupCount::new::<{ GRID_HEIGHT.div_ceil(8) }>(),
+                ngpu::api::WorkgroupCount::ONE,
+            );
         }
         encoder.barrier(&[write_to_read(write, Stage::Render)]);
         {
@@ -271,10 +275,16 @@ impl RenderState {
                 depth_clear: None,
             });
             pass.set_pipeline(&self.render_pipeline);
-            pass.set_bindings(&[binding(write, ResourceAccess::Read)?], &[]);
-            pass.draw(0..3, 0..1);
+            pass.set_bindings(
+                &[binding(write, ResourceAccess::Read)?],
+                ngpu::api::PushWords::EMPTY,
+            );
+            pass.draw(
+                ngpu::api::DrawRange::count(3),
+                ngpu::api::DrawRange::count(1),
+            );
         }
-        self.output.present(&self.queue, encoder)?;
+        let _ = self.output.present(&self.queue, encoder)?;
         std::mem::swap(&mut self.read_cells, &mut self.write_cells);
         Ok(())
     }

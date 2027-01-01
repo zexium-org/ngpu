@@ -1,20 +1,272 @@
 use bitflags::bitflags;
+use std::num::{NonZeroU32, NonZeroU64};
+
+/// Compile-time-checked nonzero `u32` for descriptor fields.
+///
+/// ```compile_fail
+/// let n = ngpu::api::nonzero_u32::<0>();
+/// ```
+#[must_use]
+pub const fn nonzero_u32<const N: u32>() -> NonZeroU32 {
+    const { assert!(N != 0, "value must be non-zero") };
+    // SAFETY: the const assertion above rejects zero at compile time.
+    unsafe { NonZeroU32::new_unchecked(N) }
+}
+
+/// Compile-time-checked nonzero `u64` for descriptor fields.
+///
+/// ```compile_fail
+/// let n = ngpu::api::nonzero_u64::<0>();
+/// ```
+#[must_use]
+pub const fn nonzero_u64<const N: u64>() -> NonZeroU64 {
+    const { assert!(N != 0, "value must be non-zero") };
+    // SAFETY: the const assertion above rejects zero at compile time.
+    unsafe { NonZeroU64::new_unchecked(N) }
+}
+
+/// Element stride of `T` as a nonzero `u32`, checked at compile time.
+///
+/// ```rust
+/// assert_eq!(ngpu::api::stride_of::<u16>().get(), 2);
+/// ```
+#[must_use]
+pub const fn stride_of<T>() -> NonZeroU32 {
+    const {
+        assert!(size_of::<T>() != 0, "stride type must not be zero-sized");
+        assert!(
+            size_of::<T>() <= u32::MAX as usize,
+            "stride type exceeds u32 range"
+        );
+    }
+    // The const assertions above bound the size to `1..=u32::MAX`, so
+    // the low 32 bits hold the whole value on every target.
+    let bytes = size_of::<T>().to_le_bytes();
+    let size = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    // SAFETY: the const assertions above reject zero and overflow.
+    unsafe { NonZeroU32::new_unchecked(size) }
+}
+
 use bytemuck::{Pod, Zeroable};
 
 /// Workgroup triple matching `ngpu_std.types.DispatchShape`; first 12
 /// bytes are consumed by indirect dispatch.
+///
+/// Fields are private so the ABI stays three `u32`s; zero is a valid
+/// component (indirect dispatch treats it as no work).
+///
+/// ```compile_fail
+/// let shape = ngpu::api::DispatchShape { x: 1, y: 1, z: 1 };
+/// ```
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Pod, Zeroable)]
 pub struct DispatchShape {
-    pub x: u32,
-    pub y: u32,
-    pub z: u32,
+    x: u32,
+    y: u32,
+    z: u32,
 }
 
 impl DispatchShape {
     #[must_use]
     pub const fn new(x: u32, y: u32, z: u32) -> Self {
         Self { x, y, z }
+    }
+
+    /// Workgroups along x.
+    #[must_use]
+    pub const fn x(self) -> u32 {
+        self.x
+    }
+
+    /// Workgroups along y.
+    #[must_use]
+    pub const fn y(self) -> u32 {
+        self.y
+    }
+
+    /// Workgroups along z.
+    #[must_use]
+    pub const fn z(self) -> u32 {
+        self.z
+    }
+}
+
+/// One dispatch dimension: `0..=65535` workgroups.
+///
+/// The upper bound is the portable per-dimension dispatch limit
+/// (D3D12 `D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION`, Vulkan
+/// required `maxComputeWorkGroupCount`, Metal threadgroup count cap
+/// in the same range). Zero is allowed and records no work.
+///
+/// ```rust
+/// let n = ngpu::api::WorkgroupCount::new::<64>();
+/// assert_eq!(n.get(), 64);
+/// ```
+///
+/// ```compile_fail
+/// let n = ngpu::api::WorkgroupCount::new::<65536>();
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct WorkgroupCount(u32);
+
+impl WorkgroupCount {
+    /// Largest portable per-dimension workgroup count.
+    pub const MAX: u32 = 65535;
+
+    /// No workgroups.
+    pub const ZERO: Self = Self(0);
+
+    /// One workgroup.
+    pub const ONE: Self = Self(1);
+
+    /// Compile-time-checked count.
+    #[must_use]
+    pub const fn new<const N: u32>() -> Self {
+        const { assert!(N <= Self::MAX, "workgroup count exceeds 65535") };
+        Self(N)
+    }
+
+    /// Runtime-checked count; `None` above [`Self::MAX`].
+    #[must_use]
+    pub const fn from_u32(n: u32) -> Option<Self> {
+        if n <= Self::MAX { Some(Self(n)) } else { None }
+    }
+
+    /// The count as `u32`.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for WorkgroupCount {
+    type Error = WorkgroupCountTooLarge;
+
+    fn try_from(n: u32) -> Result<Self, Self::Error> {
+        Self::from_u32(n).ok_or(WorkgroupCountTooLarge(n))
+    }
+}
+
+/// A runtime workgroup count above [`WorkgroupCount::MAX`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("workgroup count {0} exceeds 65535")]
+pub struct WorkgroupCountTooLarge(pub u32);
+
+/// Max user push-constant words per bind.
+///
+/// Portable contract, not a queried limit: the push block also carries
+/// routing words, and 8 user words is what every backend layout
+/// reserves. Not a specification value.
+pub const MAX_PUSH_WORDS: usize = 8;
+
+mod push_sealed {
+    pub trait Sealed {}
+}
+
+/// One user push-constant word.
+///
+/// Sealed so only ngpu-approved word types enter a [`PushWords`];
+/// typed bindless ids join here when they gain category types.
+pub trait PushWord: Copy + push_sealed::Sealed {
+    /// The raw word written to the push block.
+    fn into_word(self) -> u32;
+}
+
+impl push_sealed::Sealed for u32 {}
+impl PushWord for u32 {
+    fn into_word(self) -> u32 {
+        self
+    }
+}
+
+impl push_sealed::Sealed for i32 {}
+impl PushWord for i32 {
+    fn into_word(self) -> u32 {
+        u32::from_ne_bytes(self.to_ne_bytes())
+    }
+}
+
+impl push_sealed::Sealed for f32 {}
+impl PushWord for f32 {
+    fn into_word(self) -> u32 {
+        self.to_bits()
+    }
+}
+
+/// Fixed-length user push-constant words.
+///
+/// The length is part of the type and capped at [`MAX_PUSH_WORDS`] at
+/// compile time, so an over-long bind cannot be expressed.
+///
+/// ```rust
+/// let words = ngpu::api::PushWords::new([1u32, 2]);
+/// assert_eq!(words.as_slice(), &[1, 2]);
+/// ```
+///
+/// ```compile_fail
+/// let words = ngpu::api::PushWords::new([0u32; 9]);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PushWords<const N: usize>([u32; N]);
+
+impl<const N: usize> PushWords<N> {
+    /// Words from raw `u32`s.
+    #[must_use]
+    pub const fn new(words: [u32; N]) -> Self {
+        const { assert!(N <= MAX_PUSH_WORDS, "push words exceed MAX_PUSH_WORDS") };
+        Self(words)
+    }
+
+    /// Words from typed push words.
+    #[must_use]
+    pub fn from_words<W: PushWord>(words: [W; N]) -> Self {
+        const { assert!(N <= MAX_PUSH_WORDS, "push words exceed MAX_PUSH_WORDS") };
+        Self(words.map(PushWord::into_word))
+    }
+
+    /// The words as a slice.
+    #[must_use]
+    pub const fn as_slice(&self) -> &[u32] {
+        &self.0
+    }
+
+    /// Number of words.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        N
+    }
+
+    /// True when there are no words.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        N == 0
+    }
+}
+
+impl PushWords<0> {
+    /// No user words.
+    pub const EMPTY: Self = Self([]);
+}
+
+impl PushWords<MAX_PUSH_WORDS> {
+    /// Runtime-length words zero-padded to the full block; `None`
+    /// when `words` exceeds [`MAX_PUSH_WORDS`]. Padding matches the
+    /// recorded layout, where missing words read as zero.
+    #[must_use]
+    pub const fn try_from_slice(words: &[u32]) -> Option<Self> {
+        if words.len() > MAX_PUSH_WORDS {
+            return None;
+        }
+        let mut padded = [0u32; MAX_PUSH_WORDS];
+        let (head, _) = padded.split_at_mut(words.len());
+        head.copy_from_slice(words);
+        Some(Self(padded))
+    }
+}
+
+impl<const N: usize> Default for PushWords<N> {
+    fn default() -> Self {
+        Self([0; N])
     }
 }
 
