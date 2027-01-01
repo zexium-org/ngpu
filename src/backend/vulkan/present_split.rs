@@ -10,7 +10,7 @@ use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 
 pub(super) fn prepare_present_work(
-    state: &VulkanState,
+    state: &mut VulkanState,
     frame: crate::backend::FrameToken,
     frame_compute_timeline_value: u64,
 ) -> Result<Box<dyn crate::backend::PresentGpuWork>> {
@@ -72,6 +72,11 @@ pub(super) fn prepare_present_work(
         )
     };
 
+    // From here the present path owns returning the image; abandon after
+    // a failure in `run`/`finish_present` only settles bookkeeping.
+    if let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle) {
+        surface_state.present_attempted = true;
+    }
     Ok(Box::new(VulkanPresentGpuWork {
         frame,
         surface_handle,
@@ -91,6 +96,20 @@ pub(super) fn prepare_present_work(
         width,
         height,
     }))
+}
+
+/// The image is returned (or its return is queued on the copy timeline);
+/// clear the acquired record so a later abandon is a no-op instead of a
+/// second present.
+fn clear_acquired_record(state: &mut VulkanState, surface_handle: SurfaceHandle, image_index: u32) {
+    if let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle)
+        && surface_state.current_image_index == Some(image_index)
+    {
+        surface_state.current_image_index = None;
+        surface_state.acquired_frame_slot = None;
+        surface_state.present_attempted = false;
+        surface_state.current_texture_handle = None;
+    }
 }
 
 pub(super) fn finish_present(
@@ -162,6 +181,7 @@ pub(super) fn finish_present(
             .and_then(|s| s.frame_sync.at(present_slot).ok()?.copy_timeline_value)
     });
 
+    clear_acquired_record(state, surface_handle, image_index);
     if let Some(tv) = copy_tv {
         if let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle) {
             surface_state

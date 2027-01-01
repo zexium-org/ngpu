@@ -9,7 +9,9 @@ use super::resource_state::{
     RenderTargetState, SamplerState, ShaderState, TextureState,
 };
 use crate::backend::vulkan::sys;
-use crate::types::DepthFormat;
+use crate::types::{
+    DepthFormat, PresentMode, SurfaceAlphaMode, SurfaceFormatPreference, TextureFormat,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -63,21 +65,30 @@ pub struct SurfaceState {
     pub width: u32,
     pub height: u32,
     pub format: sys::VkFormat,
-    /// Reused when the swapchain is recreated.
+    /// `format` as reported to callers; stored at selection so reporting
+    /// never needs a fallback mapping.
+    pub texture_format: TextureFormat,
     pub color_space: sys::VkColorSpaceKHR,
-    /// Reused when the swapchain is recreated.
     pub composite_alpha: sys::CompositeAlpha,
+    /// Creation requests, revalidated against fresh capabilities on resize.
+    pub format_preference: SurfaceFormatPreference,
+    pub alpha_mode: SurfaceAlphaMode,
+    pub requested_present_mode: PresentMode,
     /// Cleared by `surface_take_suboptimal`.
     pub suboptimal: bool,
-    /// `present_mode_dirty` forces recreation even at unchanged size.
     pub present_mode: sys::VkPresentModeKHR,
-    pub present_mode_dirty: bool,
     pub depth_format: Option<DepthFormat>,
     pub depth_image: Option<sys::Image>,
     pub depth_memory: Option<sys::DeviceMemory>,
     pub depth_view: Option<sys::ImageView>,
     pub current_frame: usize,
+    /// Acquired image not yet presented or abandoned; `acquired_frame_slot`
+    /// is the `frame_sync` slot whose semaphores belong to it, and
+    /// `present_attempted` marks that the present path took ownership of
+    /// returning it (abandon then only settles bookkeeping).
     pub current_image_index: Option<u32>,
+    pub acquired_frame_slot: Option<usize>,
+    pub present_attempted: bool,
     pub frame_sync: Vec<FrameSync>,
     /// Lazily created on first acquire, reused every frame.
     pub scratch_texture_slots: Vec<Option<ScratchTextureSlot>>,
@@ -121,7 +132,15 @@ pub struct ExternalImageOwner {
     image: sys::Image,
     memories: Vec<sys::DeviceMemory>,
     aspects: sys::ImageAspect,
+    /// `OWNER_ACTIVE` / `OWNER_RELEASED` / `OWNER_DISARMED`; guards the
+    /// one-shot ownership release and suppresses Vulkan calls on drop
+    /// after device loss.
+    state: std::sync::atomic::AtomicU8,
 }
+
+const OWNER_ACTIVE: u8 = 0;
+const OWNER_RELEASED: u8 = 1;
+const OWNER_DISARMED: u8 = 2;
 
 #[cfg(unix)]
 impl ExternalImageOwner {
@@ -139,6 +158,7 @@ impl ExternalImageOwner {
             image,
             memories: Vec::new(),
             aspects,
+            state: std::sync::atomic::AtomicU8::new(OWNER_ACTIVE),
         }
     }
 
@@ -147,24 +167,46 @@ impl ExternalImageOwner {
         self.memories.push(memory);
     }
 
-    pub const fn image(&self) -> sys::Image {
-        self.image
-    }
-
     pub fn memories(&self) -> &[sys::DeviceMemory] {
         &self.memories
     }
 }
 
 impl ExternalImageOwner {
+    pub const fn image(&self) -> sys::Image {
+        self.image
+    }
+
     /// All plane aspects; the ownership-barrier range.
     pub const fn aspects(&self) -> sys::ImageAspect {
         self.aspects
+    }
+
+    /// Claims the one-shot ownership release; `false` when already
+    /// released or disarmed, so callers must not release again.
+    pub fn try_mark_released(&self) -> bool {
+        self.state
+            .compare_exchange(
+                OWNER_ACTIVE,
+                OWNER_RELEASED,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Device lost: drop must not call into the driver.
+    pub fn disarm(&self) {
+        self.state
+            .store(OWNER_DISARMED, std::sync::atomic::Ordering::Release);
     }
 }
 
 impl Drop for ExternalImageOwner {
     fn drop(&mut self) {
+        if self.state.load(std::sync::atomic::Ordering::Acquire) == OWNER_DISARMED {
+            return;
+        }
         unsafe {
             self.device.destroy_image(self.image);
             for &memory in &self.memories {

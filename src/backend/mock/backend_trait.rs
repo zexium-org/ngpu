@@ -383,6 +383,11 @@ impl GpuBackendGraphicsMut for MockBackend {
         self.submit_frame_impl(frame)
     }
     #[cfg(feature = "graphics")]
+    fn abandon_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<()> {
+        self.abandon_frame_impl(surface, ctx);
+        Ok(())
+    }
+    #[cfg(feature = "graphics")]
     fn create_mesh_pipeline(
         &mut self,
         device: DeviceHandle,

@@ -1,4 +1,4 @@
-use super::super::resource::TextureLease;
+use super::super::resource::{TextureLease, backend_of};
 use crate::backend::BarrierResource;
 use crate::context::Context;
 use crate::runtime::Runtime;
@@ -25,7 +25,10 @@ pub(super) struct SurfaceState {
 }
 
 impl SurfaceInner {
-    /// Invalidate the active lease, then forget its image handle.
+    /// Invalidate the active lease, forget its image handle, and return
+    /// the acquired image to the backend (discard present on Vulkan).
+    /// Backend abandon is idempotent, so calling it with no frame
+    /// outstanding (or after a present) is a no-op.
     ///
     /// Lease invalidation releases its lock before tracker locks are taken,
     /// avoiding a lock-order cycle with `Queue::submit` (lease -> tracker);
@@ -37,6 +40,11 @@ impl SurfaceInner {
         if let Some(texture) = state.active_texture.take() {
             self.runtime
                 .forget_barrier_resource(BarrierResource::Texture(texture));
+        }
+        if let Err(error) =
+            backend_of(&self.runtime).abandon_frame(self.handle, self.context.backend_handle())
+        {
+            tracing::warn!(?error, "abandoning the acquired surface image failed");
         }
     }
 }

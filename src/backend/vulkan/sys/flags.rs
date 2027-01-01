@@ -282,4 +282,10 @@ define_flags! {
     GeometryInstanceFlags(u32) {
         TRIANGLE_FACING_CULL_DISABLE = 1;
     }
+    FormatFeature(u32) {
+        #[cfg(unix)]
+        SAMPLED_IMAGE = 1;
+        #[cfg(unix)]
+        DISJOINT = 0x0040_0000;
+    }
 }

@@ -197,21 +197,12 @@ pub(super) fn commit_acquired_image(
     ctx: super::super::ContextHandle,
     frame: &AcquireFrame,
     image_index: u32,
+    scratch_handle: super::super::TextureHandle,
 ) -> Result<()> {
-    state
-        .resources
-        .surfaces
-        .require_mut(&surface_handle)?
-        .current_image_index = Some(image_index);
-
-    let scratch_handle = ensure_scratch_texture_slot(
-        state,
-        surface_handle,
-        frame.device_handle,
-        frame.current_frame,
-    )?;
-
     let surface_state = state.resources.surfaces.require_mut(&surface_handle)?;
+    surface_state.current_image_index = Some(image_index);
+    surface_state.acquired_frame_slot = Some(frame.current_frame);
+    surface_state.present_attempted = false;
     surface_state.current_texture_handle = Some(scratch_handle);
     surface_state.pending_acquire_count = surface_state.pending_acquire_count.saturating_add(1);
 
@@ -230,6 +221,37 @@ pub(super) fn commit_acquired_image(
     Ok(())
 }
 
+/// Commits the acquired image; on failure returns it via abandon instead
+/// of leaking it, then surfaces the original failure.
+fn commit_or_abandon(
+    state: &mut super::super::types::VulkanState,
+    surface_handle: SurfaceHandle,
+    ctx: super::super::ContextHandle,
+    frame: &AcquireFrame,
+    image_index: u32,
+    scratch_handle: super::super::TextureHandle,
+) -> Result<()> {
+    if let Err(error) = commit_acquired_image(
+        state,
+        surface_handle,
+        ctx,
+        frame,
+        image_index,
+        scratch_handle,
+    ) {
+        if let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle) {
+            surface_state.current_image_index = Some(image_index);
+            surface_state.acquired_frame_slot = Some(frame.current_frame);
+            surface_state.present_attempted = false;
+        }
+        if let Err(abandon_error) = super::abandon::abandon_frame(state, surface_handle, ctx) {
+            tracing::warn!(?abandon_error, "abandon after failed acquire commit failed");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Semaphore-only acquire (no CPU fence); the caller writes the returned
 /// per-slot scratch texture, copied to the swapchain at present.
 pub(in crate::backend::vulkan) fn acquire(
@@ -238,6 +260,17 @@ pub(in crate::backend::vulkan) fn acquire(
     ctx: super::super::ContextHandle,
 ) -> Result<(SwapchainImageHandle, u32)> {
     let _tz = crate::tracy_zone!("vk.surface.acquire");
+    // An acquired image must be presented or abandoned before the next
+    // acquire; the API lease normally guarantees this, and the backend
+    // refuses rather than stranding the previous image/semaphore.
+    anyhow::ensure!(
+        state
+            .resources
+            .surfaces
+            .get(&surface_handle)
+            .is_none_or(|s| s.current_image_index.is_none()),
+        "surface already has an acquired image; present or abandon it first"
+    );
     let frame = read_acquire_frame(state, surface_handle)?;
     let device_handle = frame.device_handle;
     let current_frame = frame.current_frame;
@@ -255,6 +288,12 @@ pub(in crate::backend::vulkan) fn acquire(
     wait_frame_fence(state, surface_handle, device_handle, current_frame)?;
     reap_completed_timelines(state, device_handle)?;
     reset_frame_slot(state, surface_handle)?;
+
+    // Scratch allocation (which can fail and submits an init barrier) runs
+    // before acquiring, so a failure here cannot strand an acquired image
+    // or its signaled semaphore.
+    let scratch_handle =
+        ensure_scratch_texture_slot(state, surface_handle, device_handle, current_frame)?;
 
     let logical_device = state
         .devices
@@ -294,7 +333,14 @@ pub(in crate::backend::vulkan) fn acquire(
             if suboptimal {
                 tracing::debug!("Swapchain suboptimal - consider resizing");
             }
-            commit_acquired_image(state, surface_handle, ctx, &frame, image_index)?;
+            commit_or_abandon(
+                state,
+                surface_handle,
+                ctx,
+                &frame,
+                image_index,
+                scratch_handle,
+            )?;
             state
                 .resources
                 .surfaces

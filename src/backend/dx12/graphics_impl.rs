@@ -126,6 +126,10 @@ impl GpuBackendGraphicsMut for Dx12Backend {
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
         surface::submit_frame(&mut self.state, frame)
     }
+    fn abandon_frame(&mut self, surface_handle: SurfaceHandle, ctx: ContextHandle) -> Result<()> {
+        surface::abandon_frame(&mut self.state, surface_handle, ctx);
+        Ok(())
+    }
     fn create_mesh_pipeline(
         &mut self,
         device_handle: DeviceHandle,

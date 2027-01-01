@@ -111,6 +111,7 @@ pub(super) struct MockSurface {
     pub(super) height: u32,
     pub(super) format: TextureFormat,
     pub(super) next_image: SwapchainImageHandle,
+    pub(super) current_image: Option<u32>,
     pub(super) current_texture_handle: Option<TextureHandle>,
     pub(super) pending_frame_compute: Vec<GpuCommand>,
 }

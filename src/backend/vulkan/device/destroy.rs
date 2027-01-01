@@ -26,98 +26,34 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
             super::super::frame_table::destroy_context(state, &logical_device, &ft);
         }
 
+        if logical_device.is_device_lost() {
+            super::destroy_lost::destroy_lost(state, &logical_device, device_handle);
+            return;
+        }
+
         unsafe {
-            if logical_device.is_device_lost() {
-                let pending = logical_device
-                    .deletion_queue
-                    .lock_unpoisoned()
-                    .pending_len();
-                tracing::warn!(
-                    %device_handle,
-                    pending_deferred = pending,
-                    "lost Vulkan device — skipping per-object destroy, calling vkDestroyDevice only (driver may be in an invalid state)"
-                );
-                state
-                    .resources
-                    .buffers
-                    .write_unpoisoned()
-                    .entries
-                    .retain(|_, b| b.device_handle != device_handle);
-                state
-                    .resources
-                    .shaders
-                    .write_unpoisoned()
-                    .entries
-                    .retain(|_, s| s.device_handle != device_handle);
-                state
-                    .resources
-                    .pipelines
-                    .write_unpoisoned()
-                    .entries
-                    .retain(|_, p| p.device_handle != device_handle);
-                state
-                    .resources
-                    .compute_pipelines
-                    .write_unpoisoned()
-                    .entries
-                    .retain(|_, p| p.device_handle != device_handle);
-                state
-                    .resources
-                    .render_targets
-                    .write_unpoisoned()
-                    .entries
-                    .retain(|_, t| t.device_handle != device_handle);
-                state
-                    .resources
-                    .textures
-                    .write_unpoisoned()
-                    .entries
-                    .retain(|_, t| t.device_handle != device_handle);
-                state
-                    .resources
-                    .samplers
-                    .write_unpoisoned()
-                    .entries
-                    .retain(|_, s| s.device_handle != device_handle);
-                state
-                    .staging
-                    .compute_fences
-                    .lock_unpoisoned()
-                    .retain(|_, (dh, _, _)| *dh != device_handle);
+            logical_device.flush_deletion_queue();
+
+            // Owner and non-owner contexts alike: full teardown joins
+            // fence pollers and destroys pools/semaphores/staging.
+            let mut ctx_keys: Vec<_> = device_owner.into_iter().collect();
+            ctx_keys.extend(
                 state
                     .contexts
                     .map
-                    .write_unpoisoned()
-                    .retain(|_, sc| sc.lock_unpoisoned().device != device_handle);
-                logical_device
-                    .image_heaps
-                    .destroy_all(&logical_device.device);
-                logical_device.device.destroy_device();
-                return;
-            }
-
-            logical_device.flush_deletion_queue();
-
-            if let Some(owner) = device_owner {
-                super::super::context::destroy_device_owner(state, &logical_device, owner);
-            }
-
-            let ctx_keys: Vec<_> = state
-                .contexts
-                .map
-                .read_unpoisoned()
-                .iter()
-                .filter(|(_, sc)| sc.lock_unpoisoned().device == device_handle)
-                .map(|(k, _)| *k)
-                .collect();
+                    .read_unpoisoned()
+                    .iter()
+                    .filter(|(k, sc)| {
+                        Some(**k) != device_owner && sc.lock_unpoisoned().device == device_handle
+                    })
+                    .map(|(k, _)| *k),
+            );
             for key in ctx_keys {
-                let value = state.contexts.map.write_unpoisoned().remove(&key);
-                if let Some(sc_arc) = value {
-                    let mut sc = sc_arc.lock_unpoisoned();
-                    sc.staging_belt.destroy_all(&logical_device);
-                    sc.texture_staging_pool.destroy_all(&logical_device);
-                }
+                super::super::context::destroy_context(state, &logical_device, key);
             }
+            // Context teardown queues buffer GPU releases; flush again
+            // before the resource loops below.
+            logical_device.flush_deletion_queue();
 
             let buffer_handles: Vec<_> = state
                 .resources
@@ -175,6 +111,12 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                         logical_device.device.destroy_shader_module(module);
                     }
                     if let Some(module) = shader.compute_module {
+                        logical_device.device.destroy_shader_module(module);
+                    }
+                    for module in shader.extra_modules.into_values() {
+                        logical_device.device.destroy_shader_module(module);
+                    }
+                    for module in shader.remapped_modules.into_values() {
                         logical_device.device.destroy_shader_module(module);
                     }
                 }
@@ -236,6 +178,30 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                 }
             }
 
+            // Layout is the shared bindless layout; freed once below.
+            let rt_pipeline_handles: Vec<_> = state
+                .resources
+                .rt_pipelines
+                .read_unpoisoned()
+                .entries
+                .iter()
+                .filter(|(_, p)| p.device_handle == device_handle)
+                .map(|(h, _)| *h)
+                .collect();
+            for handle in rt_pipeline_handles {
+                let value = state
+                    .resources
+                    .rt_pipelines
+                    .write_unpoisoned()
+                    .entries
+                    .remove(&handle);
+                if let Some(pipeline) = value {
+                    logical_device.device.destroy_pipeline(pipeline.pipeline);
+                    logical_device.device.destroy_buffer(pipeline.sbt_buffer);
+                    logical_device.device.free_memory(pipeline.sbt_memory);
+                }
+            }
+
             let pipeline_cache_disk_path = dirs::cache_dir().map(|d| {
                 d.join("ngpu")
                     .join(format!("pipeline_cache_{}.bin", logical_device.adapter_id))
@@ -279,6 +245,11 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                     .entries
                     .remove(&handle);
                 if let Some(target) = value {
+                    for attachment in &target.msaa {
+                        logical_device.device.destroy_image_view(attachment.view);
+                        logical_device.device.destroy_image(attachment.image);
+                        logical_device.device.free_memory(attachment.memory);
+                    }
                     if let Some(depth_view) = target.depth_view {
                         logical_device.device.destroy_image_view(depth_view);
                     }
@@ -288,6 +259,7 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                     if let Some(depth_memory) = target.depth_memory {
                         logical_device.device.free_memory(depth_memory);
                     }
+                    logical_device.free_device_cmd_buffers_now(&[target.command_buffer]);
                 }
             }
 
@@ -319,6 +291,8 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                 .filter(|(_, t)| t.device_handle == device_handle)
                 .map(|(h, _)| *h)
                 .collect();
+            let mut external_owners: Vec<std::sync::Arc<super::super::types::ExternalImageOwner>> =
+                Vec::new();
             for handle in texture_handles {
                 let value = state
                     .resources
@@ -326,21 +300,42 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                     .write_unpoisoned()
                     .entries
                     .remove(&handle);
-                if let Some(texture) = value {
+                if let Some(mut texture) = value {
                     texture.views.destroy_all(&logical_device.device);
-                    logical_device.device.destroy_image(texture.image);
-                    logical_device.image_heaps.release_memory(
-                        &logical_device.device,
-                        texture.memory,
-                        texture.heap_slot,
-                    );
-                    if let Some(staging_buffer) = texture.staging_buffer {
-                        logical_device.device.destroy_buffer(staging_buffer);
-                    }
-                    if let Some(staging_memory) = texture.staging_memory {
-                        logical_device.device.free_memory(staging_memory);
+                    if let Some(owner) = texture.external_owner.take() {
+                        // Image/memory/staging belong to the owner;
+                        // release once after every plane view is gone.
+                        if !external_owners
+                            .iter()
+                            .any(|seen| std::sync::Arc::ptr_eq(seen, &owner))
+                        {
+                            external_owners.push(owner);
+                        }
+                    } else {
+                        logical_device.device.destroy_image(texture.image);
+                        logical_device.image_heaps.release_memory(
+                            &logical_device.device,
+                            texture.memory,
+                            texture.heap_slot,
+                        );
+                        if let Some(staging_buffer) = texture.staging_buffer {
+                            logical_device.device.destroy_buffer(staging_buffer);
+                        }
+                        if let Some(staging_memory) = texture.staging_memory {
+                            logical_device.device.free_memory(staging_memory);
+                        }
                     }
                 }
+            }
+            for owner in external_owners {
+                if owner.try_mark_released() {
+                    super::super::external::release_to_external(
+                        &logical_device,
+                        owner.image(),
+                        owner.aspects(),
+                    );
+                }
+                drop(owner);
             }
 
             let accel_handles: Vec<_> = state

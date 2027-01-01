@@ -1,5 +1,6 @@
 mod create;
 mod destroy;
+mod destroy_lost;
 mod query;
 mod queues;
 mod retry;

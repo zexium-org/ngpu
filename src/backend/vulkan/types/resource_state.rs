@@ -139,11 +139,7 @@ pub struct RenderTargetState {
     /// True once a pass left depth in `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` with
     /// defined contents; false while it rests in `UNDEFINED`.
     pub depth_initialized: std::sync::atomic::AtomicBool,
-    /// Legacy `render_to_target` path.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the legacy render_to_target path")
-    )]
+    /// Legacy `render_to_target` path; recycled on deferred destroy.
     pub command_buffer: sys::CommandBuffer,
 }
 

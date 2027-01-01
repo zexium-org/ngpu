@@ -14,7 +14,7 @@ use ngpu::api::{
 };
 use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
 };
 use std::sync::Arc;
@@ -91,7 +91,7 @@ const QUAD_VERTICES: [Vertex2DUv; 6] = [
 struct Gpu {
     device: Device,
     queue: Queue,
-    output: Output,
+    output: Output<'static>,
     pipeline: RenderPipeline,
     vertex_buffer: Buffer,
     texture_id: BindlessId,
@@ -119,14 +119,14 @@ impl App {
         })
     }
 
-    fn init_gpu(&mut self, window: Option<&Window>) -> Result<()> {
+    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> Result<()> {
         let runtime = self
             .instance
             .request_adapter(&RequestAdapterOptions::default())?
             .request_runtime(&RuntimeDescriptor::default())?;
         let (device, queue) = Device::new(runtime)?;
         let output = match window {
-            Some(window) => Output::window(&device, &queue, window)?,
+            Some(window) => Output::window(&device, &queue, leak_window(window))?,
             None => Output::capture(&device, &queue)?,
         };
 
@@ -285,7 +285,7 @@ impl ApplicationHandler for App {
             return;
         };
         self.window = Some(window.clone());
-        if let Err(e) = self.init_gpu(Some(window.as_ref())) {
+        if let Err(e) = self.init_gpu(Some(window.clone())) {
             tracing::error!("GPU init failed: {e}");
             event_loop.exit();
             return;

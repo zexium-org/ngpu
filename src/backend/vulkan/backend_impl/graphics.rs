@@ -175,6 +175,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
             surface_handle,
             width,
             height,
+            None,
         )
     }
     fn surface_size(&self, surface_handle: SurfaceHandle) -> (u32, u32) {
@@ -221,6 +222,9 @@ impl GpuBackendGraphicsMut for VulkanBackend {
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
         let r = surface::submit_frame(&mut self.state, frame);
         debug_utils::combine_validation(self.state.validation_sink.as_ref(), r)
+    }
+    fn abandon_frame(&mut self, surface_handle: SurfaceHandle, ctx: ContextHandle) -> Result<()> {
+        surface::abandon_frame(&mut self.state, surface_handle, ctx)
     }
     fn create_mesh_pipeline(
         &mut self,

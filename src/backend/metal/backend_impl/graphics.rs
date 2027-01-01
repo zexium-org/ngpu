@@ -131,6 +131,10 @@ impl GpuBackendGraphicsMut for MetalBackend {
         let mut state = self.shared.write();
         surface::submit_frame(&mut state, frame)
     }
+    fn abandon_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<()> {
+        let mut state = self.shared.write();
+        surface::abandon_frame(&mut state, surface, ctx)
+    }
     fn create_mesh_pipeline(
         &mut self,
         device: DeviceHandle,

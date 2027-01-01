@@ -418,6 +418,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             deletion_queue: Mutex::new(types::DeviceDeletionQueue::new()),
             image_heaps: super::super::image_heap::ImageHeaps::default(),
             pending_buffer_gpu_releases: Mutex::new(Vec::new()),
+            pending_external_releases: Mutex::new(Vec::new()),
             timeline_next: Arc::new(AtomicU64::new(1)),
             retired_floor: AtomicU64::new(0),
             timeline_wait_targets: Mutex::new(BTreeMap::new()),

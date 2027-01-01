@@ -1,6 +1,8 @@
 use super::deletion::{DeletionQueue, DeviceDeletionQueue};
 use super::registry::{DescriptorRegistry, ResourceRegistry, snapshot_context_completed_values};
-use super::state::{PendingBufferGpuRelease, SharedContextFrameTable, SharedContextMap};
+use super::state::{
+    ExternalImageOwner, PendingBufferGpuRelease, SharedContextFrameTable, SharedContextMap,
+};
 use crate::backend::vulkan::sys;
 use crate::checked::sat_u32;
 use crate::sync::MutexExt;
@@ -132,6 +134,10 @@ pub struct LogicalDevice {
     pub image_heaps: super::super::image_heap::ImageHeaps,
     /// Run after the descriptor registry lock is dropped.
     pub pending_buffer_gpu_releases: Mutex<Vec<PendingBufferGpuRelease>>,
+    /// External owners whose last plane view retired; the ownership
+    /// release submits and waits for every queue, so it runs after the
+    /// descriptor registry lock is dropped, like buffer releases.
+    pub pending_external_releases: Mutex<Vec<Arc<ExternalImageOwner>>>,
     /// Shared value space; contexts signal their own semaphores. `Arc` lets submit
     /// paths clone it out before dropping borrows.
     pub timeline_next: Arc<AtomicU64>,

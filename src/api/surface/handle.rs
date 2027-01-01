@@ -9,14 +9,21 @@ use crate::types::{
     PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureFormat, TextureKind,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, Weak};
 
 /// GPU surface presenting directly to a window, tied to `queue`'s timeline.
-pub struct Surface {
+///
+/// `'w` is the window borrow: the window must outlive the surface (and any
+/// frame from it), as in wgpu. `config.present_mode` applies from creation
+/// (`Mailbox` falls back to `Fifo` where unsupported; unsupported
+/// `Immediate` fails creation).
+pub struct Surface<'w> {
     inner: Arc<SurfaceInner>,
+    _window: PhantomData<&'w ()>,
 }
 
-impl Surface {
+impl<'w> Surface<'w> {
     /// Create a surface for `window`; submit and wait on the same `queue`.
     ///
     /// # Errors
@@ -24,7 +31,7 @@ impl Surface {
     pub fn new<W>(
         device: &Device,
         queue: &Queue,
-        window: &W,
+        window: &'w W,
         config: &SurfaceConfig,
     ) -> Result<Self>
     where
@@ -44,7 +51,7 @@ impl Surface {
         // A window created at zero area starts occluded, matching
         // zero-area resize, until a nonzero resize restores it.
         let (width, height) = backend_of(&runtime).surface_size(handle);
-        let surface = Self {
+        Ok(Self {
             inner: Arc::new(SurfaceInner {
                 runtime,
                 context: queue.context().clone(),
@@ -54,12 +61,8 @@ impl Surface {
                     ..SurfaceState::default()
                 }),
             }),
-        };
-        if config.present_mode != PresentMode::Auto {
-            // On failure `surface` drops here, destroying the backend surface.
-            surface.set_present_mode(config.present_mode)?;
-        }
-        Ok(surface)
+            _window: PhantomData,
+        })
     }
 
     /// Acquire the next swapchain image and open a frame.
@@ -68,7 +71,7 @@ impl Surface {
     /// Recoverable failures are [`NgpuError::Surface`]: retry after `resize`
     /// on [`SurfaceError::Outdated`], recreate on [`SurfaceError::Lost`], skip
     /// the frame on [`SurfaceError::Timeout`] / [`SurfaceError::Occluded`].
-    pub fn begin_frame(&self) -> Result<SurfaceFrame> {
+    pub fn begin_frame(&self) -> Result<SurfaceFrame<'w>> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         if state.destroyed {
             return Err(NgpuError::Validation(
@@ -114,6 +117,7 @@ impl Surface {
             texture,
             suboptimal,
             presented: false,
+            _window: PhantomData,
         })
     }
 
@@ -130,15 +134,19 @@ impl Surface {
             ));
         }
         self.inner.invalidate_active(&mut state);
-        let zero_area = width == 0 || height == 0;
-        state.occluded = zero_area;
-        if zero_area {
+        if width == 0 || height == 0 {
+            state.occluded = true;
             return Ok(());
         }
         let backend = backend_of(&self.inner.runtime);
         let result = backend
             .surface_resize(self.inner.handle, width, height)
             .map_err(crate::error::NgpuError::from_backend);
+        // Occlusion only changes on success: a failed resize leaves the
+        // previous swapchain (and occlusion state) usable.
+        if result.is_ok() {
+            state.occluded = false;
+        }
         drop(state);
         result
     }
@@ -152,6 +160,9 @@ impl Surface {
     }
 
     /// Swapchain pixel format; match pipeline `target_format` to it.
+    /// On Vulkan this is never an sRGB format: the scratch image shares
+    /// the swapchain format, so an `Srgb` preference reports the UNORM
+    /// format actually selected (e.g. `Bgra8Unorm`).
     ///
     /// # Errors
     /// Backend lock fails.
@@ -190,7 +201,7 @@ impl Surface {
     }
 }
 
-impl Drop for Surface {
+impl Drop for Surface<'_> {
     fn drop(&mut self) {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         state.destroyed = true;

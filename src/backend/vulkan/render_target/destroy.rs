@@ -1,7 +1,7 @@
 use super::super::RenderTargetHandle;
-use super::super::types::{LogicalDevice, MsaaAttachment, VulkanState};
+use super::super::types::{LogicalDevice, MsaaAttachment, PendingDeletion, VulkanState};
 use crate::backend::vulkan::sys;
-use crate::sync::RwLockExt;
+use crate::sync::{MutexExt, RwLockExt};
 
 pub(in crate::backend::vulkan) fn destroy(state: &VulkanState, target: RenderTargetHandle) {
     let Some(rt) = state
@@ -13,6 +13,9 @@ pub(in crate::backend::vulkan) fn destroy(state: &VulkanState, target: RenderTar
     else {
         return;
     };
+    // Snapshot before queueing anything: MSAA/depth may be referenced by
+    // in-flight work on any context, owner included.
+    let requirements = super::super::context::slot_fallback_requirements(state, rt.device_handle);
     for color in rt.colors {
         super::super::texture::destroy(
             state,
@@ -24,21 +27,20 @@ pub(in crate::backend::vulkan) fn destroy(state: &VulkanState, target: RenderTar
     let Some(logical_device) = state.devices.logical.get(&rt.device_handle) else {
         return;
     };
-    destroy_msaa(logical_device, &rt.msaa);
-    unsafe {
-        if let Some(depth_view) = rt.depth_view {
-            logical_device.device.destroy_image_view(depth_view);
-        }
-        if let Some(depth_image) = rt.depth_image {
-            logical_device.device.destroy_image(depth_image);
-        }
-        if let Some(depth_memory) = rt.depth_memory {
-            logical_device.device.free_memory(depth_memory);
-        }
-    }
+    logical_device.deletion_queue.lock_unpoisoned().queue(
+        requirements,
+        PendingDeletion::RenderTarget {
+            msaa: rt.msaa,
+            depth_image: rt.depth_image,
+            depth_memory: rt.depth_memory,
+            depth_view: rt.depth_view,
+            command_buffer: rt.command_buffer,
+        },
+    );
 }
 
-/// No pending GPU work may reference it.
+/// No pending GPU work may reference it. Create-failure rollback only;
+/// live targets retire through `PendingDeletion::RenderTarget`.
 pub(super) fn destroy_image(
     ld: &LogicalDevice,
     image: sys::Image,

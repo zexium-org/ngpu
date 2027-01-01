@@ -8,7 +8,9 @@ use vulkane::raw::bindings::{
     VkSemaphoreWaitInfo, VkSubmitInfo, VkSubmitInfo2, VkWriteDescriptorSet,
 };
 #[cfg(unix)]
-use vulkane::raw::bindings::{VkImageMemoryRequirementsInfo2, VkMemoryRequirements2};
+use vulkane::raw::bindings::{
+    VkImageMemoryRequirementsInfo2, VkImageSubresource, VkMemoryRequirements2, VkSubresourceLayout,
+};
 
 use super::super::command::{count, fill_vec, slice_parts};
 use super::super::device::Device;
@@ -150,6 +152,24 @@ impl Device {
         out: &mut VkMemoryRequirements2,
     ) {
         unsafe { (self.f().get_image_memory_requirements2)(self.handle.raw(), info, out) };
+    }
+
+    #[cfg(unix)]
+    pub unsafe fn get_image_subresource_layout(
+        &self,
+        image: Image,
+        subresource: &VkImageSubresource,
+    ) -> VkSubresourceLayout {
+        let mut out = VkSubresourceLayout::default();
+        unsafe {
+            (self.f().get_image_subresource_layout)(
+                self.handle.raw(),
+                image.raw(),
+                subresource,
+                &raw mut out,
+            );
+        };
+        out
     }
 
     pub unsafe fn get_buffer_device_address(&self, info: &VkBufferDeviceAddressInfo) -> u64 {

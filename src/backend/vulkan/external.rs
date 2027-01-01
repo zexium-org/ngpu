@@ -6,6 +6,8 @@ mod dma_buf;
 mod ownership;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(unix)]
+mod validate;
 
 pub(super) use ownership::release_to_external;
 

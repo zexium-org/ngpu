@@ -100,6 +100,7 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
                 }
                 registry.drain_ready_slot_reclamations(&completed_values);
             }
+            ld.drain_pending_external_releases();
         }
         self.with_validation_errors(Ok(()))
     }
@@ -111,7 +112,7 @@ impl crate::backend::GpuBackendPresentSplit for VulkanBackend {
         frame: FrameToken,
         submit_tv: crate::timeline::TimelineValue,
     ) -> Result<Box<dyn crate::backend::PresentGpuWork>> {
-        present_split::prepare_present_work(&self.state, frame, submit_tv)
+        present_split::prepare_present_work(&mut self.state, frame, submit_tv)
     }
 
     fn finish_present(

@@ -16,11 +16,14 @@ use std::collections::HashMap;
 
 use super::platform::create_platform_surface;
 use super::registry::unregister_swapchain_texture_with_device;
+use super::select::{
+    pick_vk_present_mode, select_composite_alpha, select_surface_format, selectable_texture_format,
+    swapchain_usage,
+};
 use super::swapchain::{
     DepthAttachment, alloc_present_command_buffers, create_depth_attachment, create_frame_sync,
     create_swapchain_image_views, destroy_depth_attachment, destroy_frame_sync,
-    initial_swapchain_extent, register_swapchain_textures, select_composite_alpha,
-    select_surface_format, swapchain_create_info,
+    initial_swapchain_extent, register_swapchain_textures, swapchain_create_info,
 };
 
 /// Everything created so far for an unpublished surface. Any early return
@@ -103,30 +106,49 @@ impl<'a> PartialSurface<'a> {
     }
 }
 
-/// Returns `(capabilities, format, composite_alpha, extent)`.
+struct SwapchainConfig {
+    capabilities: sys::VkSurfaceCapabilitiesKHR,
+    format: sys::KnownSurfaceFormat,
+    texture_format: crate::types::TextureFormat,
+    composite_alpha: sys::CompositeAlpha,
+    extent: sys::VkExtent2D,
+    present_mode: sys::VkPresentModeKHR,
+    usage: sys::ImageUsage,
+}
+
+/// Resolves the creation config against reported capabilities, including
+/// the initial present mode (`Mailbox`/`Auto` fall back to FIFO,
+/// `Immediate` unsupported is an error here, not a later recreation).
 fn query_swapchain_config(
     instance: &sys::Instance,
     physical_device: sys::PhysicalDevice,
     surface: sys::Surface,
     config: &SurfaceConfig,
-) -> Result<(
-    sys::VkSurfaceCapabilitiesKHR,
-    sys::KnownSurfaceFormat,
-    sys::CompositeAlpha,
-    sys::VkExtent2D,
-)> {
+) -> Result<SwapchainConfig> {
     let capabilities =
         unsafe { instance.get_physical_device_surface_capabilities(physical_device, surface) }
             .context("Failed to get surface capabilities")?;
     let formats = unsafe { instance.get_physical_device_surface_formats(physical_device, surface) }
         .context("Failed to get surface formats")?;
+    let present_modes =
+        unsafe { instance.get_physical_device_surface_present_modes(physical_device, surface) }
+            .context("Failed to get present modes")?;
     let format = select_surface_format(&formats, config.format_preference)?;
+    let texture_format = selectable_texture_format(format)
+        .context("selected surface format is not representable as a TextureFormat")?;
     let composite_alpha = select_composite_alpha(
         sys::CompositeAlpha::from_raw(capabilities.supportedCompositeAlpha),
         config.alpha_mode,
     )?;
-    let extent = initial_swapchain_extent(&capabilities);
-    Ok((capabilities, format, composite_alpha, extent))
+    Ok(SwapchainConfig {
+        extent: initial_swapchain_extent(&capabilities),
+        present_mode: pick_vk_present_mode(config.present_mode, &present_modes)?,
+        usage: swapchain_usage(&capabilities)?,
+        capabilities,
+        format,
+        texture_format,
+        composite_alpha,
+    })
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -150,16 +172,17 @@ pub(in crate::backend::vulkan) fn create(
     let surface = create_platform_surface(instance, window, display)?;
     let mut partial = PartialSurface::new(instance, logical_device, textures, surface);
 
-    let (capabilities, format, composite_alpha, extent) =
-        query_swapchain_config(instance, physical_device, surface, config)?;
-    let present_mode = sys::VkPresentModeKHR::PRESENT_MODE_FIFO_KHR;
+    let resolved = query_swapchain_config(instance, physical_device, surface, config)?;
+    let (format, extent) = (resolved.format, resolved.extent);
     let swapchain_info = swapchain_create_info(
         surface,
-        &capabilities,
+        &resolved.capabilities,
         format,
         extent,
-        present_mode,
-        composite_alpha,
+        resolved.present_mode,
+        resolved.composite_alpha,
+        resolved.usage,
+        sys::Swapchain::NULL,
     );
 
     let swapchain_loader = logical_device.device.clone();
@@ -185,7 +208,9 @@ pub(in crate::backend::vulkan) fn create(
         device_handle,
         &swapchain_images,
         format.format,
+        resolved.texture_format,
         extent,
+        resolved.usage,
     )?;
 
     // Nothing fallible remains; move ownership into the published state.
@@ -209,13 +234,18 @@ pub(in crate::backend::vulkan) fn create(
         width: extent.width,
         height: extent.height,
         format: format.format,
+        texture_format: resolved.texture_format,
         color_space: format.color_space,
-        composite_alpha,
+        composite_alpha: resolved.composite_alpha,
+        format_preference: config.format_preference,
+        alpha_mode: config.alpha_mode,
+        requested_present_mode: config.present_mode,
         suboptimal: false,
-        present_mode,
-        present_mode_dirty: false,
+        present_mode: resolved.present_mode,
         current_frame: 0,
         current_image_index: None,
+        acquired_frame_slot: None,
+        present_attempted: false,
         frame_sync: std::mem::take(&mut partial.frame_sync),
         depth_format,
         depth_image: depth.map(|d| d.image),

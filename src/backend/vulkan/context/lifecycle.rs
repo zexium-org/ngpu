@@ -350,22 +350,22 @@ pub(in crate::backend::vulkan) fn teardown_submission_context(
     let _ = device;
 }
 
-pub(in crate::backend::vulkan) fn destroy_device_owner(
+/// Device destroy: owner and non-owner contexts alike. Extra `Arc`
+/// owners leak the context (poller included), as before.
+pub(in crate::backend::vulkan) fn destroy_context(
     state: &VulkanState,
     ld: &super::super::types::SharedLogicalDevice,
-    owner: ContextHandle,
+    ctx: ContextHandle,
 ) {
-    let Some(sc_arc) = state.contexts.map.write_unpoisoned().remove(&owner) else {
+    let Some(sc_arc) = state.contexts.map.write_unpoisoned().remove(&ctx) else {
         return;
     };
     let Ok(sc_mutex) = std::sync::Arc::try_unwrap(sc_arc) else {
-        tracing::error!(
-            "device-owner context {owner} still has extra Arc owners at device destroy; leaking"
-        );
+        tracing::error!("context {ctx} still has extra Arc owners at device destroy; leaking");
         return;
     };
     let sc = sc_mutex
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    teardown_submission_context(owner, sc, ld, &state.resources.buffers);
+    teardown_submission_context(ctx, sc, ld, &state.resources.buffers);
 }

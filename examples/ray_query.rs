@@ -14,7 +14,7 @@ use ngpu::api::{
 use ngpu::api::{BufferFlags, ResourceAccess, TextureFlags, TextureKind};
 use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
-    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
+    Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
 };
 use std::sync::Arc;
@@ -108,7 +108,7 @@ struct RenderState {
     window: Option<Arc<Window>>,
     device: Device,
     queue: Queue,
-    output: Output,
+    output: Output<'static>,
     pipeline: ComputePipeline,
     scratch: Texture,
     uniform_buffer: Buffer,
@@ -155,8 +155,8 @@ impl App {
             std::process::exit(0);
         }
         let (device, queue) = Device::new(runtime)?;
-        let output = match window.as_deref() {
-            Some(window) => Output::window(&device, &queue, window)?,
+        let output = match &window {
+            Some(window) => Output::window(&device, &queue, leak_window(window.clone()))?,
             None => Output::capture(&device, &queue)?,
         };
 

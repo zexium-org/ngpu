@@ -29,7 +29,6 @@ pub use resource_state::{
 };
 #[expect(unused_imports)]
 pub(super) use state::ComputeFencePoolEntry;
-#[cfg_attr(not(unix), expect(unused_imports))]
 pub use state::ExternalImageOwner;
 pub use state::{
     AccelTable, BufferTable, ComputePipelineTable, FrameSync, MAX_FRAMES_IN_FLIGHT, PipelineTable,

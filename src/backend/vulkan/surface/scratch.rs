@@ -225,14 +225,14 @@ pub(super) fn ensure_scratch_texture_slot(
     device_handle: DeviceHandle,
     frame_slot: usize,
 ) -> Result<super::super::TextureHandle> {
-    let (width, height, format) = {
+    let (width, height, format, texture_format) = {
         let s = state.resources.surfaces.require(&surface_handle)?;
         // Reject an out-of-range slot before creating anything, so the new
         // image/entry cannot orphan when there is nowhere to store them.
         if s.scratch_texture_slots.get(frame_slot).is_none() {
             anyhow::bail!("scratch frame slot {frame_slot} out of range");
         }
-        (s.width, s.height, s.format)
+        (s.width, s.height, s.format, s.texture_format)
     };
 
     if let Some(handle) = reusable_scratch_handle(state, surface_handle, frame_slot, width, height)
@@ -264,8 +264,7 @@ pub(super) fn ensure_scratch_texture_slot(
         device_handle,
         image,
         format,
-        super::super::utils::vk_to_format(format)
-            .unwrap_or(crate::types::TextureFormat::Bgra8UnormSrgb),
+        texture_format,
         width,
         height,
     ) {

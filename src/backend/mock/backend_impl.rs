@@ -93,10 +93,10 @@ impl MockBackend {
     pub(super) fn retire_surface_texture(&self, surface: SurfaceHandle) {
         let texture = {
             let mut tables = self.tables_mut();
-            let texture = tables
-                .surfaces
-                .get_mut(&surface)
-                .and_then(|surf| surf.current_texture_handle.take());
+            let texture = tables.surfaces.get_mut(&surface).and_then(|surf| {
+                surf.current_image = None;
+                surf.current_texture_handle.take()
+            });
             if let Some(texture) = texture {
                 tables.textures.remove(&texture);
             }

@@ -4,6 +4,7 @@
 //! scratch images are `CONCURRENT`, so barriers suffice (no ownership transfer).
 //! The graphics path still renders directly to the swapchain image.
 
+mod abandon;
 mod acquire;
 mod create;
 mod destroy;
@@ -13,8 +14,10 @@ mod query;
 mod registry;
 mod resize;
 mod scratch;
+mod select;
 mod swapchain;
 
+pub(super) use abandon::abandon_frame;
 pub(super) use acquire::acquire;
 pub(super) use create::create;
 pub(super) use destroy::{destroy, destroy_with_logical_device};

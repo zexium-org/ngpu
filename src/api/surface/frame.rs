@@ -5,19 +5,22 @@ use super::inner::SurfaceInner;
 use crate::backend::{BarrierResource, FrameToken};
 use crate::error::NgpuError;
 use crate::sync::MutexExt;
+use std::marker::PhantomData;
 use std::sync::{Arc, Weak};
 
 /// Acquired swapchain image; presents via [`Self::present`], or on drop if not yet presented.
-pub struct SurfaceFrame {
+/// `'w` is the surface's window borrow.
+pub struct SurfaceFrame<'w> {
     pub(super) inner: Arc<SurfaceInner>,
     pub(super) lease: Arc<TextureLease>,
     pub(super) token: FrameToken,
     pub(super) texture: Texture,
     pub(super) suboptimal: bool,
     pub(super) presented: bool,
+    pub(super) _window: PhantomData<&'w ()>,
 }
 
-impl SurfaceFrame {
+impl SurfaceFrame<'_> {
     /// Swapchain was suboptimal at acquire; `resize` before the next frame.
     #[must_use]
     pub const fn suboptimal(&self) -> bool {
@@ -34,14 +37,18 @@ impl SurfaceFrame {
     /// rendering; `None` submits a frame-closing submission.
     ///
     /// # Errors
-    /// Copy or present fails.
+    /// Copy or present fails, or `after` belongs to a different queue. On a
+    /// backend failure the acquired image is returned (discard present)
+    /// before the error is reported, so the next `begin_frame` can proceed.
+    /// A wrong-queue `after` leaves the frame unpresented, so dropping it
+    /// presents implicitly with no `after`.
     pub fn present(mut self, after: Option<SubmissionIndex>) -> Result<SubmissionIndex> {
         self.present_inner(after)
     }
 
     fn present_inner(&mut self, after: Option<SubmissionIndex>) -> Result<SubmissionIndex> {
-        self.presented = true;
-        let mut state = self.inner.lifecycle.lock_unpoisoned();
+        // Queue validation first: on failure the frame stays unpresented
+        // and drop presents it implicitly instead of stranding the image.
         if let Some(index) = after
             && !index.belongs_to(self.inner.context.id())
         {
@@ -49,6 +56,8 @@ impl SurfaceFrame {
                 "submission index belongs to a different queue".to_owned(),
             ));
         }
+        self.presented = true;
+        let mut state = self.inner.lifecycle.lock_unpoisoned();
         if state.destroyed || !self.lease.is_valid() {
             return Err(NgpuError::Validation(
                 "surface frame is no longer valid after resize or surface destruction".to_owned(),
@@ -70,28 +79,40 @@ impl SurfaceFrame {
             .runtime
             .forget_barrier_resource(BarrierResource::Texture(self.texture.raw()));
         let runtime = &self.inner.runtime;
-        let submit_value = match after {
-            Some(index) => index.value(),
-            None => backend_of(runtime)
-                .submit_frame(&self.token)
-                .map_err(crate::error::NgpuError::from_backend)?,
-        };
-        let work = backend_of(runtime)
-            .take_present_gpu_work(self.token, submit_value)
-            .map_err(crate::error::NgpuError::from_backend)?;
-        let finish = work.run().map_err(crate::error::NgpuError::from_backend)?;
-        let present_value = backend_of(runtime)
-            .finish_present(finish, submit_value)
-            .map_err(crate::error::NgpuError::from_backend)?;
-        self.inner
-            .context
-            .advance_high_water_timeline(present_value);
+        let result = (|| -> Result<SubmissionIndex> {
+            let submit_value = match after {
+                Some(index) => index.value(),
+                None => backend_of(runtime)
+                    .submit_frame(&self.token)
+                    .map_err(NgpuError::from_backend)?,
+            };
+            let work = backend_of(runtime)
+                .take_present_gpu_work(self.token, submit_value)
+                .map_err(NgpuError::from_backend)?;
+            let finish = work.run().map_err(NgpuError::from_backend)?;
+            let present_value = backend_of(runtime)
+                .finish_present(finish, submit_value)
+                .map_err(NgpuError::from_backend)?;
+            self.inner
+                .context
+                .advance_high_water_timeline(present_value);
+            Ok(SubmissionIndex::new(self.inner.context.id(), present_value))
+        })();
+        if result.is_err()
+            && let Err(error) =
+                backend_of(runtime).abandon_frame(self.inner.handle, self.token.context)
+        {
+            tracing::warn!(
+                ?error,
+                "abandoning the acquired surface image after present failure failed"
+            );
+        }
         drop(state);
-        Ok(SubmissionIndex::new(self.inner.context.id(), present_value))
+        result
     }
 }
 
-impl Drop for SurfaceFrame {
+impl Drop for SurfaceFrame<'_> {
     fn drop(&mut self) {
         if !self.presented
             && let Err(error) = self.present_inner(None)

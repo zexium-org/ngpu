@@ -11,7 +11,7 @@ use super::super::utils::{depth_aspect_mask, depth_format_to_vk, find_memory_typ
 use super::super::{DeviceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
 use crate::checked::{CheckedAt, sat_u32};
-use crate::types::{DepthFormat, SurfaceAlphaMode, SurfaceFormatPreference, TextureFormat};
+use crate::types::{DepthFormat, PresentMode, TextureFormat};
 use anyhow::{Context, Result};
 
 use std::collections::HashMap;
@@ -72,6 +72,11 @@ pub(super) struct RecreatedSwapchain {
     pub(super) texture_handles: Vec<TextureHandle>,
     pub(super) extent: sys::VkExtent2D,
     pub(super) depth: Option<DepthAttachment>,
+    pub(super) format: sys::KnownSurfaceFormat,
+    pub(super) texture_format: TextureFormat,
+    pub(super) composite_alpha: sys::CompositeAlpha,
+    pub(super) present_mode: sys::VkPresentModeKHR,
+    pub(super) requested_present_mode: PresentMode,
 }
 
 impl RecreatedSwapchain {
@@ -87,90 +92,22 @@ impl RecreatedSwapchain {
         surface_state.swapchain_texture_handles = self.texture_handles;
         surface_state.width = self.extent.width;
         surface_state.height = self.extent.height;
+        surface_state.format = self.format.format;
+        surface_state.texture_format = self.texture_format;
+        surface_state.color_space = self.format.color_space;
+        surface_state.composite_alpha = self.composite_alpha;
+        surface_state.present_mode = self.present_mode;
+        surface_state.requested_present_mode = self.requested_present_mode;
         surface_state.current_frame = 0;
         surface_state.current_image_index = None;
+        surface_state.acquired_frame_slot = None;
+        surface_state.present_attempted = false;
         surface_state.current_texture_handle = None;
         surface_state.depth_image = self.depth.map(|d| d.image);
         surface_state.depth_memory = self.depth.map(|d| d.memory);
         surface_state.depth_view = self.depth.map(|d| d.view);
-        surface_state.present_mode_dirty = false;
         surface_state.pending_acquire_count = 0;
         surface_state.pending_swapchain_returns.clear();
-    }
-}
-
-pub(super) fn matches_preference(
-    candidate: sys::KnownSurfaceFormat,
-    preference: SurfaceFormatPreference,
-) -> bool {
-    let srgb_encoded =
-        candidate.color_space == sys::VkColorSpaceKHR::COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    match preference {
-        SurfaceFormatPreference::Auto => matches!(
-            candidate.format,
-            sys::VkFormat::FORMAT_B8G8R8A8_SRGB
-                | sys::VkFormat::FORMAT_B8G8R8A8_UNORM
-                | sys::VkFormat::FORMAT_R8G8B8A8_SRGB
-                | sys::VkFormat::FORMAT_R8G8B8A8_UNORM
-        ),
-        SurfaceFormatPreference::NonSrgb => {
-            srgb_encoded
-                && matches!(
-                    candidate.format,
-                    sys::VkFormat::FORMAT_B8G8R8A8_UNORM | sys::VkFormat::FORMAT_R8G8B8A8_UNORM
-                )
-        }
-        SurfaceFormatPreference::Srgb => {
-            srgb_encoded
-                && matches!(
-                    candidate.format,
-                    sys::VkFormat::FORMAT_B8G8R8A8_SRGB | sys::VkFormat::FORMAT_R8G8B8A8_SRGB
-                )
-        }
-        SurfaceFormatPreference::Hdr => {
-            candidate.format == sys::VkFormat::FORMAT_R16G16B16A16_SFLOAT
-                && candidate.color_space
-                    == sys::VkColorSpaceKHR::COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
-        }
-    }
-}
-
-/// First preference match, then first 8-bit RGBA/BGRA, then first reported.
-pub(super) fn select_surface_format(
-    formats: &[sys::SurfaceFormat],
-    preference: SurfaceFormatPreference,
-) -> Result<sys::KnownSurfaceFormat> {
-    let known = || formats.iter().filter_map(|f| f.known());
-    known()
-        .find(|f| matches_preference(*f, preference))
-        .or_else(|| known().find(|f| matches_preference(*f, SurfaceFormatPreference::Auto)))
-        .or_else(|| known().next())
-        .context("No suitable surface format")
-}
-
-/// An explicit mode the surface lacks is an error.
-pub(super) fn select_composite_alpha(
-    supported: sys::CompositeAlpha,
-    requested: SurfaceAlphaMode,
-) -> Result<sys::CompositeAlpha> {
-    let require = |flag: sys::CompositeAlpha| {
-        supported
-            .contains(flag)
-            .then_some(flag)
-            .with_context(|| format!("surface does not support {requested:?} composite alpha"))
-    };
-    match requested {
-        SurfaceAlphaMode::Opaque => require(sys::CompositeAlpha::OPAQUE),
-        SurfaceAlphaMode::PreMultiplied => require(sys::CompositeAlpha::PRE_MULTIPLIED),
-        SurfaceAlphaMode::Auto => [
-            sys::CompositeAlpha::OPAQUE,
-            sys::CompositeAlpha::PRE_MULTIPLIED,
-            sys::CompositeAlpha::POST_MULTIPLIED,
-            sys::CompositeAlpha::INHERIT,
-        ]
-        .into_iter()
-        .find(|flag| supported.contains(*flag))
-        .context("surface reports no composite alpha mode"),
     }
 }
 
@@ -207,6 +144,7 @@ pub(super) fn swapchain_image_count(capabilities: &sys::VkSurfaceCapabilitiesKHR
         .min(driver_max)
 }
 
+#[expect(clippy::too_many_arguments)]
 pub(super) fn swapchain_create_info(
     surface: sys::Surface,
     capabilities: &sys::VkSurfaceCapabilitiesKHR,
@@ -214,6 +152,8 @@ pub(super) fn swapchain_create_info(
     extent: sys::VkExtent2D,
     present_mode: sys::VkPresentModeKHR,
     composite_alpha: sys::CompositeAlpha,
+    usage: sys::ImageUsage,
+    old_swapchain: sys::Swapchain,
 ) -> sys::VkSwapchainCreateInfoKHR {
     sys::vk_struct!(sys::VkSwapchainCreateInfoKHR {
         surface: surface.raw(),
@@ -222,15 +162,13 @@ pub(super) fn swapchain_create_info(
         imageColorSpace: format.color_space,
         imageExtent: extent,
         imageArrayLayers: 1,
-        imageUsage: (sys::ImageUsage::COLOR_ATTACHMENT
-            | sys::ImageUsage::STORAGE
-            | sys::ImageUsage::TRANSFER_DST)
-            .bits(),
+        imageUsage: usage.bits(),
         imageSharingMode: sys::VkSharingMode::SHARING_MODE_EXCLUSIVE,
         preTransform: capabilities.currentTransform,
         compositeAlpha: composite_alpha.bits(),
         presentMode: present_mode,
-        clipped: 1
+        clipped: 1,
+        oldSwapchain: old_swapchain.raw()
     })
 }
 
@@ -505,16 +443,23 @@ pub(super) fn alloc_present_command_buffers(
     })
 }
 
+/// Registers swapchain images as storage textures, but only when the
+/// swapchain was actually created with `STORAGE` usage; otherwise returns
+/// no handles (the scratch texture is the compute write target either way).
+#[expect(clippy::too_many_arguments)]
 pub(super) fn register_swapchain_textures(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     device_handle: DeviceHandle,
     images: &[sys::Image],
     format: sys::VkFormat,
+    ngpu_format: TextureFormat,
     extent: sys::VkExtent2D,
+    usage: sys::ImageUsage,
 ) -> Result<Vec<TextureHandle>> {
-    let ngpu_format =
-        super::super::utils::vk_to_format(format).unwrap_or(TextureFormat::Bgra8UnormSrgb);
+    if !usage.contains(sys::ImageUsage::STORAGE) {
+        return Ok(Vec::new());
+    }
     let mut handles = Vec::with_capacity(images.len());
     for &image in images {
         match register_surface_texture(

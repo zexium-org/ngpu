@@ -23,7 +23,9 @@ impl NativeHandle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaBufPlane {
-    /// Index into `ExternalHandle::DmaBuf::fds`; mixed indices are disjoint.
+    /// Index into `ExternalHandle::DmaBuf::fds`. Unless every plane
+    /// shares one index, binding is disjoint: each plane gets its own
+    /// memory, even planes sharing an index with each other.
     pub fd_index: usize,
     pub offset: u64,
     pub row_pitch: u64,
@@ -33,13 +35,16 @@ pub struct DmaBufPlane {
 /// (dma-buf `dup`); caller keeps ownership of fd/handle.
 #[derive(Debug)]
 pub enum ExternalHandle {
-    /// Linux dma-buf; one `fd_index` is one memory, mixed is disjoint.
+    /// Linux dma-buf. One shared `fd_index` across all planes binds a
+    /// single memory; any differing index makes binding disjoint, with
+    /// one memory per plane.
     #[cfg(unix)]
     DmaBuf {
         /// Fds backing the whole image.
         fds: Vec<std::os::fd::OwnedFd>,
         modifier: u64,
-        /// Plane layout in format plane order.
+        /// Memory-plane layout in format plane order, plus any aux
+        /// planes the DRM modifier requires after them.
         planes: Vec<DmaBufPlane>,
     },
     /// Windows shared handle (`OpenSharedHandle`).

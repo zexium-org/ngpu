@@ -178,6 +178,7 @@ impl MockBackend {
                 height: 600,
                 format: self.default_surface_format,
                 next_image: 0,
+                current_image: None,
                 current_texture_handle: None,
                 pending_frame_compute: Vec::new(),
             },
@@ -229,6 +230,7 @@ impl MockBackend {
             tables.next_bindless_index += 1;
             if let Some(surf) = tables.surfaces.get_mut(&surface) {
                 surf.current_texture_handle = Some(tex_handle);
+                surf.current_image = Some(frame_slot);
             }
             tables.textures.insert(
                 tex_handle,
@@ -295,6 +297,30 @@ impl MockBackend {
     ) {
         // Present-mode change invalidates the frame; retire its image as resize does.
         self.retire_surface_texture(surface);
+    }
+
+    #[cfg(feature = "graphics")]
+    pub(super) fn abandon_frame_impl(&self, surface: SurfaceHandle, ctx: ContextHandle) {
+        let image_index = {
+            let mut tables = self.tables_mut();
+            let Some(surf) = tables.surfaces.get_mut(&surface) else {
+                return;
+            };
+            let Some(image_index) = surf.current_image.take() else {
+                return;
+            };
+            surf.pending_frame_compute.clear();
+            if let Some(count) = tables.surface_pending_acquire.get_mut(&surface) {
+                *count = count.saturating_sub(1);
+            }
+            drop(tables);
+            image_index
+        };
+        self.retire_surface_texture(surface);
+        self.shared.push_context_signal(
+            ctx,
+            crate::signal::Signal::SwapchainReturned { image_index },
+        );
     }
 
     #[cfg(feature = "graphics")]
