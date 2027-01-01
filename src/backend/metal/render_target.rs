@@ -1,15 +1,11 @@
 use super::super::TextureHandle;
 use super::super::{DeviceHandle, RenderTargetHandle};
 use super::mtl;
-use super::render_commands::{create_render_pass, record};
 use super::types::{MAX_TEXTURE_DIMENSION_2D, MetalState, RenderTargetState};
 use super::utils::format_to_mtl;
 use crate::types::{ColorPassOps, RenderTargetSpec, TextureFlags, TextureKind};
 use anyhow::{Context, Result};
-use mtl::{
-    MTLCommandBuffer as _, MTLCommandEncoder as _, MTLCommandQueue as _, MTLDevice as _,
-    MTLRenderCommandEncoder as _,
-};
+use mtl::MTLDevice as _;
 use mtl::{MTLStorageMode, MTLTextureUsage};
 
 /// Render texture, optional resolve destination and operations of one pass slot.
@@ -208,126 +204,4 @@ pub(super) fn destroy(state: &mut MetalState, target: RenderTargetHandle) {
             super::texture::destroy(state, color);
         }
     }
-}
-
-pub(super) fn render_to(
-    state: &MetalState,
-    device_handle: DeviceHandle,
-    target: RenderTargetHandle,
-    color_ops: &[ColorPassOps],
-    commands: &[super::super::RenderCommand],
-) -> Result<()> {
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?;
-    logical_device.ensure_alive()?;
-
-    let (staging_data, lowered_commands, has_bindings) =
-        super::frame_table::prepare_render_commands(
-            state.validation,
-            &state.resources.buffers,
-            &state.resources.pipelines,
-            commands,
-        )?;
-
-    let completed = super::context::device_retired(state, device_handle);
-    let snapshot = if has_bindings {
-        Some(super::frame_table::run_prologue_for_device(
-            logical_device,
-            &staging_data,
-            completed,
-        )?)
-    } else {
-        None
-    };
-    let frame_table_slot = snapshot.as_ref().map(|s| s.table_slot);
-
-    let render_target = state
-        .resources
-        .render_targets
-        .get(&target)
-        .context("Invalid render target")?;
-
-    let clear_depth = commands.iter().find_map(|cmd| match cmd {
-        super::super::RenderCommand::ClearDepth(depth) => Some(*depth),
-        _ => None,
-    });
-
-    let color_textures = color_attachments(state, render_target, color_ops)?;
-    let attachments: Vec<_> = color_textures
-        .iter()
-        .map(|(texture, resolve, ops)| (&**texture, resolve.as_ref().map(|r| &**r), *ops))
-        .collect();
-    let render_pass = create_render_pass(
-        &attachments,
-        render_target.depth_texture.as_deref(),
-        clear_depth,
-    )?;
-
-    let command_buffer = logical_device
-        .command_queue
-        .commandBuffer()
-        .map(mtl::CommandBuffer::from)
-        .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?;
-    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer)?;
-    let encoder = command_buffer
-        .renderCommandEncoderWithDescriptor(&render_pass)
-        .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?;
-
-    let is_mesh = super::render_commands::commands_use_mesh(commands);
-    super::render_commands::declare_pass_resources(
-        &encoder,
-        logical_device,
-        super::render_commands::PassResourceDeclaration {
-            buffers: &state.resources.buffers,
-            textures: &state.resources.textures,
-            accels: &state.resources.accels,
-            device_handle: render_target.device_handle,
-            is_mesh,
-            snapshot: snapshot.as_ref(),
-        },
-    )?;
-
-    encoder.setViewport(mtl::MTLViewport {
-        originX: 0.0,
-        originY: 0.0,
-        width: f64::from(render_target.width),
-        height: f64::from(render_target.height),
-        znear: 0.0,
-        zfar: 1.0,
-    });
-    encoder.setScissorRect(mtl::MTLScissorRect {
-        x: 0,
-        y: 0,
-        width: render_target.width as usize,
-        height: render_target.height as usize,
-    });
-
-    record(
-        &encoder,
-        &lowered_commands,
-        &state.resources.pipelines,
-        &state.resources.buffers,
-        frame_table_slot,
-    )?;
-
-    if is_mesh {
-        super::objc_catch::catch_objc("end_encoding(mesh)", || encoder.endEncoding())?;
-    } else {
-        encoder.endEncoding();
-    }
-    // Ordered after queued submissions, status-checked; never a direct
-    // commit that overtakes the submission worker.
-    let committed =
-        super::pending_submit::commit_synchronous(logical_device, &command_buffer, "render-to");
-
-    // Synchronous path: the snapshot blit has completed (or errored), so
-    // its source can return to the free pool immediately either way.
-    if let Some(snapshot) = snapshot {
-        super::frame_table::release_snapshots_for_device(logical_device, vec![snapshot]);
-    }
-
-    committed
 }

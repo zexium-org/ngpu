@@ -255,17 +255,6 @@ pub(in crate::backend::vulkan) fn create_with_depth(
         }
     };
 
-    let command_buffer = match logical_device.acquire_device_cmd_buffer() {
-        Ok(command_buffer) => command_buffer,
-        Err(error) => {
-            destroy_msaa(logical_device, &msaa);
-            if let Some((image, memory, view)) = depth {
-                destroy_image(logical_device, image, memory, view);
-            }
-            destroy_color_textures(state, colors);
-            return Err(error);
-        }
-    };
     let (depth_image, depth_memory, depth_view) =
         depth.map_or((None, None, None), |(i, m, v)| (Some(i), Some(m), Some(v)));
     let handle = render_targets.write_unpoisoned().alloc_handle();
@@ -284,7 +273,6 @@ pub(in crate::backend::vulkan) fn create_with_depth(
             depth_memory,
             depth_view,
             depth_initialized: std::sync::atomic::AtomicBool::new(false),
-            command_buffer,
         },
     );
 

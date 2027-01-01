@@ -61,15 +61,13 @@ pub enum PendingDeletion {
     Sampler {
         sampler: sys::Sampler,
     },
-    /// MSAA/depth attachments and the legacy command buffer; color
-    /// textures retire through their own `Texture` deletions. The
-    /// command buffer recycles into the device pool, never freed here.
+    /// MSAA/depth attachments; color textures retire through their
+    /// own `Texture` deletions.
     RenderTarget {
         msaa: Vec<MsaaAttachment>,
         depth_image: Option<sys::Image>,
         depth_memory: Option<sys::DeviceMemory>,
         depth_view: Option<sys::ImageView>,
-        command_buffer: sys::CommandBuffer,
     },
     Accel {
         accel_handle: AccelerationStructureHandle,
@@ -250,14 +248,13 @@ unsafe fn destroy_staging(
     }
 }
 
-/// View, then image, then memory; the command buffer recycles.
+/// View, then image, then memory.
 fn destroy_render_target_gpu(
     ld: &LogicalDevice,
     msaa: &[MsaaAttachment],
     depth_image: Option<sys::Image>,
     depth_memory: Option<sys::DeviceMemory>,
     depth_view: Option<sys::ImageView>,
-    command_buffer: sys::CommandBuffer,
 ) {
     let device = &ld.device;
     unsafe {
@@ -276,7 +273,6 @@ fn destroy_render_target_gpu(
             device.free_memory(memory);
         }
     }
-    ld.recycle_device_cmd_buffer(command_buffer);
 }
 
 fn destroy_accel_gpu(
@@ -380,16 +376,8 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 depth_image,
                 depth_memory,
                 depth_view,
-                command_buffer,
             } => {
-                destroy_render_target_gpu(
-                    ld,
-                    &msaa,
-                    depth_image,
-                    depth_memory,
-                    depth_view,
-                    command_buffer,
-                );
+                destroy_render_target_gpu(ld, &msaa, depth_image, depth_memory, depth_view);
             }
             PendingDeletion::Accel {
                 accel_handle: _,

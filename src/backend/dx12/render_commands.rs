@@ -1,4 +1,4 @@
-//! Render command recording shared by `render_to_target` and `surface_render`.
+//! Render command recording for graph render passes and surface present.
 
 use super::super::shared;
 use super::cast::saturating_u32;

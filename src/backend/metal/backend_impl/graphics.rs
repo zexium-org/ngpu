@@ -2,8 +2,8 @@
 
 use super::super::{
     Context, ContextHandle, DeviceHandle, FrameToken, GpuBackendGraphicsMut, MetalBackend,
-    PipelineHandle, RenderCommand, RenderTargetHandle, Result, ShaderHandle, SurfaceHandle,
-    TextureFormat, TextureHandle, pipeline, render_target, shader, surface,
+    PipelineHandle, RenderTargetHandle, Result, ShaderHandle, SurfaceHandle, TextureFormat,
+    TextureHandle, pipeline, render_target, shader, surface,
 };
 
 impl GpuBackendGraphicsMut for MetalBackend {
@@ -53,16 +53,6 @@ impl GpuBackendGraphicsMut for MetalBackend {
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
         let mut state = self.shared.write();
         render_target::destroy(&mut state, target);
-    }
-    fn render_to_target(
-        &mut self,
-        device: DeviceHandle,
-        target: RenderTargetHandle,
-        colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
-    ) -> Result<()> {
-        let state = self.shared.write();
-        render_target::render_to(&state, device, target, colors, commands)
     }
     fn create_surface(
         &mut self,

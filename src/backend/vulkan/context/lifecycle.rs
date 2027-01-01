@@ -76,13 +76,11 @@ fn create_timeline_and_pool(
         queueFamilyIndex: compute_family,
         flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
     });
-    match unsafe { ld.device.create_command_pool(&pool_info) } {
-        Ok(command_pool) => Ok((timeline_semaphore, command_pool)),
-        Err(error) => {
-            unsafe { ld.device.destroy_semaphore(timeline_semaphore) };
-            Err(anyhow::Error::from(error).context("Failed to create per-context command pool"))
-        }
-    }
+    let command_pool = unsafe { ld.device.create_command_pool(&pool_info) }.map_err(|error| {
+        unsafe { ld.device.destroy_semaphore(timeline_semaphore) };
+        anyhow::Error::from(error).context("Failed to create per-context command pool")
+    })?;
+    Ok((timeline_semaphore, command_pool))
 }
 
 pub(in crate::backend::vulkan) fn create(
@@ -101,15 +99,14 @@ pub(in crate::backend::vulkan) fn create(
     // submit lock) instead of failing creation. Each context keeps
     // its own timeline semaphore and command pool either way.
     let owned_queue_index = ld.free_compute_queue_indices.lock_unpoisoned().pop_front();
-    let queue_index = match owned_queue_index {
-        Some(index) => index,
-        None => {
-            anyhow::ensure!(
-                !ld.compute_queues.is_empty(),
-                "Vulkan device has no compute queues"
-            );
-            ld.next_shared_compute_queue.fetch_add(1, Ordering::Relaxed) % ld.compute_queues.len()
-        }
+    let queue_index = if let Some(index) = owned_queue_index {
+        index
+    } else {
+        anyhow::ensure!(
+            !ld.compute_queues.is_empty(),
+            "Vulkan device has no compute queues"
+        );
+        ld.next_shared_compute_queue.fetch_add(1, Ordering::Relaxed) % ld.compute_queues.len()
     };
     // Armed until the context is published; any `?` below returns an
     // owned queue index and tears down whatever was created.
@@ -339,12 +336,12 @@ pub(in crate::backend::vulkan) fn teardown_submission_context(
         }
         ld.device.destroy_command_pool(sc.command_pool);
         ld.device.destroy_semaphore(sc.timeline_semaphore);
-        if !sc.is_device_owner {
-            if let Some(idx) = sc.queue_index {
-                ld.free_compute_queue_indices
-                    .lock_unpoisoned()
-                    .push_back(idx);
-            }
+        if !sc.is_device_owner
+            && let Some(idx) = sc.queue_index
+        {
+            ld.free_compute_queue_indices
+                .lock_unpoisoned()
+                .push_back(idx);
         }
         if !sc.is_device_owner {
             super::super::frame_table::destroy_context_resources(buffers, ld, &sc.frame_table);

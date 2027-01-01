@@ -84,6 +84,10 @@ impl<'w> Output<'w> {
     /// # Errors
     /// Dump file, capture texture, readback ring, or render target creation fails.
     pub fn capture(device: &Device, queue: &Queue) -> ngpu::api::Result<Self> {
+        const READBACK_SLOTS: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(3) {
+            Some(slots) => slots,
+            None => std::num::NonZeroUsize::MIN,
+        };
         let dump = CaptureDump::from_env()?;
         let (width, height) = dump.size();
         let format = CaptureDump::format();
@@ -96,14 +100,7 @@ impl<'w> Output<'w> {
             flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
             mip_levels: 1,
         })?;
-        let ring = ReadbackRing::new(
-            device,
-            queue,
-            width,
-            height,
-            format,
-            std::num::NonZeroUsize::new(3).expect("non-zero"),
-        )?;
+        let ring = ReadbackRing::new(device, queue, width, height, format, READBACK_SLOTS)?;
         let pixels = vec![0; ring.byte_len()?];
         let target = Self::target_for(device, format, (width, height), None)?;
         Ok(Self {

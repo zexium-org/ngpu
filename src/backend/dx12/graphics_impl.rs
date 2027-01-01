@@ -1,7 +1,7 @@
 use super::instance::Dx12Backend;
 use super::{pipeline, render_target, shader, submit_session, surface};
 use crate::backend::{
-    ContextHandle, DeviceHandle, FrameToken, GpuBackendGraphicsMut, PipelineHandle, RenderCommand,
+    ContextHandle, DeviceHandle, FrameToken, GpuBackendGraphicsMut, PipelineHandle,
     RenderTargetHandle, ShaderHandle, SurfaceHandle, TextureFormat, TextureHandle,
 };
 use crate::sync::RwLockExt;
@@ -55,15 +55,6 @@ impl GpuBackendGraphicsMut for Dx12Backend {
     }
     fn destroy_render_target(&mut self, target: RenderTargetHandle) {
         render_target::destroy(&self.state, target);
-    }
-    fn render_to_target(
-        &mut self,
-        device_handle: DeviceHandle,
-        target: RenderTargetHandle,
-        colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
-    ) -> Result<()> {
-        render_target::render(&self.state, device_handle, target, colors, commands)
     }
     fn create_surface(
         &mut self,

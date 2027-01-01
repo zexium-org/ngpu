@@ -1,7 +1,7 @@
 use super::env::{install_debug_layer_exception_handler, is_debug_mode};
 use super::types;
 use super::types::{Dx12State, LogicalDevice};
-use super::{api_log, context, frame_table, process_shared, pso_cache, utils};
+use super::{api_log, context, process_shared, pso_cache, utils};
 use crate::backend::DeviceHandle;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
@@ -189,10 +189,6 @@ impl Dx12Backend {
         logical_device.flush_deletion_queue(&fences);
         drop(fences);
 
-        let legacy_frame_table = logical_device.legacy_frame_table.lock_unpoisoned().take();
-        if let Some(ft) = legacy_frame_table {
-            frame_table::destroy_context(&self.state, device_handle, &ft);
-        }
         super::teardown_diag(format_args!("device drain done device={device_handle}"));
         true
     }

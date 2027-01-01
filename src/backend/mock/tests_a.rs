@@ -9,7 +9,9 @@ use crate::types::{Color, ColorPassOps, LoadOp, RenderTargetSpec, StoreOp};
 #[test]
 fn test_multi_target_clears_each_attachment_independently() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let formats = [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8Unorm];
     let target = backend
         .create_render_target_with_depth(
@@ -76,7 +78,9 @@ fn test_mock_backend_creation() {
 #[test]
 fn test_device_creation() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     assert!(backend.is_device_valid(device));
 
     backend.destroy_device(device);
@@ -87,7 +91,9 @@ fn test_device_creation() {
 #[test]
 fn test_render_target_creation() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let _target = backend
         .create_render_target_with_depth(device, &rgba_target(800, 600))
@@ -104,7 +110,9 @@ fn test_render_target_creation() {
 #[test]
 fn test_render_without_readback() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let target = backend
         .create_render_target_with_depth(device, &rgba_target(100, 100))
         .unwrap();
@@ -121,7 +129,9 @@ fn test_render_without_readback() {
 #[test]
 fn test_multiple_renders_same_target() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let target = backend
         .create_render_target_with_depth(device, &rgba_target(10, 10))
         .unwrap();
@@ -147,7 +157,9 @@ fn test_indexed_drawing_commands() {
     use crate::types::IndexFormat;
 
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let target = backend
         .create_render_target_with_depth(device, &rgba_target(100, 100))
         .unwrap();
@@ -226,7 +238,9 @@ fn test_indexed_drawing_with_offset() {
     use crate::types::IndexFormat;
 
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let target = backend
         .create_render_target_with_depth(device, &rgba_target(100, 100))
         .unwrap();
@@ -313,7 +327,9 @@ fn test_surface_format_default() {
     }
     struct MockWindow;
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let surface = backend
         .create_surface(device, &MockWindow, &MockWindow, &surface_config())
@@ -359,7 +375,9 @@ fn test_surface_format_configurable() {
 
     backend.default_surface_format = TextureFormat::Rgba8Unorm;
 
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
 
     let surface = backend
         .create_surface(device, &MockWindow, &MockWindow, &surface_config())
@@ -399,7 +417,9 @@ fn begin_frame_propagates_each_surface_error_once() {
     }
     struct MockWindow;
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0, Default::default()).unwrap();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
         .create_surface(device, &MockWindow, &MockWindow, &surface_config())

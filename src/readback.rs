@@ -1,5 +1,6 @@
 //! Texture readback ring with a caller-chosen slot count: record the
 //! next frame without waiting while earlier copies are in flight.
+//!
 //! `record_copy` -> submit -> `commit` -> later `try_read`.
 
 use crate::api::{

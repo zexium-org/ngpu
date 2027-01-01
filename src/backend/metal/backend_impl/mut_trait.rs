@@ -2,10 +2,10 @@
 
 use super::super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind,
-    ComputePipelineHandle, ContextHandle, DeviceHandle, GpuBackendMut, GpuCommand, GraphCommand,
-    MetalBackend, MutexExt, Result, SamplerDesc, SamplerHandle, ShaderHandle, SubmitSync,
-    TextureFlags, TextureFormat, TextureHandle, TextureKind, accel, buffer, compute, context,
-    device, gpu_progress_of, sampler, shader, texture, types, wait_device_idle,
+    ComputePipelineHandle, ContextHandle, DeviceHandle, GpuBackendMut, MetalBackend, MutexExt,
+    Result, SamplerDesc, SamplerHandle, ShaderHandle, TextureFlags, TextureFormat, TextureHandle,
+    TextureKind, accel, buffer, compute, context, device, gpu_progress_of, sampler, shader,
+    texture, wait_device_idle,
 };
 use super::mut_helpers;
 use super::waiters::{
@@ -371,25 +371,6 @@ impl GpuBackendMut for MetalBackend {
         progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
         mut_helpers::poll_signals(self, ctx, progress)
-    }
-    fn submit_standalone(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GpuCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        let state = self.shared.read();
-        compute::submit(&state, ctx, commands, sync)
-    }
-
-    fn submit_graph(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GraphCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        let state = self.shared.read();
-        compute::submit_graph(&state, ctx, &commands, sync)
     }
 
     fn destroy_compute_pipeline(&mut self, pipeline: ComputePipelineHandle) {

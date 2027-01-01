@@ -173,8 +173,6 @@ pub struct LogicalDevice {
     pub vk_timestamp_compute_and_graphics: bool,
     pub vk_timestamp_period_ns: f32,
 
-    /// Legacy `render_to_target` only (no submission context).
-    pub legacy_frame_table: Mutex<Option<SharedContextFrameTable>>,
     /// Render thread enqueues; the worker runs submits.
     pub submission_worker: Arc<super::super::super::submission_worker::SubmissionWorker>,
     /// Set on `VK_ERROR_DEVICE_LOST` for this device only; polled lock-free.

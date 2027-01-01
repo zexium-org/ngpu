@@ -32,9 +32,9 @@ mod utils;
 use super::{
     AccelerationStructureHandle, AdapterInfo, BackendType, BufferHandle, BufferKind,
     ComputePipelineHandle, ContextHandle, DeviceHandle, FrameToken, GpuBackendGraphicsMut,
-    GpuBackendMut, GpuCommand, GraphCommand, PipelineHandle, RenderCommand, RenderTargetHandle,
-    SamplerDesc, SamplerHandle, ShaderHandle, SubmitSync, SurfaceHandle, TextureFlags,
-    TextureFormat, TextureHandle, TextureKind,
+    GpuBackendMut, GraphCommand, PipelineHandle, RenderTargetHandle, SamplerDesc, SamplerHandle,
+    ShaderHandle, SubmitSync, SurfaceHandle, TextureFlags, TextureFormat, TextureHandle,
+    TextureKind,
 };
 use crate::sync::MutexExt;
 use crate::{ngpu_event, ngpu_span};

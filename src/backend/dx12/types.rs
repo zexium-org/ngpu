@@ -92,7 +92,10 @@ pub const MAX_BINDLESS_SAMPLERS: u32 = 2048;
 /// request above the D3D12 heap limit and a capacity at or below the
 /// frame-table reservation (no slot left for program resources).
 pub fn resolve_bindless_capacity(requested: Option<std::num::NonZeroU32>) -> anyhow::Result<u32> {
-    let capacity = requested.map_or(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(), |n| n.get());
+    let capacity = requested.map_or(
+        crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
+        std::num::NonZeroU32::get,
+    );
     anyhow::ensure!(
         capacity <= MAX_BINDLESS_CBV_SRV_UAV,
         "bindless_capacity {capacity} exceeds the D3D12 shader-visible \

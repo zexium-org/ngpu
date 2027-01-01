@@ -91,27 +91,6 @@ pub(in crate::backend::dx12) fn init_context(
     SharedContextFrameTable::new(ContextFrameTable::empty())
 }
 
-/// Standalone passes must not borrow a live context's rows.
-pub(in crate::backend::dx12) fn ensure_legacy_frame_table(
-    state: &Dx12State,
-    device_handle: super::super::DeviceHandle,
-) -> Result<SharedContextFrameTable> {
-    let ld = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?
-        .clone();
-    let mut guard = ld.legacy_frame_table.lock_unpoisoned();
-    if let Some(ft) = guard.as_ref() {
-        return Ok(std::sync::Arc::clone(ft));
-    }
-    let ft = init_context(state, device_handle, &ld);
-    *guard = Some(std::sync::Arc::clone(&ft));
-    drop(guard);
-    Ok(ft)
-}
-
 /// Dependencies for creating/growing a row at prologue time.
 #[derive(Clone, Copy)]
 pub(in crate::backend::dx12) struct RowDeps<'a> {
@@ -299,21 +278,6 @@ fn write_uav_at_slot(
         ld.device
             .CreateUnorderedAccessView(resource, None, Some(&raw const uav_desc), cpu_handle);
     }
-}
-
-/// Caller guarantees the context's GPU work has retired.
-pub(in crate::backend::dx12) fn destroy_context(
-    state: &Dx12State,
-    device_handle: super::super::DeviceHandle,
-    ft: &ContextFrameTable,
-) {
-    let Some(ld) = state.devices.logical.get(&device_handle) else {
-        tracing::error!("frame table destroy: invalid device handle {device_handle:?}");
-        return;
-    };
-    let fallback =
-        super::super::context::reclamation_requirements_all_contexts(state, device_handle);
-    destroy_context_resources(&state.resources.buffers, ld, ft, &fallback);
 }
 
 pub(in crate::backend::dx12) fn destroy_context_resources(

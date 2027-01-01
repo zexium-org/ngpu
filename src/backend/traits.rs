@@ -2,7 +2,7 @@
 
 use super::backend_trait::GpuBackendMut;
 use super::gpu_command::{GpuMeshPipelineDesc, GraphCommand};
-use super::render_command::{RenderCommand, SubmitSync};
+use super::render_command::SubmitSync;
 use super::{ContextHandle, submission_worker};
 #[cfg(feature = "graphics")]
 use super::{
@@ -177,21 +177,6 @@ pub type UnlockedComputePrepare = Box<dyn FnOnce() -> Result<Box<dyn std::any::A
 
 /// Graphics facet of [`GpuBackendMut`]: pipelines, render targets, surfaces, and frames.
 /// Split out so the compute/device trait stays reviewable; every backend implements both.
-#[cfg_attr(
-    all(
-        not(test),
-        not(any(
-            feature = "mock",
-            feature = "vulkan",
-            all(feature = "dx12", target_os = "windows"),
-            all(feature = "metal", any(target_os = "macos", target_os = "ios"))
-        ))
-    ),
-    expect(
-        dead_code,
-        reason = "legacy backend entry points are retained for backend implementations; the public API submits through ContextSubmitSession"
-    )
-)]
 pub trait GpuBackendGraphicsMut {
     #[cfg(feature = "graphics")]
     fn create_pipeline(
@@ -221,14 +206,6 @@ pub trait GpuBackendGraphicsMut {
     /// Must free GPU resources and recycle descriptor slots; omitting this leaks until the heap overflows.
     #[cfg(feature = "graphics")]
     fn destroy_render_target(&mut self, target: RenderTargetHandle);
-    #[cfg(feature = "graphics")]
-    fn render_to_target(
-        &mut self,
-        device: DeviceHandle,
-        target: RenderTargetHandle,
-        colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
-    ) -> Result<()>;
     /// Window handle is platform-specific (HWND, `wl_surface`, `NSView`). `format_preference` falls
     /// back to the backend default; an unsupported explicit `alpha_mode` is an error.
     #[cfg(feature = "graphics")]

@@ -3,14 +3,11 @@ use super::mut_helpers;
 use super::waiters::{
     Dx12ContextDeferredDeletionFlush, Dx12ContextGpuProgress, Dx12ContextReclamationScope,
 };
-use super::{
-    accel, buffer, compute, context, device, rt_pipeline, sampler, shader, texture, types,
-};
+use super::{accel, buffer, compute, context, device, rt_pipeline, sampler, shader, texture};
 use crate::backend::{
     AccelerationStructureHandle, BackendType, BufferHandle, BufferKind, ComputePipelineHandle,
-    ContextHandle, DeviceHandle, GpuBackendMut, GpuCommand, GraphCommand, RayTracingPipelineHandle,
-    SamplerHandle, ShaderHandle, SubmitSync, TextureFlags, TextureFormat, TextureHandle,
-    TextureKind,
+    ContextHandle, DeviceHandle, GpuBackendMut, RayTracingPipelineHandle, SamplerHandle,
+    ShaderHandle, TextureFlags, TextureFormat, TextureHandle, TextureKind,
 };
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
@@ -287,24 +284,6 @@ impl GpuBackendMut for Dx12Backend {
         progress: crate::timeline::TimelineValue,
     ) -> Vec<crate::signal::QueuedSignal> {
         mut_helpers::poll_signals(self, ctx, progress)
-    }
-
-    fn submit_standalone(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GpuCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit(&self.state, ctx, commands, sync)
-    }
-
-    fn submit_graph(
-        &mut self,
-        ctx: ContextHandle,
-        commands: Vec<GraphCommand>,
-        sync: Option<&SubmitSync>,
-    ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit_graph(&self.state, ctx, &commands, sync)
     }
 
     fn import_external_texture(

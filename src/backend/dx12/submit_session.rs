@@ -145,33 +145,6 @@ pub fn record_state_from_backend(
     })
 }
 
-pub fn record_state_for_legacy_render(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
-) -> Result<Dx12RecordState<'_>> {
-    let frame_table = super::frame_table::ensure_legacy_frame_table(state, device_handle)?;
-    Ok(Dx12RecordState {
-        ld: state
-            .devices
-            .logical
-            .get(&device_handle)
-            .with_context(|| format!("Invalid device {device_handle}"))?,
-        devices: &state.devices.logical,
-        contexts: &state.contexts.map,
-        frame_table,
-        buffers: &state.resources.buffers,
-        shaders: &state.resources.shaders,
-        pipelines: &state.resources.pipelines,
-        compute_pipelines: &state.resources.compute_pipelines,
-        rt_pipelines: &state.resources.rt_pipelines,
-        render_targets: &state.resources.render_targets,
-        textures: &state.resources.textures,
-        samplers: &state.resources.samplers,
-        accels: &state.resources.accels,
-        validation: state.validation,
-    })
-}
-
 pub struct Dx12SubmitSession {
     ctx: ContextHandle,
     device_handle: DeviceHandle,

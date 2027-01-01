@@ -56,10 +56,12 @@ pub(in crate::backend::dx12) fn ensure_upload_buffer(
             .upload_buffer
             .as_ref()
             .map_or(0, |existing| unsafe { existing.GetDesc().Width });
+        let device_handle = buffer.device_handle;
+        drop(buffers_read);
         if existing_width >= needed {
             return Ok(());
         }
-        (buffer.device_handle, existing_width)
+        (device_handle, existing_width)
     };
     let chunk_size = upload_buffer_size(needed, existing_width);
     let logical_device = state

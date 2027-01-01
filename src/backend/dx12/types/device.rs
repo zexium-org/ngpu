@@ -66,7 +66,6 @@ pub struct LogicalDevice {
     pub submit_order_lock: Arc<Mutex<()>>,
     pub device_last_submitted_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub device_direct_pool: std::sync::Mutex<Vec<DeviceDirectSlot>>,
-    pub legacy_frame_table: Mutex<Option<SharedContextFrameTable>>,
     pub submission_worker: std::sync::Arc<super::super::super::submission_worker::SubmissionWorker>,
     /// Placed textures published in UNDEFINED layout whose initial
     /// DISCARD transition (to UAV for storage, COMMON for render

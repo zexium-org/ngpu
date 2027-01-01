@@ -15,7 +15,7 @@ use super::{
     collect_bindless_slots_from_graph_commands, compute_submit_tail_barrier,
     dx12_collect_dispatch_labels_graph, end_gpu_profile, finish_submission,
     is_device_queue_command, is_upload_command, reclaim_staging, record_gpu_command,
-    release_device_direct_slot, scope_from_state, stage_uploads, tracy_zone,
+    release_device_direct_slot, stage_uploads, tracy_zone,
 };
 use crate::sync::{MutexExt as _, RwLockExt as _};
 use anyhow::Context as _;
@@ -94,7 +94,7 @@ pub(in crate::backend::dx12) fn record_graph_command(
                 super::super::render_target::record_render_pass_to_list_with_record(
                     &scope.record,
                     device_handle,
-                    Some(ctx),
+                    ctx,
                     *target,
                     colors,
                     render_cmds,
@@ -275,15 +275,6 @@ fn submit_graph_with_slot(
     )?;
 
     Ok(result)
-}
-
-pub(in crate::backend::dx12) fn submit_graph(
-    state: &Dx12State,
-    ctx: ContextHandle,
-    commands: &[GraphCommand],
-    sync: Option<&SubmitSync>,
-) -> Result<TimelineValue> {
-    submit_graph_with_scope(&scope_from_state(state, ctx)?, ctx, commands, sync)
 }
 
 #[expect(
