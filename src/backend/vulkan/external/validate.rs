@@ -159,12 +159,15 @@ pub(super) struct DriverQuery<'a> {
 /// The modifier must exist for `format` with exactly the declared
 /// memory-plane count and sampled (plus disjoint, when binding
 /// disjoint) tiling features, and the extent must fit the image
-/// format limits for this modifier and sharing mode.
+/// format limits for this modifier and sharing mode. Returns the image
+/// usage to create with: sampled, plus transfer src/dst when the
+/// modifier tiling features allow them (plane copies need them; without
+/// support the import still succeeds sampled-only).
 pub(super) fn validate_driver_support(
     instance: &sys::Instance,
     physical_device: sys::PhysicalDevice,
     query: &DriverQuery<'_>,
-) -> Result<()> {
+) -> Result<sys::ImageUsage> {
     let properties = modifier_properties(instance, physical_device, query.format)?;
     let entry = properties
         .iter()
@@ -196,6 +199,32 @@ pub(super) fn validate_driver_support(
         );
     }
 
+    let mut usage = sys::ImageUsage::SAMPLED;
+    if features.contains(sys::FormatFeature::TRANSFER_SRC) {
+        usage |= sys::ImageUsage::TRANSFER_SRC;
+    }
+    if features.contains(sys::FormatFeature::TRANSFER_DST) {
+        usage |= sys::ImageUsage::TRANSFER_DST;
+    }
+    // The format-properties query mirrors the creation usage; if the
+    // wider usage is refused despite the tiling features, fall back to
+    // sampled-only instead of failing the import.
+    match query_image_format(instance, physical_device, query, usage) {
+        Ok(()) => Ok(usage),
+        Err(_) if usage != sys::ImageUsage::SAMPLED => {
+            query_image_format(instance, physical_device, query, sys::ImageUsage::SAMPLED)?;
+            Ok(sys::ImageUsage::SAMPLED)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn query_image_format(
+    instance: &sys::Instance,
+    physical_device: sys::PhysicalDevice,
+    query: &DriverQuery<'_>,
+    usage: sys::ImageUsage,
+) -> Result<()> {
     let mut external_info = sys::vk_struct!(sys::VkPhysicalDeviceExternalImageFormatInfo {
         handleType: sys::ExternalMemoryHandleType::DMA_BUF_EXT.bits()
     });
@@ -224,7 +253,7 @@ pub(super) fn validate_driver_support(
             format: query.format,
             r#type: sys::VkImageType::IMAGE_TYPE_2D,
             tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-            usage: sys::ImageUsage::SAMPLED.bits(),
+            usage: usage.bits(),
             flags: query.flags.bits()
         });
         &mut external_info, &mut modifier_info

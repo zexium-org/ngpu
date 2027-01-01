@@ -23,9 +23,9 @@ pub use registry::{
     bindless_bindings,
 };
 pub use resource_state::{
-    AccelState, BufferState, BufferStateFlags, ComputePipelineState, MsaaAttachment, PipelineState,
-    RayTracingPipelineState, RenderTargetState, SamplerState, ShaderState, TextureState,
-    TextureViews,
+    ALL_DEPTH_FORMATS, AccelState, BufferState, BufferStateFlags, ComputePipelineState,
+    MsaaAttachment, PipelineState, RayTracingPipelineState, RenderTargetState, SamplerState,
+    ShaderState, TextureState, TextureViews,
 };
 #[expect(unused_imports)]
 pub(super) use state::ComputeFencePoolEntry;

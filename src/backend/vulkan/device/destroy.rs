@@ -139,9 +139,7 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
                     .entries
                     .remove(&handle);
                 if let Some(pipeline) = value {
-                    if pipeline.pipeline != sys::Pipeline::NULL {
-                        logical_device.device.destroy_pipeline(pipeline.pipeline);
-                    }
+                    pipeline.destroy_pipelines(&logical_device.device);
                     if pipeline.owns_layout && pipeline.layout != sys::PipelineLayout::NULL {
                         logical_device
                             .device
@@ -329,11 +327,7 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
             }
             for owner in external_owners {
                 if owner.try_mark_released() {
-                    super::super::external::release_to_external(
-                        &logical_device,
-                        owner.image(),
-                        owner.aspects(),
-                    );
+                    super::super::external::release_to_external(&logical_device, &owner);
                 }
                 drop(owner);
             }

@@ -111,7 +111,7 @@ fn begin_rendering(
     cmd: sys::CommandBuffer,
     (width, height): (u32, u32),
     colors: &[ResolvedColor],
-    depth: Option<(sys::ImageView, Option<f32>)>,
+    depth: Option<(sys::ImageView, Option<f32>, bool)>,
 ) {
     let color_attachments: Vec<sys::VkRenderingAttachmentInfo> = colors
         .iter()
@@ -147,7 +147,8 @@ fn begin_rendering(
             attachment
         })
         .collect();
-    let depth_attachment = depth.map(|(view, clear_depth)| {
+    let has_stencil = depth.is_some_and(|(_, _, stencil)| stencil);
+    let depth_attachment = depth.map(|(view, clear_depth, _)| {
         sys::vk_struct!(sys::VkRenderingAttachmentInfo {
             imageView: view.raw(),
             imageLayout: sys::VkImageLayout::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -176,6 +177,11 @@ fn begin_rendering(
     });
     if let Some(ref depth_att) = depth_attachment {
         rendering_info.pDepthAttachment = depth_att;
+        // Same view serves as the stencil attachment; without it a
+        // stencil-bearing pipeline format is incompatible.
+        if has_stencil {
+            rendering_info.pStencilAttachment = depth_att;
+        }
     }
     unsafe {
         ld.device.cmd_begin_rendering(cmd, &rendering_info);
@@ -267,6 +273,7 @@ where
         &[RenderCommand],
         &LogicalDevice,
         &mut Option<PipelineHandle>,
+        Option<crate::types::DepthFormat>,
     ) -> Result<()>,
 {
     let logical_device = devices
@@ -329,12 +336,24 @@ where
         cmd,
         (width, height),
         &colors,
-        depth_view.map(|dv| (dv, clear_depth)),
+        depth_view.map(|dv| {
+            (
+                dv,
+                clear_depth,
+                depth_format.is_some_and(|format| format.has_stencil()),
+            )
+        }),
     );
     set_full_viewport_and_scissor(logical_device, cmd, width, height);
 
     let mut current_pipeline: Option<PipelineHandle> = None;
-    record_commands_fn(cmd, commands, logical_device, &mut current_pipeline)?;
+    record_commands_fn(
+        cmd,
+        commands,
+        logical_device,
+        &mut current_pipeline,
+        depth_format,
+    )?;
 
     unsafe { logical_device.device.cmd_end_rendering(cmd) };
 

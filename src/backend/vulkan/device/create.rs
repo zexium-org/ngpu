@@ -304,6 +304,7 @@ pub(in crate::backend::vulkan) fn create(
         shaderInt16: enable_if_present(pdev_features.shaderInt16, "shaderInt16"),
         shaderInt64: enable_if_present(pdev_features.shaderInt64, "shaderInt64"),
         independentBlend: enable_if_present(pdev_features.independentBlend, "independentBlend"),
+        samplerAnisotropy: enable_if_present(pdev_features.samplerAnisotropy, "samplerAnisotropy"),
         shaderUniformBufferArrayDynamicIndexing: dyn_uniform,
         shaderSampledImageArrayDynamicIndexing: dyn_sampled,
         shaderStorageBufferArrayDynamicIndexing: dyn_storage_buffer,
@@ -428,6 +429,15 @@ pub(in crate::backend::vulkan) fn create(
             max_storage_buffer_range: u64::from(
                 physical_device.properties.limits.maxStorageBufferRange,
             ),
+            max_sampler_anisotropy: if pdev_features.samplerAnisotropy == sys::VK_FALSE {
+                1.0
+            } else {
+                physical_device
+                    .properties
+                    .limits
+                    .maxSamplerAnisotropy
+                    .clamp(1.0, 16.0)
+            },
             vk_timestamp_compute_and_graphics: physical_device.vk_timestamp_compute_and_graphics,
             vk_timestamp_period_ns: physical_device.vk_timestamp_period_ns,
         },

@@ -179,9 +179,30 @@ mod barrier_lowering_tests {
             usage_to_vk_layout(Usage::PRESENT_READ, sampled_only),
             sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR
         );
-        // Legacy compute read is mixed-kind, so it rests in `GENERAL`.
+        // Legacy compute read resolves to sampled|storage; mixed reads rest
+        // sampled (tracker class), matching the sampled descriptor layout.
         assert_eq!(
             usage_to_vk_layout(usage(Access::Read, Stage::Compute), sampled_only),
+            sampled_only
+        );
+        // On a storage/dual-access image the settled layout is `GENERAL`.
+        assert_eq!(
+            usage_to_vk_layout(usage(Access::Read, Stage::Compute), storage),
+            storage
+        );
+        // Sampled|copy read rests sampled; pure storage read rests GENERAL.
+        assert_eq!(
+            usage_to_vk_layout(
+                usage(
+                    Access::READ | Access::SAMPLED | Access::COPY,
+                    Stage::FRAGMENT
+                ),
+                sampled_only
+            ),
+            sampled_only
+        );
+        assert_eq!(
+            usage_to_vk_layout(Usage::COMPUTE_STORAGE_READ, sampled_only),
             storage
         );
     }

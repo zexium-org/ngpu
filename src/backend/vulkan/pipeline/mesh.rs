@@ -7,25 +7,20 @@ use super::state::{
 };
 use crate::backend::vulkan::sys;
 use crate::sync::RwLockExt;
+use crate::types::DepthFormat;
 use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
-#[expect(clippy::too_many_arguments)]
-pub(in crate::backend::vulkan) fn create_mesh(
-    devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
-    pipelines: &SharedPipelineTable,
-    device_handle: DeviceHandle,
+fn build_mesh_pipeline(
+    logical_device: &types::LogicalDevice,
     mesh_module: sys::ShaderModule,
     fs_module: sys::ShaderModule,
     task_module: Option<sys::ShaderModule>,
     raster_desc: &crate::backend::shared::PipelineDesc<'_>,
     depth_stencil: Option<&crate::types::DepthStencilState>,
-    shader_debug_name: String,
-) -> Result<PipelineHandle> {
-    let logical_device = devices
-        .get(&device_handle)
-        .context("Invalid device handle")?;
+    variant_format: Option<DepthFormat>,
+) -> Result<sys::Pipeline> {
     anyhow::ensure!(
         logical_device.rt_mesh.mesh.mesh_shaders && logical_device.mesh_ext.is_some(),
         "mesh shaders were not enabled on this Vulkan device"
@@ -61,8 +56,12 @@ pub(in crate::backend::vulkan) fn create_mesh(
         colorAttachmentCount: sys::slice_len(&color_formats),
         pColorAttachmentFormats: sys::slice_ptr(&color_formats)
     });
-    if let Some(ds) = depth_stencil {
-        rendering_info.depthAttachmentFormat = depth_format_to_vk(ds.format);
+    let depth_format = depth_stencil.map(|ds| ds.format).or(variant_format);
+    if let Some(format) = depth_format {
+        rendering_info.depthAttachmentFormat = depth_format_to_vk(format);
+        if format.has_stencil() {
+            rendering_info.stencilAttachmentFormat = depth_format_to_vk(format);
+        }
     }
     let depth_stencil_state =
         depth_stencil.map_or_else(sys::VkPipelineDepthStencilStateCreateInfo::default, |ds| {
@@ -78,13 +77,64 @@ pub(in crate::backend::vulkan) fn create_mesh(
     let mut robustness = robustness_info();
 
     let mut pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pViewportState: &raw const viewport_state, pRasterizationState: &raw const rasterization, pMultisampleState: &raw const multisampling, pColorBlendState: &raw const color_blending, pDynamicState: &raw const dynamic_state, layout: layout.raw() }); &mut rendering_info);
-    if depth_stencil.is_some() {
+    if depth_format.is_some() {
         pipeline_info.pDepthStencilState = &raw const depth_stencil_state;
     }
     let pipeline_info = pipeline_info.push(&mut robustness);
 
-    let pipeline = submit_pipeline(logical_device, &pipeline_info, "mesh pipeline")?;
+    submit_pipeline(logical_device, &pipeline_info, "mesh pipeline")
+}
 
+#[expect(clippy::too_many_arguments)]
+pub(in crate::backend::vulkan) fn create_mesh(
+    devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
+    pipelines: &SharedPipelineTable,
+    device_handle: DeviceHandle,
+    mesh_module: sys::ShaderModule,
+    fs_module: sys::ShaderModule,
+    task_module: Option<sys::ShaderModule>,
+    raster_desc: &crate::backend::shared::PipelineDesc<'_>,
+    depth_stencil: Option<&crate::types::DepthStencilState>,
+    shader_debug_name: String,
+) -> Result<PipelineHandle> {
+    let logical_device = devices
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+    let layout = logical_device
+        .bindless_pipeline_layout
+        .context("Bindless pipeline layout required")?;
+    let pipeline = build_mesh_pipeline(
+        logical_device,
+        mesh_module,
+        fs_module,
+        task_module,
+        raster_desc,
+        depth_stencil,
+        None,
+    )?;
+    // No-depth mesh pipeline over a depth target: per-format variants
+    // (test/write off) keep dynamic rendering compatibility.
+    let mut depth_variants = Vec::new();
+    if depth_stencil.is_none() {
+        for format in types::ALL_DEPTH_FORMATS {
+            match build_mesh_pipeline(
+                logical_device,
+                mesh_module,
+                fs_module,
+                task_module,
+                raster_desc,
+                None,
+                Some(format),
+            ) {
+                Ok(variant) => depth_variants.push((format, variant)),
+                // Unattachable format on this device: skip the variant,
+                // keep the pipeline (see graphics variant builder).
+                Err(error) => {
+                    tracing::warn!("depth variant {format:?} unavailable: {error:#}");
+                }
+            }
+        }
+    }
     let handle = register_pipeline(
         pipelines,
         PipelineState {
@@ -97,6 +147,7 @@ pub(in crate::backend::vulkan) fn create_mesh(
             binding_element_strides: Vec::new(),
             shader_debug_name,
             is_mesh: true,
+            depth_variants,
         },
     );
     tracing::debug!("Created mesh pipeline {}", handle);
@@ -116,9 +167,7 @@ pub(in crate::backend::vulkan) fn destroy(
     {
         unsafe {
             let _ = device.synchronized_device_wait_idle();
-            if pipeline.pipeline != sys::Pipeline::NULL {
-                device.device.destroy_pipeline(pipeline.pipeline);
-            }
+            pipeline.destroy_pipelines(&device.device);
             if pipeline.owns_layout && pipeline.layout != sys::PipelineLayout::NULL {
                 device.device.destroy_pipeline_layout(pipeline.layout);
             }

@@ -48,6 +48,7 @@ where
         &[RenderCommand],
         &LogicalDevice,
         &mut Option<PipelineHandle>,
+        Option<crate::types::DepthFormat>,
     ) -> Result<()>,
 {
     let logical_device = resources

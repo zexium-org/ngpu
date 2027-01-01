@@ -104,7 +104,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
             target,
             colors,
             commands,
-            |cmd, cmds, logical_device, current_pipeline| {
+            |cmd, cmds, logical_device, current_pipeline, depth_format| {
                 let pipelines_read = self.state.resources.pipelines.read_unpoisoned();
                 let buffers_read = self.state.resources.buffers.read_unpoisoned();
                 render_commands::record(
@@ -115,6 +115,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
                     &buffers_read.entries,
                     current_pipeline,
                     (frame_table.selector_slot, frame_table.table_slot),
+                    depth_format,
                 )
             },
         )

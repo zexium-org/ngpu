@@ -2,8 +2,8 @@ use super::super::super::{DeviceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
 use crate::types::{DepthFormat, TextureFormat};
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +85,54 @@ pub struct PipelineState {
     pub binding_element_strides: Vec<Option<u32>>,
     pub shader_debug_name: String,
     pub is_mesh: bool,
+    /// Depth-format variants of a pipeline created without depth state.
+    /// Dynamic rendering requires the pipeline depth/stencil formats to
+    /// match the pass attachments, so a no-depth pipeline used over a
+    /// depth target binds the variant for that format (test/write off)
+    /// instead of the main pipeline (formats `UNDEFINED`).
+    pub depth_variants: Vec<(DepthFormat, sys::Pipeline)>,
 }
+
+impl PipelineState {
+    /// Pipeline compatible with a pass depth attachment of `format`.
+    pub fn pipeline_for_depth(&self, format: Option<DepthFormat>) -> sys::Pipeline {
+        format
+            .and_then(|format| {
+                self.depth_variants
+                    .iter()
+                    .find(|(variant, _)| *variant == format)
+                    .map(|(_, pipeline)| *pipeline)
+            })
+            .unwrap_or(self.pipeline)
+    }
+
+    /// Destroys the main pipeline and every depth variant.
+    ///
+    /// # Safety
+    /// No command buffer may still reference these pipelines.
+    pub unsafe fn destroy_pipelines(&self, device: &sys::Device) {
+        unsafe {
+            if self.pipeline != sys::Pipeline::NULL {
+                device.destroy_pipeline(self.pipeline);
+            }
+            for (_, variant) in &self.depth_variants {
+                if *variant != sys::Pipeline::NULL {
+                    device.destroy_pipeline(*variant);
+                }
+            }
+        }
+    }
+}
+
+/// Every depth format a render target can carry; no-depth pipelines get a
+/// variant for each.
+pub const ALL_DEPTH_FORMATS: [DepthFormat; 5] = [
+    DepthFormat::Depth16Unorm,
+    DepthFormat::Depth24Plus,
+    DepthFormat::Depth24PlusStencil8,
+    DepthFormat::Depth32Float,
+    DepthFormat::Depth32FloatStencil8,
+];
 
 #[expect(dead_code)]
 pub struct ComputePipelineState {
@@ -180,8 +227,13 @@ pub struct TextureState {
     pub storage_indices: Vec<u32>,
     /// SRV slot covering all mips, if any.
     pub sampled_bindless_index: Option<u32>,
-    /// One layout shared by every mip level.
-    pub current_layout: AtomicI32,
+    /// One layout shared by every mip level. External planes each hold
+    /// their own cell (layouts are aspect-scoped), shared with the owner
+    /// so the release barrier names the real `oldLayout`.
+    pub current_layout: Arc<AtomicI32>,
+    /// Aspect this state addresses: `COLOR` normally, `PLANE_0/1/2` for an
+    /// external multiplanar plane (barriers with `COLOR` are invalid there).
+    pub aspect_mask: sys::ImageAspect,
     /// Storage images must never transition to `SHADER_READ_ONLY_OPTIMAL`
     /// (VUID-VkImageMemoryBarrier2-oldLayout-01211); they settle in `GENERAL`.
     pub is_storage_image: bool,
@@ -193,15 +245,24 @@ pub struct TextureState {
 }
 
 impl TextureState {
-    /// All transitions use this range: the image keeps a single layout.
+    /// Full range of a plain color image.
     pub const fn full_range() -> sys::VkImageSubresourceRange {
+        Self::range_for_aspect(sys::ImageAspect::COLOR)
+    }
+
+    pub const fn range_for_aspect(aspect_mask: sys::ImageAspect) -> sys::VkImageSubresourceRange {
         sys::VkImageSubresourceRange {
-            aspectMask: sys::ImageAspect::COLOR.bits(),
+            aspectMask: aspect_mask.bits(),
             baseMipLevel: 0,
             levelCount: sys::VK_REMAINING_MIP_LEVELS,
             baseArrayLayer: 0,
             layerCount: 1,
         }
+    }
+
+    /// Transition range for this state (plane aspect for external planes).
+    pub const fn range(&self) -> sys::VkImageSubresourceRange {
+        Self::range_for_aspect(self.aspect_mask)
     }
 
     pub fn mip_extent(&self, mip_level: u32) -> Option<(u32, u32)> {

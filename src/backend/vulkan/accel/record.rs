@@ -11,6 +11,7 @@ struct BuildCtx<'a> {
     ld: &'a LogicalDevice,
     accel_khr: &'a sys::ext::AccelerationStructure,
     cmd: sys::CommandBuffer,
+    on_graphics_queue: bool,
     buffers: std::sync::RwLockReadGuard<'a, types::BufferTable>,
     accels: std::sync::RwLockReadGuard<'a, types::AccelTable>,
 }
@@ -78,9 +79,7 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
         *vertex_count / 3
     };
     record_build_inner(
-        c.ld,
-        c.accel_khr,
-        c.cmd,
+        c,
         dest_as,
         sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
         geom,
@@ -139,9 +138,7 @@ fn record_tlas(
         }
     });
     record_build_inner(
-        c.ld,
-        c.accel_khr,
-        c.cmd,
+        c,
         dest_as,
         sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
         geom,
@@ -155,6 +152,7 @@ pub(in crate::backend::vulkan) fn record_build(
     device_handle: DeviceHandle,
     build: &AccelBuildCommand,
     uploads: &mut Vec<AccelUpload>,
+    on_graphics_queue: bool,
 ) -> Result<()> {
     let ld = view.devices.get(&device_handle).context("Invalid device")?;
     let accel_khr = ld
@@ -165,6 +163,7 @@ pub(in crate::backend::vulkan) fn record_build(
         ld,
         accel_khr,
         cmd,
+        on_graphics_queue,
         buffers: view.buffers.read_unpoisoned(),
         accels: view.accels.read_unpoisoned(),
     };
@@ -197,10 +196,31 @@ pub(in crate::backend::vulkan) fn record_build(
     }
 }
 
+/// Graphics shader stages that may read an AS (inline `RayQuery`) or write
+/// build inputs. Empty off the graphics queue: a dedicated compute family
+/// rejects graphics stages in a barrier (VUID-09673/09674). Mesh/task bits
+/// are gated on the enabled features (VUID-03934/03935).
+fn graphics_shader_stages(
+    on_graphics_queue: bool,
+    mesh_shaders: bool,
+    task_shaders: bool,
+) -> sys::PipelineStageFlags2 {
+    use sys::PipelineStageFlags2 as Stage;
+    if !on_graphics_queue {
+        return Stage::empty();
+    }
+    let mut stages = Stage::VERTEX_SHADER | Stage::FRAGMENT_SHADER;
+    if mesh_shaders {
+        stages |= Stage::MESH_SHADER_EXT;
+    }
+    if task_shaders {
+        stages |= Stage::TASK_SHADER_EXT;
+    }
+    stages
+}
+
 fn record_build_inner(
-    ld: &LogicalDevice,
-    accel_khr: &sys::ext::AccelerationStructure,
-    cmd: sys::CommandBuffer,
+    c: &BuildCtx<'_>,
     dest: &AccelState,
     ty: sys::VkAccelerationStructureTypeKHR,
     geom: sys::VkAccelerationStructureGeometryKHR,
@@ -215,16 +235,28 @@ fn record_build_inner(
         "AS build count {primitive_count} exceeds create-time max {}",
         dest.max_primitives
     );
+    let ld = c.ld;
+    let cmd = c.cmd;
+    let graphics = graphics_shader_stages(
+        c.on_graphics_queue,
+        ld.rt_mesh.mesh.mesh_shaders,
+        ld.rt_mesh.mesh.amplification_shaders,
+    );
     let scratch_addr = buffer_device_address(&ld.device, dest.scratch);
     let pre = sys::vk_struct!(sys::VkMemoryBarrier2 {
+        // Prior input writes (any shader stage) and prior AS reads
+        // (rebuild WAR, TLAS reading BLAS) must complete first.
         srcStageMask: (sys::PipelineStageFlags2::HOST
             | sys::PipelineStageFlags2::TRANSFER
             | sys::PipelineStageFlags2::COMPUTE_SHADER
-            | sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+            | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
+            | sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+            | graphics)
             .bits(),
         srcAccessMask: (sys::AccessFlags2::HOST_WRITE
             | sys::AccessFlags2::TRANSFER_WRITE
             | sys::AccessFlags2::SHADER_WRITE
+            | sys::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
             | sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
             .bits(),
         dstStageMask: sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR.bits(),
@@ -258,17 +290,17 @@ fn record_build_inner(
     let ranges = [&[range][..]];
     let infos = [build_info];
     unsafe {
-        accel_khr.cmd_build_acceleration_structures(cmd, &infos, &ranges)?;
+        c.accel_khr
+            .cmd_build_acceleration_structures(cmd, &infos, &ranges)?;
     }
     let barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
         srcStageMask: sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR.bits(),
         srcAccessMask: sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR.bits(),
-        // Inline RayQuery runs in vertex/fragment shading too.
+        // Inline RayQuery runs in graphics shading too (on that queue).
         dstStageMask: (sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
             | sys::PipelineStageFlags2::COMPUTE_SHADER
             | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
-            | sys::PipelineStageFlags2::VERTEX_SHADER
-            | sys::PipelineStageFlags2::FRAGMENT_SHADER)
+            | graphics)
             .bits(),
         dstAccessMask: (sys::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
             | sys::AccessFlags2::SHADER_READ)
@@ -282,4 +314,30 @@ fn record_build_inner(
         ld.device.cmd_pipeline_barrier2(cmd, &dep);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::graphics_shader_stages;
+    use crate::backend::vulkan::sys::PipelineStageFlags2 as Stage;
+
+    #[test]
+    fn graphics_stages_masked_off_graphics_queue() {
+        assert_eq!(graphics_shader_stages(false, true, true), Stage::empty());
+        assert_eq!(
+            graphics_shader_stages(true, false, false),
+            Stage::VERTEX_SHADER | Stage::FRAGMENT_SHADER
+        );
+        assert_eq!(
+            graphics_shader_stages(true, true, true),
+            Stage::VERTEX_SHADER
+                | Stage::FRAGMENT_SHADER
+                | Stage::MESH_SHADER_EXT
+                | Stage::TASK_SHADER_EXT
+        );
+        assert_eq!(
+            graphics_shader_stages(true, true, false),
+            Stage::VERTEX_SHADER | Stage::FRAGMENT_SHADER | Stage::MESH_SHADER_EXT
+        );
+    }
 }

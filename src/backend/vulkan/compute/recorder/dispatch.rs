@@ -284,6 +284,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
             device_handle,
             build,
             &mut self.accel_uploads,
+            self.on_graphics_queue,
         )?;
         Ok(())
     }

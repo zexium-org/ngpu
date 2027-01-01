@@ -456,7 +456,7 @@ impl LogicalDevice {
             if self.is_device_lost() {
                 owner.disarm();
             } else if owner.try_mark_released() {
-                super::super::external::release_to_external(self, owner.image(), owner.aspects());
+                super::super::external::release_to_external(self, &owner);
             }
             drop(owner);
         }

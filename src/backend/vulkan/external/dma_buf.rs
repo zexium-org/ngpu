@@ -66,7 +66,7 @@ pub(super) fn import(
     // Compute-family use needs CONCURRENT sharing when the families
     // differ; ownership barriers stay on the graphics family.
     let families = ld.concurrent_queue_families();
-    validate::validate_driver_support(
+    let usage = validate::validate_driver_support(
         instance,
         ld.physical_device,
         &validate::DriverQuery {
@@ -79,7 +79,7 @@ pub(super) fn import(
             families: families.as_ref(),
         },
     )?;
-    let image_info = sys::chain!(super::super::utils::with_image_sharing(sys::vk_struct!(sys::VkImageCreateInfo { flags: flags.bits(), imageType: sys::VkImageType::IMAGE_TYPE_2D, format: format, extent: sys::vk_plain!(sys::VkExtent3D { width: first.width, height: first.height, depth: 1 }), mipLevels: 1, arrayLayers: 1, samples: sys::SampleCount::TYPE_1.bits(), tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage: sys::ImageUsage::SAMPLED.bits(), initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED }), families.as_ref()); &mut external_info, &mut modifier_info, &mut format_list);
+    let image_info = sys::chain!(super::super::utils::with_image_sharing(sys::vk_struct!(sys::VkImageCreateInfo { flags: flags.bits(), imageType: sys::VkImageType::IMAGE_TYPE_2D, format: format, extent: sys::vk_plain!(sys::VkExtent3D { width: first.width, height: first.height, depth: 1 }), mipLevels: 1, arrayLayers: 1, samples: sys::SampleCount::TYPE_1.bits(), tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage: usage.bits(), initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED }), families.as_ref()); &mut external_info, &mut modifier_info, &mut format_list);
     let device = &ld.device;
     let image =
         unsafe { device.create_image(&image_info) }.context("Failed to create external image")?;
@@ -330,7 +330,8 @@ fn register_planes(
     let handles = created
         .into_iter()
         .zip(desc.planes)
-        .map(|((handle, views, slots), plane)| {
+        .enumerate()
+        .map(|(index, ((handle, views, slots), plane))| {
             table.entries.insert(
                 handle,
                 TextureState {
@@ -346,9 +347,8 @@ fn register_planes(
                     staging_memory: None,
                     storage_indices: slots.storage,
                     sampled_bindless_index: slots.sampled,
-                    current_layout: std::sync::atomic::AtomicI32::new(
-                        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.to_raw(),
-                    ),
+                    current_layout: owner.plane_layout(plane_aspect(index, plane_count)),
+                    aspect_mask: plane_aspect(index, plane_count),
                     is_storage_image: false,
                     heap_slot: None,
                     external_owner: Some(std::sync::Arc::clone(owner)),
