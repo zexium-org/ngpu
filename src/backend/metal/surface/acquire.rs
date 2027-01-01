@@ -237,6 +237,36 @@ pub(in crate::backend::metal) fn acquire(
     Ok((image_index as SwapchainImageHandle, image_index))
 }
 
+/// Releases the retained drawable through the existing unpresented-drawable
+/// path and settles bookkeeping exactly once; no acquired drawable (e.g.
+/// present already took it) is a no-op.
+pub(in crate::backend::metal) fn abandon_frame(
+    state: &mut MetalState,
+    surface: SurfaceHandle,
+    ctx: super::super::ContextHandle,
+) -> Result<()> {
+    let Some((image_index, frame_slot)) = state.resources.surfaces.get(&surface).and_then(|s| {
+        s.last_acquired_image_index
+            .map(|index| (index, s.current_frame))
+    }) else {
+        return Ok(());
+    };
+    release_unpresented_drawable(state, surface, frame_slot)?;
+    if let Some(ss) = state.resources.surfaces.get_mut(&surface) {
+        ss.last_acquired_image_index = None;
+        ss.current_texture_handle = None;
+        ss.frame_pending_gpu_commands.clear();
+        ss.pending_acquire_count = ss.pending_acquire_count.saturating_sub(1);
+    }
+    if let Some(sc_arc) = state.contexts.map.get(&ctx) {
+        sc_arc
+            .lock_unpoisoned()
+            .signal_queue
+            .push(crate::signal::Signal::SwapchainReturned { image_index });
+    }
+    Ok(())
+}
+
 pub(in crate::backend::metal) fn frame_texture(
     state: &MetalState,
     surface: SurfaceHandle,

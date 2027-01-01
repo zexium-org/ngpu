@@ -15,6 +15,11 @@ use vulkane::raw::bindings::{
     VkPresentModeKHR, VkQueueFamilyProperties, VkSurfaceCapabilitiesKHR,
 };
 
+#[cfg(unix)]
+use vulkane::raw::bindings::{
+    VkFormatProperties2, VkImageFormatProperties2, VkPhysicalDeviceImageFormatInfo2,
+};
+
 use super::command::fill_vec;
 use super::device::Device;
 use super::error::{Error, InitError, RawResult, Result, check};
@@ -138,6 +143,35 @@ impl Instance {
             )
         })?;
         Ok(out)
+    }
+
+    /// `out` carries the `pNext` chain (e.g. DRM modifier properties).
+    #[cfg(unix)]
+    pub unsafe fn get_physical_device_format_properties2(
+        &self,
+        physical_device: PhysicalDevice,
+        format: VkFormat,
+        out: &mut VkFormatProperties2,
+    ) {
+        unsafe {
+            (self.f().get_physical_device_format_properties2)(physical_device.raw(), format, out);
+        };
+    }
+
+    #[cfg(unix)]
+    pub unsafe fn get_physical_device_image_format_properties2(
+        &self,
+        physical_device: PhysicalDevice,
+        info: &VkPhysicalDeviceImageFormatInfo2,
+        out: &mut VkImageFormatProperties2,
+    ) -> Result<()> {
+        check(unsafe {
+            (self.f().get_physical_device_image_format_properties2)(
+                physical_device.raw(),
+                info,
+                out,
+            )
+        })
     }
 
     pub unsafe fn enumerate_device_extension_properties(

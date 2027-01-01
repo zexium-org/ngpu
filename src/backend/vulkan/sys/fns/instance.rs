@@ -1,5 +1,10 @@
 use core::ffi::{c_char, c_void};
 
+#[cfg(unix)]
+use vulkane::raw::bindings::{
+    VkFormatProperties2, VkImageFormatProperties2, VkPhysicalDeviceImageFormatInfo2,
+};
+
 use vulkane::raw::bindings::{
     VkAllocationCallbacks, VkDeviceCreateInfo, VkExtensionProperties, VkFormat,
     VkImageFormatProperties, VkImageTiling, VkImageType, VkInstanceDispatchTable,
@@ -45,6 +50,16 @@ pub(in crate::backend::vulkan::sys) struct InstanceFns {
             u32,
             u32,
             *mut VkImageFormatProperties,
+        ) -> RawResult,
+    #[cfg(unix)]
+    pub(in crate::backend::vulkan::sys) get_physical_device_format_properties2:
+        unsafe extern "system" fn(*mut c_void, VkFormat, *mut VkFormatProperties2),
+    #[cfg(unix)]
+    pub(in crate::backend::vulkan::sys) get_physical_device_image_format_properties2:
+        unsafe extern "system" fn(
+            *mut c_void,
+            *const VkPhysicalDeviceImageFormatInfo2,
+            *mut VkImageFormatProperties2,
         ) -> RawResult,
     pub(in crate::backend::vulkan::sys) enumerate_device_extension_properties:
         unsafe extern "system" fn(
@@ -130,6 +145,16 @@ impl InstanceFns {
             get_physical_device_image_format_properties: required(
                 table.vkGetPhysicalDeviceImageFormatProperties,
                 "vkGetPhysicalDeviceImageFormatProperties",
+            )?,
+            #[cfg(unix)]
+            get_physical_device_format_properties2: required(
+                table.vkGetPhysicalDeviceFormatProperties2,
+                "vkGetPhysicalDeviceFormatProperties2",
+            )?,
+            #[cfg(unix)]
+            get_physical_device_image_format_properties2: required(
+                table.vkGetPhysicalDeviceImageFormatProperties2,
+                "vkGetPhysicalDeviceImageFormatProperties2",
             )?,
             enumerate_device_extension_properties: required(
                 table.vkEnumerateDeviceExtensionProperties,

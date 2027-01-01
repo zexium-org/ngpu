@@ -12,15 +12,14 @@ pub(in crate::backend::dx12) fn acquire(
     surface_handle: SurfaceHandle,
     ctx: ContextHandle,
 ) -> Result<(SwapchainImageHandle, u32)> {
-    if state
-        .resources
-        .surfaces
-        .get(&surface_handle)
-        .and_then(|s| s.current_texture_handle)
-        .is_some()
-    {
-        tracing::warn!("Previous surface frame was not presented; continuing acquire");
-    }
+    anyhow::ensure!(
+        state
+            .resources
+            .surfaces
+            .get(&surface_handle)
+            .is_none_or(|s| s.current_image_index.is_none()),
+        "surface already has an acquired image; present or abandon it first"
+    );
 
     let (present_slot, device_handle, waitable, prev_fence) = {
         let surface = state
@@ -155,6 +154,31 @@ pub(in crate::backend::dx12) fn submit_frame(
         .timeline_next
         .load(std::sync::atomic::Ordering::Relaxed)
         .saturating_sub(1))
+}
+
+/// Flip-model backbuffers need no discard present: the buffer returns on
+/// the next `Present`/`ResizeBuffers`. Reset the acquired record and
+/// settle bookkeeping exactly once; no acquired image is a no-op.
+pub(in crate::backend::dx12) fn abandon_frame(
+    state: &mut Dx12State,
+    surface_handle: SurfaceHandle,
+    ctx: ContextHandle,
+) {
+    let Some(surface) = state.resources.surfaces.get_mut(&surface_handle) else {
+        return;
+    };
+    let Some(image_index) = surface.current_image_index.take() else {
+        return;
+    };
+    surface.current_texture_handle = None;
+    surface.pending_frame_compute.clear();
+    surface.pending_acquire_count = surface.pending_acquire_count.saturating_sub(1);
+    if let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx) {
+        sc_arc
+            .lock_unpoisoned()
+            .signal_queue
+            .push(crate::signal::Signal::SwapchainReturned { image_index });
+    }
 }
 
 pub(in crate::backend::dx12) fn frame_texture(

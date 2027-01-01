@@ -91,6 +91,9 @@ pub trait GpuBackendGraphicsShared {
     fn submit_frame(&self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue>;
 
     #[cfg(feature = "graphics")]
+    fn abandon_frame(&self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<()>;
+
+    #[cfg(feature = "graphics")]
     fn create_mesh_pipeline(
         &self,
         device: DeviceHandle,
@@ -246,6 +249,11 @@ impl GpuBackendGraphicsShared for SerialBackend {
     #[cfg(feature = "graphics")]
     fn submit_frame(&self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue> {
         self.lock().submit_frame(frame)
+    }
+
+    #[cfg(feature = "graphics")]
+    fn abandon_frame(&self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<()> {
+        self.lock().abandon_frame(surface, ctx)
     }
 
     #[cfg(feature = "graphics")]

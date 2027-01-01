@@ -105,6 +105,11 @@ macro_rules! resolve_device_fns {
                 $table.vkGetImageMemoryRequirements2,
                 "vkGetImageMemoryRequirements2",
             )?,
+            #[cfg(unix)]
+            get_image_subresource_layout: required(
+                $table.vkGetImageSubresourceLayout,
+                "vkGetImageSubresourceLayout",
+            )?,
             get_buffer_device_address: required(
                 $table.vkGetBufferDeviceAddress,
                 "vkGetBufferDeviceAddress",

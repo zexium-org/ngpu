@@ -43,10 +43,12 @@ pub(in crate::backend::vulkan) fn capabilities(
         vk_capabilities.context("Failed to get surface capabilities")?,
     );
 
+    // Exactly the selectable set (see `select`): sRGB formats are never
+    // chosen, so they are not advertised either.
     let mut formats = Vec::new();
     for format in vk_formats
         .iter()
-        .filter_map(|f| f.format.known().and_then(super::super::utils::vk_to_format))
+        .filter_map(|f| f.known().and_then(super::select::selectable_texture_format))
     {
         if !formats.contains(&format) {
             formats.push(format);

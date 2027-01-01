@@ -15,7 +15,8 @@ use vulkane::raw::bindings::{
 };
 #[cfg(unix)]
 use vulkane::raw::bindings::{
-    VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkMemoryRequirements2,
+    VkBindImageMemoryInfo, VkImageMemoryRequirementsInfo2, VkImageSubresource,
+    VkMemoryRequirements2, VkSubresourceLayout,
 };
 
 use super::super::error::RawResult;
@@ -227,6 +228,13 @@ pub(in crate::backend::vulkan::sys) struct DeviceFns {
             *const VkImageMemoryRequirementsInfo2,
             *mut VkMemoryRequirements2,
         ),
+    #[cfg(unix)]
+    pub(in crate::backend::vulkan::sys) get_image_subresource_layout: unsafe extern "system" fn(
+        *mut c_void,
+        u64,
+        *const VkImageSubresource,
+        *mut VkSubresourceLayout,
+    ),
     pub(in crate::backend::vulkan::sys) get_buffer_device_address:
         unsafe extern "system" fn(*mut c_void, *const VkBufferDeviceAddressInfo) -> u64,
     pub(in crate::backend::vulkan::sys) get_semaphore_counter_value:

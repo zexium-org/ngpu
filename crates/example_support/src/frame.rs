@@ -14,8 +14,8 @@ struct Capture {
     pixels: Vec<u8>,
 }
 
-enum Sink {
-    Window(Surface),
+enum Sink<'w> {
+    Window(Surface<'w>),
     Capture(Box<Capture>),
 }
 
@@ -24,13 +24,13 @@ enum Source<'a> {
     Texture(&'a Texture),
 }
 
-pub struct Output {
-    sink: Sink,
+pub struct Output<'w> {
+    sink: Sink<'w>,
     target: RenderTarget,
     depth: Option<DepthFormat>,
 }
 
-impl Output {
+impl<'w> Output<'w> {
     fn target_for(
         device: &Device,
         format: TextureFormat,
@@ -60,7 +60,7 @@ impl Output {
     ///
     /// # Errors
     /// Surface or render target creation fails.
-    pub fn window(device: &Device, queue: &Queue, window: &Window) -> ngpu::api::Result<Self> {
+    pub fn window(device: &Device, queue: &Queue, window: &'w Window) -> ngpu::api::Result<Self> {
         let surface = Surface::new(device, queue, window, &SurfaceConfig::default())?;
         let target = Self::target_for(device, surface.format()?, surface.size()?, None)?;
         Ok(Self {
@@ -240,4 +240,12 @@ impl Output {
         };
         Ok(submitted)
     }
+}
+
+/// Leaks one `Arc` clone so examples can hold a `Surface<'static>` beside
+/// the window in the same app struct; the window lives until process exit
+/// in every example, so the leaked clone is never reclaimed.
+#[must_use]
+pub fn leak_window(window: std::sync::Arc<Window>) -> &'static Window {
+    &*Box::leak(Box::new(window))
 }

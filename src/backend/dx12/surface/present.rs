@@ -129,6 +129,13 @@ pub(in crate::backend::dx12) fn finish_present(
         tex.last_layout.set(D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS);
     }
 
+    // Clear the acquired record so a later abandon is a no-op.
+    if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle)
+        && surf.current_image_index == Some(image_index)
+    {
+        surf.current_image_index = None;
+        surf.current_texture_handle = None;
+    }
     let return_fence = finish.return_fence;
     if return_fence > 0 {
         if let Some(surf) = state.resources.surfaces.get_mut(&surface_handle) {

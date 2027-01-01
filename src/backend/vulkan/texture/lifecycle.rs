@@ -28,20 +28,13 @@ pub(in crate::backend::vulkan) fn destroy(
             registry.bindless_retirement_requirements_for_texture(texture_handle, base)
         };
         let deletion = match texture.external_owner.take() {
-            Some(owner) => {
-                if std::sync::Arc::strong_count(&owner) == 1 {
-                    super::super::external::release_to_external(
-                        logical_device,
-                        texture.image,
-                        owner.aspects(),
-                    );
-                }
-                types::PendingDeletion::ExternalTexture {
-                    texture_handle,
-                    views: texture.views,
-                    owner,
-                }
-            }
+            // No release here: sibling planes still hold the owner, and
+            // retirement releases once the last plane view is gone.
+            Some(owner) => types::PendingDeletion::ExternalTexture {
+                texture_handle,
+                views: texture.views,
+                owner,
+            },
             None => types::PendingDeletion::Texture {
                 texture_handle,
                 image: texture.image,

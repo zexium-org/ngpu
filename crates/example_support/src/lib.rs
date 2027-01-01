@@ -8,7 +8,7 @@ mod lifecycle;
 mod recording;
 mod timing;
 
-pub use frame::Output;
+pub use frame::{Output, leak_window};
 pub use lifecycle::{create_hidden_window, exit_if_timed_out, reveal_window, run_limit_secs};
 pub use recording::capture_requested;
 pub use timing::{FpsStats, FpsWindow, report_average_fps};

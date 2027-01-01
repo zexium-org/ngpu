@@ -111,6 +111,13 @@ pub(in crate::backend::metal) fn create(
             last_acquired_image_index: None,
         },
     );
+    // The creation config's present mode applies from the start (the API
+    // layer no longer re-applies it); on failure the surface is destroyed
+    // rather than published with the wrong mode.
+    if let Err(error) = super::config::set_present_mode(state, handle, config.present_mode) {
+        destroy(state, handle);
+        return Err(error);
+    }
     tracing::info!(
         "Created Metal surface {} (bindless storage slots={:?})",
         handle,

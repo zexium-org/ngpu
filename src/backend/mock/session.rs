@@ -81,6 +81,7 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
                 .surfaces
                 .get_mut(&frame.surface)
                 .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
+            surface.current_image = None;
             let tex_handle = surface.current_texture_handle.take();
             drop(tables);
             tex_handle

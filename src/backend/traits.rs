@@ -258,6 +258,12 @@ pub trait GpuBackendGraphicsMut {
     /// completed or scheduled value for the backend.
     #[cfg(feature = "graphics")]
     fn submit_frame(&mut self, frame: &FrameToken) -> Result<crate::timeline::TimelineValue>;
+    /// Return the acquired image without presenting its contents, settling
+    /// its bookkeeping (`SwapchainReturned` routes to `ctx`) exactly once.
+    /// Idempotent: no acquired image is a no-op, including after a present
+    /// that already returned it.
+    #[cfg(feature = "graphics")]
+    fn abandon_frame(&mut self, surface: SurfaceHandle, ctx: ContextHandle) -> Result<()>;
     #[cfg(feature = "graphics")]
     fn create_mesh_pipeline(
         &mut self,

@@ -14,7 +14,7 @@ mod lifecycle;
 mod present;
 mod registry;
 
-pub(super) use acquire::{acquire, frame_texture};
+pub(super) use acquire::{abandon_frame, acquire, frame_texture};
 pub(super) use config::{capabilities, format, resize, set_present_mode, size};
 pub(super) use lifecycle::{create, destroy};
 pub(super) use present::{finish_present, prepare_present_work, submit_frame};

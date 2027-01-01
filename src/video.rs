@@ -82,12 +82,16 @@ impl VideoFormat {
         };
         vec![
             plane(width, height, TextureFormat::R16Unorm),
-            plane(width / 2, height / 2, TextureFormat::Rg16Unorm),
+            plane(
+                width.div_ceil(2),
+                height.div_ceil(2),
+                TextureFormat::Rg16Unorm,
+            ),
         ]
     }
 
     fn layout(self, width: u32, height: u32) -> Vec<PlaneLayout> {
-        let (half_width, half_height) = (width / 2, height / 2);
+        let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
         let plane = |width, height, format| PlaneLayout {
             width,
             height,
@@ -164,15 +168,21 @@ impl PlanarVideoFrame {
     /// `acquire`, if given, is waited on before use. Source lifetime stays with the
     /// caller: drop the frame before the image behind `handle`.
     ///
+    /// Odd extents are accepted; chroma planes are `ceil(w/2) x ceil(h/2)`.
+    ///
     /// # Errors
-    /// Width/height zero or odd, `EXTERNAL_TEXTURE` unsupported, or import fails.
+    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
     pub fn from_external(
         device: &Device,
         format: VideoFormat,
         (width, height): (u32, u32),
         (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
     ) -> Result<Self> {
-        Self::check_extent(width, height)?;
+        if width == 0 || height == 0 {
+            return Err(NgpuError::Validation(format!(
+                "video extent {width}x{height} must be non-zero"
+            )));
+        }
         let planes = format
             .external_layout(width, height)
             .into_iter()
@@ -357,6 +367,31 @@ mod tests {
         assert_eq!(frame.planes()[1].width(), 2);
         assert!(frame.push_words()?[0] != UNUSED_PLANE_WORD);
         assert_eq!(frame.push_words()?[2], UNUSED_PLANE_WORD);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn odd_nv12_import_uses_ceil_chroma() -> Result<()> {
+        use crate::types::{DmaBufPlane, ExternalHandle};
+        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
+        let plane = DmaBufPlane {
+            fd_index: 0,
+            offset: 0,
+            row_pitch: 8,
+        };
+        let handle = ExternalHandle::DmaBuf {
+            fds: vec![file.into()],
+            modifier: 0,
+            planes: vec![plane, plane],
+        };
+        let frame =
+            PlanarVideoFrame::from_external(&device, VideoFormat::Nv12, (5, 3), (&handle, None))?;
+        assert_eq!(
+            (frame.planes()[1].width(), frame.planes()[1].height()),
+            (3, 2)
+        );
         Ok(())
     }
 

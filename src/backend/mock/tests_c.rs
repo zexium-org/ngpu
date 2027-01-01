@@ -293,6 +293,81 @@ fn counter_zero_after_resize() {
     }));
 }
 
+#[cfg(feature = "graphics")]
+#[test]
+fn abandon_frame_settles_pending_and_signals_return_once() {
+    struct MockWindow;
+    impl raw_window_handle::HasWindowHandle for MockWindow {
+        fn window_handle(
+            &self,
+        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            Ok(unsafe {
+                raw_window_handle::WindowHandle::borrow_raw(
+                    raw_window_handle::RawWindowHandle::Web(
+                        raw_window_handle::WebWindowHandle::new(0),
+                    ),
+                )
+            })
+        }
+    }
+    impl raw_window_handle::HasDisplayHandle for MockWindow {
+        fn display_handle(
+            &self,
+        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            Ok(unsafe {
+                raw_window_handle::DisplayHandle::borrow_raw(
+                    raw_window_handle::RawDisplayHandle::Web(
+                        raw_window_handle::WebDisplayHandle::new(),
+                    ),
+                )
+            })
+        }
+    }
+
+    let mut backend = MockBackend::new();
+    let device = backend.create_device(0).unwrap();
+    let ctx = backend.create_context(device).unwrap();
+    let surface = backend
+        .create_surface(
+            device,
+            &MockWindow,
+            &MockWindow,
+            &crate::types::SurfaceConfig::default(),
+        )
+        .unwrap();
+
+    let (_frame, _tex) = backend.begin_frame(surface, ctx).unwrap();
+    assert_eq!(mock_pending_acquire(&backend, surface), 1);
+    backend.abandon_frame(surface, ctx).unwrap();
+    assert_eq!(mock_pending_acquire(&backend, surface), 0);
+    // Idempotent: a second abandon neither decrements nor re-signals.
+    backend.abandon_frame(surface, ctx).unwrap();
+    assert_eq!(mock_pending_acquire(&backend, surface), 0);
+
+    let signals = backend.poll_signals(ctx, backend.gpu_progress(ctx));
+    let returned = signals
+        .iter()
+        .filter(|s| {
+            matches!(
+                s,
+                crate::signal::QueuedSignal::Client(
+                    crate::signal::Signal::SwapchainReturned { .. }
+                )
+            )
+        })
+        .count();
+    assert_eq!(returned, 1);
+
+    // The next frame can be acquired after abandon.
+    let (frame, _tex) = backend.begin_frame(surface, ctx).unwrap();
+    assert_eq!(mock_pending_acquire(&backend, surface), 1);
+    mock_present(&mut backend, frame, 0);
+    assert_eq!(mock_pending_acquire(&backend, surface), 0);
+    // Abandon after present is a no-op.
+    backend.abandon_frame(surface, ctx).unwrap();
+    assert_eq!(mock_pending_acquire(&backend, surface), 0);
+}
+
 #[test]
 fn destroy_context_floors_device_retired_when_signaled_lags_submitted() {
     let mut backend = MockBackend::new();

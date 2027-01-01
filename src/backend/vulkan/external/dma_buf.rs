@@ -1,6 +1,7 @@
 use super::super::types::{ExternalImageOwner, SharedTextureTable, TextureState, TextureViews};
 use super::super::{DeviceHandle, TextureHandle, types};
 use super::ownership::acquire_from_external;
+use super::validate::{self, memory_plane_aspect};
 use super::{image_format, plane_aspect};
 use crate::backend::vulkan::sys;
 use crate::sync::{MutexExt, RwLockExt};
@@ -10,16 +11,9 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
 const FENCE_TIMEOUT_NS: u64 = 5_000_000_000;
 
-const fn memory_plane_aspect(index: usize) -> sys::ImageAspect {
-    match index {
-        0 => sys::ImageAspect::MEMORY_PLANE_0_EXT,
-        1 => sys::ImageAspect::MEMORY_PLANE_1_EXT,
-        2 => sys::ImageAspect::MEMORY_PLANE_2_EXT,
-        _ => sys::ImageAspect::MEMORY_PLANE_3_EXT,
-    }
-}
-
-/// One memory when all planes share an fd; disjoint per-plane memories otherwise.
+/// One memory when all memory planes share an fd; if any fd differs,
+/// every memory plane binds separately (disjoint), even planes that
+/// share an fd with each other.
 pub(super) fn import(
     instance: &sys::Instance,
     (device_handle, ld): (DeviceHandle, &types::SharedLogicalDevice),
@@ -27,23 +21,10 @@ pub(super) fn import(
     desc: &ExternalTextureDesc<'_>,
     (fds, modifier, memory_planes): (&[OwnedFd], u64, &[DmaBufPlane]),
 ) -> Result<Vec<TextureHandle>> {
-    anyhow::ensure!(
-        (desc.planes.len()..=4).contains(&memory_planes.len()),
-        "dma-buf needs 1..=4 memory planes covering every format plane"
-    );
-    anyhow::ensure!(
-        memory_planes.iter().all(|plane| plane.fd_index < fds.len()),
-        "dma-buf plane refers to a missing fd"
-    );
-    anyhow::ensure!(
-        memory_planes.iter().all(|plane| plane.row_pitch > 0),
-        "dma-buf plane row_pitch must be non-zero for an explicit DRM modifier layout"
-    );
+    let fd_sizes = validate::fd_sizes(fds, memory_planes)?;
+    let validated = validate::validate_planes(desc.planes, memory_planes, &fd_sizes)?;
+    let disjoint = validated.disjoint;
     let first = desc.planes.first().context("external planes are empty")?;
-    let first_fd_index = memory_planes.first().map(|plane| plane.fd_index);
-    let disjoint = memory_planes
-        .iter()
-        .any(|plane| Some(plane.fd_index) != first_fd_index);
     let format = image_format(desc.planes)?;
     let plane_formats = desc
         .planes
@@ -82,7 +63,23 @@ pub(super) fn import(
     if disjoint {
         flags |= sys::ImageCreate::DISJOINT;
     }
-    let image_info = sys::chain!(sys::vk_struct!(sys::VkImageCreateInfo { flags: flags.bits(), imageType: sys::VkImageType::IMAGE_TYPE_2D, format: format, extent: sys::vk_plain!(sys::VkExtent3D { width: first.width, height: first.height, depth: 1 }), mipLevels: 1, arrayLayers: 1, samples: sys::SampleCount::TYPE_1.bits(), tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage: sys::ImageUsage::SAMPLED.bits(), sharingMode: sys::VkSharingMode::SHARING_MODE_EXCLUSIVE, initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED }); &mut external_info, &mut modifier_info, &mut format_list);
+    // Compute-family use needs CONCURRENT sharing when the families
+    // differ; ownership barriers stay on the graphics family.
+    let families = ld.concurrent_queue_families();
+    validate::validate_driver_support(
+        instance,
+        ld.physical_device,
+        &validate::DriverQuery {
+            format,
+            width: first.width,
+            height: first.height,
+            flags,
+            modifier,
+            memory_planes: memory_planes.len(),
+            families: families.as_ref(),
+        },
+    )?;
+    let image_info = sys::chain!(super::super::utils::with_image_sharing(sys::vk_struct!(sys::VkImageCreateInfo { flags: flags.bits(), imageType: sys::VkImageType::IMAGE_TYPE_2D, format: format, extent: sys::vk_plain!(sys::VkExtent3D { width: first.width, height: first.height, depth: 1 }), mipLevels: 1, arrayLayers: 1, samples: sys::SampleCount::TYPE_1.bits(), tiling: sys::VkImageTiling::IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage: sys::ImageUsage::SAMPLED.bits(), initialLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED }), families.as_ref()); &mut external_info, &mut modifier_info, &mut format_list);
     let device = &ld.device;
     let image =
         unsafe { device.create_image(&image_info) }.context("Failed to create external image")?;
@@ -91,7 +88,14 @@ pub(super) fn import(
     });
     let mut owner = unsafe { ExternalImageOwner::new(device.clone(), image, aspects) };
 
-    bind_memory(instance, ld, &mut owner, (fds, memory_planes), disjoint)?;
+    bind_memory(
+        instance,
+        ld,
+        &mut owner,
+        (fds, memory_planes),
+        disjoint,
+        (&fd_sizes, &validated.ends),
+    )?;
     let owner = std::sync::Arc::new(owner);
 
     if let Some(fence) = desc.acquire {
@@ -121,14 +125,22 @@ fn bind_memory(
     owner: &mut ExternalImageOwner,
     (fds, memory_planes): (&[OwnedFd], &[DmaBufPlane]),
     disjoint: bool,
+    (fd_sizes, ends): (&[u64], &[Option<u64>]),
 ) -> Result<()> {
     let device = &ld.device;
     let image = owner.image();
+    validate::validate_driver_layouts(device, image, memory_planes, fd_sizes, ends)?;
     if !disjoint {
         let requirements = unsafe { device.get_image_memory_requirements(image) };
         let first = memory_planes
             .first()
             .context("dma-buf has no memory planes")?;
+        anyhow::ensure!(
+            requirements.size <= validate::fd_size(fd_sizes, first),
+            "dma-buf image needs {} bytes, fd has {}",
+            requirements.size,
+            validate::fd_size(fd_sizes, first)
+        );
         let memory = import_memory(
             instance,
             ld,
@@ -148,6 +160,12 @@ fn bind_memory(
         let info = sys::chain!(sys::vk_struct!(sys::VkImageMemoryRequirementsInfo2 { image: image.raw() }); &mut plane_info);
         let mut requirements = sys::vk_struct!(sys::VkMemoryRequirements2 {});
         unsafe { device.get_image_memory_requirements2(&info, &mut requirements) };
+        anyhow::ensure!(
+            requirements.memoryRequirements.size <= validate::fd_size(fd_sizes, plane),
+            "dma-buf memory plane {index} needs {} bytes, fd has {}",
+            requirements.memoryRequirements.size,
+            validate::fd_size(fd_sizes, plane)
+        );
         let memory = import_memory(
             instance,
             ld,

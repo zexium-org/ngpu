@@ -23,7 +23,10 @@ pub enum SurfaceFormatPreference {
     Auto,
     /// 8-bit UNORM; values written unchanged.
     NonSrgb,
-    /// 8-bit sRGB; hardware encodes on write.
+    /// 8-bit sRGB; hardware encodes on write. Vulkan never selects an sRGB
+    /// swapchain (its scratch image shares the format), so there this
+    /// falls back to [`Self::NonSrgb`] and `Surface::format` reports the
+    /// UNORM format.
     Srgb,
     /// 16-bit float extended-range linear sRGB.
     Hdr,

@@ -3,7 +3,7 @@ use super::device::LogicalDevice;
 use super::registry::{
     DescriptorRegistry, slot_requirements_met, snapshot_context_completed_values,
 };
-use super::resource_state::TextureViews;
+use super::resource_state::{MsaaAttachment, TextureViews};
 use super::state::{
     ExternalImageOwner, PendingBufferGpuRelease, SharedContextMap, SparseBufferTeardown,
 };
@@ -62,6 +62,16 @@ pub enum PendingDeletion {
     },
     Sampler {
         sampler: sys::Sampler,
+    },
+    /// MSAA/depth attachments and the legacy command buffer; color
+    /// textures retire through their own `Texture` deletions. The
+    /// command buffer recycles into the device pool, never freed here.
+    RenderTarget {
+        msaa: Vec<MsaaAttachment>,
+        depth_image: Option<sys::Image>,
+        depth_memory: Option<sys::DeviceMemory>,
+        depth_view: Option<sys::ImageView>,
+        command_buffer: sys::CommandBuffer,
     },
     Accel {
         accel_handle: AccelerationStructureHandle,
@@ -202,6 +212,55 @@ unsafe fn destroy_staging(
     }
 }
 
+/// View, then image, then memory; the command buffer recycles.
+fn destroy_render_target_gpu(
+    ld: &LogicalDevice,
+    msaa: &[MsaaAttachment],
+    depth_image: Option<sys::Image>,
+    depth_memory: Option<sys::DeviceMemory>,
+    depth_view: Option<sys::ImageView>,
+    command_buffer: sys::CommandBuffer,
+) {
+    let device = &ld.device;
+    unsafe {
+        for attachment in msaa {
+            device.destroy_image_view(attachment.view);
+            device.destroy_image(attachment.image);
+            device.free_memory(attachment.memory);
+        }
+        if let Some(view) = depth_view {
+            device.destroy_image_view(view);
+        }
+        if let Some(image) = depth_image {
+            device.destroy_image(image);
+        }
+        if let Some(memory) = depth_memory {
+            device.free_memory(memory);
+        }
+    }
+    ld.recycle_device_cmd_buffer(command_buffer);
+}
+
+fn destroy_accel_gpu(
+    ld: &LogicalDevice,
+    as_handle: sys::AccelerationStructureHandle,
+    buffer: sys::Buffer,
+    memory: sys::DeviceMemory,
+    scratch: sys::Buffer,
+    scratch_memory: sys::DeviceMemory,
+) {
+    let device = &ld.device;
+    unsafe {
+        if let Some(khr) = ld.accel_khr.as_ref() {
+            khr.destroy_acceleration_structure(as_handle);
+        }
+        device.destroy_buffer(buffer);
+        device.free_memory(memory);
+        device.destroy_buffer(scratch);
+        device.free_memory(scratch_memory);
+    }
+}
+
 fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
     let device = &ld.device;
     let bind_queue = ld.sparse_binding_queue;
@@ -253,7 +312,13 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
             }
             PendingDeletion::ExternalTexture { views, owner, .. } => {
                 views.destroy_all(device);
-                drop(owner);
+                // Last plane: queue the ownership release for after the
+                // registry lock drops (it submits and waits for idle).
+                // Sibling planes still holding the owner release later,
+                // when their own retirement drops the count to one.
+                if Arc::strong_count(&owner) == 1 {
+                    ld.pending_external_releases.lock_unpoisoned().push(owner);
+                }
             }
             PendingDeletion::Texture {
                 texture_handle: _,
@@ -272,6 +337,22 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
             PendingDeletion::Sampler { sampler } => {
                 device.destroy_sampler(sampler);
             }
+            PendingDeletion::RenderTarget {
+                msaa,
+                depth_image,
+                depth_memory,
+                depth_view,
+                command_buffer,
+            } => {
+                destroy_render_target_gpu(
+                    ld,
+                    &msaa,
+                    depth_image,
+                    depth_memory,
+                    depth_view,
+                    command_buffer,
+                );
+            }
             PendingDeletion::Accel {
                 accel_handle: _,
                 as_handle,
@@ -279,15 +360,7 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                 memory,
                 scratch,
                 scratch_memory,
-            } => {
-                if let Some(khr) = ld.accel_khr.as_ref() {
-                    khr.destroy_acceleration_structure(as_handle);
-                }
-                device.destroy_buffer(buffer);
-                device.free_memory(memory);
-                device.destroy_buffer(scratch);
-                device.free_memory(scratch_memory);
-            }
+            } => destroy_accel_gpu(ld, as_handle, buffer, memory, scratch, scratch_memory),
         }
     }
 }
@@ -368,6 +441,25 @@ impl LogicalDevice {
         for entry in pending {
             release_buffer_gpu_resources(self, entry);
         }
+        self.drain_pending_external_releases();
+    }
+
+    /// Ownership release for retired external images, then owner drop
+    /// (image/memory destroy). Callers must not hold the descriptor
+    /// registry lock or `submit_order_lock`: the release flushes the
+    /// worker and waits for every queue to idle. Retirement paths
+    /// holding those locks only queue; the next drain point (deletion
+    /// processing, timeline wait, device destroy flush) releases.
+    pub(crate) fn drain_pending_external_releases(&self) {
+        let pending = std::mem::take(&mut *self.pending_external_releases.lock_unpoisoned());
+        for owner in pending {
+            if self.is_device_lost() {
+                owner.disarm();
+            } else if owner.try_mark_released() {
+                super::super::external::release_to_external(self, owner.image(), owner.aspects());
+            }
+            drop(owner);
+        }
     }
 
     pub(crate) fn process_deletion_queue_for_device(
@@ -393,5 +485,8 @@ impl LogicalDevice {
         for entry in all {
             release_buffer_gpu_resources(self, entry);
         }
+        // Device destroy flushes before destroying the device, so a
+        // queued external release always runs first.
+        self.drain_pending_external_releases();
     }
 }
