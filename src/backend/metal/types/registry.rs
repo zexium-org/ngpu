@@ -39,6 +39,13 @@ pub struct ResourceRegistry {
     accel: SlotAllocator,
     pending: Mutex<PendingFree>,
     shards: [Mutex<HandleShard>; REGISTRY_SHARD_COUNT],
+    /// Reverse slot -> owner map for residency declaration: a compute
+    /// bind names slots, and the encoder must `useResources` the bound
+    /// buffers/textures whether or not the caller declared uses
+    /// (explicit-barrier style declares nothing). Sampler/accel slots
+    /// are absent (samplers are not `MTLResource`s; accels are declared
+    /// wholesale). Leaf lock, never nested with shard locks.
+    by_slot: Mutex<HashMap<MetalSlotKey, BarrierResource>>,
 }
 
 impl ResourceRegistry {
@@ -59,6 +66,21 @@ impl ResourceRegistry {
         ] {
             allocator.set_reclaim_hook(Arc::clone(hook));
         }
+    }
+
+    fn bind_slot(&self, key: MetalSlotKey, resource: BarrierResource) {
+        self.by_slot.lock_unpoisoned().insert(key, resource);
+    }
+
+    fn unbind_slot(&self, key: MetalSlotKey) {
+        self.by_slot.lock_unpoisoned().remove(&key);
+    }
+
+    /// Owners of `keys`, aligned with the input; `None` for sampler/accel
+    /// slots and slots with no live owner.
+    pub fn resolve_slots(&self, keys: &[MetalSlotKey]) -> Vec<Option<BarrierResource>> {
+        let by_slot = self.by_slot.lock_unpoisoned();
+        keys.iter().map(|key| by_slot.get(key).copied()).collect()
     }
 
     /// Top hash bits index the shard; fallback to shard 0 is unreachable.
@@ -125,6 +147,10 @@ impl ResourceRegistry {
         self.shard(handle)
             .buffers
             .insert(handle, (local_index, BufferKind::Scattered));
+        self.bind_slot(
+            MetalSlotKey::StorageBuffer(local_index),
+            BarrierResource::Buffer(handle),
+        );
         Ok(local_index)
     }
 
@@ -140,6 +166,10 @@ impl ResourceRegistry {
         self.shard(handle)
             .buffers
             .insert(handle, (local_index, BufferKind::Broadcast));
+        self.bind_slot(
+            MetalSlotKey::UniformBuffer(local_index),
+            BarrierResource::Buffer(handle),
+        );
         Ok(local_index)
     }
 
@@ -153,11 +183,22 @@ impl ResourceRegistry {
     /// On exhaustion.
     pub fn register_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
         let local_index = Self::try_alloc_slot("texture", &self.texture)?;
-        self.shard(handle)
+        let replaced = self
+            .shard(handle)
             .textures
             .entry(handle)
             .or_default()
-            .sampled = Some(local_index);
+            .sampled
+            .replace(local_index);
+        if let Some(old) = replaced
+            && old != local_index
+        {
+            self.unbind_slot(MetalSlotKey::Texture(old));
+        }
+        self.bind_slot(
+            MetalSlotKey::Texture(local_index),
+            BarrierResource::Texture(handle),
+        );
         Ok(local_index)
     }
 
@@ -170,6 +211,7 @@ impl ResourceRegistry {
         barrier: Option<TimelineValue>,
         slot_pinned: bool,
     ) {
+        self.unbind_slot(MetalSlotKey::Texture(local_index));
         release_slot(
             local_index,
             barrier,
@@ -195,6 +237,10 @@ impl ResourceRegistry {
             .or_default()
             .storage
             .push(local_index);
+        self.bind_slot(
+            MetalSlotKey::StorageImage(local_index),
+            BarrierResource::Texture(handle),
+        );
         Ok(local_index)
     }
 
@@ -209,11 +255,24 @@ impl ResourceRegistry {
 
     /// Bind handle to a reserved slot; bumps no counters.
     pub fn bind_storage_image_slot(&self, handle: TextureHandle, local_index: u32) {
-        self.shard(handle)
-            .textures
-            .entry(handle)
-            .or_default()
-            .storage = vec![local_index];
+        let replaced = std::mem::replace(
+            &mut self
+                .shard(handle)
+                .textures
+                .entry(handle)
+                .or_default()
+                .storage,
+            vec![local_index],
+        );
+        for old in replaced {
+            if old != local_index {
+                self.unbind_slot(MetalSlotKey::StorageImage(old));
+            }
+        }
+        self.bind_slot(
+            MetalSlotKey::StorageImage(local_index),
+            BarrierResource::Texture(handle),
+        );
     }
 
     pub const fn storage_image_global_index(local_index: u32) -> u32 {
@@ -272,6 +331,7 @@ impl ResourceRegistry {
         let Some((local_index, access)) = removed else {
             return;
         };
+        self.unbind_slot(MetalSlotKey::from_buffer(access, local_index));
         let mut pending = self.pending.lock_unpoisoned();
         match access {
             BufferKind::Scattered => release_slot(
@@ -292,22 +352,37 @@ impl ResourceRegistry {
     }
 
     pub fn unregister_texture(&self, handle: TextureHandle) {
-        self.shard(handle).textures.remove(&handle);
+        let removed = self.shard(handle).textures.remove(&handle);
+        if let Some(slots) = removed {
+            for key in slots
+                .sampled
+                .map(MetalSlotKey::Texture)
+                .into_iter()
+                .chain(slots.storage.into_iter().map(MetalSlotKey::StorageImage))
+            {
+                self.unbind_slot(key);
+            }
+        }
     }
 
     /// Remove the handle mapping and return its slots; caller gates reuse.
     pub fn extract_texture_slots(&self, handle: TextureHandle) -> Vec<MetalSlotKey> {
-        self.shard(handle)
-            .textures
-            .remove(&handle)
-            .map_or_default(|slots| {
-                slots
-                    .sampled
-                    .map(MetalSlotKey::Texture)
-                    .into_iter()
-                    .chain(slots.storage.into_iter().map(MetalSlotKey::StorageImage))
-                    .collect()
-            })
+        let keys: Vec<MetalSlotKey> =
+            self.shard(handle)
+                .textures
+                .remove(&handle)
+                .map_or_default(|slots| {
+                    slots
+                        .sampled
+                        .map(MetalSlotKey::Texture)
+                        .into_iter()
+                        .chain(slots.storage.into_iter().map(MetalSlotKey::StorageImage))
+                        .collect()
+                });
+        for key in &keys {
+            self.unbind_slot(*key);
+        }
+        keys
     }
 
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<MetalSlotKey> {
@@ -348,12 +423,17 @@ impl ResourceRegistry {
     }
 
     pub fn extract_buffer_slots(&self, handle: BufferHandle) -> Vec<MetalSlotKey> {
-        self.shard(handle)
-            .buffers
-            .remove(&handle)
-            .map_or_default(|(local_index, access)| {
-                vec![MetalSlotKey::from_buffer(access, local_index)]
-            })
+        let keys: Vec<MetalSlotKey> =
+            self.shard(handle)
+                .buffers
+                .remove(&handle)
+                .map_or_default(|(local_index, access)| {
+                    vec![MetalSlotKey::from_buffer(access, local_index)]
+                });
+        for key in &keys {
+            self.unbind_slot(*key);
+        }
+        keys
     }
 
     pub fn free_slot(&self, key: MetalSlotKey) {

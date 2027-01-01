@@ -28,6 +28,29 @@ impl CommandRecorder<'_, '_> {
     ) -> Result<()> {
         let state = self.cx.state;
         let encoder = self.compute_encoder()?;
+        // Residency follows the bind, not declared uses: declaring
+        // nothing is legal explicit-barrier style, and undeclared
+        // argument-buffer access reads stale / drops writes. User
+        // words may carry bindless ids with no category metadata, so
+        // over-declare every category for each (as slot-usage
+        // recording does); a word that is not an id resolves to
+        // whatever live resource holds that slot, which only adds
+        // hazard tracking.
+        {
+            let categories: &[Option<super::ResourceCategory>] = self
+                .current_pipeline
+                .map_or(&[], |pipeline| &pipeline.push_constant_categories);
+            let mut keys = super::slots::collect_metal_slots_from_raw_bind(indices, categories);
+            for word in user {
+                super::slots::push_all_categories(&mut keys, *word);
+            }
+            super::super::residency::declare_bound_slots(
+                &encoder,
+                state,
+                &self.cx.logical_device.resource_registry,
+                &keys,
+            );
+        }
         if let Some(pipeline) = self.current_pipeline {
             crate::backend::with_layout_validation(state.validation, || {
                 crate::backend::validate_raw_binding_strides(
@@ -121,6 +144,15 @@ impl CommandRecorder<'_, '_> {
             stride,
         );
         let threads_per_group = thread_group_size(pipeline);
+        // Batch entries carry bindless ids in user words; declare
+        // their owners like a raw bind (see bind_resources_raw).
+        let keys = super::slots::collect_metal_slots_from_dispatch_batch(arg_data, count);
+        super::super::residency::declare_bound_slots(
+            &encoder,
+            self.cx.state,
+            &self.cx.logical_device.resource_registry,
+            &keys,
+        );
         self.in_debug_group(&encoder, label, || {
             self.encode_batch_entries(&encoder, threads_per_group, arg_data, entry_count)
         })
@@ -214,6 +246,11 @@ impl CommandRecorder<'_, '_> {
             buf_state.size
         );
         let threads_per_group = thread_group_size(pipeline);
+        super::super::residency::declare_resources(
+            &encoder,
+            state,
+            [(BarrierResource::Buffer(buffer), false)],
+        );
         if super::super::api_log::enabled() {
             super::super::api_log::log_dispatch_indirect(label, buffer, offset);
         }
