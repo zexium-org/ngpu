@@ -11,12 +11,11 @@ const UPLOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) fn submit_texture_upload_sync(
     state: &mut MetalState,
     device_handle: DeviceHandle,
-    command: &GpuCommand,
+    command: GpuCommand,
 ) -> Result<()> {
     let ctx = super::super::context::create(state, device_handle)?;
     let result = (|| {
-        let signal =
-            super::super::compute::submit(state, ctx, std::slice::from_ref(command), None)?;
+        let signal = super::super::compute::submit(state, ctx, vec![command], None)?;
         if !super::super::context::wait_until_device_seq_at_least(
             state,
             device_handle,

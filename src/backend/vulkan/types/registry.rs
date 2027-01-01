@@ -1,4 +1,4 @@
-use super::super::super::shared::SlotAllocator;
+use super::super::super::shared::{RequirementQueue, SlotAllocator};
 use super::super::super::{
     AccelerationStructureHandle, BufferHandle, SamplerHandle, TextureHandle,
 };
@@ -22,23 +22,6 @@ pub enum SlotKey {
     Accel(u32),
 }
 
-pub struct PendingSlotReclamation {
-    pub slot: SlotKey,
-    /// `(context_handle, min_seq_that_must_retire)` pairs.
-    pub requirements: Vec<(super::super::ContextHandle, u64)>,
-}
-
-pub(super) fn slot_requirements_met(
-    requirements: &[(super::super::ContextHandle, u64)],
-    completed_values: &HashMap<super::super::ContextHandle, u64>,
-) -> bool {
-    requirements.iter().all(|(ctx_id, required_seq)| {
-        completed_values
-            .get(ctx_id)
-            .is_none_or(|&v| v >= *required_seq)
-    })
-}
-
 /// Shared bindless state behind `Arc<Mutex<_>>`, so submit paths can lock it
 /// independently of the global backend mutex.
 pub struct DescriptorRegistry {
@@ -46,7 +29,7 @@ pub struct DescriptorRegistry {
     /// Per-context last-submitted seq referencing each slot; entry removed when
     /// the slot is queued for reclamation.
     pub slot_last_seen: FxHashMap<SlotKey, SmallContextMap<u64>>,
-    pub pending_slot_reclamations: Vec<PendingSlotReclamation>,
+    pub pending_slot_reclamations: RequirementQueue<super::super::ContextHandle, SlotKey>,
 }
 
 impl DescriptorRegistry {
@@ -54,7 +37,8 @@ impl DescriptorRegistry {
         Self {
             resource_registry,
             slot_last_seen: FxHashMap::default(),
-            pending_slot_reclamations: Vec::new(),
+            // Empty requirements: no context could reference the slot.
+            pending_slot_reclamations: RequirementQueue::new(false),
         }
     }
 
@@ -91,10 +75,8 @@ impl DescriptorRegistry {
                     .or_insert(seq);
             }
         }
-        self.pending_slot_reclamations.push(PendingSlotReclamation {
-            slot,
-            requirements: merged.into_iter().collect(),
-        });
+        self.pending_slot_reclamations
+            .push(merged.into_iter().collect(), slot);
     }
 
     pub(crate) fn reclaim_buffer_slots(
@@ -152,23 +134,14 @@ impl DescriptorRegistry {
 
     /// Takes a pre-snapshotted completion map, so no semaphore query happens under
     /// the descriptors lock. Missing entry: context destroyed, fully retired.
+    /// Epoch-bucketed: cost is `O(retired + contexts with pending slots)`,
+    /// independent of how many slots are still pending.
     pub(crate) fn drain_ready_slot_reclamations(
         &mut self,
         completed_values: &HashMap<super::super::ContextHandle, u64>,
     ) {
-        let mut i = 0;
-        while let Some(pending) = self.pending_slot_reclamations.get(i) {
-            let gpu_ready = pending.requirements.iter().all(|(ctx_id, required_seq)| {
-                completed_values
-                    .get(ctx_id)
-                    .is_none_or(|&v| v >= *required_seq)
-            });
-            if gpu_ready {
-                let entry = self.pending_slot_reclamations.swap_remove(i);
-                self.resource_registry.free_slot(entry.slot);
-            } else {
-                i += 1;
-            }
+        for (_, slot) in self.pending_slot_reclamations.drain_ready(completed_values) {
+            self.resource_registry.free_slot(slot);
         }
     }
 
@@ -196,6 +169,32 @@ impl DescriptorRegistry {
         slots: &[SlotKey],
         base: Vec<(super::super::ContextHandle, u64)>,
     ) -> Vec<(super::super::ContextHandle, u64)> {
+        // Single-epoch fast path: base and every slot map name at most
+        // one context (the common destroy), so fold the maximum in
+        // place with no HashMap allocation.
+        if base.len() <= 1 {
+            let mut single = base.first().copied();
+            let mut multi = false;
+            for &slot in slots {
+                if let Some(map) = self.slot_last_seen.get(&slot) {
+                    for (ctx, seq) in map.iter() {
+                        match single {
+                            None => single = Some((ctx, seq)),
+                            Some((held, value)) if held == ctx => {
+                                single = Some((held, value.max(seq)));
+                            }
+                            Some(_) => multi = true,
+                        }
+                    }
+                }
+            }
+            if !multi {
+                let mut base = base;
+                base.clear();
+                base.extend(single);
+                return base;
+            }
+        }
         let mut merged: HashMap<super::super::ContextHandle, u64> = base.into_iter().collect();
         for &slot in slots {
             if let Some(map) = self.slot_last_seen.get(&slot) {
@@ -318,6 +317,21 @@ fn try_alloc_slot(allocator: &SlotAllocator, category: &str) -> anyhow::Result<u
 impl ResourceRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Exhaustion in any category drains retired slot reclamations once
+    /// and retries; see `SlotAllocator::set_reclaim_hook`.
+    pub fn set_reclaim_hook(&self, hook: &Arc<dyn Fn() + Send + Sync>) {
+        for allocator in [
+            &self.storage_buffer,
+            &self.uniform_buffer,
+            &self.sampled_texture,
+            &self.storage_image,
+            &self.sampler,
+            &self.accel,
+        ] {
+            allocator.set_reclaim_hook(Arc::clone(hook));
+        }
     }
 
     /// Index is the top hash bits, below the shard count; shard-0 fallback is unreachable.

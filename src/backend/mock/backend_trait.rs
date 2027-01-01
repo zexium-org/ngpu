@@ -252,7 +252,7 @@ impl GpuBackendMut for MockBackend {
     fn submit_standalone(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         self.submit_standalone_impl(ctx, commands, sync)
@@ -261,7 +261,7 @@ impl GpuBackendMut for MockBackend {
     fn submit_graph(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         self.submit_graph_impl(ctx, commands, sync)

@@ -209,7 +209,7 @@ impl GpuBackendGraphicsMut for Dx12Backend {
             .entries
             .get_mut(&pipeline)
         {
-            ps.push_constant_categories = contract.categories();
+            ps.push_constant_categories = contract.categories().into();
             ps.push_constant_slot_kinds = contract
                 .resources
                 .iter()

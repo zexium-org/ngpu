@@ -58,7 +58,6 @@ pub fn init_context(
     device_handle: super::super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
-    ld.drain_slot_reclamations(&state.contexts.map, device_handle);
     let (selector, selector_slot) =
         create_scattered_u32_buffer_registered(state, instance, device_handle, ld, 1)?;
     let (device_table, table_slot) = create_scattered_u32_buffer_registered(

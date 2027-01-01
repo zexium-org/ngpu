@@ -263,7 +263,7 @@ pub(in crate::backend::dx12) fn create_mesh(
             vertex_stride: 0,
             topology: crate::types::PrimitiveTopology::TriangleList,
             parameter_block_layouts: Vec::new(),
-            push_constant_categories: cats,
+            push_constant_categories: cats.into(),
             push_constant_slot_kinds: slot_kinds,
             binding_element_strides: strides,
             shader_debug_name,

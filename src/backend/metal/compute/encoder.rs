@@ -20,8 +20,10 @@ pub(in super::super) fn resolve_context_residency(
 }
 
 /// Per-resource `useResources` gives hazard tracking (`use_heap` alone is only
-/// residency; validation rejects argument-buffer access without it), batched
-/// to O(1) `msg_send`s. `pass` carries timing samples when enabled.
+/// residency; validation rejects argument-buffer access without it). Buffers
+/// and textures are declared from the submission's declared uses by the
+/// recorder (see residency.rs); only accels are declared wholesale here.
+/// `pass` carries timing samples when enabled.
 pub(in super::super) fn begin_compute_encoder(
     command_buffer: &mtl::CommandBufferRef,
     pass: Option<&mtl::ComputePassDescriptorRef>,
@@ -48,12 +50,10 @@ pub(in super::super) fn begin_compute_encoder(
         .lock_unpoisoned()
         .use_heaps_for_compute(&encoder);
 
-    // Resolve residency at encoder-open time, not once per submission:
-    // recording can create/destroy resources (staging, accel scratch,
-    // slot reuse) after a submission-level snapshot, and declaring a
-    // stale list leaves argument-buffer accesses non-resident (reads
-    // return zero, writes drop, varying by run). The context cache makes
-    // this a dirty-flag check in steady state.
+    // Resolve the accel residency list at encoder-open time, not once
+    // per submission: recording can create/destroy accels after a
+    // submission-level snapshot. The context cache makes this a
+    // dirty-flag check in steady state.
     let residency = resolve_context_residency(state, ctx, logical_device);
     unsafe {
         residency.declare_for_compute(&encoder);

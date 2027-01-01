@@ -287,11 +287,11 @@ impl crate::backend::ContextSubmitSession for Dx12SubmitSession {
     fn submit_graph(
         &self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<TimelineValue> {
         let scope = self.scope();
         scope.assert_ctx(ctx);
-        compute::submit_graph_with_scope(&scope, scope.ctx, commands, sync)
+        compute::submit_graph_with_scope(&scope, scope.ctx, &commands, sync)
     }
 }

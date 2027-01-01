@@ -182,7 +182,7 @@ pub(in crate::backend::metal) fn submit_frame(
     };
 
     if !pending.is_empty() {
-        return compute::submit(state, frame.context, &pending, None);
+        return compute::submit(state, frame.context, pending, None);
     }
 
     let sc_arc = state

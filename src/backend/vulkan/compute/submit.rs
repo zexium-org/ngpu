@@ -10,7 +10,7 @@ use super::{
 pub(in super::super) fn submit(
     state: &super::super::types::VulkanState,
     ctx: super::super::ContextHandle,
-    commands: &[GpuCommand],
+    commands: Vec<GpuCommand>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     submit_with_scope(

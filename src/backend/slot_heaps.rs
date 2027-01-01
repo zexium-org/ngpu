@@ -83,6 +83,59 @@ struct Class<M> {
     /// Monotonic while the class lives, so a live slot's heap id never aliases another block.
     next_id: u32,
     retained_empty_bytes: u64,
+    /// Heap ids that may hold a free slot, LIFO. Entries go stale when a
+    /// heap fills or is freed; `acquire` discards stale ids on sight, so
+    /// each push is paid for once (amortized O(1) block selection).
+    free_stack: Vec<u32>,
+    /// Heap id -> index in `heaps`, so `release` needs no block scan.
+    positions: HashMap<u32, usize>,
+    /// Blocks reserved but not yet committed (driver allocation happens
+    /// outside the caller's lock); counted for growth sizing.
+    reserved_blocks: u32,
+}
+
+/// A block allocation reserved under the lock, to be fulfilled by the
+/// driver outside it. Commit with the allocated memory, or cancel on
+/// failure; dropping the token without either leaks the reservation
+/// count (growth sizing only, never correctness).
+#[derive(Debug)]
+pub struct Reservation {
+    key: ClassKey,
+    slot_count: u32,
+}
+
+impl Reservation {
+    /// Bytes to allocate for this reservation; `None` on size overflow.
+    pub(crate) fn bytes(&self) -> Option<u64> {
+        self.key.stride().checked_mul(u64::from(self.slot_count))
+    }
+
+    /// Halve the block after an allocation failure; `false` at one slot.
+    pub(crate) const fn shrink(&mut self) -> bool {
+        if self.slot_count <= 1 {
+            return false;
+        }
+        self.slot_count /= 2;
+        true
+    }
+
+    /// Install a block allocated for this reservation; the caller takes
+    /// slot 0. Consumes the token, so it commits or cancels exactly once.
+    pub(crate) fn commit<M: Clone>(self, heaps: &mut SlotHeaps<M>, memory: M) -> Placement<M> {
+        heaps.commit_reservation(self.key, self.slot_count, memory)
+    }
+
+    /// Abandon this reservation after allocation failed at one slot.
+    /// Consumes the token, so it commits or cancels exactly once.
+    pub(crate) fn cancel<M: Clone>(self, heaps: &mut SlotHeaps<M>) {
+        heaps.cancel_reservation(self.key);
+    }
+}
+
+/// Result of [`SlotHeaps::acquire_or_reserve`].
+pub enum AcquireOutcome<M> {
+    Placed(Placement<M>),
+    Reserve(Reservation),
 }
 
 pub struct SlotHeaps<M> {
@@ -108,80 +161,86 @@ pub fn next_slot_count(live_blocks: u32, stride: u64) -> u32 {
 }
 
 impl<M: Clone> SlotHeaps<M> {
-    /// Take a free slot of `key`, creating a block via `allocate(bytes)` when none is free.
-    /// On failure, retries with half as many slots down to one, so memory pressure degrades
-    /// instead of failing; `allocate` must tolerate repeated calls and leave nothing on failure.
-    ///
-    /// # Errors
-    /// Every attempt failed or the size overflows; no state changes (a new class is removed).
-    pub(crate) fn acquire(
-        &mut self,
-        key: ClassKey,
-        mut allocate: impl FnMut(u64) -> Result<M>,
-    ) -> Result<Placement<M>> {
+    /// Take a free slot of `key` if one exists; otherwise reserve a new
+    /// block. The caller allocates [`Reservation::bytes`] without holding
+    /// any lock, then calls [`Reservation::commit`] (or
+    /// [`Reservation::cancel`] after shrinking to one slot fails).
+    pub(crate) fn acquire_or_reserve(&mut self, key: ClassKey) -> AcquireOutcome<M> {
         let stride = key.stride();
         let class = self.classes.entry(key).or_insert_with(|| Class {
             heaps: Vec::new(),
             next_id: 0,
             retained_empty_bytes: 0,
+            free_stack: Vec::new(),
+            positions: HashMap::new(),
+            reserved_blocks: 0,
         });
-        let mut reused = None;
-        for heap in &mut class.heaps {
+        while let Some(&heap_id) = class.free_stack.last() {
+            let Some(&position) = class.positions.get(&heap_id) else {
+                class.free_stack.pop();
+                continue;
+            };
+            let Some(heap) = class.heaps.get_mut(position) else {
+                class.free_stack.pop();
+                continue;
+            };
             let was_empty = heap.is_empty();
-            if let Some(index) = heap.free.pop() {
-                reused = Some((
-                    heap.memory.clone(),
-                    heap.id,
-                    index,
-                    was_empty.then(|| heap.bytes(stride)),
-                ));
-                break;
+            let Some(index) = heap.free.pop() else {
+                class.free_stack.pop();
+                continue;
+            };
+            if heap.free.is_empty() {
+                class.free_stack.pop();
             }
-        }
-        if let Some((memory, heap, index, retained_bytes)) = reused {
-            if let Some(bytes) = retained_bytes {
+            let memory = heap.memory.clone();
+            if was_empty {
+                let bytes = heap.bytes(stride);
                 class.retained_empty_bytes = class.retained_empty_bytes.saturating_sub(bytes);
                 self.retained_empty_bytes = self.retained_empty_bytes.saturating_sub(bytes);
             }
-            return Ok(Placement {
+            return AcquireOutcome::Placed(Placement {
                 memory,
                 offset: u64::from(index) * stride,
                 slot: Slot {
                     class: key,
-                    heap,
+                    heap: heap_id,
                     index,
                 },
             });
         }
-        let live_blocks = u32::try_from(class.heaps.len()).unwrap_or(u32::MAX);
-        let mut slot_count = next_slot_count(live_blocks, stride);
-        let memory = loop {
-            let Some(bytes) = stride.checked_mul(u64::from(slot_count)) else {
-                if class.heaps.is_empty() {
-                    self.classes.remove(&key);
-                }
-                anyhow::bail!("image heap size overflows");
-            };
-            match allocate(bytes) {
-                Ok(memory) => break memory,
-                Err(error) if slot_count == 1 => {
-                    if class.heaps.is_empty() {
-                        self.classes.remove(&key);
-                    }
-                    return Err(error);
-                }
-                Err(_) => slot_count /= 2,
-            }
-        };
+        let live_blocks = u32::try_from(class.heaps.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(class.reserved_blocks);
+        class.reserved_blocks = class.reserved_blocks.saturating_add(1);
+        AcquireOutcome::Reserve(Reservation {
+            key,
+            slot_count: next_slot_count(live_blocks, stride),
+        })
+    }
+
+    fn commit_reservation(&mut self, key: ClassKey, slot_count: u32, memory: M) -> Placement<M> {
+        let class = self.classes.entry(key).or_insert_with(|| Class {
+            heaps: Vec::new(),
+            next_id: 0,
+            retained_empty_bytes: 0,
+            free_stack: Vec::new(),
+            positions: HashMap::new(),
+            reserved_blocks: 0,
+        });
+        class.reserved_blocks = class.reserved_blocks.saturating_sub(1);
         let id = class.next_id;
         class.next_id = class.next_id.saturating_add(1);
+        class.positions.insert(id, class.heaps.len());
+        if slot_count > 1 {
+            class.free_stack.push(id);
+        }
         class.heaps.push(Heap {
             id,
             memory: memory.clone(),
             slot_count,
             free: (1..slot_count).rev().collect(),
         });
-        Ok(Placement {
+        Placement {
             memory,
             offset: 0,
             slot: Slot {
@@ -189,7 +248,52 @@ impl<M: Clone> SlotHeaps<M> {
                 heap: id,
                 index: 0,
             },
-        })
+        }
+    }
+
+    /// An emptied class is removed, matching a failed [`Self::acquire`].
+    fn cancel_reservation(&mut self, key: ClassKey) {
+        if let Some(class) = self.classes.get_mut(&key) {
+            class.reserved_blocks = class.reserved_blocks.saturating_sub(1);
+            if class.heaps.is_empty() && class.reserved_blocks == 0 {
+                self.classes.remove(&key);
+            }
+        }
+    }
+
+    /// Take a free slot of `key`, creating a block via `allocate(bytes)` when none is free.
+    /// On failure, retries with half as many slots down to one, so memory pressure degrades
+    /// instead of failing; `allocate` must tolerate repeated calls and leave nothing on failure.
+    /// Callers holding a lock should prefer the reservation API so the
+    /// driver allocation runs outside the lock.
+    ///
+    /// # Errors
+    /// Every attempt failed or the size overflows; no state changes (a new class is removed).
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn acquire(
+        &mut self,
+        key: ClassKey,
+        mut allocate: impl FnMut(u64) -> Result<M>,
+    ) -> Result<Placement<M>> {
+        let mut reservation = match self.acquire_or_reserve(key) {
+            AcquireOutcome::Placed(placement) => return Ok(placement),
+            AcquireOutcome::Reserve(reservation) => reservation,
+        };
+        loop {
+            let Some(bytes) = reservation.bytes() else {
+                reservation.cancel(self);
+                anyhow::bail!("image heap size overflows");
+            };
+            match allocate(bytes) {
+                Ok(memory) => return Ok(reservation.commit(self, memory)),
+                Err(error) => {
+                    if !reservation.shrink() {
+                        reservation.cancel(self);
+                        return Err(error);
+                    }
+                }
+            }
+        }
     }
 
     /// Return `slot`; yields memory of a block that emptied over the retention budget for the caller to free.
@@ -197,9 +301,13 @@ impl<M: Clone> SlotHeaps<M> {
         let stride = slot.class.stride();
         let (position, emptied_bytes, class_retained) = {
             let class = self.classes.get_mut(&slot.class)?;
-            let position = class.heaps.iter().position(|heap| heap.id == slot.heap)?;
+            let position = *class.positions.get(&slot.heap)?;
             let heap = class.heaps.get_mut(position)?;
+            let was_full = heap.free.is_empty();
             heap.free.push(slot.index);
+            if was_full {
+                class.free_stack.push(slot.heap);
+            }
             if !heap.is_empty() {
                 return None;
             }
@@ -221,7 +329,11 @@ impl<M: Clone> SlotHeaps<M> {
         }
         let class = self.classes.get_mut(&slot.class)?;
         let memory = class.heaps.swap_remove(position).memory;
-        if class.heaps.is_empty() {
+        class.positions.remove(&slot.heap);
+        if let Some(moved) = class.heaps.get(position) {
+            class.positions.insert(moved.id, position);
+        }
+        if class.heaps.is_empty() && class.reserved_blocks == 0 {
             self.classes.remove(&slot.class);
         }
         Some(memory)
@@ -441,6 +553,31 @@ mod tests {
             })
             .unwrap();
         assert_eq!(sizes, vec![64 << 20]);
+    }
+
+    #[test]
+    fn reservation_commit_and_cancel() {
+        let mut heaps = SlotHeaps::<u32>::default();
+        let k = key(64, 64);
+        // Cancelled reservation leaves no class behind.
+        let AcquireOutcome::Reserve(reservation) = heaps.acquire_or_reserve(k) else {
+            panic!("empty heaps must reserve");
+        };
+        assert_eq!(reservation.bytes(), Some(64));
+        reservation.cancel(&mut heaps);
+        assert!(heaps.classes.is_empty());
+        // Committed reservation places slot 0; the next acquire reuses
+        // the block's free slot without reserving.
+        let AcquireOutcome::Reserve(reservation) = heaps.acquire_or_reserve(k) else {
+            panic!("empty heaps must reserve");
+        };
+        let placed = reservation.commit(&mut heaps, 7);
+        assert_eq!((placed.memory, placed.offset), (7, 0));
+        heaps.release(&placed.slot);
+        let AcquireOutcome::Placed(again) = heaps.acquire_or_reserve(k) else {
+            panic!("released slot must place directly");
+        };
+        assert_eq!((again.memory, again.offset), (7, 0));
     }
 
     #[test]

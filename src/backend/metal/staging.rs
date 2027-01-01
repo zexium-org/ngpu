@@ -6,11 +6,14 @@
 //! bytes were observed on the paravirtual device, same hazard as the
 //! argument-buffer staging).
 
-use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore, StagingBeltSession};
+use super::super::shared::{
+    BeltChunk as BeltChunkTrait, SizeClassPool, StagingBeltCore, StagingBeltSession,
+};
 use super::mtl;
 use crate::checked::CheckedAt;
 use anyhow::Result;
 use mtl::{MTLBuffer as _, MTLDevice as _};
+use std::collections::VecDeque;
 
 pub(super) use super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
@@ -71,17 +74,21 @@ impl StagingBelt {
 
     /// Recycle chunks whose token is `<= completed` (GPU copy finished).
     pub fn reclaim(&mut self, completed: u64) {
-        while let Some(i) = self
+        // Epoch FIFO: head batch only.
+        while self
             .core
             .in_flight
-            .iter()
-            .position(|(token, _)| *token <= completed)
+            .front()
+            .is_some_and(|(token, _)| *token <= completed)
         {
-            let (_, mut chunks) = self.core.in_flight.remove(i);
-            for ch in &mut chunks {
-                ch.reset();
+            let Some((_, chunks)) = self.core.in_flight.pop_front() else {
+                break;
+            };
+            for mut chunk in chunks {
+                chunk.reset();
+                let capacity = BeltChunkTrait::capacity(&chunk);
+                self.core.free.push(chunk, capacity);
             }
-            self.core.free.extend(chunks);
         }
     }
 
@@ -161,22 +168,22 @@ fn allocate_texture_staging_entry(
 
 /// Free-list pool of texture-upload staging buffers, timeline-gated like the belt.
 pub(super) struct TextureStagingPool {
-    free: Vec<TextureStagingEntry>,
-    in_flight: Vec<(u64, Vec<TextureStagingEntry>)>,
+    free: SizeClassPool<TextureStagingEntry>,
+    in_flight: VecDeque<(u64, Vec<TextureStagingEntry>)>,
 }
 
 impl TextureStagingPool {
     pub const fn new() -> Self {
         Self {
-            free: Vec::new(),
-            in_flight: Vec::new(),
+            free: SizeClassPool::new(),
+            in_flight: VecDeque::new(),
         }
     }
 
     pub fn acquire(&mut self, device: &mtl::DeviceRef, size: u64) -> Result<TextureStagingEntry> {
         let _tz = crate::tracy_zone!("mtl.texture_staging.acquire");
-        if let Some(pos) = self.free.iter().rposition(|e| e.capacity >= size) {
-            return Ok(self.free.swap_remove(pos));
+        if let Some(entry) = self.free.pop_fit(size, |entry| entry.capacity) {
+            return Ok(entry);
         }
         allocate_texture_staging_entry(device, size)
     }
@@ -184,25 +191,30 @@ impl TextureStagingPool {
     pub fn release(&mut self, timeline_value: u64, entries: Vec<TextureStagingEntry>) {
         if !entries.is_empty() {
             let _tz = crate::tracy_zone!("mtl.texture_staging.release");
-            self.in_flight.push((timeline_value, entries));
+            self.in_flight.push_back((timeline_value, entries));
         }
     }
 
     pub fn reclaim(&mut self, completed: u64) {
         let _tz = crate::tracy_zone!("mtl.texture_staging.reclaim");
-        while let Some(i) = self
+        while self
             .in_flight
-            .iter()
-            .position(|(token, _)| *token <= completed)
+            .front()
+            .is_some_and(|(token, _)| *token <= completed)
         {
-            let (_, entries) = self.in_flight.swap_remove(i);
-            self.free.extend(entries);
+            let Some((_, entries)) = self.in_flight.pop_front() else {
+                break;
+            };
+            for entry in entries {
+                let capacity = entry.capacity;
+                self.free.push(entry, capacity);
+            }
         }
     }
 
     /// Drop all entries; safe anytime (`MTLBuffer` is ARC-managed).
     pub fn destroy_all(&mut self) {
-        self.free.clear();
+        drop(self.free.drain_all());
         for (_, entries) in self.in_flight.drain(..) {
             drop(entries);
         }

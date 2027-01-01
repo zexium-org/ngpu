@@ -106,10 +106,12 @@ pub trait PresentGpuWork: Send {
 /// without the global backend mutex. Create/destroy still take it; on Metal they also take
 /// the shared tables' write guard, waiting out in-flight session recordings.
 pub trait ContextSubmitSession: Send + Sync {
+    /// Commands are owned: backends may move them into recording/log
+    /// structures instead of cloning the stream.
     fn submit_graph(
         &self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue>;
 }

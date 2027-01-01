@@ -11,6 +11,7 @@ use crate::error::NgpuError;
 use crate::signal::Signal;
 use crate::timeline::TimelineValue;
 use crate::use_stamp::StampGuard;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,7 +48,9 @@ impl Queue {
     ) -> Result<SubmissionIndex> {
         let mut commands = Vec::new();
         let mut leases = Vec::new();
+        let mut seen_leases: HashSet<usize> = HashSet::new();
         let mut stamps: Vec<StampGuard> = Vec::new();
+        let mut seen_stamps: HashSet<usize> = HashSet::new();
         // Hold recorded resources through derivation + submission; dropping
         // keepalives earlier would tracker-forget resources before their own
         // submission derives, skipping needed barriers.
@@ -60,18 +63,15 @@ impl Queue {
             }
             commands.extend(buffer.commands);
             keepalive.extend(buffer.keepalive);
+            // Hash-set dedup by identity: the linear scans were O(L^2)/O(S^2)
+            // in leases/stamps per submit.
             for lease in buffer.leases {
-                if !leases
-                    .iter()
-                    .any(|held: &Arc<super::super::resource::TextureLease>| {
-                        Arc::ptr_eq(held, &lease)
-                    })
-                {
+                if seen_leases.insert(Arc::as_ptr(&lease) as usize) {
                     leases.push(lease);
                 }
             }
             for guard in buffer.stamps {
-                if !stamps.iter().any(|held| held.same_stamp(&guard)) {
+                if seen_stamps.insert(guard.stamp_ptr()) {
                     stamps.push(guard);
                 }
             }
@@ -94,22 +94,34 @@ impl Queue {
             let resources = submit_resources(&commands);
             let _resource_guards = self.context.runtime().lock_submit_resources(&resources);
             lower_compute_bindings(&mut commands)?;
-            // Derive/commit under a short tracker lock. On submit failure the
-            // tracker stays advanced, but only conservatively (extra barriers).
+            // Derive/commit under a short tracker lock. Derivation runs in a
+            // tracker transaction (undo log, O(touched)) instead of cloning
+            // the whole tracker O(tracked); on derivation failure it rolls
+            // back. On backend submit failure the tracker stays advanced,
+            // but only conservatively (extra barriers).
             let commands = {
-                let mut tracker_guard = self.context.lock_usage_tracker();
-                let mut tracker = tracker_guard.clone();
-                let commands = derive_barriers(commands, &mut tracker)?;
-                tracker.submit_boundary();
-                *tracker_guard = tracker;
-                commands
+                let mut tracker = self.context.lock_usage_tracker();
+                let checkpoint = tracker.begin_transaction();
+                match derive_barriers(commands, &mut tracker) {
+                    Ok(commands) => {
+                        tracker.submit_boundary();
+                        tracker.commit_transaction(checkpoint);
+                        drop(tracker);
+                        commands
+                    }
+                    Err(error) => {
+                        tracker.rollback_transaction(checkpoint);
+                        drop(tracker);
+                        return Err(error);
+                    }
+                }
             };
             #[cfg(test)]
             self.context.run_submit_hook(&resources);
             let value = self
                 .context
                 .submit_session()?
-                .submit_graph(self.context.backend_handle(), &commands, None)
+                .submit_graph(self.context.backend_handle(), commands, None)
                 .map_err(|error| self.context.classify(error))?;
             self.context.advance_high_water_timeline(value);
             for guard in &stamps {

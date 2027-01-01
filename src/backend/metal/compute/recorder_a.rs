@@ -37,6 +37,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             has_recorded_gpu_work: false,
             blit_touched_bufs: Vec::new(),
             blit_touched_texs: Vec::new(),
+            pending_declared: Vec::new(),
             timer,
             last_push_bytes: None,
         }
@@ -135,8 +136,17 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 anyhow::bail!("Metal backend does not support ray tracing pipelines")
             }
             GpuCommand::ResourceBarrier(barriers) => self.resource_barrier(barriers),
-            // Declaration only; the queue inserts barriers ahead of it.
-            GpuCommand::FrameTableStaging { .. } | GpuCommand::DeclaredUses(_) => Ok(()),
+            // Residency source: declare on the open compute encoder, or
+            // queue for the next one. Barriers were derived by the queue.
+            GpuCommand::DeclaredUses(uses) => {
+                if let ActiveEncoder::Compute(encoder) = &self.active {
+                    super::super::residency::declare_declared_uses(encoder, self.cx.state, uses);
+                } else {
+                    self.pending_declared.extend_from_slice(uses);
+                }
+                Ok(())
+            }
+            GpuCommand::FrameTableStaging { .. } => Ok(()),
         }
     }
 
@@ -163,6 +173,10 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             self.cx.logical_device,
             self.cx.snapshot.as_ref(),
         )?;
+        if !self.pending_declared.is_empty() {
+            let pending = std::mem::take(&mut self.pending_declared);
+            super::super::residency::declare_declared_uses(&encoder, self.cx.state, &pending);
+        }
         if let Some(pipeline) = self.current_pipeline {
             encoder.setComputePipelineState(&pipeline.pipeline);
         }

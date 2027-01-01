@@ -136,6 +136,7 @@ pub(in crate::backend::metal) fn create(
         descriptors: Arc::new(Mutex::new(DescriptorRegistry::new(Arc::clone(
             &resource_registry,
         )))),
+        context_waiters: Mutex::new(std::collections::HashMap::new()),
         resource_registry,
         timeline_next: Arc::new(AtomicU64::new(1)),
         timeline_scheduled_max: AtomicU64::new(0),
@@ -148,14 +149,21 @@ pub(in crate::backend::metal) fn create(
         )?),
         residency: super::super::residency::DeviceResidency::connect(
             handle,
-            &state.resources.buffers,
-            &state.resources.textures,
             &state.resources.accels,
         ),
         device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         cb_error: Mutex::new(None),
     });
 
+    // Slot exhaustion drains retired reclamations and retries once,
+    // instead of every creation draining speculatively.
+    let weak_ld = Arc::downgrade(&ld);
+    let reclaim_hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Some(ld) = weak_ld.upgrade() {
+            ld.drain_slot_reclamations();
+        }
+    });
+    ld.resource_registry.set_reclaim_hook(&reclaim_hook);
     super::super::frame_table::init_device(ld.as_ref());
     state.devices.logical.insert(handle, ld);
 

@@ -57,7 +57,6 @@ pub(in crate::backend::dx12) fn init_context(
     device_handle: super::super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
-    ld.drain_slot_reclamations(&state.contexts.fences);
     let (selector, selector_slot) = create_scattered_u32_buffer_registered(
         state,
         device_handle,

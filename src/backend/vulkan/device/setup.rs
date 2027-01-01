@@ -455,6 +455,16 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         compute_queue_topology
     );
     if let Some(ld) = state.devices.logical.get(&handle).cloned() {
+        // Slot exhaustion drains retired reclamations and retries once,
+        // instead of every creation draining speculatively.
+        let weak_ld = Arc::downgrade(&ld);
+        let contexts = state.contexts.map.clone();
+        let reclaim_hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(ld) = weak_ld.upgrade() {
+                ld.drain_slot_reclamations(&contexts, handle);
+            }
+        });
+        ld.resource_registry.set_reclaim_hook(&reclaim_hook);
         super::super::frame_table::reserve_device_bindless_slots(&ld);
         if let Err(e) = create_device_owner_context(state, handle, &ld) {
             // Unpublish before teardown so no registered orphan device (or

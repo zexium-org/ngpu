@@ -61,6 +61,14 @@ impl ResourceRegistry {
         Self::default()
     }
 
+    /// Exhaustion in either heap drains retired slot reclamations once
+    /// and retries; see `SlotAllocator::set_reclaim_hook`.
+    pub fn set_reclaim_hook(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.cbv_srv_uav
+            .set_reclaim_hook(std::sync::Arc::clone(&hook));
+        self.sampler.set_reclaim_hook(hook);
+    }
+
     fn alloc_cbv_srv_uav(&self) -> anyhow::Result<u32> {
         self.cbv_srv_uav.try_alloc().ok_or_else(|| {
             anyhow::anyhow!(

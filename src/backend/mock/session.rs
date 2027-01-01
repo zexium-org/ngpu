@@ -12,7 +12,7 @@ impl crate::backend::ContextSubmitSession for MockSubmitSession {
     fn submit_graph(
         &self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         debug_assert_eq!(

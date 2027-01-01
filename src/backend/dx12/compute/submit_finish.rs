@@ -5,7 +5,6 @@ use super::{
     release_device_direct_slot, resolve_epoch_waits, tracy_zone,
 };
 use crate::sync::MutexExt as _;
-use crate::sync::RwLockExt as _;
 use anyhow::Context as _;
 use windows::core::Interface as _;
 
@@ -410,13 +409,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
         used_slots.iter().copied(),
     );
 
-    {
-        let fences = scope.context_fences.read_unpoisoned();
-        let dev = scope.ld();
-        let descriptors_arc = std::sync::Arc::clone(&dev.descriptors);
-        let mut registry = descriptors_arc.lock_unpoisoned();
-        registry.drain_ready_slot_reclamations(&fences);
-    }
+    scope.ld().drain_slot_reclamations(scope.context_fences);
 
     retire_pending_deletions(scope, fence_value, pending_deletions);
     finish_staging(

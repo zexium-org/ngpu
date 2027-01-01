@@ -1,11 +1,20 @@
-//! Incrementally patched `MTLResource` residency sets: resource-table mutations
-//! patch deduplicated tiers in `O(1)`; views sharing a resident `MTLBuffer` and
-//! other devices' mutations emit no invalidation. Each context caches an immutable
-//! snapshot locally, so steady-state submits take no shared lock.
+//! Metal residency declaration derived from declared uses.
+//!
+//! Compute encoders declare exactly the buffers/textures named by the
+//! submission's `DeclaredUses` markers (plus explicit barrier
+//! resources), instead of every live resource on the device: encoder
+//! cost is O(declared uses), independent of total resource count.
+//! Undeclared argument-buffer access was already outside the barrier
+//! contract, so it gains no residency here either.
+//!
+//! Acceleration structures are the exception: no declaration channel
+//! names them (`ResourceUse` covers buffers/textures only), so the
+//! device keeps an incrementally patched accel set, snapshotted once
+//! per mutation batch and cached per context.
 
-use super::super::{AccelerationStructureHandle, BufferHandle, DeviceHandle, TextureHandle};
+use super::super::{AccelerationStructureHandle, BarrierResource, DeclaredUse, DeviceHandle};
 use super::mtl;
-use super::types::{AccelState, BufferState, TextureState};
+use super::types::{AccelState, MetalState};
 use crate::observer::{ObservableTable, RefCountedSet, Signal, Subscription, TableEvent};
 use crate::sync::MutexExt;
 use mtl::MTLComputeCommandEncoder as _;
@@ -14,41 +23,86 @@ use std::sync::{Arc, Mutex};
 
 const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
 
-#[inline]
-fn buffer_resource_ptr(state: &BufferState) -> Option<usize> {
-    if state.is_withdraw_staging {
-        return None;
+fn declare_ptrs(
+    encoder: &mtl::ComputeCommandEncoderRef,
+    ptrs: &[usize],
+    usage: mtl::MTLResourceUsage,
+) {
+    if ptrs.is_empty() {
+        return;
     }
-    let buf_ref: &mtl::BufferRef = &state.buffer;
-    let res_ref: &mtl::ResourceRef = mtl::as_resource(buf_ref);
-    Some(std::ptr::from_ref(res_ref) as usize)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TextureTier {
-    ReadWrite,
-    ReadOnly,
-}
-
-/// Parent plus every storage view: a mip view is its own `MTLTexture`
-/// resource, and declaring only the parent leaves the view non-resident
-/// for argument-buffer access (shader reads return zero, writes drop).
-fn texture_entries(state: &TextureState) -> Vec<(TextureTier, usize)> {
-    let tier = if state.is_storage_image {
-        TextureTier::ReadWrite
-    } else {
-        TextureTier::ReadOnly
+    // SAFETY: ptrs hold live `MTLResource` pointers (caller holds the
+    // shared state borrow) and `&ResourceRef` is pointer-sized.
+    let refs = unsafe {
+        std::slice::from_raw_parts(ptrs.as_ptr().cast::<&mtl::ResourceRef>(), ptrs.len())
     };
-    let ptr = |texture: &mtl::TextureRef| std::ptr::from_ref(mtl::as_resource(texture)) as usize;
-    let mut entries = Vec::with_capacity(1 + state.storage_views.len());
-    entries.push((tier, ptr(&state.texture)));
-    entries.extend(
-        state
-            .storage_views
-            .iter()
-            .map(|view| (TextureTier::ReadWrite, ptr(view))),
+    unsafe {
+        encoder.useResources_count_usage(std::ptr::NonNull::from(refs).cast(), refs.len(), usage);
+    }
+}
+
+/// Declare the resources named by `uses` on `encoder`, batched into at
+/// most two `useResources` calls. Storage mip views are declared
+/// read/write alongside their parent: a view is its own `MTLTexture`
+/// resource, and declaring only the parent leaves view access
+/// non-resident (shader reads return zero, writes drop).
+pub(super) fn declare_declared_uses(
+    encoder: &mtl::ComputeCommandEncoderRef,
+    state: &MetalState,
+    uses: &[DeclaredUse],
+) {
+    let mut rw: Vec<usize> = Vec::new();
+    let mut ro: Vec<usize> = Vec::new();
+    for declared in uses {
+        match declared.resource {
+            BarrierResource::Buffer(handle) => {
+                let Some(buffer) = state.resources.buffers.get(&handle) else {
+                    continue;
+                };
+                if buffer.is_withdraw_staging {
+                    continue;
+                }
+                let ptr = std::ptr::from_ref(mtl::as_resource(&*buffer.buffer)) as usize;
+                if declared.usage.writes() {
+                    rw.push(ptr);
+                } else {
+                    ro.push(ptr);
+                }
+            }
+            BarrierResource::Texture(handle) => {
+                let Some(texture) = state.resources.textures.get(&handle) else {
+                    continue;
+                };
+                let ptr = std::ptr::from_ref(mtl::as_resource(&*texture.texture)) as usize;
+                if declared.usage.writes() || texture.is_storage_image {
+                    rw.push(ptr);
+                } else {
+                    ro.push(ptr);
+                }
+                rw.extend(
+                    texture
+                        .storage_views
+                        .iter()
+                        .map(|view| std::ptr::from_ref(mtl::as_resource(&**view)) as usize),
+                );
+            }
+            // Depth attachments are render-pass ordered, not sampled.
+            BarrierResource::DepthAttachment(_) => {}
+        }
+    }
+    // A resource declared both ways must be read/write; dedupe within
+    // each tier and drop read-only duplicates of read/write entries.
+    rw.sort_unstable();
+    rw.dedup();
+    ro.sort_unstable();
+    ro.dedup();
+    ro.retain(|ptr| rw.binary_search(ptr).is_err());
+    declare_ptrs(
+        encoder,
+        &rw,
+        mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
     );
-    entries
+    declare_ptrs(encoder, &ro, mtl::MTLResourceUsage::Read);
 }
 
 #[inline]
@@ -60,95 +114,33 @@ fn accel_resource_ptr(state: &AccelState) -> usize {
 
 #[derive(Default)]
 pub struct ResidencyLists {
-    rw: Box<[usize]>,
-    ro: Box<[usize]>,
     accel: Box<[usize]>,
 }
 
 impl ResidencyLists {
-    /// Declare resident resources on `encoder` in at most three `use_resources` calls.
+    /// Declare every accel on `encoder` (see module docs for why
+    /// accels have no declared-use channel).
     ///
     /// # Safety
-    /// Caller must hold a shared `MetalState` borrow (no concurrent removal can have
-    /// released a backing `MTLResource`) and `self` must be current for the device.
+    /// Caller must hold a shared `MetalState` borrow (no concurrent
+    /// removal can have released a backing `MTLResource`) and `self`
+    /// must be current for the device.
     #[inline]
     pub(super) unsafe fn declare_for_compute(&self, encoder: &mtl::ComputeCommandEncoderRef) {
-        if !self.rw.is_empty() {
-            let rw_refs = unsafe {
-                std::slice::from_raw_parts(
-                    self.rw.as_ptr().cast::<&mtl::ResourceRef>(),
-                    self.rw.len(),
-                )
-            };
-            unsafe {
-                encoder.useResources_count_usage(
-                    std::ptr::NonNull::from(rw_refs).cast(),
-                    (rw_refs).len(),
-                    mtl::MTLResourceUsage::Read | mtl::MTLResourceUsage::Write,
-                );
-            }
-        }
-        if !self.ro.is_empty() {
-            let ro_refs = unsafe {
-                std::slice::from_raw_parts(
-                    self.ro.as_ptr().cast::<&mtl::ResourceRef>(),
-                    self.ro.len(),
-                )
-            };
-            unsafe {
-                encoder.useResources_count_usage(
-                    std::ptr::NonNull::from(ro_refs).cast(),
-                    (ro_refs).len(),
-                    mtl::MTLResourceUsage::Read,
-                );
-            }
-        }
-        if !self.accel.is_empty() {
-            let accel_refs = unsafe {
-                std::slice::from_raw_parts(
-                    self.accel.as_ptr().cast::<&mtl::ResourceRef>(),
-                    self.accel.len(),
-                )
-            };
-            unsafe {
-                encoder.useResources_count_usage(
-                    std::ptr::NonNull::from(accel_refs).cast(),
-                    (accel_refs).len(),
-                    mtl::MTLResourceUsage::Read,
-                );
-            }
-        }
+        declare_ptrs(encoder, &self.accel, mtl::MTLResourceUsage::Read);
     }
 }
 
 #[derive(Default)]
 struct ResidencySets {
-    rw: RefCountedSet<usize>,
-    ro: RefCountedSet<usize>,
     accel: RefCountedSet<usize>,
     published: Option<Arc<ResidencyLists>>,
 }
 
 impl ResidencySets {
-    fn insert_texture(&mut self, tier: TextureTier, ptr: usize) -> bool {
-        match tier {
-            TextureTier::ReadWrite => self.rw.insert(ptr),
-            TextureTier::ReadOnly => self.ro.insert(ptr),
-        }
-    }
-
-    fn remove_texture(&mut self, tier: TextureTier, ptr: usize) -> bool {
-        match tier {
-            TextureTier::ReadWrite => self.rw.remove(ptr),
-            TextureTier::ReadOnly => self.ro.remove(ptr),
-        }
-    }
-
     fn snapshot(&mut self) -> Arc<ResidencyLists> {
         Arc::clone(self.published.get_or_insert_with(|| {
             Arc::new(ResidencyLists {
-                rw: self.rw.as_slice().into(),
-                ro: self.ro.as_slice().into(),
                 accel: self.accel.as_slice().into(),
             })
         }))
@@ -161,52 +153,6 @@ struct DeviceResidencyCore {
 }
 
 impl DeviceResidencyCore {
-    fn finish_mutation(&self, mut guard: std::sync::MutexGuard<'_, ResidencySets>, changed: bool) {
-        if changed {
-            guard.published = None;
-            drop(guard);
-            self.changed.emit(&());
-        }
-    }
-
-    fn on_buffer_event(&self, event: &TableEvent<'_, BufferHandle, BufferState>) {
-        let mut guard = self.sets.lock_unpoisoned();
-        let changed = match event {
-            TableEvent::Inserted { value, .. } => {
-                buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.insert(ptr))
-            }
-            TableEvent::Removed { value, .. } => {
-                buffer_resource_ptr(value).is_some_and(|ptr| guard.rw.remove(ptr))
-            }
-            TableEvent::Replaced { old, new, .. } => guard
-                .rw
-                .replace(buffer_resource_ptr(old), buffer_resource_ptr(new)),
-        };
-        self.finish_mutation(guard, changed);
-    }
-
-    fn on_texture_event(&self, event: &TableEvent<'_, TextureHandle, TextureState>) {
-        let mut guard = self.sets.lock_unpoisoned();
-        let changed = match event {
-            TableEvent::Inserted { value, .. } => texture_entries(value)
-                .into_iter()
-                .fold(false, |c, (tier, ptr)| c | guard.insert_texture(tier, ptr)),
-            TableEvent::Removed { value, .. } => texture_entries(value)
-                .into_iter()
-                .fold(false, |c, (tier, ptr)| c | guard.remove_texture(tier, ptr)),
-            TableEvent::Replaced { old, new, .. } => {
-                let mut c = texture_entries(old)
-                    .into_iter()
-                    .fold(false, |c, (tier, ptr)| c | guard.remove_texture(tier, ptr));
-                c |= texture_entries(new)
-                    .into_iter()
-                    .fold(false, |c, (tier, ptr)| c | guard.insert_texture(tier, ptr));
-                c
-            }
-        };
-        self.finish_mutation(guard, changed);
-    }
-
     fn on_accel_event(&self, event: &TableEvent<'_, AccelerationStructureHandle, AccelState>) {
         let mut guard = self.sets.lock_unpoisoned();
         let changed = match event {
@@ -216,42 +162,38 @@ impl DeviceResidencyCore {
                 .accel
                 .replace(Some(accel_resource_ptr(old)), Some(accel_resource_ptr(new))),
         };
-        self.finish_mutation(guard, changed);
+        if changed {
+            guard.published = None;
+            drop(guard);
+            self.changed.emit(&());
+        }
     }
 }
 
 pub struct DeviceResidency {
     core: Arc<DeviceResidencyCore>,
-    _subscriptions: [Subscription; 3],
+    _subscription: Subscription,
 }
 
 impl DeviceResidency {
     pub(super) fn connect(
         device_handle: DeviceHandle,
-        buffers: &ObservableTable<BufferHandle, BufferState, DeviceHandle>,
-        textures: &ObservableTable<TextureHandle, TextureState, DeviceHandle>,
         accels: &ObservableTable<AccelerationStructureHandle, AccelState, DeviceHandle>,
     ) -> Self {
         let core = Arc::new(DeviceResidencyCore {
             sets: Mutex::new(ResidencySets::default()),
             changed: Signal::new(),
         });
-        let buf_sub = buffers.connect_scoped_weak(device_handle, &core, |core, event| {
-            core.on_buffer_event(&event);
-        });
-        let tex_sub = textures.connect_scoped_weak(device_handle, &core, |core, event| {
-            core.on_texture_event(&event);
-        });
-        let acc_sub = accels.connect_scoped_weak(device_handle, &core, |core, event| {
+        let subscription = accels.connect_scoped_weak(device_handle, &core, |core, event| {
             core.on_accel_event(&event);
         });
         Self {
             core,
-            _subscriptions: [buf_sub, tex_sub, acc_sub],
+            _subscription: subscription,
         }
     }
 
-    /// Current lists, materialized at most once per batch of mutations.
+    /// Current accel list, materialized at most once per batch of mutations.
     pub(super) fn snapshot(&self) -> Arc<ResidencyLists> {
         self.core.sets.lock_unpoisoned().snapshot()
     }
@@ -280,7 +222,7 @@ impl ContextResidencySlot {
         }
     }
 
-    /// Up-to-date lists without shared device locks in steady state.
+    /// Up-to-date accel list without shared device locks in steady state.
     pub(super) fn resolve(&mut self, device_residency: &DeviceResidency) -> Arc<ResidencyLists> {
         if !self.dirty.swap(false, Ordering::AcqRel)
             && let Some(cached) = &self.cached

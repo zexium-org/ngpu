@@ -288,7 +288,7 @@ impl GpuBackendMut for Dx12Backend {
     fn submit_standalone(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         compute::submit(&self.state, ctx, commands, sync)
@@ -297,10 +297,10 @@ impl GpuBackendMut for Dx12Backend {
     fn submit_graph(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        compute::submit_graph(&self.state, ctx, commands, sync)
+        compute::submit_graph(&self.state, ctx, &commands, sync)
     }
 
     fn import_external_texture(

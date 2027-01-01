@@ -24,8 +24,6 @@ pub use layout::{LayoutJournal, layout_stage_access};
 )]
 pub use limits::{AccelLimits, DescriptorUpdateAfterBindLimits, MeshLimits};
 pub use limits::{DeviceLimits, ImageFormatLimits, scratch_address_offset};
-#[expect(unused_imports)]
-pub use registry::PendingSlotReclamation;
 pub(super) use registry::snapshot_context_completed_values;
 pub use registry::{
     DescriptorRegistry, MAX_BINDLESS_RESOURCES, ResourceRegistry, SlotKey, TextureSlots,

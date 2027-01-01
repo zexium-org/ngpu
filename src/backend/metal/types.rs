@@ -36,9 +36,7 @@ pub(super) use std::sync::{Arc, Condvar, Mutex};
 
 pub use deletion::{DeletionQueue, PendingDeletion, TimelineWaiter};
 pub use descriptor::DescriptorRegistry;
-pub use device::{
-    LogicalDevice, MetalSlotKey, MetalSubmissionContext, MetalTextureSlots, PendingSlotReclamation,
-};
+pub use device::{LogicalDevice, MetalSlotKey, MetalSubmissionContext, MetalTextureSlots};
 pub use heap::{HeapAllocator, TextureHeapAllocator};
 pub(in crate::backend::metal) use heap::{MAX_HEAP_SIZE, new_tracked_heap};
 pub use registry::ResourceRegistry;

@@ -35,8 +35,8 @@ fn pool_reclaim_moves_entries_to_free_list() {
 #[test]
 fn pool_acquire_reuses_free_entries() {
     let mut pool = TextureStagingPool::new();
-    pool.free.push(dummy_entry(512));
-    pool.free.push(dummy_entry(256));
+    pool.free.push(dummy_entry(512), 512);
+    pool.free.push(dummy_entry(256), 256);
 
     let entry_256 = pool.acquire_from_free_only(256);
     assert!(entry_256.is_some());
@@ -55,7 +55,7 @@ fn pool_acquire_reuses_free_entries() {
 #[test]
 fn pool_acquire_requires_sufficient_capacity() {
     let mut pool = TextureStagingPool::new();
-    pool.free.push(dummy_entry(128));
+    pool.free.push(dummy_entry(128), 128);
 
     let miss = pool.acquire_from_free_only(256);
     assert!(
@@ -84,29 +84,41 @@ fn pool_reclaim_partial_timeline() {
 #[test]
 fn excess_retained_evicts_smallest_until_cap() {
     // Total 100, cap 70: evict 10 and 20 (smallest first), keep 30+40.
-    let mut excess = excess_retained_indices(&[40, 10, 30, 20], 70);
-    excess.sort_unstable();
-    assert_eq!(excess, vec![1, 3]);
-    assert_eq!(excess_retained_indices(&[10, 20], 64), Vec::<usize>::new());
-    assert_eq!(excess_retained_indices(&[], 64), Vec::<usize>::new());
+    let mut pool = TextureStagingPool::new();
+    for capacity in [40, 10, 30, 20] {
+        pool.free.push(dummy_entry(capacity), capacity);
+    }
+    let mut drained: Vec<u64> = pool
+        .drain_excess_free(70)
+        .iter()
+        .map(|entry| entry.capacity)
+        .collect();
+    drained.sort_unstable();
+    assert_eq!(drained, vec![10, 20]);
+    assert_eq!(pool.free.len(), 2);
+    std::mem::forget(pool);
 }
 
 #[test]
 fn excess_retained_always_keeps_one_oversized_entry() {
-    // Effective cap rises to the largest entry (128), so only the
-    // small entries past it are excess.
-    let mut excess = excess_retained_indices(&[128, 16, 16], 64);
-    excess.sort_unstable();
-    assert_eq!(excess, vec![1, 2]);
-    assert_eq!(excess_retained_indices(&[128], 64), Vec::<usize>::new());
+    // One entry is always kept, so only the small entries past the
+    // cap are excess.
+    let mut pool = TextureStagingPool::new();
+    for capacity in [128, 16, 16] {
+        pool.free.push(dummy_entry(capacity), capacity);
+    }
+    assert_eq!(pool.drain_excess_free(64).len(), 2);
+    assert_eq!(pool.free.len(), 1);
+    assert!(pool.drain_excess_free(64).is_empty());
+    std::mem::forget(pool);
 }
 
 #[test]
 fn pool_drain_excess_free_respects_cap() {
     let mut pool = TextureStagingPool::new();
-    pool.free.push(dummy_entry(48));
-    pool.free.push(dummy_entry(48));
-    pool.free.push(dummy_entry(48));
+    pool.free.push(dummy_entry(48), 48);
+    pool.free.push(dummy_entry(48), 48);
+    pool.free.push(dummy_entry(48), 48);
     let drained = pool.drain_excess_free(96);
     assert_eq!(drained.len(), 1);
     assert_eq!(pool.free.len(), 2);

@@ -1,8 +1,8 @@
 use super::{
-    Arc, AtomicU64, ContextFenceEntry, DescriptorRegistry, DeviceDeletionQueue, Direct3D12,
+    Arc, AtomicU64, ContextHandle, DescriptorRegistry, DeviceDeletionQueue, Direct3D12,
     Dx12SubmissionContext, HashMap, Mutex, MutexExt, PendingBufferGpuRelease, PendingDeletion,
     PsoCache, RTV_DSV_HEAP_CAPACITY, ResourceRegistry, RtvDsvSlots, RwLock, RwLockExt,
-    SharedContextFences, device_deletion_requirements_met,
+    SharedContextFences, snapshot_context_completed_values,
 };
 
 pub struct DeviceDirectSlot {
@@ -46,7 +46,9 @@ pub struct LogicalDevice {
     pub zero_buffer: Direct3D12::ID3D12Resource,
     /// Dropped after every context in the requirement snapshot retires.
     pub deletion_queue: Mutex<DeviceDeletionQueue>,
-    pub pending_buffer_gpu_releases: Mutex<Vec<PendingBufferGpuRelease>>,
+    pub pending_buffer_gpu_releases: Mutex<
+        super::super::super::shared::RequirementQueue<ContextHandle, PendingBufferGpuRelease>,
+    >,
     pub device_removed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub descriptors: Arc<Mutex<DescriptorRegistry>>,
     /// Registration uses this directly, never [`Self::descriptors`].
@@ -104,21 +106,30 @@ impl LogicalDevice {
         self.rtv_dsv.lock_unpoisoned().dsv.free.push(slot);
     }
 
-    /// Recycle slots whose reclamation requirements have retired. Create
-    /// paths call this so create/destroy churn recycles without a submit.
-    /// Lock order: fences read, then descriptors.
+    /// Recycle slots whose reclamation requirements have retired. Runs on
+    /// submit and from the slot allocator's exhaustion hook, never
+    /// speculatively before creation. The completed snapshot (one fence
+    /// query per context) is taken before the descriptors lock.
     pub(crate) fn drain_slot_reclamations(&self, context_fences: &SharedContextFences) {
-        let fences = context_fences.read_unpoisoned();
+        let completed = {
+            let fences = context_fences.read_unpoisoned();
+            snapshot_context_completed_values(&fences)
+        };
         self.descriptors
             .lock_unpoisoned()
-            .drain_ready_slot_reclamations(&fences);
+            .drain_ready_slot_reclamations(&completed);
     }
 
     pub(crate) fn process_deletion_queue_up_to(&self, context_fences: &SharedContextFences) {
-        let batch = {
+        // One snapshot for both queues; no fence query under either lock.
+        let completed = {
             let fences = context_fences.read_unpoisoned();
-            self.deletion_queue.lock_unpoisoned().drain_ready(&fences)
+            snapshot_context_completed_values(&fences)
         };
+        let batch = self
+            .deletion_queue
+            .lock_unpoisoned()
+            .drain_ready(&completed);
 
         if !batch.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
@@ -128,44 +139,28 @@ impl LogicalDevice {
             }
         }
 
-        let ready = {
-            let fences = context_fences.read_unpoisoned();
-            self.take_ready_buffer_gpu_releases(&fences)
-        };
-        for entry in ready {
+        for entry in self.take_ready_buffer_gpu_releases(&completed) {
             release_buffer_gpu_resources(self, entry);
         }
     }
 
-    /// Release the `context_fences` lock before freeing (tile path may block).
     pub(crate) fn take_ready_buffer_gpu_releases(
         &self,
-        context_fences: &HashMap<super::super::ContextHandle, ContextFenceEntry>,
+        completed: &HashMap<ContextHandle, u64>,
     ) -> Vec<PendingBufferGpuRelease> {
-        let mut pending = self.pending_buffer_gpu_releases.lock_unpoisoned();
-        let ready: Vec<_> = pending
-            .extract_if(.., |release| {
-                device_deletion_requirements_met(&release.requirements, context_fences)
-            })
-            .collect();
-        drop(pending);
-        ready
-    }
-
-    pub(crate) fn drain_pending_buffer_gpu_releases(
-        &self,
-        context_fences: &HashMap<super::super::ContextHandle, ContextFenceEntry>,
-    ) {
-        let ready = self.take_ready_buffer_gpu_releases(context_fences);
-        for entry in ready {
-            release_buffer_gpu_resources(self, entry);
-        }
+        self.pending_buffer_gpu_releases
+            .lock_unpoisoned()
+            .drain_ready(completed)
+            .into_iter()
+            .map(|(_, release)| release)
+            .collect()
     }
 
     pub(crate) fn flush_deletion_queue(
         &self,
-        context_fences: &HashMap<super::super::ContextHandle, ContextFenceEntry>,
+        context_fences: &HashMap<ContextHandle, super::ContextFenceEntry>,
     ) {
+        let completed = snapshot_context_completed_values(context_fences);
         let batch = self.deletion_queue.lock_unpoisoned().drain_everything();
         if !batch.is_empty() {
             let descriptors_arc = Arc::clone(&self.descriptors);
@@ -174,7 +169,9 @@ impl LogicalDevice {
                 destroy_pending_deletion(self, &mut registry, resource, requirements);
             }
         }
-        self.drain_pending_buffer_gpu_releases(context_fences);
+        for entry in self.take_ready_buffer_gpu_releases(&completed) {
+            release_buffer_gpu_resources(self, entry);
+        }
     }
 }
 
@@ -182,7 +179,6 @@ impl LogicalDevice {
 /// driver can remove the device.
 fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelease) {
     let PendingBufferGpuRelease {
-        requirements: _,
         resource,
         upload_buffer,
         coherent_readback,
@@ -227,7 +223,6 @@ pub fn destroy_pending_deletion(
         } => {
             registry.reclaim_buffer_slots(buffer_handle, &queue_requirements);
             let release = PendingBufferGpuRelease {
-                requirements: queue_requirements,
                 resource,
                 upload_buffer,
                 coherent_readback,
@@ -235,7 +230,7 @@ pub fn destroy_pending_deletion(
             };
             ld.pending_buffer_gpu_releases
                 .lock_unpoisoned()
-                .push(release);
+                .push(queue_requirements, release);
         }
         PendingDeletion::BufferView { buffer_handle } => {
             registry.reclaim_buffer_slots(buffer_handle, &queue_requirements);

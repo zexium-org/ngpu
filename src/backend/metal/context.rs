@@ -92,6 +92,9 @@ pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<Con
 
     let id = state.contexts.next_id;
     state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+    ld.context_waiters
+        .lock_unpoisoned()
+        .insert(id, timeline_waiter.clone());
     state.contexts.map.insert(
         id,
         Arc::new(Mutex::new(MetalSubmissionContext {
@@ -150,6 +153,12 @@ pub(super) fn detach_for_destroy(
     ctx: ContextHandle,
 ) -> Option<MetalContextDestroyWork> {
     let sc_arc = state.contexts.map.remove(&ctx)?;
+    // Match the state snapshot: from here the context counts as retired
+    // for slot reclamation, so the exhaustion-hook snapshot must too.
+    let device = sc_arc.lock_unpoisoned().device;
+    if let Some(ld) = state.devices.logical.get(&device) {
+        ld.context_waiters.lock_unpoisoned().remove(&ctx);
+    }
     let sc_mutex = match std::sync::Arc::try_unwrap(sc_arc) {
         Ok(sc_mutex) => sc_mutex,
         Err(sc_arc) => {
@@ -321,6 +330,19 @@ pub(super) fn snapshot_context_submitted_values(
     state: &MetalState,
     device: DeviceHandle,
 ) -> Vec<(ContextHandle, u64)> {
+    // Single-context fast path (destroy fallback, common epoch).
+    if state.contexts.map.len() == 1 {
+        return state
+            .contexts
+            .map
+            .iter()
+            .filter_map(|(&id, sc_arc)| {
+                let sc = sc_arc.lock_unpoisoned();
+                (sc.device == device && sc.last_submitted_seq > 0)
+                    .then_some((id, sc.last_submitted_seq))
+            })
+            .collect();
+    }
     state
         .contexts
         .map

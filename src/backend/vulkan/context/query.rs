@@ -35,12 +35,19 @@ pub(in crate::backend::vulkan) fn sole_context_on_device(
     state: &VulkanState,
     device: DeviceHandle,
 ) -> Option<ContextHandle> {
-    let mut on_device = contexts_on_device(state, device);
-    if on_device.len() == 1 {
-        on_device.pop()
-    } else {
-        None
+    // Destroy-path fast path: no collection, stop at the second match
+    // (and lock no further contexts).
+    let mut sole = None;
+    for (&handle, sc_arc) in state.contexts.map.read_unpoisoned().iter() {
+        let sc = sc_arc.lock_unpoisoned();
+        if sc.device == device && !sc.is_device_owner {
+            if sole.is_some() {
+                return None;
+            }
+            sole = Some(handle);
+        }
     }
+    sole
 }
 
 pub(in crate::backend::vulkan) fn destroy_attribution_context(

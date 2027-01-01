@@ -161,7 +161,7 @@ impl MockBackend {
     pub(super) fn submit_standalone_impl(
         &self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         self.sync_barrier_validation();
@@ -171,7 +171,7 @@ impl MockBackend {
     pub(super) fn submit_graph_impl(
         &self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&super::SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         self.sync_barrier_validation();

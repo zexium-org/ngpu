@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Equals every backend's per-category bindless heap limit.
 const SLOT_CAPACITY: usize = 16_384;
@@ -16,6 +17,12 @@ pub struct SlotAllocator {
     head: AtomicU64,
     capacity: u32,
     links: Box<[AtomicU32]>,
+    /// Runs once when allocation fails, before one retry: drains retired
+    /// slot reclamations back into the free stack. Creation paths never
+    /// drain speculatively, so create cost is independent of how many
+    /// slots are pending retirement; only actual exhaustion pays for a
+    /// drain. The hook must only free slots, never allocate.
+    reclaim: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for SlotAllocator {
@@ -62,12 +69,32 @@ impl SlotAllocator {
             head: AtomicU64::new(0),
             capacity,
             links: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
+            reclaim: OnceLock::new(),
         }
     }
 
-    /// `None` when every slot in `start..capacity` is live.
+    /// Install the exhaustion reclaim hook; later calls are ignored.
+    /// Set once per device, after the owning device is published.
+    pub fn set_reclaim_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.reclaim.set(hook);
+    }
+
+    /// `None` when every slot in `start..capacity` is live, even after
+    /// draining retired reclamations once via the reclaim hook.
     #[inline]
     pub fn try_alloc(&self) -> Option<u32> {
+        if let Some(slot) = self.try_alloc_once() {
+            return Some(slot);
+        }
+        if let Some(reclaim) = self.reclaim.get() {
+            reclaim();
+            return self.try_alloc_once();
+        }
+        None
+    }
+
+    #[inline]
+    fn try_alloc_once(&self) -> Option<u32> {
         if let Some(slot) = self.pop_free() {
             return Some(slot);
         }

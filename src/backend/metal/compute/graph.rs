@@ -13,7 +13,7 @@ use super::{
 pub(in super::super) fn submit_graph(
     state: &MetalState,
     ctx: ContextHandle,
-    commands: &[super::super::super::GraphCommand],
+    commands: &[GraphCommand],
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     autoreleasepool(|_| submit_graph_inner(state, ctx, commands, sync))

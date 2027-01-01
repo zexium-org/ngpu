@@ -97,7 +97,6 @@ pub(in crate::backend::dx12) fn create(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
-    logical_device.drain_slot_reclamations(&state.contexts.fences);
 
     let (resource, heap_slot) =
         create_placed_resource(logical_device, extent, format, is_storage, flags)?;

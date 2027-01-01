@@ -29,12 +29,12 @@ pub(super) use std::sync::{
 pub(super) use windows::Win32::Foundation::HANDLE;
 pub(super) use windows::Win32::Graphics::{Direct3D12, Dxgi};
 
+use context::snapshot_context_completed_values;
 pub use context::{
     AdapterCaps, AdapterGpuFeatures, ComputeAllocatorSlot, ContextFenceEntry, DeferredSlot,
     DeletionQueue, DeviceDeletionQueue, Dx12SubmissionContext, DxgiAdapterInfo,
-    PendingBufferGpuRelease, PendingDeletion, PendingSlotReclamation, SharedContextFences,
+    PendingBufferGpuRelease, PendingDeletion, SharedContextFences,
 };
-use context::{device_deletion_requirements_met, slot_requirements_met};
 pub use descriptor::{DescriptorRegistry, PsoCache};
 pub use device::{
     DeviceDirectSlot, LogicalDevice, SharedContextFrameTable, SharedContextMap,

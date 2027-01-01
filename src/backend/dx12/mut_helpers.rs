@@ -138,7 +138,7 @@ pub(super) fn create_compute_pipeline(
         let mut compute_pipelines_write =
             backend.state.resources.compute_pipelines.write_unpoisoned();
         if let Some(ps) = compute_pipelines_write.entries.get_mut(&handle) {
-            ps.push_constant_categories = cats;
+            ps.push_constant_categories = cats.into();
             ps.push_constant_slot_kinds = slot_kinds;
             ps.binding_element_strides = strides;
         }
@@ -178,7 +178,7 @@ pub(super) fn create_ray_tracing_pipeline(
     {
         let mut rt_write = backend.state.resources.rt_pipelines.write_unpoisoned();
         if let Some(ps) = rt_write.entries.get_mut(&handle) {
-            ps.push_constant_categories = cats;
+            ps.push_constant_categories = cats.into();
             ps.push_constant_slot_kinds = slot_kinds;
             ps.binding_element_strides = strides;
         }

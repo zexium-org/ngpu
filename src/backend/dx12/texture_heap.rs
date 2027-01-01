@@ -2,7 +2,7 @@
 //! [`crate::backend::slot_heaps`]). Heap tier 1 forbids mixing RT/DS textures with
 //! others in one heap, so [`HeapKind`] is part of the size class.
 
-use crate::backend::slot_heaps::{ClassKey, Placement, Slot, SlotHeaps};
+use crate::backend::slot_heaps::{AcquireOutcome, ClassKey, Placement, Slot, SlotHeaps};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::sync::Mutex;
@@ -56,18 +56,35 @@ impl TextureHeaps {
             "texture has no valid D3D12 allocation info"
         );
         let key = ClassKey::new(kind.class_id(), info.SizeInBytes, info.Alignment);
-        // Oversubscription is signalled only when even a one-slot block fails.
-        self.heaps
-            .lock_unpoisoned()
-            .acquire(key, |bytes| {
-                create_heap(device, bytes, info.Alignment, kind)
-            })
-            .inspect_err(|_| {
-                crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
-                    reason: crate::signal::OversubscribedReason::TextureHeap,
-                    size_hint: info.SizeInBytes,
-                });
-            })
+        // Reserve under the lock, CreateHeap outside it: driver allocation
+        // must not serialize unrelated texture creation. Oversubscription
+        // is signalled only when even a one-slot block fails.
+        let outcome = self.heaps.lock_unpoisoned().acquire_or_reserve(key);
+        let mut reservation = match outcome {
+            AcquireOutcome::Placed(placement) => return Ok(placement),
+            AcquireOutcome::Reserve(reservation) => reservation,
+        };
+        loop {
+            let Some(bytes) = reservation.bytes() else {
+                reservation.cancel(&mut self.heaps.lock_unpoisoned());
+                anyhow::bail!("image heap size overflows");
+            };
+            match create_heap(device, bytes, info.Alignment, kind) {
+                Ok(heap) => {
+                    return Ok(reservation.commit(&mut self.heaps.lock_unpoisoned(), heap));
+                }
+                Err(error) => {
+                    if !reservation.shrink() {
+                        reservation.cancel(&mut self.heaps.lock_unpoisoned());
+                        crate::signal::push_sync_signal(crate::signal::Signal::Oversubscribed {
+                            reason: crate::signal::OversubscribedReason::TextureHeap,
+                            size_hint: info.SizeInBytes,
+                        });
+                        return Err(error);
+                    }
+                }
+            }
+        }
     }
 
     /// Resource must already be released and GPU-retired; `None` does nothing.

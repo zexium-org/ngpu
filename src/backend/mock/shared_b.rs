@@ -112,7 +112,7 @@ impl MockShared {
         device: DeviceHandle,
         target: RenderTargetHandle,
         colors: &[crate::types::ColorPassOps],
-        commands: &[RenderCommand],
+        commands: Vec<RenderCommand>,
     ) -> Result<()> {
         self.check_device(device)?;
         let attachments = {
@@ -139,10 +139,7 @@ impl MockShared {
             drop(tables);
             attachments
         };
-        self.log
-            .lock_unpoisoned()
-            .recorded_commands
-            .push(commands.to_vec());
+        self.log.lock_unpoisoned().recorded_commands.push(commands);
         let mut tables = self.tables.write();
         for (texture, load) in attachments {
             let crate::types::LoadOp::Clear(clear_color) = load else {
@@ -203,24 +200,19 @@ impl MockShared {
         let depth_attachment = has_depth.then_some(Usage::DEPTH_ATTACHMENT_WRITE);
         builder.render_segment(target, &attachments, depth_attachment, commands);
         self.validate_events(&builder.events)?;
-        self.render_to_target_execute(device, target, colors, commands)
+        self.render_to_target_execute(device, target, colors, commands.to_vec())
     }
 
     pub(super) fn submit_standalone_execute(
         &self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         let device = self.context_device(ctx)?;
         self.check_device(device)?;
         self.record_submit_sync(sync)?;
-        {
-            let mut log = self.log.lock_unpoisoned();
-            log.recorded_compute_commands.push(commands.to_vec());
-            log.compute_dispatch_count += 1;
-        }
-        for command in commands {
+        for command in &commands {
             match command {
                 GpuCommand::CopyBuffer {
                     src,
@@ -234,6 +226,11 @@ impl MockShared {
                 }
                 _ => {}
             }
+        }
+        {
+            let mut log = self.log.lock_unpoisoned();
+            log.recorded_compute_commands.push(commands);
+            log.compute_dispatch_count += 1;
         }
         let (timeline_next, _) = self.device_parts(device)?;
         let tv = crate::backend::submission_worker::allocate_timeline_value(&timeline_next);
@@ -251,13 +248,13 @@ impl MockShared {
     pub(super) fn submit_standalone(
         &self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         let device = self.context_device(ctx)?;
         self.check_device(device)?;
         let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
-        for command in commands {
+        for command in &commands {
             builder.gpu_command(command);
         }
         self.validate_events(&builder.events)?;
@@ -270,7 +267,7 @@ impl MockShared {
     pub(super) fn submit_graph(
         &self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         let device = self.context_device(ctx)?;
@@ -283,7 +280,7 @@ impl MockShared {
             anyhow::bail!("render graph commands require the `graphics` feature");
         }
         let mut builder = BarrierStreamBuilder::new(self.barrier_snapshot());
-        for command in commands {
+        for command in &commands {
             match command {
                 GraphCommand::Compute(gpu) => builder.gpu_command(gpu),
                 GraphCommand::Render {
@@ -315,7 +312,7 @@ impl MockShared {
         let mut last_tv = self.gpu_progress(ctx);
         for command in commands {
             match command {
-                GraphCommand::Compute(gpu) => batch.push(gpu.clone()),
+                GraphCommand::Compute(gpu) => batch.push(gpu),
                 GraphCommand::Render {
                     target,
                     colors,
@@ -330,12 +327,15 @@ impl MockShared {
                                 reason = "timeline advances again after the render segment"
                             )]
                             {
-                                last_tv = self.submit_standalone_execute(ctx, &batch, sync)?;
+                                last_tv = self.submit_standalone_execute(
+                                    ctx,
+                                    std::mem::take(&mut batch),
+                                    sync,
+                                )?;
                             }
-                            batch.clear();
                         }
-                        self.render_to_target_execute(device, *target, colors, render_commands)?;
-                        last_tv = self.submit_standalone_execute(ctx, &[], sync)?;
+                        self.render_to_target_execute(device, target, &colors, render_commands)?;
+                        last_tv = self.submit_standalone_execute(ctx, Vec::new(), sync)?;
                     }
                     #[cfg(not(feature = "graphics"))]
                     {
@@ -346,7 +346,7 @@ impl MockShared {
             }
         }
         if !batch.is_empty() {
-            last_tv = self.submit_standalone_execute(ctx, &batch, sync)?;
+            last_tv = self.submit_standalone_execute(ctx, batch, sync)?;
         }
         Ok(last_tv)
     }

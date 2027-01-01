@@ -56,7 +56,6 @@ pub(in crate::backend::dx12) fn create(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
-    logical_device.drain_slot_reclamations(&state.contexts.fences);
     let resource = create_main_resource(logical_device, is_storage, allocation_size)?;
 
     let (upload_buffer, cpu_writable_upload_mapped) =

@@ -23,7 +23,6 @@ pub(in crate::backend::metal) fn create(
         config.depth_format.is_none(),
         "Metal surfaces do not support a depth buffer"
     );
-    super::super::drain_slot_reclamations(state, device_handle);
     let logical_device = state
         .devices
         .logical

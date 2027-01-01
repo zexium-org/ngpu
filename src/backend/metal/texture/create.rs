@@ -135,7 +135,6 @@ pub(in crate::backend::metal) fn create(
         extent.width,
         extent.height
     );
-    super::super::drain_slot_reclamations(state, device_handle);
     let (width, height) = (extent.width, extent.height);
     let handle = state.resources.next_texture_handle;
     state.resources.next_texture_handle += 1;

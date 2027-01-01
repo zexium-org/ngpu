@@ -47,7 +47,6 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &GpuAccelCreate,
 ) -> Result<AccelerationStructureHandle> {
-    super::drain_slot_reclamations(state, device_handle);
     let ld = state
         .devices
         .logical
