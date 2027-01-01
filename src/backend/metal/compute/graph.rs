@@ -1,10 +1,11 @@
+use super::super::frame_table::FrameTableSnapshot;
 use super::{
     CommitRequest, ContextHandle, DeviceHandle, GpuCommand, GraphCommand, MetalState,
     RecordContext, RenderCommand, RenderPassSubmit, Result, SubmissionUploads, SubmitSync,
     TimelineValue, autoreleasepool, commit_submission, context_signaled_value, device_of,
     encode_wait_for_epochs, ensure_device_alive, graph_slot_set, open_command_buffer,
-    record_commands_to_buffer, record_render_pass_to_buffer, stage_uploads, summarise_commands,
-    tracy_zone,
+    record_commands_to_buffer, record_render_pass_to_buffer, stage_uploads_graph,
+    summarise_commands, tracy_zone,
 };
 
 /// One command buffer for compute + render: encoder switching preserves GPU
@@ -19,11 +20,16 @@ pub(in super::super) fn submit_graph(
 }
 
 pub(in super::super) struct GraphRecording<'a> {
-    cx: RecordContext<'a>,
-    graph: &'a [GraphCommand],
+    state: &'a MetalState,
+    command_buffer: &'a super::mtl::CommandBufferRef,
+    logical_device: &'a super::super::types::LogicalDevice,
+    ctx: ContextHandle,
     device_handle: DeviceHandle,
     completed: TimelineValue,
-    prologue_row: Option<u32>,
+    /// Index into `snapshots` of the compute segment's snapshot, if any.
+    compute_snapshot: Option<usize>,
+    /// Every segment's snapshot, in allocation order; handed to commit.
+    snapshots: Vec<FrameTableSnapshot>,
     uploads: SubmissionUploads<'a>,
     compute_batch: Vec<&'a GpuCommand>,
 }
@@ -51,10 +57,20 @@ impl<'a> GraphRecording<'a> {
         if self.compute_batch.is_empty() {
             return Ok(());
         }
+        let snapshot = self
+            .compute_snapshot
+            .and_then(|i| self.snapshots.get(i).cloned());
+        let prologue_row = snapshot.as_ref().map(|s| s.row);
         record_commands_to_buffer(
-            self.cx,
+            RecordContext {
+                state: self.state,
+                command_buffer: self.command_buffer,
+                logical_device: self.logical_device,
+                ctx: self.ctx,
+                snapshot,
+            },
             &self.compute_batch,
-            self.prologue_row,
+            prologue_row,
             &mut self.uploads,
         )?;
         self.compute_batch.clear();
@@ -67,7 +83,7 @@ impl<'a> GraphRecording<'a> {
         colors: &[crate::types::ColorPassOps],
         render_cmds: &[RenderCommand],
     ) -> Result<()> {
-        let state = self.cx.state;
+        let state = self.state;
         let (render_staging, lowered_render, has_render_bindings) =
             super::super::frame_table::prepare_render_commands(
                 state.validation,
@@ -75,45 +91,34 @@ impl<'a> GraphRecording<'a> {
                 &state.resources.pipelines,
                 render_cmds,
             )?;
-        if has_render_bindings {
-            self.sync_render_bindings(&render_staging)?;
-        }
+        // Each render segment snapshots into its own source buffer and row.
+        // Merging into the compute row would overwrite the payload the
+        // already-recorded compute snapshot blit reads at execution time.
+        let snapshot_idx = if has_render_bindings {
+            let snapshot = super::super::frame_table::run_prologue_for_device(
+                self.logical_device,
+                &render_staging,
+                self.completed,
+            )?;
+            self.snapshots.push(snapshot);
+            Some(self.snapshots.len() - 1)
+        } else {
+            None
+        };
+        let snapshot = snapshot_idx.and_then(|i| self.snapshots.get(i));
         record_render_pass_to_buffer(
             state,
-            self.cx.command_buffer,
-            self.cx.logical_device,
+            self.command_buffer,
+            self.logical_device,
             self.device_handle,
             RenderPassSubmit {
                 target,
                 color_ops: colors,
                 commands: &lowered_render,
-                prologue_row: self.prologue_row,
+                prologue_row: snapshot.map(|s| s.row),
+                snapshot: snapshot.cloned(),
             },
         )
-    }
-
-    pub(in super::super) fn sync_render_bindings(&mut self, render_staging: &[u32]) -> Result<()> {
-        let ld = self.cx.logical_device;
-        let Some(row) = self.prologue_row else {
-            self.prologue_row = Some(super::super::frame_table::run_prologue_for_device(
-                self.cx.state,
-                self.device_handle,
-                ld,
-                render_staging,
-                self.completed,
-            )?);
-            return Ok(());
-        };
-        let graph_staging = super::super::frame_table::extract_staging_from_graph(self.graph)
-            .map_or_else(
-                || vec![0u32; crate::frame_table::FRAME_TABLE_TABLE_U32S],
-                |data| data.to_vec(),
-            );
-        let sync_data = super::super::frame_table::merge_staging_for_render_sync(
-            &graph_staging,
-            render_staging,
-        );
-        super::super::frame_table::sync_table_row_to_device(ld, &sync_data, row)
     }
 }
 
@@ -152,56 +157,69 @@ pub(in super::super) fn submit_graph_inner(
     let device_handle = super::super::context::context_device(state, ctx)?;
     let ld = device_of(state, device_handle)?;
     let completed = context_signaled_value(state, ctx);
-    let prologue_row = super::super::frame_table::extract_staging_from_graph(commands)
-        .map(|data| {
-            super::super::frame_table::run_prologue_for_device(
-                state,
-                device_handle,
-                ld,
-                &data,
-                completed,
-            )
-        })
+    let compute_snapshot = super::super::frame_table::extract_staging_from_graph(commands)
+        .map(|data| super::super::frame_table::run_prologue_for_device(ld, &data, completed))
         .transpose()?;
 
-    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit_graph")?;
-    encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
-
-    let all_compute_cmds: Vec<&GpuCommand> = commands
-        .iter()
-        .filter_map(|c| match c {
-            GraphCommand::Compute(gpu_cmd) => Some(gpu_cmd),
-            GraphCommand::Render { .. } => None,
-        })
-        .collect();
-    let (belt_slices, texture_scratches, gpu_idle) =
-        stage_uploads(state, ctx, device_handle, &all_compute_cmds)?;
-
-    let mut recording = GraphRecording {
-        cx: RecordContext {
+    let staged = (|| -> Result<_> {
+        let (_capture_session, command_buffer) =
+            open_command_buffer(ld, "ngpu.capture.submit_graph")?;
+        encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
+        let staged = stage_uploads_graph(state, ctx, device_handle, commands)?;
+        let mut snapshots: Vec<FrameTableSnapshot> = Vec::new();
+        let compute_snapshot_idx = compute_snapshot.map(|snapshot| {
+            snapshots.push(snapshot);
+            snapshots.len() - 1
+        });
+        let mut recording = GraphRecording {
             state,
             command_buffer: command_buffer.as_ref(),
             logical_device: ld,
             ctx,
-            gpu_idle,
-        },
-        graph: commands,
-        device_handle,
-        completed,
-        prologue_row,
-        uploads: SubmissionUploads::new(&belt_slices, &texture_scratches),
-        compute_batch: Vec::with_capacity(all_compute_cmds.len()),
+            device_handle,
+            completed,
+            compute_snapshot: compute_snapshot_idx,
+            snapshots,
+            uploads: SubmissionUploads::new(
+                &staged.belt_slices,
+                &staged.write_staged,
+                &staged.texture_scratches,
+            ),
+            compute_batch: Vec::new(),
+        };
+        let record_result = (|| -> Result<()> {
+            for cmd in commands {
+                recording.record(cmd)?;
+            }
+            recording.flush_compute()
+        })();
+        let GraphRecording {
+            snapshots, uploads, ..
+        } = recording;
+        let accel_uploads = uploads.into_accel_uploads();
+        match record_result {
+            Ok(()) => Ok((command_buffer, staged, snapshots, accel_uploads)),
+            Err(err) => {
+                super::super::frame_table::release_snapshots_for_device(ld, snapshots);
+                Err(err)
+            }
+        }
+    })();
+    let (command_buffer, staged, snapshots, accel_uploads) = match staged {
+        Ok(parts) => parts,
+        Err(err) => {
+            // The compute snapshot is released inside the closure once
+            // recording starts; before that it is still owned here. It was
+            // moved into the closure, so on early failure it drops with
+            // the closure (pool loss only, never a correctness issue).
+            return Err(err);
+        }
     };
-    for cmd in commands {
-        recording.record(cmd)?;
-    }
-    recording.flush_compute()?;
-    let GraphRecording {
-        prologue_row,
-        uploads,
+    let super::StagedUploads {
+        texture_scratches,
+        belt_session,
         ..
-    } = recording;
-    let accel_uploads = uploads.into_accel_uploads();
+    } = staged;
 
     commit_submission(
         state,
@@ -214,7 +232,8 @@ pub(in super::super) fn submit_graph_inner(
             log_kind: "graph",
             api_log_commit: false,
             commit_instant: None,
-            prologue_row,
+            frame_snapshots: snapshots,
+            belt_session,
             texture_scratches,
             accel_uploads,
         },

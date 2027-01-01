@@ -24,6 +24,33 @@ pub struct StagingBeltCore<C> {
     pub chunk_size: u64,
 }
 
+/// Chunks owned by one in-progress submission. Parallel submissions each
+/// hold their own session, so finishing one can never tag (and later
+/// reclaim) a chunk another submission is still writing or reading.
+#[cfg_attr(
+    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    allow(dead_code)
+)]
+pub struct StagingBeltSession<C> {
+    pub active: Vec<C>,
+}
+
+#[cfg_attr(
+    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    allow(dead_code)
+)]
+impl<C> StagingBeltSession<C> {
+    pub const fn new() -> Self {
+        Self { active: Vec::new() }
+    }
+}
+
+impl<C> Default for StagingBeltSession<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<C: BeltChunk> StagingBeltCore<C> {
     pub const fn new(chunk_size: u64) -> Self {
         Self {
@@ -41,12 +68,39 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         data: &[u8],
         alloc: impl FnOnce(u64) -> Result<C>,
     ) -> Result<(usize, u64)> {
+        let mut active = std::mem::take(&mut self.active);
+        let result = self.write_into(&mut active, data, alloc);
+        self.active = active;
+        result
+    }
+
+    /// Like [`Self::write`], but bump-allocates inside `session` instead of
+    /// the core-wide active set; see [`StagingBeltSession`].
+    #[cfg_attr(
+        not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+        allow(dead_code)
+    )]
+    pub fn write_session(
+        &mut self,
+        session: &mut StagingBeltSession<C>,
+        data: &[u8],
+        alloc: impl FnOnce(u64) -> Result<C>,
+    ) -> Result<(usize, u64)> {
+        self.write_into(&mut session.active, data, alloc)
+    }
+
+    fn write_into(
+        &mut self,
+        active: &mut Vec<C>,
+        data: &[u8],
+        alloc: impl FnOnce(u64) -> Result<C>,
+    ) -> Result<(usize, u64)> {
         if data.is_empty() {
             anyhow::bail!("StagingBeltCore::write: empty data");
         }
         let len = data.len() as u64;
 
-        if let Some(ch) = self.active.last_mut() {
+        if let Some(ch) = active.last_mut() {
             let start = align_up(ch.offset(), STAGING_COPY_ALIGN);
             if start + len <= ch.capacity() {
                 unsafe {
@@ -57,7 +111,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
                     );
                 }
                 *ch.offset_mut() = start + len;
-                return Ok((self.active.len() - 1, start));
+                return Ok((active.len() - 1, start));
             }
         }
 
@@ -81,8 +135,8 @@ impl<C: BeltChunk> StagingBeltCore<C> {
             );
         }
         *chunk.offset_mut() = start + len;
-        self.active.push(chunk);
-        Ok((self.active.len() - 1, start))
+        active.push(chunk);
+        Ok((active.len() - 1, start))
     }
 
     pub fn finish(&mut self, token: u64) {
@@ -91,6 +145,32 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         }
         self.in_flight
             .push((token, std::mem::take(&mut self.active)));
+    }
+
+    /// Tag only `session`'s chunks with `token`; other sessions and the
+    /// core-wide active set are untouched.
+    #[cfg_attr(
+        not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+        allow(dead_code)
+    )]
+    pub fn finish_session(&mut self, session: StagingBeltSession<C>, token: u64) {
+        if session.active.is_empty() {
+            return;
+        }
+        self.in_flight.push((token, session.active));
+    }
+
+    /// Return an unsubmitted session's chunks to the free list. Only valid
+    /// when no recorded GPU work reads them (submission aborted pre-commit).
+    #[cfg_attr(
+        not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+        allow(dead_code)
+    )]
+    pub fn release_session(&mut self, session: StagingBeltSession<C>) {
+        for mut chunk in session.active {
+            chunk.reset();
+            self.free.push(chunk);
+        }
     }
 
     /// Safe anytime: free chunks arrive only after their fence/timeline signaled.

@@ -83,53 +83,83 @@ pub(in super::super) fn commit_submission(
         let sc = sc_arc.lock_unpoisoned();
         (sc.timeline_waiter.clone(), sc.timeline_event.clone())
     };
+    let CommitRequest {
+        command_buffer,
+        sync,
+        log_kind,
+        api_log_commit,
+        commit_instant,
+        frame_snapshots,
+        belt_session,
+        texture_scratches,
+        accel_uploads,
+    } = request;
+    // On any pre-commit failure the belt chunks and snapshot sources were
+    // never read by the GPU, so they return to their pools.
+    let release_uncommitted = |belt_session, frame_snapshots| {
+        sc_arc
+            .lock_unpoisoned()
+            .staging_belt
+            .release_session(belt_session);
+        super::super::frame_table::release_snapshots_for_device(&ld, frame_snapshots);
+    };
 
     // Resolve before allocating (bad sync must not burn a timeline value); hold the
     // commit-order lock across allocation + enqueue so queue order matches
     // timeline order. See `LogicalDevice::commit_order_lock`.
-    let host_sidecar = resolve_host_sidecar(state, request.sync)?;
+    let host_sidecar = match resolve_host_sidecar(state, sync) {
+        Ok(sidecar) => sidecar,
+        Err(err) => {
+            release_uncommitted(belt_session, frame_snapshots);
+            return Err(err);
+        }
+    };
     let signal_value = {
-        let _commit_order = ld.commit_order_lock.lock_unpoisoned();
+        let commit_order = ld.commit_order_lock.lock_unpoisoned();
         let signal_value = super::super::pending_submit::preallocate_device_timeline(&ld);
         ld.descriptors
             .lock_unpoisoned()
             .record_slot_usage(ctx, signal_value, used_slots);
-        super::super::pending_submit::enqueue_metal_commit(
+        match super::super::pending_submit::enqueue_metal_commit(
             &ld,
-            request.command_buffer,
+            command_buffer,
             signal_value,
             timeline_event,
             waiter,
             host_sidecar,
             Some(&sc_arc),
-            request.log_kind,
-            request.api_log_commit,
-            request.commit_instant,
-        )?;
-        signal_value
+            log_kind,
+            api_log_commit,
+            commit_instant,
+        ) {
+            Ok(()) => signal_value,
+            Err(err) => {
+                drop(commit_order);
+                release_uncommitted(belt_session, frame_snapshots);
+                return Err(err);
+            }
+        }
     };
 
     {
         let mut sc = sc_arc.lock_unpoisoned();
-        sc.staging_belt.finish(signal_value);
+        sc.staging_belt.finish_session(belt_session, signal_value);
         sc.texture_staging_pool
-            .release(signal_value, request.texture_scratches);
+            .release(signal_value, texture_scratches);
         // Parallel submissions may arrive out of order; never move watermarks back.
         sc.last_committed_timeline = Some(
             sc.last_committed_timeline
                 .map_or(signal_value, |last| last.max(signal_value)),
         );
         sc.last_submitted_seq = sc.last_submitted_seq.max(signal_value);
-        for buffer in request.accel_uploads {
+        for buffer in accel_uploads {
             sc.deletion_queue.queue(
                 signal_value,
                 super::super::types::PendingDeletion::AccelUpload { buffer },
             );
         }
     }
-    if let Some(row) = request.prologue_row {
-        super::super::frame_table::record_submission_for_device(&ld, row, signal_value);
-    }
+    super::super::frame_table::recycle_snapshots_for_device(&ld, frame_snapshots, signal_value);
     super::super::drain_context_deletion_queue_to_signaled(&sc_arc);
     let retired = super::super::context::device_retired(state, device_handle);
     super::super::process_device_deletions_up_to(state, device_handle, retired);
@@ -164,37 +194,49 @@ pub(in super::super) fn submit_inner(
     let device_handle = super::super::context::context_device(state, ctx)?;
     let ld = device_of(state, device_handle)?;
     let completed = context_signaled_value(state, ctx);
-    let prologue_row = super::super::frame_table::extract_staging_from_commands(commands)
-        .map(|data| {
-            super::super::frame_table::run_prologue_for_device(
-                state,
-                device_handle,
-                ld,
-                &data,
-                completed,
-            )
-        })
+    let snapshot = super::super::frame_table::extract_staging_from_commands(commands)
+        .map(|data| super::super::frame_table::run_prologue_for_device(ld, &data, completed))
         .transpose()?;
+    let prologue_row = snapshot.as_ref().map(|s| s.row);
 
-    let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit")?;
-    encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
-
-    let (belt_slices, texture_scratches, gpu_idle) =
-        stage_uploads(state, ctx, device_handle, commands)?;
-    let mut uploads = SubmissionUploads::new(&belt_slices, &texture_scratches);
-    record_commands_to_buffer(
-        RecordContext {
-            state,
-            command_buffer: command_buffer.as_ref(),
-            logical_device: ld,
-            ctx,
-            gpu_idle,
-        },
-        commands,
-        prologue_row,
-        &mut uploads,
-    )?;
-    let accel_uploads = uploads.into_accel_uploads();
+    let staged = (|| -> Result<_> {
+        let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit")?;
+        encode_wait_for_epochs(state, command_buffer.as_ref(), sync)?;
+        let staged = stage_uploads(state, ctx, device_handle, commands)?;
+        let mut uploads = SubmissionUploads::new(
+            &staged.belt_slices,
+            &staged.write_staged,
+            &staged.texture_scratches,
+        );
+        record_commands_to_buffer(
+            RecordContext {
+                state,
+                command_buffer: command_buffer.as_ref(),
+                logical_device: ld,
+                ctx,
+                snapshot: snapshot.clone(),
+            },
+            commands,
+            prologue_row,
+            &mut uploads,
+        )?;
+        let accel_uploads = uploads.into_accel_uploads();
+        Ok((command_buffer, staged, accel_uploads))
+    })();
+    let (command_buffer, staged, accel_uploads) = match staged {
+        Ok(parts) => parts,
+        Err(err) => {
+            if let Some(snapshot) = snapshot {
+                super::super::frame_table::release_snapshots_for_device(ld, vec![snapshot]);
+            }
+            return Err(err);
+        }
+    };
+    let super::StagedUploads {
+        texture_scratches,
+        belt_session,
+        ..
+    } = staged;
 
     commit_submission(
         state,
@@ -207,7 +249,8 @@ pub(in super::super) fn submit_inner(
             log_kind: "compute",
             api_log_commit: true,
             commit_instant: Some(std::time::Instant::now()),
-            prologue_row,
+            frame_snapshots: snapshot.into_iter().collect(),
+            belt_session,
             texture_scratches,
             accel_uploads,
         },

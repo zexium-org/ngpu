@@ -1,18 +1,13 @@
 use super::super::mtl;
 use super::super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
-use super::context::row_word_offset;
+use super::context::{FrameTableSnapshot, row_byte_offset};
 use crate::backend::GpuCommand;
-use crate::checked::{CheckedSpan, sat_u32};
-use crate::frame_table::{
-    FRAME_TABLE_ROW_STRIDE, FRAME_TABLE_TABLE_BYTES, FRAME_TABLE_TABLE_U32S,
-    FRAME_TABLE_USER_SLOT_BASE, FrameTableStaging,
-};
+use crate::checked::sat_u32;
+use crate::frame_table::{FRAME_TABLE_USER_SLOT_BASE, FrameTableStaging};
 use crate::sync::MutexExt;
 use crate::timeline::TimelineValue;
 use anyhow::{Context, Result};
-use mtl::{
-    MTLBlitCommandEncoder as _, MTLBuffer as _, MTLCommandBuffer as _, MTLCommandEncoder as _,
-};
+use mtl::{MTLBlitCommandEncoder as _, MTLCommandBuffer as _, MTLCommandEncoder as _};
 
 pub(in crate::backend::metal) fn init_device(ld: &LogicalDevice) {
     ld.resource_registry
@@ -103,70 +98,53 @@ pub(in crate::backend::metal) fn prepare_render_commands(
     Ok((staging.data, lowered, has_bindings))
 }
 
+/// Snapshot one segment's frame-table payload into its own immutable
+/// staging buffer. The caller must eventually recycle the snapshot with
+/// the submission token or release it via [`release_snapshots_for_device`].
 pub(in crate::backend::metal) fn run_prologue_for_device(
-    state: &super::super::types::MetalState,
-    device_handle: super::super::DeviceHandle,
     ld: &LogicalDevice,
     staging_data: &[u32],
     completed: TimelineValue,
-) -> Result<u32> {
-    let mut ft = ld.frame_table.lock_unpoisoned();
-    ft.run_prologue(staging_data, completed, |tok| {
-        const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-        if !super::super::context::wait_until_device_seq_at_least(
-            state,
-            device_handle,
-            tok,
-            TIMEOUT,
-        ) {
-            anyhow::bail!("frame table prologue timed out waiting for timeline {tok}");
-        }
-        Ok(())
-    })
+) -> Result<FrameTableSnapshot> {
+    ld.frame_table
+        .lock_unpoisoned()
+        .snapshot(&ld.device, staging_data, completed)
 }
 
-pub(in crate::backend::metal) fn record_submission_for_device(
+/// Park a committed submission's snapshots until `token` completes.
+pub(in crate::backend::metal) fn recycle_snapshots_for_device(
     ld: &LogicalDevice,
-    row: u32,
+    snapshots: Vec<FrameTableSnapshot>,
     token: TimelineValue,
 ) {
     ld.frame_table
         .lock_unpoisoned()
-        .record_submission(row, token);
+        .recycle_snapshots(snapshots, token);
 }
 
-/// Merge staging; render non-zero words win.
-pub(in crate::backend::metal) fn merge_staging_for_render_sync(
-    graph: &[u32],
-    render: &[u32],
-) -> Vec<u32> {
-    let len = graph.len().max(render.len()).min(FRAME_TABLE_TABLE_U32S);
-    (0..len)
-        .map(|i| {
-            render
-                .get(i)
-                .copied()
-                .filter(|&v| v != 0)
-                .or_else(|| graph.get(i).copied())
-                .unwrap_or(0)
-        })
-        .collect()
+/// Release snapshots of a submission that aborted before commit.
+pub(in crate::backend::metal) fn release_snapshots_for_device(
+    ld: &LogicalDevice,
+    snapshots: Vec<FrameTableSnapshot>,
+) {
+    ld.frame_table
+        .lock_unpoisoned()
+        .release_snapshots(snapshots);
 }
 
-/// Snapshot CPU staging into the Private GPU buffers, in command-buffer
-/// order before any encoder that reads them. Host encodes/writes into the
-/// Shared staging are not ordered before dispatches on their own.
+/// Snapshot the argument buffer and this segment's frame-table row into
+/// the Private GPU buffers, in command-buffer order before any encoder
+/// that reads them. Only the segment's row is copied, from its immutable
+/// snapshot source, so later segments and parallel submissions cannot
+/// change what this segment reads.
 pub(in crate::backend::metal) fn stage_bindless_uploads(
     ld: &LogicalDevice,
     command_buffer: &mtl::CommandBufferRef,
+    snapshot: Option<&FrameTableSnapshot>,
 ) {
     let arg_gpu = &ld.argument_device;
-    let ft = ld.frame_table.lock_unpoisoned();
-    let table_cpu = ft.staging.clone();
-    let gpu_table = ft.table.clone();
-    drop(ft);
+    let gpu_table = ld.frame_table.lock_unpoisoned().table.clone();
     mtl::flush_staging(&ld.argument_buffer, ARGUMENT_BUFFER_SIZE);
-    mtl::flush_staging(&table_cpu, FRAME_TABLE_TABLE_BYTES);
     let Some(blit) = command_buffer.blitCommandEncoder() else {
         return;
     };
@@ -179,37 +157,16 @@ pub(in crate::backend::metal) fn stage_bindless_uploads(
             mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
         );
     }
-    unsafe {
-        blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
-            &table_cpu,
-            0,
-            &gpu_table,
-            0,
-            mtl::ns_uint(FRAME_TABLE_TABLE_BYTES),
-        );
+    if let Some(snapshot) = snapshot.filter(|s| s.bytes > 0) {
+        unsafe {
+            blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                &snapshot.source,
+                0,
+                &gpu_table,
+                mtl::ns_uint(row_byte_offset(snapshot.row)),
+                mtl::ns_uint(snapshot.bytes),
+            );
+        }
     }
     blit.endEncoding();
-}
-
-pub(in crate::backend::metal) fn sync_table_row_to_device(
-    ld: &LogicalDevice,
-    data: &[u32],
-    row: u32,
-) -> Result<()> {
-    let row_u32s = FRAME_TABLE_ROW_STRIDE as usize;
-    let copy_u32s = data.len().min(row_u32s).min(FRAME_TABLE_TABLE_U32S);
-    let src = data.span(..copy_u32s)?;
-
-    let dest_ptr = {
-        let ft = ld.frame_table.lock_unpoisoned();
-        let writable = &ft.staging;
-        let table_ptr = writable.contents().cast::<u32>();
-        drop(ft);
-        let word_offset = row_word_offset(row)?;
-        unsafe { table_ptr.add(word_offset) }
-    };
-    unsafe {
-        std::ptr::copy_nonoverlapping(src.as_ptr(), dest_ptr.as_ptr(), copy_u32s);
-    }
-    Ok(())
 }

@@ -16,6 +16,7 @@ pub(in super::super) fn record_render_pass_to_buffer(
         color_ops,
         commands,
         prologue_row,
+        snapshot,
     } = pass;
     let render_target = state
         .resources
@@ -41,7 +42,11 @@ pub(in super::super) fn record_render_pass_to_buffer(
     );
 
     let is_mesh = super::super::render_commands::commands_use_mesh(commands);
-    super::super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
+    super::super::frame_table::stage_bindless_uploads(
+        logical_device,
+        command_buffer,
+        snapshot.as_ref(),
+    );
     let encoder = if is_mesh {
         super::super::objc_catch::catch_objc("new_render_command_encoder(mesh)", || {
             command_buffer.renderCommandEncoderWithDescriptor(&render_pass)

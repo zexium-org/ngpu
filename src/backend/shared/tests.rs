@@ -197,3 +197,44 @@ fn staging_belt_reclaimed_chunk_is_reused() {
     assert_eq!(core.free.len(), 0, "free list drained");
     assert_eq!(core.active.len(), 1);
 }
+
+/// Regression: two parallel submissions staging into one belt must not
+/// share a chunk; finishing the first must not make the second's chunk
+/// reclaimable while its command buffer still reads it.
+#[test]
+fn staging_belt_sessions_do_not_reclaim_each_other() {
+    let mut core = new_core(256);
+    let mut first = StagingBeltSession::new();
+    let mut second = StagingBeltSession::new();
+
+    core.write_session(&mut first, b"first", |sz| Ok(MockChunk::new(sz)))
+        .unwrap();
+    core.write_session(&mut second, b"second", |sz| Ok(MockChunk::new(sz)))
+        .unwrap();
+    assert_eq!(first.active.len(), 1);
+    assert_eq!(second.active.len(), 1);
+    assert!(
+        !std::ptr::eq(&raw const first.active[0], &raw const second.active[0]),
+        "sessions must own distinct chunks"
+    );
+
+    // First submission commits and completes; only its chunk recycles.
+    core.finish_session(first, 1);
+    assert_eq!(core.in_flight.len(), 1);
+    assert_eq!(core.in_flight[0].0, 1);
+    let (_, mut chunks) = core.in_flight.remove(0);
+    for ch in &mut chunks {
+        ch.reset();
+    }
+    core.free.extend(chunks);
+    assert_eq!(core.free.len(), 1, "only the finished session recycles");
+    assert_eq!(
+        &second.active[0].backing[..6],
+        b"second",
+        "second session bytes survive first reclaim"
+    );
+
+    // Aborted session returns its chunk for reuse.
+    core.release_session(second);
+    assert_eq!(core.free.len(), 2);
+}

@@ -6,7 +6,7 @@
 //! bytes were observed on the paravirtual device, same hazard as the
 //! argument-buffer staging).
 
-use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
+use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore, StagingBeltSession};
 use super::mtl;
 use crate::checked::CheckedAt;
 use anyhow::Result;
@@ -14,7 +14,7 @@ use mtl::{MTLBuffer as _, MTLDevice as _};
 
 pub(super) use super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
-struct MetalBeltChunk {
+pub(super) struct MetalBeltChunk {
     buffer: mtl::Buffer,
     capacity: u64,
     offset: u64,
@@ -54,6 +54,9 @@ fn allocate_chunk(device: &mtl::DeviceRef, size: u64) -> Result<MetalBeltChunk> 
     })
 }
 
+/// One submission's belt chunks; see `StagingBeltSession`.
+pub(super) type BeltSession = StagingBeltSession<MetalBeltChunk>;
+
 /// Bump-allocated `WriteBuffer` staging, recycled after GPU completion.
 pub(super) struct StagingBelt {
     core: StagingBeltCore<MetalBeltChunk>,
@@ -82,16 +85,30 @@ impl StagingBelt {
         }
     }
 
-    pub fn write(&mut self, device: &mtl::DeviceRef, data: &[u8]) -> Result<(mtl::Buffer, u64)> {
-        let (idx, start) = self.core.write(data, |size| allocate_chunk(device, size))?;
-        let buffer = self.core.active.at(idx)?.buffer.clone();
+    /// Write into `session`'s own chunks, never a chunk another parallel
+    /// submission may also be staging into.
+    pub fn write_session(
+        &mut self,
+        session: &mut BeltSession,
+        device: &mtl::DeviceRef,
+        data: &[u8],
+    ) -> Result<(mtl::Buffer, u64)> {
+        let (idx, start) = self
+            .core
+            .write_session(session, data, |size| allocate_chunk(device, size))?;
+        let buffer = session.active.at(idx)?.buffer.clone();
         mtl::flush_staging_range(&buffer, start, data.len() as u64);
         Ok((buffer, start))
     }
 
-    /// Tag active chunks with `token`; call right after commit.
-    pub fn finish(&mut self, token: u64) {
-        self.core.finish(token);
+    /// Tag only `session`'s chunks with `token`; call right after commit.
+    pub fn finish_session(&mut self, session: BeltSession, token: u64) {
+        self.core.finish_session(session, token);
+    }
+
+    /// Return an aborted (never committed) session's chunks to the pool.
+    pub fn release_session(&mut self, session: BeltSession) {
+        self.core.release_session(session);
     }
 
     #[expect(dead_code)]

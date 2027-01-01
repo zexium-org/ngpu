@@ -1,8 +1,8 @@
 use super::{
-    Borrow, BufferHandle, CommandRecorder, Context, ContextHandle, GpuCommand, MTLSharedEvent,
-    MetalState, MutexExt, RecordContext, Result, StagedBufferUpload, StagedUploads,
-    SubmissionUploads, TextureHandle, TextureRegion, TextureStagingEntry, device_of, mtl,
-    submission_has_gpu_encoder_work,
+    BeltSession, Borrow, BufferHandle, CommandRecorder, Context, ContextHandle, GpuCommand,
+    GraphCommand, MTLSharedEvent, MetalState, MutexExt, RecordContext, Result, StagedBufferUpload,
+    StagedUploads, SubmissionUploads, TextureHandle, TextureRegion, TextureStagingEntry, device_of,
+    mtl, submission_has_gpu_encoder_work,
 };
 
 /// `uploads` advances in place, so repeated calls share one staging pre-pass.
@@ -27,7 +27,9 @@ pub(in super::super) struct UploadStager<'s> {
     device: mtl::Device,
     fast_path_allowed: bool,
     belt_slices: Vec<StagedBufferUpload>,
+    write_staged: Vec<bool>,
     texture_scratches: Vec<TextureStagingEntry>,
+    belt_session: BeltSession,
     has_gpu_work: bool,
 }
 
@@ -63,14 +65,18 @@ impl UploadStager<'_> {
             && host_mapped_contents
             && data.len() <= Self::SMALL_WRITE_THRESHOLD;
         if fast_path {
+            self.write_staged.push(false);
             return Ok(());
         }
-        let slice = self
-            .context()?
-            .lock_unpoisoned()
-            .staging_belt
-            .write(&self.device, data)?;
+        let context = self.context()?.clone();
+        let device = self.device.clone();
+        let slice = context.lock_unpoisoned().staging_belt.write_session(
+            &mut self.belt_session,
+            &device,
+            data,
+        )?;
         self.belt_slices.push(slice);
+        self.write_staged.push(true);
         self.has_gpu_work = true;
         Ok(())
     }
@@ -153,8 +159,15 @@ impl UploadStager<'_> {
                 self.has_gpu_work = true;
                 Ok(())
             }
+            // A barrier opens a compute encoder at record time, so a later
+            // WriteBuffer must not take the CPU fast path past it.
+            GpuCommand::ResourceBarrier(barriers) => {
+                if !barriers.is_empty() {
+                    self.has_gpu_work = true;
+                }
+                Ok(())
+            }
             GpuCommand::FrameTableStaging { .. }
-            | GpuCommand::ResourceBarrier(_)
             | GpuCommand::DeclaredUses(_)
             | GpuCommand::SetRayTracingPipeline(_)
             | GpuCommand::TraceRays { .. } => Ok(()),
@@ -162,53 +175,106 @@ impl UploadStager<'_> {
     }
 }
 
-/// Pre-stage uploads in command order; returns `(belt_slices, texture_scratches,
-/// gpu_idle)`, pairing slices with matching commands. `gpu_idle` is computed here
-/// so pre-pass and record loop agree on the fast path.
-pub(in super::super) fn stage_uploads<C: Borrow<GpuCommand>>(
-    state: &MetalState,
-    ctx: ContextHandle,
-    device_handle: super::super::super::DeviceHandle,
-    commands: &[C],
-) -> Result<StagedUploads> {
-    let has_upload = commands.iter().any(|c| {
-        matches!(
-            c.borrow(),
-            GpuCommand::WriteBuffer { .. }
-                | GpuCommand::WriteTexture { .. }
-                | GpuCommand::WriteTextureRegion { .. }
-                | GpuCommand::CopyBufferToTexture { .. }
-        )
-    });
-
-    let gpu_idle = state.contexts.map.get(&ctx).is_none_or(|sc_arc| {
+fn gpu_idle(state: &MetalState, ctx: ContextHandle) -> bool {
+    state.contexts.map.get(&ctx).is_none_or(|sc_arc| {
         let sc = sc_arc.lock_unpoisoned();
         sc.last_committed_timeline
             .is_none_or(|last| sc.timeline_event.signaledValue() >= last)
-    });
+    })
+}
 
-    if !has_upload {
-        return Ok((Vec::new(), Vec::new(), gpu_idle));
-    }
-
+fn reclaim_staging(state: &MetalState, ctx: ContextHandle) {
     if let Some(sc_arc) = state.contexts.map.get(&ctx) {
         let mut sc = sc_arc.lock_unpoisoned();
         let completed = sc.timeline_event.signaledValue();
         sc.staging_belt.reclaim(completed);
         sc.texture_staging_pool.reclaim(completed);
     }
+}
 
-    let mut stager = UploadStager {
+fn new_stager(
+    state: &MetalState,
+    ctx: ContextHandle,
+    device_handle: super::super::super::DeviceHandle,
+    fast_path_allowed: bool,
+) -> Result<UploadStager<'_>> {
+    Ok(UploadStager {
         state,
         ctx,
         device: device_of(state, device_handle)?.device.clone(),
-        fast_path_allowed: gpu_idle && submission_has_gpu_encoder_work(commands),
+        fast_path_allowed,
         belt_slices: Vec::new(),
+        write_staged: Vec::new(),
         texture_scratches: Vec::new(),
+        belt_session: BeltSession::new(),
         has_gpu_work: false,
-    };
+    })
+}
+
+impl UploadStager<'_> {
+    fn finish(self) -> StagedUploads {
+        StagedUploads {
+            belt_slices: self.belt_slices,
+            write_staged: self.write_staged,
+            texture_scratches: self.texture_scratches,
+            belt_session: self.belt_session,
+        }
+    }
+}
+
+/// Pre-stage uploads in command order, pairing slices with matching
+/// commands. The fast-path decision is recorded in `write_staged` here;
+/// the recorder consumes it verbatim.
+pub(in super::super) fn stage_uploads<C: Borrow<GpuCommand>>(
+    state: &MetalState,
+    ctx: ContextHandle,
+    device_handle: super::super::super::DeviceHandle,
+    commands: &[C],
+) -> Result<StagedUploads> {
+    let idle = gpu_idle(state, ctx);
+    reclaim_staging(state, ctx);
+    let mut stager = new_stager(
+        state,
+        ctx,
+        device_handle,
+        idle && submission_has_gpu_encoder_work(commands),
+    )?;
     for cmd in commands.iter().map(Borrow::borrow) {
         stager.stage_command(cmd)?;
     }
-    Ok((stager.belt_slices, stager.texture_scratches, gpu_idle))
+    Ok(stager.finish())
+}
+
+/// Graph variant: scan in graph order so a render pass counts as prior GPU
+/// work. A `WriteBuffer` after a render pass therefore stages through the
+/// belt (ordered after the pass) instead of CPU-writing host-mapped memory
+/// the still-unexecuted pass would then read.
+pub(in super::super) fn stage_uploads_graph(
+    state: &MetalState,
+    ctx: ContextHandle,
+    device_handle: super::super::super::DeviceHandle,
+    commands: &[GraphCommand],
+) -> Result<StagedUploads> {
+    let idle = gpu_idle(state, ctx);
+    reclaim_staging(state, ctx);
+    let compute_cmds: Vec<&GpuCommand> = commands
+        .iter()
+        .filter_map(|c| match c {
+            GraphCommand::Compute(gpu_cmd) => Some(gpu_cmd),
+            GraphCommand::Render { .. } => None,
+        })
+        .collect();
+    let mut stager = new_stager(
+        state,
+        ctx,
+        device_handle,
+        idle && submission_has_gpu_encoder_work(&compute_cmds),
+    )?;
+    for cmd in commands {
+        match cmd {
+            GraphCommand::Compute(gpu_cmd) => stager.stage_command(gpu_cmd)?,
+            GraphCommand::Render { .. } => stager.has_gpu_work = true,
+        }
+    }
+    Ok(stager.finish())
 }

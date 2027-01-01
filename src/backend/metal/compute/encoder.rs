@@ -28,10 +28,11 @@ pub(in super::super) fn begin_compute_encoder(
     state: &MetalState,
     ctx: ContextHandle,
     logical_device: &super::super::types::LogicalDevice,
+    snapshot: Option<&super::super::frame_table::FrameTableSnapshot>,
 ) -> Result<mtl::ComputeCommandEncoder> {
     const _: () = assert!(std::mem::size_of::<&mtl::ResourceRef>() == std::mem::size_of::<usize>());
 
-    super::super::frame_table::stage_bindless_uploads(logical_device, command_buffer);
+    super::super::frame_table::stage_bindless_uploads(logical_device, command_buffer, snapshot);
     let encoder = pass
         .map_or_else(
             || command_buffer.computeCommandEncoder(),
