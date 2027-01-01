@@ -189,7 +189,7 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
                     .entries
                     .get(&texture_handle)
                     .context("Render target color texture missing")?;
-                let owned = (ts.resource.clone(), ts.last_layout, ts.format);
+                let owned = (ts.resource.clone(), ts.last_layout.get(), ts.format);
                 drop(textures);
                 owned
             };
@@ -404,7 +404,7 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
     let mut textures = record.textures.write_unpoisoned();
     for attachment in &attachments {
         if let Some(ts) = textures.entries.get_mut(&attachment.texture_handle) {
-            ts.last_layout = sampled_layout;
+            ts.last_layout.set(sampled_layout);
         }
     }
     drop(textures);

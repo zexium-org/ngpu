@@ -44,8 +44,13 @@ impl MockBarrierState {
                 let pending = self.tracker.pending_usage(&whole);
                 let kind = match pending {
                     Some(pending) if pending.writes() => BarrierViolationKind::PendingWrite,
-                    Some(_) => BarrierViolationKind::PendingReadBlocksWrite,
-                    None => BarrierViolationKind::SyncedMismatch,
+                    Some(_) if usage.writes() => BarrierViolationKind::PendingReadBlocksWrite,
+                    None if usage.writes()
+                        || self.tracker.synced_usage(&whole).is_some_and(Usage::writes) =>
+                    {
+                        BarrierViolationKind::SyncedMismatch
+                    }
+                    Some(_) | None => BarrierViolationKind::LayoutMismatch,
                 };
                 first_err = Some(BarrierViolation {
                     resource: key,

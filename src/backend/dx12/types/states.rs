@@ -1,5 +1,5 @@
 use super::{
-    AtomicI32, BufferHandle, DepthFormat, DeviceHandle, Direct3D12, Dxgi, HashMap, Ordering,
+    Arc, AtomicI32, BufferHandle, DepthFormat, DeviceHandle, Direct3D12, Dxgi, HashMap, Ordering,
     SamplerDesc, SendSyncHandle, TextureFormat, TextureHandle,
 };
 
@@ -140,6 +140,27 @@ impl RenderTargetState {
     }
 }
 
+/// Resting layout of one `ID3D12Resource`, shared by every texture state
+/// naming that resource. External NV12/P010 planes are separate handles
+/// over one resource, so per-handle layout copies diverge: the second
+/// plane's barrier would name a stale `LayoutBefore`. Cloning shares.
+#[derive(Clone)]
+pub struct TextureLayoutState(Arc<AtomicI32>);
+
+impl TextureLayoutState {
+    pub fn new(layout: Direct3D12::D3D12_BARRIER_LAYOUT) -> Self {
+        Self(Arc::new(AtomicI32::new(layout.0)))
+    }
+
+    pub fn get(&self) -> Direct3D12::D3D12_BARRIER_LAYOUT {
+        Direct3D12::D3D12_BARRIER_LAYOUT(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn set(&self, layout: Direct3D12::D3D12_BARRIER_LAYOUT) {
+        self.0.store(layout.0, Ordering::Relaxed);
+    }
+}
+
 pub struct TextureState {
     pub device_handle: DeviceHandle,
     pub width: u32,
@@ -149,9 +170,11 @@ pub struct TextureState {
     pub mip_levels: u32,
     pub sampled_offset: Option<u32>,
     pub storage_offsets: Vec<u32>,
-    /// Resting layout for enhanced barriers. Device-global state: the record gate
-    /// claims a texture exclusively before recording, so contexts never race it.
-    pub last_layout: Direct3D12::D3D12_BARRIER_LAYOUT,
+    /// Resting layout for enhanced barriers, shared across handles naming
+    /// the same resource (external planes). Device-global state: the record
+    /// gate claims a texture exclusively before recording, so contexts
+    /// never race it.
+    pub last_layout: TextureLayoutState,
     pub is_storage: bool,
     pub transient_placed: bool,
     pub heap_slot: Option<crate::backend::slot_heaps::Slot>,

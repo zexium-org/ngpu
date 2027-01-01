@@ -65,8 +65,6 @@ pub(in crate::backend::dx12) fn stage_texture_upload_full(
         }
     }
 
-    let layout_before = texture.last_layout;
-
     Ok(StagedTextureUpload {
         source: TextureUploadSource::Pooled(staging_entry),
         footprint,
@@ -74,7 +72,6 @@ pub(in crate::backend::dx12) fn stage_texture_upload_full(
         dst_x: 0,
         dst_y: 0,
         mip_level: 0,
-        layout_before,
     })
 }
 
@@ -171,8 +168,6 @@ pub(in crate::backend::dx12) fn stage_texture_upload_region(
         }
     }
 
-    let layout_before = texture.last_layout;
-
     Ok(StagedTextureUpload {
         source: TextureUploadSource::Pooled(staging_entry),
         footprint,
@@ -180,7 +175,6 @@ pub(in crate::backend::dx12) fn stage_texture_upload_region(
         dst_x: x,
         dst_y: y,
         mip_level,
-        layout_before,
     })
 }
 
@@ -229,7 +223,6 @@ pub(in crate::backend::dx12) fn stage_copy_buffer_to_texture_upload(
             .as_ref()
             .context("CopyBufferToTexture: source buffer has no upload heap (not CPU_WRITABLE?)")?
             .clone();
-        let layout_before = texture.last_layout;
         let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
             Offset: src_offset,
             Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
@@ -247,7 +240,6 @@ pub(in crate::backend::dx12) fn stage_copy_buffer_to_texture_upload(
             dst_x: x,
             dst_y: y,
             mip_level,
-            layout_before,
         });
     }
 

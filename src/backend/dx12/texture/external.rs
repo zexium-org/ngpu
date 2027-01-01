@@ -3,7 +3,8 @@ use super::{
     D3D12_RESOURCE_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
     D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_TEX2D_SRV, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
     DeviceHandle, Dx12State, ID3D12Fence, ID3D12Resource, Result, RwLockExt, TextureFormat,
-    TextureHandle, TextureState, cbv_srv_uav_cpu_handle, format_to_dxgi, wait_for_fence,
+    TextureHandle, TextureLayoutState, TextureState, cbv_srv_uav_cpu_handle, format_to_dxgi,
+    wait_for_fence,
 };
 
 /// Plane SRVs are only valid for the resource's real format: NV12/P010
@@ -94,6 +95,10 @@ pub(in crate::backend::dx12) fn import_external(
         wait_external_fence(logical_device, fence)?;
     }
 
+    // All planes name the same resource: one shared layout cell, so a
+    // transition recorded through one plane is the next plane's
+    // `LayoutBefore`.
+    let last_layout = TextureLayoutState::new(D3D12_BARRIER_LAYOUT_COMMON);
     let mut handles = Vec::with_capacity(desc.planes.len());
     for (plane_slice, plane) in (0u32..).zip(desc.planes) {
         let handle = state.resources.textures.write_unpoisoned().alloc_handle();
@@ -140,7 +145,7 @@ pub(in crate::backend::dx12) fn import_external(
                 mip_levels: 1,
                 sampled_offset: Some(offset),
                 storage_offsets: Vec::new(),
-                last_layout: D3D12_BARRIER_LAYOUT_COMMON,
+                last_layout: last_layout.clone(),
                 is_storage: false,
                 transient_placed: false,
                 heap_slot: None,

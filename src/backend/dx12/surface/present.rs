@@ -126,7 +126,7 @@ pub(in crate::backend::dx12) fn finish_present(
             .entries
             .get_mut(&scratch_texture)
     {
-        tex.last_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
+        tex.last_layout.set(D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS);
     }
 
     let return_fence = finish.return_fence;

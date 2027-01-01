@@ -217,7 +217,7 @@ pub(in crate::backend::dx12) fn record_copy_command(
                     .entries
                     .get(&src_texture)
                     .context("CopyRenderTarget: src color texture not found")?;
-                let owned = (ts.resource.clone(), ts.last_layout);
+                let owned = (ts.resource.clone(), ts.last_layout.get());
                 drop(textures_read);
                 owned
             };
@@ -229,7 +229,7 @@ pub(in crate::backend::dx12) fn record_copy_command(
                     .entries
                     .get(dst)
                     .context("CopyRenderTarget: dst texture not found")?;
-                let owned = (ts.resource.clone(), ts.last_layout, ts.is_storage);
+                let owned = (ts.resource.clone(), ts.last_layout.get(), ts.is_storage);
                 drop(textures_read);
                 owned
             };
@@ -298,7 +298,7 @@ pub(in crate::backend::dx12) fn record_copy_command(
             {
                 let mut textures_write = scope.textures().write_unpoisoned();
                 if let Some(ts) = textures_write.entries.get_mut(dst) {
-                    ts.last_layout = dst_post_state.1;
+                    ts.last_layout.set(dst_post_state.1);
                 }
             }
         }

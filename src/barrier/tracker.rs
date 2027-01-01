@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 
-use super::Usage;
+use super::{Access, Stage, Usage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarrierViolationKind {
@@ -12,6 +12,9 @@ pub enum BarrierViolationKind {
     PendingReadBlocksWrite,
     /// Use differing from synced use, either writing, without a barrier.
     SyncedMismatch,
+    /// Read use whose resting layout differs from the prior read use
+    /// (sampled/storage/copy/depth/present), without a barrier.
+    LayoutMismatch,
     /// Barrier `before` mismatches prior use (required to match when prior
     /// or `after` writes).
     BarrierBeforeMismatch,
@@ -47,11 +50,49 @@ struct TrackedUse {
     pending: Option<Usage>,
 }
 
+/// Resting-layout class of a read use. Backends rest textures in a distinct
+/// layout per read kind (DX12 SRV/UAV/`COPY_SOURCE`/depth-read/present,
+/// Vulkan equivalents), so a read->read kind change still needs a layout
+/// transition even though no data hazard exists. Priority mirrors the
+/// backend layout selection: present, depth attachment, pure storage,
+/// copy without sampled, else sampled (mixed sampled/storage and
+/// sampled/copy reads rest sampled).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadLayout {
+    Present,
+    DepthRead,
+    Storage,
+    Copy,
+    Sampled,
+}
+
+fn read_layout(usage: Usage) -> ReadLayout {
+    let resolved = usage.resolved(true);
+    if resolved.stage.contains(Stage::PRESENT) {
+        return ReadLayout::Present;
+    }
+    let kind = resolved.kind();
+    if kind.contains(Access::ATTACHMENT)
+        && resolved.stage.contains(Stage::DEPTH_STENCIL)
+        && !resolved.stage.contains(Stage::COLOR_OUTPUT)
+    {
+        return ReadLayout::DepthRead;
+    }
+    if kind == Access::STORAGE {
+        return ReadLayout::Storage;
+    }
+    if kind.contains(Access::COPY) && !kind.contains(Access::SAMPLED) {
+        return ReadLayout::Copy;
+    }
+    ReadLayout::Sampled
+}
+
 /// Per-resource usage tracking.
 ///
-/// Pending write blocks any next use; pending read blocks writes; differing use blocks
-/// if either writes; read->read always allowed. Barrier `before` must match prior use
-/// only when prior or `after` writes.
+/// Pending write blocks any next use; pending read blocks writes and reads
+/// resting in a different layout; differing use blocks if either writes or
+/// the read layout changes. Barrier `before` must match prior use only when
+/// prior or `after` writes.
 #[derive(Debug, Clone)]
 pub struct UsageTracker<K> {
     entries: HashMap<K, TrackedUse>,
@@ -114,19 +155,35 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
                     actual: usage,
                 });
             }
+            if read_layout(pending) != read_layout(usage) {
+                return Err(BarrierViolation {
+                    resource,
+                    kind: BarrierViolationKind::LayoutMismatch,
+                    expected: Some(pending),
+                    actual: usage,
+                });
+            }
             entry.pending = Some(pending.union(usage));
             return Ok(());
         }
         if let Some(synced) = entry.synced
             && synced != usage
-            && (synced.writes() || usage.writes())
         {
-            return Err(BarrierViolation {
-                resource,
-                kind: BarrierViolationKind::SyncedMismatch,
-                expected: Some(synced),
-                actual: usage,
-            });
+            let kind = if synced.writes() || usage.writes() {
+                Some(BarrierViolationKind::SyncedMismatch)
+            } else if read_layout(synced) != read_layout(usage) {
+                Some(BarrierViolationKind::LayoutMismatch)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                return Err(BarrierViolation {
+                    resource,
+                    kind,
+                    expected: Some(synced),
+                    actual: usage,
+                });
+            }
         }
         entry.pending = Some(usage);
         Ok(())
@@ -181,7 +238,7 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
             return usage.writes().then_some((Usage::PRESENT_READ, usage));
         };
         if let Some(pending) = entry.pending {
-            if pending.writes() || usage.writes() {
+            if pending.writes() || usage.writes() || read_layout(pending) != read_layout(usage) {
                 return Some((pending, usage));
             }
             return None;
@@ -189,7 +246,9 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         let Some(synced) = entry.synced else {
             return usage.writes().then_some((Usage::PRESENT_READ, usage));
         };
-        if synced != usage && (synced.writes() || usage.writes()) {
+        if synced != usage
+            && (synced.writes() || usage.writes() || read_layout(synced) != read_layout(usage))
+        {
             return Some((synced, usage));
         }
         None

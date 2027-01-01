@@ -94,7 +94,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_to_readback(
         (
             texture.resource.clone(),
             dst_buf.resource.clone(),
-            texture.last_layout,
+            texture.last_layout.get(),
             texture.is_storage,
             format_to_dxgi(layout.format),
         )
@@ -161,7 +161,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_to_readback(
     unsafe { barriers::barrier_textures(command_list7, &[b_back]) };
 
     if let Some(tex) = textures.get_mut(&src) {
-        tex.last_layout = post_layout;
+        tex.last_layout.set(post_layout);
     }
 
     Ok(())

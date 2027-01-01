@@ -4,7 +4,7 @@ use super::error::{Error, InitError, RawResult, Result, check};
 
 /// Facade and `vulkane` signatures come from the same `vk.xml` entry and differ
 /// only in ABI-identical scalar aliases.
-const fn cast_fn<P: Copy, Q: Copy>(pointer: P) -> Q {
+pub(super) const fn cast_fn<P: Copy, Q: Copy>(pointer: P) -> Q {
     const { assert!(size_of::<P>() == size_of::<Q>()) };
     unsafe { transmute_copy::<P, Q>(&pointer) }
 }

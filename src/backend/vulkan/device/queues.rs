@@ -127,6 +127,12 @@ pub(super) fn plan(params: QueuePlanParams<'_>) -> Result<QueuePlan> {
     } else {
         tracing::warn!("VK_KHR_swapchain is not available; presentation is disabled");
     }
+    // Devices are 1.4+, but a pre-1.4 loader/validation layer cannot surface
+    // the core `vkMapMemory2` name; enabling the promoted extension when
+    // advertised lets the identical KHR alias resolve instead.
+    if available_device_exts.contains("VK_KHR_map_memory2") {
+        device_extensions.push(c"VK_KHR_map_memory2".as_ptr());
+    }
     if supports_compute_derivative_quads && has_khr_compute_derivatives {
         device_extensions.push(KHR_COMPUTE_DERIVATIVES.as_ptr());
     }
