@@ -1,8 +1,8 @@
 use super::{
     BeltSession, Borrow, BufferHandle, CommandRecorder, Context, ContextHandle, GpuCommand,
     GraphCommand, MTLSharedEvent, MetalState, MutexExt, RecordContext, Result, StagedBufferUpload,
-    StagedUploads, SubmissionUploads, TextureHandle, TextureRegion, TextureStagingEntry, device_of,
-    mtl, submission_has_gpu_encoder_work,
+    StagedUploads, SubmissionUploads, TextureStagingEntry, device_of, mtl,
+    submission_has_gpu_encoder_work,
 };
 
 /// `uploads` advances in place, so repeated calls share one staging pre-pass.
@@ -96,36 +96,6 @@ impl UploadStager<'_> {
         Ok(())
     }
 
-    pub(in super::super) fn stage_buffer_to_texture(
-        &mut self,
-        src: BufferHandle,
-        src_offset: u64,
-        dst: TextureHandle,
-        region: &TextureRegion,
-    ) -> Result<()> {
-        let tex = self
-            .state
-            .resources
-            .textures
-            .get(&dst)
-            .context("CopyBufferToTexture: invalid texture handle")?;
-        let bpp = tex.format.bytes_per_pixel();
-        let flat_len = usize::try_from(region.width)?
-            .checked_mul(usize::try_from(region.height)?)
-            .and_then(|pixels| pixels.checked_mul(usize::try_from(bpp).ok()?))
-            .context("CopyBufferToTexture: flat byte size overflow")?;
-        if flat_len == 0 {
-            return Ok(());
-        }
-        let data = super::super::buffer::cpu_writable_flat_slice(
-            &self.state.resources.buffers,
-            src,
-            src_offset,
-            flat_len,
-        )?;
-        self.stage_texture_bytes(data)
-    }
-
     pub(in super::super) fn stage_command(&mut self, cmd: &GpuCommand) -> Result<()> {
         match cmd {
             GpuCommand::WriteBuffer { buffer, data, .. } => self.stage_write_buffer(*buffer, data),
@@ -135,14 +105,10 @@ impl UploadStager<'_> {
                 }
                 self.stage_texture_bytes(data)
             }
-            GpuCommand::CopyBufferToTexture {
-                src,
-                src_offset,
-                dst,
-                region,
-                ..
-            } => self.stage_buffer_to_texture(*src, *src_offset, *dst, region),
-            GpuCommand::ClearBuffer { .. }
+            // CopyBufferToTexture is a GPU blit at record time; staging its
+            // source through the CPU would read pre-submission contents.
+            GpuCommand::CopyBufferToTexture { .. }
+            | GpuCommand::ClearBuffer { .. }
             | GpuCommand::CopyBuffer { .. }
             | GpuCommand::CopyTexture { .. }
             | GpuCommand::CopyTextureRegion { .. }

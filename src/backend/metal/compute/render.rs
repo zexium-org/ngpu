@@ -62,6 +62,7 @@ pub(in super::super) fn record_render_pass_to_buffer(
         logical_device,
         &state.resources.buffers,
         &state.resources.textures,
+        &state.resources.accels,
         device_handle,
         is_mesh,
     )?;

@@ -2,8 +2,7 @@ use super::{
     ActiveEncoder, Borrow, BufferHandle, CommandRecorder, Context, GpuCommand,
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLComputeCommandEncoder,
     MTLOrigin, MTLSize, RESOURCE_SLOT_BUFFER, RecordContext, Result, Retained, SubmissionUploads,
-    TextureHandle, TextureRegion, TextureStagingEntry, begin_compute_encoder, mtl,
-    write_host_mapped,
+    TextureHandle, TextureRegion, begin_compute_encoder, mtl, write_host_mapped,
 };
 
 impl Drop for CommandRecorder<'_, '_> {
@@ -73,9 +72,13 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
                 region,
                 data,
             } => self.write_texture_region(*texture, region, data.len()),
-            GpuCommand::CopyBufferToTexture { dst, region, .. } => {
-                self.copy_buffer_to_texture(*dst, region)
-            }
+            GpuCommand::CopyBufferToTexture {
+                src,
+                src_offset,
+                src_row_pitch,
+                dst,
+                region,
+            } => self.copy_buffer_to_texture(*src, *src_offset, *src_row_pitch, *dst, region),
             GpuCommand::SetPipeline(handle) => self.set_pipeline(*handle),
             GpuCommand::BindResourcesRaw {
                 indices,
@@ -398,46 +401,102 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         }
         let encoder = self.blit_for_texture(handle)?;
         let scratch = self.uploads.next_texture_scratch("WriteTextureRegion")?;
-        Self::encode_scratch_to_region(&encoder, scratch, tex_state, region, bpp);
+        Self::encode_buffer_to_region(
+            &encoder,
+            &scratch.buffer,
+            0,
+            u64::from(region.width) * u64::from(bpp),
+            tex_state,
+            region,
+        );
         Ok(())
     }
 
+    /// GPU blit directly from `src`, ordered after earlier work in this
+    /// submission (a dispatch writing `src` is visible); no CPU readback
+    /// and no `CPU_WRITABLE` requirement on the source.
     pub(in super::super) fn copy_buffer_to_texture(
         &mut self,
-        handle: TextureHandle,
+        src: BufferHandle,
+        src_offset: u64,
+        src_row_pitch: u32,
+        dst: TextureHandle,
         region: &TextureRegion,
     ) -> Result<()> {
         let state = self.cx.state;
+        let src_state = state
+            .resources
+            .buffers
+            .get(&src)
+            .context("CopyBufferToTexture: invalid src buffer handle")?;
         let tex_state = state
             .resources
             .textures
-            .get(&handle)
+            .get(&dst)
             .context("CopyBufferToTexture: invalid texture handle")?;
         let (level_width, level_height) = tex_state.level_extent(region.mip_level)?;
         anyhow::ensure!(
-            region.x + region.width <= level_width && region.y + region.height <= level_height,
+            u64::from(region.x) + u64::from(region.width) <= u64::from(level_width)
+                && u64::from(region.y) + u64::from(region.height) <= u64::from(level_height),
             "CopyBufferToTexture: region out of bounds"
         );
         let bpp = tex_state.format.bytes_per_pixel();
-        let expected = (region.width as usize) * (region.height as usize) * (bpp as usize);
-        if expected == 0 {
+        let tight_row = u64::from(region.width)
+            .checked_mul(u64::from(bpp))
+            .context("CopyBufferToTexture: flat byte size overflow")?;
+        // `src_row_pitch == 0` is tightly packed; `> 0` is footprint-aligned
+        // and the blit reads rows at that pitch directly.
+        let row_pitch = if src_row_pitch == 0 {
+            tight_row
+        } else {
+            u64::from(src_row_pitch)
+        };
+        anyhow::ensure!(
+            row_pitch >= tight_row,
+            "CopyBufferToTexture: src_row_pitch {src_row_pitch} below tight row {tight_row}"
+        );
+        let span = if region.height == 0 {
+            0
+        } else {
+            row_pitch
+                .checked_mul(u64::from(region.height - 1))
+                .and_then(|rows| rows.checked_add(tight_row))
+                .context("CopyBufferToTexture: flat byte size overflow")?
+        };
+        anyhow::ensure!(
+            src_offset
+                .checked_add(span)
+                .is_some_and(|end| end <= src_state.size),
+            "CopyBufferToTexture: source range exceeds buffer bounds"
+        );
+        if region.width == 0 || region.height == 0 {
             return Ok(());
         }
-        let encoder = self.blit_for_texture(handle)?;
-        let scratch = self.uploads.next_texture_scratch("CopyBufferToTexture")?;
-        Self::encode_scratch_to_region(&encoder, scratch, tex_state, region, bpp);
+        // Split the blit session if either side was written in it, so the
+        // copy is ordered after that write.
+        self.blit_for_buffer(src)?;
+        let encoder = self.blit_for_texture(dst)?;
+        Self::encode_buffer_to_region(
+            &encoder,
+            &src_state.buffer,
+            src_offset,
+            row_pitch,
+            tex_state,
+            region,
+        );
         Ok(())
     }
 
-    pub(in super::super) fn encode_scratch_to_region(
+    pub(in super::super) fn encode_buffer_to_region(
         encoder: &mtl::BlitCommandEncoderRef,
-        scratch: &TextureStagingEntry,
+        buffer: &mtl::BufferRef,
+        buffer_offset: u64,
+        bytes_per_row: u64,
         tex_state: &super::super::types::TextureState,
         region: &TextureRegion,
-        bytes_per_pixel: u32,
     ) {
         unsafe {
-            encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(&scratch.buffer, 0, mtl::ns_uint(u64::from(region.width) * u64::from(bytes_per_pixel)), 0, MTLSize {
+            encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(buffer, mtl::ns_uint(buffer_offset), mtl::ns_uint(bytes_per_row), 0, MTLSize {
                 width: region.width as usize,
                 height: region.height as usize,
                 depth: 1,

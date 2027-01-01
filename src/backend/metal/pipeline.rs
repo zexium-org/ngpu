@@ -84,13 +84,20 @@ fn vertex_descriptor(vertex_layout: &crate::types::VertexBufferLayout) -> mtl::V
     descriptor
 }
 
+/// `None` yields the explicit no-depth state (Always, no write) so record
+/// can set it unconditionally instead of inheriting the previous pipeline's.
 fn new_depth_stencil_state(
     device: &mtl::DeviceRef,
-    depth_stencil: &DepthStencilState,
+    depth_stencil: Option<&DepthStencilState>,
 ) -> Result<mtl::DepthStencilState> {
     let descriptor = mtl::MTLDepthStencilDescriptor::new();
-    descriptor.setDepthCompareFunction(compare_to_mtl(depth_stencil.depth_compare));
-    descriptor.setDepthWriteEnabled(depth_stencil.depth_write_enabled);
+    if let Some(ds) = depth_stencil {
+        descriptor.setDepthCompareFunction(compare_to_mtl(ds.depth_compare));
+        descriptor.setDepthWriteEnabled(ds.depth_write_enabled);
+    } else {
+        descriptor.setDepthCompareFunction(mtl::MTLCompareFunction::Always);
+        descriptor.setDepthWriteEnabled(false);
+    }
     device
         .newDepthStencilStateWithDescriptor(&descriptor)
         .context("newDepthStencilStateWithDescriptor returned nil")
@@ -153,13 +160,11 @@ pub(super) fn create_with_depth(
         let vertex_desc = vertex_descriptor(raster.vertex_layout);
         descriptor.setVertexDescriptor(Some(vertex_desc.as_ref()));
     }
-    let depth_stencil_state = raster
-        .depth_stencil
-        .map(|ds| {
-            descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
-            new_depth_stencil_state(&logical_device.device, ds)
-        })
-        .transpose()?;
+    if let Some(ds) = raster.depth_stencil {
+        descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+    }
+    let depth_stencil_state =
+        new_depth_stencil_state(&logical_device.device, raster.depth_stencil)?;
     let pipeline = logical_device
         .device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
@@ -262,12 +267,10 @@ pub(super) fn create_mesh(
         }
     }
     apply_color_targets(&descriptor.colorAttachments(), raster.targets);
-    let depth_stencil_state = depth_stencil
-        .map(|ds| {
-            descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
-            new_depth_stencil_state(&logical_device.device, ds)
-        })
-        .transpose()?;
+    if let Some(ds) = depth_stencil {
+        descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+    }
+    let depth_stencil_state = new_depth_stencil_state(&logical_device.device, depth_stencil)?;
     let pipeline = super::objc_catch::catch_objc("new_mesh_render_pipeline_state", || {
         logical_device
             .device

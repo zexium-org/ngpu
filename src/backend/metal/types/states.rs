@@ -44,7 +44,8 @@ pub struct ShaderState {
 pub struct PipelineState {
     pub device_handle: DeviceHandle,
     pub pipeline: RenderPipelineState,
-    pub depth_stencil: Option<mtl::DepthStencilState>,
+    /// Always present; no-depth pipelines hold Always/no-write.
+    pub depth_stencil: mtl::DepthStencilState,
     pub primitive_type: MTLPrimitiveType,
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
     pub binding_element_strides: Vec<Option<u32>>,
