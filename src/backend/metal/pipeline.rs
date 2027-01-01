@@ -10,7 +10,7 @@ use crate::backend::GpuMeshPipelineDesc;
 use crate::slang::SlangStage;
 use crate::types::{ColorTargetState, ColorWrites, DepthStencilState};
 use anyhow::{Context, Result};
-use mtl::{MTLDevice as _, MTLLibrary as _};
+use mtl::{MTLDevice as _, MTLLibrary as _, MTLRenderPipelineState as _};
 
 fn write_mask_to_mtl(mask: ColorWrites) -> mtl::MTLColorWriteMask {
     [
@@ -57,8 +57,74 @@ fn stage_function(shader: &ShaderState, stage: SlangStage, entry: &str) -> Resul
         .map_err(|e| anyhow::anyhow!("Failed to get {stage:?} function `{entry}`: {e}"))
 }
 
+/// Metal vertex descriptor limits: 31 attributes/layouts, stride at most
+/// 2048. An out-of-range location subscript throws an `ObjC` exception
+/// (abort), so reject before touching the descriptor arrays.
+fn validate_vertex_layout(vertex_layout: &crate::types::VertexBufferLayout) -> Result<()> {
+    if vertex_layout.attributes.is_empty() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        vertex_layout.stride > 0 && vertex_layout.stride <= 2048,
+        "vertex stride {} is outside 1..=2048",
+        vertex_layout.stride
+    );
+    let mut seen: u32 = 0;
+    for attr in &vertex_layout.attributes {
+        anyhow::ensure!(
+            attr.location < 31,
+            "vertex attribute location {} exceeds Metal limit 30",
+            attr.location
+        );
+        anyhow::ensure!(
+            seen & (1 << attr.location) == 0,
+            "duplicate vertex attribute location {}",
+            attr.location
+        );
+        seen |= 1 << attr.location;
+        anyhow::ensure!(
+            attr.offset
+                .checked_add(attr.format.size())
+                .is_some_and(|end| end <= vertex_layout.stride),
+            "vertex attribute at location {} (offset {} + size {}) exceeds stride {}",
+            attr.location,
+            attr.offset,
+            attr.format.size(),
+            vertex_layout.stride
+        );
+    }
+    Ok(())
+}
+
+/// Threadgroup from `[numthreads]` against the pipeline's device limit;
+/// zero dimensions and over-limit totals are dispatch-time validation
+/// aborts, so reject at pipeline creation.
+pub(super) fn validate_threadgroup(size: mtl::MTLSize, max_total: u64, what: &str) -> Result<()> {
+    let total = (size.width as u64)
+        .checked_mul(size.height as u64)
+        .and_then(|n| n.checked_mul(size.depth as u64));
+    anyhow::ensure!(
+        size.width > 0 && size.height > 0 && size.depth > 0,
+        "{what} threadgroup dimensions must be non-zero, got {}x{}x{}",
+        size.width,
+        size.height,
+        size.depth
+    );
+    anyhow::ensure!(
+        total.is_some_and(|n| n <= max_total),
+        "{what} threadgroup {}x{}x{} exceeds maxTotalThreadsPerThreadgroup {max_total}",
+        size.width,
+        size.height,
+        size.depth
+    );
+    Ok(())
+}
+
 /// Vertex descriptor with one interleaved buffer at `VERTEX_BUFFER_START_SLOT`.
-fn vertex_descriptor(vertex_layout: &crate::types::VertexBufferLayout) -> mtl::VertexDescriptor {
+fn vertex_descriptor(
+    vertex_layout: &crate::types::VertexBufferLayout,
+) -> Result<mtl::VertexDescriptor> {
+    validate_vertex_layout(vertex_layout)?;
     let descriptor = mtl::MTLVertexDescriptor::new();
     let layout = unsafe {
         descriptor
@@ -81,7 +147,7 @@ fn vertex_descriptor(vertex_layout: &crate::types::VertexBufferLayout) -> mtl::V
             attr_desc.setBufferIndex(mtl::ns_uint(super::types::VERTEX_BUFFER_START_SLOT));
         }
     }
-    descriptor
+    Ok(descriptor)
 }
 
 /// `None` yields the explicit no-depth state (Always, no write) so record
@@ -154,15 +220,31 @@ pub(super) fn create_with_depth(
     let descriptor = mtl::MTLRenderPipelineDescriptor::new();
     descriptor.setVertexFunction(Some(vs_function.as_ref()));
     descriptor.setFragmentFunction(Some(fs_function.as_ref()));
+    anyhow::ensure!(
+        raster.targets.len() <= crate::types::MAX_COLOR_TARGETS,
+        "color target count {} exceeds Metal limit {}",
+        raster.targets.len(),
+        crate::types::MAX_COLOR_TARGETS
+    );
     apply_color_targets(&descriptor.colorAttachments(), raster.targets);
     descriptor.setRasterSampleCount(mtl::ns_uint(raster.samples.get()));
     if !raster.vertex_layout.attributes.is_empty() {
-        let vertex_desc = vertex_descriptor(raster.vertex_layout);
+        let vertex_desc = vertex_descriptor(raster.vertex_layout)?;
         descriptor.setVertexDescriptor(Some(vertex_desc.as_ref()));
     }
     if let Some(ds) = raster.depth_stencil {
         descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+        if ds.format.has_stencil() {
+            descriptor.setStencilAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+        }
     }
+    anyhow::ensure!(
+        logical_device
+            .device
+            .supportsTextureSampleCount(mtl::ns_uint(raster.samples.get())),
+        "sample count {} is not supported by this Metal device",
+        raster.samples.get()
+    );
     let depth_stencil_state =
         new_depth_stencil_state(&logical_device.device, raster.depth_stencil)?;
     let pipeline = logical_device
@@ -181,6 +263,11 @@ pub(super) fn create_with_depth(
             pipeline,
             depth_stencil: depth_stencil_state,
             primitive_type: topology_to_mtl(raster.topology),
+            vertex_stride: if raster.vertex_layout.attributes.is_empty() {
+                0
+            } else {
+                raster.vertex_layout.stride
+            },
             push_constant_categories,
             binding_element_strides,
             shader_debug_name: format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})"),
@@ -214,6 +301,37 @@ fn threadgroup_from_source(source: &str) -> mtl::MTLSize {
         height: y as usize,
         depth: z as usize,
     }
+}
+
+fn mesh_threadgroups(
+    state: &MetalState,
+    mesh_state: &ShaderState,
+    amplification: Option<ShaderHandle>,
+    max_total: u64,
+) -> Result<(mtl::MTLSize, mtl::MTLSize)> {
+    let mesh_threadgroup = threadgroup_from_source(&mesh_state.slang_source);
+    // Without an object shader the dispatch still needs a valid size;
+    // (0,0,0) is a validation error, (1,1,1) is the documented filler.
+    let object_threadgroup = amplification
+        .and_then(|amp| state.resources.shaders.get(&amp))
+        .map_or(
+            mtl::MTLSize {
+                width: 1,
+                height: 1,
+                depth: 1,
+            },
+            |s| threadgroup_from_source(&s.slang_source),
+        );
+    let max_total = if max_total == 0 {
+        1024
+    } else {
+        max_total.min(1024)
+    };
+    validate_threadgroup(mesh_threadgroup, max_total, "mesh")?;
+    if amplification.is_some() {
+        validate_threadgroup(object_threadgroup, max_total, "object")?;
+    }
+    Ok((object_threadgroup, mesh_threadgroup))
 }
 
 pub(super) fn create_mesh(
@@ -266,9 +384,18 @@ pub(super) fn create_mesh(
             descriptor.setObjectFunction(Some(obj.as_ref()));
         }
     }
+    anyhow::ensure!(
+        raster.targets.len() <= crate::types::MAX_COLOR_TARGETS,
+        "color target count {} exceeds Metal limit {}",
+        raster.targets.len(),
+        crate::types::MAX_COLOR_TARGETS
+    );
     apply_color_targets(&descriptor.colorAttachments(), raster.targets);
     if let Some(ds) = depth_stencil {
         descriptor.setDepthAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+        if ds.format.has_stencil() {
+            descriptor.setStencilAttachmentPixelFormat(depth_format_to_mtl(ds.format));
+        }
     }
     let depth_stencil_state = new_depth_stencil_state(&logical_device.device, depth_stencil)?;
     let pipeline = super::objc_catch::catch_objc("new_mesh_render_pipeline_state", || {
@@ -282,12 +409,9 @@ pub(super) fn create_mesh(
             .map_err(|e| anyhow::anyhow!("Failed to create mesh render pipeline: {e}"))
     })??;
 
-    let mesh_threadgroup = threadgroup_from_source(&mesh_state.slang_source);
-    let object_threadgroup = amplification
-        .and_then(|amp| state.resources.shaders.get(&amp))
-        .map_or(ZERO_THREADGROUP, |s| {
-            threadgroup_from_source(&s.slang_source)
-        });
+    let max_total = mtl::u64_from_ns(pipeline.maxTotalThreadsPerThreadgroup());
+    let (object_threadgroup, mesh_threadgroup) =
+        mesh_threadgroups(state, mesh_state, amplification, max_total)?;
     let (push_constant_categories, binding_element_strides) =
         reflection_tables(state, [mesh_shader, fragment_shader]);
 
@@ -300,6 +424,7 @@ pub(super) fn create_mesh(
             pipeline,
             depth_stencil: depth_stencil_state,
             primitive_type: topology_to_mtl(raster.topology),
+            vertex_stride: 0,
             push_constant_categories,
             binding_element_strides,
             shader_debug_name,
@@ -310,4 +435,47 @@ pub(super) fn create_mesh(
     );
     tracing::debug!("Created mesh render pipeline {handle}");
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_threadgroup, validate_vertex_layout};
+    use crate::types::{VertexAttribute, VertexBufferLayout, VertexFormat};
+
+    fn layout(stride: u32, attrs: &[(u32, u32)]) -> VertexBufferLayout {
+        VertexBufferLayout {
+            stride,
+            attributes: attrs
+                .iter()
+                .map(|&(location, offset)| VertexAttribute {
+                    location,
+                    format: VertexFormat::Float32x4,
+                    offset,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn vertex_layout_validation() {
+        assert!(validate_vertex_layout(&VertexBufferLayout::empty()).is_ok());
+        assert!(validate_vertex_layout(&layout(32, &[(0, 0), (1, 16)])).is_ok());
+        assert!(validate_vertex_layout(&layout(32, &[(31, 0)])).is_err());
+        assert!(validate_vertex_layout(&layout(32, &[(0, 0), (0, 16)])).is_err());
+        assert!(validate_vertex_layout(&layout(16, &[(0, 4)])).is_err());
+        assert!(validate_vertex_layout(&layout(0, &[(0, 0)])).is_err());
+        assert!(validate_vertex_layout(&layout(4096, &[(0, 0)])).is_err());
+    }
+
+    #[test]
+    fn threadgroup_validation() {
+        let size = |width, height, depth| super::mtl::MTLSize {
+            width,
+            height,
+            depth,
+        };
+        assert!(validate_threadgroup(size(8, 8, 1), 1024, "compute").is_ok());
+        assert!(validate_threadgroup(size(0, 1, 1), 1024, "compute").is_err());
+        assert!(validate_threadgroup(size(64, 64, 1), 1024, "compute").is_err());
+    }
 }

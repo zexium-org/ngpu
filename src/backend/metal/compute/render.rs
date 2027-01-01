@@ -39,14 +39,14 @@ pub(in super::super) fn record_render_pass_to_buffer(
         &attachments,
         render_target.depth_texture.as_deref(),
         clear_depth,
-    );
+    )?;
 
     let is_mesh = super::super::render_commands::commands_use_mesh(commands);
     super::super::frame_table::stage_bindless_uploads(
         logical_device,
         command_buffer,
         snapshot.as_ref(),
-    );
+    )?;
     let encoder = if is_mesh {
         super::super::objc_catch::catch_objc("new_render_command_encoder(mesh)", || {
             command_buffer.renderCommandEncoderWithDescriptor(&render_pass)

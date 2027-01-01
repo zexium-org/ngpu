@@ -93,7 +93,7 @@ fn create_msaa_and_depth(
                 depth_desc.setHeight(mtl::ns_uint(height));
             }
             depth_desc.setPixelFormat(super::utils::depth_format_to_mtl(df));
-            depth_desc.setUsage(MTLTextureUsage::RenderTarget);
+            depth_desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
             depth_desc.setStorageMode(MTLStorageMode::Private);
             multisampled(&depth_desc);
             logical_device
@@ -114,8 +114,26 @@ pub(super) fn create_with_depth(
 ) -> Result<RenderTargetHandle> {
     let (width, height) = (spec.width, spec.height);
     anyhow::ensure!(
-        state.devices.logical.contains_key(&device_handle),
-        "Invalid device handle"
+        width > 0 && height > 0 && width <= 16384 && height <= 16384,
+        "render target extent {width}x{height} is outside 1..=16384"
+    );
+    anyhow::ensure!(
+        (1..=crate::types::MAX_COLOR_TARGETS).contains(&spec.color_formats.len()),
+        "color attachment count {} is outside 1..={}",
+        spec.color_formats.len(),
+        crate::types::MAX_COLOR_TARGETS
+    );
+    let logical_device = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+    anyhow::ensure!(
+        logical_device
+            .device
+            .supportsTextureSampleCount(mtl::ns_uint(spec.samples.get())),
+        "sample count {} is not supported by this Metal device",
+        spec.samples.get()
     );
 
     let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
@@ -243,14 +261,14 @@ pub(super) fn render_to(
         &attachments,
         render_target.depth_texture.as_deref(),
         clear_depth,
-    );
+    )?;
 
     let command_buffer = logical_device
         .command_queue
         .commandBuffer()
         .map(mtl::CommandBuffer::from)
         .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?;
-    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer, snapshot.as_ref());
+    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer, snapshot.as_ref())?;
     let encoder = command_buffer
         .renderCommandEncoderWithDescriptor(&render_pass)
         .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?;

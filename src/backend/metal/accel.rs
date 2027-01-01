@@ -16,13 +16,16 @@ fn write_bindless(
     accel_encoder: &mtl::SyncArgumentEncoder,
     accel: &mtl::AccelerationStructure,
     local: u32,
-) {
+) -> Result<()> {
     let encoded_length = mtl::u64_from_ns(accel_encoder.encoded_length());
     let offset = u64::from(ResourceRegistry::accel_global_index(local)) * encoded_length;
-    if offset + encoded_length > super::types::ARGUMENT_BUFFER_SIZE {
-        return;
-    }
+    anyhow::ensure!(
+        offset + encoded_length <= super::types::ARGUMENT_BUFFER_SIZE,
+        "accel argument buffer overflow: offset {offset} + encoded_length {encoded_length}          exceeds ARGUMENT_BUFFER_SIZE {}",
+        super::types::ARGUMENT_BUFFER_SIZE
+    );
     accel_encoder.encode_acceleration_structure(ld.argument_buffer.as_ref(), offset, accel);
+    Ok(())
 }
 
 fn dummy_triangle_descriptor(
@@ -107,7 +110,12 @@ pub(super) fn create(
     state.resources.next_accel_handle += 1;
     // On exhaustion accel/scratch drop with this error; nothing recorded.
     let local = ld.resource_registry.register_accel(handle)?;
-    write_bindless(&ld, accel_encoder, &accel, local);
+    if let Err(error) = write_bindless(&ld, accel_encoder, &accel, local) {
+        for key in ld.resource_registry.extract_accel_slots(handle) {
+            ld.resource_registry.free_slot(key);
+        }
+        return Err(error);
+    }
 
     state.resources.accels.insert(
         &handle,
@@ -137,6 +145,7 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
     let base = ctx_h
         .filter(|_| !gpu_idle && base_barrier > 0)
         .map_or_default(|h| vec![(h, base_barrier)]);
+    let fallback = super::context::snapshot_context_submitted_values(state, device_handle);
     let barrier = state
         .devices
         .logical
@@ -144,8 +153,13 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
         .map_or(base_barrier, |device| {
             let mut registry = device.descriptors.lock_unpoisoned();
             let requirements = registry.bindless_retirement_requirements_for_accel(handle, base);
-            let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
-            let _ = registry.reclaim_accel_slots(handle);
+            let barrier = requirements
+                .iter()
+                .map(|(_, seq)| *seq)
+                .max()
+                .unwrap_or(0)
+                .max(base_barrier);
+            let _ = registry.reclaim_accel_slots(handle, &fallback);
             barrier
         });
     let deletion = super::types::PendingDeletion::Accel {

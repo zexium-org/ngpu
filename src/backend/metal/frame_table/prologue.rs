@@ -141,13 +141,13 @@ pub(in crate::backend::metal) fn stage_bindless_uploads(
     ld: &LogicalDevice,
     command_buffer: &mtl::CommandBufferRef,
     snapshot: Option<&FrameTableSnapshot>,
-) {
+) -> anyhow::Result<()> {
     let arg_gpu = &ld.argument_device;
     let gpu_table = ld.frame_table.lock_unpoisoned().table.clone();
     mtl::flush_staging(&ld.argument_buffer, ARGUMENT_BUFFER_SIZE);
-    let Some(blit) = command_buffer.blitCommandEncoder() else {
-        return;
-    };
+    let blit = command_buffer
+        .blitCommandEncoder()
+        .ok_or_else(|| anyhow::anyhow!("blitCommandEncoder returned nil"))?;
     unsafe {
         blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
             &ld.argument_buffer,
@@ -169,4 +169,5 @@ pub(in crate::backend::metal) fn stage_bindless_uploads(
         }
     }
     blit.endEncoding();
+    Ok(())
 }

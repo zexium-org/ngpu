@@ -123,6 +123,11 @@ impl Queue {
 
     /// Write host data into a buffer.
     ///
+    /// Host-mapped (`CPU_WRITABLE`) writes are not synchronized with
+    /// in-flight GPU work: the caller must ensure the GPU is not reading
+    /// the written range (settled buffer, or a disjoint ring slice).
+    /// Other buffers take a queue-ordered copy.
+    ///
     /// # Errors
     /// Out of range or backend write fails.
     pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {

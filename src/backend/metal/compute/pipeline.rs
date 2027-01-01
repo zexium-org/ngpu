@@ -94,6 +94,20 @@ pub(in super::super) fn create(
         )
         .map_err(|e| anyhow::anyhow!("Failed to create compute pipeline: {e}"))?;
 
+    {
+        use mtl::MTLComputePipelineState as _;
+        let [x, y, z] = workgroup_size;
+        super::super::pipeline::validate_threadgroup(
+            mtl::MTLSize {
+                width: x as usize,
+                height: y as usize,
+                depth: z as usize,
+            },
+            mtl::u64_from_ns(pipeline.maxTotalThreadsPerThreadgroup()),
+            "compute",
+        )?;
+    }
+
     let handle = state.resources.next_compute_pipeline_handle;
     state.resources.next_compute_pipeline_handle += 1;
 

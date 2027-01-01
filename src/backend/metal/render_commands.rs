@@ -9,9 +9,10 @@ use super::types::{
 use super::utils::index_format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::IndexFormat;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use mtl::MTLPrimitiveType;
 use mtl::MTLRenderCommandEncoder as _;
+use mtl::MTLTexture as _;
 use std::collections::HashMap;
 
 /// metal-rs 0.33 omits object/mesh bits on [`MTLRenderStages`] (macOS 13 / iOS 16).
@@ -246,6 +247,9 @@ struct RenderRecorder<'a> {
     buffers: &'a HashMap<BufferHandle, super::types::BufferState>,
     prologue_row: Option<u32>,
     index_buffer: Option<(BufferHandle, u64, IndexFormat)>,
+    vertex_buffer: Option<(BufferHandle, u64)>,
+    vertex_stride: u32,
+    pipeline_bound: bool,
     primitive_type: MTLPrimitiveType,
     is_mesh: bool,
     object_threadgroup: mtl::MTLSize,
@@ -277,18 +281,12 @@ impl RenderRecorder<'_> {
                 slot,
                 buffer,
                 offset,
-            } => {
-                self.set_vertex_buffer(*slot, *buffer, *offset);
-                Ok(())
-            }
+            } => self.set_vertex_buffer(*slot, *buffer, *offset),
             RenderCommand::SetIndexBuffer {
                 buffer,
                 offset,
                 format,
-            } => {
-                self.index_buffer = Some((*buffer, *offset, *format));
-                Ok(())
-            }
+            } => self.set_index_buffer(*buffer, *offset, *format),
             RenderCommand::BindResources { .. } => anyhow::bail!(
                 "RenderCommand::BindResources must be lowered before Metal record; \
                  use frame_table::prepare_render_commands or lower_render_pass_commands"
@@ -307,42 +305,34 @@ impl RenderRecorder<'_> {
                 instance_count,
                 first_vertex,
                 first_instance,
-            } => {
-                if *first_instance != 0 {
-                    tracing::warn!("Metal backend: first_instance != 0 not supported");
-                }
-                unsafe {
-                    self.encoder
-                        .drawPrimitives_vertexStart_vertexCount_instanceCount(
-                            self.primitive_type,
-                            mtl::ns_uint(*first_vertex),
-                            mtl::ns_uint(*vertex_count),
-                            mtl::ns_uint(*instance_count),
-                        );
-                }
-                Ok(())
-            }
+            } => self.draw(
+                *vertex_count,
+                *instance_count,
+                *first_vertex,
+                *first_instance,
+            ),
             RenderCommand::DrawIndexed {
                 index_count,
                 instance_count,
                 first_index,
                 base_vertex,
                 first_instance,
-            } => {
-                if *first_instance != 0 || *base_vertex != 0 {
-                    tracing::warn!("Metal backend: first_instance/base_vertex != 0 not supported");
-                }
-                self.draw_indexed(*index_count, *instance_count, *first_index);
-                Ok(())
-            }
+            } => self.draw_indexed(
+                *index_count,
+                *instance_count,
+                *first_index,
+                *base_vertex,
+                *first_instance,
+            ),
             RenderCommand::DispatchMesh { x, y, z } => self.dispatch_mesh(*x, *y, *z),
         }
     }
 
     fn set_pipeline(&mut self, handle: PipelineHandle) -> Result<()> {
-        let Some(pipeline) = self.pipelines.get(&handle) else {
-            return Ok(());
-        };
+        let pipeline = self
+            .pipelines
+            .get(&handle)
+            .ok_or_else(|| anyhow::anyhow!("SetPipeline: pipeline handle {handle} not found"))?;
         if pipeline.is_mesh {
             super::objc_catch::catch_objc("set_render_pipeline_state(mesh)", || {
                 self.encoder.setRenderPipelineState(&pipeline.pipeline);
@@ -351,6 +341,8 @@ impl RenderRecorder<'_> {
             self.encoder.setRenderPipelineState(&pipeline.pipeline);
         }
         self.primitive_type = pipeline.primitive_type;
+        self.vertex_stride = pipeline.vertex_stride;
+        self.pipeline_bound = true;
         self.is_mesh = pipeline.is_mesh;
         self.object_threadgroup = pipeline.object_threadgroup;
         self.mesh_threadgroup = pipeline.mesh_threadgroup;
@@ -362,21 +354,104 @@ impl RenderRecorder<'_> {
         Ok(())
     }
 
-    fn set_vertex_buffer(&self, slot: u32, buffer: BufferHandle, offset: u64) {
-        let Some(buf) = self.buffers.get(&buffer) else {
-            tracing::error!(
-                "SetVertexBuffer: buffer handle {buffer} not found; vertex binding will be missing"
-            );
-            return;
-        };
-        let metal_slot = u64::from(slot) + super::types::VERTEX_BUFFER_START_SLOT;
+    fn set_vertex_buffer(&mut self, slot: u32, buffer: BufferHandle, offset: u64) -> Result<()> {
+        // The pipeline vertex descriptor names exactly one interleaved
+        // buffer at VERTEX_BUFFER_START_SLOT; any other API slot would
+        // bind where no layout reads it (and slot >= 29 exceeds the
+        // 31-entry vertex buffer table).
+        anyhow::ensure!(
+            slot == 0,
+            "SetVertexBuffer: Metal supports only vertex buffer slot 0, got {slot}"
+        );
+        let buf = self
+            .buffers
+            .get(&buffer)
+            .ok_or_else(|| anyhow::anyhow!("SetVertexBuffer: buffer handle {buffer} not found"))?;
+        anyhow::ensure!(
+            offset <= buf.size,
+            "SetVertexBuffer: offset {offset} exceeds buffer size {}",
+            buf.size
+        );
+        anyhow::ensure!(
+            offset.is_multiple_of(4),
+            "SetVertexBuffer: offset {offset} is not 4-byte aligned"
+        );
         unsafe {
             self.encoder.setVertexBuffer_offset_atIndex(
                 Some(buf.buffer.as_ref()),
                 mtl::ns_uint(offset),
-                mtl::ns_uint(metal_slot),
+                mtl::ns_uint(super::types::VERTEX_BUFFER_START_SLOT),
             );
         };
+        self.vertex_buffer = Some((buffer, offset));
+        Ok(())
+    }
+
+    fn set_index_buffer(
+        &mut self,
+        buffer: BufferHandle,
+        offset: u64,
+        format: IndexFormat,
+    ) -> Result<()> {
+        let buf = self
+            .buffers
+            .get(&buffer)
+            .ok_or_else(|| anyhow::anyhow!("SetIndexBuffer: buffer handle {buffer} not found"))?;
+        anyhow::ensure!(
+            offset <= buf.size,
+            "SetIndexBuffer: offset {offset} exceeds buffer size {}",
+            buf.size
+        );
+        anyhow::ensure!(
+            offset.is_multiple_of(u64::from(format.size())),
+            "SetIndexBuffer: offset {offset} is not aligned to the index size {}",
+            format.size()
+        );
+        self.index_buffer = Some((buffer, offset, format));
+        Ok(())
+    }
+
+    fn draw(
+        &self,
+        vertex_count: u32,
+        instance_count: u32,
+        first_vertex: u32,
+        first_instance: u32,
+    ) -> Result<()> {
+        anyhow::ensure!(self.pipeline_bound, "Draw before SetPipeline");
+        if vertex_count == 0 || instance_count == 0 {
+            return Ok(());
+        }
+        if self.vertex_stride > 0 {
+            let (buffer, offset) = self
+                .vertex_buffer
+                .context("Draw with a vertex layout but no vertex buffer bound")?;
+            let buf = self
+                .buffers
+                .get(&buffer)
+                .ok_or_else(|| anyhow::anyhow!("Draw: vertex buffer handle {buffer} not found"))?;
+            let end_vertex = u64::from(first_vertex) + u64::from(vertex_count);
+            let required = offset
+                .checked_add(end_vertex * u64::from(self.vertex_stride))
+                .context("Draw: vertex range overflow")?;
+            anyhow::ensure!(
+                required <= buf.size,
+                "Draw: vertices {first_vertex}..{end_vertex} at stride {} need {required}                  bytes from offset {offset}, buffer is {} bytes",
+                self.vertex_stride,
+                buf.size
+            );
+        }
+        unsafe {
+            self.encoder
+                .drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    self.primitive_type,
+                    mtl::ns_uint(first_vertex),
+                    mtl::ns_uint(vertex_count),
+                    mtl::ns_uint(instance_count),
+                    mtl::ns_uint(first_instance),
+                );
+        }
+        Ok(())
     }
 
     fn bind_resources_raw(
@@ -403,19 +478,46 @@ impl RenderRecorder<'_> {
         bind_push_bytes(self.encoder, layout.as_bytes(), self.is_mesh)
     }
 
-    fn draw_indexed(&self, index_count: u32, instance_count: u32, first_index: u32) {
-        let Some((buffer_handle, offset, format)) = self.index_buffer else {
-            return;
-        };
-        let Some(buf) = self.buffers.get(&buffer_handle) else {
-            tracing::error!(
-                "DrawIndexed: index buffer handle {buffer_handle} not found; draw call skipped"
-            );
-            return;
-        };
-        unsafe {
-            self.encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(self.primitive_type, mtl::ns_uint(index_count), index_format_to_mtl(format), &buf.buffer, mtl::ns_uint(offset + u64::from(first_index) * u64::from(format.size())), mtl::ns_uint(instance_count));
+    fn draw_indexed(
+        &self,
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        base_vertex: i32,
+        first_instance: u32,
+    ) -> Result<()> {
+        anyhow::ensure!(self.pipeline_bound, "DrawIndexed before SetPipeline");
+        if index_count == 0 || instance_count == 0 {
+            return Ok(());
         }
+        let (buffer_handle, offset, format) = self
+            .index_buffer
+            .context("DrawIndexed with no index buffer bound")?;
+        let buf = self.buffers.get(&buffer_handle).ok_or_else(|| {
+            anyhow::anyhow!("DrawIndexed: index buffer handle {buffer_handle} not found")
+        })?;
+        let byte_offset = offset + u64::from(first_index) * u64::from(format.size());
+        let required = byte_offset + u64::from(index_count) * u64::from(format.size());
+        anyhow::ensure!(
+            required <= buf.size,
+            "DrawIndexed: indices {first_index}..{} need {required} bytes, buffer is {} bytes",
+            u64::from(first_index) + u64::from(index_count),
+            buf.size
+        );
+        unsafe {
+            self.encoder
+                .drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
+                    self.primitive_type,
+                    mtl::ns_uint(index_count),
+                    index_format_to_mtl(format),
+                    &buf.buffer,
+                    mtl::ns_uint(byte_offset),
+                    mtl::ns_uint(instance_count),
+                    base_vertex as isize,
+                    mtl::ns_uint(first_instance),
+                );
+        }
+        Ok(())
     }
 
     fn dispatch_mesh(&self, x: u32, y: u32, z: u32) -> Result<()> {
@@ -423,6 +525,9 @@ impl RenderRecorder<'_> {
             self.is_mesh,
             "DispatchMesh requires a mesh pipeline (set_mesh_pipeline)"
         );
+        if x == 0 || y == 0 || z == 0 {
+            return Ok(());
+        }
         super::objc_catch::catch_objc("draw_mesh_threadgroups", || {
             self.encoder
                 .drawMeshThreadgroups_threadsPerObjectThreadgroup_threadsPerMeshThreadgroup(
@@ -452,6 +557,9 @@ pub(super) fn record(
         buffers,
         prologue_row,
         index_buffer: None,
+        vertex_buffer: None,
+        vertex_stride: 0,
+        pipeline_bound: false,
         primitive_type: MTLPrimitiveType::Triangle,
         is_mesh: false,
         object_threadgroup: mtl::MTLSize {
@@ -477,8 +585,14 @@ pub(super) fn create_render_pass(
     )],
     depth_texture: Option<&mtl::TextureRef>,
     clear_depth: Option<f32>,
-) -> mtl::RenderPassDescriptor {
+) -> Result<mtl::RenderPassDescriptor> {
     use crate::types::{LoadOp, StoreOp};
+    anyhow::ensure!(
+        colors.len() <= crate::types::MAX_COLOR_TARGETS,
+        "color attachment count {} exceeds Metal limit {}",
+        colors.len(),
+        crate::types::MAX_COLOR_TARGETS
+    );
     let descriptor = mtl::MTLRenderPassDescriptor::new();
 
     for (slot, (texture, resolve, ops)) in colors.iter().enumerate() {
@@ -521,7 +635,20 @@ pub(super) fn create_render_pass(
             depth_attachment.setLoadAction(mtl::MTLLoadAction::Load);
         }
         depth_attachment.setStoreAction(mtl::MTLStoreAction::Store);
+        // Combined depth/stencil formats need the stencil attachment set
+        // to the same texture or validation rejects the pass.
+        if matches!(
+            depth.pixelFormat(),
+            mtl::MTLPixelFormat::Depth32Float_Stencil8
+                | mtl::MTLPixelFormat::Depth24Unorm_Stencil8
+                | mtl::MTLPixelFormat::Stencil8
+        ) {
+            let stencil_attachment = descriptor.stencilAttachment();
+            stencil_attachment.setTexture(Some(depth));
+            stencil_attachment.setLoadAction(mtl::MTLLoadAction::Load);
+            stencil_attachment.setStoreAction(mtl::MTLStoreAction::Store);
+        }
     }
 
-    descriptor
+    Ok(descriptor)
 }

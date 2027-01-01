@@ -10,10 +10,13 @@ impl CommandRecorder<'_, '_> {
     pub(in super::super) fn set_pipeline(&mut self, handle: ComputePipelineHandle) -> Result<()> {
         let state = self.cx.state;
         let encoder = self.compute_encoder()?;
-        if let Some(pipeline) = state.resources.compute_pipelines.get(&handle) {
-            encoder.setComputePipelineState(&pipeline.pipeline);
-            self.current_pipeline = Some(pipeline);
-        }
+        let pipeline = state
+            .resources
+            .compute_pipelines
+            .get(&handle)
+            .with_context(|| format!("SetPipeline: compute pipeline handle {handle} not found"))?;
+        encoder.setComputePipelineState(&pipeline.pipeline);
+        self.current_pipeline = Some(pipeline);
         Ok(())
     }
 
@@ -66,9 +69,12 @@ impl CommandRecorder<'_, '_> {
         [x, y, z]: [u32; 3],
     ) -> Result<()> {
         let encoder = self.compute_encoder()?;
-        let Some(pipeline) = self.current_pipeline else {
+        let pipeline = self
+            .current_pipeline
+            .context("Dispatch: no pipeline bound")?;
+        if x == 0 || y == 0 || z == 0 {
             return Ok(());
-        };
+        }
         if super::super::api_log::enabled() {
             super::super::api_log::log_dispatch(label, x, y, z);
         }
@@ -99,9 +105,9 @@ impl CommandRecorder<'_, '_> {
         if super::super::api_log::enabled() {
             super::super::api_log::log_dispatch_batch(label, count);
         }
-        let Some(pipeline) = self.current_pipeline else {
-            return Ok(());
-        };
+        let pipeline = self
+            .current_pipeline
+            .context("DispatchBatch: no pipeline bound")?;
         let stride = shared::DISPATCH_BATCH_STRIDE;
         let entry_count = count as usize;
         let needed = entry_count
@@ -165,6 +171,9 @@ impl CommandRecorder<'_, '_> {
             let wg_x = read_u32_ne(arg_data, wg_off)?;
             let wg_y = read_u32_ne(arg_data, wg_off + 4)?;
             let wg_z = read_u32_ne(arg_data, wg_off + 8)?;
+            if wg_x == 0 || wg_y == 0 || wg_z == 0 {
+                continue;
+            }
             encoder.dispatchThreadgroups_threadsPerThreadgroup(
                 MTLSize {
                     width: wg_x as usize,
@@ -193,6 +202,17 @@ impl CommandRecorder<'_, '_> {
         let pipeline = self
             .current_pipeline
             .context("DispatchIndirect: no pipeline bound")?;
+        anyhow::ensure!(
+            offset.is_multiple_of(4),
+            "DispatchIndirect: offset {offset} is not 4-byte aligned"
+        );
+        anyhow::ensure!(
+            offset
+                .checked_add(12)
+                .is_some_and(|end| end <= buf_state.size),
+            "DispatchIndirect: offset {offset} + 12 exceeds buffer size {}",
+            buf_state.size
+        );
         let threads_per_group = thread_group_size(pipeline);
         if super::super::api_log::enabled() {
             super::super::api_log::log_dispatch_indirect(label, buffer, offset);

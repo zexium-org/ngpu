@@ -91,6 +91,11 @@ impl ComputePass<'_> {
         if !self.encoder.check_buffer(buffer) {
             return;
         }
+        if !offset.is_multiple_of(4) {
+            self.encoder
+                .fail_validation("dispatch_workgroups_indirect offset must be 4-byte aligned");
+            return;
+        }
         let in_range = buffer.check_range(offset, 12);
         if !self.encoder.check(in_range) {
             return;

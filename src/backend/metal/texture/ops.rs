@@ -75,6 +75,8 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, texture_handle:
         let ctx_h = super::super::context::context_handle_for_thread(state, device_handle);
         let base_barrier =
             super::super::context::reclamation_barrier(state, device_handle, gpu_idle);
+        let fallback =
+            super::super::context::snapshot_context_submitted_values(state, device_handle);
         let barrier = if let Some(device) = state.devices.logical.get(&device_handle) {
             let mut registry = device.descriptors.lock_unpoisoned();
             let keys = registry.resource_registry.texture_slot_keys(texture_handle);
@@ -85,7 +87,7 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, texture_handle:
                     if let Some(map) = registry.slot_last_seen.get(&key) {
                         barrier = barrier.max(map.values().copied().max().unwrap_or(0));
                     }
-                    registry.reclaim_texture_slot(key);
+                    registry.reclaim_texture_slot(key, &fallback);
                 }
             }
             barrier

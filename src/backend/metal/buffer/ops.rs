@@ -23,6 +23,12 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, buffer_handle: 
             .filter(|_| !gpu_idle && base_barrier > 0)
             .map_or_default(|h| vec![(h, base_barrier)]);
 
+        // Usage recording misses some paths (dispatch batches, binds
+        // without category metadata); gate slot reuse on every context's
+        // last submission, and never retire the buffer itself earlier
+        // than the reclamation barrier.
+        let fallback =
+            super::super::context::snapshot_context_submitted_values(state, device_handle);
         let barrier = state
             .devices
             .logical
@@ -31,8 +37,13 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, buffer_handle: 
                 let mut registry = device.descriptors.lock_unpoisoned();
                 let requirements =
                     registry.bindless_retirement_requirements_for_buffer(buffer_handle, base);
-                let barrier = requirements.iter().map(|(_, seq)| *seq).max().unwrap_or(0);
-                registry.reclaim_buffer_slots(buffer_handle);
+                let barrier = requirements
+                    .iter()
+                    .map(|(_, seq)| *seq)
+                    .max()
+                    .unwrap_or(0)
+                    .max(base_barrier);
+                registry.reclaim_buffer_slots(buffer_handle, &fallback);
                 barrier
             });
 

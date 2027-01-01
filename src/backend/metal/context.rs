@@ -150,14 +150,49 @@ pub(super) fn detach_for_destroy(
     ctx: ContextHandle,
 ) -> Option<MetalContextDestroyWork> {
     let sc_arc = state.contexts.map.remove(&ctx)?;
-    let sc_mutex = std::sync::Arc::try_unwrap(sc_arc)
-        .map_err(|_| tracing::error!("context {ctx} Arc still has extra owners at destroy"))
-        .ok()?;
+    let sc_mutex = match std::sync::Arc::try_unwrap(sc_arc) {
+        Ok(sc_mutex) => sc_mutex,
+        Err(sc_arc) => {
+            // Extra owners keep the context alive past destroy; without a
+            // wait here its in-flight submissions could still reference
+            // slots that destroy-time reclamation recycles, and the
+            // retired floor would never advance past its last seq.
+            tracing::error!("context {ctx} Arc still has extra owners at destroy; waiting inline");
+            let (device, last_seq, cbs) = {
+                let sc = sc_arc.lock_unpoisoned();
+                (
+                    sc.device,
+                    sc.last_submitted_seq,
+                    sc.in_flight_command_buffers
+                        .iter()
+                        .map(|(_, cb)| cb.clone())
+                        .collect::<Vec<_>>(),
+                )
+            };
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+            if let Some(ld) = state.devices.logical.get(&device) {
+                ld.retired_floor.fetch_max(last_seq, Ordering::Relaxed);
+            }
+            sc_arc.lock_unpoisoned().deletion_queue.flush_all();
+            return None;
+        }
+    };
     let sc = sc_mutex
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let device = sc.device;
-    let ld = state.devices.logical.get(&device)?.clone();
+    let Some(ld) = state.devices.logical.get(&device).cloned() else {
+        // Device already gone: still wait out in-flight work and flush
+        // deletions instead of dropping them unwaited.
+        for (_, cb) in &sc.in_flight_command_buffers {
+            cb.wait_until_completed();
+        }
+        let mut sc = sc;
+        sc.deletion_queue.flush_all();
+        return None;
+    };
     Some(MetalContextDestroyWork { sc, ld })
 }
 

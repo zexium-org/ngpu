@@ -5,6 +5,12 @@ use crate::sync::MutexExt;
 use objc2::msg_send;
 
 pub(in crate::backend::metal) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
+    // Resources below drop immediately; argument-buffer references are
+    // not retained by command buffers, so in-flight work must retire
+    // first. A latched error (device lost) does not block teardown.
+    if let Err(error) = super::super::wait_device_idle(state, device_handle) {
+        tracing::warn!("destroying Metal device {device_handle} after wait error: {error}");
+    }
     if let Some(ld) = state.devices.logical.remove(&device_handle) {
         let _ = ld.submission_worker.flush();
         ld.deletion_queue.lock_unpoisoned().flush_all();

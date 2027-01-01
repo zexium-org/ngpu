@@ -47,6 +47,8 @@ pub struct PipelineState {
     /// Always present; no-depth pipelines hold Always/no-write.
     pub depth_stencil: mtl::DepthStencilState,
     pub primitive_type: MTLPrimitiveType,
+    /// Vertex stride for draw-range validation; 0 when no vertex layout.
+    pub vertex_stride: u32,
     pub push_constant_categories: Vec<Option<crate::types::ResourceCategory>>,
     pub binding_element_strides: Vec<Option<u32>>,
     pub shader_debug_name: String,

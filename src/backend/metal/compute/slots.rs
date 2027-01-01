@@ -33,14 +33,52 @@ pub(in super::super) const fn metal_slot_key_from_category(
     }
 }
 
+const ALL_CATEGORIES: [ResourceCategory; 6] = [
+    ResourceCategory::Scattered,
+    ResourceCategory::Broadcast,
+    ResourceCategory::Texture,
+    ResourceCategory::StorageImage,
+    ResourceCategory::Sampler,
+    ResourceCategory::Accel,
+];
+
+/// Unknown category: record every category at this index. Over-recording
+/// only delays slot reuse; under-recording recycles a live slot.
+fn push_all_categories(slots: &mut Vec<MetalSlotKey>, index: u32) {
+    slots.extend(
+        ALL_CATEGORIES
+            .iter()
+            .map(|cat| metal_slot_key_from_category(*cat, index)),
+    );
+}
+
 pub(in super::super) fn collect_metal_slots_from_raw_bind(
     indices: &[u32],
     categories: &[Option<ResourceCategory>],
 ) -> Vec<MetalSlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
-        if let Some(Some(cat)) = categories.get(i) {
-            slots.push(metal_slot_key_from_category(*cat, idx));
+        match categories.get(i) {
+            Some(Some(cat)) => slots.push(metal_slot_key_from_category(*cat, idx)),
+            _ => push_all_categories(&mut slots, idx),
+        }
+    }
+    slots
+}
+
+/// `DispatchBatch` user words may carry bindless ids with no category
+/// metadata; over-record every category for each word.
+fn collect_metal_slots_from_dispatch_batch(arg_data: &[u8], count: u32) -> Vec<MetalSlotKey> {
+    let mut slots = Vec::new();
+    let stride = crate::backend::shared::DISPATCH_BATCH_STRIDE;
+    for entry in arg_data.chunks(stride).take(count as usize) {
+        for word in entry
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(crate::backend::shared::MAX_USER_SLOTS)
+        {
+            push_all_categories(&mut slots, u32::from_ne_bytes(*word));
         }
     }
     slots
@@ -85,13 +123,18 @@ pub(in super::super) fn collect_metal_slots_from_graph_commands(
                             }
                         }
                         RenderCommand::BindResourcesRaw { indices, .. } => {
-                            if let Some(h) = current_render_pipeline
-                                && let Some(p) = state.resources.pipelines.get(&h)
+                            match current_render_pipeline
+                                .and_then(|h| state.resources.pipelines.get(&h))
                             {
-                                slots.extend(collect_metal_slots_from_raw_bind(
+                                Some(p) => slots.extend(collect_metal_slots_from_raw_bind(
                                     indices,
                                     &p.push_constant_categories,
-                                ));
+                                )),
+                                None => {
+                                    for &idx in indices {
+                                        push_all_categories(&mut slots, idx);
+                                    }
+                                }
                             }
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
@@ -139,14 +182,22 @@ pub(in super::super) fn collect_metal_slots_from_gpu_command(
     match cmd {
         GpuCommand::SetPipeline(p) => *current_pipeline = Some(*p),
         GpuCommand::BindResourcesRaw { indices, .. } => {
-            if let Some(h) = *current_pipeline
-                && let Some(p) = state.resources.compute_pipelines.get(&h)
-            {
-                slots.extend(collect_metal_slots_from_raw_bind(
+            match current_pipeline.and_then(|h| state.resources.compute_pipelines.get(&h)) {
+                Some(p) => slots.extend(collect_metal_slots_from_raw_bind(
                     indices,
                     &p.push_constant_categories,
-                ));
+                )),
+                None => {
+                    for &idx in indices {
+                        push_all_categories(slots, idx);
+                    }
+                }
             }
+        }
+        GpuCommand::DispatchBatch {
+            arg_data, count, ..
+        } => {
+            slots.extend(collect_metal_slots_from_dispatch_batch(arg_data, *count));
         }
         _ => {}
     }

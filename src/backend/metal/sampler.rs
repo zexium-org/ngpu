@@ -12,6 +12,7 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &crate::types::SamplerDesc,
 ) -> Result<SamplerHandle> {
+    validate_sampler_desc(desc)?;
     super::drain_slot_reclamations(state, device_handle);
     let logical_device = state
         .devices
@@ -34,7 +35,7 @@ pub(super) fn create(
     descriptor.setTAddressMode(address_mode_to_mtl(desc.address_mode_v));
     descriptor.setRAddressMode(address_mode_to_mtl(desc.address_mode_w));
     descriptor.setMaxAnisotropy(mtl::ns_uint(sat_u64_from_f64(f64::from(
-        desc.max_anisotropy,
+        desc.max_anisotropy.clamp(1.0, 16.0),
     ))));
     descriptor.setLodMinClamp(desc.lod_min_clamp);
     descriptor.setLodMaxClamp(desc.lod_max_clamp);
@@ -80,11 +81,15 @@ pub(super) fn create(
             encoded_length,
         );
     } else {
-        tracing::error!(
-            "Sampler {handle}: argument buffer overflow — \
-             offset {offset} + encoded_length {encoded_length} \
-             exceeds ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}; \
-             sampler will not be encoded and shaders may see a stale binding"
+        for key in logical_device
+            .resource_registry
+            .extract_sampler_slots(handle)
+        {
+            logical_device.resource_registry.free_slot(key);
+        }
+        anyhow::bail!(
+            "sampler argument buffer overflow: offset {offset} + encoded_length \
+             {encoded_length} exceeds ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}"
         );
     }
 
@@ -153,4 +158,59 @@ pub(super) fn bindless_index(state: &MetalState, sampler_handle: SamplerHandle) 
         .samplers
         .get(&sampler_handle)
         .map(|s| s.arg_buffer_index)
+}
+
+/// Metal requires finite LOD clamps with `0 <= min <= max`; NaN or inverted
+/// clamps are validation errors with undefined sampling. Anisotropy outside
+/// `1..=16` clamps like DX12 instead of reaching the descriptor.
+fn validate_sampler_desc(desc: &crate::types::SamplerDesc) -> Result<()> {
+    anyhow::ensure!(
+        desc.max_anisotropy.is_finite(),
+        "sampler max_anisotropy must be finite, got {}",
+        desc.max_anisotropy
+    );
+    anyhow::ensure!(
+        desc.lod_min_clamp.is_finite() && desc.lod_min_clamp >= 0.0,
+        "sampler lod_min_clamp must be finite and >= 0, got {}",
+        desc.lod_min_clamp
+    );
+    anyhow::ensure!(
+        desc.lod_max_clamp.is_finite() && desc.lod_max_clamp >= desc.lod_min_clamp,
+        "sampler lod_max_clamp must be finite and >= lod_min_clamp ({}), got {}",
+        desc.lod_min_clamp,
+        desc.lod_max_clamp
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_sampler_desc;
+    use crate::types::SamplerDesc;
+
+    #[test]
+    fn sampler_desc_validation() {
+        assert!(validate_sampler_desc(&SamplerDesc::default()).is_ok());
+        for desc in [
+            SamplerDesc {
+                max_anisotropy: f32::NAN,
+                ..SamplerDesc::default()
+            },
+            SamplerDesc {
+                lod_min_clamp: -1.0,
+                ..SamplerDesc::default()
+            },
+            SamplerDesc {
+                lod_min_clamp: 4.0,
+                lod_max_clamp: 2.0,
+                ..SamplerDesc::default()
+            },
+            SamplerDesc {
+                lod_max_clamp: f32::INFINITY,
+                ..SamplerDesc::default()
+            },
+        ] {
+            assert!(validate_sampler_desc(&desc).is_err());
+        }
+    }
 }
