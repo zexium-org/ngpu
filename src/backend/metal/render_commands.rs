@@ -1,7 +1,11 @@
 use super::super::shared;
-use super::super::{BufferHandle, DeviceHandle, PipelineHandle, RenderCommand};
+use super::super::{
+    AccelerationStructureHandle, BufferHandle, DeviceHandle, PipelineHandle, RenderCommand,
+};
 use super::mtl;
-use super::types::{LogicalDevice, PipelineState, PushLayout, RESOURCE_SLOT_BUFFER, TextureState};
+use super::types::{
+    AccelState, LogicalDevice, PipelineState, PushLayout, RESOURCE_SLOT_BUFFER, TextureState,
+};
 use super::utils::index_format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::IndexFormat;
@@ -33,7 +37,10 @@ fn bind_ngpu_argument_buffer(
     argument_buffer: &mtl::BufferRef,
     is_mesh: bool,
 ) -> Result<()> {
+    // Vertex is bound unconditionally: a pass may mix mesh dispatch with
+    // ordinary draws, and the vertex shader reads the same argument buffer.
     unsafe {
+        encoder.setVertexBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
         encoder.setFragmentBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
     }
     if is_mesh {
@@ -43,10 +50,6 @@ fn bind_ngpu_argument_buffer(
         super::objc_catch::catch_objc("set_object_buffer(0)", || unsafe {
             encoder.setObjectBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
         })?;
-    } else {
-        unsafe {
-            encoder.setVertexBuffer_offset_atIndex(Some(argument_buffer), 0, 0);
-        }
     }
     Ok(())
 }
@@ -56,7 +59,14 @@ fn bind_push_bytes(
     layout_bytes: &[u8],
     is_mesh: bool,
 ) -> Result<()> {
+    // Vertex likewise: `is_mesh` tracks the current pipeline, so a bind
+    // recorded under a mesh pipeline must still serve a later ordinary draw.
     unsafe {
+        encoder.setVertexBytes_length_atIndex(
+            std::ptr::NonNull::from(layout_bytes).cast(),
+            mtl::ns_uint(layout_bytes.len()),
+            mtl::ns_uint(RESOURCE_SLOT_BUFFER),
+        );
         encoder.setFragmentBytes_length_atIndex(
             std::ptr::NonNull::from(layout_bytes).cast(),
             mtl::ns_uint(layout_bytes.len()),
@@ -78,14 +88,6 @@ fn bind_push_bytes(
                 mtl::ns_uint(RESOURCE_SLOT_BUFFER),
             );
         })?;
-    } else {
-        unsafe {
-            encoder.setVertexBytes_length_atIndex(
-                std::ptr::NonNull::from(layout_bytes).cast(),
-                mtl::ns_uint(layout_bytes.len()),
-                mtl::ns_uint(RESOURCE_SLOT_BUFFER),
-            );
-        }
     }
     Ok(())
 }
@@ -95,6 +97,7 @@ pub(super) fn declare_pass_resources(
     logical_device: &LogicalDevice,
     buffers: &HashMap<BufferHandle, super::types::BufferState>,
     textures: &HashMap<super::super::TextureHandle, TextureState>,
+    accels: &HashMap<AccelerationStructureHandle, AccelState>,
     device_handle: DeviceHandle,
     is_mesh: bool,
 ) -> Result<()> {
@@ -124,6 +127,7 @@ pub(super) fn declare_pass_resources(
                 }
             }
             declare_render_textures(encoder, textures, device_handle, render_stages);
+            declare_render_accels(encoder, accels, device_handle, render_stages);
             encoder.useResource_usage_stages(
                 mtl::as_resource(ft.table_buffer()),
                 mtl::MTLResourceUsage::Read,
@@ -159,6 +163,7 @@ pub(super) fn declare_pass_resources(
             }
         }
         declare_render_textures(encoder, textures, device_handle, render_stages);
+        declare_render_accels(encoder, accels, device_handle, render_stages);
         {
             let ft = logical_device.frame_table.lock_unpoisoned();
             encoder.useResource_usage_stages(
@@ -211,6 +216,27 @@ fn declare_render_textures(
                 render_stages,
             );
         }
+    }
+}
+
+/// Inline ray query in vertex/fragment/mesh/object stages reads the AS
+/// through the argument buffer; without `useResource` it is not resident
+/// (compute declares every accel the same way, see residency.rs).
+fn declare_render_accels(
+    encoder: &mtl::RenderCommandEncoderRef,
+    accels: &HashMap<AccelerationStructureHandle, AccelState>,
+    device_handle: DeviceHandle,
+    render_stages: mtl::MTLRenderStages,
+) {
+    for accel_state in accels.values() {
+        if accel_state.device_handle != device_handle {
+            continue;
+        }
+        encoder.useResource_usage_stages(
+            mtl::as_resource(&*accel_state.accel),
+            mtl::MTLResourceUsage::Read,
+            render_stages,
+        );
     }
 }
 
@@ -328,9 +354,11 @@ impl RenderRecorder<'_> {
         self.is_mesh = pipeline.is_mesh;
         self.object_threadgroup = pipeline.object_threadgroup;
         self.mesh_threadgroup = pipeline.mesh_threadgroup;
-        if let Some(ds) = &pipeline.depth_stencil {
-            self.encoder.setDepthStencilState(Some(ds.as_ref()));
-        }
+        // Always set: pipelines without depth state carry an explicit
+        // Always/no-write state, so switching away from a depth pipeline
+        // cannot leave its test/write enabled.
+        self.encoder
+            .setDepthStencilState(Some(pipeline.depth_stencil.as_ref()));
         Ok(())
     }
 

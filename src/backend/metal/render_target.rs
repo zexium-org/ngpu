@@ -261,6 +261,7 @@ pub(super) fn render_to(
         logical_device,
         &state.resources.buffers,
         &state.resources.textures,
+        &state.resources.accels,
         render_target.device_handle,
         is_mesh,
     )?;

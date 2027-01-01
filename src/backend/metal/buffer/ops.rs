@@ -57,30 +57,6 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, buffer_handle: 
     }
 }
 
-pub(in crate::backend::metal) fn cpu_writable_flat_slice(
-    buffers: &std::collections::HashMap<BufferHandle, super::super::types::BufferState>,
-    buffer_handle: BufferHandle,
-    offset: u64,
-    len: usize,
-) -> Result<&[u8]> {
-    let buffer = buffers
-        .get(&buffer_handle)
-        .context("cpu_writable_flat_slice: invalid buffer handle")?;
-    if !buffer.flags.contains(BufferFlags::CPU_WRITABLE) {
-        anyhow::bail!("cpu_writable_flat_slice: buffer is not CPU_WRITABLE");
-    }
-    if offset + len as u64 > buffer.size {
-        anyhow::bail!("cpu_writable_flat_slice: slice exceeds buffer bounds");
-    }
-    let offset = usize::try_from(offset)?;
-    Ok(unsafe {
-        std::slice::from_raw_parts(
-            buffer.buffer.contents().cast::<u8>().add(offset).as_ptr(),
-            len,
-        )
-    })
-}
-
 /// `CPU_WRITABLE` buffers are persistently mapped; callers write only when settled
 /// or fresh. Other buffers also get a queue-ordered blit copy, since a host
 /// `contents()` write alone is not ordered before later dispatches (stale reads).
