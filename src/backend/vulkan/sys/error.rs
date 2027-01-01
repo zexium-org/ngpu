@@ -13,6 +13,7 @@ pub struct Error(i32);
 
 impl Error {
     pub const NOT_READY: Self = Self(1);
+    pub const TIMEOUT: Self = Self(2);
     pub const SUBOPTIMAL_KHR: Self = Self(1_000_001_003);
     pub const ERROR_INITIALIZATION_FAILED: Self = Self(-3);
     #[cfg(test)]

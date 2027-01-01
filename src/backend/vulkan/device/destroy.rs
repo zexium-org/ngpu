@@ -18,16 +18,16 @@ pub(in crate::backend::vulkan) fn destroy(state: &mut VulkanState, device_handle
         "destroying Vulkan device"
     );
     if let Some(logical_device) = state.devices.logical.remove(&device_handle) {
-        let wait_result = logical_device.synchronized_device_wait_idle();
+        let _wait_result = logical_device.synchronized_device_wait_idle();
 
-        if !matches!(wait_result, Err(sys::Error::ERROR_DEVICE_LOST))
+        if !logical_device.is_device_lost()
             && let Some(ft) = logical_device.legacy_frame_table.lock_unpoisoned().take()
         {
             super::super::frame_table::destroy_context(state, &logical_device, &ft);
         }
 
         unsafe {
-            if matches!(wait_result, Err(sys::Error::ERROR_DEVICE_LOST)) {
+            if logical_device.is_device_lost() {
                 let pending = logical_device
                     .deletion_queue
                     .lock_unpoisoned()

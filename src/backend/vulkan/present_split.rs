@@ -373,32 +373,35 @@ impl VulkanPresentGpuWork {
     /// Returns the owner timeline value signalled by the copy.
     fn submit_copy(&self) -> Result<u64> {
         let queue_lock = std::sync::Arc::clone(&self.logical_device.queue_lock);
+        // Allocation through enqueue is atomic with every other submit.
         let copy_signal_timeline = {
-            let _queue_guard = queue_lock.lock_unpoisoned();
-            super::context::reserve_device_owner_timeline_locked(&self.logical_device)
+            let _order = self.logical_device.submit_order_lock.lock_unpoisoned();
+            let copy_signal_timeline =
+                super::context::reserve_device_owner_timeline_locked(&self.logical_device);
+            let signals = vec![
+                SemaphoreSignal {
+                    semaphore: self.render_finished_sem,
+                    value: 0,
+                },
+                SemaphoreSignal {
+                    semaphore: self.owner_timeline_sem,
+                    value: copy_signal_timeline,
+                },
+            ];
+            super::pending_submit::enqueue_vulkan_present_copy(
+                &self.logical_device,
+                self.logical_device.queue,
+                queue_lock,
+                self.copy_cb,
+                self.compute_timeline_sem,
+                self.frame_compute_timeline_value,
+                self.image_available_sem,
+                self.render_finished_sem,
+                copy_signal_timeline,
+                signals,
+            )?;
+            copy_signal_timeline
         };
-        let signals = vec![
-            SemaphoreSignal {
-                semaphore: self.render_finished_sem,
-                value: 0,
-            },
-            SemaphoreSignal {
-                semaphore: self.owner_timeline_sem,
-                value: copy_signal_timeline,
-            },
-        ];
-        super::pending_submit::enqueue_vulkan_present_copy(
-            &self.logical_device,
-            self.logical_device.queue,
-            queue_lock,
-            self.copy_cb,
-            self.compute_timeline_sem,
-            self.frame_compute_timeline_value,
-            self.image_available_sem,
-            self.render_finished_sem,
-            copy_signal_timeline,
-            signals,
-        )?;
         self.logical_device
             .submission_worker
             .wait_submitted(copy_signal_timeline)?;
@@ -421,7 +424,12 @@ impl VulkanPresentGpuWork {
 
         let _queue_guard = self.logical_device.queue_lock.lock_unpoisoned();
         let _pz = crate::tracy_zone!("vk.present.queue_present");
-        unsafe { swapchain_loader.queue_present(self.logical_device.queue, &present_info) }
+        let result =
+            unsafe { swapchain_loader.queue_present(self.logical_device.queue, &present_info) };
+        if let Err(e) = &result {
+            self.logical_device.note_sys_result(&Err::<(), _>(*e));
+        }
+        result
     }
 
     fn log_present_failure(&self, result: sys::Error) {

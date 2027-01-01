@@ -411,7 +411,6 @@ impl VulkanBackend {
                 compute_fences: Arc::new(Mutex::new(HashMap::new())),
             },
             slang_compiler,
-            device_lost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             enable_validation,
             debug_utils: created.debug_utils,
             debug_messenger: created.debug_messenger,

@@ -118,25 +118,33 @@ pub(in crate::backend::vulkan) struct VulkanContextDestroyWork {
 
 impl ContextDestroyHandle for VulkanContextDestroyWork {
     fn wait(&self) -> Result<()> {
-        let _ = self.ld.submission_worker.flush();
+        // Surface worker failures instead of swallowing them, but still
+        // wait for the timeline so teardown does not race in-flight work.
+        let mut first_error = self.ld.submission_worker.flush().err();
         if self.sc.last_submitted_seq > 0 {
-            let _ = self
+            if let Err(e) = self
                 .ld
                 .submission_worker
-                .wait_submitted(self.sc.last_submitted_seq);
+                .wait_submitted(self.sc.last_submitted_seq)
+                && first_error.is_none()
+            {
+                first_error = Some(e);
+            }
+            if let Err(e) = self.ld.submission_worker.check_error()
+                && first_error.is_none()
+            {
+                first_error = Some(e);
+            }
+            if let Err(e) = self
+                .ld
+                .wait_timeline_sliced(self.sc.timeline_semaphore, self.sc.last_submitted_seq)
+                .context("Vulkan context destroy wait")
+                && first_error.is_none()
+            {
+                first_error = Some(e);
+            }
         }
-        self.ld.submission_worker.check_error()?;
-        if self.sc.last_submitted_seq > 0 {
-            let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
-                semaphoreCount: sys::slice_len(std::slice::from_ref(&self.sc.timeline_semaphore)),
-                pSemaphores: sys::slice_ptr(std::slice::from_ref(&self.sc.timeline_semaphore))
-                    .cast(),
-                pValues: sys::slice_ptr(std::slice::from_ref(&self.sc.last_submitted_seq))
-            });
-            unsafe { self.ld.device.wait_semaphores(&wait, u64::MAX) }
-                .context("Vulkan context destroy wait")?;
-        }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn finish(self: Box<Self>) -> Result<()> {

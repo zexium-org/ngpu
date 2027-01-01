@@ -109,6 +109,9 @@ pub(super) fn enqueue_compute_submission(
         .devices
         .get(&device_handle)
         .context("Invalid device handle")?;
+    // Allocation through enqueue is atomic: worker FIFO order then matches
+    // timeline allocation order on this context's semaphore.
+    let _order = ld.submit_order_lock.lock_unpoisoned();
     let signal_value = allocate_timeline_value(&ld.timeline_next);
     register_submit_timeline(ld, signal_value, false, ctx);
 
@@ -126,11 +129,15 @@ pub(super) fn enqueue_compute_submission(
     let signals = match build_submit_signals(scope, false, signal_value) {
         Ok(signals) => signals,
         Err(e) => {
-            scope
-                .sc
-                .lock_unpoisoned()
-                .staging_belt
-                .release_session(belt_session);
+            retire_unsubmitted(
+                scope,
+                ld,
+                queue,
+                &queue_lock,
+                signal_value,
+                belt_session,
+                texture_upload_scratch,
+            );
             return Err(e);
         }
     };
@@ -219,15 +226,14 @@ pub(super) fn enqueue_graph_submission(
         context_queue_target(scope)
     };
 
-    let signal_value = {
-        let _queue_guard = queue_lock.lock_unpoisoned();
-        if route_device {
-            super::super::context::reserve_device_owner_timeline_locked(submit_device)
-        } else {
-            let value = submit_device.timeline_next.fetch_add(1, Ordering::Relaxed);
-            register_submit_timeline(submit_device, value, false, ctx);
-            value
-        }
+    // Allocation through enqueue is atomic (see enqueue_compute_submission).
+    let _order = submit_device.submit_order_lock.lock_unpoisoned();
+    let signal_value = if route_device {
+        super::super::context::reserve_device_owner_timeline_locked(submit_device)
+    } else {
+        let value = submit_device.timeline_next.fetch_add(1, Ordering::Relaxed);
+        register_submit_timeline(submit_device, value, false, ctx);
+        value
     };
     submit_device
         .descriptors
@@ -236,11 +242,15 @@ pub(super) fn enqueue_graph_submission(
     let signals = match build_submit_signals(scope, route_device, signal_value) {
         Ok(signals) => signals,
         Err(e) => {
-            scope
-                .sc
-                .lock_unpoisoned()
-                .staging_belt
-                .release_session(belt_session);
+            retire_unsubmitted(
+                scope,
+                submit_device,
+                queue,
+                &queue_lock,
+                signal_value,
+                belt_session,
+                texture_upload_scratch,
+            );
             return Err(e);
         }
     };
@@ -287,4 +297,37 @@ pub(super) fn enqueue_graph_submission(
     )?;
 
     Ok(signal_value)
+}
+
+/// A value was allocated but its submission never reached the worker:
+/// retire it in FIFO order and release staging against it.
+fn retire_unsubmitted(
+    scope: &VulkanSubmitScope<'_>,
+    ld: &super::super::types::SharedLogicalDevice,
+    queue: sys::Queue,
+    queue_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    signal_value: TimelineValue,
+    belt_session: staging::BeltSession,
+    texture_scratch: Vec<super::super::texture::ComputeTextureScratch>,
+) {
+    let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
+    super::super::pending_submit::enqueue_retire(
+        ld,
+        queue,
+        std::sync::Arc::clone(queue_lock),
+        signal_value,
+        Vec::new(),
+        vec![super::SemaphoreSignal {
+            semaphore: timeline_sem,
+            value: signal_value,
+        }],
+    );
+    let texture_entries: Vec<staging::TextureStagingEntry> =
+        texture_scratch.into_iter().map(|s| s.entry).collect();
+    let mut sc = scope.sc.lock_unpoisoned();
+    sc.staging_belt.release_session(belt_session);
+    if !texture_entries.is_empty() {
+        sc.texture_staging_pool
+            .release(signal_value, texture_entries);
+    }
 }

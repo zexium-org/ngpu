@@ -15,6 +15,11 @@ use super::runtime::{
 };
 use super::types::{ErrorLatch, PendingSubmit, WorkerMessage};
 
+pub enum ImmediateSubmit {
+    Executed(Result<()>),
+    Rejected(anyhow::Error),
+}
+
 /// Synchronization: counters and the error flag are atomics; the only blocking primitive is
 /// the leaf `wait_notify` condvar, entered after the epoch check fails, never held while
 /// user code runs. `ErrorLatch::slot` locks only on the error path.
@@ -79,6 +84,19 @@ impl SubmissionWorker {
         self.latched_error.take().map_or(Ok(()), Err)
     }
 
+    /// Enqueue without consuming a latched error. Retire jobs that signal a
+    /// burned timeline value must still run, in FIFO order, after an earlier
+    /// failure; the original error stays latched for its caller.
+    pub fn enqueue_retire(&self, tv: u64, work: Box<dyn PendingSubmit>) -> Result<()> {
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        self.sender
+            .send(WorkerMessage::Submit { tv, work })
+            .map_err(|e| {
+                self.pending.fetch_sub(1, Ordering::Relaxed);
+                anyhow::anyhow!("submission worker channel closed: {e}")
+            })
+    }
+
     #[cfg_attr(
         not(any(
             feature = "graphics",
@@ -101,27 +119,46 @@ impl SubmissionWorker {
 
     /// Run one submit on the calling thread. The mock uses this for compute/transfer so tests
     /// spawn no blocking worker waits; present-at-submit still enqueues for real-backend ordering.
+    #[cfg_attr(not(any(test, feature = "mock")), allow(dead_code))]
     pub fn execute_immediately(&self, tv: u64, work: Box<dyn PendingSubmit>) -> Result<()> {
-        self.check_error()?;
+        match self.execute_immediately_checked(tv, work) {
+            ImmediateSubmit::Executed(result) => result,
+            ImmediateSubmit::Rejected(error) => Err(error),
+        }
+    }
+
+    /// Like [`Self::execute_immediately`], but distinguishes a job that ran
+    /// (and whose failure the job itself retired) from one rejected before
+    /// running, whose timeline value the caller must retire.
+    pub fn execute_immediately_checked(
+        &self,
+        tv: u64,
+        work: Box<dyn PendingSubmit>,
+    ) -> ImmediateSubmit {
+        if let Err(error) = self.check_error() {
+            return ImmediateSubmit::Rejected(error);
+        }
         if self
             .pending
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            self.enqueue(tv, work)?;
-            return self.wait_submitted(tv);
+            return match self.enqueue(tv, work) {
+                Ok(()) => ImmediateSubmit::Executed(self.wait_submitted(tv)),
+                Err(error) => ImmediateSubmit::Rejected(error),
+            };
         }
         let pending = PendingGuard(&self.pending);
         let _gate = self.execution_gate.lock_unpoisoned();
         match execute_catching_panic(work) {
             Ok(()) => {
                 finish_submitted_epoch(&self.submitted_epoch, &self.wait_notify, pending, tv);
-                Ok(())
+                ImmediateSubmit::Executed(Ok(()))
             }
             Err(e) => {
                 self.latched_error.store(tv, e, true);
                 finish_submitted_epoch(&self.submitted_epoch, &self.wait_notify, pending, tv);
-                self.check_error()
+                ImmediateSubmit::Executed(self.check_error())
             }
         }
     }

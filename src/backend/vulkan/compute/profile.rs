@@ -218,12 +218,23 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
         sync,
         after,
     ) {
-        // Not submitted: no GPU work reads the session's chunks.
-        scope
-            .sc
-            .lock_unpoisoned()
-            .staging_belt
-            .release_session(belt_session);
+        // Not submitted (or dropped with its value retired): no GPU work
+        // reads the session's chunks. Texture staging is released against
+        // the retired value so the pool reclaims it instead of leaking.
+        {
+            let mut sc_guard = scope.sc.lock_unpoisoned();
+            sc_guard.staging_belt.release_session(belt_session);
+            if !texture_staging_entries.is_empty() {
+                sc_guard
+                    .texture_staging_pool
+                    .release(signal_value, texture_staging_entries);
+            }
+        }
+        if let Some(prof) = gpu_profile {
+            unsafe {
+                ld.device.destroy_query_pool(prof.prof.pool);
+            }
+        }
         return Err(e);
     }
     if let Some(prof) = gpu_profile {

@@ -239,7 +239,7 @@ fn destroy_pending_deletion_gpu(ld: &LogicalDevice, resource: PendingDeletion) {
                         }));
                     }
                     if let Err(e) = super::super::sparse::queue_bind_sparse_sync(
-                        device,
+                        ld,
                         &ld.queue_lock,
                         bind_queue,
                         buffer,
@@ -317,7 +317,7 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
                     }));
                 }
                 if let Err(e) = super::super::sparse::queue_bind_sparse_sync(
-                    device,
+                    ld,
                     &ld.queue_lock,
                     bind_queue,
                     buffer,

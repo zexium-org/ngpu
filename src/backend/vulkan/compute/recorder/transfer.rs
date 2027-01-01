@@ -138,7 +138,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
     /// submission (a dispatch writing `src` is visible); no CPU readback
     /// and no `CPU_WRITABLE` requirement on the source.
     pub(super) fn copy_buffer_to_texture(
-        &mut self,
+        &self,
         (src, src_offset, src_row_pitch, dst, region): (
             &BufferHandle,
             &u64,

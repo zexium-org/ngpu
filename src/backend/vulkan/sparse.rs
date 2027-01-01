@@ -1,3 +1,4 @@
+use super::types::LogicalDevice;
 use crate::backend::vulkan::sys;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
@@ -24,7 +25,7 @@ pub fn query_sparse_buffer_block_size(device: &sys::Device) -> Result<sys::VkDev
 
 /// Blocking sparse bind (correctness-first).
 pub fn queue_bind_sparse_sync(
-    device: &sys::Device,
+    ld: &LogicalDevice,
     queue_lock: &Arc<Mutex<()>>,
     bind_queue: sys::Queue,
     buffer: sys::Buffer,
@@ -44,20 +45,23 @@ pub fn queue_bind_sparse_sync(
         pBufferBinds: sys::slice_ptr(std::slice::from_ref(&buffer_bind))
     });
 
+    let device = &ld.device;
     let fence_info = sys::vk_struct!(sys::VkFenceCreateInfo {});
     let fence = unsafe { device.create_fence(&fence_info).context("sparse fence")? };
 
     let queue_lock = Arc::clone(queue_lock);
     let _queue_guard = queue_lock.lock_unpoisoned();
+    let bind_result =
+        unsafe { device.queue_bind_sparse(bind_queue, std::slice::from_ref(&bind_info), fence) };
+    ld.note_sys_result(&bind_result);
+    let result = bind_result.context("queue_bind_sparse").and_then(|()| {
+        ld.wait_fences_sliced(&[fence])
+            .context("wait_for_fences after sparse")
+    });
     unsafe {
-        device
-            .queue_bind_sparse(bind_queue, std::slice::from_ref(&bind_info), fence)
-            .context("queue_bind_sparse")?;
-        device
-            .wait_for_fences(&[fence], true, u64::MAX)
-            .context("wait_for_fences after sparse")?;
         device.destroy_fence(fence);
     }
+    result?;
     Ok(())
 }
 

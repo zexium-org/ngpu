@@ -188,10 +188,28 @@ pub(in super::super) fn submit_empty_compute(
         .devices
         .get(&device_handle)
         .context("Invalid device handle")?;
+    let _order = ld.submit_order_lock.lock_unpoisoned();
     let signal_value = allocate_timeline_value(&ld.timeline_next);
     register_submit_timeline(ld, signal_value, false, ctx);
     let (queue, queue_lock) = context_queue_target(scope);
-    let signals = build_submit_signals(scope, false, signal_value)?;
+    let signals = match build_submit_signals(scope, false, signal_value) {
+        Ok(signals) => signals,
+        Err(e) => {
+            let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
+            super::super::pending_submit::enqueue_retire(
+                ld,
+                queue,
+                queue_lock,
+                signal_value,
+                Vec::new(),
+                vec![super::SemaphoreSignal {
+                    semaphore: timeline_sem,
+                    value: signal_value,
+                }],
+            );
+            return Err(e);
+        }
+    };
     let timeline_sem = scope.sc.lock_unpoisoned().timeline_semaphore;
     record_last_submitted(scope, false, signal_value);
     enqueue_vulkan_compute_with_housekeeping(
