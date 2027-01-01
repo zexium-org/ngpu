@@ -1,6 +1,6 @@
 use super::super::Result;
 use super::common::{BindlessId, Owned, backend_of};
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{ResourceAccess, ResourceCategory};
 use std::sync::Arc;
 
@@ -27,10 +27,20 @@ impl Sampler {
         runtime: &Runtime,
         desc: &crate::types::SamplerDesc,
     ) -> Result<Self> {
+        Self::create_with_policy(runtime, desc, SlotPolicy::Wait)
+    }
+
+    pub(in super::super) fn create_with_policy(
+        runtime: &Runtime,
+        desc: &crate::types::SamplerDesc,
+        policy: SlotPolicy,
+    ) -> Result<Self> {
         let backend = backend_of(runtime);
-        let handle = backend
-            .create_sampler(runtime.inner.handle, desc)
-            .map_err(crate::error::NgpuError::from_backend)?;
+        let handle = runtime.create_with_slot_policy(
+            policy,
+            |_| 1,
+            || backend.create_sampler(runtime.inner.handle, desc),
+        )?;
         let id = backend.sampler_bindless_index(handle);
         Ok(Self {
             shared: Arc::new(SamplerShared {

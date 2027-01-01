@@ -29,13 +29,17 @@ pub struct SubmissionWorker {
     pub(super) latched_error: Arc<ErrorLatch>,
     pub(super) wait_notify: Arc<(Mutex<()>, Condvar)>,
     pub(super) execution_gate: Arc<Mutex<()>>,
-    pub(super) sender: std::sync::mpsc::SyncSender<WorkerMessage>,
+    pub(super) sender: std::sync::mpsc::Sender<WorkerMessage>,
     pub(super) thread: Option<JoinHandle<()>>,
 }
 
 impl SubmissionWorker {
-    pub fn new(capacity: usize) -> Result<Self> {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(capacity.max(1));
+    pub fn new() -> Result<Self> {
+        // Unbounded: enqueue must never block the producer on a full
+        // queue (a blocked producer holding submit-order locks can
+        // deadlock against the worker). Backpressure, if any, belongs
+        // to timeline waits at the call site, not to this channel.
+        let (sender, receiver) = std::sync::mpsc::channel();
         let submitted_epoch = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(AtomicU64::new(0));
         let latched_error = Arc::new(ErrorLatch::default());
@@ -227,9 +231,7 @@ impl SubmissionWorker {
 
     fn shutdown(&mut self) {
         let _ = self.flush();
-        if self.sender.try_send(WorkerMessage::Shutdown).is_err() {
-            let _ = self.sender.send(WorkerMessage::Shutdown);
-        }
+        let _ = self.sender.send(WorkerMessage::Shutdown);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }

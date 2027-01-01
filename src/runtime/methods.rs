@@ -15,19 +15,82 @@ use super::registry::ShaderLibraryRegistry;
 use super::submit_lock::{ResourceSubmitLock, SubmitLockEntry, SubmitResourceGuards};
 use crate::backend::BarrierResource;
 use crate::barrier::UsageTracker;
-use crate::error::{NgpuError, Result};
+use crate::error::{NgpuError, Result, SlotCategory, SlotExhausted, SlotExhaustion};
 use crate::shader_library::ShaderLibrary;
 use crate::slang::{ShaderTarget, SlangCompiler, StructLayout};
 use crate::sync::MutexExt;
+use crate::timeline::SubmissionIndex;
 use crate::types::{BackendType, DeviceType, ResourceCategory};
 use crate::validation_env::Validation;
 use anyhow::Context;
-#[cfg(any(test, feature = "mock"))]
 use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(any(test, feature = "mock"))]
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex, Weak};
+
+/// Slot-exhaustion policy for resource creation. `Wait` (the
+/// `Device::create_*` forms) blocks until in-flight retirement may
+/// free slots, then retries the whole creation; it fails with
+/// [`NgpuError::SlotExhausted`] only when no pending retirement can
+/// free slots. `Try` (the `try_create_*` forms) never blocks and
+/// reports exhaustion immediately, with `retry_after` hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotPolicy {
+    Wait,
+    Try,
+}
+
+/// Run `attempt` under `policy`. On a [`SlotExhaustion`] marker the
+/// blockers are the marker's own, or `scan_blockers()` when the
+/// allocator did not know them. `Wait` with no blockers is final:
+/// waiting cannot free slots, only destroying live resources can.
+/// No fairness: a waiting creator races other creators for freed
+/// slots and may wait through several retirements.
+pub fn run_with_slot_policy<T>(
+    policy: SlotPolicy,
+    needed: impl Fn(SlotCategory) -> u32,
+    mut attempt: impl FnMut() -> anyhow::Result<T>,
+    scan_blockers: impl Fn() -> Vec<(u64, u64)>,
+    wait_blockers: impl Fn(&[(u64, u64)]) -> Result<()>,
+    retry_after: impl Fn(&[(u64, u64)]) -> Vec<SubmissionIndex>,
+) -> Result<T> {
+    loop {
+        let error = match attempt() {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let Some(exhaustion) = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<SlotExhaustion>())
+        else {
+            return Err(NgpuError::from_backend(error));
+        };
+        let category = exhaustion.category;
+        let blockers = if exhaustion.blockers.is_empty() {
+            scan_blockers()
+        } else {
+            exhaustion.blockers.clone()
+        };
+        match policy {
+            SlotPolicy::Try => {
+                return Err(NgpuError::SlotExhausted(SlotExhausted {
+                    category,
+                    needed: needed(category),
+                    retry_after: retry_after(&blockers),
+                }));
+            }
+            SlotPolicy::Wait if blockers.is_empty() => {
+                return Err(NgpuError::SlotExhausted(SlotExhausted {
+                    category,
+                    needed: needed(category),
+                    retry_after: Vec::new(),
+                }));
+            }
+            SlotPolicy::Wait => wait_blockers(&blockers)?,
+        }
+    }
+}
 
 impl Runtime {
     #[must_use]
@@ -220,6 +283,116 @@ impl Runtime {
         ctx: crate::backend::ContextHandle,
     ) -> crate::timeline::TimelineValue {
         self.inner.backend.gpu_progress(ctx)
+    }
+
+    /// Record the frontend id behind a backend context handle.
+    pub(crate) fn register_frontend_context(&self, handle: crate::backend::ContextHandle, id: u64) {
+        self.inner
+            .frontend_contexts
+            .lock_unpoisoned()
+            .insert(handle, id);
+    }
+
+    /// Forget a dropped context; its handle may be reused later.
+    pub(crate) fn unregister_frontend_context(&self, handle: crate::backend::ContextHandle) {
+        self.inner
+            .frontend_contexts
+            .lock_unpoisoned()
+            .remove(&handle);
+    }
+
+    /// Blockers as public retry hints, max seq per frontend context,
+    /// sorted by context id. Blockers naming backend-internal
+    /// contexts (no frontend id) are omitted: they cannot be named
+    /// by a `SubmissionIndex`, and the waiting forms still wait on
+    /// the full blocker list.
+    pub(crate) fn slot_retry_after(&self, blockers: &[(u64, u64)]) -> Vec<SubmissionIndex> {
+        let contexts = self.inner.frontend_contexts.lock_unpoisoned();
+        let mut merged: HashMap<u64, u64> = HashMap::new();
+        for &(handle, seq) in blockers {
+            if seq == 0 {
+                continue;
+            }
+            if let Some(&id) = contexts.get(&handle) {
+                merged
+                    .entry(id)
+                    .and_modify(|held| *held = (*held).max(seq))
+                    .or_insert(seq);
+            }
+        }
+        drop(contexts);
+        let mut retry: Vec<(u64, u64)> = merged.into_iter().collect();
+        retry.sort_unstable();
+        retry
+            .into_iter()
+            .map(|(id, seq)| SubmissionIndex::new(id, seq))
+            .collect()
+    }
+
+    /// Block until every blocker submission retires. Each wait
+    /// clones its blocking handle out under the backend lock and
+    /// blocks without it, then finishes (draining deletions) under
+    /// the lock, mirroring `Context::wait_until`.
+    pub(crate) fn wait_slot_blockers(&self, blockers: &[(u64, u64)]) -> Result<()> {
+        let mut merged: HashMap<u64, u64> = HashMap::new();
+        for &(ctx, seq) in blockers {
+            if seq == 0 {
+                continue;
+            }
+            merged
+                .entry(ctx)
+                .and_modify(|held| *held = (*held).max(seq))
+                .or_insert(seq);
+        }
+        let backend = &self.inner.backend;
+        for (ctx, value) in merged {
+            let classify = |error: anyhow::Error| {
+                if self.is_device_lost() {
+                    NgpuError::DeviceLost(crate::error::BackendErrorSource::from_anyhow(error))
+                } else {
+                    NgpuError::from_backend(error)
+                }
+            };
+            if backend.gpu_progress(ctx) < value {
+                if let Some(wait) = backend
+                    .take_timeline_submission_epoch_wait(ctx, value)
+                    .map_err(classify)?
+                {
+                    wait.wait().map_err(classify)?;
+                }
+                if let Some(wait) = backend
+                    .take_timeline_blocking_wait(ctx, value)
+                    .map_err(classify)?
+                {
+                    wait.block().map_err(classify)?;
+                }
+            }
+            backend.finish_timeline_wait(ctx, value).map_err(classify)?;
+        }
+        Ok(())
+    }
+
+    /// Create a resource under a slot-exhaustion `policy`; see
+    /// [`SlotPolicy`]. `needed` reports the full slot count for the
+    /// exhausted category when the creation site knows it.
+    pub(crate) fn create_with_slot_policy<T>(
+        &self,
+        policy: SlotPolicy,
+        needed: impl Fn(SlotCategory) -> u32,
+        attempt: impl FnMut() -> anyhow::Result<T>,
+    ) -> Result<T> {
+        run_with_slot_policy(
+            policy,
+            needed,
+            attempt,
+            || {
+                self.inner
+                    .backend
+                    .slot_exhaustion_blockers(self.inner.handle)
+            },
+            |blockers| self.wait_slot_blockers(blockers),
+            |blockers| self.slot_retry_after(blockers),
+        )
     }
 
     /// Device permanently lost; later submit/wait fails, recreate it.
@@ -463,6 +636,7 @@ impl Runtime {
                 bindless_device_id: next_bindless_device_id(),
                 bindless_leases: Mutex::new(HashMap::new()),
                 bindless_resources: Mutex::new(HashMap::new()),
+                frontend_contexts: Mutex::new(HashMap::new()),
             }),
         })
     }

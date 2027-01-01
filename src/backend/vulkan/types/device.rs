@@ -6,7 +6,7 @@ use super::state::{
 use crate::backend::vulkan::sys;
 use crate::checked::sat_u32;
 use crate::sync::MutexExt;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -202,6 +202,26 @@ impl LogicalDevice {
         self.descriptors
             .lock_unpoisoned()
             .drain_ready_slot_reclamations(&completed_values);
+    }
+
+    /// Exhaustion blockers: unfulfilled requirements of the slot
+    /// queue plus the device deletion queue (its entries hold slots
+    /// until they drain into the slot queue). Locks taken
+    /// sequentially, never nested; `completed` is snapshotted by the
+    /// caller before either lock.
+    pub(crate) fn slot_exhaustion_blockers(
+        &self,
+        completed: &HashMap<super::super::ContextHandle, u64>,
+    ) -> Vec<(super::super::ContextHandle, u64)> {
+        let slots = self
+            .descriptors
+            .lock_unpoisoned()
+            .pending_slot_requirements(completed);
+        let deletions = self
+            .deletion_queue
+            .lock_unpoisoned()
+            .pending_requirements(completed);
+        crate::backend::shared::union_requirements([slots, deletions])
     }
 
     /// Cross-family resources are `CONCURRENT`, so timeline waits alone order

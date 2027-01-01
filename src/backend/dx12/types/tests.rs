@@ -203,11 +203,12 @@ fn sampler_registration_stops_at_heap_capacity() {
     let error = reg
         .register_sampler(u64::from(MAX_BINDLESS_SAMPLERS))
         .expect_err("sampler heap end must not be handed out");
-    assert!(
-        error
-            .to_string()
-            .contains("sampler descriptor heap exhausted")
-    );
+    let marker = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::error::SlotExhaustion>())
+        .expect("typed exhaustion marker");
+    assert_eq!(marker.category, crate::error::SlotCategory::Sampler);
+    assert_eq!(marker.needed, 1);
     reg.unregister_sampler(0);
     assert_eq!(
         reg.register_sampler(u64::from(MAX_BINDLESS_SAMPLERS))

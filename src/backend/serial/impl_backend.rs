@@ -427,6 +427,18 @@ impl GpuBackend for SerialBackend {
         self.lock().in_flight_command_buffer_count(ctx)
     }
 
+    fn retained_pressure(
+        &self,
+        ctx: ContextHandle,
+        device: DeviceHandle,
+    ) -> super::super::RetainedPressureRaw {
+        self.lock().retained_pressure(ctx, device)
+    }
+
+    fn slot_exhaustion_blockers(&self, device: DeviceHandle) -> Vec<(ContextHandle, u64)> {
+        self.lock().slot_exhaustion_blockers(device)
+    }
+
     fn take_timeline_submission_epoch_wait(
         &self,
         ctx: ContextHandle,

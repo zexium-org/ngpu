@@ -134,3 +134,101 @@ fn test_search_paths_writes_files() {
         "ngpu_std/math.slang should exist at {math_file:?}"
     );
 }
+
+#[test]
+fn slot_policy_wait_retries_after_blockers_retire() {
+    use crate::error::{SlotCategory, SlotExhaustion};
+    use std::cell::Cell;
+    let attempts = Cell::new(0);
+    let waits = Cell::new(0);
+    let value = super::methods::run_with_slot_policy(
+        SlotPolicy::Wait,
+        |_| 4,
+        || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                Err(anyhow::Error::new(SlotExhaustion::new(
+                    SlotCategory::StorageImage,
+                )))
+            } else {
+                Ok(7)
+            }
+        },
+        || vec![(3, 9)],
+        |blockers| {
+            assert_eq!(blockers, [(3, 9)]);
+            waits.set(waits.get() + 1);
+            Ok(())
+        },
+        |_| Vec::new(),
+    )
+    .expect("second attempt succeeds");
+    assert_eq!(value, 7);
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(waits.get(), 1);
+}
+
+#[test]
+fn slot_policy_wait_without_blockers_is_final() {
+    use crate::error::{NgpuError, SlotCategory, SlotExhausted, SlotExhaustion};
+    let error = super::methods::run_with_slot_policy::<()>(
+        SlotPolicy::Wait,
+        |_| 4,
+        || {
+            Err(anyhow::Error::new(SlotExhaustion::new(
+                SlotCategory::StorageImage,
+            )))
+        },
+        Vec::new,
+        |_| panic!("no blockers, no wait"),
+        |_| panic!("wait form reports no retry hints"),
+    )
+    .expect_err("permanent exhaustion");
+    assert!(
+        matches!(
+            error,
+            NgpuError::SlotExhausted(SlotExhausted {
+                category: SlotCategory::StorageImage,
+                needed: 4,
+                ref retry_after,
+            }) if retry_after.is_empty()
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn slot_policy_try_reports_retry_after_without_waiting() {
+    use crate::error::{NgpuError, SlotCategory, SlotExhausted, SlotExhaustion};
+    use crate::timeline::SubmissionIndex;
+    let error = super::methods::run_with_slot_policy::<()>(
+        SlotPolicy::Try,
+        |_| 2,
+        || {
+            Err(anyhow::Error::new(SlotExhaustion {
+                category: SlotCategory::CbvSrvUav,
+                needed: 1,
+                blockers: vec![(3, 9)],
+            })
+            .context("creating buffer"))
+        },
+        || panic!("marker blockers win over the scan"),
+        |_| panic!("try form never waits"),
+        |blockers| {
+            assert_eq!(blockers, [(3, 9)]);
+            vec![SubmissionIndex::new(5, 9)]
+        },
+    )
+    .expect_err("try exhaustion");
+    assert!(
+        matches!(
+            error,
+            NgpuError::SlotExhausted(SlotExhausted {
+                category: SlotCategory::CbvSrvUav,
+                needed: 2,
+                ref retry_after,
+            }) if retry_after.len() == 1
+        ),
+        "{error:?}"
+    );
+}

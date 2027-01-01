@@ -343,4 +343,6 @@ pub struct AccelState {
     /// TLAS (its count ceiling is `max_primitives` = max instances).
     pub max_vertices: u32,
     pub vertex_stride: u32,
+    /// AS + scratch allocation bytes, for retained-pressure estimates.
+    pub estimated_bytes: u64,
 }

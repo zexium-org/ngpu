@@ -139,6 +139,15 @@ impl DescriptorRegistry {
         }
     }
 
+    /// Unfulfilled slot-reclamation requirements; exhaustion scan only.
+    pub(crate) fn pending_slot_requirements(
+        &self,
+        completed: &HashMap<ContextHandle, u64>,
+    ) -> Vec<(ContextHandle, u64)> {
+        self.pending_slot_reclamations
+            .pending_requirements(completed)
+    }
+
     /// Base requirements merged with `slot_last_seen`, as per-context pairs:
     /// contexts share no fence value space, so counters cannot be maxed together.
     pub(crate) fn bindless_retirement_requirements_for_buffer(

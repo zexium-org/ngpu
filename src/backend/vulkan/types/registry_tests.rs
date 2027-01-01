@@ -249,10 +249,12 @@ fn slot_exhaustion_is_an_error() {
     let error = reg
         .register_sampler(u64::from(MAX_BINDLESS_RESOURCES) as SamplerHandle)
         .expect_err("exhausted");
-    assert!(
-        format!("{error:#}").contains("bindless slots exhausted"),
-        "{error:#}"
-    );
+    let marker = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::error::SlotExhaustion>())
+        .expect("typed exhaustion marker");
+    assert_eq!(marker.category, crate::error::SlotCategory::Sampler);
+    assert_eq!(marker.needed, 1);
     reg.unregister_sampler(0 as SamplerHandle);
     reg.register_sampler(u64::from(MAX_BINDLESS_RESOURCES) as SamplerHandle)
         .expect("slot after free");

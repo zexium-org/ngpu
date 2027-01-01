@@ -72,6 +72,10 @@ impl SurfaceFrame<'_> {
             ));
         }
         self.presented = true;
+        // Retained-budget relief is flush-only here: present must not
+        // wait, and the lifecycle lock below must never be held across
+        // a wait. The waiting form runs at `Queue::submit`.
+        self.inner.context.flush_retained_if_over_budget();
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         if state.destroyed || !self.lease.is_valid() {
             return Err(NgpuError::Validation(

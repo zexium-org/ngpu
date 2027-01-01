@@ -3,31 +3,17 @@
 use super::super::Result;
 use super::super::encoder::{CommandBuffer, CommandEncoder};
 use super::super::resource::{Buffer, Texture, TextureDataLayout, backend_of};
+use super::TrySubmitError;
 use super::derive::{derive_barriers, lower_compute_bindings, submit_resources};
-use super::{Maintain, Queue, SubmissionIndex};
-use crate::backend::BarrierResource;
+use super::{InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, SubmissionIndex};
+use crate::backend::{BarrierResource, GpuCommand, GraphCommand};
 use crate::context::{Context, ContextGpuTiming};
 use crate::error::NgpuError;
 use crate::signal::Signal;
-use crate::timeline::TimelineValue;
 use crate::use_stamp::StampGuard;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
-
-impl SubmissionIndex {
-    pub(crate) const fn new(context_id: u64, value: TimelineValue) -> Self {
-        Self { value, context_id }
-    }
-
-    pub(crate) const fn value(self) -> TimelineValue {
-        self.value
-    }
-
-    pub(crate) const fn belongs_to(self, context_id: u64) -> bool {
-        self.context_id == context_id
-    }
-}
 
 impl Queue {
     pub(in super::super) const fn new(context: Context) -> Self {
@@ -38,7 +24,39 @@ impl Queue {
         &self.context
     }
 
+    /// Set (or clear, with `None`) the in-flight budget for this
+    /// queue. Default is unlimited. With a budget set, [`Self::submit`]
+    /// waits for older submissions to retire instead of queueing
+    /// without bound, and [`Self::try_submit`] reports
+    /// [`TrySubmitError::WouldBlock`]. Submissions issued before the
+    /// budget was set are not counted.
+    pub fn set_in_flight_budget(&self, budget: Option<InFlightBudget>) {
+        self.context.set_in_flight_budget(budget);
+    }
+
+    /// Set (or clear, with `None`) the retained (deferred-deletion)
+    /// budget for this queue. Default is unlimited. With a budget set,
+    /// a blocking [`Self::submit`] that finds retained pressure over
+    /// budget flushes retired deletions and waits for the oldest
+    /// pending epoch before deriving barriers.
+    pub fn set_retained_budget(&self, budget: Option<RetainedBudget>) {
+        self.context.set_retained_budget(budget);
+    }
+
+    /// Deferred deletions awaiting GPU retirement on this queue's
+    /// context plus its device; see [`RetainedPressure`].
+    #[must_use]
+    pub fn retained_pressure(&self) -> RetainedPressure {
+        self.context.retained_pressure()
+    }
+
     /// Submit command buffers in order; empty `buffers` means the latest submission.
+    ///
+    /// With an in-flight budget set, waits (holding no locks) for the
+    /// oldest in-flight submission to retire and retries until the
+    /// submission fits; with a retained budget set, first relieves
+    /// over-budget retained pressure the same way. Without budgets
+    /// this never waits.
     ///
     /// # Errors
     /// A buffer belongs to another device, or backend submission fails.
@@ -46,6 +64,95 @@ impl Queue {
         &self,
         buffers: impl IntoIterator<Item = CommandBuffer>,
     ) -> Result<SubmissionIndex> {
+        let mut buffers: Vec<CommandBuffer> = buffers.into_iter().collect();
+        loop {
+            self.context.enforce_retained_budget()?;
+            match self.try_submit(buffers) {
+                Ok(index) => return Ok(index),
+                Err(TrySubmitError::Failed(error)) => return Err(error),
+                Err(TrySubmitError::WouldBlock {
+                    retry_after,
+                    buffers: returned,
+                }) => {
+                    buffers = returned;
+                    if retry_after.value() > self.context.gpu_progress() {
+                        self.context.wait_until(retry_after.value())?;
+                    } else {
+                        // Blocked only by a concurrent reservation that
+                        // has not issued a timeline value yet; yield
+                        // until it issues or releases.
+                        std::thread::sleep(Duration::from_micros(50));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Submit command buffers without waiting for in-flight budget.
+    /// The budget check runs before lease/resource locking and barrier
+    /// derivation, so a [`TrySubmitError::WouldBlock`] leaves the
+    /// buffers untouched for retry. Empty submissions always pass.
+    /// Retained-budget relief here is non-blocking (flush only); the
+    /// waiting form is [`Self::submit`].
+    ///
+    /// # Errors
+    /// [`TrySubmitError::WouldBlock`] when the in-flight budget is
+    /// exhausted; [`TrySubmitError::Failed`] when a buffer belongs to
+    /// another device or backend submission fails.
+    pub fn try_submit(
+        &self,
+        buffers: Vec<CommandBuffer>,
+    ) -> std::result::Result<SubmissionIndex, TrySubmitError> {
+        for buffer in &buffers {
+            if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
+                return Err(TrySubmitError::Failed(NgpuError::Validation(
+                    "command buffer was recorded on a different device".to_owned(),
+                )));
+            }
+        }
+        if buffers.iter().all(|buffer| buffer.commands.is_empty()) {
+            // Empty submit passes through without consuming budget;
+            // lease validity is still checked, as in `submit_buffers`.
+            let _lease_guards = buffers
+                .iter()
+                .flat_map(|buffer| &buffer.leases)
+                .map(|lease| lease.lock_valid())
+                .collect::<Result<Vec<_>>>()
+                .map_err(TrySubmitError::Failed)?;
+            return Ok(SubmissionIndex::new(
+                self.context.id(),
+                self.context.high_water_timeline(),
+            ));
+        }
+        self.context.flush_retained_if_over_budget();
+        let reservation = match self.context.reserve_in_flight(payload_bytes(&buffers)) {
+            Ok(reservation) => reservation,
+            Err(retry_after) => {
+                return Err(TrySubmitError::WouldBlock {
+                    retry_after,
+                    buffers,
+                });
+            }
+        };
+        match self.submit_buffers(buffers) {
+            Ok(index) => {
+                if let Some(id) = reservation {
+                    self.context.confirm_in_flight(id, index.value());
+                }
+                Ok(index)
+            }
+            Err(error) => {
+                if let Some(id) = reservation {
+                    self.context.release_in_flight(id);
+                }
+                Err(TrySubmitError::Failed(error))
+            }
+        }
+    }
+
+    /// Submit reserved buffers; the caller holds the in-flight
+    /// reservation (if any) and confirms/releases it.
+    fn submit_buffers(&self, buffers: Vec<CommandBuffer>) -> Result<SubmissionIndex> {
         let mut commands = Vec::new();
         let mut leases = Vec::new();
         let mut seen_leases: HashSet<usize> = HashSet::new();
@@ -327,4 +434,31 @@ impl Queue {
         self.context.flush_deferred_deletions();
         Ok(())
     }
+}
+
+/// Host payload bytes carried by `buffers`: write payloads,
+/// dispatch-batch arguments, and frame-table staging. Render-pass
+/// commands carry no host payload. This is the byte quantity an
+/// [`InFlightBudget`] caps.
+fn payload_bytes(buffers: &[CommandBuffer]) -> u64 {
+    buffers
+        .iter()
+        .flat_map(|buffer| &buffer.commands)
+        .fold(0u64, |total, command| {
+            let bytes = match command {
+                GraphCommand::Compute(
+                    GpuCommand::WriteBuffer { data, .. }
+                    | GpuCommand::WriteTexture { data, .. }
+                    | GpuCommand::WriteTextureRegion { data, .. }
+                    | GpuCommand::DispatchBatch { arg_data: data, .. },
+                ) => u64::try_from(data.len()).unwrap_or(u64::MAX),
+                GraphCommand::Compute(GpuCommand::FrameTableStaging { data }) => {
+                    u64::try_from(data.len())
+                        .unwrap_or(u64::MAX)
+                        .saturating_mul(4)
+                }
+                GraphCommand::Compute(_) | GraphCommand::Render { .. } => 0,
+            };
+            total.saturating_add(bytes)
+        })
 }

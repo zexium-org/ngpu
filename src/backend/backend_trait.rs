@@ -441,4 +441,44 @@ pub trait GpuBackendMut:
     fn in_flight_command_buffer_count(&self, _ctx: ContextHandle) -> usize {
         0
     }
+
+    /// Submissions whose retirement may free bindless slots on
+    /// `device`: unfulfilled requirements of the slot-reclamation
+    /// queue plus the device deletion queue (slots held there reach
+    /// the slot queue only when the deletion drains), max seq per
+    /// context. Exhaustion-only `O(pending)` scan; over-approximation
+    /// is fine, but every pair must name a live context and a seq it
+    /// will actually signal, or the frontend wait hangs. Default:
+    /// no tracked slots (mock), so exhaustion is immediately final.
+    fn slot_exhaustion_blockers(&self, _device: DeviceHandle) -> Vec<(ContextHandle, u64)> {
+        Vec::new()
+    }
+
+    /// Retained (deferred-deletion) pressure for `ctx` plus its device:
+    /// pending entry count, estimated pending bytes, and the oldest
+    /// pending epoch on the context deletion queue. The default sums
+    /// the existing pending counts and reports no bytes/epoch;
+    /// backends with sized deletion queues override it.
+    fn retained_pressure(&self, ctx: ContextHandle, device: DeviceHandle) -> RetainedPressureRaw {
+        RetainedPressureRaw {
+            pending_count: self
+                .deferred_deletion_pending_count(ctx)
+                .saturating_add(self.device_deferred_deletion_pending_count(device)),
+            pending_bytes: 0,
+            oldest_epoch: None,
+        }
+    }
+}
+
+/// Backend retained-pressure snapshot; see
+/// [`GpuBackendMut::retained_pressure`]. `pending_bytes` is an
+/// estimate (resource sizes recorded at destroy time; entries queued
+/// without a size count as 0).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetainedPressureRaw {
+    pub pending_count: usize,
+    pub pending_bytes: u64,
+    /// Oldest pending epoch on the context deletion queue, on that
+    /// context's timeline.
+    pub oldest_epoch: Option<u64>,
 }

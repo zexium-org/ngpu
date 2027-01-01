@@ -34,6 +34,27 @@ fn validated_sizes(
     ))
 }
 
+/// Scratch buffer for the build; destroys the AS buffer/memory pair on
+/// failure so `create` has no partial-allocation leak.
+fn create_scratch_buffer(
+    state: &VulkanState,
+    ld: &types::LogicalDevice,
+    scratch_size: u64,
+    buffer: sys::Buffer,
+    memory: sys::DeviceMemory,
+) -> Result<(sys::Buffer, sys::DeviceMemory)> {
+    create_gpu_buffer(
+        &state.instance,
+        ld,
+        scratch_size,
+        sys::BufferUsage::STORAGE_BUFFER | sys::BufferUsage::SHADER_DEVICE_ADDRESS,
+    )
+    .inspect_err(|_| unsafe {
+        ld.device.destroy_buffer(buffer);
+        ld.device.free_memory(memory);
+    })
+}
+
 pub(in crate::backend::vulkan) fn create(
     state: &VulkanState,
     device_handle: DeviceHandle,
@@ -60,21 +81,8 @@ pub(in crate::backend::vulkan) fn create(
             | sys::BufferUsage::SHADER_DEVICE_ADDRESS
             | sys::BufferUsage::STORAGE_BUFFER,
     )?;
-    let (scratch, scratch_memory) = match create_gpu_buffer(
-        &state.instance,
-        &ld,
-        scratch_size,
-        sys::BufferUsage::STORAGE_BUFFER | sys::BufferUsage::SHADER_DEVICE_ADDRESS,
-    ) {
-        Ok(pair) => pair,
-        Err(error) => {
-            unsafe {
-                ld.device.destroy_buffer(buffer);
-                ld.device.free_memory(memory);
-            }
-            return Err(error);
-        }
-    };
+    let (scratch, scratch_memory) =
+        create_scratch_buffer(state, &ld, scratch_size, buffer, memory)?;
 
     let create_info = sys::vk_struct!(sys::VkAccelerationStructureCreateInfoKHR {
         buffer: buffer.raw(),
@@ -141,6 +149,7 @@ pub(in crate::backend::vulkan) fn create(
             max_primitives: created.max_primitives,
             max_vertices: created.max_vertices,
             vertex_stride: created.vertex_stride,
+            estimated_bytes: as_size.saturating_add(scratch_size),
         },
     );
     Ok(handle)
@@ -168,7 +177,7 @@ pub(in crate::backend::vulkan) fn destroy(
         let registry = ld.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_accel(handle, base)
     };
-    ld.deletion_queue.lock_unpoisoned().queue(
+    ld.deletion_queue.lock_unpoisoned().queue_sized(
         requirements,
         types::PendingDeletion::Accel {
             accel_handle: handle,
@@ -178,6 +187,7 @@ pub(in crate::backend::vulkan) fn destroy(
             scratch: accel.scratch,
             scratch_memory: accel.scratch_memory,
         },
+        accel.estimated_bytes,
     );
 }
 

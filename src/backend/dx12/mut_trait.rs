@@ -446,4 +446,49 @@ impl GpuBackendMut for Dx12Backend {
             .get(&device)
             .map_or(0, |ld| ld.deletion_queue.lock_unpoisoned().pending_len())
     }
+
+    fn slot_exhaustion_blockers(&self, device: DeviceHandle) -> Vec<(ContextHandle, u64)> {
+        self.state
+            .devices
+            .logical
+            .get(&device)
+            .map_or_else(Vec::new, |ld| {
+                ld.slot_exhaustion_blockers(&self.state.contexts.fences)
+            })
+    }
+
+    fn retained_pressure(
+        &self,
+        ctx: ContextHandle,
+        device: DeviceHandle,
+    ) -> crate::backend::RetainedPressureRaw {
+        let (ctx_count, ctx_bytes, oldest_epoch) = self
+            .state
+            .contexts
+            .map
+            .read_unpoisoned()
+            .get(&ctx)
+            .map_or((0, 0, None), |sc| {
+                let sc = sc.lock_unpoisoned();
+                (
+                    sc.deletion_queue.pending_len(),
+                    sc.deletion_queue.pending_bytes(),
+                    sc.deletion_queue.oldest_epoch(),
+                )
+            });
+        let (device_count, device_bytes) =
+            self.state
+                .devices
+                .logical
+                .get(&device)
+                .map_or((0, 0), |ld| {
+                    let queue = ld.deletion_queue.lock_unpoisoned();
+                    (queue.pending_len(), queue.pending_bytes())
+                });
+        crate::backend::RetainedPressureRaw {
+            pending_count: ctx_count.saturating_add(device_count),
+            pending_bytes: ctx_bytes.saturating_add(device_bytes),
+            oldest_epoch,
+        }
+    }
 }

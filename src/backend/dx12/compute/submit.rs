@@ -61,12 +61,29 @@ pub(in super::super) fn claim_pending_texture_inits(
     command_list7: &ID3D12GraphicsCommandList7,
     on_device_queue: bool,
 ) {
-    let logical_device = scope.ld();
+    claim_pending_texture_inits_for_device(
+        scope.ld(),
+        scope.textures(),
+        command_list7,
+        on_device_queue,
+    );
+}
+
+/// Scope-independent form of [`claim_pending_texture_inits`] for
+/// recording paths that have no submit scope (the synchronous staged
+/// upload in `texture::upload_record`, which otherwise records its
+/// copy barriers against a still-UNDEFINED layout).
+pub(in super::super) fn claim_pending_texture_inits_for_device(
+    logical_device: &super::super::types::LogicalDevice,
+    textures: &super::super::types::SharedTextureTable,
+    command_list7: &ID3D12GraphicsCommandList7,
+    on_device_queue: bool,
+) {
     let mut pending = logical_device.pending_texture_inits.lock_unpoisoned();
     if pending.is_empty() {
         return;
     }
-    let textures = scope.textures().read_unpoisoned();
+    let textures = textures.read_unpoisoned();
     let mut batch = Vec::new();
     pending.retain(|(handle, target)| {
         let Some(state) = textures.entries.get(handle) else {

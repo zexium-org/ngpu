@@ -44,10 +44,17 @@ pub(in crate::backend::vulkan) fn destroy(
                 staging_memory: texture.staging_memory,
             },
         };
-        logical_device
-            .deletion_queue
-            .lock_unpoisoned()
-            .queue(requirements, deletion);
+        let estimated_bytes = super::super::super::shared::estimated_texture_bytes(
+            texture.width,
+            texture.height,
+            texture.format,
+            texture.mip_levels,
+        );
+        logical_device.deletion_queue.lock_unpoisoned().queue_sized(
+            requirements,
+            deletion,
+            estimated_bytes,
+        );
     }
 }
 

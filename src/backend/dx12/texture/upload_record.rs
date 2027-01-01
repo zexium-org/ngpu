@@ -1,3 +1,4 @@
+use super::super::compute::claim_pending_texture_inits_for_device;
 use super::{
     Context, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_DEST,
     D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COPY, D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -282,6 +283,19 @@ pub(in crate::backend::dx12) fn execute_staged_uploads_sync(
     .context("flush_pending_copies: failed to create command list")?;
     let command_list7: ID3D12GraphicsCommandList7 =
         command_list.cast().context("ID3D12GraphicsCommandList7")?;
+
+    // This synchronous path bypasses the submit prologue, so claim
+    // pending initial DISCARD transitions here, before recording any
+    // copy: a freshly placed texture is still UNDEFINED, and the
+    // copy barrier below would otherwise transition out of UNDEFINED
+    // with a non-NO_ACCESS access (invalid enhanced barrier; the
+    // mipmap write_region path hit exactly this).
+    claim_pending_texture_inits_for_device(
+        logical_device,
+        &state.resources.textures,
+        &command_list7,
+        true,
+    );
 
     let (texture_order, groups) = group_copies_by_texture(&copies);
     for tex_handle in texture_order {

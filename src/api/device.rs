@@ -10,12 +10,30 @@ use super::resource::{
 };
 use crate::accel::AccelerationStructure;
 use crate::error::NgpuError;
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, SlotPolicy};
 use crate::shader::ShaderModule;
 use crate::types::{ExternalTextureDesc, SamplerDesc};
 use std::sync::{Arc, OnceLock};
 
 /// Logical device; clones share one runtime.
+///
+/// Resource creation (`create_buffer`, `create_texture`,
+/// `import_texture`, `create_sampler`, `create_blas`,
+/// `create_tlas`, `create_render_target`) waits on bindless-slot
+/// exhaustion: when every slot is live or awaiting GPU retirement,
+/// it blocks until pending submissions retire and retries, failing
+/// with [`crate::api::SlotExhausted`] only when no in-flight retirement
+/// can free slots (destroy live resources instead). The
+/// `try_create_*` forms never block and report exhaustion
+/// immediately with `retry_after` hints. Indirect creation
+/// (upload batches, texture pools, video import) inherits the
+/// waiting behavior.
+///
+/// The waiting forms must not be called from submission-worker
+/// threads or completion/signal callbacks: the retirement they wait
+/// for may be queued behind the callback itself. Waiting has no
+/// fairness guarantee; a blocked creator races other creators for
+/// freed slots and may wait through several retirements.
 #[derive(Clone)]
 pub struct Device {
     runtime: Runtime,
@@ -50,6 +68,17 @@ impl Device {
     /// `size` is 0 or backend creation fails.
     pub fn create_buffer(&self, desc: &BufferDesc<'_>) -> Result<Buffer> {
         Buffer::create(&self.runtime, desc)
+    }
+
+    /// Create a buffer without blocking on slot exhaustion; see
+    /// [`Device`] for the waiting/try distinction.
+    ///
+    /// # Errors
+    /// `size` is 0, slots are exhausted
+    /// ([`crate::api::NgpuError::SlotExhausted`]), or backend creation
+    /// fails.
+    pub fn try_create_buffer(&self, desc: &BufferDesc<'_>) -> Result<Buffer> {
+        Buffer::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
     }
 
     /// Create a buffer with initial contents, blocking until the
@@ -89,12 +118,40 @@ impl Device {
         Texture::create(&self.runtime, desc)
     }
 
+    /// Create a texture without blocking on slot exhaustion; see
+    /// [`Device`].
+    ///
+    /// # Errors
+    /// As [`Self::create_texture`], plus
+    /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
+    pub fn try_create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture> {
+        Texture::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
+    }
+
     /// Import an external single-plane image as a sampled texture.
     ///
     /// # Errors
     /// `EXTERNAL_TEXTURE` unsupported, plane count is not 1, or import fails.
     pub fn import_texture(&self, desc: &ExternalTextureDesc<'_>) -> Result<Texture> {
-        let mut planes = self.import_planes(desc)?;
+        self.import_texture_with_policy(desc, SlotPolicy::Wait)
+    }
+
+    /// Import an external image without blocking on slot
+    /// exhaustion; see [`Device`].
+    ///
+    /// # Errors
+    /// As [`Self::import_texture`], plus
+    /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
+    pub fn try_import_texture(&self, desc: &ExternalTextureDesc<'_>) -> Result<Texture> {
+        self.import_texture_with_policy(desc, SlotPolicy::Try)
+    }
+
+    fn import_texture_with_policy(
+        &self,
+        desc: &ExternalTextureDesc<'_>,
+        policy: SlotPolicy,
+    ) -> Result<Texture> {
+        let mut planes = Texture::import_planes_with_policy(&self.runtime, desc, policy)?;
         match (planes.pop(), planes.is_empty()) {
             (Some(texture), true) => Ok(texture),
             _ => Err(NgpuError::Validation(
@@ -115,6 +172,16 @@ impl Device {
     /// Backend creation fails.
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
         Sampler::create(&self.runtime, desc)
+    }
+
+    /// Create a sampler without blocking on slot exhaustion; see
+    /// [`Device`].
+    ///
+    /// # Errors
+    /// Slots are exhausted ([`crate::api::NgpuError::SlotExhausted`]) or
+    /// backend creation fails.
+    pub fn try_create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
+        Sampler::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
     }
 
     /// Create a shader from Slang source.
@@ -184,6 +251,20 @@ impl Device {
         super::pipeline::RenderTarget::create(&self.runtime, desc)
     }
 
+    /// Create a render target without blocking on slot exhaustion;
+    /// see [`Device`].
+    ///
+    /// # Errors
+    /// Slots are exhausted ([`crate::api::NgpuError::SlotExhausted`]) or
+    /// backend creation fails.
+    #[cfg(feature = "graphics")]
+    pub fn try_create_render_target(
+        &self,
+        desc: &super::pipeline::RenderTargetDesc,
+    ) -> Result<super::pipeline::RenderTarget> {
+        super::pipeline::RenderTarget::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
+    }
+
     /// Create a triangle-mesh BLAS.
     ///
     /// # Errors
@@ -202,12 +283,43 @@ impl Device {
         )
     }
 
+    /// Create a BLAS without blocking on slot exhaustion; see
+    /// [`Device`].
+    ///
+    /// # Errors
+    /// As [`Self::create_blas`], plus
+    /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
+    pub fn try_create_blas(
+        &self,
+        max_triangles: u32,
+        max_vertices: u32,
+        vertex_stride: u32,
+    ) -> Result<AccelerationStructure> {
+        AccelerationStructure::blas_triangles_with_policy(
+            &self.runtime,
+            max_triangles,
+            max_vertices,
+            vertex_stride,
+            SlotPolicy::Try,
+        )
+    }
+
     /// Create a TLAS.
     ///
     /// # Errors
     /// Adapter lacks support or `max_instances` is 0.
     pub fn create_tlas(&self, max_instances: u32) -> Result<AccelerationStructure> {
         AccelerationStructure::tlas(&self.runtime, max_instances)
+    }
+
+    /// Create a TLAS without blocking on slot exhaustion; see
+    /// [`Device`].
+    ///
+    /// # Errors
+    /// As [`Self::create_tlas`], plus
+    /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
+    pub fn try_create_tlas(&self, max_instances: u32) -> Result<AccelerationStructure> {
+        AccelerationStructure::tlas_with_policy(&self.runtime, max_instances, SlotPolicy::Try)
     }
 
     /// Create a command encoder.

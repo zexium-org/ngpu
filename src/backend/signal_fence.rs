@@ -18,13 +18,16 @@ pub fn spawn_fence_poller(state: FencePollerState) -> JoinHandle<()> {
     thread::spawn(move || {
         while !state.shutdown.load(Ordering::Relaxed) {
             let completed = (state.gpu_completed)();
-            if completed != u64::MAX {
-                let mut last = state.last_emitted_epoch.load(Ordering::Acquire);
-                while last < completed {
-                    last += 1;
-                    state.signal_queue.push_boundary_crossed(last);
-                    state.last_emitted_epoch.store(last, Ordering::Release);
-                }
+            if completed != u64::MAX
+                && state
+                    .last_emitted_epoch
+                    .fetch_max(completed, Ordering::AcqRel)
+                    < completed
+            {
+                // One push per advance: the queue coalesces
+                // BoundaryCrossed to the maximum epoch, so enumerating
+                // every crossed epoch would only churn the slot.
+                state.signal_queue.push_boundary_crossed(completed);
             }
             thread::sleep(Duration::from_millis(1));
         }

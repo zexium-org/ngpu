@@ -28,7 +28,7 @@ pub(in crate::backend::vulkan) fn destroy(
 
         if buffer.state.contains(BufferStateFlags::VIEW) {
             let deletion = types::PendingDeletion::BufferView { buffer_handle };
-            queue_pending_deletion(device, requirements, deletion);
+            queue_pending_deletion(device, requirements, deletion, 0);
             return;
         }
 
@@ -78,7 +78,7 @@ pub(in crate::backend::vulkan) fn destroy(
             staging_memory: buffer.staging_memory,
             sparse_teardown,
         };
-        queue_pending_deletion(device, requirements, deletion);
+        queue_pending_deletion(device, requirements, deletion, buffer.allocation_size);
     }
 }
 
@@ -86,9 +86,10 @@ fn queue_pending_deletion(
     device: &types::SharedLogicalDevice,
     requirements: Vec<(super::super::ContextHandle, u64)>,
     deletion: types::PendingDeletion,
+    estimated_bytes: u64,
 ) {
     device
         .deletion_queue
         .lock_unpoisoned()
-        .queue(requirements, deletion);
+        .queue_sized(requirements, deletion, estimated_bytes);
 }

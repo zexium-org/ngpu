@@ -164,6 +164,20 @@ impl LogicalDevice {
             .drain_ready_slot_reclamations(&completed);
     }
 
+    /// Exhaustion blockers: unfulfilled slot-reclamation
+    /// requirements. The device deletion queue is not included: it
+    /// holds only the MTL objects, while destroy queues slot
+    /// reclamation immediately, so it never gates slot reuse.
+    /// `completed` snapshots every live context's waiter.
+    pub(crate) fn slot_exhaustion_blockers(
+        &self,
+        completed: &HashMap<super::super::ContextHandle, u64>,
+    ) -> Vec<(super::super::ContextHandle, u64)> {
+        self.descriptors
+            .lock_unpoisoned()
+            .pending_slot_requirements(completed)
+    }
+
     /// `completed_by_context: None` must not free slots against a partial view.
     pub(crate) fn process_deletion_queue_up_to(
         &self,

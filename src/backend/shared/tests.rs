@@ -284,6 +284,27 @@ fn requirement_queue_releases_at_remaining_zero() {
 }
 
 #[test]
+fn requirement_queue_pending_requirements_are_unfulfilled_union() {
+    use std::collections::HashMap;
+    let mut queue = RequirementQueue::new(true);
+    queue.push(vec![(1u64, 5), (2, 7)], "both");
+    queue.push(vec![(1, 9), (3, 4)], "later");
+    queue.push(vec![], "empty");
+    queue.push(vec![(2, 0)], "zero");
+    // Context 3 absent (destroyed counts retired), context 2 done.
+    let mut pending = queue.pending_requirements(&HashMap::from([(1, 6), (2, 7)]));
+    pending.sort_unstable();
+    assert_eq!(pending, [(1, 9)]);
+    // Nothing retired: max seq per context, empty/zero excluded.
+    let mut pending = queue.pending_requirements(&HashMap::from([(1, 0), (2, 0), (3, 0)]));
+    pending.sort_unstable();
+    assert_eq!(pending, [(1, 9), (2, 7), (3, 4)]);
+    let mut union = union_requirements([vec![(1u64, 3), (2, 2)], vec![(1, 8)]]);
+    union.sort_unstable();
+    assert_eq!(union, [(1, 8), (2, 2)]);
+}
+
+#[test]
 fn requirement_queue_empty_waits_for_no_contexts() {
     use std::collections::HashMap;
     let mut queue = RequirementQueue::new(true);
@@ -348,4 +369,32 @@ fn slot_allocator_reclaim_hook_runs_only_on_exhaustion() {
     // Hook frees 1 again each time; still exactly one call per failure.
     assert_eq!(allocator.try_alloc(), Some(1));
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn deferred_queues_track_pending_bytes_and_oldest_epoch() {
+    use std::collections::HashMap;
+    let mut queue = DeferredQueue::new();
+    queue.push_sized(10u64, "late", 100);
+    queue.push_sized(3, "early", 40);
+    queue.push(7, "unsized");
+    assert_eq!(queue.pending_bytes(), 140);
+    assert_eq!(queue.oldest_epoch(), Some(&3));
+    assert_eq!(queue.drain_up_to(&3), ["early"]);
+    assert_eq!(queue.pending_bytes(), 100);
+    assert_eq!(queue.oldest_epoch(), Some(&7));
+    assert_eq!(queue.flush_all().len(), 2);
+    assert_eq!(queue.pending_bytes(), 0);
+    assert_eq!(queue.oldest_epoch(), None);
+
+    let mut queue = RequirementQueue::new(false);
+    queue.push_sized(vec![(1u64, 5)], "gated", 64);
+    queue.push_sized(vec![], "empty", 8);
+    assert_eq!(queue.pending_bytes(), 72);
+    let ready = queue.drain_ready(&HashMap::from([(1, 0)]));
+    assert_eq!(ready.len(), 1);
+    assert_eq!(queue.pending_bytes(), 64);
+    let ready = queue.drain_ready(&HashMap::from([(1, 5)]));
+    assert_eq!(ready.len(), 1);
+    assert_eq!(queue.pending_bytes(), 0);
 }

@@ -144,9 +144,7 @@ pub(in crate::backend::metal) fn create(
         deletion_queue: Mutex::new(DeletionQueue::new()),
         queue_lock: Arc::new(Mutex::new(())),
         commit_order_lock: Mutex::new(()),
-        submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
-            crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-        )?),
+        submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new()?),
         residency: super::super::residency::DeviceResidency::connect(
             handle,
             &state.resources.accels,

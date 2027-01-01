@@ -115,13 +115,13 @@ impl ResourceRegistry {
 
     /// Exhaustion is an error, never a panic or an out-of-category slot:
     /// overflow would bleed into the next category and corrupt shader reads.
-    fn try_alloc_slot(category: &str, allocator: &SlotAllocator) -> anyhow::Result<u32> {
-        allocator.try_alloc().ok_or_else(|| {
-            anyhow::anyhow!(
-                "Metal {category} bindless slots exhausted \
-                 ({MAX_RESOURCES_PER_CATEGORY} max)"
-            )
-        })
+    fn try_alloc_slot(
+        category: crate::error::SlotCategory,
+        allocator: &SlotAllocator,
+    ) -> anyhow::Result<u32> {
+        allocator
+            .try_alloc()
+            .ok_or_else(|| anyhow::Error::new(crate::error::SlotExhaustion::new(category)))
     }
 
     /// LOCAL storage index, reusing freed slots.
@@ -130,20 +130,21 @@ impl ResourceRegistry {
     /// On exhaustion, with leak diagnostics in the message.
     pub fn register_storage_buffer(&self, handle: BufferHandle) -> anyhow::Result<u32> {
         let local_index =
-            Self::try_alloc_slot("storage-buffer", &self.storage_buffer).map_err(|error| {
-                error.context(format!(
-                    "next_index={} free={} pending_free={} \
+            Self::try_alloc_slot(crate::error::SlotCategory::Scattered, &self.storage_buffer)
+                .map_err(|error| {
+                    error.context(format!(
+                        "next_index={} free={} pending_free={} \
                      live (Scattered, Broadcast)={:?}. Likely a per-frame leak in \
                      bind_map; check that all transient buffers (config_buf, \
                      scene_buf, indirect_buf, etc.) are explicitly freed via \
                      `recording.free_buffer(...)` and that `run_recording` evicts \
                      them at the end of the frame",
-                    self.storage_buffer.next_fresh(),
-                    self.storage_buffer.free_count(),
-                    self.pending.lock_unpoisoned().storage_buffer.len(),
-                    self.live_buffer_counts(),
-                ))
-            })?;
+                        self.storage_buffer.next_fresh(),
+                        self.storage_buffer.free_count(),
+                        self.pending.lock_unpoisoned().storage_buffer.len(),
+                        self.live_buffer_counts(),
+                    ))
+                })?;
         self.shard(handle)
             .buffers
             .insert(handle, (local_index, BufferKind::Scattered));
@@ -160,9 +161,10 @@ impl ResourceRegistry {
     /// On exhaustion, as in [`Self::register_storage_buffer`].
     pub fn register_uniform_buffer(&self, handle: BufferHandle) -> anyhow::Result<u32> {
         let local_index =
-            Self::try_alloc_slot("uniform-buffer", &self.uniform_buffer).map_err(|error| {
-                error.context("Likely a per-frame leak in bind_map for Broadcast buffers")
-            })?;
+            Self::try_alloc_slot(crate::error::SlotCategory::Broadcast, &self.uniform_buffer)
+                .map_err(|error| {
+                    error.context("Likely a per-frame leak in bind_map for Broadcast buffers")
+                })?;
         self.shard(handle)
             .buffers
             .insert(handle, (local_index, BufferKind::Broadcast));
@@ -182,7 +184,7 @@ impl ResourceRegistry {
     /// # Errors
     /// On exhaustion.
     pub fn register_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
-        let local_index = Self::try_alloc_slot("texture", &self.texture)?;
+        let local_index = Self::try_alloc_slot(crate::error::SlotCategory::Texture, &self.texture)?;
         let replaced = self
             .shard(handle)
             .textures
@@ -230,7 +232,10 @@ impl ResourceRegistry {
     /// # Errors
     /// On exhaustion.
     pub fn register_storage_image(&self, handle: TextureHandle) -> anyhow::Result<u32> {
-        let local_index = Self::try_alloc_slot("storage-image", &self.storage_image)?;
+        let local_index = Self::try_alloc_slot(
+            crate::error::SlotCategory::StorageImage,
+            &self.storage_image,
+        )?;
         self.shard(handle)
             .textures
             .entry(handle)
@@ -250,7 +255,10 @@ impl ResourceRegistry {
     /// # Errors
     /// On exhaustion.
     pub fn reserve_storage_image_slot(&self) -> anyhow::Result<u32> {
-        Self::try_alloc_slot("storage-image", &self.storage_image)
+        Self::try_alloc_slot(
+            crate::error::SlotCategory::StorageImage,
+            &self.storage_image,
+        )
     }
 
     /// Bind handle to a reserved slot; bumps no counters.
@@ -282,7 +290,7 @@ impl ResourceRegistry {
     /// # Errors
     /// On exhaustion.
     pub fn register_sampler(&self, handle: SamplerHandle) -> anyhow::Result<u32> {
-        let local_index = Self::try_alloc_slot("sampler", &self.sampler)?;
+        let local_index = Self::try_alloc_slot(crate::error::SlotCategory::Sampler, &self.sampler)?;
         self.shard(handle).samplers.insert(handle, local_index);
         Ok(local_index)
     }
@@ -294,7 +302,7 @@ impl ResourceRegistry {
     /// # Errors
     /// On exhaustion.
     pub fn register_accel(&self, handle: AccelerationStructureHandle) -> anyhow::Result<u32> {
-        let local_index = Self::try_alloc_slot("accel", &self.accel)?;
+        let local_index = Self::try_alloc_slot(crate::error::SlotCategory::Accel, &self.accel)?;
         self.shard(handle).accels.insert(handle, local_index);
         Ok(local_index)
     }

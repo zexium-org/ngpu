@@ -181,6 +181,14 @@ impl DeletionQueue {
         self.inner.push(fence_value, resource);
     }
 
+    pub const fn pending_bytes(&self) -> u64 {
+        self.inner.pending_bytes()
+    }
+
+    pub fn oldest_epoch(&self) -> Option<u64> {
+        self.inner.oldest_epoch().copied()
+    }
+
     pub(crate) fn drain_up_to_completed(&mut self, completed: u64) -> Vec<PendingDeletion> {
         self.inner.drain_up_to(&completed)
     }
@@ -220,6 +228,20 @@ impl DeviceDeletionQueue {
         self.inner.push(requirements, resource);
     }
 
+    pub fn queue_sized(
+        &mut self,
+        requirements: Vec<(super::super::ContextHandle, u64)>,
+        resource: PendingDeletion,
+        estimated_bytes: u64,
+    ) {
+        self.inner
+            .push_sized(requirements, resource, estimated_bytes);
+    }
+
+    pub(crate) const fn pending_bytes(&self) -> u64 {
+        self.inner.pending_bytes()
+    }
+
     /// Preserves requirement snapshots; re-snapshotting would miss non-bindless uses.
     pub(crate) fn drain_ready(
         &mut self,
@@ -236,5 +258,16 @@ impl DeviceDeletionQueue {
 
     pub(crate) const fn pending_len(&self) -> usize {
         self.inner.len()
+    }
+
+    /// Unfulfilled deletion requirements; exhaustion scan only. Slots
+    /// (including RTV/DSV) held by these entries free only when the
+    /// entry drains, so exhaustion blockers must include them.
+    /// Empty-requirement entries contribute nothing.
+    pub(crate) fn pending_requirements(
+        &self,
+        completed: &HashMap<super::super::ContextHandle, u64>,
+    ) -> Vec<(super::super::ContextHandle, u64)> {
+        self.inner.pending_requirements(completed)
     }
 }

@@ -31,8 +31,6 @@ pub(super) enum WorkerMessage {
     Shutdown,
 }
 
-pub const SUBMISSION_QUEUE_CAPACITY: usize = 128;
-
 pub struct SubmissionEpochWait {
     worker: std::sync::Arc<SubmissionWorker>,
     tv: u64,

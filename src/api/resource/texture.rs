@@ -2,7 +2,7 @@ use super::super::Result;
 use super::common::{BindlessId, Owned, TextureLease, backend_of};
 use crate::backend::{BarrierResource, GpuBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
-use crate::runtime::{Runtime, RuntimeFeatures};
+use crate::runtime::{Runtime, RuntimeFeatures, SlotPolicy};
 use crate::types::{
     ExternalTextureDesc, ResourceAccess, ResourceCategory, TextureFlags, TextureFormat, TextureKind,
 };
@@ -99,7 +99,15 @@ pub struct Texture {
 
 impl Texture {
     pub(in super::super) fn create(runtime: &Runtime, desc: &TextureDesc<'_>) -> Result<Self> {
-        Self::create_with(runtime, desc, None)
+        Self::create_with(runtime, desc, None, SlotPolicy::Wait)
+    }
+
+    pub(in super::super) fn create_with_policy(
+        runtime: &Runtime,
+        desc: &TextureDesc<'_>,
+        policy: SlotPolicy,
+    ) -> Result<Self> {
+        Self::create_with(runtime, desc, None, policy)
     }
 
     /// Pool creation; `stamp` tracks recording/submission use.
@@ -108,13 +116,14 @@ impl Texture {
         desc: &TextureDesc<'_>,
         stamp: Arc<UseStamp>,
     ) -> Result<Self> {
-        Self::create_with(runtime, desc, Some(stamp))
+        Self::create_with(runtime, desc, Some(stamp), SlotPolicy::Wait)
     }
 
     fn create_with(
         runtime: &Runtime,
         desc: &TextureDesc<'_>,
         stamp: Option<Arc<UseStamp>>,
+        policy: SlotPolicy,
     ) -> Result<Self> {
         // sRGB formats have no typed UAV/storage view: DX12 creating one
         // (R8G8B8A8_UNORM_SRGB) is a debug-layer error that removes the
@@ -160,24 +169,41 @@ impl Texture {
             height: desc.height,
             mip_levels,
         };
-        let created = if stamp.is_some() {
-            backend.create_texture_pooled(
-                runtime.inner.handle,
-                extent,
-                desc.format,
-                desc.kind,
-                desc.flags,
-            )
-        } else {
-            backend.create_texture(
-                runtime.inner.handle,
-                extent,
-                desc.format,
-                desc.kind,
-                desc.flags,
-            )
+        // Storage slots are per mip; the sampled slot covers all
+        // mips. DX12 counts both in the unified heap.
+        let (storage_slots, sampled_slots) = match desc.kind {
+            TextureKind::Interpolated => (0, 1),
+            TextureKind::Direct => (mip_levels, 0),
+            TextureKind::DirectInterpolated => (mip_levels, 1),
         };
-        let handle = created.map_err(crate::error::NgpuError::from_backend)?;
+        let pooled = stamp.is_some();
+        let handle = runtime.create_with_slot_policy(
+            policy,
+            |category| match category {
+                crate::error::SlotCategory::StorageImage => storage_slots.max(1),
+                crate::error::SlotCategory::CbvSrvUav => (storage_slots + sampled_slots).max(1),
+                _ => 1,
+            },
+            || {
+                if pooled {
+                    backend.create_texture_pooled(
+                        runtime.inner.handle,
+                        extent,
+                        desc.format,
+                        desc.kind,
+                        desc.flags,
+                    )
+                } else {
+                    backend.create_texture(
+                        runtime.inner.handle,
+                        extent,
+                        desc.format,
+                        desc.kind,
+                        desc.flags,
+                    )
+                }
+            },
+        )?;
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }
@@ -211,6 +237,14 @@ impl Texture {
         runtime: &Runtime,
         desc: &ExternalTextureDesc<'_>,
     ) -> Result<Vec<Self>> {
+        Self::import_planes_with_policy(runtime, desc, SlotPolicy::Wait)
+    }
+
+    pub(in super::super) fn import_planes_with_policy(
+        runtime: &Runtime,
+        desc: &ExternalTextureDesc<'_>,
+        policy: SlotPolicy,
+    ) -> Result<Vec<Self>> {
         if !runtime
             .capabilities()
             .features
@@ -229,9 +263,12 @@ impl Texture {
                 crate::video::MAX_PLANES
             )));
         }
-        let handles = backend_of(runtime)
-            .import_external_texture(runtime.inner.handle, desc)
-            .map_err(NgpuError::from_backend)?;
+        let planes = u32::try_from(desc.planes.len()).unwrap_or(u32::MAX);
+        let handles = runtime.create_with_slot_policy(
+            policy,
+            |_| planes.max(1),
+            || backend_of(runtime).import_external_texture(runtime.inner.handle, desc),
+        )?;
         let owned = |handle: u64| {
             Owned::new(
                 runtime,

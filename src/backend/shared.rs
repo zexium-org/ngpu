@@ -17,7 +17,7 @@ mod staging;
 #[cfg(test)]
 mod tests;
 
-pub use deferred::{DeferredQueue, RequirementQueue};
+pub use deferred::{DeferredQueue, RequirementQueue, estimated_texture_bytes, union_requirements};
 #[cfg(any(
     all(feature = "metal", any(target_os = "macos", target_os = "ios")),
     all(feature = "dx12", target_os = "windows"),

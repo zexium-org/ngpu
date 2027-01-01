@@ -85,6 +85,9 @@ pub(in crate::backend::dx12) fn create(
             max_vertices,
             vertex_stride,
             built: std::sync::atomic::AtomicBool::new(false),
+            estimated_bytes: sizes
+                .ResultDataMaxSizeInBytes
+                .saturating_add(sizes.ScratchDataSizeInBytes),
         },
     );
     super::super::compute::dump_info_queue(&ld.device, "accel create");
@@ -110,13 +113,14 @@ pub(in crate::backend::dx12) fn destroy(state: &Dx12State, handle: AccelerationS
         let registry = ld.descriptors.lock_unpoisoned();
         registry.bindless_retirement_requirements_for_accel(handle, base)
     };
-    ld.deletion_queue.lock_unpoisoned().queue(
+    ld.deletion_queue.lock_unpoisoned().queue_sized(
         requirements,
         super::super::types::PendingDeletion::Accel {
             accel_handle: handle,
             resource: accel.resource,
             scratch: accel.scratch,
         },
+        accel.estimated_bytes,
     );
 }
 
