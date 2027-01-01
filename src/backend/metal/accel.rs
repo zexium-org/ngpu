@@ -232,8 +232,8 @@ fn encode_blas(
         .buffers
         .get(vertex_buffer)
         .context("invalid vertex buffer")?;
-    let vertex_end =
-        vertex_offset.saturating_add(u64::from(*vertex_count) * u64::from(*vertex_stride));
+    let vertex_end = vertex_offset
+        .saturating_add(u64::from(vertex_count.saturating_sub(1)) * u64::from(*vertex_stride) + 12);
     anyhow::ensure!(
         vertex_end <= vb.size,
         "build_blas vertex range exceeds buffer size"
@@ -321,6 +321,12 @@ fn encode_tlas(
 ) -> Result<()> {
     let dest_as = state.resources.accels.get(&dest).context("invalid TLAS")?;
     anyhow::ensure!(dest_as.is_tlas, "build_tlas destination is a BLAS");
+    anyhow::ensure!(
+        instances.len() <= dest_as.max_primitives as usize,
+        "build_tlas instance count {} exceeds create-time max {}",
+        instances.len(),
+        dest_as.max_primitives
+    );
     let ld = state
         .devices
         .logical

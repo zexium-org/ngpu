@@ -58,11 +58,17 @@ impl ComputePass<'_> {
         self.encoder.bind(resources, words, &self.expected);
     }
 
-    /// Dispatch with explicit workgroup counts.
+    /// Dispatch with explicit workgroup counts. Each dimension is at
+    /// most 65535 (the portable per-dimension limit).
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("dispatch_workgroups before set_pipeline");
+            return;
+        }
+        if x > 65535 || y > 65535 || z > 65535 {
+            self.encoder
+                .fail_validation("dispatch workgroup count exceeds 65535 per dimension");
             return;
         }
         self.encoder.check_dispatch_declares("dispatch", None);
@@ -156,11 +162,19 @@ impl RayTracingPass<'_> {
         self.encoder.bind(resources, words, &self.expected);
     }
 
-    /// `TraceRays` with ray counts (not workgroups).
+    /// `TraceRays` with ray counts (not workgroups). Each dimension is
+    /// at least 1 and the total invocation count at most 2^30.
     pub fn trace_rays(&mut self, width: u32, height: u32, depth: u32) {
         if !self.pipeline_bound {
             self.encoder
                 .fail_validation("trace_rays before set_pipeline");
+            return;
+        }
+        let total = u64::from(width) * u64::from(height) * u64::from(depth);
+        if width == 0 || height == 0 || depth == 0 || total > 1 << 30 {
+            self.encoder.fail_validation(
+                "trace_rays dimensions must be nonzero with at most 2^30 invocations",
+            );
             return;
         }
         self.encoder.check_dispatch_declares("trace", None);

@@ -364,9 +364,9 @@ pub(super) fn dispatch_rays(
             StrideInBytes: ps.hit_stride,
         },
         CallableShaderTable: D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE::default(),
-        Width: width.max(1),
-        Height: height.max(1),
-        Depth: depth.max(1),
+        Width: width,
+        Height: height,
+        Depth: depth,
     };
     unsafe {
         cl4.SetPipelineState1(&ps.state_object);

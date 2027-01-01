@@ -263,9 +263,12 @@ fn record_build_inner(
     let barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
         srcStageMask: sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR.bits(),
         srcAccessMask: sys::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR.bits(),
+        // Inline RayQuery runs in vertex/fragment shading too.
         dstStageMask: (sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
             | sys::PipelineStageFlags2::COMPUTE_SHADER
-            | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR)
+            | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
+            | sys::PipelineStageFlags2::VERTEX_SHADER
+            | sys::PipelineStageFlags2::FRAGMENT_SHADER)
             .bits(),
         dstAccessMask: (sys::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
             | sys::AccessFlags2::SHADER_READ)

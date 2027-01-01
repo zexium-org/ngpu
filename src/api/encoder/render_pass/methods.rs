@@ -2,7 +2,7 @@ use super::super::{Access, ResourceUse, Stage};
 use super::{DrawKind, RenderPass, RenderPassState};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
-use crate::types::IndexFormat;
+use crate::types::{IndexFormat, SampleCount};
 use std::ops::Range;
 
 impl RenderPass<'_> {
@@ -98,6 +98,18 @@ impl RenderPass<'_> {
             self.encoder
                 .fail_validation("pipeline color targets do not match the pass color attachments");
         }
+        // A pipeline with depth state requires a matching depth
+        // attachment; no depth state over a depth target stays allowed
+        // (depth test off, clear still applies).
+        if self.state.contains(RenderPassState::VALID)
+            && pipeline
+                .depth_format()
+                .is_some_and(|format| Some(format) != self.depth_format)
+        {
+            self.encoder.fail_validation(
+                "pipeline depth format does not match the render target depth attachment",
+            );
+        }
         self.encoder.hold(pipeline.keepalive());
         if pipeline.depth_write_enabled() {
             self.state.insert(RenderPassState::DEPTH_WRITE);
@@ -121,6 +133,24 @@ impl RenderPass<'_> {
         {
             self.encoder
                 .fail_validation("mesh pipeline target format does not match color attachment 0");
+        }
+        // Mesh pipelines are single-target, single-sample only.
+        if self.state.contains(RenderPassState::VALID) && self.slot_formats.len() != 1 {
+            self.encoder
+                .fail_validation("mesh pipeline requires exactly one color attachment");
+        }
+        if self.state.contains(RenderPassState::VALID) && self.sample_count != SampleCount::X1 {
+            self.encoder
+                .fail_validation("mesh pipeline does not support multisampled targets");
+        }
+        if self.state.contains(RenderPassState::VALID)
+            && pipeline
+                .depth_format()
+                .is_some_and(|format| Some(format) != self.depth_format)
+        {
+            self.encoder.fail_validation(
+                "mesh pipeline depth format does not match the render target depth attachment",
+            );
         }
         self.encoder.hold(pipeline.keepalive());
         if pipeline.depth_write_enabled() {
@@ -152,8 +182,14 @@ impl RenderPass<'_> {
         });
     }
 
+    /// Dispatch mesh workgroups; each dimension is at most 65535.
     pub fn draw_mesh_tasks(&mut self, x: u32, y: u32, z: u32) {
         if !self.require_pipeline("draw_mesh_tasks") {
+            return;
+        }
+        if x > 65535 || y > 65535 || z > 65535 {
+            self.encoder
+                .fail_validation("mesh workgroup count exceeds 65535 per dimension");
             return;
         }
         self.consume_declared_uses(DrawKind::Mesh);

@@ -231,3 +231,69 @@ fn set_bindings_rejects_id_from_another_device() -> Result<()> {
     record_binding(&device_a, &pipeline, own)?;
     Ok(())
 }
+
+#[test]
+fn dispatch_dimension_limit_is_validated() -> Result<()> {
+    let device = device()?;
+    let pipeline = scattered_pipeline(&device)?;
+    let mut encoder = device.create_command_encoder(None);
+    {
+        let mut pass = encoder.begin_compute_pass(None);
+        pass.set_pipeline(&pipeline);
+        pass.dispatch_workgroups(65536, 1, 1);
+    }
+    assert!(encoder.finish().is_err());
+    Ok(())
+}
+
+#[test]
+fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
+    let device = device()?;
+    let vertices = buffer(&device, 36)?;
+    let blas = device.create_blas(1, 3, 12)?;
+    // Unbuilt: no bindless id, and a TLAS build referencing it fails.
+    assert!(blas.bindless_id().is_none());
+    let tlas = device.create_tlas(1)?;
+    let mut encoder = device.create_command_encoder(None);
+    encoder.build_acceleration_structure(&AccelBuild::Tlas {
+        dest: &tlas,
+        instances: &[crate::api::AccelInstance {
+            blas: &blas,
+            transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            mask: 0xFF,
+            custom_index: 0,
+        }],
+    });
+    assert!(encoder.finish().is_err());
+
+    // Out-of-range geometry (4 vertices need 48 bytes) fails; the tight
+    // 3-vertex range passes and marks the BLAS built.
+    let mut encoder = device.create_command_encoder(None);
+    encoder.build_acceleration_structure(&AccelBuild::Blas {
+        dest: &blas,
+        vertex_buffer: &vertices,
+        vertex_offset: 0,
+        vertex_count: 4,
+        vertex_stride: 12,
+        index_buffer: None,
+        index_offset: 0,
+        index_count: 0,
+    });
+    assert!(encoder.finish().is_err());
+    assert!(blas.bindless_id().is_none());
+
+    let mut encoder = device.create_command_encoder(None);
+    encoder.build_acceleration_structure(&AccelBuild::Blas {
+        dest: &blas,
+        vertex_buffer: &vertices,
+        vertex_offset: 0,
+        vertex_count: 3,
+        vertex_stride: 12,
+        index_buffer: None,
+        index_offset: 0,
+        index_count: 0,
+    });
+    encoder.finish()?;
+    assert!(blas.bindless_id().is_some());
+    Ok(())
+}

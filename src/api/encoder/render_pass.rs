@@ -10,8 +10,8 @@ use super::CommandEncoder;
 use crate::api::RenderTarget;
 use crate::backend::{BarrierResource, DeclaredUse, RenderCommand};
 use crate::types::{
-    Color, ColorPassOps, LoadOp, ResourceAccess, ResourceCategory, SampleCount, StoreOp,
-    TextureFormat,
+    Color, ColorPassOps, DepthFormat, LoadOp, ResourceAccess, ResourceCategory, SampleCount,
+    StoreOp, TextureFormat,
 };
 
 /// One color output; `colors[i]` is pass slot `i` (pipeline `targets[i]`).
@@ -58,6 +58,7 @@ pub struct RenderPass<'a> {
     pub(super) attachments: Vec<u64>,
     pub(super) state: RenderPassState,
     pub(super) slot_formats: Vec<TextureFormat>,
+    pub(super) depth_format: Option<DepthFormat>,
     pub(super) sample_count: SampleCount,
     pub(super) commands: Vec<RenderCommand>,
     /// Declared uses consumed by the next draw.
