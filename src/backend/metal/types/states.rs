@@ -126,11 +126,10 @@ pub struct SurfaceState {
     pub width: u32,
     pub height: u32,
     pub format: TextureFormat,
-    pub depth_format: Option<DepthFormat>,
-    pub depth_texture: Option<mtl::Texture>,
     /// `0..MAX_FRAMES_IN_FLIGHT`.
     pub current_frame: usize,
-    /// Raw pointer for objc interop.
+    /// Retained `CAMetalLayer` for objc interop; released exactly once on
+    /// surface or device destroy.
     pub layer: *mut std::ffi::c_void,
     /// iOS sublayer case: must follow view bounds.
     #[cfg(target_os = "ios")]

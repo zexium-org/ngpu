@@ -26,10 +26,20 @@ fn begin_acquire(state: &mut MetalState, surface: SurfaceHandle) -> Result<Acqui
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
+    // Zero area (created or resized to zero, or drawableSize collapsed)
+    // is Occluded, not a 1x1 frame or a Timeout from nextDrawable.
+    anyhow::ensure!(
+        ss.width > 0 && ss.height > 0,
+        crate::error::SurfaceError::Occluded
+    );
     let layer = ss.layer as id;
     let size: NSSize = unsafe { msg_send![layer, drawableSize] };
-    ss.width = sat_u32_from_f64(size.width).max(1);
-    ss.height = sat_u32_from_f64(size.height).max(1);
+    ss.width = sat_u32_from_f64(size.width);
+    ss.height = sat_u32_from_f64(size.height);
+    anyhow::ensure!(
+        ss.width > 0 && ss.height > 0,
+        crate::error::SurfaceError::Occluded
+    );
     ss.current_frame = (ss.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
     let frame_slot = ss.current_frame;
     Ok(AcquireSlot {
@@ -129,7 +139,7 @@ fn next_drawable(
 
         let texture_ptr: *mut AnyObject = unsafe { msg_send![drawable, texture] };
         let texture: &mtl::TextureRef = unsafe { &*(texture_ptr as *const mtl::TextureRef) };
-        let tex_handle = super::registry::register_surface_texture(
+        match super::registry::register_surface_texture(
             state,
             slot.device_handle,
             texture,
@@ -137,8 +147,16 @@ fn next_drawable(
             slot.height,
             slot.format,
             slot.bindless_slot,
-        )?;
-        Ok((drawable.cast::<std::ffi::c_void>(), tex_handle))
+        ) {
+            Ok(tex_handle) => Ok((drawable.cast::<std::ffi::c_void>(), tex_handle)),
+            Err(error) => {
+                // The retain above is ours until record_acquired takes it.
+                unsafe {
+                    let (): () = msg_send![drawable, release];
+                }
+                Err(error)
+            }
+        }
     })
 }
 
@@ -183,7 +201,17 @@ pub(in crate::backend::metal) fn acquire(
         .context("Invalid surface handle")?
         .layer as id;
     let (drawable_ptr, tex_handle) = next_drawable(state, layer, &slot)?;
-    let image_index = record_acquired(state, surface, slot.frame_slot, drawable_ptr, tex_handle)?;
+    let image_index =
+        match record_acquired(state, surface, slot.frame_slot, drawable_ptr, tex_handle) {
+            Ok(image_index) => image_index,
+            Err(error) => {
+                super::registry::unregister_surface_texture(state, tex_handle);
+                unsafe {
+                    let (): () = msg_send![drawable_ptr as id, release];
+                }
+                return Err(error);
+            }
+        };
 
     if let Some(sc_arc) = state.contexts.map.get(&ctx) {
         sc_arc

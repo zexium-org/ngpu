@@ -1,13 +1,18 @@
 use super::super::mtl;
+#[cfg(target_os = "macos")]
+use super::super::objc_id::nil;
 use super::super::objc_id::{NO, YES, id};
-use super::super::utils::depth_format_to_mtl;
-use anyhow::{Context, Result};
-use mtl::{MTLDevice as _, MTLPixelFormat, MTLStorageMode, MTLTextureUsage};
-use objc2::{class, msg_send};
+use crate::types::{SurfaceFormatPreference, TextureFormat};
+use anyhow::Result;
+use mtl::MTLPixelFormat;
+use objc2::{class, msg_send, sel};
 use objc2_foundation::NSRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub(super) struct InstalledLayer {
+    /// Retained for the surface's lifetime; released on destroy (and on
+    /// create failure after install), so the layer cannot dangle when the
+    /// view drops or replaces it.
     pub(super) layer: id,
     /// The view already hosted a non-Metal layer, so the new layer was added as a sublayer.
     #[cfg(target_os = "ios")]
@@ -27,6 +32,26 @@ pub(super) fn native_view(window: &dyn HasWindowHandle) -> Result<id> {
     }
 }
 
+/// The drawable format for a preference. `CAMetalLayer` accepts only
+/// `BGRA8Unorm`, `BGRA8Unorm_sRGB`, and `RGBA16Float` (among 8/16-bit
+/// formats); `RGBA8Unorm` is not a valid layer format, so the reported
+/// format is the BGRA one actually installed, on discrete and integrated
+/// devices alike.
+pub(super) const fn surface_format(
+    preference: SurfaceFormatPreference,
+) -> (TextureFormat, MTLPixelFormat) {
+    match preference {
+        SurfaceFormatPreference::Auto | SurfaceFormatPreference::NonSrgb => {
+            (TextureFormat::Bgra8Unorm, MTLPixelFormat::BGRA8Unorm)
+        }
+        SurfaceFormatPreference::Srgb => (
+            TextureFormat::Bgra8UnormSrgb,
+            MTLPixelFormat::BGRA8Unorm_sRGB,
+        ),
+        SurfaceFormatPreference::Hdr => (TextureFormat::Rgba16Float, MTLPixelFormat::RGBA16Float),
+    }
+}
+
 /// Point `layer` at the device; apply presentation settings.
 ///
 /// # Safety
@@ -35,12 +60,9 @@ unsafe fn configure_layer(
     layer: id,
     logical_device: &super::super::types::LogicalDevice,
     alpha_mode: crate::types::SurfaceAlphaMode,
+    preference: SurfaceFormatPreference,
 ) {
-    let pixel_format = if logical_device.memory.discrete {
-        MTLPixelFormat::BGRA8Unorm
-    } else {
-        MTLPixelFormat::RGBA8Unorm
-    };
+    let (_, pixel_format) = surface_format(preference);
     let opaque = if alpha_mode == crate::types::SurfaceAlphaMode::PreMultiplied {
         NO
     } else {
@@ -51,25 +73,57 @@ unsafe fn configure_layer(
         let () = msg_send![layer, setPixelFormat: pixel_format];
         let () = msg_send![layer, setFramebufferOnly: NO];
         let () = msg_send![layer, setOpaque: opaque];
+        if preference == SurfaceFormatPreference::Hdr {
+            // Extended-range presentation where the OS supports it; the
+            // selector is absent on older systems, hence the guard.
+            let responds: objc2::runtime::Bool =
+                msg_send![layer, respondsToSelector: sel!(setWantsExtendedDynamicRangeContent:)];
+            if responds == YES {
+                let () = msg_send![layer, setWantsExtendedDynamicRangeContent: YES];
+            }
+        }
     }
 }
 
-/// Attach a new `CAMetalLayer` to `view`.
+/// Backing scale of `view`'s window; 1 when the view is not in a window
+/// yet (a later resize re-derives `contentsScale` from the pixel size).
 ///
 /// # Safety
-/// `view` must be a live `NSView`/`UIView` outliving this call.
+/// `view` must be a live `NSView`.
+#[cfg(target_os = "macos")]
+unsafe fn backing_scale(view: id) -> f64 {
+    unsafe {
+        let window: id = msg_send![view, window];
+        if window == nil {
+            return 1.0;
+        }
+        let scale: f64 = msg_send![window, backingScaleFactor];
+        if scale > 0.0 { scale } else { 1.0 }
+    }
+}
+
+/// Attach a new `CAMetalLayer` to `view`, retained for the caller.
+///
+/// # Safety
+/// `view` must be a live `NSView`/`UIView` outliving this call. The caller
+/// owns one retain on the returned layer and must release it exactly once.
 pub(super) unsafe fn install_layer(
     view: id,
     logical_device: &super::super::types::LogicalDevice,
     alpha_mode: crate::types::SurfaceAlphaMode,
+    preference: SurfaceFormatPreference,
 ) -> InstalledLayer {
     unsafe {
         let layer: id = msg_send![class!(CAMetalLayer), layer];
         #[cfg(target_os = "macos")]
         {
-            configure_layer(layer, logical_device, alpha_mode);
+            configure_layer(layer, logical_device, alpha_mode, preference);
+            // Retina: without contentsScale the drawable is composited at
+            // 1x even when drawableSize is in pixels.
+            let () = msg_send![layer, setContentsScale: backing_scale(view)];
             let () = msg_send![view, setWantsLayer: YES];
             let () = msg_send![view, setLayer: layer];
+            let () = msg_send![layer, retain];
             InstalledLayer { layer }
         }
         #[cfg(target_os = "ios")]
@@ -89,8 +143,9 @@ pub(super) unsafe fn install_layer(
             } else {
                 existing
             };
-            configure_layer(layer, logical_device, alpha_mode);
+            configure_layer(layer, logical_device, alpha_mode, preference);
             let () = msg_send![layer, setContentsScale: scale];
+            let () = msg_send![layer, retain];
             InstalledLayer {
                 layer,
                 hosted_as_sublayer,
@@ -99,7 +154,7 @@ pub(super) unsafe fn install_layer(
     }
 }
 
-/// Drawable size of `view` in pixels.
+/// Drawable size of `view` in pixels (points × backing scale).
 ///
 /// # Safety
 /// `view` must be a live `NSView`/`UIView`.
@@ -108,7 +163,8 @@ pub(super) unsafe fn view_pixel_size(view: id) -> (f64, f64) {
         #[cfg(target_os = "macos")]
         {
             let r: NSRect = msg_send![view, frame];
-            (r.size.width, r.size.height)
+            let scale = backing_scale(view);
+            (r.size.width * scale, r.size.height * scale)
         }
         #[cfg(target_os = "ios")]
         {
@@ -117,24 +173,4 @@ pub(super) unsafe fn view_pixel_size(view: id) -> (f64, f64) {
             (r.size.width * scale, r.size.height * scale)
         }
     }
-}
-
-pub(super) fn new_depth_texture(
-    device: &mtl::DeviceRef,
-    format: crate::types::DepthFormat,
-    width: u32,
-    height: u32,
-) -> Result<mtl::Texture> {
-    let depth_desc = mtl::MTLTextureDescriptor::new();
-    unsafe {
-        depth_desc.setWidth(mtl::ns_uint(width));
-        depth_desc.setHeight(mtl::ns_uint(height));
-    }
-    depth_desc.setPixelFormat(depth_format_to_mtl(format));
-    depth_desc.setUsage(MTLTextureUsage::RenderTarget);
-    depth_desc.setStorageMode(MTLStorageMode::Private);
-    device
-        .newTextureWithDescriptor(&depth_desc)
-        .map(mtl::Texture::from)
-        .context("newTextureWithDescriptor returned nil for depth texture")
 }

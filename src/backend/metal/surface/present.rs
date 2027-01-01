@@ -2,7 +2,8 @@ use super::super::super::{FrameToken, SurfaceHandle, TextureHandle};
 use super::super::compute;
 use super::super::mtl;
 use super::super::types::{
-    MetalState, SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWaiter,
+    MAX_FRAMES_IN_FLIGHT, MetalState, SharedLogicalDevice, SharedMetalSubmissionContext,
+    TimelineWaiter,
 };
 use crate::backend::{PresentFinishState, PresentGpuWork};
 use crate::checked::CheckedAt;
@@ -22,6 +23,12 @@ pub(in crate::backend::metal) fn prepare_present_work(
     let present_slot = frame.present_slot as usize;
     let ctx = frame.context;
 
+    // Validate before taking the drawable out of its slot, so a bad slot
+    // cannot strand its retain.
+    anyhow::ensure!(
+        present_slot < MAX_FRAMES_IN_FLIGHT,
+        "present slot {present_slot} out of range"
+    );
     let surface_state = state
         .resources
         .surfaces
@@ -64,18 +71,24 @@ pub(in crate::backend::metal) fn prepare_present_work(
         }));
     };
 
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Runtime no longer valid")?
-        .clone();
-    let sc_arc = state
-        .contexts
-        .map
-        .get(&ctx)
-        .context("Invalid context handle")?
-        .clone();
+    // The drawable retain and texture registration are ours from the take
+    // above; any failure here must release both instead of leaking them.
+    let release_taken = |state: &mut MetalState| {
+        if let Some(th) = tex_handle {
+            super::registry::unregister_surface_texture(state, th);
+        }
+        unsafe {
+            let (): () = objc2::msg_send![drawable_ptr as super::super::objc_id::id, release];
+        }
+    };
+    let Some(logical_device) = state.devices.logical.get(&device_handle).cloned() else {
+        release_taken(state);
+        anyhow::bail!("Runtime no longer valid");
+    };
+    let Some(sc_arc) = state.contexts.map.get(&ctx).cloned() else {
+        release_taken(state);
+        anyhow::bail!("Invalid context handle");
+    };
     let (timeline_event, waiter, signal_queue_present, return_pending) = {
         let sc = sc_arc.lock_unpoisoned();
         (
