@@ -190,10 +190,8 @@ pub(super) fn render_to(
         )?;
 
     let completed = super::context::device_retired(state, device_handle);
-    let prologue_row = if has_bindings {
+    let snapshot = if has_bindings {
         Some(super::frame_table::run_prologue_for_device(
-            state,
-            device_handle,
             logical_device,
             &staging_data,
             completed,
@@ -201,6 +199,7 @@ pub(super) fn render_to(
     } else {
         None
     };
+    let prologue_row = snapshot.as_ref().map(|s| s.row);
 
     let render_target = state
         .resources
@@ -229,7 +228,7 @@ pub(super) fn render_to(
         .commandBuffer()
         .map(mtl::CommandBuffer::from)
         .ok_or_else(|| anyhow::anyhow!("commandBuffer returned nil"))?;
-    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer);
+    super::frame_table::stage_bindless_uploads(logical_device, &command_buffer, snapshot.as_ref());
     let encoder = command_buffer
         .renderCommandEncoderWithDescriptor(&render_pass)
         .ok_or_else(|| anyhow::anyhow!("renderCommandEncoderWithDescriptor returned nil"))?;
@@ -275,10 +274,10 @@ pub(super) fn render_to(
     command_buffer.commit();
     command_buffer.waitUntilCompleted();
 
-    if let Some(row) = prologue_row
-        && let Some(ld) = state.devices.logical.get(&device_handle)
-    {
-        super::frame_table::record_submission_for_device(ld, row, completed);
+    // Synchronous path: the snapshot blit has completed, so its source
+    // can return to the free pool immediately.
+    if let Some(snapshot) = snapshot {
+        super::frame_table::release_snapshots_for_device(logical_device, vec![snapshot]);
     }
 
     Ok(())

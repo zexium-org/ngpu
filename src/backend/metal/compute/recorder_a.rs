@@ -3,7 +3,7 @@ use super::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLComputeCommandEncoder,
     MTLOrigin, MTLSize, RESOURCE_SLOT_BUFFER, RecordContext, Result, Retained, SubmissionUploads,
     TextureHandle, TextureRegion, TextureStagingEntry, begin_compute_encoder, mtl,
-    submission_has_gpu_encoder_work, write_host_mapped,
+    write_host_mapped,
 };
 
 impl Drop for CommandRecorder<'_, '_> {
@@ -32,7 +32,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             cx,
             uploads,
             prologue_row,
-            cpu_write_fast_path: cx.gpu_idle && submission_has_gpu_encoder_work(commands),
             debug_groups: super::super::metal_capture::debug_groups(),
             active: ActiveEncoder::Idle,
             current_pipeline: None,
@@ -159,6 +158,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             self.cx.state,
             self.cx.ctx,
             self.cx.logical_device,
+            self.cx.snapshot.as_ref(),
         )?;
         if let Some(pipeline) = self.current_pipeline {
             encoder.setComputePipelineState(&pipeline.pipeline);
@@ -290,8 +290,6 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         offset: u64,
         data: &[u8],
     ) -> Result<()> {
-        const SMALL_WRITE_THRESHOLD: usize = 4096;
-
         let state = self.cx.state;
         let buf_state = state
             .resources
@@ -305,12 +303,14 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
             offset + data.len() as u64 <= buf_state.size,
             "WriteBuffer: write exceeds buffer bounds"
         );
-        if self.cpu_write_fast_path
-            && !self.has_recorded_gpu_work
-            && buf_state.placement.host_mapped()
-            && data.len() <= SMALL_WRITE_THRESHOLD
-            && write_host_mapped(&buf_state.buffer, offset, data)?
-        {
+        // Decision fixed by the staging pre-pass in submission order;
+        // re-deriving it per compute batch desyncs belt pairing across
+        // render passes and barriers.
+        if !self.uploads.next_write_staged()? {
+            anyhow::ensure!(
+                write_host_mapped(&buf_state.buffer, offset, data)?,
+                "WriteBuffer: fast-path target is not host-mapped"
+            );
             return Ok(());
         }
 

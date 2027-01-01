@@ -38,4 +38,9 @@ pub use push::{FRAME_TABLE_SELECTOR_SLOT_WORD, FRAME_TABLE_TABLE_SLOT_WORD};
 pub use slot::SlotAllocator;
 #[expect(unused_imports)]
 pub use staging::STAGING_COPY_ALIGN;
+#[cfg_attr(
+    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    expect(unused_imports)
+)]
+pub use staging::StagingBeltSession;
 pub use staging::{BeltChunk, DEFAULT_STAGING_CHUNK_SIZE, StagingBeltCore, align_up};

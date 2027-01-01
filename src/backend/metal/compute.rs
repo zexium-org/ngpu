@@ -7,7 +7,7 @@ pub(super) use super::super::{
     ShaderHandle, SubmitSync,
 };
 pub(super) use super::mtl;
-pub(super) use super::staging::TextureStagingEntry;
+pub(super) use super::staging::{BeltSession, TextureStagingEntry};
 pub(super) use super::types::MetalSlotKey;
 pub(super) use super::types::RESOURCE_SLOT_BUFFER;
 pub(super) use super::types::{ComputePipelineState, MetalState, PushLayout};
@@ -66,7 +66,7 @@ use slots::{
     apply_cpu_epoch_waits, collect_metal_slots_from_gpu_commands, graph_slot_set,
     submission_has_gpu_encoder_work,
 };
-use staging::{record_commands_to_buffer, stage_uploads};
+use staging::{record_commands_to_buffer, stage_uploads, stage_uploads_graph};
 use submit::{
     commit_submission, context_signaled_value, device_of, ensure_device_alive, open_command_buffer,
 };
@@ -99,23 +99,27 @@ impl ActiveEncoder {
     }
 }
 
-/// `gpu_idle` must be computed by the caller before [`stage_uploads`].
-#[derive(Clone, Copy)]
 struct RecordContext<'a> {
     state: &'a MetalState,
     command_buffer: &'a mtl::CommandBufferRef,
     logical_device: &'a super::types::LogicalDevice,
     ctx: ContextHandle,
-    gpu_idle: bool,
+    /// This compute segment's frame-table snapshot, if it has bindings.
+    snapshot: Option<super::frame_table::FrameTableSnapshot>,
 }
 
 /// Staged uploads in command order: `belt_slices`/`texture_scratches` pair with
 /// the i-th matching command; cursors persist across batches of one submission.
+/// `write_staged` is the pre-pass decision for each non-empty `WriteBuffer`
+/// (true = consume a belt slice, false = CPU fast path); the recorder must
+/// not re-derive it, or batch/render boundaries desync the pairing.
 /// `accel_uploads` must outlive the command buffer.
 struct SubmissionUploads<'a> {
     belt_slices: &'a [StagedBufferUpload],
+    write_staged: &'a [bool],
     texture_scratches: &'a [TextureStagingEntry],
     belt_idx: usize,
+    write_idx: usize,
     tex_idx: usize,
     accel_uploads: Vec<mtl::Buffer>,
 }
@@ -123,15 +127,28 @@ struct SubmissionUploads<'a> {
 impl<'a> SubmissionUploads<'a> {
     const fn new(
         belt_slices: &'a [StagedBufferUpload],
+        write_staged: &'a [bool],
         texture_scratches: &'a [TextureStagingEntry],
     ) -> Self {
         Self {
             belt_slices,
+            write_staged,
             texture_scratches,
             belt_idx: 0,
+            write_idx: 0,
             tex_idx: 0,
             accel_uploads: Vec::new(),
         }
+    }
+
+    fn next_write_staged(&mut self) -> Result<bool> {
+        let staged = self
+            .write_staged
+            .get(self.write_idx)
+            .copied()
+            .context("WriteBuffer: write_staged index out of range (pre-pass mismatch)")?;
+        self.write_idx += 1;
+        Ok(staged)
     }
 
     fn next_belt_slice(&mut self) -> Result<&'a StagedBufferUpload> {
@@ -164,7 +181,6 @@ struct CommandRecorder<'a, 'u> {
     cx: RecordContext<'a>,
     uploads: &'u mut SubmissionUploads<'a>,
     prologue_row: Option<u32>,
-    cpu_write_fast_path: bool,
     debug_groups: bool,
     active: ActiveEncoder,
     current_pipeline: Option<&'a ComputePipelineState>,
@@ -176,7 +192,15 @@ struct CommandRecorder<'a, 'u> {
 }
 
 type StagedBufferUpload = (mtl::Buffer, u64);
-type StagedUploads = (Vec<StagedBufferUpload>, Vec<TextureStagingEntry>, bool);
+
+/// Output of the staging pre-pass; `belt_session` owns the chunks behind
+/// `belt_slices` until commit tags them with the submission token.
+struct StagedUploads {
+    belt_slices: Vec<StagedBufferUpload>,
+    write_staged: Vec<bool>,
+    texture_scratches: Vec<TextureStagingEntry>,
+    belt_session: BeltSession,
+}
 
 struct CommitRequest<'a> {
     command_buffer: mtl::CommandBuffer,
@@ -184,15 +208,18 @@ struct CommitRequest<'a> {
     log_kind: &'static str,
     api_log_commit: bool,
     commit_instant: Option<std::time::Instant>,
-    prologue_row: Option<u32>,
+    /// Every frame-table snapshot of this submission (compute plus one
+    /// per render segment with bindings).
+    frame_snapshots: Vec<super::frame_table::FrameTableSnapshot>,
+    belt_session: BeltSession,
     texture_scratches: Vec<TextureStagingEntry>,
     accel_uploads: Vec<mtl::Buffer>,
 }
 
-#[derive(Clone, Copy)]
 struct RenderPassSubmit<'a> {
     target: super::super::RenderTargetHandle,
     color_ops: &'a [crate::types::ColorPassOps],
     commands: &'a [RenderCommand],
     prologue_row: Option<u32>,
+    snapshot: Option<super::frame_table::FrameTableSnapshot>,
 }
